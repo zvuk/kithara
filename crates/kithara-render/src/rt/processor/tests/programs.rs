@@ -623,3 +623,100 @@ fn takeover_settles_on_the_same_sample_in_every_partition(
         assert_eq!(&pcm[1..], &[0.0; 7]);
     }
 }
+
+#[kithara::test]
+#[case::volume(DeckParameter::Volume, DeckParameter::Crossfader, 1.0 / 16.0)]
+#[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume, 1.0 / 128.0)]
+fn settled_takeover_rejoins_manual_gain_before_the_next_program(
+    #[case] taken: DeckParameter,
+    #[case] entering: DeckParameter,
+    #[case] initial: f64,
+) {
+    let render = |blocks: &[usize], manual_first: bool| {
+        let (mut mixer, mut ends) =
+            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let first = part(
+            &mut ends,
+            program(taken, BLOCK, BLOCK + 32, initial, initial),
+        );
+        send(&mut ends, at(BLOCK), vec![first]);
+        let start = BLOCK + 8;
+        send(&mut ends, at(start), vec![channel_mix(taken, 0.0)]);
+        let next = start + 2;
+        let other = part(&mut ends, program(entering, next, next + 32, 0.5, 0.5));
+        let manual = channel_mix(taken, 1.0);
+        let writes = if manual_first {
+            [manual, other]
+        } else {
+            [other, manual]
+        };
+        for write in writes {
+            send(&mut ends, at(next), vec![write]);
+        }
+        render_frames(&mut mixer, BLOCK, 8);
+        let mut pcm = Vec::new();
+        for &frames in blocks {
+            let offset = pcm.len();
+            pcm.extend(render_frames(&mut mixer, start + offset, frames));
+        }
+        pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let expected = render(&[1, 1, 1], true);
+    assert_eq!(expected[1], 0.0_f32.to_bits());
+    assert_eq!(expected[2], channel_gain(entering, 0.5).to_bits());
+    for manual_first in [true, false] {
+        assert_eq!(render(&[2, 1], manual_first), expected);
+        assert_eq!(render(&[3], manual_first), expected);
+    }
+}
+
+#[kithara::test]
+fn small_volume_preserves_the_crossfader_ramp_after_takeover() {
+    let volume = 1.0 / 16.0;
+    let amplitude = volume * volume;
+    let smoother = |value| {
+        kithara_dsp::param::SmoothedParam::new(
+            value,
+            crate::consts::GAIN_SPAN,
+            SmootherConfig::default(),
+            shape().sample_rate,
+        )
+    };
+    let mut glide = smoother(0.0);
+    glide.set_value(amplitude);
+    let first = glide.next_smoothed();
+    assert!(glide.settle());
+    let mut cross = smoother(1.0);
+    cross.set_value(0.0);
+    let expected: [u32; 8] = std::array::from_fn(|frame| {
+        let gain = if frame == 0 { first } else { amplitude };
+        (cross.next_smoothed() * gain).to_bits()
+    });
+    for block in [1, 2, 8] {
+        let (mut mixer, mut ends) =
+            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let muted = program(DeckParameter::Volume, BLOCK, BLOCK + 32, 0.0, 0.0);
+        let command = part(&mut ends, muted);
+        send(&mut ends, at(BLOCK), vec![command]);
+        let start = BLOCK + 8;
+        send(
+            &mut ends,
+            at(start),
+            vec![
+                channel_mix(DeckParameter::Volume, volume),
+                channel_mix(DeckParameter::Crossfader, 0.0),
+            ],
+        );
+        render_frames(&mut mixer, BLOCK, 8);
+        let mut pcm = Vec::new();
+        for offset in (0..8).step_by(block) {
+            pcm.extend(render_frames(&mut mixer, start + offset, block));
+        }
+        assert_eq!(
+            pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}

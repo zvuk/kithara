@@ -24,11 +24,17 @@ enum OutputFactor {
     Combined,
     Program(Seq),
     Takeover(SmoothedParam),
+    /// Keep a settled manual factor outside a moving output ramp.
+    Fixed,
 }
 
 impl OutputFactor {
     fn separate(&self) -> bool {
         !matches!(self, Self::Combined)
+    }
+
+    fn manual_factor(&self) -> bool {
+        matches!(self, Self::Takeover(_) | Self::Fixed)
     }
 }
 
@@ -162,12 +168,11 @@ impl RenderPass {
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
         for factor in &mut self.output_factors {
-            if let OutputFactor::Takeover(glide) = factor {
-                glide.reset_to_target();
+            if factor.manual_factor() {
+                *factor = OutputFactor::Combined;
             }
         }
-        self.output.reset_to_target();
-        self.output_current = self.output.target_value();
+        self.snap_output(output_target(self.mix, &self.output_factors));
     }
 
     fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
@@ -180,7 +185,7 @@ impl RenderPass {
             if let Some(seq) = programs.and_then(|rows| rows.owner(parameter)) {
                 entering |= !matches!(factor, OutputFactor::Program(old) if old == seq);
                 self.output_factors[index] = OutputFactor::Program(seq);
-            } else if !matches!(factor, OutputFactor::Takeover(glide) if !glide.has_settled()) {
+            } else if matches!(factor, OutputFactor::Program(_)) {
                 self.release_output(index);
             }
         }
@@ -193,9 +198,6 @@ impl RenderPass {
     }
 
     fn release_output(&mut self, index: usize) {
-        if !self.output_factors[index].separate() {
-            return;
-        }
         self.output_factors[index] = OutputFactor::Combined;
         let (volume, cross) = if index == DeckParameter::VOLUME {
             (f32::from(self.mix.volume()), 1.0)
@@ -205,6 +207,49 @@ impl RenderPass {
         let mut current = [self.output_current];
         kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
         self.snap_output(current[0]);
+    }
+
+    fn finish_takeovers(&mut self) {
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            let factor = &mut self.output_factors[index];
+            if let OutputFactor::Takeover(glide) = factor
+                && glide.has_settled()
+            {
+                *factor = OutputFactor::Fixed;
+            }
+            if matches!(factor, OutputFactor::Fixed) && self.output.has_settled() {
+                self.release_output(index);
+            }
+        }
+    }
+
+    fn write_output_factors(&mut self, programs: Option<&DeckPrograms>, frames: usize) {
+        for (index, value) in [
+            (DeckParameter::VOLUME, f32::from(self.mix.volume())),
+            (DeckParameter::CROSSFADER, f32::from(self.mix.crossfader())),
+        ] {
+            let output = &mut self.control_buffers[index][..frames];
+            match &mut self.output_factors[index] {
+                OutputFactor::Combined => output.fill(1.0),
+                OutputFactor::Fixed => output.fill(value),
+                OutputFactor::Takeover(glide) => write_takeover(glide, output),
+                OutputFactor::Program(_) => {
+                    let Some(values) = programs.and_then(|rows| rows.values(index, frames)) else {
+                        output.fill(value);
+                        continue;
+                    };
+                    kithara_dsp::narrow_f64(values, output);
+                    if let Some(&value) = output.last() {
+                        let parameter = if index == DeckParameter::VOLUME {
+                            DeckParameter::Volume
+                        } else {
+                            DeckParameter::Crossfader
+                        };
+                        self.seed_channel(parameter, f64::from(value));
+                    }
+                }
+            }
+        }
     }
 
     pub(in crate::rt) fn run(
@@ -245,46 +290,29 @@ impl RenderPass {
                 .expect("stereo planes");
         }
         let separate = self.output_factors.iter().any(OutputFactor::separate);
+        let manual = separate && self.output_factors.iter().any(OutputFactor::manual_factor);
         if separate {
-            for (index, value) in [
-                (DeckParameter::VOLUME, f32::from(self.mix.volume())),
-                (DeckParameter::CROSSFADER, f32::from(self.mix.crossfader())),
-            ] {
-                let output = &mut self.control_buffers[index][..frames];
-                if let OutputFactor::Takeover(glide) = &mut self.output_factors[index] {
-                    write_takeover(glide, output);
-                } else if self.output_factors[index].separate() {
-                    if let Some(values) = programs.and_then(|rows| rows.values(index, frames)) {
-                        kithara_dsp::narrow_f64(values, output);
-                    } else {
-                        output.fill(value);
-                    }
-                    if let Some(value) = output.last() {
-                        let change = if index == DeckParameter::VOLUME {
-                            Some(DeckMixSettingsChange::Volume((*value).into()))
-                        } else {
-                            CrossfaderGain::checked(*value).map(DeckMixSettingsChange::Crossfader)
-                        };
-                        if let Some(change) = change {
-                            self.mix.apply_change(change);
-                        }
-                    }
-                } else {
-                    output.fill(1.0);
-                }
-            }
+            self.write_output_factors(programs, frames);
         }
         let state = (!separate).then_some(self.output);
         let [output, volume, crossfader] = &mut self.control_buffers;
         let output = &mut output[..frames];
-        let value = native_values(&mut self.output, None, output, separate);
+        let value = if manual && self.output.is_smoothing() {
+            write_takeover(&mut self.output, output);
+            output.last().copied()
+        } else {
+            native_values(&mut self.output, None, output, separate)
+        };
         if self.output.has_settled() {
             self.output_current = self.output.target_value();
         } else if let Some(value) = value {
             self.output_current = value;
         }
         if separate {
-            if matches!(self.output_factors[DeckParameter::VOLUME], OutputFactor::Takeover(_)) {
+            if matches!(
+                self.output_factors[DeckParameter::VOLUME],
+                OutputFactor::Takeover(_)
+            ) {
                 kithara_dsp::multiply_in_place(output, &volume[..frames]);
                 kithara_dsp::multiply_in_place(output, &crossfader[..frames]);
             } else {
@@ -296,6 +324,9 @@ impl RenderPass {
             }
         }
         apply_gain(state, left, right, output);
+        if manual {
+            self.finish_takeovers();
+        }
         Ok(())
     }
 
@@ -357,7 +388,10 @@ impl RenderPass {
             _ => None,
         };
         if let Some(index) = index
-            && matches!(self.output_factors[index], OutputFactor::Program(_))
+            && matches!(
+                self.output_factors[index],
+                OutputFactor::Program(_) | OutputFactor::Fixed
+            )
         {
             self.release_output(index);
         }

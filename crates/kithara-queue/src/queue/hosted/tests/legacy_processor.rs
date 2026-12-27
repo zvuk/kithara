@@ -629,7 +629,8 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
     for (index, (&left, &right)) in pcm[0].iter().zip(&pcm[1]).enumerate() {
         let offset = first_frame + i64::try_from(index).expect("small frame offset")
             - i64::from(start);
-        let time = offset.to_f64().expect("bounded program offset") / (2 * lead).to_f64().expect("program span");
+        let time = offset.to_f64().expect("bounded program offset")
+            / (2 * lead).to_f64().expect("program span");
         let gain = (1.0 + (0.5 - 1.0) * time)
             .to_f32()
             .expect("bounded program gain");
