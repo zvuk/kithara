@@ -100,6 +100,7 @@ impl ScalarState {
 
     pub fn cancel_pointer(&mut self) {
         self.active = false;
+        self.double_click = DoubleClick::default();
     }
 
     /// Counts the travel from here on at another speed, from the value the
@@ -218,8 +219,7 @@ impl Scalar {
                 Outcome::captured()
             }
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Cancel => {
-                state.active = false;
-                state.double_click = DoubleClick::default();
+                state.cancel_pointer();
                 Outcome::IGNORED
             }
             Input::Wheel(scroll) if hit.over() => {

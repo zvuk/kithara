@@ -131,14 +131,13 @@ impl Engine {
         self.router.reconcile(&self.components);
     }
 
-    #[cfg(feature = "iced")]
     pub(crate) fn retain_visible_input(&mut self, targets: &[Target<'_>]) {
         let missing = |path: &str| !targets.iter().any(|target| target.path == path);
         if self.focused_path().is_some_and(missing) {
             self.router.clear_focus(&mut self.components);
         }
         for component in &mut self.components {
-            if component.captures_pointer() && missing(component.path()) {
+            if targets.is_empty() || (component.captures_pointer() && missing(component.path())) {
                 component.cancel_pointer();
             }
         }

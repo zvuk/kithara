@@ -645,11 +645,8 @@ fn shift_scales_the_travel_from_the_value_the_drag_stands_at() {
         (moved(-300.0), Outcome::set(1.0)),
         (moved(-301.0), Outcome::captured()),
     ] {
-        assert_eq!(
-            dial.on_input(&mut state, input, &hit(17.0), now),
-            expected,
-            "{input:?}"
-        );
+        let actual = dial.on_input(&mut state, input, &hit(17.0), now);
+        assert_eq!(actual, expected, "{input:?}");
     }
 }
 
@@ -666,29 +663,18 @@ fn a_track_without_a_fine_drag_does_not_notice_shift(#[case] track: Track) {
     let walk = |shifts: bool| {
         let drag = sliding(track);
         let mut state = ScalarState::default();
-        [130.0, 150.0, 151.0, 90.0]
-            .into_iter()
-            .enumerate()
-            .map(|(step, x)| {
-                let at = Some(Pt { x, y: x / 10.0 });
-                let phase = if step == 0 {
-                    PointerPhase::Down
-                } else {
-                    PointerPhase::Move
-                };
-                let hit = Hit::new(at, rail());
-                if shifts {
-                    let told = drag.on_input(&mut state, shift(step % 2 == 0), &hit, now);
-                    assert_eq!(told, Outcome::IGNORED);
-                }
-                drag.on_input(
-                    &mut state,
-                    Input::Pointer(mouse_input(phase, at)),
-                    &hit,
-                    now,
-                )
-            })
-            .collect::<Vec<_>>()
+        let mut phase = PointerPhase::Down;
+        [(130.0, true), (150.0, false), (151.0, true), (90.0, false)].map(|(x, held)| {
+            let at = Some(Pt { x, y: x / 10.0 });
+            let hit = Hit::new(at, rail());
+            if shifts {
+                let told = drag.on_input(&mut state, shift(held), &hit, now);
+                assert_eq!(told, Outcome::IGNORED);
+            }
+            let input = Input::Pointer(mouse_input(phase, at));
+            phase = PointerPhase::Move;
+            drag.on_input(&mut state, input, &hit, now)
+        })
     };
     assert_eq!(walk(true), walk(false));
 }
@@ -696,12 +682,11 @@ fn a_track_without_a_fine_drag_does_not_notice_shift(#[case] track: Track) {
 #[kithara::test]
 fn a_key_steps_the_value_unless_a_shortcut_holds_it() {
     let dial = dial();
-    let (plain, control) = (
-        Modifiers::default(),
-        Modifiers::new(false, true, false, false),
-    );
+    let plain = Modifiers::default();
+    let control = Modifiers::new(false, true, false, false);
     let mut state = ScalarState::default();
     let now = Instant::now();
+    let mut send = |k, mods| dial.on_input(&mut state, key(k, mods), &hit(100.0), now);
     for (pressed, expected) in [
         (Key::ArrowUp, Outcome::set(0.625)),
         (Key::ArrowRight, Outcome::set(0.625)),
@@ -713,15 +698,11 @@ fn a_key_steps_the_value_unless_a_shortcut_holds_it() {
         (Key::Space, Outcome::set(0.25)),
         (Key::Escape, Outcome::IGNORED),
     ] {
+        assert_eq!(send(pressed, plain), expected, "{pressed:?}");
         assert_eq!(
-            dial.on_input(&mut state, key(pressed, plain), &hit(100.0), now),
-            expected,
-            "{pressed:?}"
-        );
-        assert_eq!(
-            dial.on_input(&mut state, key(pressed, control), &hit(100.0), now),
+            send(pressed, control),
             Outcome::IGNORED,
-            "{pressed:?} with a shortcut modifier"
+            "{pressed:?} with control"
         );
     }
     assert_eq!(
@@ -736,19 +717,10 @@ fn keyboard_edit_reanchors_an_active_drag() {
     let dial = dial();
     let mut state = ScalarState::default();
     let now = Instant::now();
-    dial.on_input(&mut state, pointer(PointerPhase::Down), &hit(25.0), now);
-    dial.on_input(&mut state, moved(17.0), &hit(17.0), now);
-    assert_eq!(
-        dial.on_input(
-            &mut state,
-            key(Key::Home, Modifiers::default()),
-            &hit(17.0),
-            now
-        ),
-        Outcome::set(0.0)
-    );
-    assert_eq!(
-        dial.on_input(&mut state, moved(16.0), &hit(16.0), now),
-        Outcome::set(1.0 / 128.0)
-    );
+    let mut send = |input, y| dial.on_input(&mut state, input, &hit(y), now);
+    send(pointer(PointerPhase::Down), 25.0);
+    send(moved(17.0), 17.0);
+    let home = key(Key::Home, Modifiers::default());
+    assert_eq!(send(home, 17.0), Outcome::set(0.0));
+    assert_eq!(send(moved(16.0), 16.0), Outcome::set(1.0 / 128.0));
 }

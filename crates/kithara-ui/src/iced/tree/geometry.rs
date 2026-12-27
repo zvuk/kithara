@@ -544,6 +544,12 @@ fn native(path: Option<&str>, bounds: Rectangle, cursor: Cursor) -> Option<Targe
     Some(Target::native(path, iced_interact::hit(bounds, cursor)))
 }
 
+fn shield_siblings(targets: &mut [Target<'_>], stage: bool, index: usize) {
+    for target in targets {
+        target.shields |= stage && index > 0;
+    }
+}
+
 fn append_targets<'a>(
     node: &'a HostedLayout,
     layout: Layout<'_>,
@@ -621,8 +627,11 @@ fn append_targets<'a>(
         HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
             let layers = layout.children();
             let spacer = layers.len().saturating_sub(children.len());
-            for (child, layout) in children.iter().zip(layers.skip(spacer)) {
+            let stage = matches!(node, HostedLayout::Stage { .. });
+            for (index, (child, layout)) in children.iter().zip(layers.skip(spacer)).enumerate() {
+                let from = targets.len();
                 append_targets(child, layout, cursor, engine, targets, visit);
+                shield_siblings(&mut targets[from..], stage, index);
             }
         }
         HostedLayout::Wrapper { sized, child } => {

@@ -57,22 +57,18 @@ fn enter_and_space_press_the_focused_rail_tab_and_ring_it() {
 
 #[kithara::test]
 fn keys_press_a_button_and_no_other_target() {
-    let target = |fields: &str| {
-        format!(
-            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [ Pressable(id: "switch", press: Command(id: "fixture.show1"), {fields} child: Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0))))), ])"#
-        )
-    };
-    let button = target(
-        r#"button: (name: "Limiter on", active: Model(id: "fixture.front1")), hint: "Turn","#,
-    );
+    let target = r#"Pressable(id: "switch", press: Command(id: "fixture.show1"), {fields} child: Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0)))))"#;
+    let fields =
+        r#"button: (name: "Limiter on", active: Model(id: "fixture.front1")), hint: "Turn","#;
     let acts = [&CLICK[..], &[ENTER, SPACE]].concat();
     for module in MODULES {
-        let resolver = documents(module, &button);
+        let button = |spec| row(module, 0.0, 10.0, &target.replace("{fields}", spec));
+        let resolver = button(fields);
         retained(&resolver, Desk::mid(), "demo/face", &[], |ui, _| {
             let hint = ui.hovered_hint().map(|(text, _)| text);
             assert_eq!(hint.as_deref(), Some("Turn"), "in {module}");
         });
-        for (resolver, times) in [(resolver, 3), (documents(module, &target("")), 1)] {
+        for (resolver, times) in [(resolver, 3), (button(""), 1)] {
             for (host, events) in published(module, &resolver, Desk::mid, "demo/face", &acts) {
                 assert_eq!(events, vec![show(1); times], "{host}");
             }
@@ -132,10 +128,7 @@ fn nested_step_surface_consumes_the_drag(
     let resolver = nested(module, &child);
     let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
     let [(_, kept), (_, rebuilt)] = published(module, &resolver, Desk::mid, "demo/face", &acts);
-    let step = UiEvent::Write {
-        key: "fixture.dial".to_owned(),
-        value: WriteValue::Step(3.5),
-    };
+    let step = super::dial::write("fixture.dial", WriteValue::Step(3.5));
     assert_eq!(rebuilt, [show(0), step]);
     assert_eq!(kept, rebuilt);
 }

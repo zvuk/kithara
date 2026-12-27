@@ -7,6 +7,7 @@ use kithara_platform::time::Instant;
 use masonry::{
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
+    ui_events::pointer::PointerInfo,
 };
 use num_traits::cast::AsPrimitive;
 
@@ -41,6 +42,7 @@ use crate::{
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
     pub(crate) parent: Option<String>,
+    pub(crate) shields: bool,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
     /// node only for self-hosted controls. A module owns one engine above all
@@ -57,6 +59,7 @@ impl EngineTarget {
             plan,
             stood,
             parent: None,
+            shields: false,
         }
     }
 
@@ -438,6 +441,7 @@ impl HostedEngine {
             Target::layer(&mut targets[start..]);
             if let Some(native) = targets.get_mut(start) {
                 native.parent = target.parent.as_deref();
+                native.shields = target.shields;
             }
         }
         if let Some(target) = menu {
@@ -451,6 +455,7 @@ impl HostedEngine {
     delegate::delegate! {
         to self.engine.borrow_mut() {
             pub(crate) fn clear_focus(&self);
+            pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }
     }
 }
@@ -554,6 +559,14 @@ pub(crate) fn pressed_at(event: &PointerEvent) -> Option<Pt> {
         return None;
     };
     matches!(button.button, Some(PointerButton::Primary) | None).then(|| at(event))?
+}
+
+pub(super) fn cancel() -> PointerEvent {
+    PointerEvent::Cancel(PointerInfo {
+        pointer_id: None,
+        persistent_device_id: None,
+        pointer_type: Default::default(),
+    })
 }
 
 /// One pointer event in the neutral vocabulary, and where the hand was when

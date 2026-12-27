@@ -35,10 +35,6 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
     )
 }
 
-fn resetting(path: &str, owner_resets: bool) -> Descriptor {
-    turned(path, 0.2, 100.0, 0.1, owner_resets)
-}
-
 fn scroll(path: &str) -> Descriptor {
     Descriptor::scroll(
         path.to_owned(),
@@ -629,21 +625,16 @@ fn a_gesture_learns_the_modifiers_held_before_its_control_stood() {
     ]);
     let turn = |engine: &mut Engine, now| {
         let _ = engine.handle(down, &[target(dial, 50.0, 50.0)], now);
-        let turned = engine.handle(
-            pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 10.0 })),
-            &[target(dial, 50.0, 10.0)],
-            now,
-        );
-        let _ = engine.handle(up, &[target(dial, 50.0, 10.0)], now);
+        let end = [target(dial, 50.0, 10.0)];
+        let moved = pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 10.0 }));
+        let turned = engine.handle(moved, &end, now);
+        let _ = engine.handle(up, &end, now);
         value(turned)
     };
     assert_eq!(turn(&mut engine, now), Some(f64::from(0.6_f32)));
     let wave_at = [target(wave, 25.0, 50.0)];
     let looped = engine.handle(down, &wave_at, now);
-    assert_eq!(
-        looped.and_then(|emission| emission.child),
-        Some("loop_start")
-    );
+    assert_eq!(looped.and_then(|e| e.child), Some("loop_start"));
     let _ = engine.handle(up, &wave_at, now);
     let field_at = [text_target(field, 30.0, 0.0, 0.0)];
     let _ = engine.handle(down, &field_at, now);
@@ -671,7 +662,10 @@ fn a_reset_key_under_the_hand_ends_the_gesture_and_frees_the_pointer() {
     ] {
         for key in [Key::Enter, Key::Space] {
             let mut engine = Engine::default();
-            engine.reconcile([resetting(dial, owner_resets), knob(other, 0.5)]);
+            engine.reconcile([
+                turned(dial, 0.2, 100.0, 0.1, owner_resets),
+                knob(other, 0.5),
+            ]);
             let _ = engine.handle(down, &at, now);
             let answered = engine
                 .handle(key_pressed(key), &[], now)
@@ -684,11 +678,8 @@ fn a_reset_key_under_the_hand_ends_the_gesture_and_frees_the_pointer() {
             let moved = engine.handle(moved, &[target(dial, 50.0, 40.0)], now);
             assert!(moved.is_none(), "{key:?}");
             assert!(engine.handle(up, &at, now).is_none());
-            let turned = engine.handle(
-                Input::Wheel(Scroll::lines(-1.0)),
-                &[target(dial, 150.0, 50.0), target(other, 50.0, 50.0)],
-                now,
-            );
+            let over = [target(dial, 150.0, 50.0), target(other, 50.0, 50.0)];
+            let turned = engine.handle(Input::Wheel(Scroll::lines(-1.0)), &over, now);
             let path = turned.map(|event| event.path);
             assert_eq!(path.as_deref(), Some(other), "{key:?}");
 
@@ -2287,15 +2278,13 @@ fn window_focus_loss_releases_held_reset_keys() {
     let at = [target("dial", 50.0, 50.0)];
     for key in [Key::Enter, Key::Space] {
         let mut engine = Engine::default();
-        engine.reconcile([resetting("dial", true)]);
+        engine.reconcile([turned("dial", 0.2, 100.0, 0.1, true)]);
         let down = pointer_input(PointerPhase::Down, None);
         let _ = engine.handle(down, &at, now);
         for _ in 0..2 {
             let answered = engine.handle(key_pressed(key), &[], now);
-            assert_eq!(
-                answered.and_then(|event| event.outcome.value()),
-                Some(EngineEvent::Activate)
-            );
+            let value = answered.and_then(|event| event.outcome.value());
+            assert_eq!(value, Some(EngineEvent::Activate));
             let cancel = Input::Pointer(crate::interact::PointerInput::cancel_every());
             let _ = engine.handle(cancel, &at, now);
         }

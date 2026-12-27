@@ -448,11 +448,8 @@ fn a_menu_item_drag_over_a_knob_writes_only_the_scope() {
         read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
 ])"#;
 
-    let picked = UiEvent::Write {
-        key: "fixture.scope".to_owned(),
-        value: WriteValue::Index(1),
-    };
-    for module in ["page", "app-bar"] {
+    let picked = [super::dial::write("fixture.scope", WriteValue::Index(1))];
+    for module in super::dial::MODULES {
         let resolver = page(module, OVERLAID, false);
         let (bar, face) = picker(&resolver);
         let item = pt(face.x, bar.y + bar.h + 27.0);
@@ -461,28 +458,16 @@ fn a_menu_item_drag_over_a_knob_writes_only_the_scope() {
         assert!(dial.contains(item) && dial.contains(moved));
         with_retained(&resolver, Page::default(), |ui| {
             play_retained(ui, &[Step::Click(face)]);
+            let button = Some(PointerButton::Secondary);
             for phase in [PointerPhase::Down, PointerPhase::Up] {
-                ui.input(Input::Pointer(PointerInput::new(
-                    MOUSE,
-                    Some(PointerButton::Secondary),
-                    phase,
-                    Some(item),
-                    1,
-                )));
+                let click = PointerInput::new(MOUSE, button, phase, Some(item), 1);
+                ui.input(Input::Pointer(click));
             }
             play_retained(ui, &[END, Step::Click(item)]);
-            assert_eq!(
-                ui.app().published,
-                std::slice::from_ref(&picked),
-                "{module}"
-            );
+            assert_eq!(ui.app().published, picked, "{module}");
         });
-        assert_both(
-            &resolver,
-            &[Step::Click(face), Step::Drag(item, moved)],
-            std::slice::from_ref(&picked),
-            module,
-        );
+        let drag = [Step::Click(face), Step::Drag(item, moved)];
+        assert_both(&resolver, &drag, &picked, module);
     }
 }
 

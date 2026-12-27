@@ -82,6 +82,11 @@ impl Component for ActivationComponent {
         self.held = HeldKeys::default();
     }
 
+    fn cancel_pointer(&mut self) {
+        self.double = false;
+        self.clicks = DoubleClick::default();
+    }
+
     fn captures_pointer(&self) -> bool {
         false
     }
@@ -109,11 +114,8 @@ impl Component for ActivationComponent {
             PointerPhase::Up | PointerPhase::DoubleClick if std::mem::take(&mut self.double) => {
                 Outcome::set(EngineEvent::DoubleActivate)
             }
-            PointerPhase::Cancel => {
-                self.double = false;
-                Outcome::IGNORED
-            }
-            PointerPhase::Up
+            PointerPhase::Cancel
+            | PointerPhase::Up
             | PointerPhase::DoubleClick
             | PointerPhase::Leave
             | PointerPhase::LongPress

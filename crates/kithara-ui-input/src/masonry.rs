@@ -12,7 +12,7 @@ use masonry::{
         pointer::{
             PointerButton as MasonryPointerButton, PointerButtonEvent, PointerEvent,
             PointerGestureEvent, PointerId as MasonryPointerId, PointerInfo, PointerScrollEvent,
-            PointerUpdate,
+            PointerType, PointerUpdate,
         },
     },
 };
@@ -236,15 +236,14 @@ pub fn portable_scroll(delta: ScrollDelta, scale: f64) -> Option<Scroll> {
 ///
 /// Masonry numbers pointers from one, its primary pointer being one. That
 /// primary pointer is the [`MOUSE`]. Each later masonry number is the finger
-/// two below it. A cancellation without an ID stops all pointers.
+/// two below it. A cancellation without an ID or device type stops all pointers.
 #[must_use]
 pub fn portable_pointer_id(event: &PointerEvent) -> PointerId {
-    let PointerInfo {
-        pointer_id: Some(id),
-        ..
-    } = pointer_info(event)
-    else {
-        return if matches!(event, PointerEvent::Cancel(_)) {
+    let info = pointer_info(event);
+    let Some(id) = info.pointer_id else {
+        return if matches!(event, PointerEvent::Cancel(_))
+            && info.pointer_type == PointerType::Unknown
+        {
             PointerInput::cancel_every().id
         } else {
             MOUSE

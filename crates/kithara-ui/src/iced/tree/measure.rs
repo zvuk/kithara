@@ -277,6 +277,12 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
 }
 
 pub(super) fn opened(tree: &mut Tree) -> bool {
+    if tree.tag == Tag::of::<Drawn>() {
+        return tree
+            .children
+            .get_mut(tree.state.downcast_ref::<Drawn>().drawn)
+            .is_some_and(opened);
+    }
     let mut changed = crate::iced::immediate::opened(tree);
     let shown = (tree.tag == Tag::of::<State>())
         .then(|| stood(&tree.state, tree.children.len()))

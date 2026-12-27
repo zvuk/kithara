@@ -33,7 +33,15 @@ fn the_primary_pointer_and_an_unnamed_one_are_the_mouse() {
         portable_pointer_id(&cancel(Some(MasonryPointerId::PRIMARY))),
         MOUSE
     );
-    assert_eq!(portable_pointer_id(&cancel(None)), MOUSE);
+    let mut unnamed = cancel(None);
+    assert_eq!(portable_pointer_id(&unnamed), MOUSE);
+    if let PointerEvent::Cancel(info) = &mut unnamed {
+        info.pointer_type = PointerType::Unknown;
+    }
+    assert_eq!(
+        portable_pointer_id(&unnamed),
+        PointerInput::cancel_every().id
+    );
     assert_eq!(masonry_pointer_id(MOUSE), Some(MasonryPointerId::PRIMARY));
 }
 

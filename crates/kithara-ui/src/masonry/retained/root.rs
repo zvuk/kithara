@@ -188,6 +188,7 @@ where
             self.tell_modifiers(portable_modifiers(key.modifiers));
         } else if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.modifiers = Modifiers::default();
+            self.drag = DragSession::default();
             for engine in &self.engines {
                 engine
                     .item
@@ -820,18 +821,26 @@ where
     }
 
     fn open_surfaces(&mut self, ctx: Ctx<'_, '_>) {
-        let changed: Vec<WidgetId> = self
-            .popovers
-            .iter()
-            .filter(|popover| {
-                let open = popover.within.shown() && ctx.flag(Some(&popover.item.flag));
-                open != popover.item.state.is_open()
-            })
-            .map(|popover| {
-                popover.item.state.latch(!popover.item.state.is_open());
-                popover.item.layer
-            })
-            .collect();
+        let mut opened = false;
+        let mut changed: Vec<WidgetId> = Vec::new();
+        for Within { item, within } in &self.popovers {
+            let open = within.shown() && ctx.flag(Some(&item.flag));
+            if open != item.state.is_open() {
+                item.state.latch(open);
+                opened |= item.state.standing().is_some();
+                changed.push(item.layer);
+            }
+        }
+        if opened {
+            self.drag = DragSession::default();
+            self.double_click = false;
+            for engine in &self.engines {
+                engine.item.retain_visible_input(&[]);
+            }
+            if self.root.pointer_capture_target().is_some() {
+                self.root.handle_pointer_event(picker::cancel());
+            }
+        }
         if !changed.is_empty() && self.surface_shuts_out(self.root.focused_widget(), true) {
             self.root.focus_on(None);
         }

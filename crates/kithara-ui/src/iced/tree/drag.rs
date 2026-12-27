@@ -4,6 +4,7 @@ use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Renderer as _, Shell, Widget as IcedWidget,
+        clipboard::Null,
         layout::{self, Layout},
         mouse::{self, Cursor},
         overlay, renderer,
@@ -54,7 +55,10 @@ impl Root {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 self.modifiers = *modifiers;
             }
-            Event::Window(iced::window::Event::Unfocused) => self.modifiers = Modifiers::default(),
+            Event::Window(iced::window::Event::Unfocused) => {
+                self.modifiers = Modifiers::default();
+                self.session = DragSession::default();
+            }
             _ => {}
         }
         let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
@@ -290,10 +294,22 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .child
             .as_widget_mut()
             .layout(&mut children[0], renderer, limits);
-        if super::measure::opened(&mut children[0]) {
-            super::host::blur_tree(&mut children[0]);
-        }
         let root = state.downcast_mut::<Root>();
+        if super::measure::opened(&mut children[0]) {
+            root.session = DragSession::default();
+            root.lead.admits(PointerInput::cancel_every());
+            super::host::blur_tree(&mut children[0]);
+            self.child.as_widget_mut().update(
+                &mut children[0],
+                &Event::Window(iced::window::Event::Unfocused),
+                Layout::new(&node),
+                Cursor::Unavailable,
+                renderer,
+                &mut Null,
+                &mut Shell::new(&mut Vec::new()),
+                &node.bounds(),
+            );
+        }
         if root.session.hovered() != root.hovered.as_deref() {
             root.hovered = root.session.hovered().map(str::to_owned);
             let mut hover = Hover {

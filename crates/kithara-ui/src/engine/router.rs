@@ -109,6 +109,10 @@ impl Router {
         if matches!(input, Input::Pointer(pointer) if pointer == PointerInput::cancel_every()) {
             self.blur(components);
             self.modifiers = Modifiers::default();
+            for component in components {
+                component.cancel_pointer();
+            }
+            return None;
         }
         if let Input::ModifiersChanged(modifiers) = input {
             self.modifiers = modifiers;
@@ -152,6 +156,11 @@ impl Router {
             if outcome == Outcome::IGNORED && !target.blocks {
                 continue;
             }
+            let outcome = if target.shields && outcome == Outcome::IGNORED {
+                Outcome::captured()
+            } else {
+                outcome
+            };
             let result = emission(component.event_path().to_owned(), child, outcome);
             self.focus_on_press(components, input, std::slice::from_ref(target));
             return result;
