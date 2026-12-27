@@ -20,7 +20,7 @@ impl Control {
             .step_by(2)
             .map(|&host| Attack {
                 host,
-                consumed: host,
+                consumed: Some(host),
                 source: host as u64,
             })
             .collect();
@@ -54,7 +54,7 @@ impl Control {
 
     fn render(&mut self, delay: usize) {
         for attack in self.attacks.clone() {
-            let at = attack.consumed as usize + delay;
+            let at = attack.consumed.expect("control position") as usize + delay;
             match self.profile {
                 Percussion::Kick => self.strike(at, 75.0, 0.3),
                 Percussion::Backbeat => {
@@ -156,7 +156,7 @@ fn real_music_phase_local_backbeat_drift() {
     reference.render(0);
     let mut twin = Control::new(48_000, Percussion::Backbeat, 48);
     for a in &mut twin.attacks[8..16] {
-        a.consumed += 576;
+        a.consumed = Some(a.host + 576);
     }
     twin.render(0);
     let report = reference.check(&twin);
@@ -183,4 +183,40 @@ fn real_music_phase_marker_one_frame() {
     };
     assert!(failures(0).is_empty());
     assert!(!failures(1).is_empty());
+}
+
+#[kithara::test(native)]
+fn real_music_phase_preserves_frame_bounds_and_conflicts() {
+    let mut reference = Control::new(48000, Percussion::Kick, 16);
+    reference.render(0);
+    for delay in [360, 361] {
+        let mut twin = Control::new(48000, Percussion::Kick, 16);
+        twin.render(delay);
+        let report = reference.check(&twin);
+        assert_eq!(report.windows[0].sides[1].offsets, vec![delay as i64; 8]);
+        assert_eq!(report.complete, delay == 360);
+    }
+    let mut conflict = Control::new(48000, Percussion::Kick, 16);
+    conflict.render(0);
+    conflict.render(960);
+    assert!(!reference.check(&conflict).complete);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_retains_missing_evidence() {
+    let mut track = Control::new(48000, Percussion::Kick, 32);
+    track.render(0);
+    track.beats.truncate(17);
+    let report = track.check(&track);
+    assert!(!report.complete);
+    assert_eq!(report.windows[1].frames, 384000..768000);
+    assert!(matches!(
+        report.windows[1].verdict,
+        Verdict::Indeterminate(_)
+    ));
+    track.attacks[0].consumed = None;
+    assert!(matches!(
+        track.check(&track).windows[0].verdict,
+        Verdict::Indeterminate(_)
+    ));
 }

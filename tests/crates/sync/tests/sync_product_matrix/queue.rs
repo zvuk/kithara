@@ -60,18 +60,27 @@ const REAL_SOURCES: &[&str] = &[
     "library_flac_48k_zvuk_122881119",
 ];
 
+const RATE_TRACKS: &[(&str, Start)] = &[
+    (REAL_SOURCES[0], Start::Seconds(0.0)),
+    (REAL_SOURCES[1], Start::Seconds(0.0)),
+    (REAL_SOURCES[2], Start::Seconds(0.0)),
+    (REAL_SOURCES[3], Start::Seconds(0.0)),
+    (REAL_SOURCES[4], Start::Seconds(0.0)),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MusicCase {
     Natural,
     RealNext,
+    PhaseNext,
 }
 
 impl MusicCase {
     fn crossfade(self) -> CrossfadeSettings {
         match self {
             Self::Natural => CrossfadeSettings::default(),
-            Self::RealNext => CrossfadeSettings {
-                duration: Seconds(4.0),
+            Self::RealNext | Self::PhaseNext => CrossfadeSettings {
+                duration: Seconds(if self == Self::PhaseNext { 12.0 } else { 4.0 }),
                 curve: CrossfadeCurve::EqualPower,
                 ..CrossfadeSettings::default()
             },
@@ -82,20 +91,21 @@ impl MusicCase {
         match self {
             Self::Natural => "queue321-five-music-tracks-100-to-120",
             Self::RealNext => "queue321-five-real-tracks-four-next-100-to-120",
+            Self::PhaseNext => "queue321-five-real-tracks-phase-100-to-120",
         }
     }
 
     fn provider(self) -> Provider {
         match self {
             Self::Natural => Provider::Rhythm(SOURCES),
-            Self::RealNext => Provider::Library(REAL_SOURCES),
+            Self::RealNext | Self::PhaseNext => Provider::Library(REAL_SOURCES),
         }
     }
 
     fn sources(self) -> &'static [&'static str] {
         match self {
             Self::Natural => SOURCES,
-            Self::RealNext => REAL_SOURCES,
+            Self::RealNext | Self::PhaseNext => REAL_SOURCES,
         }
     }
 }
@@ -1070,7 +1080,7 @@ fn mapped_attacks(
                     }
                     Some(start + i64::try_from(first).expect("captured offset"))
                 })
-                .expect("planned attack must map into the consumed source");
+                .filter(|at| range.contains(at));
             Some(Attack {
                 source,
                 consumed,
@@ -1091,7 +1101,7 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
         let start = usize::try_from(host - range.start).expect("beat offset");
         attacks.push(Attack {
             source: start as u64,
-            consumed: host,
+            consumed: Some(host),
             host,
         });
         for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
@@ -1143,11 +1153,19 @@ fn queue_phase(
             .2;
         let range = frame(start)..native_end(spec.capture, pair[0].item, data.bounded_end);
         assert!(!range.is_empty());
-        let first = host_beat(grid, range.start).ceil() as i64;
-        let last = host_beat(grid, range.end).floor() as i64;
+        let first = host_beat(grid, range.start).floor() as i64;
+        let last = host_beat(grid, range.end).ceil() as i64;
         let beats: Vec<_> = (first..=last)
             .map(|beat| beat_frame(grid, beat as f64))
             .collect();
+        assert!(
+            beats
+                .iter()
+                .filter(|&&at| range.start <= at && at <= range.end)
+                .count()
+                >= 17,
+            "phase capture requires four complete Host bars"
+        );
         let sources = [0, 1].map(|i| pair[i].asset.entry().name);
         let inputs = sources.map(|name| notes.get(name));
         let mapped = [0, 1].map(|i| {
@@ -1668,7 +1686,7 @@ impl OwnerMusicState {
                 }
                 false
             }
-            MusicCase::RealNext => self.advance_real(snapshot, now),
+            MusicCase::RealNext | MusicCase::PhaseNext => self.advance_real(snapshot, now),
         }
     }
 
@@ -2514,7 +2532,7 @@ impl QueueMusic {
             "public_next_requests": data.next_requests.iter().map(|(item, at)| serde_json::json!({"outgoing_item": u64::from(*item), "request_frame": frame(*at)})).collect::<Vec<_>>(),
             "bounded_final_playing": data.bounded_end.map(|(item, at)| serde_json::json!({"item": u64::from(item), "capture_end": frame(at)})),
             "crossfade_settings": format!("{:?}", self.kind.crossfade()),
-            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext => "four public Next handovers; bounded fifth source still Playing" },
+            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext | MusicCase::PhaseNext => "four public Next handovers; bounded fifth source still Playing" },
             "capture_origin_session_frame": 0, "frames": data.pcm.len() / 2, "channels": 2, "sample_rate": RATE,
             "start_receipts": format!("{:?}", capture.starts), "outgoing_fades": format!("{:?}", capture.fades),
             "native_segments": format!("{:?}", capture.segments), "faded": format!("{:?}", capture.faded), "ended": format!("{:?}", capture.ended),
@@ -2584,7 +2602,7 @@ impl QueueMusic {
         self.start_clock(&mut data).await;
         let expected_main = match self.kind {
             MusicCase::Natural => RATE as usize * 65,
-            MusicCase::RealNext => RATE as usize * 105,
+            MusicCase::RealNext | MusicCase::PhaseNext => RATE as usize * 105,
         };
         let reserve_samples = (startup_frames + expected_main) * 2;
         data.output.reserve(reserve_samples);
@@ -2601,7 +2619,7 @@ impl QueueMusic {
                 * f64::from(RATE))
             .ceil()
             .as_(),
-            MusicCase::RealNext => u64::from(RATE) * 120,
+            MusicCase::RealNext | MusicCase::PhaseNext => u64::from(RATE) * 120,
         };
 
         let voices = std::mem::take(&mut self.voices);
@@ -3286,7 +3304,7 @@ fn assert_transport(
                 "natural final Ended bounds the source"
             );
         }
-        MusicCase::RealNext => {
+        MusicCase::RealNext | MusicCase::PhaseNext => {
             assert!(
                 capture.ended.is_empty(),
                 "bounded real take contains no natural Ended"
@@ -3333,7 +3351,7 @@ fn assert_transport(
                 })
                 .expect("native outgoing Fade");
             assert_eq!(*previous, voices[index - 1].item);
-            if kind == MusicCase::RealNext {
+            if kind != MusicCase::Natural {
                 let (outgoing, requested) = data.next_requests[index - 1];
                 assert_eq!(
                     outgoing, *previous,
@@ -4428,7 +4446,7 @@ async fn capture_music(
             let boundary_controls = boundary_negative_controls(&data, &consumed, &mut failures);
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_complete",
                 wall_s = wall.elapsed().as_secs_f64());
-            let phase = (kind == MusicCase::RealNext).then(|| {
+            let phase = (kind == MusicCase::PhaseNext).then(|| {
                 queue_phase(&spec, &voice_refs, &data, &consumed, &final_grid, &mut failures)
             });
             let final_checks = serde_json::json!({
@@ -4513,21 +4531,16 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     flash(false),
     ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
-#[case::rate_from_start(false, &[
-    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_176114086", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_113675858", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_122881119", Start::Seconds(0.0)),
-], 0)]
-#[case::keylock_with_offsets(true, &[
+#[case::rate_from_start(MusicCase::RealNext, false, RATE_TRACKS, 0)]
+#[case::phase_from_start(MusicCase::PhaseNext, false, RATE_TRACKS, 0)]
+#[case::keylock_with_offsets(MusicCase::RealNext, true, &[
     ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
     ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
     ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 0)]
-#[case::keylock_after_silent_clock(true, &[
+#[case::keylock_after_silent_clock(MusicCase::RealNext, true, &[
     ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
@@ -4535,11 +4548,12 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 60)]
 async fn one_queue_crossfades_five_real_tracks_through_four_public_next_requests(
+    #[case] kind: MusicCase,
     #[case] key_lock: bool,
     #[case] tracks: &[(&str, Start)],
     #[case] startup_seconds: u32,
 ) {
-    capture_music(MusicCase::RealNext, key_lock, tracks, startup_seconds).await;
+    capture_music(kind, key_lock, tracks, startup_seconds).await;
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]

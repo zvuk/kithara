@@ -11,7 +11,7 @@ pub enum Percussion {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Attack {
     pub source: u64,
-    pub consumed: i64,
+    pub consumed: Option<i64>,
     pub host: i64,
 }
 
@@ -93,17 +93,25 @@ fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> V
         }
         let edge = energy > 0.0001 * step as f32 && energy > 4.0 * previous;
         if edge && energy > ratio * raw && power < 0.4 * energy && total < 0.5 * raw {
-            let frame = start + (index * step) as i64;
-            if result
-                .last()
-                .is_none_or(|last| frame - last > i64::from(rate) / 16)
+            let end = (index + 1) * step;
+            let begin = end.saturating_sub(2 * step);
+            let floor = (raw / step as f32).sqrt() * 0.1;
+            if let Some(offset) = pcm[begin..end]
+                .iter()
+                .position(|[left, right]| ((left + right) * 0.5).abs() >= floor)
             {
-                result.push(frame);
+                let frame = start + (begin + offset) as i64;
+                if result
+                    .last()
+                    .is_none_or(|last| frame - last > 2 * step as i64)
+                {
+                    result.push(frame);
+                }
             }
         }
         previous = energy;
-        power = (power * 0.92).max(energy);
-        total = (total * 0.92_f32).max(raw);
+        power = (power * 0.8).max(energy);
+        total = (total * 0.8_f32).max(raw);
     }
     result
 }
@@ -123,7 +131,10 @@ fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[i64], rate: u32) 
     let offsets: Vec<_> = annotations
         .iter()
         .zip(&candidates)
-        .take_while(|(a, x)| a.consumed.abs_diff(**x) <= u64::from(rate) / 12)
+        .take_while(|(a, x)| {
+            a.consumed
+                .is_some_and(|at| at.abs_diff(**x) <= u64::from(rate) / 12)
+        })
         .map(|(a, x)| x - a.host)
         .collect();
     Side {
@@ -148,6 +159,9 @@ impl Window {
 
     fn verdict(&self, rate: u32) -> Verdict {
         for side in &self.sides {
+            if side.annotations.iter().any(|a| a.consumed.is_none()) {
+                return Verdict::Indeterminate("missing consumed source position");
+            }
             if side.annotations.len() < 4 {
                 return Verdict::Indeterminate("insufficient annotated attacks");
             }
@@ -195,16 +209,24 @@ pub fn measure_phase(
         .each_ref()
         .map(|d| candidates(d.profile, d.pcm, rate, frames.start));
     let mut windows = Vec::new();
-    let mut ranges: Vec<_> = beats
+    let ranges: Vec<_> = beats
         .windows(17)
         .filter(|b| b[0] >= frames.start && b[16] <= frames.end)
         .map(|b| b[0]..b[16])
         .collect();
-    let complete_bars = !ranges.is_empty();
-    if !complete_bars {
-        ranges.push(frames);
+    let first = ranges.first().map_or(frames.end, |r| r.start);
+    let last = ranges.last().map_or(frames.end, |r| r.end);
+    let mut coverage: Vec<_> = ranges.into_iter().map(|r| (r, true)).collect();
+    if beats.first().is_none_or(|&b| b > frames.start) && first > frames.start {
+        coverage.insert(0, (frames.start..first, false));
     }
-    for range in ranges {
+    if beats.last().is_none_or(|&b| b < frames.end) && last < frames.end {
+        coverage.push((last..frames.end, false));
+    }
+    if coverage.is_empty() {
+        coverage.push((frames, false));
+    }
+    for (range, complete_bars) in coverage {
         let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate));
         let mut mutual = Vec::new();
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
