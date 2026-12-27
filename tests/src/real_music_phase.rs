@@ -82,7 +82,8 @@ fn bandpass(rate: u32, center: f32) -> impl FnMut(f32) -> f32 {
     }
 }
 
-const MIN_LEVEL: f32 = 0.01;
+const RATIO: f64 = 0.1;
+const CONTRAST: f64 = 1.5;
 
 impl Percussion {
     fn bands(self) -> &'static [f32] {
@@ -92,12 +93,10 @@ impl Percussion {
         }
     }
 
-    fn envelope(self, block: &[f32], basis: &[[f32; 4]]) -> f32 {
-        if block.iter().all(|&x| x == 0.0) {
-            return 0.0;
-        }
+    fn present(self, block: &[f32], basis: &[[f32; 4]]) -> bool {
         let n = block.len() as f32;
-        match self {
+        let energy = block.iter().map(|x| x * x).sum::<f32>();
+        let amplitude = match self {
             Self::Kick => block.iter().sum::<f32>().abs() / n,
             Self::Backbeat => {
                 let mut bins = [0.0; 4];
@@ -108,38 +107,16 @@ impl Percussion {
                 }
                 let body = bins[0].hypot(bins[1]);
                 let crack = bins[2].hypot(bins[3]);
-                let amplitude = 2.0 * body.min(crack) / n;
-                let energy = block.iter().map(|x| x * x).sum::<f32>();
-                if amplitude * amplitude * n > 0.1 * energy {
-                    amplitude
-                } else {
-                    0.0
-                }
+                2.0 * body.min(crack) / n
             }
-        }
-    }
-
-    fn sustained(self, before: &[f32], onset: &[f32], basis: &[[f32; 4]]) -> bool {
-        match self {
-            Self::Kick => {
-                let mut energy = 0.0;
-                for &sample in onset {
-                    if sample.abs() < MIN_LEVEL {
-                        return false;
-                    }
-                    energy += sample * sample;
-                }
-                let prior = before.iter().map(|x| x * x).sum::<f32>();
-                energy > 1.5 * prior
-            }
-            Self::Backbeat => self.envelope(onset, basis) >= MIN_LEVEL,
-        }
+        };
+        amplitude * amplitude * n > 0.1 * energy
     }
 }
 
-fn transient_band(pcm: &[[f32; 2]], step: usize) -> Vec<f32> {
+fn transient_band(pcm: &[[f32; 2]]) -> Vec<f32> {
     let limit = pcm.len() + 4;
-    let mut band = vec![0.0; limit + step];
+    let mut band = vec![0.0; limit + 8];
     let tail = pcm.last().copied().unwrap_or_default();
     for (i, &frame) in pcm.iter().chain(std::iter::repeat_n(&tail, 4)).enumerate() {
         let sample = mono(frame) / 256.0;
@@ -158,56 +135,146 @@ fn transient_band(pcm: &[[f32; 2]], step: usize) -> Vec<f32> {
             *j += sample;
         }
     }
-    let last = band[limit - 1];
-    band[limit..].fill(last);
+
     band
 }
 
-fn attack_frame(
-    profile: Percussion,
-    band: &[f32],
-    from: usize,
-    end: usize,
-    basis: &[[f32; 4]],
-) -> Option<usize> {
-    let step = basis.len();
-    let sum = |part: &[f32]| part.iter().map(|&x| f64::from(x)).sum::<f64>();
-    let mut left = sum(&band[from.saturating_sub(step)..from]);
-    let mut right = sum(&band[from..from + step]);
-    let mut contrast = |i: usize| match profile {
-        Percussion::Kick => {
-            let value = (right.abs() - left * right.signum()) as f32;
-            if i + step < band.len() {
-                let entering = f64::from(band[i]);
-                left += entering - i.checked_sub(step).map_or(0.0, |j| f64::from(band[j]));
-                right += f64::from(band[i + step]) - entering;
+struct Segment {
+    frames: Range<usize>,
+    noise: f64,
+}
+
+fn segments(pcm: &[[f32; 2]], step: usize) -> Vec<Segment> {
+    let energy = |[l, r]: [f32; 2]| (f64::from(l).powi(2) + f64::from(r).powi(2)) * 0.5;
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut noise = 0.0;
+    let mut previous = 0.0;
+    let mut current = 0.0;
+    let mut zeros = 0;
+    for (i, &frame) in pcm.iter().enumerate() {
+        let power = energy(frame);
+        zeros = if power == 0.0 { zeros + 1 } else { 0 };
+        current += power;
+        if i >= step {
+            let passed = energy(pcm[i - step]);
+            current -= passed;
+            previous += passed;
+        }
+        if i >= 2 * step {
+            previous -= energy(pcm[i - 2 * step]);
+        }
+        if zeros >= step {
+            current = 0.0;
+            if zeros >= 2 * step {
+                previous = 0.0;
             }
-            value
         }
-        Percussion::Backbeat => {
-            let level = |block: &[f32]| profile.envelope(block, basis) * block.len() as f32;
-            level(&band[i..i + step]) - level(&band[i.saturating_sub(step)..i])
-        }
-    };
-    let mut previous = contrast(from);
-    let mut change = 0.0;
-    let mut strongest = 0.0;
-    let mut at = None;
-    for i in from..end {
-        let current = contrast(i + 1);
-        let slope = previous - current;
-        let edge = slope - change;
-        if edge > strongest
-            && previous > 0.0
-            && profile.sustained(&band[i.saturating_sub(step)..i], &band[i..i + step], basis)
+        if i + 1 < step
+            || (zeros < step
+                && (previous <= 0.0 || current * step as f64 > RATIO * RATIO * previous))
         {
-            at = Some(i);
-            strongest = edge;
+            continue;
         }
-        change = slope;
-        previous = current;
+        let end = i + 1 - step;
+        if end > start {
+            result.push(Segment {
+                frames: start..end,
+                noise,
+            });
+        }
+        start = i + 1;
+        noise = (current.max(0.0) / step as f64).sqrt();
     }
-    at
+    if start < pcm.len() {
+        result.push(Segment {
+            frames: start..pcm.len(),
+            noise,
+        });
+    }
+    result
+}
+
+fn rms(block: &[f32]) -> f64 {
+    (block.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / block.len() as f64).sqrt()
+}
+
+fn attack_frame(
+    pcm: &[[f32; 2]],
+    crest: Range<usize>,
+    peak: f64,
+    noise: f64,
+    step: usize,
+) -> Option<usize> {
+    let level = |i: usize| f64::from(mono(pcm[i]).abs());
+    let rise = RATIO * (peak - noise);
+    let quiet = noise + rise / (step as f64).sqrt();
+    let high = noise + 2.0 * rise;
+    let last = crest.rev().find(|&i| level(i) >= high)?;
+    let mut first = last.saturating_sub(7 * step);
+    let mut run = 0;
+    for i in (first..last).rev() {
+        run = if level(i) <= quiet { run + 1 } else { 0 };
+        if run == 4 {
+            first = i + 4;
+            break;
+        }
+    }
+    let a = (first..=last).find(|&i| level(i) >= noise + rise)?;
+    let b = (a..=last).find(|&i| level(i) >= high)?;
+    let at = if a == b {
+        a
+    } else {
+        let lead = ((b - a) as f64 * (level(a) - noise) / (level(b) - level(a))).round() as usize;
+        let baseline = (first.saturating_sub(4)..first)
+            .rev()
+            .find(|&i| level(i) <= noise)
+            .unwrap_or_else(|| first.saturating_sub(1));
+        a.saturating_sub(lead).max(baseline)
+    };
+    let mut run = 0;
+    for i in a..(at + step).min(pcm.len()) {
+        run = if level(i) <= quiet { run + 1 } else { 0 };
+        if run == 4 {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+fn corroborated(
+    profile: Percussion,
+    attack: &[f32],
+    basis: &[[f32; 4]],
+    noise: f64,
+) -> Option<f64> {
+    let mut blocks = attack.chunks_exact(basis.len());
+    let first = blocks.next()?;
+    let second = blocks.next()?;
+    let third = blocks.next()?;
+    let present = |block| profile.present(block, basis);
+    let mut sustain = rms(third);
+    let mut supported = present(third);
+    for block in blocks {
+        sustain = sustain.max(rms(block));
+        supported |= present(block);
+    }
+    let valid = match profile {
+        Percussion::Kick => {
+            [first, second, third]
+                .into_iter()
+                .filter(|b| present(b))
+                .count()
+                >= 2
+        }
+        Percussion::Backbeat => present(first) && present(second) && supported,
+    };
+    let a = rms(first);
+    let b = rms(second);
+    let peak = a.max(b).max(sustain);
+    let threshold = noise + RATIO * (peak - noise);
+    (valid && peak * peak > CONTRAST * noise * noise && a.min(b).min(sustain) >= threshold)
+        .then_some(peak)
 }
 
 struct Evidence {
@@ -225,13 +292,13 @@ fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
         let mut mid = bandpass(rate, center);
         let mut side = bandpass(rate, center);
         for (i, block) in deck.pcm.chunks(step).enumerate() {
-            let difference: f32 = block
-                .iter()
-                .map(|&[left, right]| {
-                    side((left - right) * 0.5).powi(2) - mid((left + right) * 0.5).powi(2)
-                })
-                .sum();
-            if difference > 0.0001 * block.len() as f32 {
+            let mut sum = 0.0;
+            let mut difference = 0.0;
+            for &[left, right] in block {
+                sum += mid((left + right) * 0.5).powi(2);
+                difference += side((left - right) * 0.5).powi(2);
+            }
+            if difference > sum {
                 inverted.push(start + (i * step) as i64);
             }
         }
@@ -249,68 +316,66 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
             [s, c, s3, c3]
         })
         .collect();
-    let filtered = transient_band(deck.pcm, step);
+    let filtered = transient_band(deck.pcm);
     let band = &filtered[4..4 + deck.pcm.len()];
     let mut edges = Vec::new();
-    let mut next = 0;
-    let mut threshold = 0.0_f32;
-    let release = 0.5_f32.powf(1.0 / 12.0);
-    let quiet_floor = MIN_LEVEL / (step as f32).sqrt();
-    let mut quiet = 0;
-    let mut segment = 0;
-    for (i, block) in band.chunks(step).enumerate() {
-        for (j, sample) in block.iter().enumerate() {
-            if sample.abs() < quiet_floor {
-                quiet += 1;
-            } else {
-                if quiet >= step {
-                    segment = i * step + j;
-                    next = 0;
-                    threshold = 0.0;
-                }
-                quiet = 0;
+    for segment in segments(deck.pcm, step) {
+        let end = segment.frames.end;
+        let levels: Vec<_> = band[segment.frames.clone()].chunks(step).map(rms).collect();
+        let mut accepted: Option<(usize, f64)> = None;
+        for (i, &peak) in levels.iter().enumerate() {
+            if peak <= 0.0
+                || (i > 0 && levels[i - 1] >= peak)
+                || levels.get(i + 1).is_some_and(|&next| next > peak)
+            {
+                continue;
             }
-        }
-        if quiet >= block.len() {
-            continue;
-        }
-        threshold *= release;
-        if i < next || deck.profile.envelope(block, &basis) < threshold.max(MIN_LEVEL) {
-            continue;
-        }
-        let from = (i.saturating_sub(1) * step).max(segment);
-        let end = ((i + 2) * step).min(band.len());
-        let Some(at) = attack_frame(deck.profile, &filtered[4..], from, end, &basis) else {
-            if i * step + 7 * step > band.len() {
-                edges.push((None, start + (i * step) as i64));
+            let mut history = [segment.noise; 7];
+            let past = &levels[i.saturating_sub(7)..i];
+            history[..past.len()].copy_from_slice(past);
+            history.sort_unstable_by(f64::total_cmp);
+            let noise = history[3];
+            if peak * peak <= CONTRAST * noise * noise {
+                continue;
             }
-            continue;
-        };
-        let edge = start + at as i64;
-        let Some(attack) = band.get(at..at + 7 * step) else {
-            edges.push((None, edge));
-            break;
-        };
-        let mut levels = attack
-            .chunks_exact(step)
-            .map(|block| deck.profile.envelope(block, &basis));
-        let onset = levels.next().expect("seven attack blocks");
-        let body = levels.next().expect("second attack block");
-        let sustain = levels.fold(0.0, f32::max);
-        if onset.min(body).min(sustain) < MIN_LEVEL || onset.min(body) < 0.1 * sustain {
-            continue;
+            let from = segment.frames.start + i * step;
+            let Some(at) = attack_frame(deck.pcm, from..(from + step).min(end), peak, noise, step)
+            else {
+                continue;
+            };
+            if accepted.is_some_and(|(last, _)| at < last + 7 * step) {
+                continue;
+            }
+            let edge = start + at as i64;
+            if at + 7 * step > band.len() {
+                edges.push((None, edge));
+                break;
+            }
+            let Some(strength) = corroborated(
+                deck.profile,
+                &band[at..end.min(at + 7 * step)],
+                &basis,
+                noise,
+            ) else {
+                continue;
+            };
+            if let Some((last, prior)) = accepted
+                && strength
+                    < CONTRAST * prior * (-(at.abs_diff(last) as f64) / (12 * step) as f64).exp2()
+            {
+                continue;
+            }
+            accepted = Some((at, strength));
+            let mut owners = deck.attacks.iter().filter(|a| {
+                a.consumed
+                    .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
+            });
+            let owner = owners
+                .next()
+                .filter(|_| owners.next().is_none())
+                .map(|a| a.host);
+            edges.push((owner, edge));
         }
-        next = at / step + 7;
-        threshold = 1.5 * onset.max(body).max(sustain);
-        let mut owners = deck.attacks.iter().filter(|a| {
-            a.consumed
-                .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
-        });
-        let owner = owners
-            .next()
-            .filter(|_| owners.next().is_none())
-            .map(|a| a.host);
-        edges.push((owner, edge));
     }
     Evidence {
         edges,
