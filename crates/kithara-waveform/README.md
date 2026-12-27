@@ -82,7 +82,9 @@ frames and each body spans 3072 frames. Capture is off by default.
 
 `spectrogram(columns, extent)` folds window cells by maximum to fit the column
 limit. It returns `None` when capture is off. A known frame extent keeps gaps
-in place.
+in place. A folded column stays zero until all its windows are covered.
+The pass keeps incomplete windows in the caller's pool until reduction.
+Pool exhaustion returns an error.
 
 Each column has 108 semitone rows from C1 through B9. Use
 `Spectrogram::row_hz` for the centre frequency. Rows above Nyquist are zero.
@@ -92,4 +94,4 @@ reliably separate pitches.
 A cell maps -96 through 0 dBFS linearly to 0 through 255. A full-scale sine
 at the row centre sets the reference. Other windows cannot change the scale.
 The model and its versioned column-major codec work without `dsp`. The new
-waveform resume header rejects older records. Start a new pass on a version error.
+waveform resume trailer rejects older records. Start a new pass on a version error.

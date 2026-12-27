@@ -117,7 +117,7 @@ fn spectrogram_shuffled_resume(spectrogram_passage: Vec<f32>) {
 #[kithara::test]
 fn spectrogram_legacy_resume_version() {
     assert!(matches!(
-        WaveformResume::decode(&mut Reader::new(&[0; 16])),
+        WaveformResume::decode(&mut Reader::new(&[0; 24])),
         Err(BlobError::Version { .. })
     ));
 }
@@ -194,4 +194,75 @@ fn spectrogram_tail_excludes_later_samples_and_ultrasonic_rows(spectrogram_octav
     pass.push(&region, &tone[800..900], 1, 800)
         .expect("later range");
     assert_eq!(view(&mut pass, 750), first);
+}
+
+#[kithara::test]
+fn spectrogram_energy_record_keeps_window_offsets() {
+    let region = pools();
+    let mut pass =
+        WaveformAnalyzer::power_only(44_100, AnalysisParams::default(), &region).expect("setup");
+    pass.push(&region, &[0.0; 4096], 1, 0).expect("one window");
+    let mut bytes = Vec::new();
+    pass.write_resume(&mut bytes);
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(reader.read_u64().expect("count"), 1);
+    assert_eq!(reader.read_u64().expect("index"), 0);
+    assert!(!reader.read_bool().expect("power only"));
+    assert_eq!(reader.read_u64().expect("partials"), 1);
+    assert_eq!(reader.read_u64().expect("partial index"), 2);
+}
+
+#[kithara::test]
+fn spectrogram_short_track_preserves_first_body() {
+    let mut pcm = [0.0; 3500];
+    pcm[1024] = 1.0;
+    let image = whole(&pcm);
+    assert_eq!(image.columns(), 2);
+    assert!(
+        image.cells()[..Spectrogram::ROWS]
+            .iter()
+            .any(|cell| *cell > 0)
+    );
+    assert!(
+        image.cells()[Spectrogram::ROWS..]
+            .iter()
+            .all(|cell| *cell == 0)
+    );
+}
+
+#[kithara::test]
+fn spectrogram_fold_waits_for_every_window(spectrogram_passage: Vec<f32>) {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let half = spectrogram_passage.len() / 2;
+    let folded = |pass: &mut WaveformAnalyzer| {
+        pass.spectrogram(1, Some(24_576))
+            .expect("fixed extent")
+            .expect("enabled")
+    };
+    pass.push(&region, &spectrogram_passage[..half], 1, 0)
+        .expect("quiet");
+    assert!(folded(&mut pass).cells().iter().all(|cell| *cell == 0));
+    pass.push(&region, &spectrogram_passage[half..], 1, half as u64)
+        .expect("loud");
+    assert_eq!(folded(&mut pass).cells()[45], 255);
+}
+
+#[kithara::test]
+fn spectrogram_sparse_ranges_survive_peak_eviction_limit() {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let mut pcm = vec![0.0; 3072 * 257];
+    pcm[1024] = 1.0;
+    for at in (1024..pcm.len()).step_by(3072) {
+        pass.push(&region, &pcm[at..=at], 1, at as u64)
+            .expect("single frame");
+    }
+    let mut start = 0;
+    for at in (1024..pcm.len()).step_by(3072).chain([pcm.len()]) {
+        pass.push(&region, &pcm[start..at], 1, start as u64)
+            .expect("gap");
+        start = at + 1;
+    }
+    assert!(view(&mut pass, pcm.len()) == whole(&pcm));
 }

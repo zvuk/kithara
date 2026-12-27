@@ -9,7 +9,7 @@ use tracing::debug;
 use super::{
     WaveformAnalyzer,
     power::PowerSink,
-    waveform::{Partial, body},
+    waveform::{Partial, body, window_index},
 };
 use crate::{AnalyzerError, consts, resume::ReducedWindow};
 
@@ -26,6 +26,25 @@ impl WaveformAnalyzer {
             .checked_add(1)
             .and_then(|count| count.checked_mul(consts::COLUMNS as u64))
             .ok_or_else(|| FilterError::Shape.into())
+    }
+
+    pub(super) fn covered_prefix(
+        &self,
+        index: u64,
+        extent: u64,
+    ) -> Result<Option<usize>, AnalyzerError> {
+        let Some(held) = self.partial.get(&index) else {
+            return Ok(None);
+        };
+        let start = index.saturating_mul(self.hop());
+        if extent <= start
+            || extent > start.saturating_add(self.size())
+            || !held.written.covers(&(start..extent))
+        {
+            return Ok(None);
+        }
+        let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
+        Ok(Some(frames))
     }
 
     pub(super) fn evict_overflow(&mut self) {
@@ -192,16 +211,10 @@ impl WaveformAnalyzer {
             return Ok(None);
         };
         let body = (extent - 1) / (self.hop() * 3);
-        let index = if body == 0 { 0 } else { body * 3 - 1 };
-        let Some(held) = self.partial.get(&index) else {
-            return Ok(None);
-        };
-        let start = index.saturating_mul(self.hop());
-        if !held.written.covers(&(start..extent)) {
-            return Ok(None);
-        }
-        let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
-        Ok(Some((index, frames)))
+        let index = window_index(body);
+        Ok(self
+            .covered_prefix(index, extent)?
+            .map(|frames| (index, frames)))
     }
 
     pub(super) fn window_covered(

@@ -31,12 +31,7 @@ impl WaveformResume {
     /// Returns [`BlobError::Version`] for an old header or [`BlobError::Corrupt`]
     /// for truncated or contradictory data.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
-        let capture = reader.read_header(crate::consts::RESUME_MAGIC, 1)? != 0;
-        let count = reader.read_count(if capture {
-            9 + crate::Spectrogram::ROWS
-        } else {
-            9
-        })?;
+        let count = reader.read_count(9)?;
         let columns = Self::decode_columns(reader, count)?;
         let partial_count = reader.read_count(32)?;
         let mut partials: Vec<WaveformPartialResume> =
@@ -48,12 +43,19 @@ impl WaveformResume {
             partials.push(WaveformPartialResume::decode(reader, index)?);
         }
         let opened = reader.read_u64()?;
-        let rows = if capture {
-            let mut rows: Vec<Levels> = Vec::with_capacity(Reader::capacity_for(count));
-            for _ in 0..count {
-                rows.push(reader.read_array()?);
-            }
-            Some(rows)
+        if reader.remaining() == 0 {
+            return Err(BlobError::Version {
+                found: 0,
+                expected: 1,
+            });
+        }
+        let rows = if reader.read_header(crate::consts::RESUME_MAGIC, 1)? != 0 {
+            let bytes = reader.read_slice(
+                count
+                    .checked_mul(crate::Spectrogram::ROWS)
+                    .ok_or(BlobError::Corrupt)?,
+            )?;
+            Some(bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec())
         } else {
             None
         };

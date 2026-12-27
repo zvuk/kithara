@@ -7,7 +7,7 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
-use super::{WaveformAnalyzer, waveform::body};
+use super::{WaveformAnalyzer, waveform::window_index};
 use crate::{AnalyzerError, Spectrogram, resume::Levels};
 
 struct Triangle {
@@ -132,33 +132,48 @@ impl WaveformAnalyzer {
         let stride = total.div_ceil(ceiling.max(1)).max(1);
         let count =
             usize::try_from(total.div_ceil(stride).min(ceiling)).map_err(|_| FilterError::Shape)?;
-        let tail = self.tail_span(extent)?;
-        let Some(rows) = &mut self.rows else {
+        if self.rows.is_none() {
             return Ok(None);
-        };
+        }
         let mut cells = vec![0; count * Spectrogram::ROWS];
-        let tail = if let Some((index, frames)) = tail {
-            let held = self.partial.get(&index).ok_or(FilterError::Shape)?;
-            Some((index, rows.reduce(&held.samples[..frames * 2])?))
-        } else {
-            None
-        };
-        for (&index, levels) in rows
-            .windows
-            .iter()
-            .chain(tail.as_ref().map(|(index, levels)| (index, levels)))
+        for (column, target) in cells
+            .as_chunks_mut::<{ Spectrogram::ROWS }>()
+            .0
+            .iter_mut()
+            .enumerate()
         {
-            let position = body(index);
-            if position >= total || count == 0 {
-                break;
-            }
-            let col = usize::try_from(position / stride).map_err(|_| FilterError::Shape)?;
-            for (cell, level) in cells[col * Spectrogram::ROWS..].iter_mut().zip(levels) {
-                *cell = (*cell).max(*level);
+            let start = column as u64 * stride;
+            for position in start..total.min(start.saturating_add(stride)) {
+                let Some(levels) = self.window_levels(window_index(position), extent)? else {
+                    target.fill(0);
+                    break;
+                };
+                for (cell, level) in target.iter_mut().zip(levels) {
+                    *cell = (*cell).max(level);
+                }
             }
         }
         Spectrogram::try_from((count, cells))
             .map(Some)
             .map_err(|_| FilterError::Shape.into())
+    }
+
+    fn window_levels(
+        &mut self,
+        index: u64,
+        extent: Option<u64>,
+    ) -> Result<Option<Levels>, AnalyzerError> {
+        if let Some(levels) = self.rows.as_ref().and_then(|rows| rows.windows.get(&index)) {
+            return Ok(Some(*levels));
+        }
+        let Some(extent) = extent else {
+            return Ok(None);
+        };
+        let Some(frames) = self.covered_prefix(index, extent)? else {
+            return Ok(None);
+        };
+        let held = self.partial.get(&index).ok_or(FilterError::Shape)?;
+        let rows = self.rows.as_mut().ok_or(FilterError::Shape)?;
+        rows.reduce(&held.samples[..frames * 2]).map(Some)
     }
 }

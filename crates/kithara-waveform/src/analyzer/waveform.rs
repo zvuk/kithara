@@ -139,7 +139,9 @@ impl WaveformAnalyzer {
         for index in (first..=last).filter(|index| selected(*index)) {
             self.scatter(pools, index, pcm, channels, at, end)?;
             self.reduce_if_complete(index, &mut sink)?;
-            self.evict_overflow();
+            if self.rows.is_none() {
+                self.evict_overflow();
+            }
         }
         Ok(())
     }
@@ -176,7 +178,7 @@ impl WaveformAnalyzer {
         S: HasPool<f32>,
     {
         if resume.rows.is_some() != self.rows.is_some()
-            || resume.partials.len() > consts::MAX_PARTIAL
+            || (self.rows.is_none() && resume.partials.len() > consts::MAX_PARTIAL)
         {
             return Err(BlobError::Corrupt);
         }
@@ -316,7 +318,6 @@ impl WaveformAnalyzer {
 
     pub fn write_resume(&self, out: &mut Vec<u8>) {
         let mut writer = Writer::new(out);
-        writer.write_header(consts::RESUME_MAGIC, u16::from(self.rows.is_some()));
         writer.write_len(self.columns.len());
         for (index, columns) in &self.columns {
             writer.write_u64(*index);
@@ -335,12 +336,17 @@ impl WaveformAnalyzer {
             writer.write_u64(partial.seq);
         }
         writer.write_u64(self.opened);
+        writer.write_header(consts::RESUME_MAGIC, u16::from(self.rows.is_some()));
         if let Some(rows) = &self.rows {
             for levels in rows.windows.values() {
                 writer.write_bytes(levels);
             }
         }
     }
+}
+
+pub(super) const fn window_index(body: u64) -> u64 {
+    body.saturating_mul(3).saturating_sub(1)
 }
 
 pub(super) const fn selected(index: u64) -> bool {
