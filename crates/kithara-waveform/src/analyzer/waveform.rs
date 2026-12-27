@@ -22,6 +22,7 @@ pub(super) struct Partial {
 
 /// Position-addressed stereo peak analysis with independent pre-rolled windows.
 pub struct WaveformAnalyzer {
+    pub(super) rows: Option<Box<super::rows::Rows>>,
     pub(super) envelope: Envelope,
     pub(super) columns: BTreeMap<u64, Option<Box<Columns>>>,
     pub(super) capture_peaks: bool,
@@ -53,6 +54,17 @@ impl WaveformAnalyzer {
         }
         let envelope = Envelope::new(sample_rate, params, column_frames, pools)?;
         Ok(Self {
+            rows: params
+                .spectrogram()
+                .then(|| {
+                    super::rows::Rows::new(
+                        sample_rate,
+                        column_frames * consts::WINDOW_COLUMNS,
+                        pools,
+                    )
+                })
+                .transpose()?
+                .map(Box::new),
             envelope,
             column_frames,
             capture_peaks: true,
@@ -163,18 +175,12 @@ impl WaveformAnalyzer {
     where
         S: HasPool<f32>,
     {
-        if resume.partials.len() > consts::MAX_PARTIAL {
+        if resume.rows.is_some() != self.rows.is_some()
+            || resume.partials.len() > consts::MAX_PARTIAL
+        {
             return Err(BlobError::Corrupt);
         }
-        let mut columns = BTreeMap::new();
-        for (index, values) in resume.columns {
-            if values.is_some() != self.capture_peaks
-                || !self.window_covered(index, coverage, extent)
-                || columns.insert(index, values).is_some()
-            {
-                return Err(BlobError::Corrupt);
-            }
-        }
+        let columns = self.restore_columns(resume.columns, coverage, extent)?;
         let mut partial = BTreeMap::new();
         for held in resume.partials {
             if held.samples.len() != self.window_size() * 2
@@ -201,10 +207,31 @@ impl WaveformAnalyzer {
                 return Err(BlobError::Corrupt);
             }
         }
+        if let (Some(rows), Some(levels)) = (&mut self.rows, resume.rows) {
+            rows.windows = columns.keys().copied().zip(levels).collect();
+        }
         self.columns = columns;
         self.partial = partial;
         self.opened = resume.opened;
         Ok(())
+    }
+
+    fn restore_columns(
+        &self,
+        records: Vec<crate::resume::ReducedWindow>,
+        coverage: &RangeSet<u64>,
+        extent: Option<u64>,
+    ) -> Result<BTreeMap<u64, Option<Box<Columns>>>, BlobError> {
+        let mut columns = BTreeMap::new();
+        for (index, values) in records {
+            if values.is_some() != self.capture_peaks
+                || !self.window_covered(index, coverage, extent)
+                || columns.insert(index, values).is_some()
+            {
+                return Err(BlobError::Corrupt);
+            }
+        }
+        Ok(columns)
     }
 
     /// Folds absolute columns by peak, leaving the pass able to accept further
@@ -289,6 +316,7 @@ impl WaveformAnalyzer {
 
     pub fn write_resume(&self, out: &mut Vec<u8>) {
         let mut writer = Writer::new(out);
+        writer.write_header(consts::RESUME_MAGIC, u16::from(self.rows.is_some()));
         writer.write_len(self.columns.len());
         for (index, columns) in &self.columns {
             writer.write_u64(*index);
@@ -307,6 +335,11 @@ impl WaveformAnalyzer {
             writer.write_u64(partial.seq);
         }
         writer.write_u64(self.opened);
+        if let Some(rows) = &self.rows {
+            for levels in rows.windows.values() {
+                writer.write_bytes(levels);
+            }
+        }
     }
 }
 
@@ -394,6 +427,7 @@ mod tests {
 
         fn resume(&self) -> WaveformResume {
             WaveformResume {
+                rows: None,
                 columns: self
                     .analyzer
                     .columns

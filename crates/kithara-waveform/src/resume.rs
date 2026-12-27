@@ -1,6 +1,7 @@
 use kithara_blob::{BlobError, CoverageRead, Reader};
 use rangemap::RangeSet;
 
+pub(crate) type Levels = [u8; crate::Spectrogram::ROWS];
 pub(crate) type Columns = [[u8; 8]; crate::consts::COLUMNS];
 pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 
@@ -8,6 +9,7 @@ pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 /// the source ranges it already reduced. This is a checkpoint of the algorithm,
 /// not a waveform result: a served waveform never carries one.
 pub struct WaveformResume {
+    pub(crate) rows: Option<Vec<Levels>>,
     pub(crate) columns: Vec<ReducedWindow>,
     pub(crate) partials: Vec<WaveformPartialResume>,
     pub(crate) opened: u64,
@@ -26,10 +28,49 @@ impl WaveformResume {
     ///
     /// # Errors
     ///
-    /// Returns [`BlobError::Corrupt`] for a truncated section, an out-of-order index, or a partial that contradicts the
-    /// bands beside it.
+    /// Returns [`BlobError::Version`] for an old header or [`BlobError::Corrupt`]
+    /// for truncated or contradictory data.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
-        let count = reader.read_count(9)?;
+        let capture = reader.read_header(crate::consts::RESUME_MAGIC, 1)? != 0;
+        let count = reader.read_count(if capture {
+            9 + crate::Spectrogram::ROWS
+        } else {
+            9
+        })?;
+        let columns = Self::decode_columns(reader, count)?;
+        let partial_count = reader.read_count(32)?;
+        let mut partials: Vec<WaveformPartialResume> =
+            Vec::with_capacity(Reader::capacity_for(partial_count));
+        let mut previous = None;
+        for _ in 0..partial_count {
+            let index = reader.read_ordered(previous)?;
+            previous = Some(index);
+            partials.push(WaveformPartialResume::decode(reader, index)?);
+        }
+        let opened = reader.read_u64()?;
+        let rows = if capture {
+            let mut rows: Vec<Levels> = Vec::with_capacity(Reader::capacity_for(count));
+            for _ in 0..count {
+                rows.push(reader.read_array()?);
+            }
+            Some(rows)
+        } else {
+            None
+        };
+        let resume = Self {
+            rows,
+            columns,
+            partials,
+            opened,
+        };
+        resume.validate()?;
+        Ok(resume)
+    }
+
+    fn decode_columns(
+        reader: &mut Reader<'_>,
+        count: usize,
+    ) -> Result<Vec<ReducedWindow>, BlobError> {
         let mut columns: Vec<ReducedWindow> = Vec::with_capacity(Reader::capacity_for(count));
         let mut previous = None;
         for _ in 0..count {
@@ -47,26 +88,17 @@ impl WaveformResume {
             columns.push((index, values));
         }
 
-        let partial_count = reader.read_count(32)?;
-        let mut partials: Vec<WaveformPartialResume> =
-            Vec::with_capacity(Reader::capacity_for(partial_count));
-        previous = None;
-        for _ in 0..partial_count {
-            let index = reader.read_ordered(previous)?;
-            previous = Some(index);
-            partials.push(WaveformPartialResume::decode(reader, index)?);
-        }
-        let opened = reader.read_u64()?;
-        let resume = Self {
-            columns,
-            partials,
-            opened,
-        };
-        resume.validate()?;
-        Ok(resume)
+        Ok(columns)
     }
 
     fn validate(&self) -> Result<(), BlobError> {
+        if self
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.len() != self.columns.len())
+        {
+            return Err(BlobError::Corrupt);
+        }
         let mut partials = self.partials.iter();
         let mut partial = partials.next();
         for (index, _) in &self.columns {

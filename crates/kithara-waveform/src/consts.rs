@@ -1,5 +1,6 @@
 use crate::{band::Band, params::BandLayout};
 
+pub(crate) const RESUME_MAGIC: [u8; 4] = *b"WFR2";
 pub(crate) const BAND_GAIN: [f32; Band::COUNT] = [1.0; Band::COUNT];
 pub(crate) const BAND_EDGES_HZ: [f64; 3] =
     [155.2404142063467, 1039.2304845413262, 6956.951290818225];

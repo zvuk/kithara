@@ -72,3 +72,24 @@ left/right mean-square levels for broadband and the four filtered bands, before
 display gain. `snapshot_with_power` also emits a covered final partial window.
 Both reuse the same filter operation as the peaks. `power_only` constructs that
 window pass without retaining display columns.
+
+### Spectrogram
+
+Set `AnalysisParams::builder().spectrogram(true).build()` to capture a mono
+spectrogram. The analyzer averages the first two channels and takes one Hann
+FFT per window on the peak analyzer's grid. At 44.1 kHz each window has 4096
+frames and each body spans 3072 frames. Capture is off by default.
+
+`spectrogram(columns, extent)` folds window cells by maximum to fit the column
+limit. It returns `None` when capture is off. A known frame extent keeps gaps
+in place.
+
+Each column has 108 semitone rows from C1 through B9. Use
+`Spectrogram::row_hz` for the centre frequency. Rows above Nyquist are zero.
+Below about 180 Hz at 44.1 kHz, adjacent rows share FFT bins and cannot
+reliably separate pitches.
+
+A cell maps -96 through 0 dBFS linearly to 0 through 255. A full-scale sine
+at the row centre sets the reference. Other windows cannot change the scale.
+The model and its versioned column-major codec work without `dsp`. The new
+waveform resume header rejects older records. Start a new pass on a version error.

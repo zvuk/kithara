@@ -87,6 +87,10 @@ impl WaveformAnalyzer {
             self.capture_peaks,
             sink.is_some(),
         )?;
+        if let Some(rows) = &mut self.rows {
+            let levels = rows.reduce(&held.samples)?;
+            rows.windows.insert(index, levels);
+        }
         if let Some(sink) = sink {
             let start = body(index)
                 .checked_mul(self.body_frames())
@@ -157,6 +161,33 @@ impl WaveformAnalyzer {
         extent: Option<u64>,
         sink: &mut PowerSink<'_>,
     ) -> Result<Option<ReducedWindow>, AnalyzerError> {
+        let Some((index, frames)) = self.tail_span(extent)? else {
+            return Ok(None);
+        };
+        let held = self.partial.get(&index).ok_or(FilterError::Shape)?;
+        let (columns, power) = self.envelope.reduce(
+            &held.samples,
+            index == 0,
+            frames,
+            self.capture_peaks,
+            sink.is_some(),
+        )?;
+        if let Some(sink) = sink {
+            let start = body(index)
+                .checked_mul(self.body_frames())
+                .ok_or(FilterError::Shape)?;
+            let end = start
+                .checked_add(u64::from(power.frames().get()))
+                .ok_or(FilterError::Shape)?;
+            sink(start..end, power);
+        }
+        Ok(Some((index, columns)))
+    }
+
+    pub(super) fn tail_span(
+        &self,
+        extent: Option<u64>,
+    ) -> Result<Option<(u64, usize)>, AnalyzerError> {
         let Some(extent) = extent.filter(|extent| *extent > 0) else {
             return Ok(None);
         };
@@ -170,23 +201,7 @@ impl WaveformAnalyzer {
             return Ok(None);
         }
         let frames = usize::try_from(extent - start).map_err(|_| FilterError::Shape)?;
-        let (columns, power) = self.envelope.reduce(
-            &held.samples,
-            index == 0,
-            frames,
-            self.capture_peaks,
-            sink.is_some(),
-        )?;
-        if let Some(sink) = sink {
-            let start = super::waveform::body(index)
-                .checked_mul(self.body_frames())
-                .ok_or(FilterError::Shape)?;
-            let end = start
-                .checked_add(u64::from(power.frames().get()))
-                .ok_or(FilterError::Shape)?;
-            sink(start..end, power);
-        }
-        Ok(Some((index, columns)))
+        Ok(Some((index, frames)))
     }
 
     pub(super) fn window_covered(

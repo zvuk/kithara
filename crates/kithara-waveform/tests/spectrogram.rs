@@ -1,0 +1,197 @@
+#![cfg(all(feature = "dsp", not(target_arch = "wasm32")))]
+#![forbid(unsafe_code)]
+
+use kithara_blob::{BlobError, Reader};
+use kithara_bufpool::PoolRegion;
+use kithara_test_fixtures::analysis_fixtures::{
+    spectrogram_click, spectrogram_octave, spectrogram_passage,
+};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
+use kithara_waveform::{AnalysisParams, Spectrogram, WaveformAnalyzer, WaveformResume};
+use rangemap::RangeSet;
+
+fn analyzer(region: &PoolRegion<TestPools>) -> WaveformAnalyzer {
+    WaveformAnalyzer::new(
+        44_100,
+        AnalysisParams::builder().spectrogram(true).build(),
+        region,
+    )
+    .expect("valid rate")
+}
+
+fn view(pass: &mut WaveformAnalyzer, frames: usize) -> Spectrogram {
+    pass.spectrogram(1000, Some(frames as u64))
+        .expect("bounded extent")
+        .expect("enabled")
+}
+
+fn whole(pcm: &[f32]) -> Spectrogram {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    pass.push(&region, pcm, 1, 0).expect("finite samples");
+    view(&mut pass, pcm.len())
+}
+
+#[kithara::test]
+fn spectrogram_octave_peaks(spectrogram_octave: [Vec<f32>; 2]) {
+    for (tone, row) in spectrogram_octave.iter().zip([33, 45]) {
+        let image = whole(tone);
+        assert_eq!(image.columns(), 8);
+        for column in image.cells().as_chunks::<{ Spectrogram::ROWS }>().0 {
+            assert_eq!(
+                column
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, cell)| *cell)
+                    .map(|(i, _)| i),
+                Some(row)
+            );
+            assert_eq!(column[row], 255);
+        }
+    }
+}
+
+#[kithara::test]
+fn spectrogram_absolute_and_progressive(spectrogram_passage: Vec<f32>) {
+    let pcm = spectrogram_passage;
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let half = pcm.len() / 2;
+    pass.push(&region, &pcm[..half], 1, 0).expect("quiet");
+    let partial = view(&mut pass, pcm.len());
+    let quiet = whole(&pcm[..half]);
+    assert_eq!(
+        partial.cells().split_at(quiet.cells().len()).0,
+        quiet.cells()
+    );
+    assert!(
+        partial.cells()[quiet.cells().len()..]
+            .iter()
+            .all(|cell| *cell == 0)
+    );
+    assert_eq!(quiet.cells()[45], 149);
+    pass.push(&region, &pcm[half..], 1, half as u64)
+        .expect("loud");
+    assert!(
+        view(&mut pass, pcm.len())
+            .cells()
+            .starts_with(quiet.cells())
+    );
+    assert!(
+        whole(&vec![0.0; half])
+            .cells()
+            .iter()
+            .all(|cell| *cell == 0)
+    );
+}
+
+#[kithara::test]
+fn spectrogram_shuffled_resume(spectrogram_passage: Vec<f32>) {
+    let pcm = spectrogram_passage;
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let half = pcm.len() / 2;
+    pass.push(&region, &pcm[half..], 1, half as u64)
+        .expect("second half");
+    let mut bytes = Vec::new();
+    pass.write_resume(&mut bytes);
+    let mut reader = Reader::new(&bytes);
+    let record = WaveformResume::decode(&mut reader).expect("own record");
+    reader.finish().expect("complete record");
+    let mut restored = analyzer(&region);
+    let coverage = RangeSet::from_iter(std::iter::once(half as u64..pcm.len() as u64));
+    restored
+        .restore(&region, record, &coverage, Some(pcm.len() as u64))
+        .expect("matching coverage");
+    for span in [4101..half, 0..111, 111..4101] {
+        restored
+            .push(&region, &pcm[span.clone()], 1, span.start as u64)
+            .expect("valid range");
+    }
+    assert_eq!(view(&mut restored, pcm.len()), whole(&pcm));
+}
+
+#[kithara::test]
+fn spectrogram_legacy_resume_version() {
+    assert!(matches!(
+        WaveformResume::decode(&mut Reader::new(&[0; 16])),
+        Err(BlobError::Version { .. })
+    ));
+}
+
+#[kithara::test]
+fn spectrogram_fold_preserves_click(spectrogram_click: Vec<f32>) {
+    let image = whole(&spectrogram_click);
+    assert!(image.columns() <= 1000);
+    let lit: Vec<_> = image
+        .cells()
+        .as_chunks::<{ Spectrogram::ROWS }>()
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.iter().any(|v| *v != 0).then_some(i))
+        .collect();
+    assert_eq!(lit, [250]);
+}
+
+#[kithara::test]
+fn spectrogram_opt_in_keeps_peaks(spectrogram_octave: [Vec<f32>; 2]) {
+    let region = pools();
+    let mut peaks =
+        WaveformAnalyzer::new(44_100, AnalysisParams::default(), &region).expect("setup");
+    let mut both = analyzer(&region);
+    for pass in [&mut peaks, &mut both] {
+        pass.push(&region, &spectrogram_octave[0], 1, 0)
+            .expect("finite samples");
+    }
+    assert!(peaks.spectrogram(100, None).expect("disabled").is_none());
+    assert_eq!(
+        peaks
+            .snapshot(std::num::NonZeroU32::MIN, None)
+            .expect("peaks"),
+        both.snapshot(std::num::NonZeroU32::MIN, None)
+            .expect("combined")
+    );
+    assert_eq!(
+        both.spectrogram(0, None)
+            .expect("zero ceiling")
+            .expect("enabled")
+            .columns(),
+        0
+    );
+    let mut bytes = Vec::new();
+    both.write_resume(&mut bytes);
+    let record = WaveformResume::decode(&mut Reader::new(&bytes)).expect("own record");
+    let coverage = RangeSet::from_iter(std::iter::once(0..24_576));
+    assert!(matches!(
+        peaks.restore(&region, record, &coverage, None),
+        Err(BlobError::Corrupt)
+    ));
+}
+
+#[kithara::test]
+fn spectrogram_tail_excludes_later_samples_and_ultrasonic_rows(spectrogram_octave: [Vec<f32>; 2]) {
+    let region = pools();
+    let mut pass = WaveformAnalyzer::new(
+        16_000,
+        AnalysisParams::builder().spectrogram(true).build(),
+        &region,
+    )
+    .expect("valid rate");
+    let [tone, _] = spectrogram_octave;
+    pass.push(&region, &tone[..750], 1, 0).expect("short tail");
+    let first = view(&mut pass, 750);
+    assert_eq!(first.columns(), 1);
+    assert!(first.cells().iter().any(|cell| *cell > 0));
+    for (row, cell) in first.cells().iter().enumerate() {
+        if Spectrogram::row_hz(row).expect("in range") > 8000.0 {
+            assert_eq!(*cell, 0);
+        }
+    }
+    pass.push(&region, &tone[800..900], 1, 800)
+        .expect("later range");
+    assert_eq!(view(&mut pass, 750), first);
+}

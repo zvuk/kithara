@@ -213,3 +213,32 @@ pub fn local_impulse_reference() -> [f64; 4] {
     assert_eq!(values.len(), 4);
     std::array::from_fn(|index| f64::from_le_bytes(values[index]))
 }
+
+#[kithara::fixture]
+#[must_use]
+pub fn spectrogram_octave() -> [Vec<f32>; 2] {
+    [220.0, 440.0].map(|hz| {
+        let tone = crate::signal::Wave::Sine { hz, peak: i16::MAX };
+        (0..24_576)
+            .map(|frame| f32::from(tone.sample(frame, 44_100)) / f32::from(i16::MAX))
+            .collect()
+    })
+}
+
+#[kithara::fixture]
+#[must_use]
+pub fn spectrogram_passage() -> Vec<f32> {
+    let [_, mut pcm] = spectrogram_octave();
+    for sample in &mut pcm[..12_288] {
+        *sample *= 0.01;
+    }
+    pcm
+}
+
+#[kithara::fixture]
+#[must_use]
+pub fn spectrogram_click() -> Vec<f32> {
+    let mut pcm = vec![0.0; 3072 * 1002];
+    pcm[3072 * 500 + 1024] = 1.0;
+    pcm
+}
