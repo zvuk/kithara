@@ -52,17 +52,21 @@ impl Control {
         }
     }
 
+    fn percussion(&mut self, at: usize) {
+        match self.profile {
+            Percussion::Kick => self.strike(at, 75.0, 0.3),
+            Percussion::Backbeat => {
+                for hz in [780.0, 1510.0, 2190.0, 3010.0] {
+                    self.strike(at, hz, 0.12);
+                }
+            }
+        }
+    }
+
     fn render(&mut self, delay: usize) {
         for attack in self.attacks.clone() {
             let at = attack.consumed.expect("control position") as usize + delay;
-            match self.profile {
-                Percussion::Kick => self.strike(at, 75.0, 0.3),
-                Percussion::Backbeat => {
-                    for hz in [780.0, 1510.0, 2190.0, 3010.0] {
-                        self.strike(at, hz, 0.12);
-                    }
-                }
-            }
+            self.percussion(at);
         }
     }
 
@@ -132,12 +136,14 @@ fn real_music_phase_ambiguous_material(#[case] profile: Percussion) {
         frame[1] = -frame[0];
     }
     assert!(!reference.check(&twin).complete);
-    for period in [24_000, 96_000] {
+    for (period, count) in [(24_000, 15), (96_000, 4)] {
         let mut octave = Control::new(48_000, profile, 16);
         for at in (24_000..octave.pcm.len()).step_by(period) {
-            octave.strike(at, 75.0, 0.3);
+            octave.percussion(at);
         }
-        assert!(!reference.check(&octave).complete);
+        let report = reference.check(&octave);
+        assert_eq!(report.windows[0].sides[1].candidates.len(), count);
+        assert!(!report.complete);
     }
     let mut sparse = Control::new(48_000, profile, 16);
     sparse.attacks.truncate(3);
@@ -560,4 +566,38 @@ fn real_music_phase_burst_cannot_claim_late_backbeat() {
             .iter()
             .all(|&x| x.abs_diff(496) <= 48)
     );
+}
+
+#[kithara::test(native)]
+fn real_music_phase_short_burst_cannot_claim_sustained_kick() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut late = Control::new(48_000, Percussion::Kick, 16);
+    late.render(376);
+    for attack in &late.attacks {
+        let at = attack.host as usize + 336;
+        late.pcm[at..at + 3].fill([0.6; 2]);
+    }
+    let report = reference.check(&late);
+    assert_eq!(report.windows[0].sides[1].offsets, vec![376; 8]);
+    assert_eq!(report.windows[0].verdict, Verdict::Failed);
+    late.pcm.rotate_right(960);
+    let shifted = reference.check(&late);
+    assert_eq!(shifted.windows[0].sides[1].offsets, vec![1336; 8]);
+    assert!(!report.discriminates_20ms(&shifted));
+}
+
+#[kithara::test(native)]
+fn real_music_phase_rejected_pulse_cannot_suppress_double_tempo() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    twin.render(0);
+    for at in (48_000..twin.pcm.len()).step_by(48_000) {
+        twin.pcm[at - 144..at - 120].fill([0.6; 2]);
+        twin.strike(at, 75.0, 0.3);
+    }
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
 }

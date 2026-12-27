@@ -106,8 +106,30 @@ impl Percussion {
                 }
                 let body = bins[0].hypot(bins[1]);
                 let crack = bins[2].hypot(bins[3]);
-                2.0 * body.min(crack) / n
+                let amplitude = 2.0 * body.min(crack) / n;
+                let energy = block.iter().map(|x| x * x).sum::<f32>();
+                if amplitude * amplitude * n > 0.1 * energy {
+                    amplitude
+                } else {
+                    0.0
+                }
             }
+        }
+    }
+
+    fn sustained(self, onset: &[f32], basis: &[[f32; 4]]) -> bool {
+        match self {
+            Self::Kick => {
+                let mut low = f32::INFINITY;
+                let mut high = 0.0_f32;
+                for part in onset.chunks_exact(onset.len() / 4) {
+                    let level = self.envelope(part, basis);
+                    low = low.min(level);
+                    high = high.max(level);
+                }
+                low >= 0.01 && low >= 0.5 * high
+            }
+            Self::Backbeat => self.envelope(onset, basis) >= 0.01,
         }
     }
 }
@@ -154,7 +176,7 @@ fn attack_frame(
         let current = contrast(i + 1);
         let slope = previous - current;
         let edge = slope - change;
-        if edge > strongest && previous > 0.0 {
+        if edge > strongest && previous > 0.0 && profile.sustained(&band[i..i + step], basis) {
             at = Some(i);
             strongest = edge;
         }
@@ -205,21 +227,21 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
         .collect();
     let filtered = transient_band(deck.pcm, step);
     let band = &filtered[4..4 + deck.pcm.len()];
-    let envelope: Vec<_> = band
-        .chunks(step)
-        .map(|block| deck.profile.envelope(block, &basis))
-        .collect();
     let mut edges = Vec::new();
     let mut next = 0;
-    for (i, &level) in envelope.iter().enumerate() {
-        let prior = &envelope[i.saturating_sub(7)..i];
-        if i < next || level < 0.01 || prior.iter().any(|&v| v * 1.5 >= level) {
+    let mut threshold = 0.0_f32;
+    let release = 0.5_f32.powf(1.0 / 12.0);
+    for (i, block) in band.chunks(step).enumerate() {
+        threshold *= release;
+        if i < next || deck.profile.envelope(block, &basis) < threshold.max(0.01) {
             continue;
         }
         let from = i.saturating_sub(1) * step;
         let end = ((i + 2) * step).min(band.len());
         let Some(at) = attack_frame(deck.profile, &filtered[4..], from, end, &basis) else {
-            edges.push((None, start + (i * step) as i64));
+            if i * step + 7 * step > band.len() {
+                edges.push((None, start + (i * step) as i64));
+            }
             continue;
         };
         let edge = start + at as i64;
@@ -236,7 +258,8 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
         if onset < 0.01 || body < 0.01 || sustain < 0.01 || onset.min(body) < 0.1 * sustain {
             continue;
         }
-        next = i + 7;
+        next = at / step + 7;
+        threshold = 1.5 * onset.max(body).max(sustain);
         let mut owners = deck.attacks.iter().filter(|a| {
             a.consumed
                 .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
