@@ -1,0 +1,287 @@
+use num_traits::AsPrimitive as _;
+
+use super::{
+    ContinuityArtifact, ContinuityArtifactKind, ContinuityReport,
+    envelope::{Envelope, Prediction},
+};
+
+/// Linear RMS at -35 dBFS.
+const ACTIVE_RMS: f64 = 0.017_782_794_100_389_23;
+const DC_THRESHOLD: f64 = 0.125;
+/// Compare each difference to its own RMS to admit continuous high frequencies.
+const DIFFERENCE_RATIO: f64 = 3.0;
+const SILENCE: f64 = 1e-7;
+
+/// Minimum duration of digital silence in active audio.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum OracleProfile {
+    /// At least 1 ms.
+    StrictUnit,
+    /// At least 1.5 ms.
+    StreamingRealworld,
+}
+
+/// Start with an [`OracleProfile`] to use the standard bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct OracleConfig {
+    /// Length of each flank for the DC mean, in milliseconds.
+    pub dc_window_ms: u8,
+    /// Minimum step as a fraction of the louder flank's RMS.
+    pub envelope_ratio: f64,
+    pub profile: OracleProfile,
+    /// Absolute lower bound on the step in linear units.
+    pub step_floor: f64,
+}
+
+impl From<OracleProfile> for OracleConfig {
+    fn from(profile: OracleProfile) -> Self {
+        Self {
+            dc_window_ms: 10,
+            envelope_ratio: 0.9,
+            profile,
+            step_floor: 0.125,
+        }
+    }
+}
+
+/// Offline continuity checks for interleaved PCM.
+pub struct ContinuityOracle {
+    config: OracleConfig,
+    context: usize,
+    dc_window: usize,
+    min_gap: usize,
+    sample_rate: u32,
+    step_window: usize,
+}
+
+impl ContinuityOracle {
+    /// Check each channel separately. Pass an [`OracleProfile`] or [`OracleConfig`].
+    /// # Panics
+    /// Rejects empty, partial or nonfinite PCM, zero rate or channels, and invalid bounds.
+    #[track_caller]
+    pub fn check<C: Into<OracleConfig>>(
+        profile: C,
+        samples: &[f32],
+        channels: u16,
+        sample_rate: u32,
+    ) -> ContinuityReport {
+        let channels = usize::from(channels);
+        assert!(channels > 0 && sample_rate > 0, "invalid PCM format");
+        assert!(!samples.is_empty(), "empty PCM capture");
+        assert!(samples.len().is_multiple_of(channels), "partial PCM frame");
+        if let Some(i) = samples.iter().position(|sample| !sample.is_finite()) {
+            panic!(
+                "nonfinite PCM at frame {}, channel {}",
+                i / channels,
+                i % channels
+            );
+        }
+        let oracle = Self::new(profile.into(), sample_rate);
+        let mut artifacts = Vec::new();
+        let mut pcm = Vec::with_capacity(samples.len() / channels);
+        for channel in 0..channels {
+            pcm.clear();
+            pcm.extend(
+                samples
+                    .chunks_exact(channels)
+                    .map(|frame| f64::from(frame[channel])),
+            );
+            oracle.edges(&pcm, channel, &mut artifacts);
+            oracle.dropouts(&pcm, channel, &mut artifacts);
+        }
+        artifacts.sort_by_key(|hit| (hit.frame, hit.channel));
+        ContinuityReport { artifacts }
+    }
+
+    #[track_caller]
+    fn new(config: OracleConfig, sample_rate: u32) -> Self {
+        assert!(config.dc_window_ms > 0, "empty DC window");
+        for bound in [config.envelope_ratio, config.step_floor] {
+            assert!(bound.is_finite() && bound > 0.0, "invalid step bound");
+        }
+        let frames = |micros: u32| -> usize {
+            (u64::from(sample_rate) * u64::from(micros))
+                .div_ceil(1_000_000)
+                .as_()
+        };
+        let min_gap = match config.profile {
+            OracleProfile::StrictUnit => frames(1_000),
+            OracleProfile::StreamingRealworld => frames(1_500),
+        };
+        Self {
+            config,
+            context: frames(30_000),
+            dc_window: frames(u32::from(config.dc_window_ms) * 1_000),
+            min_gap,
+            sample_rate,
+            step_window: frames(1_000),
+        }
+    }
+
+    fn duration_ms(&self, frames: usize) -> f64 {
+        let count: f64 = frames.as_();
+        count * 1_000.0 / f64::from(self.sample_rate)
+    }
+
+    fn edges(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
+        let mut before = Envelope::default();
+        let mut after = Envelope::default();
+        let mut last_click = None;
+        for frame in 1..pcm.len() {
+            let end = frame - 1;
+            let start = (frame + 2).min(pcm.len());
+            before.slide(pcm, end.saturating_sub(self.step_window)..end);
+            after.slide(pcm, start..(start + self.step_window).min(pcm.len()));
+
+            let delta = pcm[frame] - pcm[frame - 1];
+            let first = delta.abs();
+            let second = if frame >= 2 {
+                (delta - (pcm[frame - 1] - pcm[frame - 2])).abs()
+            } else {
+                0.0
+            };
+            let past = before.prediction();
+            let forward = if frame >= 3 {
+                delta - past.slope(pcm[frame - 3], pcm[frame - 2], pcm[frame - 1])
+            } else {
+                delta
+            };
+            if first.max(second).max(forward.abs()) <= self.config.step_floor.min(DC_THRESHOLD) {
+                continue;
+            }
+            let rms_before = before.rms();
+            let rms_after = after.rms();
+            let level = rms_before.max(rms_after);
+            let slope = DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
+            let curvature = DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
+            let bound = self
+                .config
+                .step_floor
+                .max(level * self.config.envelope_ratio);
+            let future = after.prediction();
+            let pulse = if frame >= 3 && frame + 3 < pcm.len() {
+                let expected = future.slope(pcm[frame + 3], pcm[frame + 2], pcm[frame + 1]);
+                common_shift(forward, pcm[frame] - pcm[frame + 1] - expected).abs()
+            } else {
+                0.0
+            };
+            let noise = DIFFERENCE_RATIO * past.noise.max(future.noise);
+            let steep = first > bound.max(slope) || pulse > bound.max(noise);
+            if steep || second > bound.max(curvature) {
+                if last_click != Some(frame - 1) {
+                    let centered = pcm
+                        .get(frame + 1)
+                        .map_or(0.0, |next| (next - pcm[frame] - delta).abs());
+                    let onset = if steep || centered > second {
+                        frame
+                    } else {
+                        frame - 1
+                    };
+                    artifacts.push(ContinuityArtifact {
+                        channel,
+                        duration_ms: self.duration_ms(1),
+                        frame: onset,
+                        kind: ContinuityArtifactKind::StepClick,
+                        magnitude: first.max(second).max(centered).max(pulse),
+                        rms_after,
+                        rms_before,
+                    });
+                }
+                last_click = Some(frame);
+            }
+            if forward.abs() > DC_THRESHOLD.max(noise)
+                && let Some(jump) = self.dc_jump(pcm, channel, frame, delta)
+            {
+                artifacts.push(jump);
+            }
+        }
+    }
+
+    fn dc_jump(
+        &self,
+        pcm: &[f64],
+        channel: usize,
+        frame: usize,
+        delta: f64,
+    ) -> Option<ContinuityArtifact> {
+        let before = pcm.get(frame.checked_sub(self.dc_window)?..frame)?;
+        let after = pcm.get(frame..frame + self.dc_window)?;
+        let past = Prediction::fit(before);
+        let future = Prediction::fit(after);
+        let (left, right) = match (before, after) {
+            ([.., a, b, c], [d, e, f, ..]) => (past.slope(*a, *b, *c), -future.slope(*f, *e, *d)),
+            _ => (0.0, 0.0),
+        };
+        let edge = common_shift(delta - left, delta - right);
+        if edge.abs() <= DC_THRESHOLD {
+            return None;
+        }
+        let difference = after.iter().sum::<f64>() - before.iter().sum::<f64>();
+        let count: f64 = self.dc_window.as_();
+        let shift = common_shift(
+            difference - past.ac_sum(left, self.dc_window),
+            difference - future.ac_sum(right, self.dc_window),
+        ) / count;
+        if shift.abs() <= DC_THRESHOLD || shift.signum() != edge.signum() {
+            return None;
+        }
+        Some(ContinuityArtifact {
+            channel,
+            duration_ms: self.duration_ms(1),
+            frame,
+            kind: ContinuityArtifactKind::DcJump,
+            magnitude: shift.abs(),
+            rms_after: rms(after),
+            rms_before: rms(before),
+        })
+    }
+
+    fn dropouts(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
+        let mut frame = 0;
+        while frame < pcm.len() {
+            if pcm[frame].abs() >= SILENCE {
+                frame += 1;
+                continue;
+            }
+            let start = frame;
+            let mut peak = 0.0_f64;
+            while frame < pcm.len() && pcm[frame].abs() < SILENCE {
+                peak = peak.max(pcm[frame].abs());
+                frame += 1;
+            }
+            let length = frame - start;
+            if length < self.min_gap || start < self.context || pcm.len() - frame < self.context {
+                continue;
+            }
+            let rms_before = rms(&pcm[start - self.context..start]);
+            let rms_after = rms(&pcm[frame..frame + self.context]);
+            if rms_before > ACTIVE_RMS && rms_after > ACTIVE_RMS {
+                artifacts.push(ContinuityArtifact {
+                    channel,
+                    duration_ms: self.duration_ms(length),
+                    frame: start,
+                    kind: ContinuityArtifactKind::DigitalDropout,
+                    magnitude: peak,
+                    rms_after,
+                    rms_before,
+                });
+            }
+        }
+    }
+}
+
+/// Keep only the signed shift that both flanks support.
+fn common_shift(left: f64, right: f64) -> f64 {
+    if left.signum() == right.signum() {
+        left.abs().min(right.abs()).copysign(left)
+    } else {
+        0.0
+    }
+}
+
+fn rms(pcm: &[f64]) -> f64 {
+    let count: f64 = pcm.len().as_();
+    (pcm.iter().map(|sample| sample * sample).sum::<f64>() / count).sqrt()
+}
