@@ -236,16 +236,6 @@ pub enum Deck {
 }
 
 impl Deck {
-    /// The palette role that carries the deck's hue.
-    pub(crate) const fn hue(self) -> crate::skin::ColorRole {
-        match self {
-            Self::A => crate::skin::ColorRole::DeckA,
-            Self::B => crate::skin::ColorRole::DeckB,
-            Self::C => crate::skin::ColorRole::DeckC,
-            Self::D => crate::skin::ColorRole::DeckD,
-        }
-    }
-
     /// The letter that names the deck.
     pub(crate) const fn letter(self) -> &'static str {
         match self {
@@ -253,6 +243,16 @@ impl Deck {
             Self::B => "B",
             Self::C => "C",
             Self::D => "D",
+        }
+    }
+
+    /// The palette role that carries the deck's hue.
+    pub(crate) const fn hue(self) -> crate::skin::ColorRole {
+        match self {
+            Self::A => crate::skin::ColorRole::DeckA,
+            Self::B => crate::skin::ColorRole::DeckB,
+            Self::C => crate::skin::ColorRole::DeckC,
+            Self::D => crate::skin::ColorRole::DeckD,
         }
     }
 }

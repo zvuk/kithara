@@ -517,6 +517,7 @@ impl ControlSpec {
         }
     }
 
+    #[cfg(feature = "render")]
     pub(crate) const fn owns_gesture(&self) -> bool {
         matches!(
             self,

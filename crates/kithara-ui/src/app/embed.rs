@@ -81,7 +81,9 @@ where
         );
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
-        doc.custom_kinds = config.kinds.map(CustomKinds::names).unwrap_or_default();
+        doc.custom_kinds = config
+            .kinds
+            .map_or_else(Default::default, CustomKinds::names);
         let clock = Clock::default();
         let view = ViewState::default();
         let ui = compile_document(&app, &config, &doc, &view)?;

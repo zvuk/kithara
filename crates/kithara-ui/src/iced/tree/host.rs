@@ -532,12 +532,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let text_before = state.engine.text_input_snapshots();
-        let targets = input
-            .map(|_| {
-                self.layout
-                    .targets_with_engine(layout, cursor, Some(&state.engine))
-            })
-            .unwrap_or_default();
+        let targets = input.map_or_else(Vec::new, |_| {
+            self.layout
+                .targets_with_engine(layout, cursor, Some(&state.engine))
+        });
         let child_first = self.child_first(
             input,
             &targets,

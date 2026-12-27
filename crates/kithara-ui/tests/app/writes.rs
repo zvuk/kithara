@@ -163,18 +163,18 @@ fn writes(play: &str, gesture: impl FnOnce(&mut Scenario<'_, Deck>)) -> Vec<UiEv
         .collect()
 }
 
-fn write(key: &str, value: WriteValue) -> Option<UiEvent> {
-    Some(UiEvent::Write {
-        key: key.to_owned(),
+fn write(key: &str, value: WriteValue) -> UiEvent {
+    UiEvent::Write {
+        key: format!("fixture.{key}@deck=b"),
         value,
-    })
+    }
 }
 
 #[kithara::test]
 fn a_press_delivers_the_scoped_trigger_it_declares() {
     let host = delivered("play", |scenario| scenario.click("deck-b/play"));
 
-    assert_eq!(host, write("fixture.play@deck=b", WriteValue::Trigger));
+    assert_eq!(host, Some(write("play", WriteValue::Trigger)));
 }
 
 #[kithara::test]
@@ -201,10 +201,10 @@ fn a_fader_delivers_the_scalar_it_moved_to() {
 #[kithara::test]
 fn a_stepper_delivers_its_steps() {
     let host = delivered("play", |scenario| {
-        scenario.wheel("deck-b/tempo-label", -1.0)
+        scenario.wheel("deck-b/tempo-label", -1.0);
     });
 
-    assert_eq!(host, write("fixture.rate@deck=b", WriteValue::Step(1.0)));
+    assert_eq!(host, Some(write("rate", WriteValue::Step(1.0))));
 }
 
 #[kithara::test]
@@ -219,14 +219,8 @@ fn a_declared_surface_writes_the_number_its_field_holds_on_enter() {
         scenario.key(Key::Enter);
     });
 
-    assert_eq!(
-        typed,
-        write("fixture.rate@deck=b", WriteValue::Scalar(128.5))
-    );
-    assert_eq!(
-        held,
-        write("fixture.rate@deck=b", WriteValue::Scalar(124.0))
-    );
+    assert_eq!(typed, Some(write("rate", WriteValue::Scalar(128.5))));
+    assert_eq!(held, Some(write("rate", WriteValue::Scalar(124.0))));
 }
 
 #[kithara::test]
@@ -259,7 +253,7 @@ fn a_declared_surface_writes_nothing_until_a_number_is_entered() {
     assert_eq!(unfocused, None);
     assert_eq!(
         refused_then_corrected,
-        write("fixture.rate@deck=b", WriteValue::Scalar(90.0)),
+        Some(write("rate", WriteValue::Scalar(90.0))),
         "a refused input leaves the field open"
     );
 }
@@ -272,8 +266,7 @@ fn a_press_on_a_knob_takes_the_keys_from_an_open_number_field() {
         scenario.click("deck-b/gain");
         scenario.key(Key::Enter);
     });
-    let reset = write("fixture.gain@deck=b", WriteValue::Scalar(0.5));
-    assert_eq!(written, reset.as_slice());
+    assert_eq!(written, [write("gain", WriteValue::Scalar(0.5))]);
 }
 
 #[kithara::test]
@@ -284,7 +277,7 @@ fn an_undeclared_surface_still_activates_on_a_double_click() {
         scenario.key(Key::Enter);
     });
 
-    assert_eq!(host, write("fixture.play@deck=b", WriteValue::Trigger));
+    assert_eq!(host, Some(write("play", WriteValue::Trigger)));
 }
 
 #[kithara::test]

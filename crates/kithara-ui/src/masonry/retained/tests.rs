@@ -4895,7 +4895,7 @@ fn dropping_root(ui: &CompiledUi, reads: &drop_fixture::DropReads) -> MasonryRoo
     root
 }
 
-fn hand(root: &mut MasonryRoot<TestAction>, event: PointerEvent) {
+fn hand<A: std::fmt::Debug + Send + 'static>(root: &mut MasonryRoot<A>, event: PointerEvent) {
     root.handle_pointer_event(event)
         .unwrap_or_else(|error| panic!("the hand must route: {error}"));
 }
@@ -4945,7 +4945,7 @@ impl drop_fixture::DropHost for MasonryRoot<TestAction> {
     }
 
     fn refresh(&mut self, ui: &CompiledUi, reads: &drop_fixture::DropReads) {
-        MasonryRoot::refresh(self, ctx(ui, reads));
+        Self::refresh(self, ctx(ui, reads));
     }
 }
 
@@ -5215,8 +5215,7 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
         ]
     );
 
-    root.handle_pointer_event(pointer_down(60.0, 60.0))
-        .expect("knob");
+    hand(&mut root, pointer_down(60.0, 60.0));
     reads.protected = true;
     root.refresh(ctx(&ui, &reads));
 
@@ -5235,8 +5234,7 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
         .expect("access event");
     let names = spoken(&mut root);
     assert!(!names.iter().any(|line| line.starts_with("Tab ")));
-    root.handle_pointer_event(pointer_down(10.0, 60.0))
-        .expect("tab");
+    hand(&mut root, pointer_down(10.0, 60.0));
     assert!(root.take_actions().is_empty());
 }
 
@@ -5250,8 +5248,7 @@ fn a_leaf_engine_has_no_active_descendant_of_its_own() {
     let mut root = fixture_root(&ui, &FixtureReads, (200, 120));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .unwrap_or_else(|error| panic!("{error}"));
-    root.handle_pointer_event(pointer_down(15.0, 60.0))
-        .expect("knob");
+    hand(&mut root, pointer_down(15.0, 60.0));
     root.refresh(ctx(&ui, &FixtureReads));
     let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
     let caption = nodes
