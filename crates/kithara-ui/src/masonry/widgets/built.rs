@@ -458,11 +458,19 @@ pub struct MasonryNode<Action> {
 }
 
 impl<Action> MasonryNode<Action> {
+    pub(crate) fn add_active_background(&mut self, shown: bool) {
+        let gate = Rc::new(BlockState::default());
+        gate.latch(!shown);
+        self.widget.widget.background_gate = Some(Rc::clone(&gate));
+        let within = self.add_engine_control(HostedControlPlan::native(""), true);
+        within.0.push(gate);
+    }
+
     pub(crate) fn add_engine_control(
         &mut self,
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
-    ) {
+    ) -> &mut Enclosing {
         self.widget.widget.engine_target |= !matches!(
             plan,
             HostedControlPlan::Native { .. } | HostedControlPlan::Crossing { .. }
@@ -481,6 +489,7 @@ impl<Action> MasonryNode<Action> {
         }
         let index = if prepend { 0 } else { targets.len() };
         targets.insert(index, target.into());
+        &mut targets[index].within
     }
 
     pub(crate) fn add_popover(
@@ -633,19 +642,7 @@ impl<Action> MasonryNode<Action> {
         declared: solve::Size<solve::Length>,
         background: Option<Rgba>,
     ) -> Self {
-        let widget = NewWidget::new(Node::new(layout, declared, Vec::new(), background, None));
-        Self {
-            widget,
-            natural: Natural::Fixed(declared),
-            action: PhantomData,
-            layers: Vec::new(),
-            registrations: Registrations::default(),
-            block: None,
-            geometry: None,
-            boxes: Vec::new(),
-            native: Vec::new(),
-            window: None,
-        }
+        Self::chrome(layout, declared, Vec::new(), background, None)
     }
 
     pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
@@ -735,6 +732,10 @@ impl<Action> MasonryNode<Action> {
                 });
             }
         }
+    }
+
+    pub(crate) fn set_window_tracker(&mut self, tracker: WindowTracker) {
+        self.window = Some(tracker);
     }
 
     pub(crate) fn stage(size: Option<SizeSpec>, children: Vec<StageChild<Self>>) -> Self {
@@ -870,6 +871,16 @@ impl<Action> MasonryNode<Action> {
         Rc::clone(&self.node_box().area)
     }
 
+    fn node_box(&mut self) -> Rc<NodeBox> {
+        if let Some(stood) = &self.geometry {
+            return Rc::clone(stood);
+        }
+        let stood = Rc::new(NodeBox::new(self.widget.id()));
+        self.geometry = Some(Rc::clone(&stood));
+        self.boxes.push(Rc::clone(&stood));
+        stood
+    }
+
     /// Makes this node a viewport with rails this wide: what stands in it is
     /// hidden outside its box and under the rails. A surface that hangs on a
     /// node inside stands above it.
@@ -891,16 +902,6 @@ impl<Action> MasonryNode<Action> {
         self.registrations.racks.push(rack);
     }
 
-    fn node_box(&mut self) -> Rc<NodeBox> {
-        if let Some(stood) = &self.geometry {
-            return Rc::clone(stood);
-        }
-        let stood = Rc::new(NodeBox::new(self.widget.id()));
-        self.geometry = Some(Rc::clone(&stood));
-        self.boxes.push(Rc::clone(&stood));
-        stood
-    }
-
     pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
         let state = Rc::new(BlockState::default());
         state.latch(missing);
@@ -915,10 +916,6 @@ impl<Action> MasonryNode<Action> {
             }
             .into(),
         );
-    }
-
-    pub(crate) fn set_window_tracker(&mut self, tracker: WindowTracker) {
-        self.window = Some(tracker);
     }
 }
 

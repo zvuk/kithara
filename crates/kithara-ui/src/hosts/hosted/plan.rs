@@ -435,9 +435,9 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(Self::Search(Box::new(plan)))
             }
             (ControlSpec::Button { .. } | ControlSpec::SettingsButton, _)
+            | (ControlSpec::Chip { .. }, _)
             | (
                 ControlSpec::Checkbox
-                | ControlSpec::Chip { .. }
                 | ControlSpec::NavItem { .. }
                 | ControlSpec::TabLarge { .. }
                 | ControlSpec::Toggle,

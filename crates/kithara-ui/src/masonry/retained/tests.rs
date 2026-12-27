@@ -1021,9 +1021,9 @@ fn wheel_actions_round_trip_through_the_public_custom_contract() {
 }
 
 #[kithara::test]
-#[case::row(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, 50.0)]
-#[case::stage(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Button(id: "back", label: "Back", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1")), Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, 10.0)]
-fn a_press_reaches_the_extension_the_document_named_by_kind(#[case] root: &str, #[case] y: f64) {
+#[case::row(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, false)]
+#[case::stage(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Button(id: "back", label: "Back", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1")), Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))), Placed(id: "a", at: (64.0,12.0), child: Knob(id: "first", style: Small, read: Model(id: "deck.view.zoom"))), Placed(id: "b", at: (120.0,12.0), child: Knob(id: "other", style: Small, read: Model(id: "deck.view.zoom"))), Placed(id: "c", at: (120.0,12.0), child: Custom(id: "cover", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))))])"#, true)]
+fn registered_custom_owns_the_press(#[case] root: &str, #[case] capture: bool) {
     let mut registry = fixture_registry();
     let trigger = EndpointDesc::new(ValueKind::Trigger);
     registry.insert(EndpointCategory::Command, "fixture.show1", trigger);
@@ -1035,11 +1035,23 @@ fn a_press_reaches_the_extension_the_document_named_by_kind(#[case] root: &str, 
     let output = document::render(&ui.root, frame, host);
     let mut root = masonry_root(output, 200, 120);
 
-    root.handle_pointer_event(pointer_down(10.0, y))
-        .unwrap_or_else(|error| {
-            panic!("a press on a registered extension must remain typed: {error}")
-        });
-
+    if capture {
+        hand(&mut root, pointer_down(77.0, 25.0));
+        hand(&mut root, pointer_move(133.0, 25.0));
+        let secondary = PointerButtonEvent {
+            state: pointer_state(133.0, 25.0, true),
+            button: Some(MasonryPointerButton::Secondary),
+            pointer: pointer_info(),
+        };
+        hand(&mut root, PointerEvent::Down(secondary.clone()));
+        hand(&mut root, PointerEvent::Up(secondary));
+        hand(&mut root, pointer_up(133.0, 25.0));
+        root.handle_text_event(TextEvent::key_down(Key::Named(NamedKey::End)))
+            .expect("End");
+        assert!(root.take_actions().is_empty());
+    }
+    let y = if capture { 10.0 } else { 50.0 };
+    hand(&mut root, pointer_down(10.0, y));
     assert_eq!(
         root.take_actions(),
         [TestAction::Document(Published::window(
@@ -5144,11 +5156,8 @@ impl Reads for LimiterReads {
             "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
             "limiter.on" => (!self.missing.get()).then_some(ReadValue::Bool(self.on.get())),
             "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
-            "limiter.title" => Some(ReadValue::Text(if self.on.get() {
-                "protected"
-            } else {
-                "not protected"
-            })),
+            "limiter.title" if self.on.get() => Some(ReadValue::Text("protected")),
+            "limiter.title" => Some(ReadValue::Text("not protected")),
             _ => None,
         }
     }
@@ -5193,10 +5202,8 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
         r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on"), write: Command(id: "limiter.turn")), Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"), disabled: Model(id: "limiter.inert")), Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"), read: Model(id: "limiter.ceiling")), Pressable(id: "switch", press: Command(id: "limiter.turn"), button: (name: "Limiter on", active: Model(id: "limiter.on")), hint: Model(id: "limiter.title"), child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))), ])"#,
         &registry,
     );
-    let reads = LimiterReads {
-        ceiling: Cell::new(0.975),
-        ..LimiterReads::default()
-    };
+    let reads = LimiterReads::default();
+    reads.ceiling.set(0.975);
     let mut root = fixture_root(&ui, &reads, (240, 120));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .unwrap_or_else(|error| panic!("the accessibility tree must start: {error}"));

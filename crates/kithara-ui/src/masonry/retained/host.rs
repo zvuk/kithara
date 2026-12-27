@@ -14,7 +14,7 @@ use super::{
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
     modal::ModalLayer,
-    mount::{Cx, NodeControl, NodeLayout, Viewport, activates, alignment, painted, pointer_owner},
+    mount::{Cx, NodeControl, NodeLayout, Viewport, alignment, painted, pointer_owner},
     node::{Detent, Face, Faces, Node},
     popover::{PopoverLayer, PopoverState, SurfaceKind},
     shader::ShaderLeaf,
@@ -76,14 +76,6 @@ pub struct MasonryState {
 }
 
 impl MasonryState {
-    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
-        self.hinted.borrow().clone()
-    }
-
-    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
-        self.placed.borrow().clone()
-    }
-
     fn popover(&self, path: &str, open: bool, kind: SurfaceKind) -> Rc<PopoverState> {
         let mut popovers = self.popovers.borrow_mut();
         let state = Rc::clone(
@@ -99,6 +91,10 @@ impl MasonryState {
         self.hinted.borrow_mut().push(id);
     }
 
+    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
+        self.hinted.borrow().clone()
+    }
+
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
         self.paths
             .borrow_mut()
@@ -109,6 +105,10 @@ impl MasonryState {
 
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
         self.placed.borrow_mut().push((kind, id));
+    }
+
+    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
+        self.placed.borrow().clone()
     }
 
     /// The window one scroll of the document looks through.
@@ -352,8 +352,12 @@ where
             if let Some(entry) = &surface.entry {
                 output.watch(entry);
             }
-        } else if background.is_some() && alpha > 0.0 {
-            output.add_engine_control(HostedControlPlan::native(""), true);
+        } else if alpha > 0.0 {
+            if idle.background.is_some() {
+                output.add_engine_control(HostedControlPlan::native(""), true);
+            } else if lit.is_some_and(|(_, face)| face.background.is_some()) {
+                output.add_active_background(shown);
+            }
         }
         if let Some((flag, lit)) = lit {
             let faces = Faces { idle, lit };
@@ -659,9 +663,6 @@ where
             }
         );
         if let Some(plan) = plan {
-            if matches!(plan, HostedControlPlan::Native { .. }) && activates(spec) {
-                output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
-            }
             output.add_engine_control(plan, false);
             if rail && let Some(binding) = read {
                 output.require_bool(binding, missing);

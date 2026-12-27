@@ -213,6 +213,7 @@ pub(super) enum HostedLayout {
 impl HostedLayout {
     pub(super) fn new(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
         let snapshot: &dyn Snapshot = &ctx;
+        let lit = matches!(node, ExpandedNode::Row { active: Some(flag), active_background: Some(_), .. } if ctx.flag(Some(flag)));
         match node {
             ExpandedNode::Row {
                 size,
@@ -234,7 +235,7 @@ impl HostedLayout {
             } => Self::Group {
                 sized: size.is_some(),
                 surfaced: surface.as_ref().map(|s| ctx.ui.resolve(s.path).to_owned()),
-                painted: background.is_some() && background_alpha.unwrap_or(1.0) > 0.0,
+                painted: (lit || background.is_some()) && background_alpha.unwrap_or(1.0) > 0.0,
                 framed: frame.is_some(),
                 children: children
                     .iter()

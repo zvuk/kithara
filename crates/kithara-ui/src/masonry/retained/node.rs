@@ -69,6 +69,7 @@ pub(crate) struct ButtonAccess {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Node {
+    pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
     button: Option<ButtonAccess>,
     round: FrameCorners,
@@ -114,6 +115,7 @@ impl Node {
             frame,
             button: None,
             availability: None,
+            background_gate: None,
             hint: None,
             hovered: false,
             limits: None,
@@ -280,11 +282,10 @@ impl Node {
     pub(crate) fn light(&mut self, on: bool) -> bool {
         let flow = self.lit.is_some_and(|faces| {
             let face = if on { faces.lit } else { faces.idle };
-            let moved = face
-                != Face {
-                    background: self.background,
-                    frame: self.frame,
-                };
+            let moved = face != self.face();
+            if let Some(gate) = &self.background_gate {
+                gate.latch(face.background.is_none());
+            }
             self.background = face.background;
             self.frame = face.frame;
             moved

@@ -219,14 +219,6 @@ impl Viewport {
         self.view.borrow().animating(self.bar)
     }
 
-    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
-        self.view.borrow().cursor(hit, self.bar)
-    }
-
-    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
-        self.view.borrow().indicate(bounds, (self.bar, over), list);
-    }
-
     /// Masonry asks the children first, so both offers of the window come at
     /// once: its own gesture, then what the children left.
     pub(crate) fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
@@ -237,6 +229,14 @@ impl Viewport {
         } else {
             gesture
         }
+    }
+
+    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
+        self.view.borrow().cursor(hit, self.bar)
+    }
+
+    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
+        self.view.borrow().indicate(bounds, (self.bar, over), list);
     }
 
     pub(crate) fn layout(
@@ -337,16 +337,6 @@ impl NodeLayout {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
     }
 
-    /// Offers a window an input. Every other node leaves it.
-    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
-        match self {
-            Self::Scroll(viewport) => viewport.input(input, hit),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                Outcome::IGNORED
-            }
-        }
-    }
-
     /// Whether a window's thumb still has frames to draw, or `None` for a node
     /// that is no window.
     pub(crate) fn thumb_animating(&self) -> Option<bool> {
@@ -354,6 +344,16 @@ impl NodeLayout {
             Self::Scroll(viewport) => Some(viewport.animating()),
             Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
                 None
+            }
+        }
+    }
+
+    /// Offers a window an input. Every other node leaves it.
+    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
+        match self {
+            Self::Scroll(viewport) => viewport.input(input, hit),
+            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
+                Outcome::IGNORED
             }
         }
     }
@@ -466,7 +466,7 @@ pub(crate) const fn alignment(value: TextAlign) -> Alignment {
 /// to avoid two recognizers on one pointer. So do the controls that take
 /// the focus, because the engine is the one owner of the keys.
 pub(crate) fn pointer_owner(owner: InputOwner, spec: &ControlSpec) -> InputOwner {
-    if owner == InputOwner::Leaf && leaf_paints(spec) {
+    if owner == InputOwner::Leaf && (spec.owns_gesture() || leaf_paints(spec)) {
         InputOwner::Leaf
     } else {
         InputOwner::Engine
@@ -479,25 +479,11 @@ const fn leaf_paints(spec: &ControlSpec) -> bool {
         ControlSpec::Button { .. }
             | ControlSpec::Chip { .. }
             | ControlSpec::NavItem { .. }
-            | ControlSpec::PresetSelector
-            | ControlSpec::Range
             | ControlSpec::SettingsButton
             | ControlSpec::TabLarge {
                 side: TabSide::Top,
                 ..
             }
-    )
-}
-
-pub(crate) const fn activates(spec: &ControlSpec) -> bool {
-    matches!(
-        spec,
-        ControlSpec::NavItem { .. }
-            | ControlSpec::TabLarge { .. }
-            | ControlSpec::Button { .. }
-            | ControlSpec::Toggle
-            | ControlSpec::Checkbox
-            | ControlSpec::Chip { .. }
     )
 }
 
