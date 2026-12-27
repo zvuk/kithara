@@ -99,6 +99,26 @@ fn two_tones_cannot_mask_an_impulse_or_dc_edge() {
     check_carrier(&bass);
 }
 
+#[kithara::test]
+fn whole_cycles_preserve_the_measured_dc_shift() {
+    let pcm: Vec<f32> = (0..2 * SEAM)
+        .map(|frame| {
+            (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_()
+        })
+        .collect();
+    check_carrier(&pcm);
+}
+
+#[kithara::test]
+fn repeated_three_tone_carrier_preserves_both_defects() {
+    let pcm: Vec<_> = [0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5]
+        .into_iter()
+        .cycle()
+        .take(2 * SEAM)
+        .collect();
+    check_carrier(&pcm);
+}
+
 fn check_carrier(pcm: &[f32]) {
     ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {

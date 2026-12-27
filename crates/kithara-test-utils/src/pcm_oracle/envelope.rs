@@ -53,8 +53,8 @@ impl Envelope {
         root_mean(self.curvature, self.frames.len().saturating_sub(2))
     }
 
-    pub(super) fn prediction(&self) -> Prediction {
-        self.trend.prediction(self.frames.len())
+    pub(super) fn prediction(&self, pcm: &[f64]) -> Prediction {
+        self.trend.prediction(&pcm[self.frames.clone()])
     }
 }
 
@@ -87,8 +87,8 @@ impl Trend {
         self.far_power += weight * far * far;
     }
 
-    fn prediction(&self, frames: usize) -> Prediction {
-        let count = frames.saturating_sub(5);
+    fn prediction(&self, pcm: &[f64]) -> Prediction {
+        let count = pcm.len().saturating_sub(5);
         if count == 0 || self.power <= 0.0 {
             return Prediction {
                 model: Model::Constant,
@@ -101,6 +101,12 @@ impl Trend {
             return Prediction {
                 model: Model::Tone(ratio.clamp(-2.0, 2.0)),
                 noise: root_mean(residual, count),
+            };
+        }
+        if let Some(period) = repeated_period(pcm) {
+            return Prediction {
+                model: Model::Cycle(period),
+                noise: 0.0,
             };
         }
         let sum = (self.far_outer - ratio * self.far_center) / residual;
@@ -120,9 +126,19 @@ impl Trend {
     }
 }
 
+/// A measured period needs at least two cycles that agree to PCM precision.
+fn repeated_period(pcm: &[f64]) -> Option<usize> {
+    (2..=pcm.len() / 2).find(|&lag| {
+        pcm.iter()
+            .zip(&pcm[lag..])
+            .all(|(a, b)| (a - b).abs() <= f64::from(f32::EPSILON))
+    })
+}
+
 /// Each tone contributes a factor `z^2 - 2 cos(w) z + 1` to the recurrence.
 enum Model {
     Constant,
+    Cycle(usize),
     Tone(f64),
     Pair { outer: f64, center: f64 },
 }
@@ -138,30 +154,43 @@ impl Prediction {
         for samples in pcm.windows(6) {
             trend.update(samples, 1.0);
         }
-        trend.prediction(pcm.len())
+        trend.prediction(pcm)
     }
 
-    pub(super) fn slope(&self, [a, b, c, d]: [f64; 4]) -> f64 {
+    pub(super) fn slope<F: Fn(usize) -> f64>(&self, lag: F) -> f64 {
         match self.model {
             Model::Constant => 0.0,
-            Model::Tone(factor) => factor * d - c,
-            Model::Pair { outer, center } => outer * (b + d) + center * c - a,
+            Model::Cycle(period) => lag(period),
+            Model::Tone(factor) => factor * lag(1) - lag(2),
+            Model::Pair { outer, center } => outer * (lag(3) + lag(1)) + center * lag(2) - lag(4),
         }
     }
 
     /// Mirrored sample differences follow the same recurrence and exclude the DC offset.
-    pub(super) fn ac_sum(&self, history: [f64; 4], frames: usize) -> f64 {
-        if matches!(self.model, Model::Constant) {
-            return 0.0;
+    pub(super) fn ac_sum<F: Fn(usize) -> f64>(&self, lag: F, frames: usize) -> f64 {
+        match self.model {
+            Model::Constant => return 0.0,
+            Model::Cycle(period) => {
+                let mut pair = lag(period);
+                return (0..frames % period)
+                    .map(|i| {
+                        if i > 0 {
+                            pair += lag(i) + lag(period - i);
+                        }
+                        pair
+                    })
+                    .sum();
+            }
+            Model::Tone(_) | Model::Pair { .. } => {}
         }
-        let [_, b, c, d] = history;
-        let first = self.slope(history);
-        let second = d + first + self.slope([b, c, d, first]);
+        let first = self.slope(&lag);
+        let next = self.slope(|i| if i == 1 { first } else { lag(i - 1) });
+        let second = lag(1) + first + next;
         let mut pairs = [-second, -first, first, second];
         (0..frames)
             .map(|_| {
                 let value = pairs[2];
-                pairs = [pairs[1], pairs[2], pairs[3], self.slope(pairs)];
+                pairs = [pairs[1], pairs[2], pairs[3], self.slope(|i| pairs[4 - i])];
                 value
             })
             .sum()

@@ -1,5 +1,3 @@
-use std::array;
-
 use num_traits::AsPrimitive as _;
 
 use super::{
@@ -145,10 +143,8 @@ impl ContinuityOracle {
             } else {
                 0.0
             };
-            let past = before.prediction();
-            let forward = pcm[..frame]
-                .last_chunk()
-                .map_or(delta, |lead| delta - past.slope(increments(lead)));
+            let past = before.prediction(pcm);
+            let forward = delta - past.slope(preceding(&pcm[..frame]));
             if first.max(second).max(forward.abs()) <= self.config.step_floor.min(DC_THRESHOLD) {
                 continue;
             }
@@ -161,7 +157,7 @@ impl ContinuityOracle {
                 .config
                 .step_floor
                 .max(level * self.config.envelope_ratio);
-            let future = after.prediction();
+            let future = after.prediction(pcm);
             let noise = DIFFERENCE_RATIO * past.noise.max(future.noise);
             let pulse = if forward.abs() > bound.max(noise) {
                 pulse_height(&pcm[frame..], forward, &future)
@@ -210,18 +206,22 @@ impl ContinuityOracle {
         let after = pcm.get(frame..frame + self.dc_window)?;
         let past = Prediction::fit(before);
         let future = Prediction::fit(after);
-        let left = before.last_chunk().map_or([0.0; 4], increments);
-        let right = after.first_chunk().map_or([0.0; 4], reverse_increments);
-        let edge = common_shift(delta - past.slope(left), delta - future.slope(right));
+        let left = preceding(before);
+        let right = following(after);
+        let edge = common_shift(delta - past.slope(&left), delta - future.slope(&right));
         if edge.abs() <= DC_THRESHOLD {
             return None;
         }
         let difference = after.iter().sum::<f64>() - before.iter().sum::<f64>();
         let count: f64 = self.dc_window.as_();
-        let shift = common_shift(
-            difference - past.ac_sum(left, self.dc_window),
-            difference - future.ac_sum(right, self.dc_window),
-        ) / count;
+        let shift = if same_phase(before, after) {
+            difference / count
+        } else {
+            common_shift(
+                difference - past.ac_sum(left, self.dc_window),
+                difference - future.ac_sum(right, self.dc_window),
+            ) / count
+        };
         if shift.abs() <= DC_THRESHOLD || shift.signum() != edge.signum() {
             return None;
         }
@@ -270,24 +270,35 @@ impl ContinuityOracle {
     }
 }
 
-fn increments(samples: &[f64; 5]) -> [f64; 4] {
-    array::from_fn(|i| samples[i + 1] - samples[i])
+/// Aligned flanks cancel the AC signal in the measured means. A short pulse can affect one flank.
+fn same_phase(before: &[f64], after: &[f64]) -> bool {
+    let middle = before.len() / 2;
+    if middle <= MAX_CLICK_FRAMES {
+        return false;
+    }
+    let offset = after[middle] - before[middle];
+    before
+        .iter()
+        .zip(after)
+        .filter(|&(a, b)| (b - a - offset).abs() > 2.0 * f64::from(f32::EPSILON))
+        .take(MAX_CLICK_FRAMES + 1)
+        .count()
+        <= MAX_CLICK_FRAMES
 }
 
-fn reverse_increments(samples: &[f64; 5]) -> [f64; 4] {
-    let mut values = increments(samples);
-    values.reverse();
-    values
+fn preceding(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
+    move |lag| samples[samples.len() - lag] - samples[samples.len() - lag - 1]
+}
+
+fn following(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
+    move |lag| samples[lag] - samples[lag - 1]
 }
 
 fn pulse_height(pcm: &[f64], forward: f64, future: &Prediction) -> f64 {
-    pcm[1..]
-        .array_windows::<5>()
-        .take(MAX_CLICK_FRAMES)
-        .enumerate()
-        .map(|(index, tail)| {
-            let expected = future.slope(reverse_increments(tail));
-            common_shift(forward, pcm[index] - tail[0] + expected).abs()
+    (1..=MAX_CLICK_FRAMES.min(pcm.len() - 1))
+        .map(|width| {
+            let expected = future.slope(following(&pcm[width..]));
+            common_shift(forward, pcm[width - 1] - pcm[width] + expected).abs()
         })
         .fold(0.0, f64::max)
 }
