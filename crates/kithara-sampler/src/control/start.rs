@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use kithara_platform::sync::Arc;
 
+use super::AppliedVoice;
 use crate::{
     Adsr, Direction, Lfo, ModRoute, SampleBacking, SlotId, VoiceFilter, VoiceId, ZeroRateMode,
 };
@@ -67,6 +68,8 @@ pub struct Start {
     #[field(get, copy)]
     slot: SlotId,
     pub(crate) voice: VoiceId,
+    pub(crate) previous: Option<AppliedVoice>,
+    pub(crate) skipped: bool,
     pub(super) retry_owner: Option<Arc<()>>,
     #[field(with, option_set_some)]
     adsr: Option<Adsr>,
@@ -93,6 +96,8 @@ impl Start {
         Self {
             slot,
             voice: VoiceId(0),
+            previous: None,
+            skipped: false,
             retry_owner: None,
             adsr: None,
             direction: None,
@@ -104,23 +109,6 @@ impl Start {
             routes: None,
             zero_rate: None,
         }
-    }
-
-    #[must_use]
-    pub fn with_loop<R: Into<Option<Range<usize>>>>(mut self, range: R) -> Self {
-        self.loop_range = Some(range.into());
-        self
-    }
-
-    #[must_use]
-    pub fn with_semitones(self, semitones: f64) -> Self {
-        self.with_rate((semitones / crate::consts::SEMITONES_PER_OCTAVE).exp2())
-    }
-
-    #[must_use]
-    pub fn with_route(mut self, route: ModRoute) -> Self {
-        self.routes.get_or_insert_default().push(route);
-        self
     }
 
     pub(crate) fn resolve<'params>(
@@ -144,6 +132,23 @@ impl Start {
             routes: self.routes.as_deref().unwrap_or(&defaults.routes),
             zero_rate: self.zero_rate.unwrap_or(defaults.zero_rate),
         }
+    }
+
+    #[must_use]
+    pub fn with_loop<R: Into<Option<Range<usize>>>>(mut self, range: R) -> Self {
+        self.loop_range = Some(range.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_route(mut self, route: ModRoute) -> Self {
+        self.routes.get_or_insert_default().push(route);
+        self
+    }
+
+    #[must_use]
+    pub fn with_semitones(self, semitones: f64) -> Self {
+        self.with_rate((semitones / crate::consts::SEMITONES_PER_OCTAVE).exp2())
     }
 }
 

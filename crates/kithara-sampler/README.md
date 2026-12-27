@@ -55,6 +55,12 @@ Use `submit_next()` for immediate work and `submit_at(&applied, frame)` for time
 To revise work, call `cancel(seq)` before submitting its replacement.
 Cancellation marks pending work stale and cannot undo applied work or cancellation.
 
+Use `receipt.started(id)` to retain the registration and epoch of an applied start.
+Pass that identity to `batch.start_replacing(start, previous)`.
+The attack needs a free voice before the named voice can enter release.
+An ended voice appears in `receipt.skipped_releases()`. Strict release rejects stale handles.
+Other voices on the same slot continue.
+
 Slice `2..6` from PCM `[1,2,3,4,5,6,7,8]` at frame 2 gives `[0,0,3,4,5,6]`.
 Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 

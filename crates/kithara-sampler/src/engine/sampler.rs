@@ -79,18 +79,6 @@ impl Sampler {
         Self::prepare(config, 0, DronePool::default())
     }
 
-    /// # Errors
-    /// Returns [`SamplerError`] for invalid configuration or spectral allocation failure.
-    pub fn with_drones<S: HasPool<f32>>(
-        config: SamplerConfig,
-        max_drone_voices: usize,
-        pools: &PoolRegion<S>,
-    ) -> SamplerResult<Self> {
-        let count = max_drone_voices.min(config.voices.get());
-        let drones = DronePool::try_new(count, config.channels()?.get(), pools)?;
-        Self::prepare(config, count, drones)
-    }
-
     fn prepare(
         config: SamplerConfig,
         drones_count: usize,
@@ -155,6 +143,18 @@ impl Sampler {
         (self.control, self.render)
     }
 
+    /// # Errors
+    /// Returns [`SamplerError`] for invalid configuration or spectral allocation failure.
+    pub fn with_drones<S: HasPool<f32>>(
+        config: SamplerConfig,
+        max_drone_voices: usize,
+        pools: &PoolRegion<S>,
+    ) -> SamplerResult<Self> {
+        let count = max_drone_voices.min(config.voices.get());
+        let drones = DronePool::try_new(count, config.channels()?.get(), pools)?;
+        Self::prepare(config, count, drones)
+    }
+
     delegate::delegate! {
         to self.render {
             #[must_use]
@@ -200,16 +200,9 @@ pub struct SamplerRender {
 }
 
 impl SamplerRender {
-    /// Mixes active voices over `output` into `planes[..frames]`.
-    ///
-    /// # Errors
-    /// Returns [`RenderError`] when the frame span, plane list, or plane length is invalid.
-    pub fn render(
-        &mut self,
-        output: &OutputContext,
-        planes: &mut [&mut [f32]],
-    ) -> Result<RenderReport, RenderError> {
-        self.process(output, planes, true)
+    #[must_use]
+    pub fn active_voices(&self) -> usize {
+        self.engine.state.voices.iter().flatten().count()
     }
 
     /// Adds voices to existing output.
@@ -221,11 +214,6 @@ impl SamplerRender {
         planes: &mut [&mut [f32]],
     ) -> Result<RenderReport, RenderError> {
         self.process(output, planes, false)
-    }
-
-    #[must_use]
-    pub fn active_voices(&self) -> usize {
-        self.engine.state.voices.iter().flatten().count()
     }
 
     fn process(
@@ -258,6 +246,18 @@ impl SamplerRender {
         report.active_voices = self.active_voices();
         Ok(report)
     }
+
+    /// Mixes active voices over `output` into `planes[..frames]`.
+    ///
+    /// # Errors
+    /// Returns [`RenderError`] when the frame span, plane list, or plane length is invalid.
+    pub fn render(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+    ) -> Result<RenderReport, RenderError> {
+        self.process(output, planes, true)
+    }
 }
 
 struct Engine {
@@ -281,13 +281,14 @@ impl Engine {
         {
             return due.refuse(Refusal::Epoch);
         }
+        batch.epoch = Some(output.session_epoch());
         let commands = &mut batch.commands;
         if !self.dfd_pool.admits(commands) {
             return due.refuse(Refusal::DfdStreams);
         }
         self.scratch.copy_from(&self.state);
         for index in 0..commands.len() {
-            if let Err(reason) = self.scratch.step(&self.table, &commands[index], output) {
+            if let Err(reason) = self.scratch.step(&self.table, &mut commands[index], output) {
                 for earlier in commands[..index].iter_mut().rev() {
                     self.swap_binding(earlier);
                 }
@@ -320,17 +321,6 @@ impl Engine {
         due.apply(());
     }
 
-    fn swap_binding(&mut self, command: &mut Command) {
-        if let Command::Bind { slot, backing }
-        | Command::SetSlot {
-            slot,
-            config: backing,
-        } = command
-        {
-            mem::swap(&mut self.table[slot.0], backing);
-        }
-    }
-
     fn mix(
         &mut self,
         planes: &mut [&mut [f32]],
@@ -361,6 +351,17 @@ impl Engine {
             {
                 self.dfd_pool.retire_slot(slot);
             }
+        }
+    }
+
+    fn swap_binding(&mut self, command: &mut Command) {
+        if let Command::Bind { slot, backing }
+        | Command::SetSlot {
+            slot,
+            config: backing,
+        } = command
+        {
+            mem::swap(&mut self.table[slot.0], backing);
         }
     }
 }
