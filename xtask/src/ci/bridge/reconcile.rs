@@ -121,12 +121,8 @@ trait PullBridge {
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
-    fn judge_placement(
-        &self,
-        ledger: &Ledger,
-        input: &JudgeInput<'_>,
-        entry: &LedgerEntry,
-    ) -> Result<()>;
+    fn judge_placement(&self, ledger: &Ledger, input: &JudgeInput<'_>, entry: &LedgerEntry)
+        -> Result<()>;
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
 
@@ -231,12 +227,8 @@ impl PullBridge for Bridge {
         Ok(())
     }
 
-    fn judge_placement(
-        &self,
-        ledger: &Ledger,
-        input: &JudgeInput<'_>,
-        entry: &LedgerEntry,
-    ) -> Result<()> {
+    fn judge_placement(&self, ledger: &Ledger, input: &JudgeInput<'_>, entry: &LedgerEntry)
+        -> Result<()> {
         self.reconcile_placement(ledger, input, entry)
     }
 

@@ -74,6 +74,11 @@ pub(in crate::ci::bridge) fn report_pull(
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
         Err(error) => {
+            if gitlab_target == GitlabTarget::Untrusted {
+                let pending = ["kithara/ci", crate::consts::STATUS_CONTEXT]
+                    .map(|name| check(name, "pending", "No trusted owner", None));
+                github.report_checks(&pull.head_sha, &pending, &BTreeMap::new())?;
+            }
             let statuses = [
                 check(
                     "kithara/github-ci",

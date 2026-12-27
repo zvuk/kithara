@@ -100,12 +100,8 @@ pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<
     let read = github.latest_statuses(head);
     let empty = BTreeMap::new();
     let latest = read.as_ref().unwrap_or(&empty);
-    let mut statuses = vec![
-        check("kithara/ci", "pending", "Awaiting current placement evidence", None),
-        check(consts::STATUS_CONTEXT, "pending", "Verification placement changed", None),
-        check("kithara/github-ci", "pending", "Verification placement changed", None),
-        check("GitLab / pipeline", "pending", "Verification placement changed", None),
-    ];
+    let contexts = ["kithara/ci", consts::STATUS_CONTEXT, "kithara/github-ci", "GitLab / pipeline"];
+    let mut statuses = contexts.map(|name| check(name, "pending", "Placement changed", None)).to_vec();
     retire_missing(&mut statuses, latest);
     github.report_checks(head, &statuses, latest)?;
     read.map(drop)
@@ -139,7 +135,8 @@ fn evaluate(
     let mut statuses = project_source("GitHub / ", "kithara/github-ci", source, latest);
     statuses.extend(project_source("GitLab / ", "GitLab / pipeline", verification, latest));
     let expired = attempt.now >= attempt.run.deadline;
-    let undispatched_host = plan.github.is_some() && !attempt.run.github_requested;
+    let undispatched_host = plan.github.is_some() && !attempt.run.github_requested
+        && attempt.run.github_rejection.is_none();
     let mut queue_blocked = attempt.run.queue_blocked
         || (expired && !attempt.run.gitlab_requested)
         || (expired && attempt.pipeline.is_some() && undispatched_host);
@@ -201,6 +198,13 @@ fn evaluate(
         }
         logical.push(status);
     }
+    if let Some(Evidence::Github { run, .. }) = &source_jobs
+        && attempt.run.github_run.is_some_and(|id| run["id"].as_u64() > Some(id))
+        && run["status"] != "completed"
+        && let Some(summary) = statuses.iter_mut().find(|s| s.context == "kithara/github-ci")
+    {
+        *summary = check("kithara/github-ci", "pending", "Hosted run active", run["html_url"].as_str());
+    }
     if !authorized || attempt.run.cancellation.is_some() {
         for status in &mut statuses {
             if matches!(status.context.as_str(), "kithara/github-ci" | "GitLab / pipeline") {
@@ -224,6 +228,8 @@ fn evaluate(
     if queue_blocked {
         aggregate.state = "error";
         aggregate.description = "Infrastructure blocked by the placement queue budget".into();
+    } else if let Some(code) = attempt.run.github_rejection {
+        aggregate = check("", "failure", format!("GitHub refused dispatch (HTTP {code})"), None);
     } else if aggregate.state == "success" && attempt.state == VerificationState::Rejected {
         aggregate.state = "failure";
         aggregate.description = "Attempt rejected, explicit retry required".into();
@@ -249,11 +255,7 @@ fn evaluate(
     } else {
         statuses[..=index].rotate_right(1);
     }
-    Projection {
-        statuses,
-        state,
-        queue_blocked,
-    }
+    Projection { statuses, state, queue_blocked }
 }
 
 impl Attempt<'_> {
@@ -299,7 +301,7 @@ impl<'a> EvidenceSet<'a> {
         let (Some(recorded), Some(latest)) = (attempt.run.github_run, run["id"].as_u64()) else {
             return Self::missing(attempt);
         };
-        if latest < recorded {
+        if latest < recorded || (latest > recorded && run["status"] != "completed") {
             return Self::missing(attempt);
         }
         if latest > recorded {
@@ -372,13 +374,8 @@ impl<'a> EvidenceSet<'a> {
     }
 
     fn bound(attempt: &'a Attempt<'a>, jobs: &'a [Value], complete: bool) -> Self {
-        Self {
-            attempt,
-            bound: true,
-            complete,
-            jobs,
-            control: check("", "success", "Control passed", None),
-        }
+        let control = check("", "success", "Control passed", None);
+        Self { attempt, bound: true, complete, jobs, control }
     }
 
     fn evaluate(

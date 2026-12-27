@@ -117,10 +117,10 @@ fn send_optional_json(
         );
     }
     if !status.is_success() {
-        bail!(
+        return Err(anyhow::Error::msg(status).context(format!(
             "{method} {url} failed with HTTP {status} (request_id={request_id:?}, server={server:?}, \
              date={date:?})"
-        );
+        )));
     }
     let body = response
         .text()

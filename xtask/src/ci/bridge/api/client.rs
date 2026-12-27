@@ -132,7 +132,7 @@ impl Github {
     pub(in crate::ci::bridge) fn dispatch_placement(
         &self,
         placement: &Placement,
-        mut record: impl FnMut(Option<u64>) -> Result<()>,
+        mut record: impl FnMut(Result<Option<u64>, u16>) -> Result<()>,
     ) -> Result<()> {
         let plan = &placement.plan;
         let repository = &plan.request.identity.repository;
@@ -148,14 +148,20 @@ impl Github {
                 let projection = plan.github.as_deref().context("missing projection")?;
                 body["inputs"]["plan"] = projection.into();
                 body["return_run_details"] = true.into();
-                record(None)?;
+                record(Ok(None))?;
                 let response = self.request(
                     &Method::POST,
                     &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
                     Some(&body),
-                )?;
-                let id = response["workflow_run_id"].as_u64().filter(|id| *id != 0);
-                record(Some(id.context("missing GitHub run receipt")?))
+                );
+                if let Err(error) = &response
+                    && let Some(status) = error.downcast_ref::<reqwest::StatusCode>()
+                    && matches!(status.as_u16(), 400 | 401 | 403 | 404 | 409 | 422 | 429)
+                {
+                    record(Err(status.as_u16()))?;
+                }
+                let id = response?["workflow_run_id"].as_u64().filter(|id| *id != 0);
+                record(Ok(Some(id.context("missing GitHub run receipt")?)))
             },
             || self.workflow_dispatch_runs(repository, branch),
             |id| self.cancel_workflow_run(repository, id),
@@ -829,17 +835,11 @@ fn pipeline_controls(
     }
 }
 
-fn placement_variables(
-    placement: &Placement,
-    attempt: u64,
-) -> Result<BTreeMap<String, String>> {
+fn placement_variables(placement: &Placement, attempt: u64) -> Result<BTreeMap<String, String>> {
     let mut variables = placement.variables(attempt)?;
     let request = &placement.plan.request;
-    let run = Run {
-        scope: placement.scope(),
-        pr_tests: request.draft_tests.as_deref(),
-        repeat: None,
-    };
+    let pr_tests = request.draft_tests.as_deref();
+    let run = Run { scope: placement.scope(), pr_tests, repeat: None };
     pipeline_controls(&request.identity.head, &request.identity.base, run, &[], |key, value| {
         variables.insert(key.into(), value.into());
     });

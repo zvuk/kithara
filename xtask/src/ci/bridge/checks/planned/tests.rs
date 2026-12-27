@@ -38,13 +38,8 @@ fn execution() -> Execution {
 }
 
 fn attempt(run: &Execution) -> Attempt<'_> {
-    Attempt {
-        run,
-        number: 2,
-        pipeline: Some(11),
-        now: run.deadline - 1,
-        state: VerificationState::Testing,
-    }
+    let state = VerificationState::Testing;
+    Attempt { run, number: 2, pipeline: Some(11), now: run.deadline - 1, state }
 }
 
 fn job(name: &str, status: &str) -> Value {
@@ -202,34 +197,39 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         (4, "success", "pending"),
         (6, "success", "failure"),
         (6, "failure", "failure"),
+        (6, "running", "pending"),
     ] {
         let controls = [(3, "CI authorization"), (4, "CI required")].map(|(job, name)| json!({
             "name": name, "id": job, "head_sha": "a".repeat(40), "app": {"id":15368},
             "status":"completed", "conclusion":conclusion, "started_at":"2026-01-02T03:04:05Z",
             "html_url":format!("https://github.com/source/project/actions/runs/5/job/{job}")
         }));
+        let state = if conclusion == "running" { "in_progress" } else { "completed" };
         let source = Snapshot {
             evidence: Some(Evidence::Github {
-                run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1}),
+                run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1, "status":state}),
                 jobs: controls.into(),
             }),
             statuses: vec![check("kithara/github-ci", "success", "passed", None)],
             complete: true,
             target_url: None,
         };
-        let observed = evaluate(
-            &attempt(&run),
-            Ok(source),
-            Ok(pipeline(&run, vec![job("linux:lint", "success")])),
-            &BTreeMap::new(),
-            true,
-            proof,
-        );
-        assert_eq!(status(&observed, "kithara/ci").state, expected);
-        if id == 6 {
-            assert_eq!(observed.state, VerificationState::Rejected);
+        let jobs = Ok(pipeline(&run, vec![job("linux:lint", "success")]));
+        let mut current = attempt(&run);
+        if state == "in_progress" {
+            current.now = run.deadline;
         }
+        let observed = evaluate(&current, Ok(source), jobs, &BTreeMap::new(), true, proof);
+        assert_eq!(status(&observed, "kithara/ci").state, expected);
+        assert_eq!(observed.state == VerificationState::Rejected, expected == "failure");
     }
+    run.github_run = None;
+    let jobs = || Ok(pipeline(&run, vec![job("linux:lint", "success")]));
+    assert_eq!(delegated(&attempt(&run), jobs()).state, VerificationState::Testing);
+    run.github_requested = false;
+    run.github_rejection = Some(422);
+    let accepted = Ok(pipeline(&run, vec![job("linux:lint", "success")]));
+    assert_eq!(delegated(&attempt(&run), accepted).state, VerificationState::Rejected);
 }
 
 #[test]

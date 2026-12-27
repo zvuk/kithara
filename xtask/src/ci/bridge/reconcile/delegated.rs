@@ -119,13 +119,8 @@ impl Bridge {
         let current = ledger.get(head, base)?.context("placement disappeared")?;
         ensure!(current.attempt == entry.attempt, "placement superseded");
         let run = current.execution.as_ref().context("missing execution")?;
-        let attempt = checks::Attempt {
-            run,
-            number: current.attempt,
-            pipeline: current.pipeline_id,
-            now,
-            state: current.state,
-        };
+        let LedgerEntry { attempt: number, pipeline_id: pipeline, state, .. } = current;
+        let attempt = checks::Attempt { run, number, pipeline, now, state };
         let (latest, read_error) = match self.github.latest_statuses(head) {
             Ok(statuses) => (statuses, None),
             Err(error) => (BTreeMap::new(), Some(error)),
@@ -195,11 +190,14 @@ impl Bridge {
             };
             ledger.attach(head, base, attempt, id)?;
         }
-        if placement.plan.github.is_some() && !run.github_requested && now < run.deadline {
-            self.github.dispatch_placement(placement, |id| {
+        if placement.plan.github.is_some() && !run.github_requested
+            && run.github_rejection.is_none() && now < run.deadline
+        {
+            self.github.dispatch_placement(placement, |result| {
                 ledger.update_execution(head, base, attempt, |run| {
-                    run.github_requested = true;
-                    run.github_run = id;
+                    run.github_requested = result.is_ok();
+                    run.github_rejection = result.err();
+                    run.github_run = result.ok().flatten();
                 })
             })?;
         }
