@@ -285,12 +285,19 @@ fn real_music_phase_late_kick_with_quiet_lead_in() {
         let mut reference = Control::new(rate, Percussion::Kick, 16);
         reference.render(0);
         let late = (rate * 15 / 2000 + 1) as usize;
-        for width in [3, 12, 24] {
+        for (width, gain) in [
+            (3, 0.16),
+            (12, 0.23),
+            (24, 0.25),
+            (3, 0.03),
+            (12, 0.03),
+            (24, 0.03),
+        ] {
             let mut twin = Control::new(rate, Percussion::Kick, 16);
             twin.render(late);
             for attack in &twin.attacks {
                 let start = attack.host as usize + late - 28;
-                twin.pcm[start..start + width].fill([0.03; 2]);
+                twin.pcm[start..start + width].fill([gain; 2]);
             }
             let report = reference.check(&twin);
             assert_eq!(report.windows[0].sides[1].offsets, vec![late as i64; 8]);
@@ -349,4 +356,43 @@ fn real_music_phase_filter_decay_is_not_percussion() {
         }
         assert!(!reference.check(&clicks).complete, "{profile:?}");
     }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_aligned_hit_cannot_hide_inversion() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    for offset in [-3999, -960, 960, 3999] {
+        let mut twin = Control::new(48_000, Percussion::Kick, 16);
+        for attack in &mut twin.attacks {
+            attack.consumed = Some(attack.host + offset);
+        }
+        twin.render(0);
+        for (frame, aligned) in twin.pcm.iter_mut().zip(&reference.pcm) {
+            *frame = [aligned[0] + frame[0], aligned[1] - frame[1]];
+        }
+        assert!(!reference.check(&twin).complete, "{offset}");
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_partial_final_beat_requires_evidence() {
+    let mut track = Control::new(48_000, Percussion::Kick, 17);
+    track.pcm.truncate(396_000);
+    track.render(0);
+    let host = track.beats[16];
+    track.attacks.push(Attack {
+        source: host as u64,
+        consumed: Some(host),
+        host,
+    });
+    assert!(!track.check(&track).complete);
+    track.strike(host as usize + 361, 75.0, 0.3);
+    let late = track.check(&track);
+    assert!(!late.complete);
+    assert_eq!(late.windows[1].frames, 12_000..396_000);
+    assert_eq!(late.windows[1].sides[0].offsets.last(), Some(&361));
+    track.pcm[host as usize..].fill([0.0; 2]);
+    track.strike(host as usize, 75.0, 0.3);
+    assert!(track.check(&track).complete);
 }

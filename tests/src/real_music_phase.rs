@@ -25,6 +25,7 @@ pub struct Deck<'a> {
 pub struct Side {
     pub profile: Percussion,
     pub candidates: Vec<i64>,
+    pub inverted: Vec<i64>,
     pub annotations: Vec<Attack>,
     pub offsets: Vec<i64>,
     pub p95: Option<u64>,
@@ -108,16 +109,18 @@ fn leading_edge(pcm: &[[f32; 2]], end: usize, step: usize) -> Option<usize> {
     let begin = end.saturating_sub(2 * step);
     let region = &pcm[begin..(end + 6 * step).min(pcm.len())];
     let peak = region.iter().map(|&x| mono(x).abs()).fold(0.0, f32::max);
+    let crest = region.iter().position(|&x| mono(x).abs() == peak)?;
+    let edge = region[..crest]
+        .iter()
+        .rposition(|&x| mono(x).abs() < peak * 0.6)
+        .map_or(0, |i| i + 1);
     let sustain = step / 4;
-    region
-        .windows(sustain)
-        .take(end - begin)
-        .position(|run| {
-            mono(run[0]).abs() >= peak * 0.25
-                && run.iter().map(|&x| mono(x).powi(2)).sum::<f32>()
-                    >= sustain as f32 * (peak * 0.25).powi(2)
-        })
-        .map(|i| begin + i)
+    let run = region.get(edge..edge + sustain)?;
+    let active = run
+        .iter()
+        .filter(|&&x| mono(x).abs() >= peak * 0.25)
+        .count();
+    (begin + edge < end && active * 2 >= sustain).then_some(begin + edge)
 }
 
 fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> Vec<i64> {
@@ -189,7 +192,25 @@ fn assigned_edges(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<(i64, i64)> {
         .collect()
 }
 
-fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[(i64, i64)], rate: u32) -> Side {
+fn inverted_attack(deck: &Deck<'_>, at: i64, start: i64, rate: u32) -> bool {
+    let radius = i64::from(rate) / 12;
+    let step = rate as usize / 1000;
+    let index = |frame: i64| (frame - start).clamp(0, deck.pcm.len() as i64) as usize;
+    deck.pcm[index(at - radius)..index(at + radius + 1)]
+        .chunks(step)
+        .any(|block| {
+            let cross: f32 = block.iter().map(|[left, right]| left * right).sum();
+            cross < -0.0001 * block.len() as f32
+        })
+}
+
+fn measure_side(
+    deck: &Deck<'_>,
+    frames: &Range<i64>,
+    edges: &[(i64, i64)],
+    rate: u32,
+    start: i64,
+) -> Side {
     let annotations: Vec<_> = deck
         .attacks
         .iter()
@@ -209,8 +230,14 @@ fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[(i64, i64)], rate
         })
         .map(|(a, x)| x - a.host)
         .collect();
+    let inverted = annotations
+        .iter()
+        .filter_map(|a| a.consumed)
+        .filter(|&at| inverted_attack(deck, at, start, rate))
+        .collect();
     Side {
         profile: deck.profile,
+        inverted,
         annotations,
         candidates,
         p95: p95(&offsets),
@@ -233,6 +260,9 @@ impl Window {
         for side in &self.sides {
             if side.annotations.iter().any(|a| a.consumed.is_none()) {
                 return Verdict::Indeterminate("missing consumed source position");
+            }
+            if !side.inverted.is_empty() {
+                return Verdict::Indeterminate("inverted stereo in attack search");
             }
             if side.annotations.len() < 4 {
                 return Verdict::Indeterminate("insufficient annotated attacks");
@@ -281,6 +311,7 @@ pub fn measure_phase(
         .each_ref()
         .map(|d| assigned_edges(d, rate, frames.start));
     let mut windows = Vec::new();
+    let start = frames.start;
     let ranges: Vec<_> = beats
         .windows(17)
         .filter(|b| b[0] >= frames.start && b[16] <= frames.end)
@@ -289,17 +320,32 @@ pub fn measure_phase(
     let first = ranges.first().map_or(frames.end, |r| r.start);
     let last = ranges.last().map_or(frames.end, |r| r.end);
     let mut coverage: Vec<_> = ranges.into_iter().map(|r| (r, true)).collect();
-    if beats.first().is_none_or(|&b| b > frames.start) && first > frames.start {
+    if first > frames.start
+        && (beats.first().is_none_or(|&b| b > frames.start)
+            || decks.iter().any(|d| {
+                d.attacks
+                    .iter()
+                    .any(|a| (frames.start..first).contains(&a.host))
+            }))
+    {
         coverage.insert(0, (frames.start..first, false));
     }
-    if beats.last().is_none_or(|&b| b < frames.end) && last < frames.end {
-        coverage.push((last..frames.end, false));
+    if last < frames.end {
+        if let Some(b) = beats
+            .windows(18)
+            .find(|b| b[16] == last && b[17] >= frames.end)
+        {
+            let offset = 1 + ((frames.end - last) * (b[1] - b[0]) - 1) / (b[17] - last);
+            coverage.push((b[0] + offset..frames.end, true));
+        } else {
+            coverage.push((last..frames.end, false));
+        }
     }
     if coverage.is_empty() {
         coverage.push((frames, false));
     }
     for (range, complete_bars) in coverage {
-        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate));
+        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate, start));
         let mut mutual = Vec::new();
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
             if let Some((_, y)) = sides[1]
