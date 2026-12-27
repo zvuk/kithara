@@ -477,3 +477,39 @@ fn real_music_phase_equal_counts_require_unique_matches() {
     assert_eq!(side.candidates.len(), side.annotations.len());
     assert!(!report.complete);
 }
+
+#[kithara::test(native)]
+fn real_music_phase_sub_noise_rise_cannot_backdate_attack() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    for width in [32, 64] {
+        let mut late = Control::new(48_000, Percussion::Kick, 16);
+        late.render(384);
+        for attack in &late.attacks {
+            let at = attack.host as usize + 384;
+            late.pcm[at - width..at].fill([1e-6; 2]);
+        }
+        let report = reference.check(&late);
+        assert_eq!(report.windows[0].sides[1].offsets, vec![384; 8]);
+        assert_eq!(report.windows[0].verdict, Verdict::Failed);
+        late.pcm.rotate_right(960);
+        assert!(!report.discriminates_20ms(&reference.check(&late)));
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_truncated_extra_kick_is_indeterminate() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    for remaining in [240, 48, 24] {
+        let mut twin = Control::new(48_000, Percussion::Kick, 16);
+        twin.render(0);
+        let at = twin.pcm.len() - remaining;
+        twin.strike(at, 75.0, 0.3);
+        let report = reference.check(&twin);
+        let window = &report.windows[0];
+        assert!(!report.complete);
+        assert!(matches!(window.verdict, Verdict::Indeterminate(_)));
+        assert!(window.sides[1].candidates.contains(&(at as i64)));
+    }
+}

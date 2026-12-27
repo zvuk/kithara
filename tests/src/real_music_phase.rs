@@ -91,10 +91,7 @@ impl Percussion {
     }
 
     fn corroborated(self, pcm: &[[f32; 2]], rate: u32, step: usize) -> bool {
-        let Some(attack) = pcm.get(..step * 7) else {
-            return false;
-        };
-        let (onset, body) = attack.split_at(step);
+        let (onset, body) = pcm.split_at(step);
         let power = |part: &[[f32; 2]]| part.iter().map(|&x| mono(x).powi(2)).sum::<f32>();
         let energy = power(body);
         energy > 0.1 * power(onset)
@@ -140,13 +137,15 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
     let alpha = |hz| 1.0 - (-tau(hz).recip()).exp();
     let low = alpha(160.0);
     let high = alpha(3200.0);
-    let rise = match deck.profile {
-        Percussion::Kick => tau(160.0).round() as usize,
-        Percussion::Backbeat => tau(3200.0).round() as usize,
+    let (rise, response) = match deck.profile {
+        Percussion::Kick => (tau(160.0).round() as usize, low),
+        Percussion::Backbeat => (tau(3200.0).round() as usize, high - low),
     };
+    let floor = 0.01;
+    let mut strongest = 0.0;
     let mut slow = 0.0;
     let mut fast = 0.0;
-    let mut previous = 0.0;
+    let mut previous = 0.0_f32;
     let mut history = 0.0_f32;
     let mut before = 0.0;
     let mut length = 0;
@@ -156,29 +155,37 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
         let sample = mono(frame);
         slow += low * (sample - slow);
         fast += high * (sample - fast);
-        let energy = match deck.profile {
+        let band = match deck.profile {
             Percussion::Kick => slow,
             Percussion::Backbeat => fast - slow,
-        }
-        .powi(2);
-        if energy > previous {
-            if length == 0 {
-                before = history;
-            }
-            length += 1;
-        } else {
+        };
+        let slope = (band - previous).abs();
+        if band.abs() <= previous.abs() {
             length = 0;
+            strongest = 0.0;
+        } else if slope > strongest && slope >= response * floor {
+            before = history;
+            strongest = slope;
+            length = 1;
+        } else if length > 0 {
+            length += 1;
         }
-        previous = energy;
+        previous = band;
+        let energy = band * band;
         history = (history * decay).max(energy);
-        if length != rise || energy <= 0.0001 || energy <= 2.5 * before {
+        let partial = index + 1 == deck.pcm.len() && length > 0 && length < rise;
+        if energy <= 2.5 * before || (!partial && (length != rise || band.abs() <= floor)) {
             continue;
         }
-        let at = index + 1 - rise;
-        if !deck.profile.corroborated(&deck.pcm[at..], rate, step) {
-            continue;
-        }
+        let at = index + 1 - length;
         let edge = start + at as i64;
+        let Some(attack) = deck.pcm.get(at..at + 7 * step) else {
+            edges.push((None, edge));
+            continue;
+        };
+        if !deck.profile.corroborated(attack, rate, step) {
+            continue;
+        }
         let mut owners = deck.attacks.iter().filter(|a| {
             a.consumed
                 .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
