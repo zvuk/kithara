@@ -46,8 +46,11 @@ pub(crate) fn check_controls(
         return Err(gestureless_write(binding, site.path, origin));
     }
     for slot in write_slots(site) {
+        let Some(binding) = slot.binding else {
+            continue;
+        };
         check_binding(
-            slot.binding,
+            binding,
             slot.side,
             Some(slot.kind),
             site.path,

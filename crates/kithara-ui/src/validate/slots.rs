@@ -2,7 +2,7 @@ use super::binding::{BindingSide, match_inert, read_kind};
 use crate::{
     expand::ControlSite,
     interact::recognizers::Edge,
-    module::{BindingRef, ControlNode},
+    module::{BindingRef, ControlNode, WaveStyle},
     registry::ValueKind,
 };
 
@@ -21,7 +21,7 @@ pub(crate) enum Gesture {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WriteSlot<'a> {
-    pub(crate) binding: &'a BindingRef,
+    pub(crate) binding: Option<&'a BindingRef>,
     pub(crate) child: Option<&'static str>,
     pub(crate) edge: Option<Edge>,
     pub(crate) gesture: Gesture,
@@ -30,7 +30,7 @@ pub(crate) struct WriteSlot<'a> {
 }
 
 impl<'a> WriteSlot<'a> {
-    const fn new(binding: &'a BindingRef, gesture: Gesture, kind: ValueKind) -> Self {
+    const fn new(binding: Option<&'a BindingRef>, gesture: Gesture, kind: ValueKind) -> Self {
         Self {
             binding,
             gesture,
@@ -133,8 +133,10 @@ pub(super) fn read_slots(
 
 pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {
     let mut slots: Vec<WriteSlot<'_>> = Vec::new();
-    if let (Some(write), Some((gesture, kind))) = (site.write, primary(site.control)) {
-        let slot = WriteSlot::new(write, gesture, kind);
+    if let Some((gesture, kind)) = primary(site.control)
+        && (site.write.is_some() || matches!(site.control, ControlNode::Range { .. }))
+    {
+        let slot = WriteSlot::new(site.write, gesture, kind);
         match site.control {
             ControlNode::Range { .. } => {
                 slots.push(slot.under("min").edge(Edge::Min));
@@ -144,12 +146,19 @@ pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {
             ControlNode::Row { entry: Some(_), .. }
             | ControlNode::Column { entry: Some(_), .. } => {
                 slots.push(slot);
-                slots.push(WriteSlot::new(write, Gesture::Scalar, kind));
+                slots.push(WriteSlot::new(site.write, Gesture::Scalar, kind));
             }
             _ => slots.push(slot),
         }
     }
     let writes = site.writes;
+    let hero = matches!(
+        site.control,
+        ControlNode::Wave {
+            style: WaveStyle::Hero,
+            ..
+        }
+    );
     for (binding, gesture, kind, child, side) in [
         (
             writes.secondary,
@@ -208,7 +217,7 @@ pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {
             BindingSide::Write,
         ),
     ] {
-        if let Some(binding) = binding {
+        if binding.is_some() || (hero && gesture == Gesture::Scalar && child.is_some()) {
             slots.push(WriteSlot {
                 binding,
                 child,

@@ -14,13 +14,17 @@ use kithara_ui::{
     draw::{Pt, Rect},
     error::UiDocError,
     interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
-    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+    registry::{
+        EndpointCategory::{Command, Model, Parameter},
+        EndpointDesc, MapEndpoints, ValueKind,
+    },
     render::{ReadValue, Reads, Skin, UiEvent, WriteValue},
     skin::ColorRole,
     source::{MemResolver, UiConfig},
     view,
 };
 
+use super::press::trigger;
 use crate::immediate::Immediate;
 
 const WINDOW: (u32, u32) = (120, 200);
@@ -134,38 +138,19 @@ impl App for Desk {
 fn endpoints() -> MapEndpoints {
     let mut endpoints = MapEndpoints::default();
     for (category, id, kind) in [
-        (EndpointCategory::Model, "fixture.dial", ValueKind::Scalar),
-        (
-            EndpointCategory::Parameter,
-            "fixture.dial",
-            ValueKind::Scalar,
-        ),
-        (
-            EndpointCategory::Command,
-            "fixture.reset",
-            ValueKind::Trigger,
-        ),
-        (EndpointCategory::Model, "fixture.disabled", ValueKind::Bool),
-        (EndpointCategory::Model, "fixture.locked", ValueKind::Bool),
-        (EndpointCategory::Model, "fixture.title", ValueKind::Text),
-        (EndpointCategory::Model, "fixture.front0", ValueKind::Bool),
-        (EndpointCategory::Model, "fixture.front1", ValueKind::Bool),
-        (EndpointCategory::Model, "fixture.front2", ValueKind::Bool),
-        (
-            EndpointCategory::Command,
-            "fixture.show0",
-            ValueKind::Trigger,
-        ),
-        (
-            EndpointCategory::Command,
-            "fixture.show1",
-            ValueKind::Trigger,
-        ),
-        (
-            EndpointCategory::Command,
-            "fixture.show2",
-            ValueKind::Trigger,
-        ),
+        (Model, "fixture.range", ValueKind::Range),
+        (Model, "fixture.dial", ValueKind::Scalar),
+        (Parameter, "fixture.dial", ValueKind::Scalar),
+        (Command, "fixture.reset", ValueKind::Trigger),
+        (Model, "fixture.disabled", ValueKind::Bool),
+        (Model, "fixture.locked", ValueKind::Bool),
+        (Model, "fixture.title", ValueKind::Text),
+        (Model, "fixture.front0", ValueKind::Bool),
+        (Model, "fixture.front1", ValueKind::Bool),
+        (Model, "fixture.front2", ValueKind::Bool),
+        (Command, "fixture.show0", ValueKind::Trigger),
+        (Command, "fixture.show1", ValueKind::Trigger),
+        (Command, "fixture.show2", ValueKind::Trigger),
     ] {
         endpoints.insert(category, id, EndpointDesc::new(kind));
     }
@@ -625,10 +610,7 @@ fn a_reset_command_leaves_the_value_to_its_owner() {
         for (host, events) in written(reset, || Desk::at(0.2), acts) {
             assert_eq!(
                 events,
-                [UiEvent::Write {
-                    key: "fixture.reset".to_owned(),
-                    value: WriteValue::Trigger,
-                }],
+                [trigger("fixture.reset")],
                 "{host}: a reset is one command and no value"
             );
         }
@@ -799,10 +781,7 @@ fn a_hint_that_empties_keeps_the_gesture_and_the_focus() {
         &[Act::Press, step, step, Act::Release, UP],
         &[0.67, 0.72, 0.74],
     );
-    let reset = UiEvent::Write {
-        key: "fixture.reset".to_owned(),
-        value: WriteValue::Trigger,
-    };
+    let reset = trigger("fixture.reset");
     for module in MODULES {
         let button = documents(
             module,
@@ -870,14 +849,7 @@ fn a_nested_knob_consumes_its_reset_press() {
         DIAL,
         &[CLICK, CLICK].concat(),
     ) {
-        assert_eq!(
-            events,
-            [UiEvent::Write {
-                key: "fixture.reset".to_owned(),
-                value: WriteValue::Trigger,
-            }],
-            "{host}"
-        );
+        assert_eq!(events, [trigger("fixture.reset")], "{host}");
     }
 }
 
@@ -992,6 +964,52 @@ fn unbound_press_conflicts_with_reset(#[case] base: &str) {
 }
 
 #[kithara::test]
+#[case("Range", "min")]
+#[case("Range", "max")]
+#[case("Wave", "loop_start")]
+#[case("Wave", "loop_end")]
+#[case("Wave", "zoom")]
+fn unbound_child_conflicts_with_knob(#[case] control: &str, #[case] child: &str) {
+    let base = match control {
+        "Range" => r#"Range(id: "r", read: Model(id: "fixture.range"))"#,
+        _ => r#"Wave(id: "r", style: Hero)"#,
+    };
+    let mut resolver = documents(
+        "page",
+        &format!(
+            r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)), base: {base},
+            steps: [(from: 180.0, node: Include(id: "r", source: "child.kmodule.ron"))])"#
+        ),
+    );
+    resolver.insert(
+        "child.kmodule.ron",
+        &format!(
+            r#"(schema: "kithara.module", version: 1, id: "child", chrome: Plain,
+            root: Knob(id: "{child}", disabled: Model(id: "fixture.front0"),
+                read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")))"#
+        ),
+    );
+    assert_conflicting_write(&resolver, &format!("demo/r/{child}"));
+}
+
+#[kithara::test]
+fn resize_does_not_transfer_tab_focus_to_a_knob() {
+    let resolver = documents(
+        "app-bar",
+        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Fixed(60.0))),
+        base: Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [
+            TabLarge(id: "dial", side: Left, label: "Mix",
+            read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))]),
+        steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
+            write: Parameter(id: "fixture.dial")))])"#,
+    );
+    let acts = [Act::Press, Act::Release, Act::Resize((240, 200)), END];
+    for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), DIAL, &acts) {
+        assert_eq!(events, [trigger("fixture.show1")], "{host}");
+    }
+}
+
+#[kithara::test]
 fn unbound_header_conflicts_with_reset() {
     let resolver = with_chrome(
         "page",
@@ -1050,16 +1068,6 @@ fn blur_clears_held_keys_and_rings() {
         assert_eq!(rings(&dial(module, fields), DIAL, &acts), [0; 2]);
     }
     for (host, events) in written(fields, || Desk::at(0.5), &[&acts[..], &[ENTER]].concat()) {
-        assert_eq!(
-            events,
-            vec![
-                UiEvent::Write {
-                    key: "fixture.reset".to_owned(),
-                    value: WriteValue::Trigger
-                };
-                2
-            ],
-            "{host}"
-        );
+        assert_eq!(events, vec![trigger("fixture.reset"); 2], "{host}");
     }
 }

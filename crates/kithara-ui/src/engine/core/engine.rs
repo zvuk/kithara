@@ -129,6 +129,12 @@ impl Engine {
                 }
             })
             .collect();
+        if retained
+            .iter()
+            .any(|old| old.focusable() && Some(old.path()) == self.focused_path())
+        {
+            self.router.clear_focus(&mut retained);
+        }
         self.router.reconcile(&self.components);
     }
 

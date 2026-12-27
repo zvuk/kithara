@@ -293,13 +293,17 @@ impl Census {
                 || site.path.to_owned(),
                 |child| format!("{}/{child}", site.path),
             );
+            let Some(binding) = slot.binding else {
+                self.note_unbound(path, slot.gesture, origin);
+                continue;
+            };
             let at = WriteAt {
                 origin,
                 gesture: slot.gesture,
                 edge: slot.edge.zip(interval.clone()),
                 close: close.clone(),
             };
-            self.note_write(path, slot.binding, at)?;
+            self.note_write(path, binding, at)?;
         }
         for (child, binding, gesture, _) in column_writes(site) {
             let at = WriteAt {
