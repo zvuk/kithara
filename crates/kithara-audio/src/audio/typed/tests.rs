@@ -274,10 +274,8 @@ mod packets {
             assert_eq!(reader.decoded_frontier(), position);
             let switch = reader.switch_variant(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO);
             if policy == Admission::Exact {
-                assert!(matches!(
-                    switch,
-                    Err(crate::AudioReadError::Decode(crate::DecodeError::InvalidData { .. }))
-                ));
+                let Err(crate::AudioReadError::Decode(error)) = switch else { panic!() };
+                assert!(matches!(error, crate::DecodeError::InvalidData { .. }));
                 assert!(reader.read(&mut out).is_err());
                 assert!(reader.next_chunk().is_err());
                 assert_eq!(reader.position(), position);

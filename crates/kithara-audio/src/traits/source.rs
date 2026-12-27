@@ -16,6 +16,8 @@ mod kithara {
 pub trait AudioSource: Send + 'static {
     type Chunk: Send + 'static;
 
+    fn cancel_source(&mut self) {}
+
     fn commit_source_end(&mut self, _source_end: SourceEnd, _meta: AudioChunkInfo) {}
 
     fn discontinuity(&self) -> Option<SourceDiscontinuity> {

@@ -8,6 +8,19 @@ use kithara_platform::sync::Arc;
 use kithara_stream::{NotReadyCause, PendingReason, ReaderControl, StreamPending};
 use symphonia_core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 
+#[derive(Default, derive_more::Deref)]
+pub(crate) struct ParserCursor {
+    #[deref]
+    position: AtomicU64,
+    pub(super) seeking: AtomicBool,
+}
+
+impl ParserCursor {
+    pub(super) fn new(position: u64) -> Self {
+        Self { position: AtomicU64::new(position), ..Self::default() }
+    }
+}
+
 /// Adapter that wraps a Read + Seek source as a Symphonia [`MediaSource`].
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, with)]
@@ -19,7 +32,7 @@ pub(crate) struct ReadSeekAdapter<R> {
     /// `Seek::seek`. The decoder reads it after `format_reader.seek()` to get
     /// the next packet's byte offset. The pipeline passes that target to
     /// `Stream::seek` instead of recomputing `frame * bytes_per_frame`.
-    byte_pos: Arc<AtomicU64>,
+    byte_pos: Arc<ParserCursor>,
     /// Controls whether seek operations are allowed.
     /// Used to temporarily disable seeking during fMP4 reader initialization
     /// (prevents `IsoMp4Reader` from seeking to end looking for moov atom).
@@ -52,7 +65,7 @@ impl<R: Seek> ReadSeekAdapter<R> {
             inner,
             origin: initial_pos,
             refill_limit: MediaSourceStreamOptions::default().buffer_len,
-            byte_pos: Arc::new(AtomicU64::new(initial_pos)),
+            byte_pos: Arc::new(ParserCursor::new(initial_pos)),
             range: None,
             read_error: None,
             control: None,
@@ -63,7 +76,7 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Arc::clone(&self.byte_len)
     }
 
-    pub(crate) fn byte_pos_handle(&self) -> Arc<AtomicU64> {
+    pub(crate) fn byte_pos_handle(&self) -> Arc<ParserCursor> {
         Arc::clone(&self.byte_pos)
     }
 
@@ -169,6 +182,12 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                 .control
                 .as_ref()
                 .map(|control| (control, control.revision()));
+            if self.byte_pos.seeking.load(Ordering::Acquire) {
+                if read == 0 {
+                    return Err(ErrorKind::WouldBlock.into());
+                }
+                break;
+            }
             match self.inner.read(&mut buf[read..]) {
                 Ok(0) => {
                     self.clear_pending();
@@ -390,6 +409,26 @@ mod tests {
         } else {
             adapter
         }
+    }
+
+    #[kithara::test(native)]
+    fn seek_interrupts_a_pending_read_without_retiring_the_adapter() {
+        let mut adapter = prefix_error_adapter(true, false);
+        adapter.seek(SeekFrom::Start(3)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        adapter.inner.pending_read = Some(tx);
+        let cursor = adapter.byte_pos_handle();
+        let control = adapter.control.clone().unwrap();
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| adapter.read(&mut [0]));
+            assert_eq!(rx.recv().unwrap(), Err(ErrorKind::WouldBlock));
+            cursor.seeking.store(true, Ordering::Release);
+            control.notify();
+            assert_eq!(read.join().unwrap().unwrap_err().kind(), ErrorKind::WouldBlock);
+        });
+        cursor.seeking.store(false, Ordering::Release);
+        adapter.seek(SeekFrom::Start(0)).unwrap();
+        assert_eq!(adapter.read(&mut [0; 3]).unwrap(), 3);
     }
 
     #[kithara::test(native)]

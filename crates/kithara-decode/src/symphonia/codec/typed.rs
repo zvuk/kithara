@@ -63,8 +63,7 @@ fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, 
 
 impl<T: SampleRepr> TypedDecoder<T> {
     pub(crate) fn new(
-        params: &AudioCodecParameters,
-        admission: Admission,
+        params: &AudioCodecParameters, admission: Admission,
         declared: Option<crate::gapless::DeclaredGapless>,
     ) -> DecodeResult<Self> {
         let decoder = Self::open(params)?;
@@ -92,20 +91,12 @@ impl<T: SampleRepr> TypedDecoder<T> {
         let significant_bits = match precision {
             Some(bits) if bits > 0 && bits <= u32::from(native_bits) => Some(u16::try_from(bits)?),
             None => None,
-            Some(_) => {
-                return Err(DecodeError::InvalidData {
-                    detail: "invalid decoded PCM precision",
-                });
-            }
+            Some(_) => return Err(DecodeError::InvalidData { detail: "invalid decoded PCM precision" }),
         };
         Ok(Self {
             codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin), declared)?,
             format: PcmFormat {
-                codec,
-                native_domain,
-                native_bits,
-                significant_bits,
-                output_bits: T::BIT_DEPTH,
+                codec, native_domain, native_bits, significant_bits, output_bits: T::BIT_DEPTH,
             },
             output: PhantomData,
         })
@@ -126,9 +117,7 @@ impl<T: SampleRepr> TypedDecoder<T> {
     }
 
     fn copy(
-        &self,
-        block: super::core::Block,
-        out: &mut PooledVec<Sample<T>, 8>,
+        &self, block: super::core::Block, out: &mut PooledVec<Sample<T>, 8>,
     ) -> DecodeResult<DecodedPacket> {
         let decoded = self.codec.decoder.last_decoded();
         let frames = u32::try_from(block.range.len())?;
@@ -147,20 +136,12 @@ impl<T: SampleRepr> TypedDecoder<T> {
 
 impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
     fn decode_frame(
-        &mut self,
-        frame: Frame<'_>,
-        metadata: PacketMetadata,
-        out: &mut PooledVec<Sample<T>, 8>,
+        &mut self, frame: Frame<'_>, metadata: PacketMetadata, out: &mut PooledVec<Sample<T>, 8>,
     ) -> DecodeResult<DecodedPacket> {
         if let Some(width) = track::pcm_bytes_per_sample(self.format.codec)
-            && !frame
-                .data
-                .len()
-                .is_multiple_of(usize::from(width) * usize::from(self.spec().channels()))
+            && !frame.data.len().is_multiple_of(usize::from(width) * usize::from(self.spec().channels()))
         {
-            return Err(DecodeError::InvalidData {
-                detail: "partial PCM frame",
-            });
+            return Err(DecodeError::InvalidData { detail: "partial PCM frame" });
         }
         let block = self.codec.submit(frame, metadata, true)?;
         self.copy(block, out)

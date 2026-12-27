@@ -41,7 +41,7 @@ impl ChunkCursor {
         playhead: &dyn PlayheadWrite,
     ) -> Result<CopyOutcome, DecodeError> {
         let meta = chunk.info();
-        let channels = u64::from(meta.spec.channels().max(1));
+        let channels = u64::try_from(meta.spec.channel_count()?.get())?;
         let total_frames = u64::from(meta.frames);
         let consumed = self.current_chunk_consumed_frames;
         if consumed >= total_frames {

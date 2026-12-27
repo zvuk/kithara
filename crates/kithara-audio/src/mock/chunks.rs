@@ -24,10 +24,7 @@ pub fn scripted_chunks<C: ReadChunk>(
 ) -> Audio<(), C> {
     let playhead = Arc::new(PlayheadState::new());
     let source = ScriptedChunks {
-        steps: steps.into_iter().collect(),
-        playhead: Arc::clone(&playhead),
-        spec,
-        revision: 0,
+        steps: steps.into_iter().collect(), playhead: Arc::clone(&playhead), spec, revision: 0,
     };
     Audio::from_source(source, spec, playhead, None, cancel)
 }

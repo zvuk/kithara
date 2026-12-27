@@ -14,10 +14,7 @@ use crate::mock::{Key, TypedPools, typed_pools};
 
 fn params(codec: AudioCodecId) -> AudioCodecParameters {
     let mut params = AudioCodecParameters::new();
-    params
-        .for_codec(codec)
-        .with_sample_rate(48_000)
-        .with_channels(layouts::CHANNEL_LAYOUT_STEREO);
+    params.for_codec(codec).with_sample_rate(48_000).with_channels(layouts::CHANNEL_LAYOUT_STEREO);
     params
 }
 
@@ -58,10 +55,7 @@ fn precision_and_geometry_come_from_the_decoder() {
 #[kithara::test]
 fn integer_and_float_entries_require_matching_native_types() {
     fn check<T: SampleRepr>(id: AudioCodecId)
-    where
-        Sample<T>: Send,
-        TypedPools: HasPool<Key<T>>,
-    {
+    where Sample<T>: Send, TypedPools: HasPool<Key<T>> {
         let input = params(id);
         let mut decoder = TypedDecoder::<T>::new(&input, Admission::Exact, None).unwrap();
         let data = [1; 16];

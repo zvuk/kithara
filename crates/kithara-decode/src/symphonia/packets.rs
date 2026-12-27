@@ -3,7 +3,7 @@ use std::{
     io,
     io::ErrorKind,
     num::{NonZeroU16, NonZeroU64},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use kithara_platform::{
@@ -26,7 +26,7 @@ use symphonia_core::{
     units::{Duration, Timestamp},
 };
 
-use super::track::pcm_bytes_per_sample;
+use super::{adapter::ParserCursor, track::pcm_bytes_per_sample};
 use crate::{
     DecodeError, DecodeResult, InputState, PrepareWait,
     consts::{NATIVE_PARSER_ENCODED_BYTE_TARGET, NATIVE_PARSER_MAX_PREPARED_PACKETS},
@@ -36,7 +36,7 @@ pub(super) struct PacketLayout<'a> {
     pub(super) track_id: u32,
     pub(super) params: &'a AudioCodecParameters,
     pub(super) wav_block_align: Option<NonZeroU16>,
-    pub(super) byte_pos_handle: Option<Arc<AtomicU64>>,
+    pub(super) byte_pos_handle: Option<Arc<ParserCursor>>,
 }
 
 #[derive(Debug)]
@@ -108,6 +108,7 @@ enum Operation {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(super) struct Packets {
+    cursor: Option<Arc<ParserCursor>>,
     requests: Option<mpsc::Sender<Request>>,
     completion: mpsc::Receiver<Reply>,
     operation: Operation,
@@ -467,7 +468,8 @@ impl Packets {
             layout.params,
             layout.wav_block_align,
         )?;
-        let byte_pos_handle = layout.byte_pos_handle;
+        let cursor = layout.byte_pos_handle;
+        let byte_pos_handle = cursor.clone();
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
@@ -488,6 +490,7 @@ impl Packets {
             .run();
         });
         Ok(Self {
+            cursor,
             requests: Some(requests),
             completion,
             operation: Operation::Idle,
@@ -637,6 +640,10 @@ impl Packets {
                 retire(self);
                 return Err(interrupted(PendingReason::SessionRetired));
             }
+            if let Some(cursor) = &self.cursor {
+                cursor.seeking.store(true, Ordering::Release);
+                self.control.notify();
+            }
             if matches!(self.operation, Operation::Reading) {
                 send_stop(&self.requests, self.generation);
             }
@@ -681,7 +688,7 @@ enum BatchStop {
 struct Worker<'a> {
     reader: Option<Box<dyn FormatReader>>,
     geometry: Option<&'a NativePacketGeometry>,
-    byte_pos_handle: Option<Arc<AtomicU64>>,
+    byte_pos_handle: Option<Arc<ParserCursor>>,
     #[cfg(feature = "symphonia")]
     exhausted_isomp4: bool,
     queued: Option<Request>,
@@ -780,6 +787,9 @@ impl Worker<'_> {
                 return BatchStop::Exit;
             };
             let read = read_packet(reader, self.geometry);
+            if self.byte_pos_handle.as_ref().is_some_and(|c| c.seeking.load(Ordering::Acquire)) {
+                return send_stopped(self.completed, self.control, generation);
+            }
             if self.control.is_cancelled() {
                 return BatchStop::Exit;
             }
@@ -819,6 +829,9 @@ impl Worker<'_> {
     }
 
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
+        if let Some(cursor) = &self.byte_pos_handle {
+            cursor.seeking.store(false, Ordering::Release);
+        }
         #[cfg(feature = "symphonia")]
         if let Err(error) = isomp4::rewind_if_needed(&mut self.reader, &mut self.exhausted_isomp4) {
             return BatchStop::Fail(Reply::Seek {
@@ -934,6 +947,7 @@ mod tests {
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let packets = Packets {
+            cursor: None,
             requests: Some(requests),
             completion,
             operation: Operation::Idle,
@@ -1711,7 +1725,7 @@ mod tests {
             tracks: Vec<Track>,
             items: VecDeque<Result<Option<Packet>>>,
             read_calls: Arc<AtomicUsize>,
-            byte_pos: Arc<AtomicU64>,
+            byte_pos: Arc<ParserCursor>,
             gate_after: Option<usize>,
             gate: Option<Arc<CondvarGate<bool>>>,
             gate_entered: Option<Arc<CondvarGate<bool>>>,
@@ -1730,7 +1744,7 @@ mod tests {
                     tracks: Vec::new(),
                     items: items.into(),
                     read_calls: Arc::new(AtomicUsize::new(0)),
-                    byte_pos: Arc::new(AtomicU64::new(0)),
+                    byte_pos: Arc::new(ParserCursor::default()),
                     gate_after: None,
                     gate: None,
                     gate_entered: None,

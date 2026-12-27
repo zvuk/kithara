@@ -66,12 +66,8 @@ where
     /// # Errors
     /// Returns a probe, codec or precision error.
     pub fn open(
-        source: impl DecoderInput + 'static,
-        pools: PoolRegion<S>,
-        admission: Admission,
-        variant: Option<usize>,
-        revision: u64,
-        control: ReaderControl,
+        source: impl DecoderInput + 'static, pools: PoolRegion<S>, admission: Admission,
+        variant: Option<usize>, revision: u64, control: ReaderControl,
     ) -> DecodeResult<Self> {
         let mut source: BoxedSource = Box::new(source);
         let hint = probe_source_hint(&mut source, &Default::default(), &pools)?;

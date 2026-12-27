@@ -11,7 +11,6 @@ use crate::{AudioSource, DecodeErrorKind, DecodeResult, TrackFailureKind};
 
 /// Bind the reader element and the chunk that owns its frame interval.
 pub trait ReadChunk: Sized + Send + 'static {
-    const TYPED: bool;
     type Element: Copy;
 
     fn info(&self) -> AudioChunkInfo;
@@ -37,15 +36,11 @@ pub trait ReadChunk: Sized + Send + 'static {
     /// # Errors
     /// Returns an error for an invalid range or destination.
     fn planar(
-        &self,
-        frames: Range<usize>,
-        planes: &mut [&mut [Self::Element]],
-        offset: usize,
+        &self, frames: Range<usize>, planes: &mut [&mut [Self::Element]], offset: usize,
     ) -> Result<(), SignalError>;
 }
 
 impl ReadChunk for AudioChunk {
-    const TYPED: bool = false;
     type Element = f32;
 
     fn info(&self) -> AudioChunkInfo {
@@ -65,10 +60,7 @@ impl ReadChunk for AudioChunk {
     }
 
     fn planar(
-        &self,
-        frames: Range<usize>,
-        planes: &mut [&mut [f32]],
-        offset: usize,
+        &self, frames: Range<usize>, planes: &mut [&mut [f32]], offset: usize,
     ) -> Result<(), SignalError> {
         let view = InterleavedView::new(&self.samples, self.spec(), FrameCount::new(self.frames()))?;
         deinterleave_channels_into_at(view.range(frames)?, planes, offset)
@@ -79,7 +71,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> ReadChunk for Chunk<T, P>
 where
     Chunk<T, P>: Send,
 {
-    const TYPED: bool = true;
     type Element = Sample<T, P>;
 
     fn info(&self) -> AudioChunkInfo {
@@ -113,10 +104,7 @@ where
     }
 
     fn planar(
-        &self,
-        frames: Range<usize>,
-        planes: &mut [&mut [Self::Element]],
-        offset: usize,
+        &self, frames: Range<usize>, planes: &mut [&mut [Self::Element]], offset: usize,
     ) -> Result<(), SignalError> {
         deinterleave_typed_into_at(self.view()?.range(frames)?, planes, offset)
     }

@@ -62,22 +62,13 @@ impl<C: ReadChunk> Audio<(), C> {
         cancel: CancelToken,
     ) -> Self {
         let activity = ActivityWriter::new();
-        Self::new(
-            Box::new(source),
-            AudioContext {
-                playhead,
-                emit: Arc::new(DeferredBus::new(
-                    EventBus::default(),
-                    crate::consts::AUDIO_EVENT_CAPACITY,
-                )),
-                metadata: TrackMetadata::default(),
-                abr,
-                activity: activity.reader(),
-                activity_writer: Some(activity),
-                cancel: cancel.child(),
-            },
-            spec,
-        )
+        let context = AudioContext {
+            playhead, abr, cancel: cancel.child(),
+            emit: Arc::new(DeferredBus::new(EventBus::default(), crate::consts::AUDIO_EVENT_CAPACITY)),
+            metadata: TrackMetadata::default(),
+            activity: activity.reader(), activity_writer: Some(activity),
+        };
+        Self::new(Box::new(source), context, spec)
     }
 }
 
@@ -202,10 +193,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     fn discard_stale(&mut self) {
-        if self.cancel.is_cancelled() {
-            if C::TYPED {
-                self.failure.get_or_insert(crate::TrackFailureKind::SourceCancelled);
-            }
+        if self.cancel.is_cancelled() && self.failure.is_none() {
+            self.source.cancel_source();
+            self.failure = Some(crate::TrackFailureKind::SourceCancelled);
         } else if self.failure.is_none() {
             let Some(chunk) = &self.current_chunk else { return };
             match C::stale(chunk.info(), self.source.as_ref()) {
@@ -333,21 +323,17 @@ impl<S, C: ReadChunk> Audio<S, C> {
         self.emit_progress(position_ms);
     }
 
-    fn step_current(&mut self) -> TrackStep<C> {
-        let step = self.source.step_track();
+    fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
+        self.discard_stale();
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            let stale = if C::TYPED && self.cancel.is_cancelled() {
-                Err(crate::TrackFailureKind::SourceCancelled)
-            } else {
-                C::stale(data.info(), self.source.as_ref())
-            };
+            let stale = self.failure.map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err);
             if matches!(stale, Ok(false)) {
                 return TrackStep::Produced(Fetch::Data { data, source_end });
             }
             self.source.retire_chunk(data);
             return stale.map_or_else(TrackStep::Failed, |_| TrackStep::StateChanged);
         }
-        step
+        self.failure.map_or(step, TrackStep::Failed)
     }
 
     fn pull_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
@@ -358,9 +344,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
             });
         }
         let _ = self.source.prepare_deferred();
-        let step = self.step_current();
+        let step = self.source.step_track();
         self.source.finish_deferred();
-        match step {
+        match self.admit(step) {
             TrackStep::Produced(Fetch::Data { data, .. }) => {
                 Ok(ChunkOutcome::Chunk(Box::new(data)))
             }
@@ -424,7 +410,13 @@ impl<S, C: ReadChunk> Audio<S, C> {
             let span = Some(chunk.geometry()?);
             let meta = chunk.info();
             if written > 0
-                && !read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
+                && !read_geometry_coalesces(
+                    source_meta,
+                    &meta,
+                    source_span,
+                    output_frames,
+                    span,
+                )
             {
                 break;
             }
@@ -675,11 +667,14 @@ impl<S, C: ReadChunk> AudioControl for Audio<S, C> {
 impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
     type Chunk = C;
 
+    fn cancel_source(&mut self) {
+        self.cancel.cancel();
+        self.discard_stale();
+    }
+
     fn commit_source_end(&mut self, end: SourceEnd, meta: AudioChunkInfo) {
         self.discard_stale();
-        if self.cancel.is_cancelled() || self.failure.is_some()
-            || !matches!(C::stale(meta, self.source.as_ref()), Ok(false))
-        {
+        if self.failure.is_some() || !matches!(C::stale(meta, self.source.as_ref()), Ok(false)) {
             return;
         }
         self.source.commit_source_end(end, meta);
@@ -742,7 +737,8 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
                 }
             }
         }
-        let step = self.step_current();
+        let step = self.source.step_track();
+        let step = self.admit(step);
         match step {
             TrackStep::Produced(Fetch::NaturalEof) | TrackStep::Eof => {
                 self.release_seek_lock();
