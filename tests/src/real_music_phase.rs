@@ -92,26 +92,20 @@ impl Percussion {
             Self::Backbeat => &[850.0, 2700.0],
         }
     }
+}
 
-    fn present(self, block: &[f32], basis: &[[f32; 4]]) -> bool {
-        let n = block.len() as f32;
-        let energy = block.iter().map(|x| x * x).sum::<f32>();
-        let mut bins = [0.0; 4];
-        for (&sample, weights) in block.iter().zip(basis) {
-            for (bin, weight) in bins.iter_mut().zip(weights) {
-                *bin += sample * weight;
-            }
-        }
-        let body = bins[0].hypot(bins[1]);
-        let crack = bins[2].hypot(bins[3]);
-        match self {
-            Self::Kick => {
-                let residual = energy - 2.0 * (body * body + crack * crack) / n;
-                block.iter().sum::<f32>().powi(2) > 0.1 * n * residual.max(0.0)
-            }
-            Self::Backbeat => 4.0 * body.min(crack).powi(2) > 0.1 * n * energy,
+fn backbeat_present(block: &[f32], basis: &[[f32; 4]]) -> bool {
+    let n = block.len() as f32;
+    let energy = block.iter().map(|x| x * x).sum::<f32>();
+    let mut bins = [0.0; 4];
+    for (&sample, weights) in block.iter().zip(basis) {
+        for (bin, weight) in bins.iter_mut().zip(weights) {
+            *bin += sample * weight;
         }
     }
+    let body = bins[0].hypot(bins[1]);
+    let crack = bins[2].hypot(bins[3]);
+    4.0 * body.min(crack).powi(2) > 0.1 * n * energy
 }
 
 fn transient_band(pcm: &[[f32; 2]]) -> Vec<f32> {
@@ -246,46 +240,217 @@ fn attack_frame(
     Some(at)
 }
 
-fn tonal_start(pcm: &[[f32; 2]], at: usize, end: usize) -> usize {
-    let span = &pcm[at..end];
-    let smooth = |block: &[[f32; 2]]| {
-        let energy = block.iter().map(|&frame| mono(frame).powi(2)).sum::<f32>();
-        let curvature = block
-            .windows(3)
-            .map(|w| (mono(w[0]) - 2.0 * mono(w[1]) + mono(w[2])).powi(2))
-            .sum::<f32>();
-        curvature < (RATIO * RATIO) as f32 * energy
-    };
-    span.windows(8).position(smooth).map_or(at, |i| at + i)
+fn low_pass(input: &[f64], width: usize) -> Vec<f64> {
+    let delay = 3 * (width - 1);
+    let mut band = vec![0.0; input.len() + 2 * delay];
+    band[..input.len()].copy_from_slice(input);
+    let mut work = vec![0.0; band.len()];
+    for _ in 0..6 {
+        let mut sum = 0.0;
+        for (i, &sample) in band.iter().enumerate() {
+            sum += sample;
+            if i >= width {
+                sum -= band[i - width];
+            }
+            work[i] = sum / width as f64;
+        }
+        std::mem::swap(&mut band, &mut work);
+    }
+    band.copy_within(delay..delay + input.len(), 0);
+    band.truncate(input.len());
+    band
 }
 
-fn corroborated(
-    profile: Percussion,
-    attack: &[f32],
-    basis: &[[f32; 4]],
-    noise: f64,
-) -> Option<f64> {
+fn predictor(samples: &[f64]) -> Option<(f64, f64)> {
+    let (mut aa, mut ab, mut bb, mut ax, mut bx) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for w in samples.windows(3) {
+        aa += w[1] * w[1];
+        ab += w[1] * w[2];
+        bb += w[2] * w[2];
+        ax += w[1] * w[0];
+        bx += w[2] * w[0];
+    }
+    let det = aa * bb - ab * ab;
+    if det <= f64::EPSILON * aa * bb {
+        return None;
+    }
+    let a = (ax * bb - bx * ab) / det;
+    let b = (bx * aa - ax * ab) / det;
+    Some((a, b))
+}
+
+fn bass_predictor(samples: &[f64], rate: u32) -> Option<(f64, f64)> {
+    let (a, b) = predictor(samples)?;
+    let limit = (std::f64::consts::TAU * 250.0 / f64::from(rate)).cos();
+    (limit..=1.0)
+        .contains(&(a / (2.0 * (-b).sqrt())))
+        .then_some((a, b))
+}
+
+fn response_change(
+    errors: impl Iterator<Item = f64>,
+    kernel: &[f64],
+    variance: f64,
+) -> Option<usize> {
+    let mut projection = 0.0;
+    let mut weight = 0.0;
+    errors.zip(kernel).position(|(error, &tap)| {
+        projection += tap * error;
+        weight += tap * tap;
+        projection * projection > 16.0 * variance * weight
+    })
+}
+
+fn carrier_prefix(samples: &[f64], rate: u32, step: usize, kernel: &[f64]) -> usize {
+    let span = step / 2;
+    let Some(flank) = samples.get(..span) else {
+        return 0;
+    };
+    let Some((a, b)) = predictor(flank) else {
+        return 0;
+    };
+    let cutoff = (std::f64::consts::TAU * 250.0 / f64::from(rate)).cos();
+    if !(0.0..=1.0).contains(&(-1.0 / b)) || a / (2.0 * (-b).sqrt()) >= cutoff {
+        return 0;
+    }
+    let tolerance = power(flank) * f64::from(f32::EPSILON);
+    let mismatch = |w: &[f64]| (w[0] - a * w[1] - b * w[2]).powi(2) > tolerance;
+    if flank.windows(3).any(mismatch) {
+        return 0;
+    }
+    let residual = |w: &[f64]| w[0] - a * w[1] - b * w[2];
+    for start in (span - 2..samples.len() - 2).step_by(kernel.len()) {
+        let errors = samples[start..].windows(3).map(residual);
+        if let Some(i) = response_change(errors, kernel, tolerance) {
+            return start + i + 2;
+        }
+    }
+    samples.len()
+}
+
+fn power(samples: &[f64]) -> f64 {
+    samples.iter().map(|x| x * x).sum::<f64>() / samples.len() as f64
+}
+
+fn bass_boundaries(samples: &[f64], rate: u32, step: usize, kernel: &[f64]) -> Vec<usize> {
+    let mut cuts = vec![carrier_prefix(samples, rate, step, kernel)];
+    let cell = step / 4;
+    for q in (0..samples.len().saturating_sub(2 * cell)).step_by(cell) {
+        let flank = &samples[q..q + 2 * cell];
+        let Some((a, b)) = bass_predictor(flank, rate) else {
+            continue;
+        };
+        let predict = |i: usize| a * samples[i + 1] + b * samples[i + 2];
+        let error = flank
+            .windows(3)
+            .map(|w| (w[0] - a * w[1] - b * w[2]).powi(2))
+            .sum::<f64>();
+        let tolerance =
+            (error / (flank.len() - 2) as f64).max(power(flank) * f64::from(f32::EPSILON));
+        let errors = (q.saturating_sub(cell)..q)
+            .rev()
+            .map(|i| samples[i] - predict(i));
+        let Some(distance) = response_change(errors, kernel, tolerance) else {
+            continue;
+        };
+        let at = q - distance;
+        let last = *cuts.last().expect("initial boundary");
+        if at <= last || at + step > samples.len() {
+            continue;
+        }
+        let next = power(&samples[at..at + step]);
+        if at - last < 3 * step {
+            cuts.pop();
+        } else {
+            let valley = power(&samples[at - step..at]);
+            let prior = samples[last.max(at.saturating_sub(24 * step))..at]
+                .chunks_exact(step)
+                .map(power)
+                .fold(0.0, f64::max);
+            if 4.0 * valley > prior.min(next) {
+                continue;
+            }
+        }
+        cuts.push(at);
+    }
+    cuts
+}
+
+fn kick_edges(pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
+    let step = rate as usize / 1000;
+    let width = (rate as usize + 300) / 600;
+    let delay = 3 * (width - 1);
+    let mut impulse = vec![0.0; step / 4];
+    impulse[0] = 1.0;
+    let kernel = low_pass(&impulse, width);
+    let mut edges = Vec::new();
+    let mut samples = Vec::new();
+    let mut zeros = 0;
+    for i in 0..pcm.len() + 4 {
+        let x = if i < pcm.len() {
+            f64::from(mono(pcm[i]))
+        } else {
+            0.0
+        };
+        if x == 0.0 && samples.is_empty() {
+            continue;
+        }
+        samples.push(x);
+        zeros = if x == 0.0 { zeros + 1 } else { 0 };
+        if zeros < 4 {
+            continue;
+        }
+        let start = i + 1 - samples.len();
+        samples.truncate(samples.len() - 4);
+        let mut cuts = bass_boundaries(&samples, rate, step, &kernel);
+        cuts.push(samples.len());
+        for pair in cuts.windows(2) {
+            let signal = &samples[pair[0]..pair[1]];
+            if signal.is_empty() {
+                continue;
+            }
+            let mut at = start + pair[0];
+            if at + 7 * step > pcm.len() {
+                edges.push(at);
+                break;
+            }
+            if signal.len() < 3 * step {
+                continue;
+            }
+            let band = low_pass(signal, width);
+            let margin = delay.min(signal.len() / 3);
+            let core = margin..signal.len() - margin;
+            let bass = power(&band[core.clone()]);
+            let leakage = if margin == delay { 1e-6 } else { 0.001 };
+            if bass <= power(&signal[core]) * leakage {
+                continue;
+            }
+            if let Some((a, b)) = bass_predictor(&signal[..step], rate)
+                && (a * signal[0] + b * signal[1]).abs() < bass.sqrt() * 0.001
+                && pair[0] == 0
+            {
+                at = at.saturating_sub(1);
+            }
+            edges.push(at);
+        }
+        samples.clear();
+    }
+    edges
+}
+
+fn corroborated(attack: &[f32], basis: &[[f32; 4]], noise: f64) -> Option<f64> {
     let mut blocks = attack.chunks_exact(basis.len());
     let first = blocks.next()?;
     let second = blocks.next()?;
     let third = blocks.next()?;
-    let present = |block| profile.present(block, basis);
+    let present = |block| backbeat_present(block, basis);
     let mut sustain = rms(third);
     let mut supported = present(third);
     for block in blocks {
         sustain = sustain.max(rms(block));
         supported |= present(block);
     }
-    let valid = match profile {
-        Percussion::Kick => {
-            [first, second, third]
-                .into_iter()
-                .filter(|b| present(b))
-                .count()
-                >= 2
-        }
-        Percussion::Backbeat => present(first) && present(second) && supported,
-    };
+    let valid = present(first) && present(second) && supported;
     let a = rms(first);
     let b = rms(second);
     let peak = a.max(b).max(sustain);
@@ -323,7 +488,7 @@ fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
     inverted
 }
 
-fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
+fn backbeat_edges(deck: &Deck<'_>, rate: u32) -> Vec<usize> {
     let step = rate as usize / 1000;
     let basis: Vec<_> = (0..step)
         .map(|i| {
@@ -360,24 +525,16 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
             else {
                 continue;
             };
-            let at = match deck.profile {
-                Percussion::Kick => tonal_start(deck.pcm, at, end.min(at + 7 * step)),
-                Percussion::Backbeat => at,
-            };
             if accepted.is_some_and(|(last, _)| at < last + 7 * step) {
                 continue;
             }
-            let edge = start + at as i64;
+
             if at + 7 * step > band.len() {
-                edges.push((None, edge));
+                edges.push(at);
                 break;
             }
-            let Some(strength) = corroborated(
-                deck.profile,
-                &band[at..end.min(at + 7 * step)],
-                &basis,
-                noise,
-            ) else {
+            let Some(strength) = corroborated(&band[at..end.min(at + 7 * step)], &basis, noise)
+            else {
                 continue;
             };
             if let Some((last, prior)) = accepted
@@ -387,6 +544,24 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
                 continue;
             }
             accepted = Some((at, strength));
+            edges.push(at);
+        }
+    }
+    edges
+}
+
+fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
+    let positions = match deck.profile {
+        Percussion::Kick => kick_edges(deck.pcm, rate),
+        Percussion::Backbeat => backbeat_edges(deck, rate),
+    };
+    let edges = positions
+        .into_iter()
+        .map(|at| {
+            let edge = start + at as i64;
+            if at + 7 * (rate as usize / 1000) > deck.pcm.len() {
+                return (None, edge);
+            }
             let mut owners = deck.attacks.iter().filter(|a| {
                 a.consumed
                     .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
@@ -395,9 +570,9 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
                 .next()
                 .filter(|_| owners.next().is_none())
                 .map(|a| a.host);
-            edges.push((owner, edge));
-        }
-    }
+            (owner, edge)
+        })
+        .collect();
     Evidence {
         edges,
         inverted: inverted_blocks(deck, rate, start),
