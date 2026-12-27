@@ -32,8 +32,7 @@ fn render<W: EffectFormat>(effect: &mut dyn DeckEffect<W>, input: &[W::Plane]) -
 where
     W::Plane: Default + PartialEq + std::fmt::Debug,
 {
-    let mut left = vec![W::Plane::default(); input.len()];
-    let mut right = left.clone();
+    let [mut left, mut right] = std::array::from_fn(|_| vec![W::Plane::default(); input.len()]);
     effect.process([input, input], [&mut left, &mut right]);
     assert_eq!(left, right);
     left
@@ -64,10 +63,8 @@ where
         .offer(MasterFx::Tone, TypedSlot::<T, _>::new(ToneConfig::default()))
         .prepare(RATE, FAST, &region)
         .unwrap();
-    for (effect, gain, on, target) in [
-        (&mut switch, 0, enabled, 12.0),
-        (&mut master, 4, 1, 1.5),
-    ] {
+    let cases = [(&mut switch, 0, enabled, 12.0), (&mut master, 4, 1, 1.5)];
+    for (effect, gain, on, target) in cases {
         let effect = effect.as_mut();
         assert_eq!(render(effect, &input), input);
         set(effect, gain, target);
@@ -181,6 +178,19 @@ fn typed_chain(#[case] run: fn()) {
 }
 
 #[kithara::test]
+fn overflow_silences_only_the_failed_frame() {
+    let slot = TypedSlot::<f64, _>::new(GraphicEqConfig::default());
+    let mut fx = slot.prepare(RATE, RATE, &pools()).unwrap();
+    set(fx.as_mut(), 0, 12.0);
+    fx.reset();
+    let dry = [0.25, f64::MAX, 0.25];
+    let whole = render(fx.as_mut(), &dry);
+    fx.reset();
+    assert_eq!(whole, dry.map(|x| render(fx.as_mut(), &[x])[0]));
+    assert!(whole[0] > 0.25 && whole[1] == 0.0 && whole[2] == whole[0]);
+}
+
+#[kithara::test]
 fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
     let prepare = |settings: FilterSettings, rate| {
         let mut fx = TypedSlot::<i8, _>::new(settings).prepare(rate, rate, &pools()).unwrap();
@@ -206,6 +216,17 @@ fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
     set(damped.as_mut(), 0, 0.5_f64.next_up());
     assert_eq!(render(damped.as_mut(), &[0]), [0]);
     assert!(damped.tail_exhausted());
+}
+
+#[kithara::test]
+fn integer_delay_retires_a_sub_floor_cycle() {
+    let rate = NonZeroU32::new(8000).unwrap();
+    let slot = TypedSlot::<i8, _>::new(delay(2.0, 2, 0.95, 2000.0));
+    let mut fx = slot.prepare(rate, rate, &pools()).unwrap();
+    assert_eq!(render(fx.as_mut(), &[7, -7, 6, -2])[2], 7);
+    let _ = render(fx.as_mut(), &[0; FRAMES]);
+    assert!(fx.tail_exhausted());
+    assert_eq!(render(fx.as_mut(), &[0; FRAMES]), [0; FRAMES]);
 }
 
 #[kithara::test]
@@ -265,9 +286,8 @@ fn delay_copies_the_destination_at_the_end_of_a_tap_fade() {
     let slot = TypedSlot::<f64, _>::new(delay(1.0, 2, 0.0, 100.0));
     let mut fx = slot.prepare(RATE, RATE, &pools()).unwrap();
     set(fx.as_mut(), 0, 2.0);
-    let mut dry = [0.0; 960];
-    dry[957..959].copy_from_slice(&[1.0, f64::MAX]);
-    assert_eq!(render(fx.as_mut(), &dry)[959], 1.0);
+    let _ = render(fx.as_mut(), &[0.0; 957]);
+    assert_eq!(render(fx.as_mut(), &[1.0, f64::MAX, 0.0])[2], 1.0);
 }
 
 #[kithara::test]
@@ -349,9 +369,7 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         let _ = render(effect, &[100 << 16]);
         assert!(!effect.tail_exhausted());
         let _ = render(effect, &[0]);
-        for _ in 0..256 {
-            let _ = render(effect, &[0; FRAMES]);
-        }
+        let _ = render(effect, &[0; 256 * FRAMES]);
         assert!(effect.tail_exhausted());
         assert_eq!(render(effect, &[0; FRAMES]), [0; FRAMES]);
         assert!(effect.tail_exhausted());

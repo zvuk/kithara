@@ -114,11 +114,8 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         self.quiet == 2
     }
 
-    pub(crate) fn has_energy(&self) -> bool
-    where
-        T::History: ToPrimitive,
-    {
-        self.state.iter().flatten().any(|x| x.to_f64().is_none_or(|v| v.abs() > self.floor))
+    pub(crate) fn has_energy(&self, above: impl Fn(&T::History) -> bool) -> bool {
+        self.state.iter().flatten().any(above)
     }
 
     pub(crate) fn frame(

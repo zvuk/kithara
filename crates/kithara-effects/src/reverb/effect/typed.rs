@@ -51,7 +51,7 @@ where
         let lines = |lengths: &[std::num::NonZeroUsize]| {
             lengths
                 .iter()
-                .map(|n| Ring::<T, 1>::new(n.get(), pools))
+                .map(|&n| Ring::<T, 1>::new(n, pools))
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(Self {

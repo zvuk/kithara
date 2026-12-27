@@ -1,4 +1,4 @@
-use std::marker::PhantomData;
+use std::{marker::PhantomData, num::NonZeroUsize};
 
 use kithara_bufpool::{ByteBuffer, HasPool, PoolError, PoolRegion};
 use kithara_dsp::{StatefulSample, filter::StatefulError};
@@ -13,14 +13,15 @@ pub(crate) struct Ring<T: StatefulSample, const N: usize = 2> {
     sample: PhantomData<fn() -> T>,
 }
 
-impl<T: StatefulSample, const N: usize> Ring<T, N> {
+impl<T: StatefulSample, const N: usize> Ring<T, N>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
     pub(crate) fn new<S: HasPool<u8>>(
-        capacity: usize,
+        capacity: NonZeroUsize,
         pools: &PoolRegion<S>,
     ) -> Result<Self, PoolError> {
-        if capacity == 0 {
-            return Err(PoolError::EmptyRing);
-        }
+        let capacity = capacity.get();
         let element_size = size_of::<[T::History; N]>();
         let len = capacity.checked_mul(element_size).ok_or(PoolError::CapacityOverflow {
             elements: capacity,
@@ -42,12 +43,7 @@ impl<T: StatefulSample, const N: usize> Ring<T, N> {
     pub(crate) fn reset(&mut self) {
         self.valid = 0;
     }
-}
 
-impl<T: StatefulSample, const N: usize> Ring<T, N>
-where
-    T::History: ToBytes + FromBytes<Bytes: Default>,
-{
     pub(crate) fn write(&mut self, frame: [T::History; N]) {
         let start = self.cursor * size_of::<[T::History; N]>();
         let samples = self.bytes[start..].chunks_exact_mut(size_of::<T::History>());

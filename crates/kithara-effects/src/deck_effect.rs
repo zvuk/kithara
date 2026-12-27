@@ -239,13 +239,10 @@ pub(crate) fn process_working<T, E, F>(
     let [left, right] = wet;
     let [a, b] = input;
     for (i, (&a, &b)) in a.iter().zip(b).enumerate() {
-        let Ok([l, r]) = step(effect, [a, b]) else {
+        [left[i], right[i]] = step(effect, [a, b]).unwrap_or_else(|_| {
             effect.reset();
-            left.fill(T::ZERO);
-            right.fill(T::ZERO);
-            return;
-        };
-        (left[i], right[i]) = (l, r);
+            [T::ZERO; 2]
+        });
     }
 }
 

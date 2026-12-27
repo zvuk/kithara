@@ -4,6 +4,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use kithara_effects::{TypedSlot, glue_compressor::Amount};
 use kithara_effects::{
     Ceiling, DeckEffect, FxChoices, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
     LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch,
@@ -677,17 +678,12 @@ fn master_slot_choices_edits_and_retunes_never_allocate() {
 
 #[kithara::test(native)]
 fn working_phaser_and_glue_keep_prepared_storage() {
-    use kithara_effects::{TypedSlot, glue_compressor::Amount};
-
     let rate = NonZeroU32::new(48_000).unwrap();
     let max = NonZeroU32::new(96_000).unwrap();
-    let mut phaser = TypedSlot::<i64, _>::new(PhaserConfig::default())
-        .prepare(rate, max, &pools())
-        .unwrap();
+    let slot = TypedSlot::<i64, _>::new(PhaserConfig::default());
+    let mut phaser = slot.prepare(rate, max, &pools()).unwrap();
     let config = GlueCompressorConfig::builder().amount(Amount::MAX).build();
-    let mut glue = TypedSlot::<i64, _>::new(config)
-        .prepare(rate, max, &pools())
-        .unwrap();
+    let mut glue = TypedSlot::<i64, _>::new(config).prepare(rate, max, &pools()).unwrap();
     let input = [1_i128 << 78; 513];
     let [mut left, mut right, mut a, mut b] = [[0_i128; 513]; 4];
     assert_no_alloc(|| {
@@ -709,19 +705,14 @@ fn working_phaser_and_glue_keep_prepared_storage() {
 
 #[kithara::test(native)]
 fn working_chorus_preserves_integer_taps_and_sub_mono_filters_side() {
-    use kithara_effects::TypedSlot;
-
     let rate = NonZeroU32::new(48_000).unwrap();
     let config = ChorusConfig::builder()
         .base_delay(BaseDelay::MIN)
         .depth(Depth::MIN)
         .build();
-    let mut chorus = TypedSlot::<i64, _>::new(config)
-        .prepare(rate, rate, &pools())
-        .unwrap();
-    let mut sub = TypedSlot::<i64, _>::new(SubMonoConfig::default())
-        .prepare(rate, rate, &pools())
-        .unwrap();
+    let mut chorus = TypedSlot::<i64, _>::new(config).prepare(rate, rate, &pools()).unwrap();
+    let slot = TypedSlot::<i64, _>::new(SubMonoConfig::default());
+    let mut sub = slot.prepare(rate, rate, &pools()).unwrap();
     let mut input = [0_i128; 512];
     input[0] = i128::from(i64::MAX) << 16;
     input[1] = input[0] - (1 << 16);
@@ -740,15 +731,11 @@ fn working_chorus_preserves_integer_taps_and_sub_mono_filters_side() {
 
 #[kithara::test(native)]
 fn working_reverb_retains_the_impulse_when_retuned() {
-    use kithara_effects::TypedSlot;
-
     let rate = NonZeroU32::new(44_100).unwrap();
     let max = NonZeroU32::new(48_000).unwrap();
-    let mut effect = TypedSlot::<f64, _>::new(ReverbConfig::default())
-        .prepare(rate, max, &pools())
-        .unwrap();
-    let mut left = [0.0; 2048];
-    let mut right = left;
+    let slot = TypedSlot::<f64, _>::new(ReverbConfig::default());
+    let mut effect = slot.prepare(rate, max, &pools()).unwrap();
+    let [mut left, mut right] = [[0.0; 2048]; 2];
     assert_no_alloc(|| {
         effect.process([&[1.0], &[0.0]], [&mut [0.0], &mut [0.0]]);
         effect.update_sample_rate(max);

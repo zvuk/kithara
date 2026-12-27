@@ -46,10 +46,9 @@ where
         pools: &PoolRegion<S>,
     ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, FxPrepareError> {
         let config = self.config;
-        let capacity = config.capacity().get();
         let cutoff = f64::from(f32::from(config.high_pass()));
         Ok(Box::new(Delay::<T> {
-            ring: Ring::new(capacity, pools)?,
+            ring: Ring::new(config.capacity(), pools)?,
             filters: std::array::from_fn(|_| Section::high_pass(rate, cutoff)),
             gains: [
                 T::coefficient(1.0)?,
@@ -63,7 +62,7 @@ where
             pending: None,
             ramp: delay_ramp_frames(rate).get(),
             quiet: usize::MAX,
-            window: window(capacity, rate, cutoff),
+            window: window(config.capacity().get(), rate, cutoff),
             floor: residual::<T>(f64::from(consts::COMB_FLOOR), 64.0),
         }))
     }
@@ -137,9 +136,12 @@ where
             || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
         self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
         self.advance(1);
-        let drained = self.quiet >= self.window && self.cross.is_none();
-        if drained && !self.filters.iter().any(Section::has_energy) {
-            self.reset();
+        if self.quiet >= self.window && self.cross.is_none() {
+            let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
+            let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
+            if !self.filters.iter().any(|f| f.has_energy(above)) {
+                self.reset();
+            }
         }
         Ok(wet)
     }

@@ -113,7 +113,10 @@ impl History for DelayLine {
     }
 }
 
-impl<T: StatefulSample> History for crate::dsp::Ring<T> {
+impl<T: StatefulSample> History for crate::dsp::Ring<T>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
     fn reset(&mut self) {
         Self::reset(self);
     }
@@ -432,7 +435,7 @@ where
         if max_rate < rate {
             return Err(ChorusError::Geometry(max_rate).into());
         }
-        let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?.get(), pools)?;
+        let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?, pools)?;
         Ok(Box::new(Prepared::with_line(rate, max_rate, self.config, line)?))
     }
 }
