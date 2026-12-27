@@ -7,7 +7,7 @@ use futures::channel::oneshot;
 use kithara_abr::Abr;
 use kithara_assets::WriterEpoch;
 use kithara_bufpool::HasPool;
-use kithara_download::{Downloader, FetchCmd, Peer};
+use kithara_download::{Downloader, FetchCmd, Peer, RedactedNetError};
 use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
@@ -89,7 +89,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
                 }
             }))
             .on_complete(Box::new(move |_, _, error| {
-                let _ = done.send(error.cloned());
+                let _ = done.send(error.map(shared_error));
             }))
             .build();
         let peer = PackPeer {
@@ -104,6 +104,30 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
             Some(error) => Err(error.into()),
             None => directory.ok_or_else(|| Error::Integrity.into()),
         }
+    }
+}
+
+// A follower can use another signed URL in the same security namespace.
+fn shared_error(error: &NetError) -> NetError {
+    match error {
+        NetError::Status {
+            status,
+            retry_after_secs,
+            ..
+        } => NetError::Status {
+            status: *status,
+            retry_after_secs: *retry_after_secs,
+            url: None,
+            body: None,
+        },
+        NetError::RetryExhausted { max_retries, source } => NetError::RetryExhausted {
+            max_retries: *max_retries,
+            source: Box::new(shared_error(source)),
+        },
+        NetError::TooLarge { .. } | NetError::Cancelled | NetError::Timeout | NetError::NoTransport => {
+            error.clone()
+        }
+        _ => NetError::Network(RedactedNetError::new(error).to_string()),
     }
 }
 

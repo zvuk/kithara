@@ -236,11 +236,14 @@ async fn an_attachment_keeps_the_transfer_across_owner_release() {
     let waiter = Waiter {
         store: loader.store.clone(),
         key: key.clone(),
+        runtime: Handle::current(),
         transfer: Some(transfer.clone()),
     };
     let joined = loader.store.with_resource_transaction(&key, || async move {
         assert!(transfer.await.is_err());
-        drop(waiter);
+        kithara_platform::thread::spawn(move || drop(waiter))
+            .join()
+            .expect("release outside the runtime");
         weak.upgrade().expect("attached before owner release")
     }).await;
     assert!(matches!(joined.await, Err(error) if matches!(*error, LoadError::Cancelled)));
@@ -315,4 +318,90 @@ fn truncation_between_source_reads_returns_integrity_failure() {
         },
     );
     assert!(matches!(result, Err(LoadError::Format(Error::Integrity))));
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn a_truncated_snapshot_after_restart_fails_before_network_access() {
+    use kithara_assets::ReadSide;
+
+    let dir = tempdir().expect("store root");
+    let disk = || StorageBackend::Disk {
+        root: dir.path().into(),
+    };
+    let (bytes, pin) = archive(b"intact");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let route = get({
+        let calls = calls.clone();
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let bytes = bytes.clone();
+            async move { bytes }
+        }
+    });
+    let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
+    let url = server.url("/pack");
+    let downloader = downloader();
+    let first = loader(disk());
+    let ready = first
+        .remote(&downloader, url.clone(), None, pin, LIMITS, cancel_token())
+        .await
+        .expect("cold open");
+    let path = ready.reader.path().expect("disk snapshot").to_owned();
+    drop(ready);
+    assert!(first.store.close().changed().await.is_err());
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("committed snapshot")
+        .set_len(512)
+        .expect("damage snapshot");
+    let reopened = loader(disk());
+    let open = || reopened.remote(&downloader, url.clone(), None, pin, LIMITS, cancel_token());
+    assert!(matches!(
+        open().await,
+        Err(LoadError::Format(crate::Error::Integrity))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!path.try_exists().expect("snapshot retired"));
+    open().await.expect("explicit retry");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn shared_status_errors_omit_the_signed_url_and_response_body() {
+    use axum::http::StatusCode;
+
+    let route = get(|| async { (StatusCode::FORBIDDEN, "private-response") });
+    let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
+    let (_, pin) = archive(b"content");
+    let result = loader(StorageBackend::Memory)
+        .remote(
+            &downloader(),
+            server.url("/pack?token=private-query"),
+            None,
+            pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await;
+    let Err(error) = result else {
+        panic!("HTTP failure must reject the pack");
+    };
+    let diagnostic = format!("{error} {error:?}");
+    assert!(diagnostic.contains("403"));
+    assert!(!diagnostic.contains("private-query"));
+    assert!(!diagnostic.contains("private-response"));
+}
+
+#[kithara::test(tokio, flash(false))]
+async fn directories_cannot_supply_a_local_snapshot() {
+    let dir = tempdir().expect("directory");
+    let (_, pin) = archive(b"file");
+    let result = loader(StorageBackend::Memory)
+        .local(dir.path(), pin, LIMITS, cancel_token())
+        .await;
+    assert!(matches!(
+        result,
+        Err(LoadError::Transfer(error)) if matches!(&*error, LoadError::Format(crate::Error::Invalid(_)))
+    ));
 }

@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
-    fs::File,
+    fs::OpenOptions,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -55,6 +55,9 @@ pub enum LoadError {
     /// An incompatible writer owns the requested store key.
     #[error("pack writer unavailable")]
     Unavailable,
+    /// A native open needs an entered runtime for store work and cancellation.
+    #[error("pack runtime unavailable")]
+    Runtime,
     /// The blocking worker stopped before it returned the snapshot.
     #[error("pack scan interrupted")]
     Interrupted,
@@ -82,6 +85,7 @@ enum Source {
 struct Waiter<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     key: ResourceKey,
+    runtime: tokio::runtime::Handle,
     transfer: Option<Shared<Completion>>,
 }
 
@@ -99,7 +103,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
                 .await;
         });
         if release.as_mut().now_or_never().is_none() {
-            drop(tokio::task::spawn(release));
+            drop(tokio::task::spawn_on(&self.runtime, release));
         }
     }
 }
@@ -218,6 +222,30 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_disk_hit(&self, key: &ResourceKey) -> Result<(), LoadError> {
+        if self.store.ephemeral_cache_capacity().is_some() {
+            return Ok(());
+        }
+        // Reconciliation clears the committed length of a damaged file on restart.
+        if self.store.final_len(key).is_none() {
+            let path = self
+                .store
+                .root_dir()
+                .join(key.asset_root().ok_or(AssetsError::InvalidKey)?)
+                .join(key.rel_path().ok_or(AssetsError::InvalidKey)?);
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(StorageError::from(error).into()),
+                Ok(_) => {}
+            }
+        }
+        if self.store.invalidate_unopenable(key)? {
+            return Err(Error::Integrity.into());
+        }
+        Ok(())
+    }
+
     async fn attach(
         &self,
         key: &ResourceKey,
@@ -226,12 +254,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         decoder: Decoder,
         cancel: &CancelToken,
     ) -> Result<(AssetReader<S>, Admission<S>), LoadError> {
-        if self.store.ephemeral_cache_capacity().is_none()
-            && self.store.final_len(key).is_some()
-            && self.store.invalidate_unopenable(key)?
-        {
-            return Err(Error::Integrity.into());
-        }
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| LoadError::Runtime)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_disk_hit(key)?;
         let context = Arc::new(Session::new());
         let acquisition = self.store.attach_pending_resource_with_context(
             key,
@@ -284,6 +309,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let waiter = Waiter {
             store: self.store.clone(),
             key: key.clone(),
+            runtime,
             transfer: Some(transfer),
         };
         Ok((reader, Admission::Pending(waiter)))
@@ -305,7 +331,18 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             Source::Local(path) => {
                 let pools = self.pools.clone();
                 tokio::task::spawn_sync(move || {
-                    let mut file = File::open(path).map_err(StorageError::from)?;
+                    if !path.metadata().map_err(StorageError::from)?.is_file() {
+                        return Err(Error::Invalid("source must be a regular file").into());
+                    }
+                    let mut options = OpenOptions::new();
+                    options.read(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+
+                        options.custom_flags(libc::O_NONBLOCK);
+                    }
+                    let mut file = options.open(path).map_err(StorageError::from)?;
                     let metadata = file.metadata().map_err(StorageError::from)?;
                     if !metadata.is_file() || metadata.len() != pin.byte_length {
                         return Err(Error::Integrity.into());

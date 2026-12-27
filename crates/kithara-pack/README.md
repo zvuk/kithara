@@ -85,6 +85,7 @@ See [crate contracts](https://github.com/zvuk/kithara/wiki/Crates) for the works
 ## Runtime loading
 
 Enable `runtime` and select the application's HTTP backend and TLS features.
+On native targets, poll opens inside the application runtime.
 Construct `PackLoader::new(store, pools)` with the shared store and its pool
 region. Pass the application downloader to `remote` even on a cache hit.
 Supply a distinct discriminator for each security namespace that shares a URL.
