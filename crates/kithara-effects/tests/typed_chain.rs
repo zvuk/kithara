@@ -28,8 +28,6 @@ const FRAMES: usize = 64;
 const FADE: usize = 240;
 const BAND: usize = 6;
 
-type EqSlot<T> = TypedSlot<T, GraphicEqConfig>;
-
 fn render<W: EffectFormat>(effect: &mut dyn DeckEffect<W>, input: &[W::Plane]) -> Vec<W::Plane>
 where
     W::Plane: Default + PartialEq + std::fmt::Debug,
@@ -50,7 +48,7 @@ where
     T: StatefulSample,
     T::History: Default + PartialEq + std::fmt::Debug + Send + num_traits::ToPrimitive
         + num_traits::ToBytes + num_traits::FromBytes<Bytes: Default>,
-    Switch<EqSlot<T>>: FxSlot<TestPools, Sample<T>>,
+    Switch<TypedSlot<T, GraphicEqConfig>>: FxSlot<TestPools, Sample<T>>,
     MasterSlot<TestPools, Sample<T>>: FxSlot<TestPools, Sample<T>>,
 {
     let samples = [pos, neg].map(|raw| T::input(Sample::<T>::new(raw).unwrap()).unwrap());
@@ -74,16 +72,13 @@ where
         assert_eq!(render(effect, &input), input);
         set(effect, gain, target);
         set(effect, on, 1.0);
-        let fade = render(effect, &transition);
-        assert_ne!(fade[FADE - 1], transition[FADE - 1]);
+        assert_ne!(render(effect, &transition)[FADE - 1], transition[FADE - 1]);
         set(effect, on, 0.0);
-        let fade = render(effect, &transition);
-        assert_eq!(fade[FADE - 1], transition[FADE - 1]);
+        assert_eq!(render(effect, &transition)[FADE - 1], transition[FADE - 1]);
         assert_eq!(render(effect, &input), input);
     }
 
-    let mut first = prepare();
-    let mut second = prepare();
+    let [mut first, mut second] = [prepare(), prepare()];
     for effect in [&mut first, &mut second] {
         set(effect.as_mut(), 0, 12.0);
         effect.reset();
@@ -102,8 +97,7 @@ where
         assert_ne!(chained[0], T::weighted(&[narrowed], &[gain]).unwrap());
     }
 
-    let mut kept = prepare();
-    let mut edited = prepare();
+    let [mut kept, mut edited] = [prepare(), prepare()];
     for effect in [&mut kept, &mut edited] {
         set(effect.as_mut(), BAND, 12.0);
         let _ = render(effect.as_mut(), &input);
@@ -169,28 +163,21 @@ where
     }
 }
 
-macro_rules! typed_chain {
-    ($($name:ident: $ty:ty, $pos:expr, $neg:expr);+ $(;)?) => {$(
-        #[kithara::test]
-        fn $name() {
-            exercise::<$ty>($pos, $neg);
-        }
-    )+};
-}
-
-typed_chain! {
-    typed_chain_f32: f32, 0.4, -0.4;
-    typed_chain_f64: f64, 0.4, -0.4;
-    typed_chain_i8: i8, 50, -50;
-    typed_chain_u8: u8, 178, 78;
-    typed_chain_i16: i16, 13_107, -13_107;
-    typed_chain_u16: u16, 45_875, 19_661;
-    typed_chain_i24: kithara_signal::I24, 3_355_443, -3_355_443;
-    typed_chain_u24: kithara_signal::U24, 11_744_051, 5_033_165;
-    typed_chain_i32: i32, 858_993_459, -858_993_459;
-    typed_chain_u32: u32, 3_006_477_107, 1_288_490_189;
-    typed_chain_i64: i64, 3_689_348_814_741_910_323, -3_689_348_814_741_910_323;
-    typed_chain_u64: u64, 12_912_720_851_596_686_131, 5_534_023_222_112_865_485;
+#[kithara::test]
+#[case::f32(|| exercise::<f32>(0.4, -0.4))]
+#[case::f64(|| exercise::<f64>(0.4, -0.4))]
+#[case::i8(|| exercise::<i8>(50, -50))]
+#[case::u8(|| exercise::<u8>(178, 78))]
+#[case::i16(|| exercise::<i16>(13_107, -13_107))]
+#[case::u16(|| exercise::<u16>(45_875, 19_661))]
+#[case::i24(|| exercise::<kithara_signal::I24>(3_355_443, -3_355_443))]
+#[case::u24(|| exercise::<kithara_signal::U24>(11_744_051, 5_033_165))]
+#[case::i32(|| exercise::<i32>(858_993_459, -858_993_459))]
+#[case::u32(|| exercise::<u32>(3_006_477_107, 1_288_490_189))]
+#[case::i64(|| exercise::<i64>(3_689_348_814_741_910_323, -3_689_348_814_741_910_323))]
+#[case::u64(|| exercise::<u64>(12_912_720_851_596_686_131, 5_534_023_222_112_865_485))]
+fn typed_chain(#[case] run: fn()) {
+    run();
 }
 
 #[kithara::test]
@@ -214,6 +201,11 @@ fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
     let _ = render(damped.as_mut(), &[2010, -10]);
     let _ = render(damped.as_mut(), &[0; FRAMES]);
     assert!(damped.tail_exhausted());
+    set(damped.as_mut(), 0, 0.5);
+    damped.reset();
+    set(damped.as_mut(), 0, 0.5_f64.next_up());
+    assert_eq!(render(damped.as_mut(), &[0]), [0]);
+    assert!(damped.tail_exhausted());
 }
 
 #[kithara::test]
@@ -228,6 +220,14 @@ fn integer_delay_drains_after_feedback_changes_and_during_cutoff_automation() {
     assert_eq!(render(fx.as_mut(), &[1]), [0]);
     for cutoff in [20.0, 21.0].into_iter().cycle().take(8192 / FRAMES) {
         set(fx.as_mut(), 2, cutoff);
+        let _ = render(fx.as_mut(), &[0; FRAMES]);
+    }
+    assert!(fx.tail_exhausted());
+    set(fx.as_mut(), 2, 20.0);
+    assert_eq!(render(fx.as_mut(), &[4608, -2317]), [0, 4608]);
+    for _ in 0..8192 / FRAMES {
+        set(fx.as_mut(), 2, 4000.0);
+        set(fx.as_mut(), 2, 20.0);
         let _ = render(fx.as_mut(), &[0; FRAMES]);
     }
     assert!(fx.tail_exhausted());
@@ -340,9 +340,8 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         .feedback(PhaserFeedback::MIN)
         .build();
     let mut phaser = TypedSlot::<i8, _>::new(cfg).prepare(RATE, RATE, &pools()).unwrap();
-    let mut eq = TypedSlot::<i8, _>::new(GraphicEqConfig::default())
-        .prepare(RATE, FAST, &pools())
-        .unwrap();
+    let eq_slot = TypedSlot::<i8, _>::new(GraphicEqConfig::default());
+    let mut eq = eq_slot.prepare(RATE, FAST, &pools()).unwrap();
     set(eq.as_mut(), BAND, 12.0);
     eq.reset();
     for effect in [&mut eq, &mut phaser] {
@@ -369,9 +368,8 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
 
 #[kithara::test]
 fn sub_mono_keeps_the_live_tail_at_a_lower_rate() {
-    let mut sub = TypedSlot::<f64, _>::new(SubMonoConfig::default())
-        .prepare(FAST, FAST, &pools())
-        .unwrap();
+    let slot = TypedSlot::<f64, _>::new(SubMonoConfig::default());
+    let mut sub = slot.prepare(FAST, FAST, &pools()).unwrap();
     let _ = render(sub.as_mut(), &[1.0]);
     let _ = render(sub.as_mut(), &[0.0; 2000]);
     sub.update_sample_rate(NonZeroU32::new(8000).unwrap());

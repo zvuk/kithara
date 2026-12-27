@@ -316,8 +316,12 @@ where
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, |filter, pair| {
             if !filter.knob.has_settled() {
-                filter.knob.next_smoothed();
-                filter.knob.settle();
+                let previous = filter.knob.current_value();
+                if filter.knob.next_smoothed() == previous {
+                    filter.knob.reset_to_target();
+                } else {
+                    filter.knob.settle();
+                }
                 filter.tune();
             }
             if filter.side.is_none() {

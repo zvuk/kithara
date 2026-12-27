@@ -86,9 +86,6 @@ where
         }
         for filter in &mut self.filters {
             filter.retune(rate, cutoff);
-            if filter.has_energy() {
-                self.quiet = 0;
-            }
         }
         self.rate = rate;
         self.cutoff = cutoff;
@@ -113,9 +110,6 @@ where
         }
         if self.cross.is_none() && let Some(time) = self.pending.take() {
             self.retime(time);
-        }
-        if self.tail_exhausted() {
-            self.reset();
         }
     }
 
@@ -143,6 +137,10 @@ where
             || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
         self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
         self.advance(1);
+        let drained = self.quiet >= self.window && self.cross.is_none();
+        if drained && !self.filters.iter().any(Section::has_energy) {
+            self.reset();
+        }
         Ok(wet)
     }
 }
@@ -186,7 +184,7 @@ where
     }
 
     fn tail_exhausted(&self) -> bool {
-        self.quiet >= self.window && self.cross.is_none()
+        self.quiet == usize::MAX && self.cross.is_none()
     }
 
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
