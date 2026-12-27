@@ -1,35 +1,51 @@
-//! Queue corpus: `rhythm_wav_deck_b_120bpm_48k`, fixed stereo 48 kHz pulses.
-//! Asset ids are content addresses in the fixture manifest. The same asset
-//! and product decoder supply an independent unity control.
-//!
-//! Commands request 0.8, 1.0, then 1.25; assertions use consumed
-//! source/output coordinates, not command submission time or an assumed
-//! render-ahead depth. Settled body PCM is bit-exact. Boundary gaps are at
-//! most one frame. Three held-out control beats must land within 15 ms in
-//! the unity body.
-
 use ::kithara::{
-    platform::time::{self, Duration},
+    command::When,
+    platform::{
+        sync::mpsc,
+        time::{self, Duration, Instant},
+    },
     play::TrackSettingsChange,
+    queue::QueueCommand,
+    render::bridge::SlotMark,
+    signal::SessionFrame,
     warp::StretchKind,
 };
 use kithara_integration_tests::{
     kithara,
+    source_geometry::Capture,
     usdt_trace::{self, ProbeEvent},
 };
 use kithara_test_utils::{TestTempDir, temp_dir};
 
 use super::speed_change::{onsets, playing_deck};
 
+mod receipts;
+mod ride;
+
 const CHANNELS: usize = 2;
 const SAMPLE_RATE: usize = 48_000;
 const BLOCK: usize = 512;
 const BLOCKS: usize = 700;
+const CHANGES: [(usize, f32); 3] = [(0, 0.8), (160, 1.0), (440, 1.25)];
+const BEAT_TOLERANCE: usize = SAMPLE_RATE * 15 / 1000;
+const SCHEDULE_LEAD: usize = 32 * BLOCK + BLOCK / 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timing {
+    Control,
+    Next,
+    Scheduled,
+}
 
 struct Take {
     pcm: Vec<f32>,
     consumed: Vec<ProbeEvent>,
     requested: Vec<ProbeEvent>,
+    applied: Vec<ProbeEvent>,
+    geometry: Capture,
+    mark: SlotMark,
+    receipts: Vec<receipts::Applied>,
+    scheduled_start: Option<usize>,
 }
 
 fn field(event: &ProbeEvent, name: &str) -> usize {
@@ -43,9 +59,10 @@ fn field(event: &ProbeEvent, name: &str) -> usize {
 
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take {
+async fn capture(temp: &TestTempDir, backend: StretchKind, timing: Timing) -> Take {
     let trace = usdt_trace::scope();
-    let harness = playing_deck(temp, backend, true).await;
+    let (sender, receiver) = mpsc::channel();
+    let harness = playing_deck(temp, backend, true, receipts::Factory(sender)).await;
     let queue = harness.player();
     let mut pcm = Vec::with_capacity(BLOCKS * BLOCK * CHANNELS);
     let period = Duration::from_secs_f64(
@@ -58,30 +75,42 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
         hang_tick!();
         if playback_start.is_none()
             && queue.playback_view().playing
-            && queue.current().is_some_and(|current| {
-                harness.deck_snapshot().slots.iter().any(|slot| {
-                    slot.mark.is_some()
-                        && slot
-                            .binding
-                            .is_some_and(|binding| binding.item() == current.id)
-                })
-            })
-        {
-            playback_start = Some(block);
-        }
-        if warped
-            && let Some(start) = playback_start
-            && let Some((_, speed)) = [(0, 0.8), (160, 1.0), (440, 1.25)]
+            && let Some(current) = queue.current()
+            && let Some(mark) = harness
+                .deck_snapshot()
+                .slots
                 .iter()
-                .find(|(at, _)| *at == block - start)
+                .find(|slot| {
+                    slot.binding
+                        .is_some_and(|binding| binding.item() == current.id)
+                })
+                .and_then(|slot| slot.mark)
         {
-            let speed = *speed;
+            playback_start = Some((block, mark));
+        }
+        if timing != Timing::Control
+            && let Some((start, _)) = playback_start
+            && let Some((_, speed)) = CHANGES.iter().find(|(at, _)| *at == block - start)
+        {
+            let change = TrackSettingsChange::Speed(*speed);
+            let remaining = __hang_detector.remaining();
             harness
                 .run(queue, move |q| {
-                    q.configure_track(TrackSettingsChange::Speed(speed))
+                    if timing == Timing::Next {
+                        q.configure_track(change).expect("accepted rate");
+                        return;
+                    }
+                    let target = block * BLOCK + SCHEDULE_LEAD;
+                    let frame = i64::try_from(target).expect("session frame");
+                    let at = When::At(SessionFrame::new(frame));
+                    q.post(QueueCommand::ConfigureTrack(change, at))
+                        .expect("post scheduled rate")
+                        .wait_until(Instant::now() + remaining)
+                        .ok()
+                        .expect("queue answered the timed command")
+                        .expect("accepted scheduled rate");
                 })
-                .await
-                .expect("accepted rate");
+                .await;
         }
         if block == 48 {
             warmed = Some(harness.metrics().underruns());
@@ -93,10 +122,9 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
         time::sleep(period.saturating_sub(started.elapsed())).await;
         hang_reset!();
     }
-    assert!(
-        playback_start.expect("playback started with a source mark") + 440 < BLOCKS,
-        "capture includes both warped edges"
-    );
+    let (start, mark) = playback_start.expect("playback started with a source mark");
+    let scheduled_start = (timing == Timing::Scheduled).then_some(start * BLOCK + SCHEDULE_LEAD);
+    assert!(start + CHANGES[2].0 < BLOCKS, "capture includes both edges");
     assert_eq!(
         harness.metrics().underruns(),
         warmed.expect("warmup completed")
@@ -108,7 +136,10 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
     );
     let consumed = trace.events_of("pcm_consumed");
     let requested = trace.events_of("rate_requested");
-    assert!(!usdt_trace::recorded().1, "complete native event tape");
+    let applied = trace.events_of("rate_applied");
+    let item = queue.current().expect("playing pulse track").id;
+    let (events, truncated) = usdt_trace::recorded();
+    assert!(!truncated, "complete native event tape");
     drop(trace);
     let mut budget = Duration::ZERO;
     hang_park!(|remaining| budget = remaining);
@@ -116,19 +147,35 @@ async fn capture(temp: &TestTempDir, backend: StretchKind, warped: bool) -> Take
         .await
         .expect("queue shutdown");
     hang_tick!();
+    let geometry = Capture::from_events(
+        u64::from(item),
+        u32::try_from(SAMPLE_RATE).expect("fixture rate"),
+        &events,
+    )
+    .expect("complete consumed source geometry");
     Take {
         pcm,
         consumed,
         requested,
+        applied,
+        geometry,
+        mark,
+        receipts: receiver.try_iter().collect(),
+        scheduled_start,
     }
 }
 
-fn revision(take: &Take, speed: f32) -> u64 {
+fn request(take: &Take, speed: f32) -> &ProbeEvent {
     take.requested
         .iter()
         .rev()
         .find(|event| event.field("target_rate_bits") == Some(u64::from(speed.to_bits())))
-        .and_then(|event| event.field("request_revision"))
+        .expect("requested region")
+}
+
+fn revision(take: &Take, speed: f32) -> u64 {
+    request(take, speed)
+        .field("request_revision")
         .expect("requested region revision")
 }
 
@@ -178,11 +225,10 @@ fn unity_reference(take: &Take) -> Vec<Option<[f32; CHANNELS]>> {
     reference
 }
 
-/// A half-second margin excludes the finite retirement tail from PCM identity.
 fn assert_body(control: &Take, candidate: &Take) {
-    let body_revision = revision(candidate, 1.0);
-    let first = boundary(candidate, revision(candidate, 0.8), body_revision);
-    let last = boundary(candidate, body_revision, revision(candidate, 1.25));
+    let [intro, body_revision, outro] = CHANGES.map(|(_, speed)| revision(candidate, speed));
+    let first = boundary(candidate, intro, body_revision);
+    let last = boundary(candidate, body_revision, outro);
     let interior = first + SAMPLE_RATE / 2..last;
     assert!(
         interior.len() >= SAMPLE_RATE * 2,
@@ -248,7 +294,7 @@ fn assert_body_beats(control: &Take, candidate: &Take, interior: std::ops::Range
             .expect("candidate body beats")
             .frame;
         assert!(
-            actual.abs_diff(expected) <= SAMPLE_RATE * 15 / 1000,
+            actual.abs_diff(expected) <= BEAT_TOLERANCE,
             "held-out body beat: {actual} vs {expected}"
         );
         checked += 1;
@@ -266,7 +312,19 @@ async fn native_unity_body_between_warped_edges_keeps_source_pcm_and_beats(
     temp_dir: TestTempDir,
     #[case] backend: StretchKind,
 ) {
-    let control = capture(&temp_dir, backend, false).await;
-    let candidate = capture(&temp_dir, backend, true).await;
+    let control = capture(&temp_dir, backend, Timing::Control).await;
+    let candidate = capture(&temp_dir, backend, Timing::Next).await;
     assert_body(&control, &candidate);
+    ride::check(backend, &candidate);
+}
+
+#[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
+#[case::signalsmith(StretchKind::Signalsmith)]
+#[case::bungee(StretchKind::Bungee; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
+async fn scheduled_keylock_changes_reach_the_admitted_session_frame(
+    temp_dir: TestTempDir,
+    #[case] backend: StretchKind,
+) {
+    let take = capture(&temp_dir, backend, Timing::Scheduled).await;
+    ride::check(backend, &take);
 }
