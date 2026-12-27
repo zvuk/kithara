@@ -236,6 +236,24 @@ fn caller_trace(clip: &Clip) -> Result<()> {
     let mut out = [0.0; 8];
     sampler.render(&ctx(0, 8), &mut [out.as_mut_slice()])?;
     assert_eq!(out, [1.0, 2.0, 6.0, 8.0, 5.0, 7.0, 2.0, 3.0]);
+    let control = sampler.control_mut();
+    let previous = control
+        .receipts()
+        .find_map(|receipt| receipt.started(first))
+        .ok_or("missing first attack")?;
+    let mut batch = control.batch();
+    let next = batch.start_replacing(Start::new(SlotId(1)), previous)?;
+    let seq = batch.submit_at(&ctx(0, 8), SessionFrame::new(9))?;
+    sampler.render(&ctx(8, 12), &mut [&mut out[..4]])?;
+    assert_eq!(out[..4], [4.0, 8.0, 10.0, 12.0]);
+    let receipt = sampler
+        .control_mut()
+        .receipts()
+        .last()
+        .ok_or("missing replacement")?;
+    assert_eq!(receipt.seq(), seq);
+    assert!(receipt.started(next).is_some());
+    assert_eq!(receipt.skipped_releases().next(), Some(first));
     Ok(())
 }
 

@@ -349,3 +349,108 @@ fn initial_filter_above_output_nyquist_refuses_the_trigger() {
     assert_eq!(receipt.outcome(), &refused(Refusal::Filter(voice)));
     assert_eq!(out, [0.0; 4]);
 }
+
+#[kithara::test]
+fn replacement_requires_the_applied_registration_and_epoch() {
+    let mut rig = rig4();
+    let (id, seq) = rig
+        .control
+        .trigger_next(Start::new(SlotId(0)))
+        .expect("start");
+    assert_eq!(rig.render(1), [1.0]);
+    let receipt = rig
+        .control
+        .receipts()
+        .find(|r| r.seq() == seq)
+        .expect("start receipt");
+    let old = receipt.started(id).expect("applied start");
+    let mut other = rig4();
+    other
+        .control
+        .trigger_next(Start::new(SlotId(0)))
+        .expect("local");
+    assert_eq!(other.render(1), [1.0]);
+    let mut batch = other.control.batch();
+    assert!(matches!(
+        batch.start_replacing(Start::new(SlotId(1)), old.clone()),
+        Err(SubmitError::Foreign(_))
+    ));
+    drop(batch);
+    assert_eq!(other.render(2), [2.0, 3.0]);
+    rig.epoch = 1;
+    let mut batch = rig.control.batch();
+    let new = batch
+        .start_replacing(Start::new(SlotId(1)), old)
+        .expect("pair");
+    let seq = batch.submit_next().expect("next");
+    assert_eq!(rig.render(2), [2.0, 3.0]);
+    let receipt = rig.control.receipts().next().expect("refusal");
+    assert_eq!(receipt.seq(), seq);
+    assert_eq!(receipt.outcome(), &refused(Refusal::Epoch));
+    assert!(receipt.started(new).is_none());
+    assert_eq!(receipt.skipped_releases().next(), None);
+}
+
+#[kithara::test]
+fn rejected_replacement_discards_skips_and_preserves_retry_identity() {
+    let mut rig = rig4();
+    let (id, _) = play(&mut rig, 0, 1, |s| s);
+    assert_eq!(rig.render(4), [3.0, 4.0, 5.0, 6.0]);
+    let old = rig
+        .control
+        .receipts()
+        .find_map(|r| r.started(id))
+        .expect("start");
+    let mut batch = rig.control.batch();
+    let new = batch
+        .start_replacing(Start::new(SlotId(0)), old)
+        .expect("pair");
+    batch.push(Command::Release(id)).expect("strict");
+    let SubmitError::Late { commands, .. } =
+        batch.submit_at(&rig.applied, at(3)).expect_err("late")
+    else {
+        panic!("expected late submission");
+    };
+    let seq = rig.next(commands);
+    assert_eq!(rig.render(1), [0.0]);
+    let receipt = rig.control.receipts().next().expect("refusal");
+    assert_eq!(receipt.seq(), seq);
+    assert_eq!(receipt.outcome(), &refused(Refusal::Unknown(id)));
+    assert!(receipt.started(new).is_none());
+    assert_eq!(receipt.skipped_releases().next(), None);
+}
+
+#[kithara::test]
+fn retry_reports_each_skipped_release_in_command_order() {
+    let mut rig = rig4();
+    let mut batch = rig.control.batch();
+    let first = batch.start(Start::new(SlotId(1))).expect("first");
+    let second = batch.start(Start::new(SlotId(1))).expect("second");
+    let seq = batch.submit_next().expect("starts");
+    assert_eq!(rig.render(4), [6.0, 8.0, 10.0, 12.0]);
+    let receipt = rig
+        .control
+        .receipts()
+        .find(|r| r.seq() == seq)
+        .expect("starts");
+    let mut batch = rig.control.batch();
+    let mut replace = |id| {
+        batch
+            .start_replacing(Start::new(SlotId(0)), receipt.started(id).expect("old"))
+            .expect("pair")
+    };
+    let a = replace(second);
+    let b = replace(first);
+    let SubmitError::Late { commands, .. } =
+        batch.submit_at(&rig.applied, at(3)).expect_err("late")
+    else {
+        panic!("expected late submission");
+    };
+    let seq = rig.next(commands);
+    assert_eq!(rig.render(2), [2.0, 4.0]);
+    let receipt = rig.control.receipts().next().expect("retry");
+    assert_eq!(receipt.seq(), seq);
+    assert_eq!(receipt.outcome(), &applied_at(4));
+    assert!(receipt.started(a).is_some() && receipt.started(b).is_some());
+    assert!(receipt.skipped_releases().eq([second, first]));
+}

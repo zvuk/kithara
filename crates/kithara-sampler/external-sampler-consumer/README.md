@@ -2,7 +2,6 @@
 
 Public-API probe for `kithara-sampler`. This package MUST stay outside the Kithara workspace.
 The caller MUST own retrigger, mix, and the schedule.
-Consumer execution is pending.
 
 ## Commands
 
@@ -22,6 +21,7 @@ The default graph MUST omit `reqwest`, `symphonia`, `rustls`, `kithara-net`, and
 - One clip binds three zero-copy slice slots (`Arc::ptr_eq`)
 - Model A horizon, exact-frame overlap `[0, 3, 9, 11]`, late refusal, `Refusal::Voices`, cancel/stale, and unbind retirement
 - Caller stop, retrigger, and overlap mix `[1, 2, 6, 8, 5, 7, 2, 3]`
+- Replacement at frame 9 skips the stopped voice and mixes `[4, 8, 10, 12]`
 - Isolated `Adsr` attack `[0.25, 0.5, 0.75, 1.0]`, square `Lfo` gain `0.5`, bypass identity, and low-pass change
 - `Command::Release` completes to silence and frees the voice slot
 - `DronePad` matches shared `SpectralSustain` 256 FFT half-hop output and removes DC

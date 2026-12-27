@@ -13,8 +13,9 @@ pub use bank::{DfdClip, DfdLoad, DfdLoader, DfdProgress, Load, LoadError, Loader
 #[cfg(feature = "dfd")]
 pub use bank::{DfdDispatcher, DfdLane, DfdOpen, DfdRequestError, DfdTail};
 pub use control::{
-    BatchBuilder, Command, Direction, Refusal, SamplerControl, SamplerOutcome, SamplerReceipt,
-    Scheduled, SlotConfig, SlotId, Start, SubmitError, VoiceId, Voices, ZeroRateMode,
+    AppliedVoice, BatchBuilder, Command, Direction, Refusal, SamplerControl, SamplerOutcome,
+    SamplerReceipt, Scheduled, SlotConfig, SlotId, Start, SubmitError, VoiceId, Voices,
+    ZeroRateMode,
 };
 pub use engine::{
     RenderError, RenderReport, Sampler, SamplerConfig, SamplerError, SamplerRender, SamplerResult,

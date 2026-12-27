@@ -57,6 +57,12 @@ impl State {
         }
     }
 
+    pub(super) fn clear_finished(&mut self, idx: usize) -> Option<usize> {
+        let stream = self.voices[idx].take()?.dfd?;
+        self.dfd_busy[stream] = None;
+        Some(stream)
+    }
+
     pub(super) fn copy_from(&mut self, other: &Self) {
         self.voices.copy_from_slice(&other.voices);
         for (dst, src) in self.routes.iter_mut().zip(&other.routes) {
@@ -65,31 +71,91 @@ impl State {
         self.dfd_busy.copy_from_slice(&other.dfd_busy);
     }
 
+    fn drone_slot(&self) -> Result<usize, Refusal> {
+        (0..self.max_drones)
+            .find(|&slot| !self.voices.iter().flatten().any(|v| v.drone == Some(slot)))
+            .ok_or(Refusal::DroneVoices)
+    }
+
+    fn live_mut(&mut self, id: VoiceId) -> Result<&mut Voice, Refusal> {
+        self.voices
+            .iter_mut()
+            .find_map(|entry| entry.as_mut().filter(|voice| voice.id == id))
+            .ok_or(Refusal::Unknown(id))
+    }
+
+    fn release(&mut self, id: VoiceId, rate: NonZeroU32) -> Option<()> {
+        let index = self.slot_index_of(id)?;
+        let voice = self.voices[index].as_mut()?;
+        voice.envelope.release(rate);
+        if voice.envelope.is_done() {
+            self.clear_finished(index);
+        }
+        Some(())
+    }
+
+    fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
+        let v = self.live_mut(id)?;
+        let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
+        validate_rate(id, next, mode, streamed)?;
+        if next == 0.0 && current.is_none() {
+            let slot = self.drone_slot()?;
+            self.live_mut(id)?.drone = Some(slot);
+        }
+        self.live_mut(id)?.set_rate(next);
+        Ok(())
+    }
+
     pub(super) fn slot_index_of(&self, id: VoiceId) -> Option<usize> {
         self.voices
             .iter()
             .position(|entry| entry.is_some_and(|voice| voice.id == id))
     }
 
-    pub(super) fn clear_finished(&mut self, idx: usize) -> Option<usize> {
-        let stream = self.voices[idx].take()?.dfd?;
-        self.dfd_busy[stream] = None;
-        Some(stream)
+    fn start(
+        &mut self,
+        command: &mut Start,
+        config: &SlotConfig,
+        output: &OutputContext,
+    ) -> Result<(), Refusal> {
+        let start = &command.resolve(config);
+        let item = &config.backing;
+        let rate = output.sample_rate();
+        let id = start.voice;
+        let (streamed, span) = self.validate_start(start, Some(rate), item)?;
+        let drone = (start.rate == 0.0).then(|| self.drone_slot()).transpose()?;
+        let dfd = streamed
+            .then(|| reserve_aux(&mut self.dfd_busy, id).ok_or(Refusal::DfdStreams))
+            .transpose()?;
+        let free = self
+            .voices
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Refusal::Voices)?;
+        self.routes[free].clear();
+        self.routes[free].extend_from_slice(start.routes);
+        self.voices[free] = Some(Voice::start(start, item.frames(), span, rate, dfd, drone));
+        if let Some(old) = &command.previous {
+            require(old.epoch == output.session_epoch(), Refusal::Epoch)?;
+            command.skipped = self.release(old.id, rate).is_none();
+        }
+        Ok(())
     }
 
     pub(super) fn step(
         &mut self,
         table: &Bank,
-        command: &Command,
+        command: &mut Command,
         output: &OutputContext,
     ) -> Result<(), Refusal> {
         let rate = output.sample_rate();
+        let update = matches!(command, Command::SetSlot { .. });
         match command {
             Command::Start(start) => {
                 let config = entry(table, start.slot())?;
-                self.start(&start.resolve(config), rate, &config.backing)?;
+                self.start(start, config, output)?;
             }
-            Command::Release(id) => self.release(*id, rate)?,
+            Command::Release(id) => self.release(*id, rate).ok_or(Refusal::Unknown(*id))?,
             Command::Stop(id) => {
                 self.clear_finished(self.slot_index_of(*id).ok_or(Refusal::Unknown(*id))?);
             }
@@ -105,7 +171,7 @@ impl State {
                 let current = table.get(slot.0).ok_or(Refusal::Slot(*slot))?;
                 if let Some(next) = config {
                     self.validate_slot(*slot, next, Some(rate))?;
-                    if matches!(command, Command::SetSlot { .. })
+                    if update
                         && current
                             .as_ref()
                             .is_some_and(|old| old.backing.same_source(&next.backing))
@@ -148,13 +214,6 @@ impl State {
         Ok(())
     }
 
-    fn live_mut(&mut self, id: VoiceId) -> Result<&mut Voice, Refusal> {
-        self.voices
-            .iter_mut()
-            .find_map(|entry| entry.as_mut().filter(|voice| voice.id == id))
-            .ok_or(Refusal::Unknown(id))
-    }
-
     pub(super) fn validate_slot(
         &self,
         slot: SlotId,
@@ -184,56 +243,6 @@ impl State {
         validate_start_params(start, self.max_mod_routes, rate)?;
         let span = checked_span(item, id, start.span)?;
         Ok((streamed, span))
-    }
-
-    fn start(
-        &mut self,
-        start: &Trigger<'_>,
-        rate: NonZeroU32,
-        item: &SampleBacking,
-    ) -> Result<(), Refusal> {
-        let id = start.voice;
-        let (streamed, span) = self.validate_start(start, Some(rate), item)?;
-        let drone = (start.rate == 0.0).then(|| self.drone_slot()).transpose()?;
-        let dfd = streamed
-            .then(|| reserve_aux(&mut self.dfd_busy, id).ok_or(Refusal::DfdStreams))
-            .transpose()?;
-        let free = self
-            .voices
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Refusal::Voices)?;
-        self.routes[free].clear();
-        self.routes[free].extend_from_slice(start.routes);
-        self.voices[free] = Some(Voice::start(start, item.frames(), span, rate, dfd, drone));
-        Ok(())
-    }
-
-    fn release(&mut self, id: VoiceId, rate: NonZeroU32) -> Result<(), Refusal> {
-        let voice = self.live_mut(id)?;
-        voice.envelope.release(rate);
-        if voice.envelope.is_done() {
-            self.clear_finished(self.slot_index_of(id).ok_or(Refusal::Unknown(id))?);
-        }
-        Ok(())
-    }
-
-    fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
-        let v = self.live_mut(id)?;
-        let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
-        validate_rate(id, next, mode, streamed)?;
-        if next == 0.0 && current.is_none() {
-            let slot = self.drone_slot()?;
-            self.live_mut(id)?.drone = Some(slot);
-        }
-        self.live_mut(id)?.set_rate(next);
-        Ok(())
-    }
-
-    fn drone_slot(&self) -> Result<usize, Refusal> {
-        (0..self.max_drones)
-            .find(|&slot| !self.voices.iter().flatten().any(|v| v.drone == Some(slot)))
-            .ok_or(Refusal::DroneVoices)
     }
 }
 
