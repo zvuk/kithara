@@ -631,7 +631,9 @@ impl Packets {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         if matches!(self.operation, Operation::Reading | Operation::Stopping) {
-            if self.control.pending_reason().is_some() || self.control.is_cancelled() {
+            if self.control.is_cancelled()
+                || (wait == PrepareWait::Wait && self.control.pending_reason().is_some())
+            {
                 retire(self);
                 return Err(interrupted(PendingReason::SessionRetired));
             }
@@ -1514,6 +1516,7 @@ mod tests {
 
         assert!(packets.read(PrepareWait::Poll).is_err());
         let (old_gen, ..) = next_read_gen(&requested);
+        control.set_pending(PendingReason::Retry);
         assert!(
             packets
                 .seek(
@@ -1537,6 +1540,8 @@ mod tests {
         else {
             panic!("expected Seek");
         };
+        assert!(!control.is_cancelled());
+        control.notify();
         send_read(
             &completed,
             old_gen,

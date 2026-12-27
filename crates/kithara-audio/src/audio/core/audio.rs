@@ -52,6 +52,7 @@ pub struct Audio<S, C: ReadChunk = AudioChunk> {
 impl<C: ReadChunk> Audio<(), C> {
     /// Bind one prepared PCM source and its playhead to the reader.
     /// The source must update this playhead at seek settlement.
+    /// Typed sources must report the current revision and format via `discontinuity`.
     #[must_use]
     pub fn from_source(
         source: impl AudioSource<Chunk = C>,
@@ -202,7 +203,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
 
     fn discard_stale(&mut self) {
         if self.cancel.is_cancelled() {
-            self.failure.get_or_insert(crate::TrackFailureKind::SourceCancelled);
+            if C::TYPED {
+                self.failure.get_or_insert(crate::TrackFailureKind::SourceCancelled);
+            }
         } else if self.failure.is_none() {
             let Some(chunk) = &self.current_chunk else { return };
             match C::stale(chunk.info(), self.source.as_ref()) {
@@ -333,7 +336,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
     fn step_current(&mut self) -> TrackStep<C> {
         let step = self.source.step_track();
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            let stale = if self.cancel.is_cancelled() {
+            let stale = if C::TYPED && self.cancel.is_cancelled() {
                 Err(crate::TrackFailureKind::SourceCancelled)
             } else {
                 C::stale(data.info(), self.source.as_ref())
@@ -674,7 +677,9 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
 
     fn commit_source_end(&mut self, end: SourceEnd, meta: AudioChunkInfo) {
         self.discard_stale();
-        if self.failure.is_some() || !matches!(C::stale(meta, self.source.as_ref()), Ok(false)) {
+        if self.cancel.is_cancelled() || self.failure.is_some()
+            || !matches!(C::stale(meta, self.source.as_ref()), Ok(false))
+        {
             return;
         }
         self.source.commit_source_end(end, meta);
@@ -684,6 +689,11 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
         self.playhead.advance(&chunk_position(&meta));
         self.commit_read(meta);
         self.publish_progress();
+    }
+
+    fn finish_deferred(&mut self) {
+        self.source.finish_deferred();
+        self.emit.flush();
     }
 
     fn finish_segment(&mut self) {
@@ -759,7 +769,6 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
             fn native_pcm_basis(&self) -> Option<AudioChunkInfo>;
             fn host_sample_rate(&self) -> Option<NonZeroU32>;
             fn discontinuity(&self) -> Option<crate::SourceDiscontinuity>;
-            fn finish_deferred(&mut self);
             fn prepare_deferred(&mut self) -> Option<AudioSpec>;
             fn warm_up(&mut self);
         }

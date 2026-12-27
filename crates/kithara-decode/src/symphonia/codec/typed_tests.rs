@@ -22,12 +22,7 @@ fn params(codec: AudioCodecId) -> AudioCodecParameters {
 }
 
 fn packet(data: &[u8]) -> Frame<'_> {
-    Frame {
-        data,
-        packet_desc: &[],
-        pts: Duration::ZERO,
-        duration: Duration::ZERO,
-    }
+    Frame { data, packet_desc: &[], pts: Duration::ZERO, duration: Duration::ZERO }
 }
 
 #[kithara::test]
@@ -134,4 +129,27 @@ fn native_lossy_packets_follow_the_container_clock_through_drain() {
         }
         assert_eq!(frame - head, 6 * u64::from(spec.sample_rate.get()));
     }
+}
+
+#[kithara::test]
+fn copy_typed_checks_packed_24_bit_carriers() {
+    use symphonia_core::audio::{AudioBuffer, AudioMut, AudioSpec, Channels, sample::{i24, u24}};
+    use crate::symphonia::layout::{copy_typed, output_order};
+
+    let pools = typed_pools();
+    let spec = AudioSpec::new(48_000, Channels::Discrete(1));
+    let order = output_order(spec.channels()).unwrap();
+    macro_rules! check {
+        ($raw:ident, $ty:ident, $valid:expr) => {{
+            let mut buf = AudioBuffer::<$raw>::new(spec.clone(), 2);
+            buf.render_uninit(Some(2));
+            buf.plane_mut(0).unwrap().copy_from_slice(&[$raw($valid), $raw($ty::MAX + 1)]);
+            let mut out = pools.get::<Key<$ty>>();
+            copy_typed(&(&buf).into(), &order, &mut out, false, 0..1).unwrap();
+            assert_eq!(out[0].get(), $valid);
+            assert!(copy_typed(&(&buf).into(), &order, &mut out, false, 1..2).is_err());
+        }};
+    }
+    check!(i24, I24, I24::MIN);
+    check!(u24, U24, U24::MAX);
 }

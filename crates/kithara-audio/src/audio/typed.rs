@@ -11,6 +11,7 @@ use crate::{AudioSource, DecodeErrorKind, DecodeResult, TrackFailureKind};
 
 /// Bind the reader element and the chunk that owns its frame interval.
 pub trait ReadChunk: Sized + Send + 'static {
+    const TYPED: bool;
     type Element: Copy;
 
     fn info(&self) -> AudioChunkInfo;
@@ -44,6 +45,7 @@ pub trait ReadChunk: Sized + Send + 'static {
 }
 
 impl ReadChunk for AudioChunk {
+    const TYPED: bool = false;
     type Element = f32;
 
     fn info(&self) -> AudioChunkInfo {
@@ -77,6 +79,7 @@ impl<T: SampleRepr, P: SamplePolicy<T>> ReadChunk for Chunk<T, P>
 where
     Chunk<T, P>: Send,
 {
+    const TYPED: bool = true;
     type Element = Sample<T, P>;
 
     fn info(&self) -> AudioChunkInfo {
@@ -84,14 +87,11 @@ where
     }
 
     fn stale(meta: AudioChunkInfo, source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
-        let Some(epoch) = source.discontinuity() else { return Ok(false) };
-        if epoch.revision() != meta.source_revision {
-            return Ok(true);
+        match source.discontinuity() {
+            Some(epoch) if epoch.revision() != meta.source_revision => Ok(true),
+            Some(epoch) if *epoch.spec() == meta.spec => Ok(false),
+            _ => Err(TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData }),
         }
-        if epoch.spec() != meta.spec {
-            return Err(TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData });
-        }
-        Ok(false)
     }
 
     fn geometry(&mut self) -> DecodeResult<SourceSpan> {

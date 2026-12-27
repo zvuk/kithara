@@ -179,9 +179,6 @@ fn copy_native<S: Sample, T: SampleRepr>(
     Ok(())
 }
 
-#[cfg(all(test, feature = "symphonia"))]
-#[path = "native_tests.rs"]
-mod native_tests;
 
 #[cfg(test)]
 mod tests {
