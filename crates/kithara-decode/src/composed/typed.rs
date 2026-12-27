@@ -162,16 +162,14 @@ where
         Ok(Output::Chunk(Box::new(chunk)))
     }
 
-    /// Poll the previous seek before submitting a superseding target.
+    /// Poll the same target or replace it with a new seek.
     /// # Errors
     /// Returns an input, seek or codec reset error.
     pub fn seek(&mut self, target: Duration, end: Option<Duration>) -> DecodeResult<Seek> {
-        if let Prefill::Seeking(reason) = self.inner.prefill {
-            let same = matches!(self.inner.pending_seek_target, Some(SeekTrim::Nearest(t)) if t == target);
-            let outcome = self.inner.prepare_seek_with_wait(PrepareWait::Poll)?.unwrap_or(Seek::Pending(reason));
-            if same || matches!(outcome, Seek::Pending(_)) {
-                return Ok(outcome);
-            }
+        if let Prefill::Seeking(reason) = self.inner.prefill
+            && matches!(self.inner.pending_seek_target, Some(SeekTrim::Nearest(t)) if t == target)
+        {
+            return Ok(self.inner.prepare_seek_with_wait(PrepareWait::Poll)?.unwrap_or(Seek::Pending(reason)));
         }
         self.tail.clear();
         self.ready.clear();

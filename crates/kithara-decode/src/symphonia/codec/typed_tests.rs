@@ -1,13 +1,6 @@
 use kithara_bufpool::HasPool;
 use kithara_test_utils::kithara;
-use symphonia_core::{
-    audio::layouts,
-    codecs::audio::well_known::{
-        CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S8,
-        CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8,
-        CODEC_ID_PCM_U16LE, CODEC_ID_PCM_U24LE, CODEC_ID_PCM_U32LE,
-    },
-};
+use symphonia_core::{audio::layouts, codecs::audio::well_known as ids};
 
 use super::*;
 use crate::mock::{Key, TypedPools, typed_pools};
@@ -25,7 +18,7 @@ fn packet(data: &[u8]) -> Frame<'_> {
 #[kithara::test]
 fn native_pcm16_checks_framing_and_preserves_codes() {
     let mut decoder =
-        TypedDecoder::<i16>::new(&params(CODEC_ID_PCM_S16LE), Admission::Exact, None).unwrap();
+        TypedDecoder::<i16>::new(&params(ids::CODEC_ID_PCM_S16LE), Admission::Exact, None).unwrap();
     let codes = [i16::MIN, -1, 0, i16::MAX];
     let bytes = codes.map(i16::to_le_bytes).concat();
     let frame = packet(&bytes);
@@ -39,15 +32,13 @@ fn native_pcm16_checks_framing_and_preserves_codes() {
 
 #[kithara::test(native)]
 fn precision_and_geometry_come_from_the_decoder() {
-    use symphonia_core::codecs::audio::well_known::{CODEC_ID_FLAC, CODEC_ID_MP3};
-
-    let mut flac = params(CODEC_ID_FLAC);
+    let mut flac = params(ids::CODEC_ID_FLAC);
     let data = kithara_test_fixtures::assets::flac_unknown_length_saw_6s().bytes();
     flac.with_extra_data(Box::from(&data[8..42]));
     let decoder = TypedDecoder::<i32>::new(&flac, Admission::Exact, None).unwrap();
     let bits = ((u16::from_be_bytes([data[20], data[21]]) >> 4) & 31) + 1;
     assert_eq!(decoder.format.significant_bits, Some(bits));
-    let mp3 = TypedDecoder::<f32>::new(&params(CODEC_ID_MP3), Admission::Exact, None).unwrap();
+    let mp3 = TypedDecoder::<f32>::new(&params(ids::CODEC_ID_MP3), Admission::Exact, None).unwrap();
     assert_eq!(mp3.spec().sample_rate.get(), 48_000);
     assert_eq!(mp3.format.significant_bits, None);
 }
@@ -67,17 +58,17 @@ fn integer_and_float_entries_require_matching_native_types() {
         assert_eq!(decoder.format.significant_bits, Some(T::BIT_DEPTH));
         assert!(TypedDecoder::<i64>::new(&input, Admission::WidenFloat, None).is_err());
     }
-    check::<i8>(CODEC_ID_PCM_S8);
-    check::<i16>(CODEC_ID_PCM_S16LE);
-    check::<I24>(CODEC_ID_PCM_S24LE);
-    check::<i32>(CODEC_ID_PCM_S32LE);
-    check::<u8>(CODEC_ID_PCM_U8);
-    check::<u16>(CODEC_ID_PCM_U16LE);
-    check::<U24>(CODEC_ID_PCM_U24LE);
-    check::<u32>(CODEC_ID_PCM_U32LE);
-    check::<f32>(CODEC_ID_PCM_F32LE);
-    check::<f64>(CODEC_ID_PCM_F64LE);
-    let mut padded = params(CODEC_ID_PCM_S32LE);
+    check::<i8>(ids::CODEC_ID_PCM_S8);
+    check::<i16>(ids::CODEC_ID_PCM_S16LE);
+    check::<I24>(ids::CODEC_ID_PCM_S24LE);
+    check::<i32>(ids::CODEC_ID_PCM_S32LE);
+    check::<u8>(ids::CODEC_ID_PCM_U8);
+    check::<u16>(ids::CODEC_ID_PCM_U16LE);
+    check::<U24>(ids::CODEC_ID_PCM_U24LE);
+    check::<u32>(ids::CODEC_ID_PCM_U32LE);
+    check::<f32>(ids::CODEC_ID_PCM_F32LE);
+    check::<f64>(ids::CODEC_ID_PCM_F64LE);
+    let mut padded = params(ids::CODEC_ID_PCM_S32LE);
     padded.with_bits_per_sample(32).with_bits_per_coded_sample(20);
     let decoder = TypedDecoder::<i32>::new(&padded, Admission::Exact, None).unwrap();
     assert_eq!(decoder.format.significant_bits, Some(20));
@@ -88,7 +79,6 @@ fn integer_and_float_entries_require_matching_native_types() {
 fn native_lossy_packets_follow_the_container_clock_through_drain() {
     use kithara_stream::ReaderControl;
     use kithara_test_fixtures::assets;
-    use symphonia_core::codecs::audio::well_known as ids;
 
     use crate::{DecoderChunkOutcome as Output, TypedStream};
 

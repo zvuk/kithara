@@ -47,10 +47,7 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
     let pools = crate::test_pools::pools();
     let mono = AudioSpec::mono(spec().sample_rate);
     let pcm = |spec, data: &[f32]| {
-        produced(AudioChunk::new(
-            meta(spec, 1),
-            crate::test_pools::sample_buffer(&pools, data),
-        ))
+        produced(AudioChunk::new(meta(spec, 1), crate::test_pools::sample_buffer(&pools, data)))
     };
     let steps = [pcm(spec(), &[0.5, -0.5]), pcm(mono, &[0.25])];
     let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), steps);
@@ -61,6 +58,11 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
     reader.read_planar(&mut [&mut out]).unwrap();
     assert_eq!(reader.spec(), mono);
     assert_eq!(out[0], 0.25);
+    let invalid = AudioSpec::new(kithara_signal::ChannelLayout::unspecified(0), spec().sample_rate);
+    let mut bad = scripted_chunks(CancelScope::new(None).token(), spec(), [pcm(invalid, &[1.0])]);
+    assert!(bad.read(&mut out).is_err());
+    assert!(bad.next_chunk().is_err());
+    assert_eq!(bad.position(), Duration::ZERO);
 }
 
 #[kithara::test]

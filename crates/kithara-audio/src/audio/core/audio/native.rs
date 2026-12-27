@@ -33,11 +33,8 @@ where
     /// # Errors
     /// Returns an input, codec or precision failure.
     pub fn open_typed<S, I: DecoderInput + 'static>(
-        input: impl FnOnce(ReaderControl) -> I,
-        pools: PoolRegion<S>,
-        admission: Admission,
-        abr: Option<kithara_abr::AbrHandle>,
-        cancel: CancelToken,
+        input: impl FnOnce(ReaderControl) -> I, pools: PoolRegion<S>, admission: Admission,
+        abr: Option<kithara_abr::AbrHandle>, cancel: CancelToken,
     ) -> Result<Self, AudioReadError>
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
@@ -45,8 +42,7 @@ where
         let control = ReaderControl::new(Some(cancel.clone()));
         let input = input(control.clone());
         let stream = TypedStream::<T, S>::open(input, pools, admission, None, 0, control)?;
-        let spec = stream.spec();
-        let format = stream.format();
+        let (spec, format) = (stream.spec(), stream.format());
         let playhead: Arc<dyn PlayheadWrite> = Arc::new(PlayheadState::new());
         let source = Native::new(stream, playhead.clone());
         let mut audio = Self::from_source(source, spec, playhead, abr, cancel);
@@ -59,11 +55,8 @@ where
     /// # Errors
     /// An incompatible variant ends delivery before any new PCM can advance the cursor.
     pub fn switch_variant<S, I: DecoderInput + 'static>(
-        &mut self,
-        input: impl FnOnce(ReaderControl) -> I,
-        pools: PoolRegion<S>,
-        index: usize,
-        target: Duration,
+        &mut self, input: impl FnOnce(ReaderControl) -> I, pools: PoolRegion<S>,
+        index: usize, target: Duration,
     ) -> Result<SeekOutcome, AudioReadError>
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,

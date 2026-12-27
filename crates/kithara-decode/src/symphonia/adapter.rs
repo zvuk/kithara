@@ -12,7 +12,7 @@ use symphonia_core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOption
 pub(crate) struct ParserCursor {
     #[deref]
     position: AtomicU64,
-    pub(super) seeking: AtomicBool,
+    pub(super) pending_seek: AtomicU64,
 }
 
 impl ParserCursor {
@@ -182,7 +182,7 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                 .control
                 .as_ref()
                 .map(|control| (control, control.revision()));
-            if self.byte_pos.seeking.load(Ordering::Acquire) {
+            if self.byte_pos.pending_seek.load(Ordering::Acquire) != 0 {
                 if read == 0 {
                     return Err(ErrorKind::WouldBlock.into());
                 }
@@ -422,11 +422,11 @@ mod tests {
         std::thread::scope(|scope| {
             let read = scope.spawn(|| adapter.read(&mut [0]));
             assert_eq!(rx.recv().unwrap(), Err(ErrorKind::WouldBlock));
-            cursor.seeking.store(true, Ordering::Release);
+            cursor.pending_seek.store(1, Ordering::Release);
             control.notify();
             assert_eq!(read.join().unwrap().unwrap_err().kind(), ErrorKind::WouldBlock);
         });
-        cursor.seeking.store(false, Ordering::Release);
+        cursor.pending_seek.store(0, Ordering::Release);
         adapter.seek(SeekFrom::Start(0)).unwrap();
         assert_eq!(adapter.read(&mut [0; 3]).unwrap(), 3);
     }

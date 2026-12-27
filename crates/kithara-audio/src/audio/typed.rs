@@ -17,8 +17,9 @@ pub trait ReadChunk: Sized + Send + 'static {
 
     /// # Errors
     /// Rejects a format change within the current source revision.
-    fn stale(_meta: AudioChunkInfo, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
-        Ok(false)
+    fn stale(meta: AudioChunkInfo, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
+        meta.spec.channel_count().map(|_| false)
+            .map_err(|_| TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData })
     }
 
     /// # Errors

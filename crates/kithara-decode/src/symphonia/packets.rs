@@ -468,8 +468,8 @@ impl Packets {
             layout.params,
             layout.wav_block_align,
         )?;
-        let cursor = layout.byte_pos_handle;
-        let byte_pos_handle = cursor.clone();
+        let byte_pos_handle = layout.byte_pos_handle;
+        let cursor = byte_pos_handle.clone();
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
@@ -624,8 +624,8 @@ impl Packets {
     ) -> Result<Option<SeekedTo>> {
         if matches!(
             self.operation,
-            Operation::Seeking | Operation::Retiring | Operation::Retired
-        ) {
+            Operation::Retiring | Operation::Retired
+        ) || (self.operation == Operation::Seeking && wait == PrepareWait::Wait) {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         drop(drain_replies(self, false));
@@ -634,21 +634,19 @@ impl Packets {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         if matches!(self.operation, Operation::Reading | Operation::Stopping) {
-            if self.control.is_cancelled()
-                || (wait == PrepareWait::Wait && self.control.pending_reason().is_some())
-            {
+            if self.control.is_cancelled() || (wait == PrepareWait::Wait && self.control.pending_reason().is_some()) {
                 retire(self);
                 return Err(interrupted(PendingReason::SessionRetired));
-            }
-            if let Some(cursor) = &self.cursor {
-                cursor.seeking.store(true, Ordering::Release);
-                self.control.notify();
             }
             if matches!(self.operation, Operation::Reading) {
                 send_stop(&self.requests, self.generation);
             }
         }
         finish_op(self, Operation::Seeking);
+        if let Some(cursor) = &self.cursor {
+            cursor.pending_seek.store(self.generation, Ordering::Release);
+            self.control.notify();
+        }
         submit(
             self,
             Request::Seek {
@@ -787,9 +785,6 @@ impl Worker<'_> {
                 return BatchStop::Exit;
             };
             let read = read_packet(reader, self.geometry);
-            if self.byte_pos_handle.as_ref().is_some_and(|c| c.seeking.load(Ordering::Acquire)) {
-                return send_stopped(self.completed, self.control, generation);
-            }
             if self.control.is_cancelled() {
                 return BatchStop::Exit;
             }
@@ -812,7 +807,7 @@ impl Worker<'_> {
                 generation,
                 read: prepared,
             };
-            if is_err {
+            if is_err && !self.superseded() {
                 return BatchStop::Fail(reply);
             }
             if self.completed.send(reply).is_err() {
@@ -828,9 +823,15 @@ impl Worker<'_> {
         BatchStop::Continue
     }
 
+    fn superseded(&self) -> bool {
+        self.byte_pos_handle.as_ref().is_some_and(|c| c.pending_seek.load(Ordering::Acquire) != 0)
+    }
+
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
-        if let Some(cursor) = &self.byte_pos_handle {
-            cursor.seeking.store(false, Ordering::Release);
+        if let Some(cursor) = &self.byte_pos_handle
+            && cursor.pending_seek.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire).is_err()
+        {
+            return BatchStop::Continue;
         }
         #[cfg(feature = "symphonia")]
         if let Err(error) = isomp4::rewind_if_needed(&mut self.reader, &mut self.exhausted_isomp4) {
@@ -857,7 +858,7 @@ impl Worker<'_> {
             result,
             byte_pos,
         };
-        if is_err {
+        if is_err && !self.superseded() {
             return BatchStop::Fail(reply);
         }
         if self.completed.send(reply).is_err() {
@@ -1536,7 +1537,7 @@ mod tests {
                 .seek(
                     SeekMode::Accurate,
                     SeekTo::Timestamp {
-                        ts: Timestamp::new(50),
+                        ts: Timestamp::new(90),
                         track_id: 0
                     },
                     PrepareWait::Poll,
@@ -1555,6 +1556,12 @@ mod tests {
             panic!("expected Seek");
         };
         assert!(!control.is_cancelled());
+        control.set_pending(PendingReason::Retry);
+        let to = SeekTo::Timestamp { ts: Timestamp::new(50), track_id: 0 };
+        assert!(packets.seek(SeekMode::Accurate, to, PrepareWait::Poll).unwrap().is_none());
+        let Ok(Request::Seek { generation, .. }) = requested.try_recv() else { panic!() };
+        assert_ne!(generation, seek_gen);
+        let seek_gen = generation;
         control.notify();
         send_read(
             &completed,
