@@ -476,7 +476,7 @@ impl PlayerImpl {
         .ok_or(PlayError::Untimed)
     }
 
-    fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
+    pub(super) fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
         let mark = self.mark.ok_or(PlayError::Untimed)?;
         let source = self.observed_source.ok_or(PlayError::Untimed)?;
         if mark.lane.segment != self.segment.id || source.segment != self.segment.id {

@@ -1509,6 +1509,7 @@ fn finish_open_at_rate(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");

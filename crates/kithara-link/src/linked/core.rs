@@ -12,15 +12,15 @@ use kithara_signal::{FrameCount, SessionFrame};
 use tracing::warn;
 
 use super::{
-    Linked, LinkedPlayer, LinkedSnapshot, SyncMode, SyncStatus, Waiting,
+    Linked, LinkedPlayer, LinkedSnapshot, SyncMode, Waiting,
     geometry::{PastEnd, Placement, cue_position, place},
-    state::{Cause, ContinuationAdmission, Cue, Reissued, Relocation},
+    state::{Cause, ContinuationAdmission, Cue, EntryAdmission, Reissued, Relocation},
 };
 use crate::{GridAnswer, GridRefusal, TempoTrajectory, covers, entry};
 
 /// Whether `grid` answers a parked command: a Play or Seek is placed or
 /// refused by it, and a Load or Sync needs its position covered.
-fn resolves(waiting: Waiting, grid: &BeatGridModel, required: Position) -> bool {
+pub(super) fn resolves(waiting: Waiting, grid: &BeatGridModel, required: Position) -> bool {
     match waiting {
         Waiting::Play { .. } | Waiting::Seek { .. } => !matches!(
             place(grid, Cue::Covered(required), PastEnd::LastBeat),
@@ -153,6 +153,7 @@ impl<P: Track> Linked<P> {
     }
 
     pub(super) fn refuse_sync(&mut self, out: &mut Outbox<'_>) {
+        self.reset_progress();
         self.mode = if self
             .grid
             .as_ref()
@@ -191,7 +192,7 @@ impl<P: Track> Linked<P> {
         !matches!(
             status,
             TrackStatus::Idle | TrackStatus::Loading | TrackStatus::Released
-        ) && self.start.is_none()
+        ) && !self.pending_start()
             && out.pass().is_some_and(|pass| {
                 self.inner
                     .entry(Bound::AtOrAfter(pass.earliest()))
@@ -241,7 +242,7 @@ impl<P: Track> Linked<P> {
 
     /// A new grid turns a track waiting for one to SYNC and aligns a synchronized one.
     fn take_grid(&mut self, model: BeatGridModel, out: &mut Outbox<'_>) {
-        self.tempo = None;
+        self.withdraw_tempo();
         self.grid = Some(model);
         if self.continuation.is_some() {
             return;
@@ -261,7 +262,7 @@ impl<P: Track> Linked<P> {
                 self.realign(out);
             }
             SyncMode::On => {
-                if self.start.is_some() {
+                if self.pending_start() {
                     self.cue = Some(Cue::Beat(track.as_ref().position));
                 } else if !playing {
                     self.alignment = Some(Cause::Drift);
@@ -294,7 +295,9 @@ impl<P: Track> Linked<P> {
     }
 
     pub(super) fn withdraw_start(&mut self, required: Position) {
-        if self.start.take().is_some() {
+        if self.pending_start() {
+            self.entries
+                .retain(|entry| !matches!(entry.admission, EntryAdmission::Play(..)));
             self.waiting = Some(Waiting::Play {
                 required,
                 at: When::Next,
@@ -330,6 +333,13 @@ impl<P: Track> Player for Linked<P> {
             TrackCommand::Configure(change, at) => self
                 .synced_speed(change)
                 .and_then(|()| self.inner.apply(TrackCommand::Configure(change, at), out)),
+            TrackCommand::PlayAfter { track } if self.synced() => {
+                let sent = self.inner.apply(TrackCommand::PlayAfter { track }, out)?;
+                if let Some(seq) = sent {
+                    self.record_entry(EntryAdmission::Sent(seq, None), out);
+                }
+                Ok(sent)
+            }
             TrackCommand::Play { at } if self.synced() => self.play_synced(at, out),
             TrackCommand::Fade { at, envelope, dir } if self.synced() => {
                 self.fade_synced(at, envelope, dir, out)
@@ -386,12 +396,7 @@ impl<P: Track> Player for Linked<P> {
             self.settle_continuation(&entry, &settled, cut);
         }
         self.answer_reissued(&settled);
-        if matches!(&settled,
-            Settled::Applied { seq, .. } | Settled::Rejected { seq, .. }
-                if self.start == Some(*seq)
-        ) {
-            self.start = None;
-        }
+        self.settle_entry(&settled);
         if self.cue.is_none() && matches!(self.waiting, Some(Waiting::Load { .. })) {
             self.resume_wait(out);
         }
@@ -399,31 +404,13 @@ impl<P: Track> Player for Linked<P> {
     }
 
     fn snapshot(&self) -> Self::Snapshot {
-        let track = self.inner.snapshot();
-        let remaining = self.correction.as_ref().and_then(|(_, correction)| {
-            let mark = track
-                .as_ref()
-                .mark
-                .filter(|mark| mark.lane.segment == correction.segment)?;
-            let elapsed = usize::try_from(mark.session.frames_since(correction.at)?).ok()?;
-            let frames = correction.frames.get().checked_sub(elapsed)?;
-            (frames > 0).then_some(FrameCount::new(frames))
-        });
-        let sync = match self.mode {
-            SyncMode::Off => SyncStatus::Off,
-            SyncMode::Unsyncable | SyncMode::NoGrid => SyncStatus::Unsyncable,
-            SyncMode::On => self.waiting.map_or_else(
-                || {
-                    remaining.map_or(SyncStatus::On, |remaining| SyncStatus::Correcting {
-                        remaining,
-                    })
-                },
-                |waiting| SyncStatus::WaitingForGrid {
-                    required: waiting.required(),
-                },
-            ),
-        };
-        LinkedSnapshot { track, sync }
+        let mut track = self.inner.snapshot();
+        let observation = self.observation(track.as_ref());
+        track.as_mut().sync = Some(observation);
+        LinkedSnapshot {
+            track,
+            sync: observation.status,
+        }
     }
 
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
@@ -431,7 +418,7 @@ impl<P: Track> Player for Linked<P> {
         self.keep_clock(out);
         self.inner.tick(now, out);
         self.drain_lane_receipts();
-        self.update_correction();
+        self.update_correction(out);
         if self.synced() && self.tempo.is_none() {
             self.renew_plan(out);
             self.realign(out);
@@ -471,7 +458,9 @@ impl<P: Track> Track for Linked<P> {
     }
 
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
-        self.bind_continuation(result.as_ref().ok().copied());
+        let seq = result.as_ref().ok().copied();
+        self.bind_continuation(seq);
+        self.bind_entry(seq);
         self.inner.finish_group(result);
     }
 
@@ -722,7 +711,7 @@ impl<P: Track> LinkedPlayer for Linked<P> {
 
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         if !on {
-            self.tempo = None;
+            self.reset_progress();
             self.mode = SyncMode::Off;
             self.waiting = None;
             self.cue = None;
@@ -734,6 +723,10 @@ impl<P: Track> LinkedPlayer for Linked<P> {
             return Ok(None);
         }
         self.enter_sync(out)
+    }
+
+    fn sync_requested(&self) -> bool {
+        self.mode != SyncMode::Off
     }
 
     fn synced(&self) -> bool {

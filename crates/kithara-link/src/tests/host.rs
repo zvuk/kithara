@@ -192,7 +192,12 @@ fn registration_projects_the_canonical_member_grid() {
     ));
     assert!(control.commands().is_empty());
     probe.read(|observation| {
-        assert_eq!(observation.snapshot.sync, SyncStatus::On);
+        assert_eq!(
+            observation.snapshot.sync,
+            SyncStatus::Scheduled {
+                at: SessionFrame::new(96_128)
+            }
+        );
         assert_eq!(
             (
                 observation.snapshot.as_ref().item,
@@ -265,7 +270,9 @@ fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupporte
         (1.0 - f64::from(LinkConfig::default().epsilon())..1.0).contains(&reached),
         "recovery must start slowing toward 110/120 after the held frame: {reached}"
     );
-    probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::On));
+    probe.read(|observation| {
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at: *at });
+    });
     host.with_deck(id, &mut |member, _, _| {
         let LinkedHostDeck::Linked(deck) = member else {
             panic!("the registered deck stays linked");
@@ -392,7 +399,7 @@ fn refused_tempo_preserves_committed_mode_and_trajectory() {
     probe.read(|observation| {
         assert!(matches!(
             observation.snapshot.sync,
-            SyncStatus::On | SyncStatus::Correcting { .. }
+            SyncStatus::Scheduled { .. }
         ));
     });
 }
@@ -632,7 +639,7 @@ fn route_restart_preserves_modes_and_media_grids_on_a_new_rate() {
     on_probe.read(|observation| {
         assert!(matches!(
             observation.snapshot.sync,
-            SyncStatus::On | SyncStatus::Correcting { .. }
+            SyncStatus::Scheduled { .. }
         ));
     });
     off_probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::Off));

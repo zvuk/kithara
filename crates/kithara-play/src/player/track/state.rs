@@ -13,7 +13,7 @@ use kithara_render::{
     CrossfadeEnvelope, LaneCommand, LaneFrame, LaneId, LaneProtocol, LaneTarget, PcmReceiver,
     bridge::{FadeDir, PlaybackFault, Slot, SlotMark, TrackClock},
 };
-use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::SpeedCurve;
 
 use super::super::settings::TrackSettingsChange;
@@ -129,6 +129,12 @@ pub enum TrackStatus {
 /// ```
 #[derive(Clone)]
 pub struct TrackSnapshot {
+    /// Ordinary tracks have no musical synchronization mode.
+    pub sync: Option<SyncObservation>,
+    /// Mixer epoch of a consumed mark with matching source geometry.
+    pub consumed_epoch: Option<SessionEpoch>,
+    /// Current source segment, even before its first consumed mark.
+    pub segment: SegmentId,
     pub output: kithara_render::bridge::SlotOutputSnapshot,
     pub item: TrackId,
     /// None while a background load holds the track off the deck.
@@ -161,6 +167,9 @@ impl std::fmt::Debug for TrackSnapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("TrackSnapshot")
+            .field("consumed_epoch", &self.consumed_epoch)
+            .field("segment", &self.segment)
+            .field("sync", &self.sync)
             .field("output", &self.output)
             .field("item", &self.item)
             .field("slot", &self.slot)
@@ -181,6 +190,34 @@ impl std::fmt::Debug for TrackSnapshot {
             .field("attached", &self.attached)
             .field("declick", &self.declick)
             .finish()
+    }
+}
+
+/// The track owner reports intent separately from consumed progress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SyncObservation {
+    pub requested: bool,
+    pub status: SyncStatus,
+    /// Host revision of the last operation the current mark reached.
+    /// A track can start before the first Host tempo edit.
+    pub accepted: Option<(SessionEpoch, Seq)>,
+}
+
+/// Only On and Correcting confirm consumption of the current program.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyncStatus {
+    Off,
+    WaitingForGrid { required: Position },
+    Preparing,
+    Scheduled { at: SessionFrame },
+    Correcting { remaining: FrameCount },
+    On,
+    Unsyncable,
+}
+
+impl AsMut<Self> for TrackSnapshot {
+    fn as_mut(&mut self) -> &mut Self {
+        self
     }
 }
 

@@ -7,7 +7,8 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::fixtures::{
-    Command, Rig, answer, deck, grid, horizon, load, position, sound, source_grid, trajectory,
+    Command, Rig, answer, assert_scheduled, deck, grid, horizon, load, position, sound, source_grid,
+    trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -221,6 +222,7 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
         ]
     );
     rig.apply(&mut deck, prepared, 0);
+    control.edit(|script| script.snapshot.segment = SegmentId::FIRST.next());
     assert!(
         rig.run(|out| deck.prepare_source_continuation(requested, position, law.clone(), out))
             .expect("ready")
@@ -229,6 +231,11 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
     let slot = Slot::new(0);
     control.clear();
     let at = When::At(requested);
+    let revision = (
+        kithara_signal::SessionEpoch::new(1),
+        super::fixtures::Sequence::new().next(),
+    );
+    rig.revision = Some(revision);
     rig.run(|out| {
         out.together(at, |out| {
             out.continue_source(slot, slot)?;
@@ -244,7 +251,10 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
     })
     .expect("continuation group");
     let submitted = control.commands()[0].0;
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     deck.finish_group(Ok(submitted));
+    assert_scheduled(&deck, requested);
+    rig.revision = None;
     control.clear();
 
     let actual = SessionFrame::new(34_000);
@@ -278,6 +288,10 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
             vec![DeckPart::Returned(Returned::SourceContinued { to: slot, mark, media_origin })],
         ), Settled::Applied { at, .. } if at == actual));
         assert_eq!(deck.snapshot().sync, SyncStatus::On);
+        assert_eq!(
+            deck.snapshot().as_ref().sync.expect("linked").accepted,
+            Some(revision)
+        );
     } else {
         assert!(matches!(
             rig.settle_parts(
@@ -295,7 +309,7 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
                 ..
             }
         ));
-        assert_eq!(deck.snapshot().sync, SyncStatus::On);
+        assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     }
 }
 
@@ -880,7 +894,7 @@ fn the_launch_window_admits_its_last_frame_and_refuses_its_end() {
     );
     assert_eq!(deck.snapshot().as_ref().position, position(0));
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
-    assert_eq!(deck.snapshot().sync, before.sync);
+    assert_scheduled(&deck, SessionFrame::new(192_000));
     rig.apply(&mut deck, seq, 192_000);
     assert_eq!(deck.snapshot().as_ref().position, position(0));
     assert_eq!(
@@ -1101,7 +1115,7 @@ fn a_building_grid_that_cannot_prove_its_bar_waits_for_it() {
         ]
     );
     rig.apply(&mut deck, seq, 0);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert_eq!(
         deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
         Some(SessionFrame::new(0))
@@ -1154,7 +1168,7 @@ fn a_building_track_grid_defers_until_it_covers_the_entry() {
         deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
         Some(SessionFrame::new(0))
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
 }
 
 #[kithara::test]

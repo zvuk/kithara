@@ -12,7 +12,10 @@ use tracing::warn;
 use super::{
     Linked, LinkedPlayer, Waiting,
     geometry::{PastEnd, Placement, cue_position, place},
-    state::{ContinuationAdmission, CorrectionState, Cue, RunningCorrection, SpeedOperation},
+    state::{
+        ContinuationAdmission, CorrectionState, Cue, EntryAdmission, Program, RunningCorrection,
+        SpeedOperation,
+    },
 };
 use crate::{covers, entry, jump_target};
 
@@ -83,6 +86,18 @@ impl<P: Track> Linked<P> {
         if dir == FadeDir::Out && matches!(self.waiting, Some(Waiting::Play { .. })) {
             self.waiting = None;
         }
+        if dir == FadeDir::In
+            && let When::At(frame) = at
+            && !matches!(
+                self.inner.snapshot().as_ref().status,
+                TrackStatus::Playing { .. }
+            )
+        {
+            let admission = sent.map_or(EntryAdmission::Staged(frame), |seq| {
+                EntryAdmission::Sent(seq, Some(frame))
+            });
+            self.record_entry(admission, out);
+        }
         if let (Some(to), Some(entry)) = (continuation, &mut self.continuation) {
             entry.admission = ContinuationAdmission::Staged(to);
         } else if dir == FadeDir::In {
@@ -122,17 +137,13 @@ impl<P: Track> Linked<P> {
         at: SessionFrame,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let mark = self
-            .inner
-            .snapshot()
-            .as_ref()
-            .mark
-            .ok_or(PlayError::NotReady)?;
+        let snapshot = self.inner.snapshot();
+        let mark = snapshot.as_ref().mark.ok_or(PlayError::NotReady)?;
+        let declick = snapshot.as_ref().declick;
         let target = jump_target(&self.host, source, to, at).ok_or(PlayError::NotReady)?;
-        let start = at - self.inner.snapshot().as_ref().declick;
+        let start = at - declick;
         let (position, _) = self.planned(start)?;
         let (speed, coverage) = self.curve(source, position, start, Some((target, at)))?;
-        let snapshot = self.inner.snapshot();
         tracing::debug!(landing = ?at, ?start, ring_depth = ?snapshot.as_ref().ring_depth,
             engine_latency = ?snapshot.as_ref().engine_latency, declick = ?snapshot.as_ref().declick,
             "admitting a synchronized seek");
@@ -145,16 +156,23 @@ impl<P: Track> Linked<P> {
             out,
         )?;
         if let Some(seq) = sent {
-            let state = Some(CorrectionState::Pending(
+            let state = CorrectionState::Pending(
                 RunningCorrection {
+                    program: Program::sent(out),
                     at,
                     frames: FrameCount::new(0),
                     segment: mark.lane.segment,
                 },
                 mark,
+            );
+            self.speeds.push((
+                seq,
+                SpeedOperation::Relocation {
+                    state,
+                    declick,
+                    coverage,
+                },
             ));
-            self.speeds
-                .push((seq, SpeedOperation::Relocation { state, coverage }));
             self.alignment = None;
         }
         Ok(sent)
@@ -170,12 +188,10 @@ impl<P: Track> Linked<P> {
             .inner
             .apply(TrackCommand::Load { item, position }, out)?;
         self.clear_grid();
-        self.correction = None;
+        self.reset_progress();
         self.alignment = None;
-        self.speeds.clear();
         self.relocation = None;
         self.paused_in_place = false;
-        self.start = None;
         self.continuation = None;
         self.cue = self.synced().then_some(Cue::Beat(position));
         self.waiting = self
@@ -351,7 +367,10 @@ impl<P: Track> Linked<P> {
             out,
         )?;
         self.waiting = None;
-        self.start = sent;
+        let admission = sent.map_or(EntryAdmission::Staged(frame), |seq| {
+            EntryAdmission::Play(seq, frame)
+        });
+        self.record_entry(admission, out);
         self.entry_planned();
         Ok(sent)
     }

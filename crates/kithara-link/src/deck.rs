@@ -43,6 +43,11 @@ pub trait LinkedDeck<S>: HostedDeck<S> {
 
     /// Whether this deck follows the Host's tempo.
     fn synced(&self) -> bool;
+
+    /// A grid refusal can suspend playback alignment without clearing intent.
+    fn sync_requested(&self) -> bool {
+        self.synced()
+    }
 }
 
 impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
@@ -77,6 +82,10 @@ impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
 
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
         LinkedPlayer::sync(self, on, out)
+    }
+
+    fn sync_requested(&self) -> bool {
+        LinkedPlayer::sync_requested(self)
     }
 
     fn synced(&self) -> bool {

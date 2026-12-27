@@ -116,6 +116,12 @@ pub(crate) struct Placement {
     pub(crate) shared: bool,
 }
 
+#[derive(Clone, Copy)]
+struct TempoRevision {
+    caller: Seq,
+    key: (SessionEpoch, Seq),
+}
+
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
@@ -124,6 +130,7 @@ pub(crate) struct SessionTimeline {
     trajectory: TempoTrajectory,
     axis: Option<SessionEpoch>,
     entries: Vec<Accepted>,
+    latest_tempo: Option<TempoRevision>,
 }
 
 impl SessionTimeline {
@@ -133,7 +140,23 @@ impl SessionTimeline {
             trajectory,
             axis: None,
             entries: Vec::new(),
+            latest_tempo: None,
         }
+    }
+
+    pub(crate) fn tempo_revision(&self) -> Option<(SessionEpoch, Seq)> {
+        self.latest_tempo.map(|tempo| tempo.key)
+    }
+
+    pub(crate) fn proposed_revision(
+        &self,
+        caller: Seq,
+        epoch: SessionEpoch,
+        root: Seq,
+    ) -> (SessionEpoch, Seq) {
+        self.latest_tempo
+            .filter(|held| held.caller > caller)
+            .map_or((epoch, root), |held| held.key)
     }
 
     pub(crate) fn abandon(&mut self) -> impl Iterator<Item = HostSettled> + use<> {
@@ -167,8 +190,9 @@ impl SessionTimeline {
         if let (Placed::Next, HostSettingsChange::Tempo(tempo)) = (placed, change) {
             self.applied.initial_tempo(tempo);
         }
+        let named = caller.unwrap_or(batch);
         self.entries.push(Accepted {
-            caller: caller.unwrap_or(batch),
+            caller: named,
             batch,
             change,
             asap,
@@ -176,6 +200,15 @@ impl SessionTimeline {
             superseded: false,
             shared: placement.shared,
         });
+        if matches!(change, HostSettingsChange::Tempo(_))
+            && self.latest_tempo.is_none_or(|held| named >= held.caller)
+            && let Some(epoch) = epoch.or(self.axis)
+        {
+            self.latest_tempo = Some(TempoRevision {
+                caller: named,
+                key: (epoch, batch),
+            });
+        }
         self.replan();
     }
 

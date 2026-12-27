@@ -39,10 +39,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = || PlayerConfig::builder().item(TrackId::allocate()).settings(TrackSettings::default()).build();
     let linked = factory.track(cfg())?;
     let _ordinary = Unlinked::new(PlayerFactory.track(cfg())?);
-    assert!(factory.synced() && linked.synced() && linked.snapshot().sync == SyncStatus::On);
+    assert!(factory.synced() && linked.synced());
+    assert!(matches!(linked.snapshot().sync, SyncStatus::WaitingForGrid { .. }));
     Ok(())
 }
 ```
+
+`LinkedHostCommand::ToggleSync` inverts the owner intent in command order.
+Use `Sync` to set an explicit value. Read `TrackSnapshot.sync` for the request,
+progress, and Host revision of the last operation the mixer consumed.
+Only `On` and `Correcting` confirm playback. A scheduled frame can precede playback.
 
 `Host::send` returns the owner's answer ticket. Ordinary answers confirm
 admission; Release waits for scope retirement. Executor receipts confirm that a

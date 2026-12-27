@@ -12,7 +12,9 @@ use super::{
 use crate::PlayError;
 
 /// A player of one track: what a queue drives and builds the next track from.
-pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> {
+pub trait Track:
+    Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot> + AsMut<TrackSnapshot>>
+{
     /// Receives the Host trajectory after a tempo publication decision.
     fn accept_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
 

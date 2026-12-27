@@ -189,7 +189,13 @@ impl Player for PlayerImpl {
     }
 
     fn snapshot(&self) -> TrackSnapshot {
+        let speed = self.consumed_speed();
         TrackSnapshot {
+            sync: None,
+            consumed_epoch: self
+                .mark_epoch
+                .filter(|_| speed.is_ok() && self.planned_span().is_ok()),
+            segment: self.segment.id,
             output: self.output,
             item: self.item,
             slot: self.seat.slot(),
@@ -203,9 +209,7 @@ impl Player for PlayerImpl {
                     .map(|action| action == PlaybackAction::Start)
             }),
             controls: self.settings.config().controls(),
-            speed: self
-                .consumed_speed()
-                .unwrap_or_else(|_| self.settings.config().speed()),
+            speed: speed.unwrap_or_else(|_| self.settings.config().speed()),
             position: self.position,
             duration: self.extent.duration,
             cached: self
@@ -501,17 +505,6 @@ impl PlayerImpl {
                 self.status = TrackStatus::Faded { at };
                 self.fading_out = false;
                 self.cancel_speed();
-            }
-            DeckEvent::UnderrunStarted { slot, item, .. }
-            | DeckEvent::UnderrunEnded { slot, item, .. }
-                if Some(slot) == self.seat.slot()
-                    && item == self.item
-                    && self.loading.is_none() =>
-            {
-                self.mark = out
-                    .pass()
-                    .and_then(|pass| pass.deck.slots.get(slot.index()))
-                    .and_then(|slot| slot.mark);
             }
             _ => {}
         }

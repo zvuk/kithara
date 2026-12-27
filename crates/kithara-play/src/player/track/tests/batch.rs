@@ -1155,6 +1155,7 @@ fn a_ready_paused_segment_keeps_its_cue_over_an_old_slot_snapshot() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &snapshot,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let deck = std::ops::DerefMut::deref_mut(&mut rig);

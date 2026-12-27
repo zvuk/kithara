@@ -37,6 +37,7 @@ use crate::{
 
 pub(super) struct Observation {
     pub snapshot: LinkedSnapshot<TrackSnapshot>,
+    pub frozen: bool,
     pub trajectories: Vec<(SessionFrame, TempoTrajectory)>,
     planned: TempoTrajectory,
     commands: Vec<TrackCommand>,
@@ -70,8 +71,11 @@ struct ObservedDeck {
 
 impl ObservedDeck {
     fn publish(&self) {
-        self.probe
-            .read(|observation| observation.snapshot = self.inner.snapshot());
+        self.probe.read(|observation| {
+            if !observation.frozen {
+                observation.snapshot = self.inner.snapshot();
+            }
+        });
     }
 }
 
@@ -167,6 +171,10 @@ impl LinkedDeck<TestPools> for ObservedDeck {
         let sent = LinkedPlayer::sync(&mut self.inner, on, out);
         self.publish();
         sent
+    }
+
+    fn sync_requested(&self) -> bool {
+        LinkedPlayer::sync_requested(&self.inner)
     }
 
     fn synced(&self) -> bool {
@@ -492,6 +500,7 @@ pub(super) fn host() -> (Host, HostControl) {
 pub(super) fn register(host: &mut Host, deck: Deck, control: &Control) -> (DeckId, Probe) {
     let probe = Probe(Arc::new(Mutex::new(Observation {
         snapshot: deck.snapshot(),
+        frozen: false,
         planned: trajectory(120.0, 4),
         trajectories: Vec::new(),
         commands: Vec::new(),

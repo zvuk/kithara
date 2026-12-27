@@ -13,4 +13,6 @@ pub use settings::{
     PlayerConfig, TrackSettings, TrackSettingsChange, TrackSettingsPatch, TrackSettingsPatchError,
 };
 pub use tempo::{TempoBounds, TempoProposal};
-pub use track::{PlayerImpl, Position, TrackCommand, TrackSnapshot, TrackStatus};
+pub use track::{
+    PlayerImpl, Position, SyncObservation, SyncStatus, TrackCommand, TrackSnapshot, TrackStatus,
+};

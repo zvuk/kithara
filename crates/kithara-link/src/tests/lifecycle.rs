@@ -1,14 +1,17 @@
-use kithara_command::{Outcome, Rejection, Seq, When};
+use std::num::NonZeroUsize;
+
+use kithara_command::{Outcome, Publication, Rejection, Seq, When};
 use kithara_play::{
-    HostedDeck, PlayError, Player, Settled, Track, TrackCommand, TrackSnapshot, TrackStatus,
+    HostedDeck, PlayError, Player, Settled, TempoProposal, Track, TrackCommand, TrackSnapshot,
+    TrackStatus,
 };
-use kithara_signal::{FrameCount, SessionFrame};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::{Slew, SlewCause, SpeedCurve, slew};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Control, Deck, Rig, answer, consume, grid, horizon, load, loaded, position, sounding,
-    source_grid, trajectory,
+    Command, Control, Deck, Rig, Sequence, answer, assert_scheduled, consume, grid, horizon, load,
+    loaded, position, sound, sounding, source_grid, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -35,9 +38,30 @@ fn assert_track_unchanged(actual: &TrackSnapshot, expected: &TrackSnapshot) {
 }
 
 #[kithara::test]
-fn a_published_tempo_child_still_defers_an_unrelated_pending_lane() {
-    let (mut deck, control, mut rig, load) = sounding();
-    deck.hold_published_correction(load);
+#[case::same_grid(false)]
+#[case::replaced_grid(true)]
+fn a_published_tempo_child_still_defers_an_unrelated_pending_lane(#[case] replace_grid: bool) {
+    let (mut deck, control, mut rig, root) = sounding();
+    let at = SessionFrame::new(48_000);
+    let revision = (SessionEpoch::new(1), root);
+    let (mut decision, mut participants) = Publication::new(NonZeroUsize::MIN);
+    let mut proposal = TempoProposal {
+        revision,
+        trajectory: &trajectory(125.0, 4),
+        at,
+        participants: &mut participants,
+    };
+    rig.run(|out| Track::prepare_tempo(&mut deck, &mut proposal, out))
+        .expect("prepared vote");
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
+    assert_eq!(deck.snapshot().as_ref().sync.expect("linked").accepted, None);
+    decision.publish().expect("prepared proposal");
+    if replace_grid {
+        control.edit(|script| script.snapshot.lane_room = 0);
+        answer(&mut deck, &mut rig, grid(24_000, 12, Some((4, 0)), 960_000));
+    }
+    rig.run(|out| Player::tick(&mut deck, at, out));
+    assert_scheduled(&deck, at);
     assert!(
         rig.run_pass(|_out, pass| Track::tempo_bounds(&deck, pass).ready),
         "a published tempo child admits the next vote"
@@ -46,6 +70,14 @@ fn a_published_tempo_child_still_defers_an_unrelated_pending_lane() {
     assert!(
         !rig.run_pass(|_out, pass| Track::tempo_bounds(&deck, pass).ready),
         "an unrelated pending lane command defers the next vote"
+    );
+    let seq = control.commands()[0].0;
+    rig.apply(&mut deck, seq, i64::from(at));
+    consume(&control, 48_000);
+    rig.run(|out| Player::tick(&mut deck, at, out));
+    assert_eq!(
+        deck.snapshot().as_ref().sync.expect("linked").accepted,
+        Some(revision)
     );
 }
 
@@ -223,8 +255,15 @@ fn arming_an_absent_member_is_rejected() {
 }
 
 #[kithara::test]
-fn an_armed_member_refuses_a_second_entry() {
+#[case::rejected(false)]
+#[case::applied(true)]
+fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied: bool) {
     let (mut deck, control, mut rig, _) = silent();
+    let mut roots = Sequence::new();
+    let epoch = SessionEpoch::new(1);
+    let initial = (epoch, roots.next());
+    let replacement = (epoch, roots.next());
+    rig.revision = Some(initial);
     let first = rig
         .run(|out| {
             deck.apply(
@@ -236,6 +275,7 @@ fn an_armed_member_refuses_a_second_entry() {
         })
         .expect("first entry")
         .expect("start");
+    rig.revision = Some(replacement);
     let second = rig
         .run(|out| {
             deck.apply(
@@ -265,6 +305,17 @@ fn an_armed_member_refuses_a_second_entry() {
             since: SessionFrame::new(96_000)
         }
     );
+    sound(&control, &mut rig, 96_000, 0);
+    let accepted = |deck: &Deck| deck.snapshot().as_ref().sync.expect("linked").accepted;
+    assert_eq!(accepted(&deck), Some(initial));
+    if !applied {
+        assert!(matches!(
+            rig.settle(&mut deck, second, &Outcome::Rejected(Rejection::Late)),
+            Settled::Rejected { seq, .. } if seq == second
+        ));
+        assert_eq!(accepted(&deck), Some(initial));
+        return;
+    }
     assert!(
         matches!(rig.apply(&mut deck, second, 192_000), Settled::Applied { seq, at } if seq == second && at == SessionFrame::new(192_000))
     );
@@ -274,6 +325,11 @@ fn an_armed_member_refuses_a_second_entry() {
             since: SessionFrame::new(192_000)
         }
     );
+    rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
+    assert_eq!(accepted(&deck), Some(initial));
+    consume(&control, 192_000);
+    rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
+    assert_eq!(accepted(&deck), Some(replacement));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
 }
 
@@ -303,19 +359,11 @@ fn a_tempo_retarget_continues_the_audible_source_without_a_new_beat() {
         matches!(commands[0].1, Command::Speed(_, When::At(frame)) if frame == SessionFrame::new(96_000))
     );
     assert_track_unchanged(deck.snapshot().as_ref(), before.as_ref());
-    assert_eq!(
-        deck.snapshot().sync,
-        before.sync,
-        "submission is not consumption"
-    );
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     rig.apply(&mut deck, commands[0].0, 96_000);
     rig.now = SessionFrame::new(192_000);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(
-        deck.snapshot().sync,
-        before.sync,
-        "future Applied is not consumed"
-    );
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     assert_eq!(deck.snapshot().as_ref().position, position(48_000));
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     assert_eq!(deck.snapshot().as_ref().speed, 1.0);
@@ -341,13 +389,11 @@ fn a_rejected_retarget_returns_the_member_to_its_applied_map() {
     assert_track_unchanged(deck.snapshot().as_ref(), before.as_ref());
     control.clear();
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(
-        deck.snapshot().sync,
-        before.sync,
-        "retry submission is not consumed"
-    );
-    assert_eq!(control.commands().len(), 1);
-    assert!(matches!(control.commands()[0].1, Command::Speed(_, _)));
+    let retry = control.commands();
+    let [(_, Command::Speed(_, When::At(at)))] = retry.as_slice() else {
+        panic!("one timed retry");
+    };
+    assert_scheduled(&deck, *at);
     assert!(matches!(
         rig.apply(&mut deck, commands[0].0, 96_000),
         Settled::Pending
@@ -416,7 +462,9 @@ fn a_tempo_commit_retargets_only_the_member_holding_no_prepared_map() {
 
 #[kithara::test]
 fn a_presented_retarget_locks_the_member_on_its_new_map() {
-    let (mut deck, control, mut rig, _) = sounding();
+    let (mut deck, control, mut rig, root) = sounding();
+    let revision = (kithara_signal::SessionEpoch::new(1), root);
+    rig.revision = Some(revision);
     rig.run(|out| {
         LinkedPlayer::retime(
             &mut deck,
@@ -427,18 +475,18 @@ fn a_presented_retarget_locks_the_member_on_its_new_map() {
     });
     let commands = control.commands();
     assert_eq!(commands.len(), 1);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     rig.apply(&mut deck, commands[0].0, 96_000);
     rig.now = SessionFrame::new(192_000);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(
         deck.snapshot().sync,
-        SyncStatus::On,
-        "Applied may precede its audible frame"
+        SyncStatus::Scheduled { at: SessionFrame::new(96_000) },
+        "Applied can precede its audible frame"
     );
     consume(&control, 95_999);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     consume(&control, 96_000);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(deck.snapshot().as_ref().speed, 1.25);
@@ -466,6 +514,7 @@ fn a_presented_retarget_locks_the_member_on_its_new_map() {
     );
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().as_ref().sync.expect("linked").accepted, Some(revision));
     assert_eq!(deck.snapshot().as_ref().speed, 1.25);
 }
 
@@ -477,10 +526,10 @@ fn active_refinement() -> (Deck, Control, Rig, Seq, FrameCount) {
         panic!("timed source refinement");
     };
     let at = *at;
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at });
     rig.apply(&mut deck, sent[0].0, i64::from(at));
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at });
     consume(
         &control,
         u32::try_from(i64::from(at)).expect("refinement frame"),
@@ -508,7 +557,7 @@ fn a_pending_refinement_preserves_the_current_correction() {
         control.edit(|script| script.snapshot.mark = None);
         assert_eq!(
             deck.snapshot().sync,
-            SyncStatus::On,
+            SyncStatus::Preparing,
             "missing mark cannot publish active correction"
         );
         control.edit(|script| script.snapshot.mark = observed);
@@ -528,7 +577,7 @@ fn a_pending_refinement_preserves_the_current_correction() {
         });
         assert_eq!(
             deck.snapshot().sync,
-            SyncStatus::On,
+            SyncStatus::Preparing,
             "foreign mark cannot publish active correction"
         );
         control.edit(|script| script.snapshot.mark = observed);
@@ -661,7 +710,7 @@ fn a_correction_follows_its_actual_applied_receipt_frame(
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(
         deck.snapshot().sync,
-        SyncStatus::On,
+        SyncStatus::Scheduled { at: actual },
         "requested frame is not evidence of actual application"
     );
     consume(
@@ -669,7 +718,7 @@ fn a_correction_follows_its_actual_applied_receipt_frame(
         u32::try_from(i64::from(actual) - 1).expect("before actual correction"),
     );
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at: actual });
     consume(
         &control,
         u32::try_from(i64::from(actual)).expect("actual correction frame"),
@@ -732,11 +781,11 @@ fn a_timed_alignment_without_a_consumed_mark_can_be_retried(#[case] seek: bool) 
         [(speed, Command::Speed(_, When::At(at))), (jump, Command::Jump(_, landing))]
             if *speed == sent && *jump == sent && at == landing
     ));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert!(matches!(deck.snapshot().sync, SyncStatus::Scheduled { .. }));
 }
 
 #[kithara::test]
-fn a_foreign_consumed_segment_cannot_activate_a_correction() {
+fn a_segment_change_invalidates_a_correction_before_its_old_mark_returns() {
     let (mut deck, control, mut rig, _) = sounding();
     let mark = deck.snapshot().as_ref().mark;
     control.edit(|script| script.snapshot.mark = None);
@@ -745,7 +794,7 @@ fn a_foreign_consumed_segment_cannot_activate_a_correction() {
         control.commands().is_empty(),
         "no correction can invent a missing consumed Segment"
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     control.edit(|script| script.snapshot.mark = mark);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     let sent = control.commands();
@@ -759,6 +808,7 @@ fn a_foreign_consumed_segment_cannot_activate_a_correction() {
         u32::try_from(i64::from(at)).expect("correction frame"),
     );
     control.edit(|script| {
+        script.snapshot.segment = kithara_signal::SegmentId::FIRST.next();
         script
             .snapshot
             .mark
@@ -768,7 +818,7 @@ fn a_foreign_consumed_segment_cannot_activate_a_correction() {
             .segment = kithara_signal::SegmentId::FIRST.next();
     });
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     control.edit(|script| {
         script
             .snapshot
@@ -781,7 +831,7 @@ fn a_foreign_consumed_segment_cannot_activate_a_correction() {
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(
         deck.snapshot().sync,
-        SyncStatus::On,
+        SyncStatus::Preparing,
         "obsolete segment correction cannot return"
     );
 }
@@ -891,7 +941,7 @@ fn an_armed_preparation_survives_a_tempo_commit_and_then_converges() {
     assert!(
         matches!(rig.apply(&mut deck, replacement[0].0, 0), Settled::Applied { seq, .. } if seq == replacement[0].0)
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(0));
 }
 
 #[kithara::test]

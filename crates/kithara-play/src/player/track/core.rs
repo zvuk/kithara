@@ -8,7 +8,7 @@ use kithara_render::{
     LaneFrame, LaneProtocol, ServiceClass,
     bridge::{DeckPart, Fade, Slot, SlotMark, SlotOutputSnapshot, TrackClock},
 };
-use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_stream::PlayheadRead;
 
 use super::{
@@ -43,6 +43,7 @@ pub struct PlayerImpl {
     pub(super) clock: TrackClock,
     pub(super) seated_clock: TrackClock,
     pub(super) resume: Option<SlotMark>,
+    pub(super) mark_epoch: Option<SessionEpoch>,
     pub(super) mark: Option<SlotMark>,
     pub(super) geometry: LaneGeometry,
     pub(super) engine_latency: FrameCount,
@@ -80,6 +81,7 @@ impl PlayerImpl {
             clock: TrackClock::Media,
             seated_clock: TrackClock::Media,
             resume: None,
+            mark_epoch: None,
             mark: None,
             geometry: LaneGeometry::default(),
             engine_latency: FrameCount::new(0),
@@ -208,6 +210,7 @@ impl PlayerImpl {
     }
 
     pub(super) fn observe(&mut self, out: &Outbox<'_>) {
+        self.mark_epoch = None;
         if self.loading.is_some() || self.seat.attached_at().is_none() {
             return;
         }
@@ -215,12 +218,21 @@ impl PlayerImpl {
             && let Some(pass) = out.pass()
             && let Some(slot) = pass.deck.slots.get(seat.index())
         {
-            self.mark = slot.mark;
-            if slot.binding.is_some_and(|binding| {
-                binding.item() == self.item && binding.segment() == self.segment.id
-            }) {
+            if let Some(binding) = slot.binding {
+                if binding.item() != self.item
+                    || Some(binding.attachment()) != self.seat.attachment()
+                    || Some(binding.epoch()) != pass.deck.epoch
+                    || binding.segment() != self.segment.id
+                {
+                    self.mark = None;
+                    return;
+                }
                 self.output = slot.output;
+                if slot.source.is_some_and(|source| source.segment == self.segment.id) {
+                    self.mark_epoch = Some(binding.epoch());
+                }
             }
+            self.mark = slot.mark.filter(|mark| mark.lane.segment == self.segment.id);
             if let Some(source) = slot.source.filter(|info| info.segment == self.segment.id)
                 && !matches!(self.status, TrackStatus::Released)
             {
@@ -230,9 +242,7 @@ impl PlayerImpl {
                 self.observed_source = Some(source);
                 self.extent = Extent::of(Some(source));
             }
-            if let Some(mark) = slot
-                .mark
-                .filter(|mark| mark.lane.segment == self.segment.id)
+            if let Some(mark) = self.mark
                 && slot.position.is_finite()
                 && slot.position >= 0.0
                 && let Some(position) = self.content_mark_position(mark)

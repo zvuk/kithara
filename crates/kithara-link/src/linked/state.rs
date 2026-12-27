@@ -7,7 +7,7 @@ use kithara_play::{
     TrackSnapshot,
 };
 use kithara_render::bridge::{Slot, SlotMark};
-use kithara_signal::{FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::Coverage;
 
 use crate::{GridAnswer, LinkError, LinkedConfig, TempoTrajectory};
@@ -46,6 +46,11 @@ pub trait LinkedPlayer: Player {
     fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
 
     fn synced(&self) -> bool;
+
+    /// A grid refusal can suspend playback alignment without clearing intent.
+    fn sync_requested(&self) -> bool {
+        self.synced()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Config)]
@@ -86,14 +91,7 @@ pub enum SyncMode {
     NoGrid,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SyncStatus {
-    Off,
-    On,
-    WaitingForGrid { required: Position },
-    Unsyncable,
-    Correcting { remaining: FrameCount },
-}
+pub use kithara_play::SyncStatus;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Waiting {
@@ -151,6 +149,12 @@ impl<T: AsRef<TrackSnapshot>> AsRef<TrackSnapshot> for LinkedSnapshot<T> {
     }
 }
 
+impl<T: AsMut<TrackSnapshot>> AsMut<TrackSnapshot> for LinkedSnapshot<T> {
+    fn as_mut(&mut self) -> &mut TrackSnapshot {
+        self.track.as_mut()
+    }
+}
+
 pub struct Linked<P> {
     pub(super) inner: P,
     pub(super) config: LinkConfig,
@@ -164,7 +168,7 @@ pub struct Linked<P> {
     pub(super) plan_end: Option<SessionFrame>,
     pub(super) speeds: Vec<(Seq, SpeedOperation)>,
     pub(super) tempo: Option<super::tempo::PendingTempo>,
-    pub(super) start: Option<Seq>,
+    pub(super) entries: Vec<Entry>,
     pub(super) continuation: Option<SourceContinuation>,
     pub(super) cue: Option<Cue>,
     pub(super) relocation: Option<Relocation>,
@@ -211,7 +215,38 @@ pub(super) enum Cue {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct Program {
+    pub(super) epoch: Option<SessionEpoch>,
+    pub(super) revision: Option<(SessionEpoch, Seq)>,
+}
+
+impl Program {
+    pub(super) fn sent(out: &Outbox<'_>) -> Self {
+        Self {
+            epoch: out.pass().and_then(|pass| pass.deck.epoch),
+            revision: out.pass().and_then(|pass| pass.tempo_revision),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Entry {
+    pub(super) program: Program,
+    pub(super) segment: SegmentId,
+    pub(super) admission: EntryAdmission,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum EntryAdmission {
+    Staged(SessionFrame),
+    Play(Seq, SessionFrame),
+    Sent(Seq, Option<SessionFrame>),
+    Applied(SessionFrame),
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct RunningCorrection {
+    pub(super) program: Program,
     pub(super) at: SessionFrame,
     pub(super) frames: FrameCount,
     pub(super) segment: SegmentId,
@@ -234,11 +269,13 @@ pub(super) enum SpeedOperation {
         state: CorrectionState,
     },
     Alignment {
-        state: Option<CorrectionState>,
+        state: CorrectionState,
+        declick: FrameCount,
         coverage: Coverage,
     },
     Relocation {
-        state: Option<CorrectionState>,
+        state: CorrectionState,
+        declick: FrameCount,
         coverage: Coverage,
     },
 }
@@ -264,7 +301,7 @@ impl<P> Linked<P> {
             plan_end: None,
             speeds: Vec::new(),
             tempo: None,
-            start: None,
+            entries: Vec::new(),
             continuation: None,
             cue: None,
             relocation: None,
@@ -303,77 +340,22 @@ impl<P> Linked<P> {
             Err(error) => tracing::debug!(%error, "the track clock waits for the next pass"),
         }
     }
+}
 
-    pub(super) fn update_correction(&mut self)
-    where
-        P: Track,
-    {
-        let snapshot = self.inner.snapshot();
-        let Some(mark) = snapshot.as_ref().mark else {
-            return;
-        };
-        let eligible = self
-            .speeds
-            .iter()
-            .filter_map(|(seq, operation)| {
-                let (SpeedOperation::Correction {
-                    state: CorrectionState::Applied(correction),
-                    ..
-                }
-                | SpeedOperation::Relocation {
-                    state: Some(CorrectionState::Applied(correction)),
-                    ..
-                }
-                | SpeedOperation::Alignment {
-                    state: Some(CorrectionState::Applied(correction)),
-                    ..
-                }) = operation
-                else {
-                    return None;
-                };
-                (correction.segment == mark.lane.segment
-                    && mark.session >= correction.at
-                    && self.correction.as_ref().is_none_or(|(active_seq, active)| {
-                        (correction.at, *seq) > (active.at, *active_seq)
-                    }))
-                .then_some((*seq, *correction))
-            })
-            .max_by_key(|(seq, correction)| (correction.at, *seq));
-        if let Some((seq, correction)) = eligible {
-            self.correction = Some((seq, correction));
+impl SpeedOperation {
+    pub(super) fn state(&self) -> &CorrectionState {
+        match self {
+            Self::Correction { state, .. }
+            | Self::Alignment { state, .. }
+            | Self::Relocation { state, .. } => state,
         }
-        let active = self.correction;
-        self.speeds.retain(|(seq, operation)| {
-            let state = match operation {
-                SpeedOperation::Correction { state, .. }
-                | SpeedOperation::Relocation {
-                    state: Some(state), ..
-                }
-                | SpeedOperation::Alignment {
-                    state: Some(state), ..
-                } => state,
-                SpeedOperation::Alignment { state: None, .. }
-                | SpeedOperation::Relocation { state: None, .. } => {
-                    return true;
-                }
-            };
-            let (CorrectionState::Pending(correction, _) | CorrectionState::Applied(correction)) =
-                state;
-            correction.segment > mark.lane.segment
-                || correction.segment == mark.lane.segment
-                    && active.as_ref().is_none_or(|(active_seq, active)| {
-                        (correction.at, *seq) > (active.at, *active_seq)
-                    })
-        });
-        if let Some((_, correction)) = &self.correction
-            && (mark.lane.segment != correction.segment
-                || correction.frames.get() > 0
-                    && mark
-                        .session
-                        .frames_since(correction.at)
-                        .is_some_and(|elapsed| elapsed >= correction.frames.get() as u64))
-        {
-            self.correction = None;
+    }
+}
+
+impl CorrectionState {
+    pub(super) fn operation(&self) -> RunningCorrection {
+        match self {
+            Self::Pending(operation, _) | Self::Applied(operation) => *operation,
         }
     }
 }

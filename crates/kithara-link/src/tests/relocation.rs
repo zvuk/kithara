@@ -9,8 +9,8 @@ use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Control, Deck, Rig, answer, deck, grid, load, loaded, position, provisional, sound,
-    sounding, synced, trajectory,
+    Command, Control, Deck, Rig, answer, assert_scheduled, deck, grid, load, loaded, position,
+    provisional, sound, sounding, synced, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -169,16 +169,19 @@ enum Settles {
 /// A late aligned seek answers its caller once: applied when its reissue
 /// applies, not applied when a pause drops the reissue.
 #[kithara::test]
-#[case::reissued_on_the_next_pass(Settles::Pass, SyncStatus::On)]
+#[case::reissued_on_the_next_pass(
+    Settles::Pass,
+    SyncStatus::Scheduled { at: SessionFrame::new(96_000) }
+)]
 #[case::reissued_on_the_last_beat_of_a_final_grid(
     Settles::Grid(|| grid(24_000, 0, Some((4, 0)), 192_000)),
-    SyncStatus::On
+    SyncStatus::Scheduled { at: SessionFrame::new(96_000) }
 )]
 #[case::reissued_on_a_final_grid_without_beats(
     Settles::Grid(final_grid_without_beats),
     SyncStatus::Unsyncable
 )]
-#[case::dropped_by_a_pause(Settles::Pause, SyncStatus::On)]
+#[case::dropped_by_a_pause(Settles::Pause, SyncStatus::Scheduled { at: SessionFrame::new(96_000) })]
 fn a_late_aligned_seek_answers_its_caller_once(#[case] settles: Settles, #[case] sync: SyncStatus) {
     let (mut deck, control, mut rig, caller) = late_aligned_seek();
     assert_eq!(deck.seek_applied(caller), None);
@@ -241,7 +244,7 @@ fn aligned_seek_preserves_playback_until_its_receipt() {
     );
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     assert!(
         matches!(rig.apply(&mut deck, seq, 96_000), Settled::Applied { seq: applied, .. } if applied == seq)
     );
@@ -363,7 +366,7 @@ fn aligned_seek_waits_for_a_grid_covering_its_cue() {
         commands,
         unity_alignment(commands[0].0, position(288_128), SessionFrame::new(128))
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     assert_eq!(deck.snapshot().as_ref().position, position(0));
 }
 
@@ -423,14 +426,14 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
     Relocation::Seek,
     6_000,
     grid(24_000, 24_000, None, 480_000),
-    SyncStatus::On,
+    SyncStatus::Scheduled { at: SessionFrame::new(128) },
     Some(Command::Jump(position(24_128), SessionFrame::new(128)))
 )]
 #[case::seek_past_a_final_grid(
     Relocation::Seek,
     300_000,
     grid(24_000, 0, None, 192_000),
-    SyncStatus::On,
+    SyncStatus::Scheduled { at: SessionFrame::new(128) },
     Some(Command::Jump(position(192_128), SessionFrame::new(128)))
 )]
 #[case::seek_on_a_final_grid_without_beats(
@@ -444,14 +447,14 @@ fn relocated(relocation: Relocation, to: u32, model: BeatGridModel) -> (Deck, Co
     Relocation::Cue,
     300_000,
     grid(24_000, 0, None, 192_000),
-    SyncStatus::On,
+    SyncStatus::Preparing,
     Some(Command::Seek(position(192_000)))
 )]
 #[case::cue_past_a_final_grid_with_no_bar_line_on_its_two_beats(
     Relocation::Cue,
     300_000,
     grid(24_000, 0, Some((4, 2)), 24_000),
-    SyncStatus::On,
+    SyncStatus::Preparing,
     Some(Command::Seek(position(24_000)))
 )]
 #[case::cue_on_a_final_grid_without_beats(
@@ -679,6 +682,7 @@ fn rejected_jump_keeps_active_playback_and_cannot_be_resurrected() {
         ),
         Settled::Rejected { .. }
     ));
+    assert_eq!(deck.seek_applied(seq), Some(false));
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     assert_eq!(deck.snapshot().sync, before.sync);
@@ -815,7 +819,7 @@ fn a_relocation_starts_on_the_exact_cue_and_keeps_the_applied_map() {
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     assert_eq!(deck.snapshot().as_ref().speed, before.as_ref().speed);
-    assert_eq!(deck.snapshot().sync, before.sync);
+    assert_scheduled(&deck, SessionFrame::new(96_000));
     assert!(
         matches!(rig.apply(&mut deck, relocation, 96_000), Settled::Applied { seq, at }
         if seq == relocation && at == SessionFrame::new(96_000))
@@ -892,7 +896,7 @@ fn an_unmapped_member_keeps_the_ordinary_seek() {
         .expect("seek sequence");
     assert_eq!(control.commands(), [(seek, Command::Seek(position(0)))]);
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
 }
 
 #[kithara::test]

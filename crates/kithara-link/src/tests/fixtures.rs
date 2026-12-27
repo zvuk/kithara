@@ -24,13 +24,14 @@ use kithara_render::{
     bridge::{DeckPart, DeckProtocol, DeckSnapshot, Slot, SlotMark},
     rt::DeckMixerConfig,
 };
-use kithara_signal::{FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::{Meter, SessionBeat, SpeedCurve};
 use kithara_test_utils::bufpool::{TestPools, pools};
 use num_traits::AsPrimitive;
 
 use crate::{
-    GridAnswer, LinkConfig, Linked, LinkedConfig, LinkedPlayer, TempoStep, TempoTrajectory,
+    GridAnswer, LinkConfig, Linked, LinkedConfig, LinkedPlayer, SyncStatus, TempoStep,
+    TempoTrajectory,
 };
 
 pub(super) type Deck = Linked<ScriptedTrack>;
@@ -248,7 +249,7 @@ impl Player for ScriptedTrack {
     fn apply(
         &mut self,
         command: Self::Command,
-        _out: &mut Outbox<'_>,
+        out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let held_speed = match &command {
             TrackCommand::Seek { .. }
@@ -272,6 +273,36 @@ impl Player for ScriptedTrack {
             TrackCommand::Seek { to } => Command::Seek(to),
             TrackCommand::Jump { to, at } => Command::Jump(to, at),
             TrackCommand::SetSpeed { speed, at } => Command::Speed(speed, at),
+            TrackCommand::ProposeSpeed {
+                speed,
+                at,
+                participant,
+            } => {
+                let seq = self
+                    .sequence
+                    .sender
+                    .propose(
+                        at,
+                        Batch {
+                            basis: Vec::new(),
+                            commands: Vec::new(),
+                        },
+                        participant,
+                    )
+                    .expect("tempo proposal");
+                assert!(
+                    self.sequence
+                        .inbox
+                        .prepare_timed(SessionFrame::new(0), |_| Ok(()))
+                );
+                let command = Command::Speed(speed, When::At(at));
+                self.control.edit(|script| {
+                    let mark = script.snapshot.mark.expect("sounding mark");
+                    script.sent.push((seq, command.clone()));
+                    script.pending.push((seq, vec![command], true, mark));
+                });
+                return Ok(Some(seq));
+            }
             TrackCommand::Configure(TrackSettingsChange::Speed(speed), at) => {
                 Command::ConfigureSpeed(speed, at)
             }
@@ -291,7 +322,6 @@ impl Player for ScriptedTrack {
             }
             TrackCommand::Supersede
             | TrackCommand::AdmitSpeed { .. }
-            | TrackCommand::ProposeSpeed { .. }
             | TrackCommand::GainProgram(_)
             | TrackCommand::PlayAfter { .. }
             | TrackCommand::Seat { .. } => {
@@ -300,6 +330,9 @@ impl Player for ScriptedTrack {
         };
         let load = matches!(command, Command::Load(_));
         let sent = self.send(vec![command.clone()])?;
+        if out.is_grouped() && matches!(command, Command::Fade(_) | Command::Play(_)) {
+            return Ok(None);
+        }
         if load {
             self.control.edit(|script| {
                 script.pending.retain(|(seq, _, _, _)| Some(*seq) == sent);
@@ -639,6 +672,7 @@ pub(super) struct Rig {
     pub deck_delivery: Option<FrameCount>,
     /// The accepted tempo map a pass lends the deck.
     pub planned: TempoTrajectory,
+    pub revision: Option<(SessionEpoch, Seq)>,
     output: OutputSnapshot,
     pub(super) observation: DeckSnapshot,
 }
@@ -650,9 +684,13 @@ impl Rig {
             now: SessionFrame::new(now),
             delivery: FrameCount::new(128),
             deck_delivery: None,
+            revision: None,
             planned: kithara_play::mock::planned_tempo(),
             output: kithara_play::mock::output(None).get(),
-            observation: DeckSnapshot::default(),
+            observation: DeckSnapshot {
+                epoch: Some(SessionEpoch::new(1)),
+                ..DeckSnapshot::default()
+            },
         }
     }
 
@@ -688,6 +726,7 @@ impl Rig {
             deck_delivery: self.deck_delivery.unwrap_or(self.delivery),
             output: &self.output,
             deck: &self.observation,
+            tempo_revision: self.revision,
             planned_tempo: &self.planned,
         };
         run(
@@ -733,6 +772,9 @@ impl Rig {
 pub(super) fn ordinary() -> (ScriptedTrack, Control) {
     let control = Control(Arc::new(Mutex::new(Script {
         snapshot: TrackSnapshot {
+            sync: None,
+            consumed_epoch: Some(SessionEpoch::new(1)),
+            segment: SegmentId::FIRST,
             controls: WarpControls::default(),
             output: kithara_play::SlotOutputSnapshot::default(),
             item: TrackId::allocate(),
@@ -797,6 +839,14 @@ pub(super) fn load(deck: &mut Deck, rig: &mut Rig, cue: u32) -> Seq {
     })
     .expect("load accepted")
     .expect("load sequence")
+}
+
+pub(super) fn assert_scheduled(deck: &Deck, at: SessionFrame) {
+    let snapshot = deck.snapshot();
+    let observation = snapshot.as_ref().sync.expect("linked observation");
+    assert_eq!(snapshot.sync, SyncStatus::Scheduled { at });
+    assert_eq!(observation.status, snapshot.sync);
+    assert_eq!(observation.accepted, None);
 }
 
 pub(super) fn answer(deck: &mut Deck, rig: &mut Rig, model: BeatGridModel) {

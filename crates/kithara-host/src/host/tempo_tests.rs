@@ -2,7 +2,7 @@ use std::task::Waker;
 
 use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, PublicationGuard, PublicationState, Rejection, Sender,
-    When, channel,
+    Seq, When, channel,
 };
 use kithara_config::{Config, ConfigOwner};
 use kithara_play::{
@@ -10,7 +10,7 @@ use kithara_play::{
     TempoProposal, TrackReceipt,
 };
 use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, LaneTarget, rt::DeckMixerConfig};
-use kithara_signal::{SegmentId, SessionFrame};
+use kithara_signal::{SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -26,6 +26,7 @@ struct Member {
     ready: bool,
     affected: bool,
     guards: Vec<PublicationGuard>,
+    proposed: Option<(SessionEpoch, Seq)>,
 }
 
 impl HostedDeck<TestPools> for Member {
@@ -51,6 +52,7 @@ impl HostedDeck<TestPools> for Member {
         }
         let participant = proposal.participants.pop().ok_or(PlayError::NotReady)?;
         self.guards.push(participant.guard());
+        self.proposed = Some(proposal.revision);
         let at = LaneFrame {
             segment: SegmentId::FIRST,
             frame: u64::try_from(i64::from(proposal.at))
@@ -102,6 +104,7 @@ fn member() -> (Member, Inbox<LaneProtocol>) {
             ready: true,
             affected: true,
             guards: Vec::new(),
+            proposed: None,
         },
         inbox,
     )
@@ -180,6 +183,17 @@ fn applied_tempo(state: &TestState<Member>) -> f64 {
 fn accepted_target(state: &TestState<Member>, at: SessionFrame) -> f64 {
     let anchor = state.timeline.trajectory().anchor_at(at);
     anchor.target_beats_per_second()
+}
+
+fn pass_revision(state: &mut TestState<Member>) -> Option<(SessionEpoch, Seq)> {
+    let mut seen = None;
+    state.owner.each_deck(&mut |_, _, _, pass| {
+        if let Some(held) = seen {
+            assert_eq!(pass.tempo_revision, held);
+        }
+        seen = Some(pass.tempo_revision);
+    });
+    seen.expect("deck pass")
 }
 
 fn tempo(
@@ -287,6 +301,11 @@ fn an_expired_earliest_tempo_is_placed_again() {
     assert!(state.owner.session.tempo_admission.is_pending());
     let at = ready(&mut lanes);
     state.owner.pass();
+    let revision = pass_revision(&mut state).expect("accepted retry");
+    assert_ne!(revision.1, seq);
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert_eq!(member.proposed, Some(revision));
+    });
     for lane in &mut lanes {
         let due = lane.next_due(at, 1).expect("replayed native frame");
         due.apply(kithara_render::LaneApplied {
@@ -370,6 +389,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
     answers.extend(state.owner.pass());
     assert!(state.owner.transport().expect("new axis").session_epoch() > before);
     if exact {
+        assert_eq!(pass_revision(&mut state), Some((before, seq)));
         assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)).count(), 1);
         assert_eq!(applied_tempo(&state), 120.0);
     } else {
@@ -891,4 +911,34 @@ fn dropping_the_owner_aborts_an_unaccepted_exact_publication() {
             .all(|guard| guard.state() == PublicationState::Aborted),
         "dropping the owner aborts the unaccepted publication for {seq:?}: {guards:?}"
     );
+}
+
+#[kithara::test]
+fn a_pass_has_no_tempo_revision_before_the_first_accepted_tempo() {
+    let (mut state, _lanes) = pair();
+    assert_eq!(pass_revision(&mut state), None);
+}
+
+#[kithara::test]
+fn folding_an_applied_tempo_keeps_the_newer_pass_revision() {
+    let (mut state, mut lanes) = pair();
+    let epoch = state.owner.transport().expect("axis").session_epoch();
+    let first = SessionFrame::new(16_384);
+    let second = SessionFrame::new(65_536);
+    let k1 = tempo(&mut state, 180.0, When::At(first)).expect("first root");
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    assert_eq!(pass_revision(&mut state), Some((epoch, k1)));
+    let k2 = tempo(&mut state, 150.0, When::At(second)).expect("second root");
+    assert_eq!(pass_revision(&mut state), Some((epoch, k1)));
+    vote(&mut lanes, false);
+    state.owner.pass();
+    assert_eq!(accepted_target(&state, second), 2.5);
+    assert_eq!(pass_revision(&mut state), Some((epoch, k2)));
+    apply(&mut lanes, at);
+    through(&mut state, 128, 16_512);
+    let answers = state.owner.pass();
+    assert!(settled_ok(&answers, k1, first));
+    assert_eq!(applied_tempo(&state), 180.0);
+    assert_eq!(pass_revision(&mut state), Some((epoch, k2)));
 }
