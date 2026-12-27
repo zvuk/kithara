@@ -30,31 +30,50 @@ pub const MOUSE: PointerId = PointerId(Kind::Mouse);
 
 /// The one pointer that a document follows.
 ///
-/// The first pointer to go down leads until it lifts or is lost, and the
-/// document hears no other pointer in the meantime. A host asks this once,
-/// where pointer events enter the document. No control below has to tell two
-/// pointers apart.
+/// The first pointer to go down leads until it lifts its last button or is
+/// lost. The document hears no other pointer in the meantime. A host asks this
+/// once, where pointer events enter the document. No control below has to tell
+/// two pointers apart.
 #[derive(Debug, Default)]
-pub struct LeadPointer(Option<PointerId>);
+pub struct LeadPointer {
+    id: Option<PointerId>,
+    held: Vec<PointerButton>,
+}
 
 impl LeadPointer {
     /// Whether the document hears this event.
     pub fn admits(&mut self, input: PointerInput) -> bool {
         if self
-            .0
+            .id
             .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
         {
             return false;
         }
+        let button = input.button.unwrap_or(PointerButton::Primary);
         match input.phase {
-            PointerPhase::Down => self.0 = Some(input.id),
-            PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => self.0 = None,
+            PointerPhase::Down => {
+                self.id = Some(input.id);
+                if !self.held.contains(&button) {
+                    self.held.push(button);
+                }
+            }
+            PointerPhase::Up | PointerPhase::DoubleClick => {
+                self.held.retain(|held| *held != button);
+                self.id = self.id.filter(|_| !self.held.is_empty());
+            }
+            PointerPhase::Cancel => *self = Self::default(),
             PointerPhase::Move
             | PointerPhase::Leave
             | PointerPhase::LongPress
             | PointerPhase::MoveLongPress => {}
         }
         true
+    }
+
+    /// The buttons that the lead holds down.
+    #[must_use]
+    pub fn held(&self) -> &[PointerButton] {
+        &self.held
     }
 }
 

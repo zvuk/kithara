@@ -20,8 +20,6 @@ use crate::interact::{
 #[derive(Default)]
 pub(super) struct Pointers {
     lead: LeadPointer,
-    /// The buttons that the lead holds down.
-    buttons: PointerButtons,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
 }
@@ -38,41 +36,38 @@ impl Pointers {
         let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
         let button = pointer_button(input.button);
-        let state = |buttons| pointer_state(at, buttons, scale, input.clicks);
-        match input.phase {
-            PointerPhase::Down => {
-                if let Some(button) = button {
-                    self.buttons.insert(button);
+        let state = || {
+            let mut buttons = PointerButtons::new();
+            for held in self.lead.held() {
+                if let Some(button) = pointer_button(Some(*held)) {
+                    buttons.insert(button);
                 }
-                Some(PointerEvent::Down(PointerButtonEvent {
-                    button,
-                    pointer,
-                    state: state(self.buttons),
-                }))
             }
+            pointer_state(at, buttons, scale, input.clicks)
+        };
+        match input.phase {
+            PointerPhase::Down => Some(PointerEvent::Down(PointerButtonEvent {
+                button,
+                pointer,
+                state: state(),
+            })),
             PointerPhase::Up | PointerPhase::DoubleClick => {
-                if let Some(button) = button {
-                    self.buttons.remove(button);
-                }
                 Some(PointerEvent::Up(PointerButtonEvent {
                     button,
                     pointer,
-                    state: state(self.buttons),
+                    state: state(),
                 }))
             }
             PointerPhase::Move | PointerPhase::MoveLongPress => {
                 Some(PointerEvent::Move(PointerUpdate {
                     pointer,
-                    current: state(self.buttons),
+                    current: state(),
                     coalesced: Vec::new(),
                     predicted: Vec::new(),
                 }))
             }
             PointerPhase::Leave => Some(PointerEvent::Leave(pointer)),
-            PointerPhase::Cancel => {
-                self.buttons = PointerButtons::new();
-                Some(PointerEvent::Cancel(pointer))
-            }
+            PointerPhase::Cancel => Some(PointerEvent::Cancel(pointer)),
             PointerPhase::LongPress => None,
         }
     }
