@@ -1,7 +1,8 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{
-    HasPool, OverallBudget, Pool, PoolConfig, PoolError, PoolRegion, PoolSlot, VecKey,
+    HasPool, OverallBudget, Pool, PoolConfig, PoolError::OverallBudgetExceeded, PoolRegion,
+    PoolSlot, VecKey,
 };
 use kithara_dsp::{
     filter::{Coefficients, Hertz, Type},
@@ -13,7 +14,7 @@ use kithara_test_utils::kithara;
 use super::{GlideBackend, GlideConfig, GlideResampler, GlideSample};
 use crate::{
     RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerConfig, ResamplerError,
-    ResamplerMode, ResamplerOptions, ResamplerProcess, ResamplerSettings, create_resampler,
+    ResamplerMode, ResamplerOptions, ResamplerSettings, create_resampler,
 };
 
 macro_rules! typed_pools {
@@ -97,17 +98,19 @@ fn glide<T: GlideSample>(mut r: GlideResampler<T>, frames: u32, target: f64) -> 
     r
 }
 
-fn set_unity<T: GlideSample>(r: &mut GlideResampler<T>) {
+fn set_ratio<T: GlideSample>(r: &mut GlideResampler<T>, ratio: f64) {
     let control = r.control_mut().expect("control");
-    control.set_ratio(1.0).expect("unity");
+    control.set_ratio(ratio).expect("ratio");
 }
 
-fn process<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> ResamplerProcess {
-    r.process_into_buffer(&[src], &mut [dst]).expect("process")
+fn process<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> (usize, usize) {
+    let c = r.process_into_buffer(&[src], &mut [dst]).expect("process");
+    (c.first(), c.second())
 }
 
-fn flush<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> ResamplerProcess {
-    r.flush_into_buffer(&[src], &mut [dst]).expect("flush")
+fn flush<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> (usize, usize) {
+    let c = r.flush_into_buffer(&[src], &mut [dst]).expect("flush");
+    (c.first(), c.second())
 }
 
 fn drain<T: Copy>(r: &mut impl Resampler<T>, input: &[T], cap: usize) -> (usize, Vec<T>) {
@@ -115,9 +118,9 @@ fn drain<T: Copy>(r: &mut impl Resampler<T>, input: &[T], cap: usize) -> (usize,
     for _ in 0..64 {
         let mut output = vec![input[0]; cap];
         let c = process(r, &input[consumed..], &mut output);
-        consumed += c.first();
-        result.extend_from_slice(&output[..c.second()]);
-        if c.first() == 0 && c.second() == 0 {
+        consumed += c.0;
+        result.extend_from_slice(&output[..c.1]);
+        if c == (0, 0) {
             break;
         }
     }
@@ -152,9 +155,7 @@ fn position_and_output_planes_share_the_region_budget() {
     ] {
         assert!(matches!(
             error,
-            Some(ResamplerBuildError::Pool(
-                PoolError::OverallBudgetExceeded { .. }
-            ))
+            Some(ResamplerBuildError::Pool(OverallBudgetExceeded { .. }))
         ));
     }
 }
@@ -171,8 +172,7 @@ where
     let input = raw.map(|raw| Sample::<T>::new(raw).expect("native fixture"));
     let mut resampler = processor::<Sample<T>>(1.0, false);
     let mut output = [input[0]; 10];
-    let c = process(&mut resampler, &input, &mut output[..3]);
-    assert_eq!((c.first(), c.second()), (3, 3));
+    assert_eq!(process(&mut resampler, &input, &mut output[..3]), (3, 3));
     assert_eq!(output.map(Sample::get)[..3], raw[..3]);
     resampler.reset();
     resampler
@@ -197,11 +197,11 @@ fn float_native_controls() {
 fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
     let input = [-0.0, f64::from_bits(1), 1.0 + 2.0_f64.powi(-40)]
         .map(|x| Sample::<f64>::new(x).expect("finite"));
-    let mut output = [Sample::<f64>::new(42.0).expect("sentinel"); 3];
-    let counts = process(&mut processor(1.0, true), &input, &mut output);
-    assert_eq!((counts.first(), counts.second()), (3, 3));
+    let mut out = [Sample::<f64>::new(42.0).expect("sentinel"); 3];
+    let mut r = processor(1.0, true);
+    assert_eq!(process(&mut r, &input, &mut out), (3, 3));
     let bits = |s: Sample<f64>| s.get().to_bits();
-    assert_eq!(input.map(bits), output.map(bits));
+    assert_eq!(input.map(bits), out.map(bits));
 }
 
 #[kithara::test(native)]
@@ -217,10 +217,8 @@ fn unity_after_ramp_bypasses_filter_at_every_capacity() {
     }
     let mut stream = glide(processor(1.5, true), 3, 1.0);
     let mut out = [input[0]; 3];
-    let a = process(&mut stream, &input[..4], &mut out);
-    assert_eq!((a.first(), a.second()), (3, 3));
-    let b = flush(&mut stream, &input[3..], &mut out);
-    assert_eq!((b.first(), b.second()), (4, 3));
+    assert_eq!(process(&mut stream, &input[..4], &mut out), (3, 3));
+    assert_eq!(flush(&mut stream, &input[3..], &mut out), (4, 3));
     assert_eq!(out, input[4..]);
     let mut fractional = glide(processor(1.25, false), 3, 1.0);
     let (_, output) = drain(&mut fractional, &input, 2);
@@ -235,25 +233,23 @@ fn unity_after_held_frames_preserves_the_impulse() {
         let mut out = [input[0]; 6];
         let mut taken = 0;
         for &size in sizes {
-            let counts = process(&mut stream, &input[taken..], &mut out[..size]);
-            assert_eq!(counts.second(), size);
-            taken += counts.first();
+            let (used, written) = process(&mut stream, &input[taken..], &mut out[..size]);
+            assert_eq!(written, size);
+            taken += used;
         }
         assert_eq!(taken, 5);
-        set_unity(&mut stream);
-        let tail = process(&mut stream, &input[taken..], &mut out[..3]);
-        assert_eq!(tail, ResamplerProcess::new(3, 3));
+        set_ratio(&mut stream, 1.0);
+        assert_eq!(process(&mut stream, &input[taken..], &mut out[..3]), (3, 3));
         assert_eq!(out[..3], input[taken..]);
     }
 }
 
 #[kithara::test(native)]
 fn unity_after_rounded_product_preserves_the_impulse() {
-    let cases = [
+    for (ratio, warm, skip, len, chunk, streaming) in [
         (1.1, 50, 55, 65, 128, true),
         (1.15, 100, 114, 129, 256, false),
-    ];
-    for (ratio, warm, skip, len, chunk, streaming) in cases {
+    ] {
         let zero = Sample::<f64>::new(0.0).expect("zero");
         let mut input = vec![zero; skip + len + usize::from(streaming)];
         input[skip + len - 1] = Sample::<f64>::new(1.0).expect("impulse");
@@ -261,9 +257,8 @@ fn unity_after_rounded_product_preserves_the_impulse() {
             let config = settings(ratio, 1, chunk, 4 * 1024 * 1024);
             let mut r = configured(config, true, Interpolation::Linear);
             let mut out = vec![zero; len];
-            let c = process(&mut r, &input, &mut out[..warm]);
-            assert_eq!(c, ResamplerProcess::new(skip, warm));
-            set_unity(&mut r);
+            assert_eq!(process(&mut r, &input, &mut out[..warm]), (skip, warm));
+            set_ratio(&mut r, 1.0);
             for (i, dst) in out.chunks_mut(capacity).enumerate() {
                 let src = &input[skip + i * capacity..];
                 let c = if streaming {
@@ -271,7 +266,7 @@ fn unity_after_rounded_product_preserves_the_impulse() {
                 } else {
                     flush(&mut r, src, dst)
                 };
-                assert_eq!(c, ResamplerProcess::new(dst.len(), dst.len()));
+                assert_eq!(c, (dst.len(), dst.len()));
             }
             out
         };
@@ -291,22 +286,21 @@ fn unity_boundary_is_independent_of_input_and_output_splits() {
     input[16] = Sample::<f64>::new(1.0).expect("impulse");
     let mut out = [input[0]; 9];
     let start = || glide(processor::<Sample<f64>>(2.4, true), 9, 1.0);
-    let pair = ResamplerProcess::new;
     let mut split = start();
     let dst = &mut out[..8];
-    assert_eq!(flush(&mut split, &input[..16], dst), pair(14, 8));
-    assert_eq!(flush(&mut split, &input[14..16], dst), pair(2, 1));
-    assert_eq!(flush(&mut start(), &input[..16], &mut out), pair(16, 9));
+    assert_eq!(flush(&mut split, &input[..16], dst), (14, 8));
+    assert_eq!(flush(&mut split, &input[14..16], dst), (2, 1));
+    assert_eq!(flush(&mut start(), &input[..16], &mut out), (16, 9));
     for end in [15, 18] {
         let mut stream = start();
         let a = process(&mut stream, &input[..end], &mut out);
         if end == 15 {
-            assert_eq!(a, pair(14, 8));
-            assert_eq!(flush(&mut stream, &input[14..], &mut out), pair(2, 1));
+            assert_eq!(a, (14, 8));
+            assert_eq!(flush(&mut stream, &input[14..], &mut out), (2, 1));
         } else {
-            assert_eq!(a, pair(16, 9));
+            assert_eq!(a, (16, 9));
         }
-        assert_eq!(flush(&mut stream, &input[16..], &mut out), pair(2, 2));
+        assert_eq!(flush(&mut stream, &input[16..], &mut out), (2, 2));
         assert_eq!(out[..2], input[16..]);
     }
 }
@@ -318,10 +312,9 @@ fn pending_impulse_keeps_the_ramp_cutoff_across_input_splits() {
         let mut stream = glide(processor::<Sample<f64>>(1.5625, true), 3, 1.0);
         let mut out = [input[0]; 3];
         let a = process(&mut stream, &input[..end], &mut out);
-        assert_eq!((a.first(), a.second()), (4.min(end - 1), 3));
+        assert_eq!(a, (4.min(end - 1), 3));
         let ramp = out;
-        let b = flush(&mut stream, &input[a.first()..], &mut out);
-        assert_eq!((a.first() + b.first(), b.second()), (7, 3));
+        assert_eq!(flush(&mut stream, &input[a.0..], &mut out), (7 - a.0, 3));
         (ramp, out)
     };
     assert_eq!(render(4), render(7));
@@ -342,14 +335,10 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
     let input: Vec<_> = (0_i64..31)
         .map(|x| Sample::<i64>::new((1_i64 << 60) + x * 16).expect("native"))
         .collect();
-    let render = |capacity: usize| {
-        let mut resampler = glide(processor::<Sample<i64>>(0.75, false), 9, 1.25);
-        let (consumed, result) = drain(&mut resampler, &input, capacity);
-        let codes: Vec<_> = result.into_iter().map(Sample::get).collect();
-        (consumed, codes)
-    };
-    assert_eq!(render(1), render(32));
-    let (_, actual) = render(32);
+    let render = |cap| drain(&mut glide(processor(0.75, false), 9, 1.25), &input, cap);
+    let whole = render(32);
+    assert_eq!(render(1), whole);
+    let actual: Vec<_> = whole.1.into_iter().map(Sample::get).collect();
     let (mut reference, mut position) = (Vec::new(), 0.0_f64);
     for frame in 0..64_u32 {
         if position >= 30.0 {
@@ -369,15 +358,14 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
     let a = flush(&mut live, &input[..13], &mut scratch);
     let b = flush(&mut fresh, &input[..13], &mut expected);
     assert_eq!(a, b);
-    assert_eq!(scratch[..a.second()], expected[..b.second()]);
+    assert_eq!(scratch[..a.1], expected[..b.1]);
     assert_drained(&mut live, &mut scratch);
 }
 
 fn assert_drained<T: GlideSample>(stream: &mut GlideResampler<T>, output: &mut [T]) {
     let mut planes = [output];
     for _ in 0..3 {
-        let frames = stream.drain_into_buffer(&mut planes).expect("drain");
-        assert_eq!(frames, 0);
+        assert_eq!(stream.drain_into_buffer(&mut planes).expect("drain"), 0);
     }
 }
 
@@ -387,10 +375,9 @@ fn typed_final_frame_is_emitted_once_and_bad_capacity_preserves_state() {
     let mut resampler = processor::<Sample<u64>>(0.5, false);
     let sentinel = Sample::<u64>::new(0).expect("sentinel");
     let mut output = [sentinel; 4];
-    let empty = flush(&mut resampler, &[sample], &mut []);
-    assert_eq!((empty.first(), empty.second()), (0, 0));
+    assert_eq!(flush(&mut resampler, &[sample], &mut []), (0, 0));
     let counts = flush(&mut resampler, &[sample], &mut output);
-    assert_eq!((counts.first(), counts.second()), (1, 2));
+    assert_eq!(counts, (1, 2));
     assert!(output[..2].iter().all(|s| s.get() == sample.get()));
     assert_eq!(output[2..], [sentinel; 2]);
     assert_drained(&mut resampler, &mut output);
@@ -415,8 +402,8 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
                 let mut output = vec![Sample::<i64>::new(0).expect("sentinel"); capacity];
                 let c = flush(&mut resampler, &input[consumed..], &mut output);
                 let end = (start + capacity).min(total);
-                consumed += c.first();
-                assert_eq!((consumed, c.second()), (end * frames / total, end - start));
+                consumed += c.0;
+                assert_eq!((consumed, c.1), (end * frames / total, end - start));
                 assert!(output[..end - start].iter().all(|&v| v == sample));
             }
         }
@@ -428,11 +415,9 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
     check(63, 90, &[1, 30, 90, 91]);
     let mut sub = processor::<Sample<i64>>(0.25_f64.next_down(), false);
     let mut out = [sample; 5];
-    let c = flush(&mut sub, &[sample], &mut out);
-    assert_eq!((c.first(), c.second()), (1, 4));
+    assert_eq!(flush(&mut sub, &[sample], &mut out), (1, 4));
     let mut ramp_sub = glide(processor::<Sample<i64>>(1.0_f64.next_down(), false), 2, 1.0);
-    let c = flush(&mut ramp_sub, &[sample], &mut out[..2]);
-    assert_eq!((c.first(), c.second()), (1, 1));
+    assert_eq!(flush(&mut ramp_sub, &[sample], &mut out[..2]), (1, 1));
     for (ratio, steps, min_consumed) in [
         (1.0_f64.next_down(), 3, 2),
         (44_100.0 / 48_000.0, 180, 180),
@@ -443,8 +428,8 @@ fn partitioned_flush_consumes_the_last_frame_without_extra_output() {
         let mut consumed = 0;
         for _ in 0..steps {
             let c = process(&mut stream, &[sample; 2], &mut out[..2]);
-            assert!(c.first() > 0 || c.second() > 0);
-            consumed += c.first();
+            assert_ne!(c, (0, 0));
+            consumed += c.0;
         }
         assert!(consumed >= min_consumed);
     }
@@ -540,18 +525,16 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
             .expect("design")
     };
     let run = |mut h: [f64; 4], c: Coefficients<f64>, slice: &[Sample<f64>]| {
-        let out: Vec<_> = slice
-            .iter()
-            .map(|s| {
-                let [x, x1, x2, y1, y2] = [s.get(), h[0], h[1], h[2], h[3]];
-                let y = [x, x1, x2, y1, y2]
-                    .iter()
-                    .zip([c.b0, c.b1, c.b2, -c.a1, -c.a2])
-                    .fold(0.0_f64, |sum, (v, g)| v.mul_add(g, sum));
-                h = [x, x1, y, y1];
-                y
-            })
-            .collect();
+        let gains = [c.b0, c.b1, c.b2, -c.a1, -c.a2];
+        let mut out = Vec::with_capacity(slice.len());
+        for sample in slice {
+            let x = sample.get();
+            let taps = [x, h[0], h[1], h[2], h[3]];
+            let terms = taps.into_iter().zip(gains);
+            let y = terms.fold(0.0, |sum, (v, g)| v.mul_add(g, sum));
+            h = [x, h[0], y, h[2]];
+            out.push(y);
+        }
         (h, out)
     };
     for (from, to) in [(0.75_f64, 1.5_f64), (1.5, 0.75)] {
@@ -585,8 +568,32 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
     let mut unity = processor::<Sample<f64>>(2.0, true);
     let mut out = [Sample::<f64>::new(0.0).expect("zero"); 8];
     process(&mut unity, &input[..8], &mut out[..3]);
-    set_unity(&mut unity);
-    let c = process(&mut unity, &input[..8], &mut out);
-    assert_eq!((c.first(), c.second()), (8, 8));
+    set_ratio(&mut unity, 1.0);
+    assert_eq!(process(&mut unity, &input[..8], &mut out), (8, 8));
     assert_eq!(out, input[..8]);
+}
+
+#[kithara::test(native)]
+fn fractional_hold_preserves_f32_flush_partitions() {
+    let delta = 1.0 / 16_384.0;
+    let input = [0.0_f32, 0.25, 0.5, -0.5, 1.0];
+    let render = |cap| {
+        let mut r = processor(2.0 + delta, false);
+        let mut out = [0.0; 4];
+        assert_eq!(process(&mut r, &input, &mut out[..1]), (2, 1));
+        set_ratio(&mut r, 1.0 - delta);
+        let (first, rest) = out.split_at_mut(cap);
+        let mut taken = 2;
+        for dst in [first, rest].into_iter().filter(|dst| !dst.is_empty()) {
+            let (used, written) = flush(&mut r, &input[taken..], dst);
+            assert_eq!(written, dst.len());
+            taken += used;
+        }
+        assert_eq!(taken, input.len());
+        out.map(f32::to_bits)
+    };
+    let whole = render(4);
+    for cap in 1..4 {
+        assert_eq!(render(cap), whole);
+    }
 }

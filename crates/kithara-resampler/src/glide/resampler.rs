@@ -115,12 +115,12 @@ impl<T: GlideSample> GlideResampler<T> {
     }
 
     fn passthrough_skip(&self) -> Option<usize> {
-        let ratio = self.cursor.active().held()?;
-        let (skip, phase) = self.cursor.at(0);
-        if phase != 0.0 {
+        if self.cursor.progress != u64::from(self.cursor.ramp.remaining()) {
             return None;
         }
-        T::passthrough(ratio, self.options.passthrough_tolerance).then_some(skip)
+        let ratio = self.cursor.ramp.target();
+        let (skip, phase) = self.cursor.at(0);
+        (phase == 0.0 && T::passthrough(ratio, self.options.passthrough_tolerance)).then_some(skip)
     }
 
     fn process_block(
