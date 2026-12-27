@@ -674,6 +674,45 @@ fn settled_takeover_rejoins_manual_gain_before_the_next_program(
 #[kithara::test]
 #[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
 #[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
+fn pending_takeover_preserves_an_existing_manual_ramp(
+    #[case] taken: DeckParameter,
+    #[case] moving: DeckParameter,
+) {
+    for level in [1.0_f32, 0.5] {
+        let mut reference = kithara_dsp::param::SmoothedParam::new(
+            1.0,
+            crate::consts::GAIN_SPAN,
+            SmootherConfig::default(),
+            shape().sample_rate,
+        );
+        reference.set_value(0.0);
+        let mut mix = crate::bridge::DeckMixSettings::builder().build();
+        let DeckPart::Mix(change) = channel_mix(taken, level) else {
+            unreachable!("channel mix")
+        };
+        kithara_config::LiveConfig::apply_change(&mut mix, change);
+        let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+        let (mut mixer, mut ends) = mixer_with_config(config, 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        send(&mut ends, at(BLOCK), vec![channel_mix(moving, 0.0)]);
+        let first = render_frames(&mut mixer, BLOCK, 1);
+        assert_eq!(
+            first,
+            [reference.next_smoothed() * channel_gain(taken, level)]
+        );
+        let start = BLOCK + 1;
+        let command = part(&mut ends, program(taken, start, start + 32, 1.0, 1.0));
+        send(&mut ends, at(start), vec![command]);
+        send(&mut ends, at(start), vec![channel_mix(taken, 1.0)]);
+        for sample in render_frames(&mut mixer, start, 8) {
+            assert_eq!(sample.to_bits(), reference.next_smoothed().to_bits());
+        }
+    }
+}
+
+#[kithara::test]
+#[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
+#[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
 fn pending_takeover_preserves_the_other_manual_ramp_in_both_orders(
     #[case] taken: DeckParameter,
     #[case] moving: DeckParameter,

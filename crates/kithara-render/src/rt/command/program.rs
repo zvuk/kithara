@@ -398,6 +398,7 @@ impl Deck {
         let Some(index) = slots.param(unit, param) else {
             return;
         };
+        self.programs.values[index].clear();
         let field = &mut self.programs.fields[index];
         let previous = field.program.active();
         let origin = previous
@@ -416,6 +417,7 @@ impl Deck {
     pub(in crate::rt) fn cancel_program_epoch(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
         self.fx_store_revision = 0;
         for index in 0..self.programs.fields.len() {
+            self.programs.values[index].clear();
             let Some(field) = self.programs.fields.get_mut(index) else {
                 continue;
             };

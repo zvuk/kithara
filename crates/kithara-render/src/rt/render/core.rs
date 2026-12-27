@@ -44,8 +44,8 @@ pub(crate) struct RenderPass {
     trim_value: f32,
     trim_takeover: bool,
     mix: DeckMixSettings,
-    /// Preserve the mix before the first write at this frame.
-    mix_before_writes: Option<DeckMixSettings>,
+    /// Keep the starting factors until the combined gain settles.
+    ramp_origin: Option<DeckMixSettings>,
     trim: SmoothedParam,
     control_buffers: [SampleBuffer; DeckParameter::CHANNELS],
     eq: StereoEq,
@@ -90,7 +90,7 @@ impl RenderPass {
             trim_value: f32::from(mix.trim()),
             trim_takeover: false,
             mix,
-            mix_before_writes: None,
+            ramp_origin: None,
             trim: smoothed(f32::from(mix.trim()), shape.sample_rate),
             output: smoothed(mix.output_gain(), shape.sample_rate),
             output_current: mix.output_gain(),
@@ -167,7 +167,6 @@ impl RenderPass {
     }
 
     pub(crate) fn idle(&mut self) {
-        self.mix_before_writes = None;
         self.trim_takeover = false;
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
@@ -180,7 +179,6 @@ impl RenderPass {
     }
 
     fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
-        self.mix_before_writes = None;
         let mut entering = false;
         for (index, parameter) in [
             (DeckParameter::VOLUME, DeckParameter::Volume),
@@ -310,6 +308,7 @@ impl RenderPass {
         };
         if self.output.has_settled() {
             self.output_current = self.output.target_value();
+            self.ramp_origin = None;
         } else if let Some(value) = value {
             self.output_current = value;
         }
@@ -360,6 +359,8 @@ impl RenderPass {
     }
 
     pub(in crate::rt) fn take_channel(&mut self, parameter: DeckParameter, value: f64) {
+        let prior = self.mix;
+        let before = self.ramp_origin.unwrap_or(prior);
         self.seed_channel(parameter, value);
         let index = match parameter {
             DeckParameter::Trim => {
@@ -373,8 +374,17 @@ impl RenderPass {
         let entering = !self.output_factors[index].separate();
         self.start_output_glide(index);
         if entering {
-            let before = self.mix_before_writes.unwrap_or(self.mix);
-            self.snap_output(output_target(before, &self.output_factors));
+            let factor = output_amplitude(before, index);
+            let remainder = output_target(before, &self.output_factors);
+            let current = if factor > 0.0
+                && factor == output_amplitude(prior, index)
+                && self.output_current != factor * remainder
+            {
+                (self.output_current / factor).min(1.0)
+            } else {
+                remainder
+            };
+            self.snap_output(current);
         }
     }
 
@@ -386,13 +396,13 @@ impl RenderPass {
     }
 
     fn snap_output(&mut self, value: f32) {
+        self.ramp_origin = None;
         self.output.set_value(value);
         self.output.reset_to_target();
         self.output_current = value;
     }
 
     pub(crate) fn set_mix(&mut self, change: DeckMixSettingsChange) {
-        self.mix_before_writes.get_or_insert(self.mix);
         let index = match change {
             DeckMixSettingsChange::Volume(_) => Some(DeckParameter::VOLUME),
             DeckMixSettingsChange::Crossfader(_) => Some(DeckParameter::CROSSFADER),
@@ -405,6 +415,7 @@ impl RenderPass {
                 OutputFactor::Combined | OutputFactor::Takeover(_) => {}
             }
         }
+        self.ramp_origin.get_or_insert(self.mix);
         self.mix.apply_change(change);
         if let Some(index) = index
             && let OutputFactor::Takeover(glide) = &mut self.output_factors[index]

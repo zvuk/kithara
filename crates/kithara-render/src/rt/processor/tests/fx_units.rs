@@ -276,6 +276,12 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     let init = ends.deck.snapshot.read().clone();
     assert_eq!((init.fx[0].params.len(), init.fx[1].params.len()), (1, 4));
     start_dc(&mut mixer, &mut ends, &[A]);
+    let held = unowned(&mut ends, param(1, 3), &[(BLOCK, 0.5, CurveShape::HOLD)]);
+    let owner = send(&mut ends, at(BLOCK), vec![held]);
+    render_frames(&mut mixer, BLOCK, 1);
+    let before = ends.deck.snapshot.read().clone();
+    let field = before.parameter(param(1, 3)).expect("held parameter");
+    assert_eq!((field.value(), field.program()), (Some(0.5), Some(owner)));
     let cfg = kithara_command::ChannelConfig::builder().build();
     let empty = Batch {
         basis: Vec::new(),
@@ -295,12 +301,12 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     };
     mixer.inbox.0.drain();
     let (level, fx_slots) = (mixer.inbox.0.scope(mixer.mixer.scope), Some(&store));
-    let start = frame_at(BLOCK);
+    let start = frame_at(BLOCK + 1);
     let turn = super::super::core::BlockTurn {
         context: None,
         fx_slots,
         start,
-        frames: BLOCK,
+        frames: BLOCK - 1,
     };
     mixer.mixer.render_block_with_fx(level, turn, &mut buffers);
     let snap = ends.deck.snapshot.read().clone();
