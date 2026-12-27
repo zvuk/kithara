@@ -1,4 +1,5 @@
 use ::kithara::{
+    render::LaneFrame,
     signal::{AudioChunk, AudioChunkInfo, AudioSpec, SourceSpan},
     sync::SpeedCurve,
     warp::{StretchKind, Warp, WarpRenderer},
@@ -30,7 +31,7 @@ struct Change {
     scheduled_at: Option<usize>,
     applied_at: usize,
     presented_at: usize,
-    source_frame: u64,
+    expected_source_frame: f64,
     live_latency_frames: usize,
     replay_latency_frames: usize,
 }
@@ -43,6 +44,27 @@ struct Beat {
     replay: usize,
 }
 
+fn source_at(origin: usize, change: Option<&Change>, frame: usize) -> f64 {
+    let (start, source, speed) = change.map_or((origin, 0.0, 1.0), |change| {
+        (change.applied_at, change.expected_source_frame, change.speed)
+    });
+    source + (frame - start).to_f64().expect("output distance") * f64::from(speed)
+}
+
+fn check_span(span: SourceSpan, at: usize, origin: usize, change: Option<&Change>) {
+    assert!(span.is_affine(), "each command sets a constant rate");
+    for offset in [0, span.output_frames()] {
+        let frame = at + usize::try_from(offset).expect("output offset");
+        let expected = source_at(origin, change, frame);
+        let actual = span.seconds_at(offset).expect("source boundary")
+            * f64::from(span.sample_rate().get());
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "output {frame}: expected source {expected}, heard {actual}"
+        );
+    }
+}
+
 struct Replay<'a> {
     renderer: WarpRenderer<TestPools>,
     pools: Pools,
@@ -53,7 +75,14 @@ struct Replay<'a> {
 }
 
 impl Replay<'_> {
-    fn change(&mut self, take: &Take, at: usize, span: SourceSpan, index: usize) -> Change {
+    fn change(
+        &mut self,
+        take: &Take,
+        at: usize,
+        span: SourceSpan,
+        index: usize,
+        source: f64,
+    ) -> Change {
         let &(block, speed) = CHANGES.get(index).expect("scheduled rate change");
         let revision = revision(take, speed);
         assert_eq!(span.render_revision(), revision);
@@ -97,7 +126,7 @@ impl Replay<'_> {
             scheduled_at,
             applied_at,
             presented_at: at,
-            source_frame: span.start(),
+            expected_source_frame: if speed == 1.0 { source.round() } else { source },
             live_latency_frames: receipt.latency,
             replay_latency_frames: latency,
         }
@@ -106,7 +135,6 @@ impl Replay<'_> {
     #[kithara::hang_watchdog]
     fn render(&mut self, interval: Interval) {
         let span = interval.source;
-        assert!(span.is_affine(), "each command sets a constant rate");
         let mut offset = 0;
         while offset < span.output_frames() {
             hang_tick!();
@@ -182,25 +210,24 @@ impl Replay<'_> {
     }
 }
 
-fn beats(take: &Take, origin: usize, pcm: &[f32], changes: &[Change]) -> Vec<Beat> {
+fn beats(take: &Take, origin: usize, replay: &Replay<'_>, changes: &[Change]) -> Vec<Beat> {
     let queue = onsets(&take.pcm);
-    let replay = onsets(pcm);
+    let prepared = onsets(&replay.pcm);
     let mut beats = Vec::new();
     let period = SAMPLE_RATE / 2;
-    let last = take.consumed.last().expect("last consumed output");
-    let source_end = field(last, "source_end");
-    let output_end = field(last, "output_end");
+    let source_end = replay.input.len() / CHANNELS;
+    let output_end = take.pcm.len() / CHANNELS;
     for (index, change) in changes.iter().enumerate() {
         let end = changes
             .get(index + 1)
             .map_or(output_end, |next| next.applied_at);
-        let start = usize::try_from(change.source_frame).expect("source frame");
         let before = beats.len();
         for source in (period..source_end).step_by(period) {
-            let Some(delta) = source.checked_sub(start) else {
+            let delta = source.to_f64().expect("source beat") - change.expected_source_frame;
+            if delta < 0.0 {
                 continue;
-            };
-            let offset = (delta.to_f64().expect("beat distance") / f64::from(change.speed))
+            }
+            let offset = (delta / f64::from(change.speed))
                 .round()
                 .to_usize()
                 .expect("beat output");
@@ -213,7 +240,7 @@ fn beats(take: &Take, origin: usize, pcm: &[f32], changes: &[Change]) -> Vec<Bea
                 .map(|beat| beat.frame)
                 .min_by_key(|frame| frame.abs_diff(expected))
                 .expect("queue beats");
-            let rendered = replay
+            let rendered = prepared
                 .iter()
                 .map(|beat| origin + beat.frame)
                 .min_by_key(|frame| frame.abs_diff(expected))
@@ -233,7 +260,12 @@ fn beats(take: &Take, origin: usize, pcm: &[f32], changes: &[Change]) -> Vec<Bea
 pub(super) fn check(backend: StretchKind, take: &Take) {
     let asset = rhythm_wav_deck_b_120bpm_48k();
     let source = reference::authored(&asset).expect("authored pulse track");
-    let first = take.geometry.first_frame().expect("first presented frame");
+    let entry_frame = LaneFrame {
+        segment: take.mark.lane.segment,
+        frame: 0,
+    };
+    let first = i64::from(take.mark.session_at(entry_frame).expect("lane origin"));
+    assert_eq!(take.geometry.first_frame(), Some(first));
     let end = i64::try_from(take.pcm.len() / CHANNELS).expect("output length");
     let intervals = take.geometry.trajectory(first..end).expect("unbroken ride");
     let entry = intervals.first_key_value().expect("presented track").1;
@@ -268,14 +300,16 @@ pub(super) fn check(backend: StretchKind, take: &Take) {
                 .set_speed(SpeedCurve::Constant(1.0), current)
                 .expect("unity lead");
         } else if changes.is_empty() || replay.renderer.render_revision() != current {
-            changes.push(replay.change(take, at, span, changes.len()));
+            let start = source_at(origin, changes.last(), at);
+            changes.push(replay.change(take, at, span, changes.len(), start));
         }
+        check_span(span, at, origin, changes.last());
         replay.render(interval);
     }
     assert_eq!(changes.len(), CHANGES.len());
     assert_eq!(origin * CHANNELS + replay.pcm.len(), take.pcm.len());
     replay.finish();
-    let beats = beats(take, origin, &replay.pcm, &changes);
+    let beats = beats(take, origin, &replay, &changes);
     let timing = if take.scheduled_start.is_some() {
         "scheduled"
     } else {
