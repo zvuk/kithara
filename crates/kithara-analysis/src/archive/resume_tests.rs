@@ -358,7 +358,7 @@ fn spectrogram_archive_resumes_at_eighty_seconds(
     let sr = NonZeroU32::new(48_000).unwrap();
     let chunk = NonZeroU64::new(u64::from(frames)).unwrap();
     let extent = 160 * u64::from(sr.get());
-    let half = extent / chunk.get() / 2;
+    let half = extent / chunk / 2;
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(region.clone())
         .with_waveform(NonZeroU32::MIN)
         .with_analysis_params(AnalysisParams::builder().spectrogram(true).build());
