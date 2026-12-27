@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use futures::{StreamExt, stream};
+use http::StatusCode;
 use kithara_platform::{
     CancelToken,
     time::{Duration, sleep, timeout},
@@ -28,6 +29,8 @@ struct State {
     resource: Url,
     resumes: u32,
     consumed: u64,
+    /// Minimum number of bytes from the first requested offset to the resource end.
+    min_len: u64,
     to_skip: u64,
     span_remaining: Option<u64>,
 }
@@ -43,17 +46,18 @@ impl State {
                 )));
             }
         } else if let Some(size) = total {
-            if self
-                .first
-                .span
-                .is_some_and(|span| size.saturating_sub(self.first.resume.start) < span)
-            {
+            if size.saturating_sub(self.first.resume.start) < self.min_len {
                 return Err(NetError::Decode(format!(
-                    "resumed response for {} ends before the first interval",
+                    "resumed response for {} ends before a prior interval",
                     self.resource
                 )));
             }
             self.first.total = Some(size);
+        } else if let Some(span) = resumed.response.span {
+            let len = self.consumed.checked_add(span).ok_or_else(|| {
+                NetError::Decode(format!("resume interval overflow for {}", self.resource))
+            })?;
+            self.min_len = self.min_len.max(len);
         }
         if let Some(observer) = self.observer.as_ref() {
             observer
@@ -72,8 +76,12 @@ impl State {
             .is_some_and(|expected| self.consumed >= expected)
     }
 
+    fn has_missing_bytes(&self) -> bool {
+        self.consumed < self.first.expected_len().unwrap_or(self.min_len)
+    }
+
     fn needs_more_at_eof(&self) -> bool {
-        self.to_skip > 0 || self.span_remaining.is_some() || self.first.expected_len().is_some()
+        self.to_skip > 0 || self.has_missing_bytes() || self.span_remaining.is_some()
     }
 
     fn next_range(&self) -> Result<RangeSpec, NetError> {
@@ -120,6 +128,15 @@ impl State {
             };
             match resumed {
                 Ok(resumed) => return self.accept_resumed(resumed),
+                Err(NetError::Status { status, .. })
+                    if status.get() == StatusCode::RANGE_NOT_SATISFIABLE.as_u16()
+                        && self.has_missing_bytes() =>
+                {
+                    return Err(NetError::Decode(format!(
+                        "HTTP 416 before the declared end of {}",
+                        self.resource
+                    )));
+                }
                 Err(error) => cause = error,
             }
         }
@@ -147,6 +164,9 @@ impl State {
 async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
     if st.body_complete() {
         return None;
+    }
+    if st.cancel.is_cancelled() {
+        return Some(Err(NetError::Cancelled));
     }
     let item = if st.span_remaining == Some(0) {
         None
@@ -193,6 +213,7 @@ pub(crate) fn resumable_body(
         resource,
         resumes: 0,
         consumed: 0,
+        min_len: first.response.span.unwrap_or_default(),
         to_skip,
         span_remaining: first.response.span,
     };

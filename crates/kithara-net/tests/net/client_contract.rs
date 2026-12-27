@@ -446,6 +446,33 @@ async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_re
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+#[case::complete("early-eof", b"def", false)]
+#[case::cancel_after_capped_resume("capped-resume", b"de", true)]
+async fn early_eof_before_content_length_resumes(
+    #[case] path: &str,
+    #[case] suffix: &[u8],
+    #[case] cancel_after_resume: bool,
+) {
+    let cancel = cancel_token();
+    let (client, requests, _) = super::supplied_transport::client_with_options(
+        stall_options_with_retries(1),
+        cancel.clone(),
+    );
+    let url = url::Url::parse(&format!("http://fixture.invalid/{path}")).expect("fixture URL");
+    let mut body = client.stream(url, None).await.expect("initial response");
+    for expected in [b"abc".as_slice(), suffix] {
+        let chunk = body.next().await.expect("body chunk").expect("body bytes");
+        assert_eq!(chunk.as_ref(), expected);
+    }
+    if cancel_after_resume {
+        cancel.cancel();
+        assert!(matches!(body.next().await, Some(Err(NetError::Cancelled))));
+    }
+    assert!(body.next().await.is_none());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 async fn cancelling_during_a_refused_resume_backoff_ends_the_body() {
     let wall = WallInstant::now();
     let started = Instant::now();

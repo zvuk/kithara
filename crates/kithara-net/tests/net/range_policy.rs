@@ -24,8 +24,8 @@ use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_test_utils::{TestHttpServer, bufpool::pools, kithara};
 
 use self::{
-    Outcome::{Complete, Exhausted, Refused},
-    Reply::{Chunked, Full, Held, Partial},
+    Outcome::{Complete, Exhausted, Refused, Unsatisfiable},
+    Reply::{Chunked, Full, Held, Partial, RangeNotSatisfiable},
 };
 
 fn client(max_retries: u32) -> HttpClient {
@@ -48,6 +48,7 @@ enum Reply {
     Chunked(Bytes),
     Held(Bytes, Option<u64>, Option<&'static str>),
     Partial(Bytes, &'static str),
+    RangeNotSatisfiable,
 }
 
 fn chunked(bytes: Bytes) -> Body {
@@ -62,6 +63,10 @@ impl Reply {
             Full(bytes) => (Body::from(bytes), None),
             Chunked(bytes) => (chunked(bytes), None),
             Partial(bytes, interval) => (Body::from(bytes), Some(interval)),
+            RangeNotSatisfiable => {
+                response = response.status(StatusCode::RANGE_NOT_SATISFIABLE);
+                (Body::empty(), None)
+            }
             Held(bytes, length, interval) => {
                 if let Some(length) = length {
                     response = response.header(header::CONTENT_LENGTH, length);
@@ -128,6 +133,7 @@ enum Outcome {
     Complete(&'static [u8]),
     Refused(&'static [u8]),
     Exhausted(&'static [u8]),
+    Unsatisfiable(&'static [u8]),
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
@@ -200,6 +206,60 @@ enum Outcome {
     ],
     Exhausted(b"abcdefg")
 )]
+#[case::known_total_before_a_prior_interval_end(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=5-", Full("abcde".into())),
+    ],
+    Refused(b"abcde")
+)]
+#[case::shorter_interval_cannot_reduce_the_minimum_size(
+    Some(8),
+    vec![
+        ("bytes=0-8", Held("abc".into(), None, Some("bytes 0-8/*"))),
+        ("bytes=3-8", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=5-8", Full("abcdefgh".into())),
+    ],
+    Refused(b"abcde")
+)]
+#[case::unknown_eof_before_a_prior_interval_end(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=5-", Chunked("abcde".into())),
+    ],
+    Exhausted(b"abcde")
+)]
+#[case::unknown_eof_at_a_prior_interval_end(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=5-", Chunked("abcdefgh".into())),
+    ],
+    Complete(b"abcdefgh")
+)]
+#[case::unsatisfiable_inside_a_prior_interval(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Held("de".into(), None, Some("bytes 3-7/*"))),
+        ("bytes=5-", RangeNotSatisfiable),
+    ],
+    Refused(b"abcde")
+)]
+#[case::unsatisfiable_after_a_complete_interval(
+    None,
+    vec![
+        ("", Held("abc".into(), None, None)),
+        ("bytes=3-", Partial("de".into(), "bytes 3-4/*")),
+        ("bytes=5-", RangeNotSatisfiable),
+    ],
+    Unsatisfiable(b"abcde")
+)]
 #[case::full_resume_changes_total(
     None,
     vec![("", Held("abc".into(), Some(6), None)), ("*", Full("abcdefghi".into()))],
@@ -234,7 +294,12 @@ async fn a_resumed_body_continues_the_same_representation_or_fails_once(
         Refused(want) => {
             assert_eq!(bytes, want);
             assert!(matches!(error, Some(NetError::Decode(_))), "{error:?}");
-            assert_eq!(count, 2);
+            assert_eq!(count, steps);
+        }
+        Unsatisfiable(want) => {
+            assert_eq!(bytes, want);
+            assert!(matches!(error, Some(NetError::Status { status, .. }) if status.get() == 416));
+            assert_eq!(count, steps);
         }
         Exhausted(want) => {
             assert_eq!(bytes, want);
