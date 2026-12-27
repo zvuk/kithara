@@ -1,4 +1,3 @@
-mod admission;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
@@ -9,7 +8,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub use admission::Reclamation;
 use anyhow::{Context, Result, bail, ensure};
 use fs4::TryLockError;
 use tempfile::NamedTempFile;
@@ -731,4 +729,5 @@ impl BuildCache {
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 pub(crate) mod tests;

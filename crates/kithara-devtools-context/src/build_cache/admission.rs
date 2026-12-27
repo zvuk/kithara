@@ -63,7 +63,7 @@ fn free_bytes(path: &Path) -> Result<u64> {
 
 impl BuildCache {
     /// # Errors
-    /// Returns an error if the volume cannot provide the requested space.
+    /// Returns an error if the volume has too little space.
     pub fn admit(
         &self,
         volume: &Path,
