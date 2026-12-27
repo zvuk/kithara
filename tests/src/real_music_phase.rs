@@ -46,6 +46,7 @@ pub struct Window {
     pub mutual: Vec<i64>,
     pub mutual_p95: Option<u64>,
     pub min_kick_correlation: Option<f64>,
+    pub min_kick_mix_ratio: Option<f64>,
     pub verdict: Verdict,
 }
 
@@ -333,10 +334,7 @@ impl Percussion {
         if signal.len() < step {
             return false;
         }
-        let interior = match self {
-            Self::Kick => signal.len(),
-            Self::Backbeat => signal.len() - step / 4,
-        };
+        let interior = signal.len() - step / 4;
         let spectrum = Predictor::fit(&signal[..interior.min(12 * step)], true);
         match self {
             Self::Kick => spectrum.peak(rate, 35, 160, 5),
@@ -373,8 +371,7 @@ impl Percussion {
                 if !self.corroborates(&signal[at..end], rate) {
                     continue;
                 }
-                if matches!(self, Self::Backbeat)
-                    && let Some(last) = hits.last_mut()
+                if let Some(last) = hits.last_mut()
                     && at - last.end <= step / 4
                     && (last.len() < 3 * step || end - at < 3 * step)
                 {
@@ -457,6 +454,23 @@ fn kick_correlation(decks: [&Evidence; 2], onsets: [i64; 2], rate: u32) -> Optio
     let norm = (power(a) * power(b)).sqrt() * len as f64;
     let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
     (norm > 0.0).then(|| (dot / norm).clamp(-1.0, 1.0))
+}
+
+fn kick_mix_ratio(decks: &[Deck<'_>; 2], at: usize, rate: u32) -> Option<f64> {
+    let left = decks[0].pcm.get(at..)?;
+    let right = decks[1].pcm.get(at..)?;
+    let len = (rate as usize / 50).min(left.len()).min(right.len());
+    let [a, b] = [left, right].map(|pcm| {
+        let mut overlap: Vec<_> = pcm[..len]
+            .iter()
+            .map(|&frame| f64::from(mono(frame)))
+            .collect();
+        Percussion::Kick.filter(rate, &mut overlap);
+        overlap
+    });
+    let separate = (power(&a) + power(&b)) * len as f64;
+    let mixed = a.iter().zip(b).map(|(x, y)| (x + y).powi(2)).sum::<f64>();
+    (separate > 0.0).then(|| mixed / separate)
 }
 
 fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, evidence: &Evidence, rate: u32) -> Side {
@@ -553,6 +567,9 @@ impl Window {
         if self.min_kick_correlation.is_some_and(|corr| corr < 0.0) {
             return Verdict::Indeterminate("opposite kick polarity across decks");
         }
+        if self.min_kick_mix_ratio.is_some_and(|ratio| ratio <= 0.1) {
+            return Verdict::Indeterminate("kick cancellation on the Host timeline");
+        }
         Verdict::Passed
     }
 }
@@ -647,6 +664,7 @@ fn report(
         let sides = [0, 1].map(|i| measure_side(&decks[i], &range, edges[i], rate));
         let mut mutual = Vec::new();
         let mut min_kick_correlation: Option<f64> = None;
+        let mut min_kick_mix_ratio: Option<f64> = None;
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
             if let Some((_, y)) = sides[1]
                 .annotations
@@ -659,6 +677,10 @@ fn report(
                 if let Some(corr) = kick_correlation(edges, [host + x, host + y], rate) {
                     min_kick_correlation =
                         Some(min_kick_correlation.map_or(corr, |prev| prev.min(corr)));
+                    if let Some(ratio) = kick_mix_ratio(decks, (host + x.max(y)) as usize, rate) {
+                        min_kick_mix_ratio =
+                            Some(min_kick_mix_ratio.map_or(ratio, |prev| prev.min(ratio)));
+                    }
                 }
             }
         }
@@ -667,6 +689,7 @@ fn report(
             sides,
             mutual_p95: p95(&mutual),
             min_kick_correlation,
+            min_kick_mix_ratio,
             mutual,
             verdict: Verdict::Indeterminate("missing PCM or four-bar context"),
         };
@@ -998,6 +1021,40 @@ mod regression {
         });
         assert!(!original.complete);
         assert!(original.windows[0].sides[1].offsets.is_empty());
+        assert!(!original.discriminates_20ms(&twin));
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_kick_dropout() {
+        let [original, twin] = kick_pair(1, |pcm| {
+            for at in (48_000..pcm.len()).step_by(48_000) {
+                kick(&mut pcm[at..], 0);
+                pcm[at + 119] = [0.0; 2];
+                pcm[at + 240..at + 1920].fill([0.0; 2]);
+            }
+        });
+        for report in [&original, &twin] {
+            assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
+            assert!(!report.complete);
+        }
+        assert!(!original.discriminates_20ms(&twin));
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_physical_cancellation() {
+        let [original, twin] = kick_pair(1, |pcm| {
+            pcm.rotate_right(320);
+            for frame in pcm {
+                *frame = [frame[0] * (-0.6_f32).exp(); 2];
+            }
+        });
+        assert_eq!(original.windows[0].mutual_p95, Some(320));
+        assert!(
+            original.windows[0]
+                .min_kick_mix_ratio
+                .is_some_and(|ratio| ratio < 1e-8)
+        );
+        assert!(!original.complete);
         assert!(!original.discriminates_20ms(&twin));
     }
 
