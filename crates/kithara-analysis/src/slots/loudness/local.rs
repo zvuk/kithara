@@ -251,3 +251,33 @@ impl LocalStream {
         Ok(())
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::ChannelLayout;
+    use kithara_test_utils::kithara;
+
+    use super::{LOOKAHEAD, LocalStream, Oversampler, TAPS};
+
+    #[kithara::test]
+    fn local_peak_rms_bounds_history_and_pending_frames() {
+        let mut stream = LocalStream::new(NonZeroU32::new(44_100).expect("fixed rate"));
+        stream.set_origin(0, None);
+        let filter = Oversampler::default();
+        let pcm = [0.5; 2 * (TAPS + 1)];
+        let mut capacity = None;
+        for _ in 0..16 {
+            stream
+                .push(&pcm, stream.cursor(), ChannelLayout::STEREO, &filter)
+                .expect("contiguous stereo");
+            let state = stream.capture();
+            assert_eq!(state.history.len(), 2 * TAPS);
+            let current = state.history.capacity();
+            assert_eq!(current, *capacity.get_or_insert(current));
+            let pending = state.next * 4 - state.output;
+            assert_eq!(pending, 4 * u64::try_from(LOOKAHEAD).expect("tap count"));
+        }
+    }
+}
