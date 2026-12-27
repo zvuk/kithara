@@ -1395,18 +1395,15 @@ mod slot_params_and_production_rack {
                 .await
                 .expect("Glue");
         }
-        host.fx(
-            at(20 * BLOCK),
-            vec![
+        let mut shelves = vec![control(Master(1), Tone, 0, 0.51), switch(Master(1), true)];
+        if !matches!(case, TempoCase::Coincident) {
+            shelves.extend([
                 select(Master(0), Some(Tone)),
                 control(Master(0), Tone, 0, 0.51),
                 switch(Master(0), true),
-                control(Master(1), Tone, 0, 0.51),
-                switch(Master(1), true),
-            ],
-        )
-        .await
-        .expect("low shelf");
+            ]);
+        }
+        host.fx(at(20 * BLOCK), shelves).await.expect("low shelf");
         if !returning {
             let when = at(split);
             let tempo = Tempo::new(100.0).expect("tempo");
@@ -1479,8 +1476,13 @@ mod slot_params_and_production_rack {
         let split = 24 * BLOCK + 173;
         let [l, r] = tempo_take(false, case, split).await;
         let heard = tempo_take(true, case, split).await;
+        let range = if matches!(case, TempoCase::Coincident) {
+            0.24..0.27
+        } else {
+            0.01..0.17
+        };
         for probe in [&l[split..], &r[split..]] {
-            assert!(probe.iter().all(|x| (0.01..0.17).contains(&x.abs())));
+            assert!(probe.iter().all(|x| range.contains(&x.abs())));
         }
         let reference = |timed: bool| {
             let start = if case.returning() { RETURN } else { 0 };
@@ -1499,6 +1501,18 @@ mod slot_params_and_production_rack {
         };
         let expected = reference(true);
         let held = reference(false);
+        if matches!(case, TempoCase::Coincident) {
+            let unchanged = reference_glue([&l, &r], TempoCase::Release, split, true, (0, 1.0));
+            for (edited, original) in expected.iter().zip(&unchanged) {
+                assert!(
+                    edited[split..]
+                        .iter()
+                        .zip(&original[split..])
+                        .any(|(a, b)| (a - b).abs() > 1e-4),
+                    "the Amount edit must change the release"
+                );
+            }
+        }
         for (channel, actual) in heard.iter().enumerate() {
             assert_eq!(actual.len(), 40 * BLOCK);
             for (frame, (sample, target)) in actual.iter().zip(&expected[channel]).enumerate() {
