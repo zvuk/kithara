@@ -536,3 +536,53 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
         assert_eq!((field.program(), field.authority()), (None, Some(owner)));
     }
 }
+
+#[kithara::test]
+#[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
+#[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
+fn entering_program_preserves_the_other_output_glide(
+    #[case] taken: DeckParameter,
+    #[case] entering: DeckParameter,
+) {
+    for (manual_first, block) in [(true, 1), (false, 1), (true, 32), (false, 32)] {
+        let mix = crate::bridge::DeckMixSettings::builder()
+            .volume(kithara_signal::FaderValue::checked(0.5).expect("volume"))
+            .crossfader(crate::bridge::CrossfaderGain::checked(0.5).expect("crossfader"))
+            .build();
+        let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+        let (mut mixer, mut ends) = mixer_with_config(config, 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let sweep = part(&mut ends, program(taken, BLOCK, BLOCK + 16, 1.0, 0.5));
+        send(&mut ends, at(BLOCK), vec![sweep]);
+        let start = BLOCK + 8;
+        let other = part(&mut ends, program(entering, start, start + 32, 0.25, 0.25));
+        let manual = channel_mix(taken, 0.125);
+        let (manual_seq, other_seq) = if manual_first {
+            let seq = send(&mut ends, at(start), vec![manual]);
+            (seq, send(&mut ends, at(start), vec![other]))
+        } else {
+            let seq = send(&mut ends, at(start), vec![other]);
+            (send(&mut ends, at(start), vec![manual]), seq)
+        };
+        let mut pcm = Vec::new();
+        for offset in (0..32).step_by(block) {
+            pcm.extend(render_frames(&mut mixer, BLOCK + offset, block));
+        }
+        let mut reference = kithara_dsp::param::SmoothedParam::new(
+            channel_gain(taken, 0.75),
+            crate::consts::GAIN_SPAN,
+            SmootherConfig::default(),
+            shape().sample_rate,
+        );
+        reference.set_value(channel_gain(taken, 0.125));
+        for &sample in &pcm[8..] {
+            let expected = reference.next_smoothed() * channel_gain(entering, 0.25);
+            assert_eq!(sample.to_bits(), expected.to_bits());
+        }
+        let snapshot = ends.deck.snapshot.read();
+        let selected = snapshot.parameter(taken).expect("manual control");
+        assert_eq!((selected.authority(), selected.program()), (Some(manual_seq), None));
+        let other = snapshot.parameter(entering).expect("other control");
+        assert_eq!(other.program(), Some(other_seq));
+    }
+}

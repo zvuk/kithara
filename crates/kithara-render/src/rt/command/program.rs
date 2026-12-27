@@ -314,13 +314,7 @@ fn supersede(
         _ => None,
     })?;
     program.set_verdict(ProgramVerdict::Superseded);
-    let value = if let Some(origin) = field.origin {
-        origin
-    } else {
-        let mut sample = [0.0];
-        field.write(program.curve(), at, &mut sample);
-        sample[0]
-    };
+    let value = field.takeover_value(program.curve(), at, 0.0);
     Some((program.parameter(), value))
 }
 
@@ -552,7 +546,7 @@ impl Deck {
                 },
                 _,
             ) => self.render.seed_route(unit, value),
-            (_, DeckPart::Mix(_)) => self.render.seed_channel(parameter, value),
+            (_, DeckPart::Mix(_)) => self.render.take_channel(parameter, value),
             _ => {}
         }
     }

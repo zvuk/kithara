@@ -83,7 +83,7 @@ impl Deck {
             None => None,
         };
         let previous = if matches!(part, DeckPart::GainProgram { .. }) {
-            track.cancel_output(curve, at)
+            track.supersede_output(curve, at)
         } else {
             track.revoke_output(current, curve, at)
         };

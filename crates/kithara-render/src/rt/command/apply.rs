@@ -171,7 +171,7 @@ impl Deck {
                 if let Some(target) = program.manual_target() {
                     track.manual_output(seq, target, self.sample_rate);
                 } else {
-                    track.begin_output(seq, program.curve(), at);
+                    track.begin_output(seq);
                 }
                 Some(DeckPart::GainProgram {
                     slot,

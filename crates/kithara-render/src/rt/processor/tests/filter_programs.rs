@@ -155,11 +155,11 @@ fn a_manual_turn_takes_over_at_the_admitted_frame() {
             .collect();
         let mut filter = reference(shape().sample_rate, FilterKnob::DEFAULT);
         let mut expected = programmed(&mut filter, &knobs);
-        let origin = position(10, 0, 16, -0.2, -0.8);
-        assert_ne!(filter.knob(), origin);
+        let takeover_knob = position(10, 0, 16, -0.2, -0.8);
+        assert_ne!(filter.knob(), takeover_knob);
         let mut glide = kithara_dsp::param::SmoothedParam64::new(
-            origin,
-            (0.5 - origin).abs(),
+            takeover_knob,
+            (0.5 - takeover_knob).abs(),
             SmootherConfig::default(),
             shape().sample_rate,
         );

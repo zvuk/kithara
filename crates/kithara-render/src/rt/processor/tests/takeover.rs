@@ -17,9 +17,14 @@ fn slot_part(ends: &mut TestEnds, program: SlotGainProgram) -> DeckPart {
 }
 
 #[kithara::test]
-#[case::single(1)]
-#[case::whole(32)]
-fn slot_takeover_revokes_knots_and_preserves_manual_authority(#[case] block: usize) {
+#[case::manual_single(true, 1)]
+#[case::manual_whole(true, 32)]
+#[case::replacement_single(false, 1)]
+#[case::replacement_whole(false, 32)]
+fn slot_takeover_revokes_knots_and_preserves_manual_authority(
+    #[case] manual_first: bool,
+    #[case] block: usize,
+) {
     let (mut mixer, mut ends) =
         mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
     start_dc(&mut mixer, &mut ends, &[A]);
@@ -33,7 +38,19 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(#[case] block: usi
     let old = send(&mut ends, at(BLOCK), vec![first]);
     let write = SlotGainProgram::manual(frame_at(BLOCK + 8), 0.75).expect("manual gain");
     let manual = slot_part(&mut ends, write);
-    let owner = send(&mut ends, at(BLOCK + 8), vec![manual]);
+    let replacement = SlotGainProgram::new(vec![
+        ParameterKnot::new(frame_at(BLOCK + 8), 0.125, CurveShape::HOLD).expect("replacement"),
+    ])
+    .expect("one knot");
+    let replacement = slot_part(&mut ends, replacement);
+    let when = at(BLOCK + 8);
+    let (owner, replaced) = if manual_first {
+        let owner = send(&mut ends, when, vec![manual]);
+        (owner, send(&mut ends, when, vec![replacement]))
+    } else {
+        let replaced = send(&mut ends, when, vec![replacement]);
+        (send(&mut ends, when, vec![manual]), replaced)
+    };
     let stale = SlotGainProgram::new(vec![
         ParameterKnot::new(frame_at(BLOCK + 20), 0.0, CurveShape::HOLD).expect("old mute"),
     ])
@@ -58,10 +75,23 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(#[case] block: usi
         outcome_of(&replies, stale_seq),
         Outcome::Rejected(Rejection::Refused(DeckRefusal::Outdated { slot: A }))
     ));
-    assert!(replies.iter().any(|(seq, _, parts)| {
-        *seq == old && matches!(parts.as_slice(), [DeckPart::GainProgram { program, .. }]
-            if program.verdict() == ProgramVerdict::Superseded)
-    }));
+    let superseded = |id| {
+        replies.iter().any(|(seq, _, parts)| {
+            *seq == id
+                && matches!(parts.as_slice(), [DeckPart::GainProgram { program, .. }]
+                    if program.verdict() == ProgramVerdict::Superseded)
+        })
+    };
+    assert!(superseded(old));
+    if manual_first {
+        assert!(matches!(
+            outcome_of(&replies, replaced),
+            Outcome::Rejected(Rejection::Refused(DeckRefusal::Outdated { slot: A }))
+        ));
+    } else {
+        assert_applied_at(outcome_of(&replies, replaced), BLOCK + 8);
+        assert!(superseded(replaced));
+    }
     let output = ends.deck.snapshot.read().slots[A.index()].output;
     assert_eq!(output.authority(), Some(owner));
     assert_eq!(output.program(), None);

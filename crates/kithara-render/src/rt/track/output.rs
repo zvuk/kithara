@@ -105,6 +105,7 @@ impl SlotOutput {
     pub(super) fn cancel(&mut self) -> Option<Seq> {
         let previous = self.active();
         self.state.program = ProgramState::Manual;
+        self.state.origin = None;
         previous
     }
 
@@ -155,20 +156,11 @@ impl PlayerTrack {
         (curve.end() <= at).then(|| self.output.finish()).flatten()
     }
 
-    pub(in crate::rt) fn begin_output(
-        &mut self,
-        seq: Seq,
-        curve: &ParameterCurve,
-        at: SessionFrame,
-    ) {
+    pub(in crate::rt) fn begin_output(&mut self, seq: Seq) {
         assert!(
             self.output.replace(seq).is_none(),
             "the previous output program was retired"
         );
-        self.output.observe(curve, at);
-        if curve.end() <= at {
-            let _ = self.output.finish();
-        }
     }
 
     pub(in crate::rt) fn cancel_output(
@@ -223,6 +215,19 @@ impl PlayerTrack {
             self.output.observe(curve, at);
         }
         self.output.revoke(seq)
+    }
+
+    pub(in crate::rt) fn supersede_output(
+        &mut self,
+        curve: Option<&ParameterCurve>,
+        at: SessionFrame,
+    ) -> Option<Seq> {
+        let curve = curve?;
+        let output = &mut self.output;
+        output.gain = output.state.takeover_value(curve, at, output.gain);
+        let previous = output.cancel();
+        output.state.origin = Some(output.gain);
+        previous
     }
 
     pub(in crate::rt) fn slot_binding(&self, epoch: SessionEpoch) -> Option<SlotBinding> {

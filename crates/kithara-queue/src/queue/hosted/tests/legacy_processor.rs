@@ -575,8 +575,10 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
 ) {
     let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.0, 3.5, None).await;
     let baseline = rig.read(1024).await[0][1023];
-    let start = SessionFrame::new(rig.frame + 8);
-    let end = SessionFrame::new(i64::from(start) + 128);
+    assert_ne!(baseline, 0.0);
+    let lead = i64::try_from(THRESHOLD_BLOCK).expect("delivery lead");
+    let start = SessionFrame::new(rig.frame + lead);
+    let end = SessionFrame::new(i64::from(start) + 2 * lead);
     let program = SlotGainProgram::new(vec![
         ParameterKnot::new(start, 1.0, CurveShape::LINEAR).expect("unity knot"),
         ParameterKnot::new(end, 0.5, CurveShape::HOLD).expect("program endpoint"),
@@ -584,9 +586,9 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
     .expect("bounded gain program");
     rig.gain_program(program).expect("program admitted");
 
-    let started = rig.read(9).await;
-    assert_eq!(started[0][8].to_bits(), baseline.to_bits());
-    assert_eq!(started[1][8].to_bits(), baseline.to_bits());
+    let started = rig.read(THRESHOLD_BLOCK + 1).await;
+    assert_eq!(started[0][THRESHOLD_BLOCK].to_bits(), baseline.to_bits());
+    assert_eq!(started[1][THRESHOLD_BLOCK].to_bits(), baseline.to_bits());
     let seq = rig
         .mixer
         .as_mut()
@@ -627,7 +629,7 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
     for (index, (&left, &right)) in pcm[0].iter().zip(&pcm[1]).enumerate() {
         let offset = first_frame + i64::try_from(index).expect("small frame offset")
             - i64::from(start);
-        let time = offset.to_f64().expect("bounded program offset") / 128.0;
+        let time = offset.to_f64().expect("bounded program offset") / (2 * lead).to_f64().expect("program span");
         let gain = (1.0 + (0.5 - 1.0) * time)
             .to_f32()
             .expect("bounded program gain");
@@ -635,13 +637,13 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
         assert_eq!(right.to_bits(), (baseline * gain).to_bits());
     }
 
-    let reachable = SessionFrame::new(rig.frame + 8);
+    let reachable = SessionFrame::new(rig.frame + lead);
     let manual = SlotGainProgram::manual(reachable, 0.75).expect("bounded manual gain");
     let owner = rig
         .gain_program(manual)
         .expect("reachable manual gain")
         .expect("scheduled write");
-    rig.read(9).await;
+    rig.read(THRESHOLD_BLOCK + 1).await;
     let output = rig
         .mixer
         .as_mut()

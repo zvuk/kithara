@@ -54,6 +54,20 @@ impl ParameterState {
         self.cursor = CurveCursor::default();
     }
 
+    pub(in crate::rt) fn takeover_value(
+        &mut self,
+        curve: &ParameterCurve,
+        at: SessionFrame,
+        current: f64,
+    ) -> f64 {
+        if let Some(origin) = self.origin {
+            return origin;
+        }
+        let mut sample = [current];
+        self.write(curve, at, &mut sample);
+        sample[0]
+    }
+
     pub(in crate::rt) fn write(
         &mut self,
         curve: &ParameterCurve,
