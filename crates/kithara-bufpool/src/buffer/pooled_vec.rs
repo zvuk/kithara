@@ -30,6 +30,8 @@ impl<T, const SHARDS: usize> PooledVec<T, SHARDS> {
             #[must_use]
             pub fn capacity(&self) -> usize;
             pub fn clear(&mut self);
+            /// Release unused capacity and its charge to the pool.
+            pub fn shrink_to_fit(&mut self);
             /// Append one element under the region budget.
             ///
             /// # Errors

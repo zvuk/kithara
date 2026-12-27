@@ -125,14 +125,19 @@ fn drain<T: Copy>(r: &mut impl Resampler<T>, input: &[T], cap: usize) -> (usize,
 }
 
 #[kithara::test(native)]
-fn typed_rebuild_keeps_exact_stereo_capacity() {
+#[case::identical([4_096; 3])]
+#[case::resize([3_072, 4_096, 3_072])]
+fn typed_rebuild_keeps_exact_stereo_capacity(#[case] chunks: [usize; 3]) {
     let backend = GlideBackend::new().for_sample::<Sample<i32>>();
-    let config = settings(1.0, 2, 4_096, 1 << 20);
-    let bytes = (2 * 4_099 + 4) * size_of::<i128>()
-        + 32_770 * (size_of::<(usize, f64)>() + 2 * size_of::<Sample<i32>>());
-    for _ in 0..3 {
+    let mut config = settings(1.0, 2, chunks[0], 1 << 20);
+    for frames in chunks {
+        config.options.chunk_size = frames;
         let stream = backend.build(&config).expect("stereo Glide");
-        assert_eq!(config.pools.stats().allocated_bytes, bytes);
+        let bytes = (2 * (frames + 3) + 4) * size_of::<i128>()
+            + (frames * 8 + 2) * (size_of::<(usize, f64)>() + 2 * size_of::<Sample<i32>>());
+        let stats = config.pools.stats();
+        assert_eq!(stats.allocated_bytes, bytes);
+        assert!(stats.peak_allocated_bytes <= 1 << 20);
         drop(stream);
     }
 }

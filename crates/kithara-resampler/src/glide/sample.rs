@@ -24,10 +24,8 @@ fn build_error(error: impl std::fmt::Display) -> ResamplerBuildError {
 }
 
 #[doc(hidden)]
-pub trait WindowFilter<W>: Send + 'static {
-    fn new(channels: NonZeroUsize, frames: NonZeroUsize) -> Result<Self, ResamplerBuildError>
-    where
-        Self: Sized;
+pub trait WindowFilter<W>: Send + Sized + 'static {
+    fn new(channels: NonZeroUsize, frames: NonZeroUsize) -> Result<Self, ResamplerBuildError>;
 
     fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
 
@@ -46,14 +44,6 @@ impl WindowFilter<f32> for Biquad {
         Self::new(channels, NonZeroUsize::MIN).map_err(build_error)
     }
 
-    fn process<B: DerefMut<Target = [f32]>>(
-        &mut self,
-        planes: &mut [B],
-        range: Range<usize>,
-    ) -> Result<(), ResamplerError> {
-        self.process(planes, range).map_err(Into::into)
-    }
-
     fn retune(&mut self, c: Coefficients<f64>) -> Result<(), ResamplerError> {
         self.retune(0, c).map_err(Into::into)
     }
@@ -62,6 +52,10 @@ impl WindowFilter<f32> for Biquad {
         to self {
             #[expr($.map_err(Into::into))]
             fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
+            #[expr($.map_err(Into::into))]
+            fn process<B: DerefMut<Target = [f32]>>(
+                &mut self, planes: &mut [B], range: Range<usize>,
+            ) -> Result<(), ResamplerError>;
             #[expr($.map_err(Into::into))]
             fn settle(&mut self, levels: &[f32]) -> Result<(), ResamplerError>;
         }
@@ -79,18 +73,15 @@ where
         Self::one_pole(channels, frames, 0.0).map_err(build_error)
     }
 
-    fn process<B: DerefMut<Target = [T::History]>>(
-        &mut self,
-        planes: &mut [B],
-        range: Range<usize>,
-    ) -> Result<(), ResamplerError> {
-        self.process_working(planes, range).map_err(Into::into)
-    }
-
     delegate::delegate! {
         to self {
             #[expr($.map_err(Into::into))]
             fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
+            #[expr($.map_err(Into::into))]
+            #[call(process_working)]
+            fn process<B: DerefMut<Target = [T::History]>>(
+                &mut self, planes: &mut [B], range: Range<usize>,
+            ) -> Result<(), ResamplerError>;
             #[expr($.map_err(Into::into))]
             fn retune(&mut self, c: Coefficients<f64>) -> Result<(), ResamplerError>;
             #[expr($.map_err(Into::into))]
@@ -106,20 +97,23 @@ pub trait ScratchKey: PoolKeyWithLen + Sized {
         pools: &PoolRegion<S>,
         frames: usize,
     ) -> Result<Self::Buffer, ResamplerBuildError> {
-        Ok(pools.get_with_len::<Self>(frames)?)
+        let mut buffer = pools.get_with_len::<Self>(frames)?;
+        Self::trim(&mut buffer);
+        Ok(buffer)
+    }
+
+    fn trim(buffer: &mut Self::Buffer);
+}
+
+impl<T: Clone + Default + Send + 'static> ScratchKey for VecKey<T, 8> {
+    fn trim(buffer: &mut Self::Buffer) {
+        buffer.shrink_to_fit();
     }
 }
 
-impl<T: Clone + Default + Send + 'static> ScratchKey for VecKey<T, 8> {}
-
 impl ScratchKey for f32 {
-    fn prepare<S: HasPool<Self>>(
-        pools: &PoolRegion<S>,
-        frames: usize,
-    ) -> Result<SampleBuffer, ResamplerBuildError> {
-        let mut buffer = pools.get_with_len::<Self>(frames)?;
+    fn trim(buffer: &mut Self::Buffer) {
         buffer.shrink_to_fit();
-        Ok(buffer)
     }
 }
 
@@ -223,6 +217,7 @@ where
         let mut buffer = pools.get::<Self::Output>();
         buffer.try_reserve(frames)?;
         buffer.try_extend(std::iter::repeat_n(silence, frames))?;
+        buffer.shrink_to_fit();
         Ok(buffer)
     }
 
