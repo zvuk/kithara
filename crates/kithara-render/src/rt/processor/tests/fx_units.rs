@@ -982,3 +982,37 @@ fn manual_fx_parameter_takeover_keeps_the_dry_wet_program_running() {
         [ProgramVerdict::Superseded, ProgramVerdict::Completed]
     );
 }
+
+#[kithara::test]
+fn manual_insert_mix_ramps_from_the_evaluated_route() {
+    let (mut mixer, mut ends) = deck(doubled());
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let start = 2 * BLOCK;
+    let sweep = unowned(
+        &mut ends,
+        ROUTE,
+        &[
+            (BLOCK, 0.25, CurveShape::HOLD),
+            (start, 0.25, CurveShape::LINEAR),
+            (start + 16, 0.75, CurveShape::HOLD),
+        ],
+    );
+    let old = send(&mut ends, at(BLOCK), vec![sweep]);
+    render(&mut mixer, BLOCK);
+    let owner = send(&mut ends, at(start + 8), vec![route_to(0, 1.0)]);
+    let pcm = render(&mut mixer, start);
+    let steps = N.to_f32().expect("transition length");
+    for (offset, sample) in pcm[8..].iter().enumerate() {
+        let step = (offset + 1).min(N).to_f32().expect("transition step");
+        let expected = 1.5 + 0.5 * (step / steps);
+        assert!((sample - expected).abs() <= 1e-6);
+    }
+    let field = ends.deck.snapshot.read().parameter(ROUTE).expect("route");
+    assert_eq!((field.authority(), field.program()), (Some(owner), None));
+    let replies = receipts(&mut ends);
+    assert!(replies.iter().any(|(seq, _, parts)| {
+        *seq == old
+            && matches!(parts.as_slice(), [DeckPart::Returned(Returned::Program(program))]
+                if program.verdict() == ProgramVerdict::Superseded)
+    }));
+}
