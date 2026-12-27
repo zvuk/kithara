@@ -85,8 +85,12 @@ fn origin_lows() -> Vec<u8> {
 }
 
 fn grid(meter: Option<Meter>, revision: u64) -> BeatGridModel {
+    grid_with_state(meter, revision, BeatGridState::Final)
+}
+
+fn grid_with_state(meter: Option<Meter>, revision: u64, state: BeatGridState) -> BeatGridModel {
     BeatGridModel::try_from(RawBeatGrid {
-        state: BeatGridState::Final,
+        state,
         duration: Some(4.0),
         meter,
         model_id: "bass-v1".into(),
@@ -333,6 +337,33 @@ fn unknown_meter_keeps_windows_and_publishes_no_bar_zero() {
         REVISION,
         None,
     );
+    assert_eq!(
+        confirmed.bass_per_bar(THRESHOLD_DB),
+        Some((REVISION, vec![(0..200, Some(0.125)), (200..400, Some(0.0))]))
+    );
+}
+
+#[kithara::test]
+fn bass_per_bar_requires_a_final_grid_even_with_meter() {
+    let analysis = |state| {
+        publication(
+            map(&sparse_lows(), full(), ChannelLayout::STEREO),
+            Some(grid_with_state(Some(four_four()), REVISION, state)),
+            Some(Duration::ZERO),
+            full(),
+            rate(),
+            REVISION,
+            None,
+        )
+    };
+    let provisional = analysis(BeatGridState::Provisional);
+    let confirmed = analysis(BeatGridState::Final);
+    assert_eq!(
+        provisional.bass_windows(0..25).collect::<Vec<_>>(),
+        vec![(0..25, 0.0)]
+    );
+    assert_eq!(provisional.bass_occupancy(0..200, THRESHOLD_DB), Some(0.125));
+    assert_eq!(provisional.bass_per_bar(THRESHOLD_DB), None);
     assert_eq!(
         confirmed.bass_per_bar(THRESHOLD_DB),
         Some((REVISION, vec![(0..200, Some(0.125)), (200..400, Some(0.0))]))
