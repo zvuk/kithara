@@ -10,7 +10,7 @@ use kithara_ui::{
     builtin,
     draw::{Pt, Rect},
     ids::SourceUri,
-    interact::Key,
+    interact::{Input, Key, MOUSE, PointerButton, PointerInput, PointerPhase},
     render::{Skin, UiEvent, WriteValue},
     skin::parse_skin_over,
     source::MemResolver,
@@ -459,6 +459,24 @@ fn a_menu_item_drag_over_a_knob_writes_only_the_scope() {
         let moved = pt(item.x, item.y + 3.0);
         let dial = with_retained(&resolver, Page::default(), |ui| laid(ui, "demo/dial"));
         assert!(dial.contains(item) && dial.contains(moved));
+        with_retained(&resolver, Page::default(), |ui| {
+            play_retained(ui, &[Step::Click(face)]);
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    MOUSE,
+                    Some(PointerButton::Secondary),
+                    phase,
+                    Some(item),
+                    1,
+                )));
+            }
+            play_retained(ui, &[END, Step::Click(item)]);
+            assert_eq!(
+                ui.app().published,
+                std::slice::from_ref(&picked),
+                "{module}"
+            );
+        });
         assert_both(
             &resolver,
             &[Step::Click(face), Step::Drag(item, moved)],

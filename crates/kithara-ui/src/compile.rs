@@ -507,6 +507,10 @@ impl Compiler<'_> {
             .collapse
             .as_ref()
             .map(|binding| (header_path(instance), binding, Gesture::Press));
+        if expanded.chrome == ChromeStyle::Full && header.is_none() {
+            self.states
+                .note_unbound(header_path(instance), Gesture::Press, &module_uri);
+        }
         let zone = document
             .drop
             .as_ref()

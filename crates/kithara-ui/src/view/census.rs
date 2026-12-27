@@ -261,8 +261,7 @@ impl Census {
         origin: &SourceUri,
     ) -> Result<(), UiDocError> {
         if let Some(gesture) = unbound_gesture(site) {
-            self.unbound
-                .insert((site.path.to_owned(), gesture), origin.clone());
+            self.note_unbound(site.path.to_owned(), gesture, origin);
         }
         if let Some(selection) = Tabs::selected(site, origin) {
             self.note_pages(selection);
@@ -322,6 +321,10 @@ impl Census {
             )?;
         }
         Ok(())
+    }
+
+    pub(crate) fn note_unbound(&mut self, path: String, gesture: Gesture, origin: &SourceUri) {
+        self.unbound.insert((path, gesture), origin.clone());
     }
 
     pub(crate) fn note_write(
@@ -416,6 +419,9 @@ fn endpoint_key(binding: &BindingRef) -> Option<String> {
 }
 
 fn unbound_gesture(site: ControlSite<'_>) -> Option<Gesture> {
+    if matches!(site.control, ControlNode::Popover { .. }) {
+        return (!matches!(site.read, Some(BindingRef::View { .. }))).then_some(Gesture::Press);
+    }
     let (gesture, _) = primary(site.control)?;
     match gesture {
         _ if site.write.is_none() => Some(gesture),

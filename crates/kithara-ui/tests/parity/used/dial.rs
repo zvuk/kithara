@@ -200,6 +200,10 @@ fn pair(module: &str, fields: &str) -> MemResolver {
 }
 
 pub(super) fn documents(module: &str, root: &str) -> MemResolver {
+    with_chrome(module, root, "Plain")
+}
+
+fn with_chrome(module: &str, root: &str, chrome: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "desk.klayout.ron",
@@ -209,7 +213,7 @@ pub(super) fn documents(module: &str, root: &str) -> MemResolver {
     resolver.insert(
         "desk.kmodule.ron",
         &format!(
-            r#"(schema: "kithara.module", version: 1, id: "{module}", chrome: Plain,
+            r#"(schema: "kithara.module", version: 1, id: "{module}", chrome: {chrome},
                 root: {root})"#
         ),
     );
@@ -962,38 +966,44 @@ fn conflicting_knob_writes_fail_compilation(#[case] base: &str) {
                 reset: Command(id: "fixture.show1")))])"#
         ),
     );
-    assert_conflicting_write(&resolver);
+    assert_conflicting_write(&resolver, DIAL);
 }
 
 #[kithara::test]
-#[case("page")]
-#[case("app-bar")]
-fn conflicting_tab_and_reset_fail_compilation(#[case] module: &str) {
-    let resolver = documents(
-        module,
-        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
-        base: TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1")),
-        steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
-            write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")))])"#,
-    );
-    assert_conflicting_write(&resolver);
+#[case(r#"TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1"))"#)]
+#[case(r#"Row(id: "dial", write: Parameter(id: "fixture.dial"), children: [])"#)]
+#[case(
+    r#"Popover(id: "dial", open: Model(id: "fixture.front1"), align: Start,
+    anchor: Spacer(id: "anchor"), content: Spacer(id: "content"))"#
+)]
+fn unbound_press_conflicts_with_reset(#[case] base: &str) {
+    for module in MODULES {
+        let resolver = documents(
+            module,
+            &format!(
+                r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
+            base: {base},
+            steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")))])"#
+            ),
+        );
+        assert_conflicting_write(&resolver, DIAL);
+    }
 }
 
 #[kithara::test]
-#[case("page")]
-#[case("app-bar")]
-fn conflicting_row_and_reset_fail_compilation(#[case] module: &str) {
-    let resolver = documents(
-        module,
-        r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)),
-        base: Row(id: "dial", write: Parameter(id: "fixture.dial"), children: []),
-        steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"),
-            write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset")))])"#,
+fn unbound_header_conflicts_with_reset() {
+    let resolver = with_chrome(
+        "page",
+        r#"Knob(id: "header", disabled: Model(id: "fixture.front1"),
+            read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"),
+            reset: Command(id: "fixture.reset"))"#,
+        "Full",
     );
-    assert_conflicting_write(&resolver);
+    assert_conflicting_write(&resolver, "demo/header");
 }
 
-fn assert_conflicting_write(resolver: &MemResolver) {
+fn assert_conflicting_write(resolver: &MemResolver, expected: &str) {
     let endpoints = endpoints();
     let config = Config::builder()
         .endpoints(&endpoints)
@@ -1011,9 +1021,9 @@ fn assert_conflicting_write(resolver: &MemResolver) {
         &view::EMPTY,
     );
     assert!(
-        matches!(retained, Err(RunError::Document(UiDocError::ConflictingWrite {path,..})) if path == DIAL)
+        matches!(retained, Err(RunError::Document(UiDocError::ConflictingWrite {path,..})) if path == expected)
     );
-    assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == DIAL));
+    assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == expected));
 }
 
 #[kithara::test]

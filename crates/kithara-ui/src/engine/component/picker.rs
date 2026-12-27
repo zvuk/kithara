@@ -184,6 +184,7 @@ impl Component for PickerComponent {
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Move => {
                 self.pointer_moved(hit, index)
             }
+            Input::Pointer(_) | Input::Wheel(_) if self.open && hit.over() => Outcome::captured(),
             Input::InputMethod(_)
             | Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
