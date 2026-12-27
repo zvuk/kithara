@@ -130,7 +130,13 @@ fn invocation(f: &Fixture, name: &str, candidate: bool, capture: bool) {
     let path = f.run.join("case-000").join(name);
     let arm = if candidate { "candidate" } else { "reference" };
     let cost = if candidate { 0.5 } else { 1.0 };
-    let record = json!({"id":f.declaration["cases"][0][arm]["id"],"status":"available","precision":"f32","frames":2,"sample_rate":48000,"channels":2,"eof":true,"teardown":true,"calls":2,"capture":capture,"pcm_sha256":if capture{f.declaration["cases"][0][arm]["truth"]["artifact"]["sha256"].clone()}else{Value::Null},"topology":"synthetic","stages":"synthetic","phase":{"user_seconds":cost,"system_seconds":0.0,"wall_seconds":cost,"open_seconds":0.01,"ttfa_seconds":0.1}});
+    let mut record = json!({"id":f.declaration["cases"][0][arm]["id"],"status":"available","precision":"f32","frames":2,"sample_rate":48000,"channels":2,"eof":true,"teardown":true,"calls":2,"capture":capture,"pcm_sha256":if capture{f.declaration["cases"][0][arm]["truth"]["artifact"]["sha256"].clone()}else{Value::Null},"topology":"synthetic","stages":"synthetic","phase":{"user_seconds":cost,"system_seconds":0.0,"wall_seconds":cost,"open_seconds":0.01,"ttfa_seconds":0.1}});
+    if record["id"] == "native_decode/case/yuby" {
+        record["precision"] = json!("s16");
+        record["frames_created"] = json!([2, -1]);
+        record["sdk_sha256"] = f.declaration["cases"][0][arm]["sdk"]["sha256"].clone();
+        record["pcm_sha256"] = json!(sha256(&fs::read(f.run.join("case-000/candidate.pcm")).unwrap()));
+    }
     fs::create_dir_all(&path).unwrap();
     let stdout = serde_json::to_vec(&record).unwrap();
     fs::write(path.join("stdout.txt"), &stdout).unwrap();
@@ -155,7 +161,7 @@ fn finish(f: &Fixture, untimed: bool, analysis: Option<&analysis::Analysis>, ver
     let digest = sha256(&fs::read(f.run.join("declaration.json")).unwrap());
     write(
         &f.run.join("decision.json"),
-        &json!({"declaration_sha256":digest,"untimed":untimed,"verdict":verdict,"cases":[{"id":"wav-control","required":true,"role":"control","cost_scope":"equal-output-contract","verdict":verdict,"analysis":analysis}]}),
+        &json!({"declaration_sha256":digest,"untimed":untimed,"verdict":verdict,"cases":[{"id":"wav-control","required":true,"role":"control","cost_scope":if f.declaration["cases"][0]["equal_output"] == true {"equal-output-contract"} else {"native-api"},"verdict":verdict,"analysis":analysis}]}),
     );
 }
 
@@ -251,6 +257,15 @@ fn available_yuby(f: &mut Fixture, sdk: Option<&Path>) {
     let path = f.run.join("head-inventory.json");
     let mut inventory: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     inventory[0]["id"] = json!("native_decode/case/yuby");
+    inventory[0]["precision"] = json!("s16");
+    inventory[0]["sdk_sha256"] = f.declaration["cases"][0]["candidate"]["sdk"]["sha256"].clone();
+    f.declaration["cases"][0]["candidate"]["precision"] = json!("s16");
+    f.declaration["cases"][0]["equal_output"] = json!(false);
+    let pcm: Vec<_> = [8192_i16, -8192, 16384, -16384]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    fs::write(f.run.join("case-000/candidate.pcm"), pcm).unwrap();
     write(&path, &inventory);
     f.declaration["builds"]["head"]["inventory_sha256"] = json!(sha256(&fs::read(&path).unwrap()));
     let producer = f.temp.path().join("original/producer");
@@ -342,4 +357,34 @@ mod native {
         std::os::unix::fs::symlink(f.run.join("declaration.json"), f.run.join("alias")).unwrap();
         assert!(receipt::pack(&f.run, &f.temp.path().join("symlink")).is_err());
     }
+}
+
+#[test]
+fn yuby_requires_matching_inventory_and_complete_per_call_work() {
+    let mut f = fixture(false);
+    let sdk = f.temp.path().join("authorized");
+    fs::write(&sdk, b"authorized adapter").unwrap();
+    available_yuby(&mut f, Some(&sdk));
+    let case: super::declaration::Case =
+        serde_json::from_value(f.declaration["cases"][0].clone()).unwrap();
+    let arm = &case.candidate;
+    let mut inventory =
+        super::admission::inventory(&fs::read(f.run.join("head-inventory.json")).unwrap()).unwrap();
+    assert!(super::admission::arm_available(&inventory, arm).unwrap());
+    inventory[0]["sdk_sha256"] = json!("f".repeat(64));
+    assert!(super::admission::arm_available(&inventory, arm).is_err());
+    inventory[0]["status"] = json!("unavailable");
+    assert!(!super::admission::arm_available(&inventory, arm).unwrap());
+    let mut record: super::admission::Record = serde_json::from_slice(
+        &fs::read(f.run.join("case-000/admit-candidate/stdout.txt")).unwrap(),
+    )
+    .unwrap();
+    record.validate_sdk(arm).unwrap();
+    for counts in [vec![1, -1], vec![2, 0], vec![-1, -1], vec![1, 1, -1]] {
+        record.frames_created = Some(counts);
+        assert!(record.validate_sdk(arm).is_err());
+    }
+    record.frames_created = Some(vec![2, -1]);
+    record.sdk_sha256 = Some("0".repeat(64));
+    assert!(record.validate_sdk(arm).is_err());
 }

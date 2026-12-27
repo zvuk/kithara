@@ -334,9 +334,6 @@ fn admit(
         if !admission::arm_available(&binary.inventory, arm)? {
             return Ok(Verdict::Unavailable);
         }
-        if let Some(sdk) = &arm.sdk {
-            sdk.read()?;
-        }
         let truth = arm.truth.artifact.read()?;
         let capture = directory.join(format!("{name}.pcm"));
         let invocation = directory.join(format!("admit-{name}"));
@@ -519,6 +516,14 @@ fn invoke(
     if let Some(capture) = capture {
         observer.arg(capture);
     }
+    if let Some(sdk) = &arm.sdk {
+        sdk.read()?;
+        observer
+            .arg("--sdk")
+            .arg(sdk.path.canonicalize()?)
+            .arg(&sdk.sha256)
+            .arg(case.frames.to_string());
+    }
     observer.current_dir(child.get_current_dir().context("native child cwd")?);
     for (key, value) in child.get_envs() {
         if let Some(value) = value {
@@ -587,6 +592,7 @@ pub(super) fn read_invocation(
     }
     let record: Record = serde_json::from_slice(&stdout)?;
     record.validate(case, &arm.id, &arm.precision)?;
+    record.validate_sdk(arm)?;
     ensure!(
         record.capture == capture && (capture || record.pcm_sha256.is_none()),
         "timed native work must not capture/hash PCM"
@@ -689,6 +695,8 @@ mod tests {
             },
             teardown: true,
             calls: 1,
+            sdk_sha256: None,
+            frames_created: None,
             capture: false,
             topology: "t".to_owned(),
             stages: "s".to_owned(),
