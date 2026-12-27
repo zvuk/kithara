@@ -629,14 +629,14 @@ fn covers(outer: Rect, inner: Rect) -> bool {
 }
 
 fn surface_quad(quads: &[(Rectangle, Quad, Background)], surface: Rect) -> (Rect, Quad) {
-    quads
+    let (layer, quad, _) = quads
         .iter()
         .find(|(_, quad, background)| {
             Rect::from(quad.bounds) == surface
                 && *background == Background::Color(role(ColorRole::BgPanel).into())
         })
-        .map(|(layer, quad, _)| (Rect::from(*layer), *quad))
-        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"))
+        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"));
+    (Rect::from(*layer), *quad)
 }
 
 fn assert_immediate_draws(holds: Holds, surface: Rect, shadow_fits_window: bool) {
@@ -1030,11 +1030,11 @@ fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     )
     .quads();
     let filled_with = |role_: ColorRole| {
-        quads
+        let (_, quad, _) = quads
             .iter()
             .find(|(_, _, background)| *background == Background::Color(role(role_).into()))
-            .map(|(_, quad, _)| Rect::from(quad.bounds))
-            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"))
+            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"));
+        Rect::from(quad.bounds)
     };
     let immediate = [
         filled_with(ColorRole::Danger),

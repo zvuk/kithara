@@ -189,10 +189,9 @@ where
         } else if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.modifiers = Modifiers::default();
             self.drag = DragSession::default();
+            let cancel = Input::Pointer(PointerInput::cancel_every());
             for engine in &self.engines {
-                engine
-                    .item
-                    .route(Input::Pointer(PointerInput::cancel_every()), None);
+                engine.item.route(cancel, None);
             }
         }
         let dismiss = matches!(
@@ -203,12 +202,13 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
+        let key = matches!(event, TextEvent::Keyboard(_)).then(|| event.clone());
         let mut handled = if kept {
             Handled::No
         } else {
-            self.root.handle_text_event(event.clone())
+            self.root.handle_text_event(event)
         };
-        if handled == Handled::No && self.offer_rack(&event) {
+        if handled == Handled::No && key.as_ref().is_some_and(|key| self.offer_rack(key)) {
             handled = Handled::Yes;
         }
         self.sync_popovers();
@@ -941,17 +941,13 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     fn sync_outlines(&mut self) {
-        let moved: Vec<WidgetId> = self
-            .engines
-            .iter()
-            .filter(|engine| engine.item.take_moved_outline())
-            .map(|engine| engine.item.owner())
-            .collect();
-        for owner in moved {
-            self.root.edit_widget(owner, |mut owner| {
-                owner.ctx.request_render();
-                owner.ctx.request_accessibility_update();
-            });
+        for Within { item, .. } in &self.engines {
+            if item.take_moved_outline() {
+                self.root.edit_widget(item.owner(), |mut owner| {
+                    owner.ctx.request_render();
+                    owner.ctx.request_accessibility_update();
+                });
+            }
         }
     }
 

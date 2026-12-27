@@ -7,7 +7,7 @@ use kithara_platform::time::Instant;
 use masonry::{
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
-    ui_events::pointer::PointerInfo,
+    ui_events::pointer::{PointerInfo, PointerType},
 };
 use num_traits::cast::AsPrimitive;
 
@@ -190,12 +190,10 @@ impl HostedEngine {
 
     fn activation(&self) -> Option<&str> {
         let target = &self.targets.first()?.item;
-        match &target.plan {
-            HostedControlPlan::Activation { path, .. } if target.stood.node == self.owner => {
-                Some(path)
-            }
-            _ => None,
-        }
+        let HostedControlPlan::Activation { path, .. } = &target.plan else {
+            return None;
+        };
+        (target.stood.node == self.owner).then_some(path)
     }
 
     fn all(&self) -> impl Iterator<Item = &EngineTarget> {
@@ -559,7 +557,7 @@ pub(super) fn cancel() -> PointerEvent {
     PointerEvent::Cancel(PointerInfo {
         pointer_id: None,
         persistent_device_id: None,
-        pointer_type: Default::default(),
+        pointer_type: PointerType::Unknown,
     })
 }
 

@@ -105,7 +105,7 @@ fn pointer_info(id: Option<MasonryPointerId>) -> PointerInfo {
     PointerInfo {
         pointer_id: id,
         persistent_device_id: None,
-        pointer_type: if id.is_some_and(|id| id.is_primary_pointer()) {
+        pointer_type: if id.is_some_and(MasonryPointerId::is_primary_pointer) {
             PointerType::Mouse
         } else {
             PointerType::Unknown

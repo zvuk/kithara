@@ -65,7 +65,7 @@ impl<'a, A: App> Immediate<'a, A> {
             Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
         ]
         .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
@@ -250,7 +250,7 @@ impl<'a, A: App> Immediate<'a, A> {
         ]
         .into_iter()
         .take(if release { 2 } else { 1 })
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
@@ -352,7 +352,7 @@ impl<'a, A: App> Immediate<'a, A> {
             Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
         ]
         .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
+        .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
     pub(crate) fn release_at(&mut self, at: Pt) -> bool {

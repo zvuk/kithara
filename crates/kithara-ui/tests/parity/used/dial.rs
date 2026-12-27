@@ -469,12 +469,11 @@ fn a_disabled_dial_writes_nothing() {
 #[case::clipped(Some("45.0"), &[Press, Release, UP], 0)]
 fn keyboard_ring(#[case] height: Option<&str>, #[case] acts: &[Act], #[case] expected: usize) {
     for module in MODULES {
-        let doc = if let Some(window) = height {
-            let frame = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Scroll(id: "list", size: (w: Fill, h: Fixed({window})), child: Column(gap: 0.0, pad: 10.0, children: [ Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(40.0)), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")), ])), ])"#;
-            documents(module, &frame.replace("{window}", window))
-        } else {
-            dial(module, r#"disabled: Model(id: "fixture.disabled")"#)
-        };
+        let frame = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Scroll(id: "list", size: (w: Fill, h: Fixed({window})), child: Column(gap: 0.0, pad: 10.0, children: [ Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(40.0)), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")), ])), ])"#;
+        let doc = height.map_or_else(
+            || dial(module, r#"disabled: Model(id: "fixture.disabled")"#),
+            |h| documents(module, &frame.replace("{window}", h)),
+        );
         assert_eq!(rings(&doc, DIAL, acts), [expected; 2], "{module}");
     }
 }

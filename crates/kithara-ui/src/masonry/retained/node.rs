@@ -71,7 +71,7 @@ pub(crate) struct ButtonAccess {
 pub(crate) struct Node {
     pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
-    button: Option<ButtonAccess>,
+    pub(crate) button: Option<ButtonAccess>,
     round: FrameCorners,
     layout: NodeLayout,
     background: Option<Rgba>,
@@ -135,6 +135,10 @@ impl Node {
         }
     }
 
+    fn bubbles_press(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.bubbles_press())
+    }
+
     fn carry_spot(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.spot
             .as_mut()
@@ -165,19 +169,16 @@ impl Node {
         let Some(engine) = &self.engine else {
             return false;
         };
-        let routed = match input {
-            Input::Pointer(pointer) => {
-                let routed = engine.route(input, pointer.at);
-                if routed.focused {
-                    ctx.request_focus();
-                }
-                routed
+        let routed = if let Input::Pointer(pointer) = input {
+            let routed = engine.route(input, pointer.at);
+            if routed.focused {
+                ctx.request_focus();
             }
-            _ => {
-                let routed = engine.route(input, None);
-                sync_ime_area(ctx, engine);
-                routed
-            }
+            routed
+        } else {
+            let routed = engine.route(input, None);
+            sync_ime_area(ctx, engine);
+            routed
         };
         let outcome = routed.outcome;
         let captured = outcome.is_captured();
@@ -304,13 +305,8 @@ impl Node {
             .inverse()
             .transform_rect_bbox(area)
             .inflate(reach, reach);
-        paint_node_frame(
-            draw_rect(area),
-            Some((FrameSides::default(), color, consts::FOCUS_WIDTH)),
-            FrameCorners::EMPTY,
-            0.0,
-            list,
-        );
+        let frame = (FrameSides::default(), color, consts::FOCUS_WIDTH);
+        paint_node_frame(draw_rect(area), Some(frame), FrameCorners::EMPTY, 0.0, list);
     }
 
     fn pointer_input(
@@ -610,10 +606,6 @@ impl Node {
         moved
     }
 
-    pub(crate) fn set_button(&mut self, button: ButtonAccess) {
-        self.button = Some(button);
-    }
-
     pub(crate) fn set_detent(&mut self, detent: Detent) {
         self.detent = Some(detent);
     }
@@ -679,10 +671,7 @@ impl Widget for Node {
     fn accepts_pointer_interaction(&self) -> bool {
         self.pointer_target
             || self.primary.is_some()
-            || self
-                .engine
-                .as_ref()
-                .is_some_and(|engine| engine.bubbles_press())
+            || self.bubbles_press()
             || self.detent.is_some()
             || self.spot.as_ref().is_some_and(Spot::grips)
             || self.layout.accepts_input()
@@ -869,10 +858,7 @@ impl Widget for Node {
             return;
         }
         if matches!(event, PointerEvent::Down(_))
-            && self
-                .engine
-                .as_ref()
-                .is_some_and(|engine| engine.bubbles_press())
+            && self.bubbles_press()
             && self.engine_input(ctx, input)
         {
             return;

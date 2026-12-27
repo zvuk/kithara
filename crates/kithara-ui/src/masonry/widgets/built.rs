@@ -17,7 +17,10 @@ use crate::{
     backends::affine,
     draw::{Pt, Rgba, Transform},
     expand::{Binding, ButtonSpec, ColorSpec, HintSpec},
-    hosts::{hosted::HostedControlPlan, solve},
+    hosts::{
+        hosted::HostedControlPlan::{self, Activation, Crossing, Knob, Native},
+        solve,
+    },
     ids::InternId,
     layout::{FrameCorners, FrameSides},
     masonry::{
@@ -386,7 +389,7 @@ pub(crate) struct NodeBox {
     floats: Cell<bool>,
     /// The viewports the node stands in, each with the width of its rails. A
     /// viewport hides what is outside its box and under its rails.
-    viewports: RefCell<Vec<(Rc<Cell<MasonryRect>>, f64)>>,
+    viewports: RefCell<Vec<ViewportClip>>,
 }
 
 impl NodeBox {
@@ -415,6 +418,7 @@ impl NodeBox {
     }
 }
 
+type ViewportClip = (Rc<Cell<MasonryRect>>, f64);
 pub(crate) type LayerParts = (
     NewWidget<Node>,
     solve::Size<solve::Length>,
@@ -465,20 +469,14 @@ impl<Action> MasonryNode<Action> {
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
     ) -> &mut Enclosing {
-        self.widget.widget.pointer_target |= !matches!(
-            plan,
-            HostedControlPlan::Native { .. } | HostedControlPlan::Crossing { .. }
-        );
+        self.widget.widget.pointer_target |= !matches!(plan, Native { .. } | Crossing { .. });
         let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
-        if let HostedControlPlan::Activation { path, .. } = &target.plan {
-            for child in targets.iter_mut().filter(|child| {
-                matches!(
-                    child.item.plan,
-                    HostedControlPlan::Native { .. } | HostedControlPlan::Knob(_)
-                )
-            }) {
-                child.item.parent.get_or_insert_with(|| path.clone());
+        if let Activation { path, .. } = &target.plan {
+            for child in targets.iter_mut() {
+                if matches!(child.item.plan, Native { .. } | Knob(_)) {
+                    child.item.parent.get_or_insert_with(|| path.clone());
+                }
             }
         }
         let index = if prepend { 0 } else { targets.len() };
@@ -584,7 +582,7 @@ impl<Action> MasonryNode<Action> {
         node.set_hint(ctx.hint(hint).map(str::to_owned));
         let pressed = button.and_then(|button| button.active.as_ref());
         if let Some(button) = button {
-            node.set_button(ButtonAccess {
+            node.button = Some(ButtonAccess {
                 name: ctx.ui.resolve(button.name).to_owned(),
                 pressed: pressed.map(|flag| ctx.flag(Some(flag))),
             });
