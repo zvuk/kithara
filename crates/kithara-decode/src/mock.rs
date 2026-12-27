@@ -5,80 +5,53 @@ pub use crate::traits::DecoderMock;
 
 pub type Key<T> = VecKey<Sample<T>, 8>;
 
-#[derive(Pool)]
-pub struct TypedPools {
-    bytes: PoolSlot<u8>,
-    f32: PoolSlot<Key<f32>>,
-    f64: PoolSlot<Key<f64>>,
-    i8: PoolSlot<Key<i8>>,
-    i16: PoolSlot<Key<i16>>,
-    i24: PoolSlot<Key<I24>>,
-    i32: PoolSlot<Key<i32>>,
-    i64: PoolSlot<Key<i64>>,
-    u8: PoolSlot<Key<u8>>,
-    u16: PoolSlot<Key<u16>>,
-    u24: PoolSlot<Key<U24>>,
-    u32: PoolSlot<Key<u32>>,
-    u64: PoolSlot<Key<u64>>,
+macro_rules! typed_pools {
+    ($($slot:ident: $ty:ty),+) => {
+        #[derive(Pool)]
+        pub struct TypedPools {
+            bytes: PoolSlot<u8>,
+            $($slot: PoolSlot<Key<$ty>>),+
+        }
+
+        #[must_use]
+        pub fn typed_pools() -> PoolRegion<TypedPools> {
+            let config = PoolConfig::builder().max_buffers(64).build();
+            TypedPools::builder(OverallBudget(8 * 1024 * 1024))
+                .bytes(config)$(.$slot(config))+
+                .build().expect("typed pools")
+        }
+    };
 }
 
-/// # Panics
-/// Panics if the fixture pool configuration is invalid.
-#[must_use]
-pub fn typed_pools() -> PoolRegion<TypedPools> {
-    let config = PoolConfig::builder().max_buffers(64).build();
-    TypedPools::builder(OverallBudget(8 * 1024 * 1024))
-        .bytes(config)
-        .f32(config)
-        .f64(config)
-        .i8(config)
-        .i16(config)
-        .i24(config)
-        .i32(config)
-        .i64(config)
-        .u8(config)
-        .u16(config)
-        .u24(config)
-        .u32(config)
-        .u64(config)
-        .build()
-        .expect("typed pools")
-}
+typed_pools!(f32: f32, f64: f64, i8: i8, i16: i16, i24: I24, i32: i32,
+    i64: i64, u8: u8, u16: u16, u24: U24, u32: u32, u64: u64);
 
 #[cfg(feature = "symphonia")]
-pub use symphonia_core::{
-    audio::{ChannelLabel, Channels, Position},
-    codecs::audio::{AudioCodecParameters, well_known},
-};
-
-/// Decode one PCM packet in canonical channel order.
 /// # Errors
-/// Returns a decoder or packet geometry error.
-#[cfg(feature = "symphonia")]
-pub fn pcm_chunk<T: kithara_signal::SampleRepr>(
-    params: &AudioCodecParameters,
-    data: &[u8],
-    meta: kithara_signal::AudioChunkInfo,
-    mut samples: kithara_bufpool::PooledVec<Sample<T>, 8>,
-) -> crate::DecodeResult<kithara_signal::Chunk<T>> {
-    use crate::{
-        codec::FrameCodec,
-        demuxer::{Frame, PacketMetadata},
-        symphonia::TypedDecoder,
+/// Returns a decode or geometry error for the supplied right-first packet.
+pub fn reversed_stereo(
+    mut meta: kithara_signal::AudioChunkInfo,
+    codes: [i32; 6],
+) -> crate::DecodeResult<kithara_signal::Chunk<i32>> {
+    use symphonia_core::{
+        audio::{ChannelLabel::Positioned, Channels, Position},
+        codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_PCM_S32LE},
     };
 
-    let mut decoder = TypedDecoder::<T>::new(params, crate::Admission::Exact)?;
-    if decoder.spec() != meta.spec {
-        return Err(crate::DecodeError::InvalidData {
-            detail: "PCM packet differs from the declared format",
-        });
-    }
+    use crate::{Admission, codec::FrameCodec, demuxer::Frame, symphonia::TypedDecoder};
+
+    let mut params = AudioCodecParameters::new();
+    params.for_codec(CODEC_ID_PCM_S32LE).with_sample_rate(meta.spec.sample_rate.get())
+        .with_channels(Channels::Custom(Box::new([
+            Positioned(Position::FRONT_RIGHT), Positioned(Position::FRONT_LEFT),
+        ])));
+    let mut codec = TypedDecoder::<i32>::new(&params, Admission::Exact, None)?;
+    let mut samples = typed_pools().get::<Key<i32>>();
     let frame = Frame {
-        data,
-        pts: meta.timestamp,
-        duration: meta.end_timestamp.saturating_sub(meta.timestamp),
-        packet_desc: &[],
+        data: &codes.map(i32::to_le_bytes).concat(), packet_desc: &[],
+        pts: meta.timestamp, duration: meta.end_timestamp - meta.timestamp,
     };
-    decoder.decode_frame(frame, PacketMetadata::default(), &mut samples)?;
+    codec.decode_frame(frame, Default::default(), &mut samples)?;
+    meta.spec = codec.spec();
     Ok(kithara_signal::Chunk::new(meta, samples)?)
 }

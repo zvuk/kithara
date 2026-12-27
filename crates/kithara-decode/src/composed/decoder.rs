@@ -449,7 +449,7 @@ where
         Ok(Some(DecoderChunkOutcome::Chunk(Box::new(chunk))))
     }
 
-    fn duration(&self) -> Option<crate::DecoderDuration> {
+    pub(super) fn duration(&self) -> Option<crate::DecoderDuration> {
         match self.demuxer.duration()? {
             crate::DecoderDuration::MediaEnd(end) => {
                 let (previous, resolved) = self.edit_projection()?;
@@ -476,7 +476,7 @@ where
         ) || matches!(self.output, Some(Err(_)))
     }
 
-    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
+    pub(super) fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
         match self.origin {
             PcmOriginState::Captured(origin) => Some(origin),
             PcmOriginState::Observing(_) | PcmOriginState::Sealed => None,

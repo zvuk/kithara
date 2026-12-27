@@ -2,15 +2,16 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion, VecKey};
 use kithara_decode::{
-    Admission, DecoderChunkOutcome, DecoderInput, DecoderSeekOutcome, TypedStream,
+    Admission, DecoderChunkOutcome as Output, DecoderInput, DecoderSeekOutcome as Seek,
+    GaplessMode::MediaOnly, TypedStream,
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{Chunk, Sample, SampleRepr};
-use kithara_stream::{PlayheadState, PlayheadWrite, ReaderControl};
+use kithara_stream::{PendingReason, PlayheadState, PlayheadWrite, ReaderControl};
 
 use crate::{
     Audio, AudioReadError, AudioSource, DecodeError, Fetch, SeekOutcome, SourceDiscontinuity,
-    TrackFailureKind, TrackStep, WaitingReason, map_decode_error_kind,
+    TrackFailureKind, TrackStep, WaitingReason, map_decode_error_kind, pipeline::gapless,
 };
 
 struct Native<T: SampleRepr, S>
@@ -45,17 +46,13 @@ where
         let spec = stream.spec();
         let format = stream.format();
         let playhead: Arc<dyn PlayheadWrite> = Arc::new(PlayheadState::new());
-        let source = Native {
-            stream,
-            playhead: playhead.clone(),
-            pending: None,
-        };
+        let source = Native::new(stream, playhead.clone());
         let mut audio = Self::from_source(source, spec, playhead, abr, cancel);
         audio.native = Some((admission, format));
         Ok(audio)
     }
 
-    /// Replace the encoded input at a variant boundary. Keep the original admission policy.
+    /// Replace the encoded input under the original admission policy.
     /// # Errors
     /// An incompatible variant ends delivery before any new PCM can advance the cursor.
     pub fn switch_variant<S>(
@@ -68,6 +65,7 @@ where
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
     {
+        self.discard_stale();
         let Some((admission, _)) = self.native.filter(|_| self.failure.is_none()) else {
             return Err(DecodeError::InvalidData { detail: "no active typed decoder" }.into());
         };
@@ -81,11 +79,8 @@ where
                 self.release_seek_lock();
             })?;
         self.native = Some((admission, stream.format()));
-        self.source = Box::new(Native {
-            stream,
-            playhead: self.playhead.clone(),
-            pending: None,
-        });
+        self.cursor.set_spec(stream.spec());
+        self.source = Box::new(Native::new(stream, self.playhead.clone()));
         self.seek_controlled(target, false)
     }
 }
@@ -93,23 +88,20 @@ where
 impl<T: SampleRepr, S> Native<T, S>
 where
     Sample<T>: Send,
+    S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>>,
 {
-    fn settle(&mut self, target: Duration, outcome: DecoderSeekOutcome) -> SeekOutcome {
-        self.pending = None;
-        match outcome {
-            DecoderSeekOutcome::Pending(reason) => {
-                self.pending = Some(target);
-                SeekOutcome::Pending { target, reason }
-            }
-            DecoderSeekOutcome::Landed { landed_at, .. } => {
-                self.playhead.set_position(landed_at);
-                SeekOutcome::Landed { target, landed_at }
-            }
-            DecoderSeekOutcome::PastEof { duration } => {
-                self.playhead.set_position(duration);
-                SeekOutcome::PastEof { target, duration }
-            }
-        }
+    fn new(stream: TypedStream<T, S>, playhead: Arc<dyn PlayheadWrite>) -> Self {
+        let source = Self { stream, playhead, pending: None };
+        source.publish_duration();
+        source
+    }
+
+    fn publish_duration(&self) {
+        let stream = &self.stream;
+        let origin = gapless::visible_origin(stream.raw_origin(), stream.profile(), MediaOnly);
+        self.playhead.set_duration(gapless::visible_duration(
+            stream.duration(), stream.profile(), MediaOnly, origin, stream.media_origin(),
+        ));
     }
 }
 
@@ -131,30 +123,64 @@ where
 
     fn set_host_sample_rate(&mut self, _: NonZeroU32) {}
 
+    fn media_origin(&self) -> Option<Duration> {
+        self.stream.media_origin()
+    }
+
+    fn visible_origin(&self) -> Option<Duration> {
+        gapless::visible_origin(self.stream.raw_origin(), self.stream.profile(), MediaOnly)
+    }
+
+    fn media_end(&self) -> Option<Duration> {
+        gapless::media_end(
+            self.stream.duration(), self.stream.profile(), MediaOnly, self.playhead.duration(),
+            self.visible_origin(), self.media_origin(), None,
+        )
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
-        let outcome = self.stream.seek(target)?;
-        Ok(self.settle(target, outcome))
+        let end = self.visible_origin().and_then(|v| v.checked_add(self.playhead.duration()?));
+        self.pending = None;
+        Ok(match self.stream.seek(target, end) {
+            Err(DecodeError::Interrupted) | Ok(Seek::Pending(PendingReason::SessionRetired)) => {
+                return Err(AudioReadError::Stream {
+                    what: "seek decoded source",
+                    source: crate::FailureSource::ProducerAfterSeek { failure: TrackFailureKind::SourceCancelled },
+                });
+            }
+            Err(error) => return Err(error.into()),
+            Ok(Seek::Pending(reason)) => {
+                self.pending = Some(target);
+                SeekOutcome::Pending { target, reason }
+            }
+            Ok(Seek::Landed { landed_at, .. }) => {
+                self.playhead.set_position(landed_at);
+                SeekOutcome::Landed { target, landed_at }
+            }
+            Ok(Seek::PastEof { duration }) => {
+                self.playhead.set_position(duration);
+                SeekOutcome::PastEof { target, duration }
+            }
+        })
     }
 
     fn step_track(&mut self) -> TrackStep<Self::Chunk> {
-        let failed = |error| TrackStep::Failed(TrackFailureKind::Decode {
-            kind: map_decode_error_kind(&error),
-        });
         if let Some(target) = self.pending {
-            match self.stream.prepare_seek() {
-                Ok(Some(outcome)) => {
-                    self.settle(target, outcome);
-                }
-                Ok(None) => return TrackStep::Blocked(WaitingReason::OperationPending),
-                Err(error) => return failed(error),
+            match self.seek(target) {
+                Ok(SeekOutcome::Pending { .. }) => return TrackStep::Blocked(WaitingReason::OperationPending),
+                Err(error) => return TrackStep::Failed(TrackFailureKind::from(&error)),
+                Ok(_) => {}
             }
         }
-        match self.stream.next_chunk() {
-            Ok(DecoderChunkOutcome::Chunk(chunk)) => TrackStep::Produced(Fetch::data(*chunk)),
-            Ok(DecoderChunkOutcome::Pending(_)) => TrackStep::Blocked(WaitingReason::Waiting),
-            Ok(DecoderChunkOutcome::Advanced) => TrackStep::StateChanged,
-            Ok(DecoderChunkOutcome::Eof) => TrackStep::Eof,
-            Err(error) => failed(error),
+        self.stream.prepare();
+        self.publish_duration();
+        match self.stream.next_chunk(self.visible_origin(), self.media_end()) {
+            Ok(Output::Chunk(chunk)) => TrackStep::Produced(Fetch::data(*chunk)),
+            Ok(Output::Pending(_)) => TrackStep::Blocked(WaitingReason::Waiting),
+            Ok(Output::Advanced) => TrackStep::StateChanged,
+            Ok(Output::Eof) => TrackStep::Eof,
+            Err(DecodeError::Interrupted) => TrackStep::Failed(TrackFailureKind::SourceCancelled),
+            Err(error) => TrackStep::Failed(TrackFailureKind::Decode { kind: map_decode_error_kind(&error) }),
         }
     }
 }

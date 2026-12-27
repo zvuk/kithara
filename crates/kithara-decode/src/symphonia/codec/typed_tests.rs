@@ -33,7 +33,7 @@ fn packet(data: &[u8]) -> Frame<'_> {
 #[kithara::test]
 fn native_pcm16_checks_framing_and_preserves_codes() {
     let mut decoder =
-        TypedDecoder::<i16>::new(&params(CODEC_ID_PCM_S16LE), Admission::Exact).unwrap();
+        TypedDecoder::<i16>::new(&params(CODEC_ID_PCM_S16LE), Admission::Exact, None).unwrap();
     let codes = [i16::MIN, -1, 0, i16::MAX];
     let bytes = codes.map(i16::to_le_bytes).concat();
     let frame = packet(&bytes);
@@ -52,10 +52,10 @@ fn precision_and_geometry_come_from_the_decoder() {
     let mut flac = params(CODEC_ID_FLAC);
     let data = kithara_test_fixtures::assets::flac_unknown_length_saw_6s().bytes();
     flac.with_extra_data(Box::from(&data[8..42]));
-    let decoder = TypedDecoder::<i32>::new(&flac, Admission::Exact).unwrap();
+    let decoder = TypedDecoder::<i32>::new(&flac, Admission::Exact, None).unwrap();
     let bits = ((u16::from_be_bytes([data[20], data[21]]) >> 4) & 31) + 1;
     assert_eq!(decoder.format.significant_bits, Some(bits));
-    let mp3 = TypedDecoder::<f32>::new(&params(CODEC_ID_MP3), Admission::Exact).unwrap();
+    let mp3 = TypedDecoder::<f32>::new(&params(CODEC_ID_MP3), Admission::Exact, None).unwrap();
     assert_eq!(mp3.spec().sample_rate.get(), 48_000);
     assert_eq!(mp3.format.significant_bits, None);
 }
@@ -68,7 +68,7 @@ fn integer_and_float_entries_require_matching_native_types() {
         TypedPools: HasPool<Key<T>>,
     {
         let input = params(id);
-        let mut decoder = TypedDecoder::<T>::new(&input, Admission::Exact).unwrap();
+        let mut decoder = TypedDecoder::<T>::new(&input, Admission::Exact, None).unwrap();
         let data = [1; 16];
         let frame = packet(&data[..usize::from(T::BIT_DEPTH / 4)]);
         let mut out = typed_pools().get::<Key<T>>();
@@ -76,7 +76,7 @@ fn integer_and_float_entries_require_matching_native_types() {
         assert_eq!((decoded.frames, out.len()), (1, 2));
         assert_eq!(decoder.format.native_domain, T::DOMAIN);
         assert_eq!(decoder.format.significant_bits, Some(T::BIT_DEPTH));
-        assert!(TypedDecoder::<i64>::new(&input, Admission::WidenFloat).is_err());
+        assert!(TypedDecoder::<i64>::new(&input, Admission::WidenFloat, None).is_err());
     }
     check::<i8>(CODEC_ID_PCM_S8);
     check::<i16>(CODEC_ID_PCM_S16LE);
@@ -90,53 +90,48 @@ fn integer_and_float_entries_require_matching_native_types() {
     check::<f64>(CODEC_ID_PCM_F64LE);
     let mut padded = params(CODEC_ID_PCM_S32LE);
     padded.with_bits_per_sample(32).with_bits_per_coded_sample(20);
-    let decoder = TypedDecoder::<i32>::new(&padded, Admission::Exact).unwrap();
+    let decoder = TypedDecoder::<i32>::new(&padded, Admission::Exact, None).unwrap();
     assert_eq!(decoder.format.significant_bits, Some(20));
 }
 
-#[kithara::test(cfg(all(not(target_arch = "wasm32"), feature = "fdk-aac")))]
-fn fdk_drains_each_input_interval_once() {
-    use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
-    use symphonia_core::codecs::audio::well_known::CODEC_ID_AAC;
+#[kithara::test(cfg(all(not(target_arch = "wasm32"), any(feature = "fdk-aac", feature = "opus"))))]
+#[kithara::hang_watchdog]
+fn native_lossy_packets_follow_the_container_clock_through_drain() {
+    use kithara_stream::ReaderControl;
+    use kithara_test_fixtures::assets;
+    use symphonia_core::codecs::audio::well_known as ids;
 
-    use crate::{fmp4::parsing::{parse_init, parse_segment_frames}, test_pools::pools};
+    use crate::{DecoderChunkOutcome as Output, TypedStream};
 
-    let init = parse_init(&aac_init(), &pools()).unwrap();
-    let data = aac_segment();
-    let packets = parse_segment_frames(&init, &data).unwrap();
-    let mut params = params(CODEC_ID_AAC);
-    params.with_bits_per_sample(16).with_extra_data(init.config.as_ref().into());
-    let mut decoder = TypedDecoder::<i16>::new(&params, Admission::Exact).unwrap();
-    assert_eq!(decoder.format.codec, CODEC_ID_AAC);
-    assert_eq!(decoder.format.significant_bits, None);
-    let mut out = typed_pools().get::<Key<i16>>();
-    let mut total = 0;
-    let block = decoder.codec.decoder.codec_params().max_frames_per_packet.unwrap();
-    for index in 0..16 {
-        let duration = decoder.spec().duration_for(block).unwrap();
-        let data = if index < 8 {
-            let packet = &packets[index];
-            &data[packet.offset..packet.offset + packet.size]
-        } else {
-            &[]
-        };
-        let pts = decoder.spec().duration_for(u64::try_from(index).unwrap() * block).unwrap();
-        let frame = Frame { data, pts, duration, packet_desc: &[] };
-        let mut packet = decoder.decode_frame(frame, PacketMetadata::default(), &mut out).unwrap();
+    for (bytes, head, codec) in [
+        #[cfg(feature = "fdk-aac")]
+        (assets::signal_profile_m4a_aac_44100_2ch().bytes(), 1024, ids::CODEC_ID_AAC),
+        #[cfg(feature = "opus")]
+        (assets::signal_profile_opus_libopus_48000_2ch().bytes(), 312, ids::CODEC_ID_OPUS),
+    ] {
+        let mut stream = TypedStream::<i16, _>::open(
+            std::io::Cursor::new(bytes), typed_pools(), Admission::Exact, None, 0, ReaderControl::new(None),
+        ).unwrap();
+        let spec = stream.spec();
+        let visible = spec.duration_for(head).unwrap();
+        assert_eq!(stream.profile().gapless().unwrap().leading_frames, head);
+        assert_eq!(stream.media_origin(), Some(visible));
+        assert_eq!(stream.format().codec, codec);
+        assert_eq!(stream.format().significant_bits, None);
+        let mut frame = head;
         loop {
-            if packet.frames > 0 {
-                let expected = decoder.spec().duration_for(total).unwrap();
-                assert_eq!(decoder.decoded_pts(), Some(expected));
-                total += u64::from(packet.frames);
+            hang_tick!();
+            stream.prepare();
+            match stream.next_chunk(Some(visible), Some(Duration::from_secs(6))).unwrap() {
+                Output::Chunk(chunk) => {
+                    hang_reset!();
+                    assert_eq!(spec.frame_at(chunk.meta().timestamp).unwrap(), frame);
+                    frame += u64::from(chunk.meta().frames);
+                }
+                Output::Eof => break,
+                _ => kithara_platform::thread::yield_runnable(),
             }
-            if !decoder.has_output() {
-                break;
-            }
-            packet = decoder.take_output(&mut out).unwrap();
         }
-        if data.is_empty() && packet.frames == 0 {
-            break;
-        }
+        assert_eq!(frame - head, 6 * u64::from(spec.sample_rate.get()));
     }
-    assert_eq!(total, block * 8);
 }

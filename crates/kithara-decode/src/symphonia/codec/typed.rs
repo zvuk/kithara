@@ -62,7 +62,11 @@ fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, 
 }
 
 impl<T: SampleRepr> TypedDecoder<T> {
-    pub(crate) fn new(params: &AudioCodecParameters, admission: Admission) -> DecodeResult<Self> {
+    pub(crate) fn new(
+        params: &AudioCodecParameters,
+        admission: Admission,
+        declared: Option<crate::gapless::DeclaredGapless>,
+    ) -> DecodeResult<Self> {
         let decoder = Self::open(params)?;
         let params = decoder.codec_params();
         let decoded = decoder.last_decoded();
@@ -95,7 +99,7 @@ impl<T: SampleRepr> TypedDecoder<T> {
             }
         };
         Ok(Self {
-            codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin))?,
+            codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin), declared)?,
             format: PcmFormat {
                 codec,
                 native_domain,
@@ -164,7 +168,10 @@ impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
 
     fn prepare_output(&self, out: &mut PooledVec<Sample<T>, 8>) -> DecodeResult<()> {
         out.clear();
-        out.try_reserve(self.codec.output_samples()?)?;
+        if let Some(frames) = self.codec.decoder.codec_params().max_frames_per_packet {
+            let count = kithara_signal::FrameCount::new(usize::try_from(frames)?);
+            out.try_reserve(self.spec().sample_count(count)?.get())?;
+        }
         Ok(())
     }
 
@@ -183,6 +190,7 @@ impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
             fn needs_eof_drain(&self, rate: u32) -> bool;
             fn priming(&self, codec: AudioCodec) -> CodecPriming;
             fn spec(&self) -> AudioSpec;
+            fn track_info(&self) -> crate::DecoderTrackInfo;
         }
     }
 }

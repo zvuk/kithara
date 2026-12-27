@@ -526,58 +526,31 @@ impl AndroidPcm16Decoder {
         pts: Duration,
         out: &mut PooledVec<Sample<i16>, 8>,
     ) -> DecodeResult<u32> {
-        let result = self.0.decode_into(
-            crate::demuxer::Frame {
-                data,
-                packet_desc: &[],
-                pts,
-                duration: Duration::ZERO,
-            },
-            crate::demuxer::PacketMetadata::default(),
-            out,
-        );
-        match result {
-            Ok(packet) if out.len().is_multiple_of(usize::from(self.0.spec.channels())) => {
-                Ok(packet.frames)
-            }
-            Ok(_) => {
-                out.clear();
-                Err(DecodeError::InvalidData {
-                    detail: "incomplete MediaCodec PCM16 frame",
-                })
-            }
-            Err(error) => {
-                out.clear();
-                Err(error)
-            }
+        let frame = crate::demuxer::Frame {
+            data, packet_desc: &[], pts, duration: Duration::ZERO,
+        };
+        let packet = self.0.decode_into(frame, Default::default(), out).inspect_err(|_| out.clear())?;
+        if !out.len().is_multiple_of(usize::from(self.0.spec.channels())) {
+            out.clear();
+            return Err(DecodeError::InvalidData { detail: "incomplete MediaCodec PCM16 frame" });
         }
+        Ok(packet.frames)
     }
 
-    #[must_use]
-    pub fn spec(&self) -> AudioSpec {
-        self.0.spec()
-    }
-
-    #[must_use]
-    pub fn decoded_pts(&self) -> Duration {
-        self.0.decoded_pts
-    }
-
-    #[must_use]
-    pub fn codec(&self) -> AudioCodec {
-        self.0.input_codec
-    }
-
-    #[must_use]
-    pub fn finished(&self) -> bool {
-        matches!(self.0.drain, DrainState::Finished)
-    }
-
-    /// Discard pending output after a seek.
-    /// # Errors
-    /// Returns a MediaCodec flush or format failure.
-    pub fn reset(&mut self) -> DecodeResult<()> {
-        self.0.flush()
+    delegate::delegate! {
+        to self.0 {
+            pub fn spec(&self) -> AudioSpec;
+            #[expr(self.0.decoded_pts)]
+            pub fn decoded_pts(&self) -> Duration;
+            #[expr(self.0.input_codec)]
+            pub fn codec(&self) -> AudioCodec;
+            #[expr(matches!(self.0.drain, DrainState::Finished))]
+            pub fn finished(&self) -> bool;
+            /// # Errors
+            /// Returns a MediaCodec flush or format failure.
+            #[call(flush)]
+            pub fn reset(&mut self) -> DecodeResult<()>;
+        }
     }
 }
 
@@ -607,23 +580,16 @@ impl AndroidOutput for PooledVec<Sample<i16>, 8> {
                 detail: "MediaCodec did not deliver native PCM16",
             });
         }
-        let chunks = pcm16_chunks(bytes)?;
+        let (chunks, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(DecodeError::InvalidData { detail: "odd PCM16 byte count" });
+        }
         self.try_reserve(chunks.len())?;
         for &pair in chunks {
             self.try_push(Sample::new(i16::from_le_bytes(pair)).map_err(DecodeError::backend)?)?;
         }
         Ok(())
     }
-}
-
-fn pcm16_chunks(bytes: &[u8]) -> DecodeResult<&[[u8; 2]]> {
-    let (chunks, remainder) = bytes.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return Err(DecodeError::InvalidData {
-            detail: "PCM16 input has an odd byte count",
-        });
-    }
-    Ok(chunks)
 }
 
 fn append_pcm16(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {

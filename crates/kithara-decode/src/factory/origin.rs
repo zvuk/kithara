@@ -11,7 +11,7 @@ use crate::traits::BoxedSource;
 /// Stays armed until the open commits. The wrapped source seeks back to the
 /// contract origin on drop while the hold is armed, including after a backend
 /// has taken the source.
-pub(super) struct OriginHold {
+pub(crate) struct OriginHold {
     armed: Option<Arc<AtomicBool>>,
     control: Option<ReaderControl>,
 }
@@ -29,7 +29,7 @@ impl OriginHold {
         self.armed.clone()
     }
 
-    pub(super) fn commit(self) {
+    pub(crate) fn commit(self) {
         if let Some(armed) = &self.armed {
             armed.store(false, Ordering::Release);
         }

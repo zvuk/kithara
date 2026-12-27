@@ -7,7 +7,7 @@ use kithara_signal::{
 };
 
 use super::normalize_geometry;
-use crate::{AudioSource, DecodeResult};
+use crate::{AudioSource, DecodeErrorKind, DecodeResult, TrackFailureKind};
 
 /// Bind the reader element and the chunk that owns its frame interval.
 pub trait ReadChunk: Sized + Send + 'static {
@@ -17,7 +17,7 @@ pub trait ReadChunk: Sized + Send + 'static {
 
     /// # Errors
     /// Rejects a format change within the current source revision.
-    fn stale(&self, _source: &dyn AudioSource<Chunk = Self>) -> DecodeResult<bool> {
+    fn stale(&self, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
         Ok(false)
     }
 
@@ -87,7 +87,7 @@ where
         self.meta()
     }
 
-    fn stale(&self, source: &dyn AudioSource<Chunk = Self>) -> DecodeResult<bool> {
+    fn stale(&self, source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
         let Some(epoch) = source.discontinuity() else {
             return Ok(false);
         };
@@ -95,9 +95,7 @@ where
             return Ok(true);
         }
         if epoch.spec() != self.spec() {
-            return Err(crate::DecodeError::InvalidData {
-                detail: "PCM format differs from the admitted source revision",
-            });
+            return Err(TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData });
         }
         Ok(false)
     }

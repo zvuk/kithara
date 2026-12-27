@@ -201,16 +201,22 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     fn discard_stale(&mut self) {
+        #[cfg(feature = "symphonia")]
+        if self.native.is_some() && self.cancel.is_cancelled() {
+            self.failure.get_or_insert(crate::TrackFailureKind::SourceCancelled);
+            self.release_seek_lock();
+            self.current_chunk = None;
+            self.cursor.clear();
+            return;
+        }
         let Some(chunk) = &self.current_chunk else {
             return;
         };
         match chunk.stale(self.source.as_ref()) {
             Ok(false) => return,
             Ok(true) => {}
-            Err(error) => {
-                self.failure = Some(crate::TrackFailureKind::Decode {
-                    kind: crate::map_decode_error_kind(&error),
-                });
+            Err(failure) => {
+                self.failure = Some(failure);
                 self.release_seek_lock();
             }
         }
@@ -333,19 +339,12 @@ impl<S, C: ReadChunk> Audio<S, C> {
     fn step_current(&mut self) -> TrackStep<C> {
         let step = self.source.step_track();
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            return match data.stale(self.source.as_ref()) {
-                Ok(false) => TrackStep::Produced(Fetch::Data { data, source_end }),
-                Ok(true) => {
-                    self.source.retire_chunk(data);
-                    TrackStep::StateChanged
-                }
-                Err(error) => {
-                    self.source.retire_chunk(data);
-                    TrackStep::Failed(crate::TrackFailureKind::Decode {
-                        kind: crate::map_decode_error_kind(&error),
-                    })
-                }
-            };
+            let stale = data.stale(self.source.as_ref());
+            if matches!(stale, Ok(false)) {
+                return TrackStep::Produced(Fetch::Data { data, source_end });
+            }
+            self.source.retire_chunk(data);
+            return stale.map_or_else(TrackStep::Failed, |_| TrackStep::StateChanged);
         }
         step
     }
@@ -474,6 +473,10 @@ impl<S, C: ReadChunk> Audio<S, C> {
     /// # Errors
     /// Returns a source or decoder failure without rebuilding for a seek failure.
     pub fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        #[cfg(feature = "symphonia")]
+        if self.native.is_some() {
+            return self.seek_controlled(position, false);
+        }
         self.seek_selected(position, false)
     }
 
@@ -506,6 +509,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
     ) -> Result<SeekOutcome, AudioReadError> {
         self.seek_pending = false;
         self.last_progress_emit = None;
+        self.discard_stale();
         if let Some(failure) = self.failure {
             return Err(AudioReadError::Stream {
                 what: "seek decoded source",

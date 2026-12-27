@@ -99,7 +99,7 @@ where
 /// and MP4 edit-list presentation applied. Every codec that decodes the
 /// demuxer's packets shares this, so the decoded timeline does not depend on
 /// the codec.
-pub(super) fn open_file_demuxer<B, S>(
+pub(crate) fn open_file_demuxer<B, S>(
     mut source: BoxedSource,
     codec: AudioCodec,
     container: Option<ContainerFormat>,
