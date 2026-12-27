@@ -332,3 +332,77 @@ async fn a_partial_answer_delivers_its_span(
     assert_eq!(bytes, b"abcdefgh");
     assert!(error.is_none(), "{error:?}");
 }
+
+fn resource(start: u8, end: u8) -> Bytes {
+    Bytes::from((start..end).collect::<Vec<_>>())
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+#[case::complete(vec![("*", Full(resource(0, 200)))], None, Some(200))]
+#[case::chunked(vec![("*", Chunked(resource(0, 200)))], None, None)]
+#[case::stalled(
+    vec![
+        ("bytes=100-", Held(resource(0, 150), Some(200), None)),
+        ("*", Full(resource(0, 200))),
+    ],
+    None,
+    Some(200)
+)]
+#[case::chunked_then_stalled(
+    vec![
+        ("bytes=100-", Held(resource(0, 150), None, None)),
+        ("bytes=150-", Partial(resource(150, 180), "bytes 150-179/200")),
+        ("bytes=180-", Partial(resource(180, 200), "bytes 180-199/200")),
+    ],
+    None,
+    None
+)]
+#[case::stalled_in_prefix(
+    vec![
+        ("bytes=100-105", Held(resource(0, 50), Some(200), None)),
+        ("bytes=100-", Partial(resource(100, 200), "bytes 100-199/200")),
+    ],
+    Some(105),
+    Some(200)
+)]
+#[case::ends_at_start(vec![("*", Full(resource(0, 100)))], None, Some(100))]
+#[case::shorter_than_start(vec![("*", Full(resource(0, 50)))], None, Some(50))]
+async fn a_range_ignored_from_a_nonzero_start_is_served_from_that_start(
+    #[case] script: Vec<(&'static str, Reply)>,
+    #[case] end: Option<u64>,
+    #[case] total: Option<u8>,
+) {
+    let count = u32::try_from(script.len()).expect("fixture size");
+    let (server, requests) = range_server(script).await;
+    let result = client(2)
+        .get_range(server.url("/r"), RangeSpec::new(100, end), None)
+        .await;
+    if total.is_some_and(|size| size < 100) {
+        assert!(matches!(result, Err(NetError::Decode(_))));
+    } else {
+        let body = result.expect("ignored range");
+        assert_eq!(body.headers.get("content-range"), None);
+        let length = total.map(|size| size.to_string());
+        assert_eq!(body.headers.get("content-length"), length.as_deref());
+        let (bytes, error) = read_body(body).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(bytes, resource(100, total.unwrap_or(200)).as_ref());
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), count);
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
+async fn eof_inside_an_unknown_prefix_spends_the_resume_budget() {
+    let (server, requests) = range_server(vec![("bytes=100-", Chunked(resource(0, 50)))]).await;
+    let body = client(2)
+        .get_range(server.url("/r"), RangeSpec::new(100, None), None)
+        .await
+        .expect("unknown length");
+    let (bytes, error) = read_body(body).await;
+    assert!(bytes.is_empty());
+    assert!(matches!(
+        error,
+        Some(NetError::RetryExhausted { max_retries: 2, .. })
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 3);
+}

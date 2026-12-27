@@ -2079,6 +2079,7 @@ enum ResumeScenario {
     NeverCompletes,
     HonouredThenIgnored,
     IgnoredThenHonoured,
+    BeforeFirstByte,
 }
 
 fn stalled_response(scenario: ResumeScenario, headers: &HeaderMap) -> Response {
@@ -2107,6 +2108,10 @@ fn stalled_response(scenario: ResumeScenario, headers: &HeaderMap) -> Response {
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_RANGE, "bytes 3-5/6")
             .body(Body::from("def")),
+        (ResumeScenario::BeforeFirstByte, None) => response
+            .header(header::CONTENT_LENGTH, 6)
+            .body(Body::from_stream(stream::pending::<Result<Bytes, Infallible>>())),
+        (ResumeScenario::BeforeFirstByte, Some("bytes=0-")) => response.body(Body::from("abcdef")),
         _ => response.status(StatusCode::BAD_REQUEST).body(Body::empty()),
     }
     .expect("stalled response fixture")
@@ -2186,6 +2191,11 @@ async fn retry_and_first_byte_publish_on_peer_bus() {
 #[case::never_completes(ResumeScenario::NeverCompletes, &[false, false, false], &[false, false])]
 #[case::honoured_then_ignored(ResumeScenario::HonouredThenIgnored, &[true, false], &[false])]
 #[case::ignored_then_honoured(ResumeScenario::IgnoredThenHonoured, &[false, true], &[true])]
+#[case::resumed_in_full_before_its_first_byte(
+    ResumeScenario::BeforeFirstByte,
+    &[false, false],
+    &[false]
+)]
 async fn a_stalled_body_publishes_its_resume_events(
     #[case] scenario: ResumeScenario,
     #[case] partial: &[bool],
@@ -2263,6 +2273,50 @@ async fn a_stalled_body_publishes_its_resume_events(
     if scenario == ResumeScenario::NeverCompletes {
         assert!(saw_stalled, "peer bus must receive BodyStalled");
         assert!(saw_exhausted, "peer bus must receive RetryExhausted");
+    }
+}
+
+#[kithara::test(tokio, timeout(Long))]
+#[case::ignored(3, false, None)]
+#[case::from_zero(0, false, Some("abcdef"))]
+#[case::honoured(3, true, Some("de"))]
+async fn collected_ranges_must_match_their_response_headers(
+    #[case] start: u64,
+    #[case] partial: bool,
+    #[case] expected: Option<&str>,
+) {
+    let app = Router::new().route(
+        "/file",
+        get(move || async move {
+            if partial {
+                Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, "bytes 3-4/6")
+                    .body(Body::from("de"))
+                    .expect("partial response")
+            } else {
+                Response::new(Body::from("abcdef"))
+            }
+        }),
+    );
+    let server = TestHttpServer::new(app).await;
+    let dl = Downloader::new(test_config());
+    let handle = dl.register(Arc::new(MockPeer::new()), None);
+    let response = handle
+        .execute(
+            FetchCmd::get(server.url("/file"))
+                .range(RangeSpec::new(start, Some(4)))
+                .build(),
+        )
+        .await;
+    if let Some(expected) = expected {
+        let response = response.expect("range response");
+        let length = expected.len().to_string();
+        assert_eq!(response.headers.get("content-length"), Some(length.as_str()));
+        let body = response.body.collect().await.expect("body");
+        assert_eq!(body.as_ref(), expected.as_bytes());
+    } else {
+        assert!(matches!(response, Err(FetchError::Decode(_))));
     }
 }
 
