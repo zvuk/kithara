@@ -272,15 +272,8 @@ fn a_press_on_a_knob_takes_the_keys_from_an_open_number_field() {
         scenario.click("deck-b/gain");
         scenario.key(Key::Enter);
     });
-
-    assert_eq!(
-        written,
-        [UiEvent::Write {
-            key: "fixture.gain@deck=b".to_owned(),
-            value: WriteValue::Scalar(0.5),
-        }],
-        "Enter resets the knob and leaves the number unwritten"
-    );
+    let reset = write("fixture.gain@deck=b", WriteValue::Scalar(0.5));
+    assert_eq!(written, reset.as_slice());
 }
 
 #[kithara::test]

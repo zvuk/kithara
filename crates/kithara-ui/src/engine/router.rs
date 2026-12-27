@@ -4,7 +4,7 @@ use super::{
     component::RetainedComponent,
     model::{Emission, EngineEvent, Target},
 };
-use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerInput, PointerPhase};
+use crate::interact::{CursorShape, Hit, Input, Modifiers, Outcome, PointerInput, PointerPhase};
 
 fn native_hit(target: &Target<'_>) -> bool {
     target.native && target.hit.over()
@@ -175,7 +175,13 @@ impl Router {
         let target = targets
             .iter()
             .find(|target| target.path == component.path())?;
-        let (outcome, child) = component.handle(input, &target.hit, target.index, now);
+        let hit = match input {
+            Input::Pointer(p) if p.phase == PointerPhase::Move && target.hit.at().is_none() => {
+                Hit::new(p.at, target.hit.area())
+            }
+            _ => target.hit,
+        };
+        let (outcome, child) = component.handle(input, &hit, target.index, now);
         emission(component.event_path().to_owned(), child, outcome)
     }
 
@@ -194,11 +200,7 @@ impl Router {
     }
 
     pub(super) fn keyed_path(&self) -> Option<&str> {
-        if self.keyed {
-            self.focused_path()
-        } else {
-            None
-        }
+        self.focused_path().filter(|_| self.keyed)
     }
 
     pub(super) fn reconcile(&mut self, components: &[RetainedComponent]) {

@@ -67,27 +67,15 @@ pub(super) fn hinted<'a>(
 }
 
 fn hint_pill<'a>(hint: &str, skin: &Skin) -> Element<'a, Published> {
-    let background = Color::from(skin.rgba(skin.pop.background));
-    let border = Color::from(skin.rgba(skin.pop.frame.border));
-    let text_color = Color::from(skin.rgba(skin.nav.text.color));
-    let radius = skin.pop.frame.radius;
-    let border_width = skin.pop.frame.border_width;
-    container(
-        widget::text(hint.to_owned())
-            .size(skin.nav.text.size)
-            .color(text_color),
-    )
-    .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
-    .style(move |_| ContainerStyle {
-        background: Some(Background::Color(background)),
-        border: Border {
-            color: border,
-            width: border_width,
-            radius: radius.into(),
-        },
-        ..ContainerStyle::default()
-    })
-    .into()
+    let style = ContainerStyle::default()
+        .background(skin.color(skin.pop.background))
+        .border(skin.border(skin.pop.frame));
+    let text = skin.nav.text;
+    let label = widget::text(hint.to_owned()).size(text.size);
+    container(label.color(skin.color(text.color)))
+        .padding(padding(consts::HINT_PAD_X, consts::HINT_PAD_Y))
+        .style(move |_| style)
+        .into()
 }
 
 pub(super) fn padding(horizontal: f32, vertical: f32) -> Padding {
@@ -637,11 +625,7 @@ fn append_targets<'a>(
                 width: (bounds.width - *rail * 2.0).max(0.0),
                 ..bounds
             };
-            let cursor = if engine.is_some_and(Engine::captures_pointer) {
-                cursor
-            } else {
-                clipped(cursor, shown)
-            };
+            let cursor = clipped(cursor, shown);
             let Some(layout) = first_child(layout) else {
                 return;
             };

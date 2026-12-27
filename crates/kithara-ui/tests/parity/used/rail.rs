@@ -1,14 +1,12 @@
 use kithara_test_utils::kithara;
-use kithara_ui::{builtin, render::UiEvent, source::MemResolver};
+use kithara_ui::{render::UiEvent, source::MemResolver};
 
 use super::{
     dial::{
-        Act, CLICK, Desk, ENTER, MODULES, SPACE, WINDOW, check, compiled, documents, retained,
-        rings, row,
+        Act, CLICK, Desk, ENTER, MODULES, SPACE, check, documents, immediate, retained, rings, row,
     },
     modal::centre,
 };
-use crate::immediate::Immediate;
 
 pub(super) const RAIL: &str = r#"Row(size: (w: Fill, h: Fixed(82.0)), gap: 0.0, pad: 0.0, children: [ Row(id: "rail", size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, background: BgFooter, children: [ Column(size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab0", side: Left, label: "WAVES", read: Model(id: "fixture.front0"), write: Command(id: "fixture.show0")), TabLarge(id: "tab1", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1")), ]), Column(size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab2", side: Left, label: "MIX", read: Model(id: "fixture.front2"), write: Command(id: "fixture.show2")), Column(size: (w: Fixed(20.0), h: Fill), children: []), ]), Column(size: (w: Fixed(1.0), h: Fill), background: Line, children: []), ]), Spacer(id: "body", size: Some((w: Fill, h: Fill))), ])"#;
 
@@ -49,7 +47,7 @@ fn enter_and_space_activate_only_the_focused_tab_or_button() {
         assert_eq!(rings(&rail, "demo/tab1", &acts), [1; 2], "in {module}");
         let button = |spec| row(module, 0.0, 10.0, &target.replace("{fields}", spec));
         let resolver = button(fields);
-        retained(&resolver, Desk::mid(), "demo/face", &[], |ui, _| {
+        retained(&resolver, Desk::at(0.5), "demo/face", &[], |ui, _| {
             let hint = ui.hovered_hint().map(|(text, _)| text);
             assert_eq!(hint.as_deref(), Some("Turn"), "in {module}");
         });
@@ -73,29 +71,26 @@ pub(super) fn step_surface(module: &str, disabled: Option<&str>, knob: bool) -> 
     } else {
         r#"Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(42.0))))"#
     };
-    let surface = format!(
-        r#"Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0, write: Parameter(id: "fixture.dial"), children: [{face}])"#
-    );
-    let child = if let Some(flag) = disabled {
-        format!(
-            r#"Row(gap: 0.0, pad: 0.0, children: [{surface}, Knob(id: "dial", style: Small, disabled: Model(id: "{flag}"), read: Model(id: "fixture.dial")), ])"#
-        )
-    } else {
-        surface
+    let surface = r#"Row(id: "tempo", size: (w: Fixed(60.0), h: Fixed(42.0)), gap: 0.0, pad: 0.0, write: Parameter(id: "fixture.dial"), children: [{face}])"#;
+    let surface = surface.replace("{face}", face);
+    let Some(flag) = disabled else {
+        return nested(module, &surface);
     };
+    let pair = r#"Row(gap: 0.0, pad: 0.0, children: [{surface}, Knob(id: "dial", style: Small, disabled: Model(id: "{flag}"), read: Model(id: "fixture.dial")), ])"#;
+    let child = pair.replace("{surface}", &surface).replace("{flag}", flag);
     nested(module, &child)
 }
 
 #[kithara::test]
 fn one_update_keeps_the_first_finger_press() {
     let resolver = documents("page", RAIL);
-    let (tab0, tab1) = retained(&resolver, Desk::mid(), "demo/tab0", &[], |ui, tab0| {
+    let (tab0, tab1) = retained(&resolver, Desk::at(0.5), "demo/tab0", &[], |ui, tab0| {
         (tab0, centre(ui.rect_of("demo/tab1").expect("tab1 stands")))
     });
-    let ui = compiled(&resolver).expect("the rail must compile");
-    let mut host = Immediate::mount(Desk::mid(), &ui, builtin::skin(), WINDOW);
-    host.fingers_pressed((0, tab0), (1, tab1));
-    assert_eq!(host.app().published, [show(0)]);
+    immediate(&resolver, Desk::at(0.5), tab0, &[], |host| {
+        host.fingers_pressed((0, tab0), (1, tab1));
+        assert_eq!(host.app().published, [show(0)]);
+    });
 }
 
 pub(super) fn entry_rows(body: &str) -> MemResolver {

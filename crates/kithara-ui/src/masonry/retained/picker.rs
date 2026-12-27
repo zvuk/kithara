@@ -417,11 +417,8 @@ impl HostedEngine {
         self.outlined.replace(area) != area
     }
 
-    /// The controls in target order. A control hears the point only where its
-    /// windows show it, except while a gesture holds it or its menu is open.
-    /// The menu stands in a layer of its own.
+    /// Clip control hits to their windows. The open menu has its own layer.
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
-        let held = engine.captures_pointer();
         let mut targets = Vec::new();
         let mut menu = None;
         for target in self.standing() {
@@ -432,7 +429,7 @@ impl HostedEngine {
             let start = targets.len();
             target.plan.append_targets(
                 target_bounds(target),
-                point.filter(|at| held || target.stood.shows(*at)),
+                point.filter(|at| target.stood.shows(*at)),
                 Some(engine),
                 &mut targets,
             );

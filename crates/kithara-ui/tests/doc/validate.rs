@@ -652,6 +652,9 @@ fn valid_command_binding_passes() {
     ));
 }
 
+const DISABLED_GAIN: &str = r#"Knob(id: "gain", disabled: Model(id: "library.breadcrumb"))"#;
+const HINT_GAIN: &str = r#"Knob(id: "gain", hint: Parameter(id: "player.output.volume"))"#;
+
 #[kithara::test]
 #[case::query(
     "tree",
@@ -697,20 +700,8 @@ fn valid_command_binding_passes() {
     "Scalar",
     "library/tracks"
 )]
-#[case::disabled(
-    "mixer",
-    r#"Knob(id: "gain", disabled: Model(id: "library.breadcrumb"))"#,
-    "Bool",
-    "Text",
-    "mixer/gain"
-)]
-#[case::hint(
-    "mixer",
-    r#"Knob(id: "gain", hint: Parameter(id: "player.output.volume"))"#,
-    "Text",
-    "Scalar",
-    "mixer/gain"
-)]
+#[case::disabled("mixer", DISABLED_GAIN, "Bool", "Text", "mixer/gain")]
+#[case::hint("mixer", HINT_GAIN, "Text", "Scalar", "mixer/gain")]
 fn a_read_slot_refuses_a_binding_of_another_kind(
     #[case] instance: &str,
     #[case] root: &str,
@@ -731,10 +722,7 @@ fn a_read_slot_refuses_a_binding_of_another_kind(
 fn a_small_knob_takes_no_label() {
     let error = refused(module_root(r#"Knob(id: "eq", style: Small, label: "EQ")"#));
 
-    assert!(
-        error.to_string().contains("demo/eq"),
-        "the refusal must name the knob, got {error}"
-    );
+    assert!(error.to_string().contains("demo/eq"), "{error}");
     accepted(module_root(r#"Knob(id: "eq", style: Small)"#));
     accepted(module_root(r#"Knob(id: "eq", label: "EQ")"#));
 }

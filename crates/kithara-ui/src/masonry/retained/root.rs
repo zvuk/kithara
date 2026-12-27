@@ -658,9 +658,7 @@ where
     }
 
     fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
-        engine.captures_pointer()
-            || covered
-                .is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
+        covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
     /// Route front to back. Capture stops routing through release. Observation permits drop targets.
@@ -669,12 +667,9 @@ where
             return Ok(false);
         };
         let covered = self.covering_surface(at);
-        for engine in self.routers() {
+        for engine in self.routers(covered) {
             let owner = engine.owner();
             let held = engine.captures_pointer();
-            if !self.reaches(&engine, covered) {
-                continue;
-            }
             if matches!(event, PointerEvent::Down(_) | PointerEvent::Scroll(_))
                 && engine.defers_press(at)
             {
@@ -683,7 +678,7 @@ where
                 }
                 return Ok(false);
             }
-            let routed = engine.route(input, at);
+            let routed = engine.route(input, at.filter(|_| self.reaches(&engine, covered)));
             for node in &routed.repaint {
                 self.root.edit_widget(*node, Node::invalidate);
             }
@@ -714,13 +709,14 @@ where
         Ok(handled)
     }
 
-    fn routers(&self) -> Vec<Rc<HostedEngine>> {
+    fn routers(&self, covered: Option<usize>) -> Vec<Rc<HostedEngine>> {
         let mut routers: Vec<_> = self
             .engines
             .iter()
             .rev()
             .filter(|engine| engine.within.shown())
             .map(|engine| Rc::clone(&engine.item))
+            .filter(|engine| engine.captures_pointer() || self.reaches(engine, covered))
             .collect();
         if let Some(index) = routers
             .iter()
@@ -751,9 +747,8 @@ where
     fn show_cursor(&mut self, point: Pt) {
         let covered = self.covering_surface(Some(point));
         let shape = self
-            .routers()
+            .routers(covered)
             .into_iter()
-            .filter(|engine| self.reaches(engine, covered))
             .map(|engine| engine.cursor(point))
             .find(|shape| *shape != CursorShape::None);
         if let Some(shape) = shape {
