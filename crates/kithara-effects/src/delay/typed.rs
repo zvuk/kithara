@@ -16,7 +16,7 @@ use crate::{
 
 struct Delay<T: StatefulSample> {
     ring: Ring<T>,
-    filter: Section<T, 2>,
+    filters: [Section<T, 1>; 2],
     gains: [T::History; 2],
     parameters: [FxParamDescriptor; 3],
     rate: NonZeroU32,
@@ -50,7 +50,7 @@ where
         let cutoff = f64::from(f32::from(config.high_pass()));
         Ok(Box::new(Delay::<T> {
             ring: Ring::new(capacity, pools)?,
-            filter: Section::high_pass(rate, cutoff),
+            filters: std::array::from_fn(|_| Section::high_pass(rate, cutoff)),
             gains: [
                 T::coefficient(1.0)?,
                 T::coefficient(f64::from(f32::from(config.feedback())))?,
@@ -78,10 +78,18 @@ fn window(capacity: usize, rate: NonZeroU32, cutoff: f64) -> usize {
 
 impl<T: StatefulSample> Delay<T>
 where
-    T::History: ToPrimitive + PartialEq + ToBytes + FromBytes<Bytes: Default>,
+    T::History: Send + ToPrimitive + PartialEq + ToBytes + FromBytes<Bytes: Default>,
 {
     fn tune(&mut self, rate: NonZeroU32, cutoff: f64) {
-        self.filter.retune(rate, cutoff);
+        if self.rate == rate && self.cutoff == cutoff {
+            return;
+        }
+        for filter in &mut self.filters {
+            filter.retune(rate, cutoff);
+            if !filter.is_reset() {
+                self.quiet = 0;
+            }
+        }
         self.rate = rate;
         self.cutoff = cutoff;
         self.window = window(self.ring.capacity(), rate, cutoff);
@@ -113,29 +121,25 @@ where
 
     fn frame(&mut self, dry: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
         let mut wet = self.ring.read(self.time)?;
-        if let Some((from, done)) = self.cross {
+        if let Some((from, done)) = self.cross.filter(|&(_, done)| done + 1 < self.ramp) {
             let step = (done + 1).to_f64().ok_or(StatefulError::Shape)?;
             let length = self.ramp.to_f64().ok_or(StatefulError::Shape)?;
             for (sample, old) in wet.iter_mut().zip(self.ring.read(from)?) {
                 *sample = T::lerp(old, *sample, step / length)?;
             }
         }
-        let filtered = self.filter.frame(wet);
-        let write = if self.gains[1] == T::ZERO {
-            if filtered.is_err() {
-                self.filter.reset();
+        let mut write = dry;
+        for (i, filter) in self.filters.iter_mut().enumerate() {
+            let filtered = filter.frame([wet[i]]);
+            if self.gains[1] != T::ZERO {
+                write[i] = T::weighted(&[dry[i], filtered?[0]], &self.gains)?;
+            } else if filtered.is_err() {
+                filter.reset();
             }
-            dry
-        } else {
-            let [left, right] = filtered?;
-            [
-                T::weighted(&[dry[0], left], &self.gains)?,
-                T::weighted(&[dry[1], right], &self.gains)?,
-            ]
-        };
+        }
         self.ring.write(write);
         self.advance(1);
-        let floor = self.floor.max(self.filter.floor);
+        let floor = self.floor.max(self.filters[0].floor);
         let loud = dry.iter().any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
             || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
         self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
@@ -144,10 +148,8 @@ where
     }
 
     fn retire(&mut self) {
-        if self.quiet >= self.window && self.cross.is_none() {
-            self.filter.reset();
-            self.ring.reset();
-            self.quiet = usize::MAX;
+        if self.tail_exhausted() {
+            self.reset();
         }
     }
 }
@@ -166,7 +168,9 @@ where
     }
 
     fn reset(&mut self) {
-        self.filter.reset();
+        for filter in &mut self.filters {
+            filter.reset();
+        }
         self.ring.reset();
         self.cross = None;
         self.time = self.pending.take().unwrap_or(self.time);

@@ -36,11 +36,10 @@ struct Cross {
     done: usize,
 }
 
-#[derive(Debug)]
-pub struct Chorus(Prepared<DelayLine>);
+pub type Chorus = Prepared<DelayLine>;
 
 #[derive(Debug)]
-struct Prepared<L> {
+pub struct Prepared<L: History> {
     line: L,
     sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
@@ -100,35 +99,11 @@ impl Chorus {
             return Err(ChorusError::Geometry(max_rate));
         }
         let line = DelayLine::new(consts::STEREO, math::capacity_frames(max_rate)?, pools)?;
-        Prepared::new(rate, max_rate, config, line).map(Self)
-    }
-
-    delegate::delegate! {
-        to self.0 {
-            pub fn parameters(&self) -> &[FxParamDescriptor];
-            /// Writes the wet signal for equal stereo planes.
-            /// # Errors
-            /// Refuses mismatched planes before processing.
-            pub fn process(
-                &mut self,
-                input: [&[f32]; 2],
-                wet: [&mut [f32]; 2],
-            ) -> Result<(), ChorusError>;
-            pub fn reset(&mut self);
-            /// Retunes without replacing the delay history.
-            /// # Errors
-            /// Refuses rates above the prepared maximum.
-            pub fn retune(&mut self, rate: NonZeroU32) -> Result<(), ChorusError>;
-            /// Starts a tap transition or changes the LFO rate.
-            /// # Errors
-            /// Refuses unknown parameters and values outside the declared range.
-            pub fn set(&mut self, change: FxParamChange) -> Result<(), ChorusError>;
-            pub fn tail_exhausted(&self) -> bool;
-        }
+        Self::with_line(rate, max_rate, config, line)
     }
 }
 
-pub(super) trait History {
+pub trait History {
     fn reset(&mut self);
 }
 
@@ -145,7 +120,7 @@ impl<T: StatefulSample> History for crate::dsp::Ring<T> {
 }
 
 impl<L: History> Prepared<L> {
-    fn new(
+    fn with_line(
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         config: ChorusConfig,
@@ -180,7 +155,7 @@ impl<L: History> Prepared<L> {
     }
 
     #[must_use]
-    fn parameters(&self) -> &[FxParamDescriptor] {
+    pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 }
@@ -191,7 +166,7 @@ impl Prepared<DelayLine> {
     /// # Errors
     /// [`ChorusError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
+    pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
         let frames =
             crate::deck_effect::stereo_frame_count(input, &wet).ok_or(ChorusError::Shape)?;
         let [first, second] = input;
@@ -245,7 +220,7 @@ impl Prepared<DelayLine> {
 }
 
 impl<L: History> Prepared<L> {
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         finish_silent_cross(self, false);
         self.phase = 0.0;
     }
@@ -255,7 +230,7 @@ impl<L: History> Prepared<L> {
     /// # Errors
     /// [`ChorusError::Geometry`] when `sample_rate` exceeds `max_rate`, leaving
     /// the running state unchanged.
-    fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
+    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
         if sample_rate > self.max_rate {
             return Err(ChorusError::Geometry(sample_rate));
         }
@@ -295,7 +270,7 @@ impl<L: History> Prepared<L> {
     /// # Errors
     /// Refuses undeclared indices or values outside their ranged domains without
     /// altering the running configuration.
-    fn set(&mut self, change: FxParamChange) -> Result<(), ChorusError> {
+    pub fn set(&mut self, change: FxParamChange) -> Result<(), ChorusError> {
         let invalid = || ChorusError::Parameter {
             index: change.index,
             value: change.value,
@@ -321,7 +296,7 @@ impl<L: History> Prepared<L> {
     }
 
     #[must_use]
-    fn tail_exhausted(&self) -> bool {
+    pub fn tail_exhausted(&self) -> bool {
         self.tail_age >= active_tail_bound(self.voice, self.cross)
     }
 }
@@ -458,7 +433,7 @@ where
             return Err(ChorusError::Geometry(max_rate).into());
         }
         let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?.get(), pools)?;
-        Ok(Box::new(Prepared::new(rate, max_rate, self.config, line)?))
+        Ok(Box::new(Prepared::with_line(rate, max_rate, self.config, line)?))
     }
 }
 
@@ -480,7 +455,7 @@ where
 
     fn read_frame(&self) -> Result<[T::History; 2], StatefulError> {
         let mut pair = self.read_voice(self.voice)?;
-        if let Some(cross) = self.cross {
+        if let Some(cross) = self.cross.filter(|c| c.done + 1 < self.cross_frames.get()) {
             let old = self.read_voice(cross.from)?;
             let done: f64 = (cross.done + 1).as_();
             let frames: f64 = self.cross_frames.get().as_();

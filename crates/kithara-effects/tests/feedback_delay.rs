@@ -1121,4 +1121,20 @@ fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
         assert!((wet[0] - *tap).abs() < 1e-12);
         *tap = dry + gain * model.step(*tap);
     }
+    for (hz, from, to, zeros) in [(48_000, 20.0, 4000.0, 64), (8000, 3000.0, 3000.0, 1)] {
+        let slot = TypedSlot::<f64, _>::new(config(settings(1, 1, 0.0, from)));
+        let mut fx = slot.prepare(rate_of(hz), rate_of(hz), &pools()).unwrap();
+        let mut reference = Section::new(from, hz);
+        fx.process([&[f64::MAX], &[1.0]], [&mut [0.0], &mut [0.0]]);
+        for i in 0..zeros {
+            fx.process([&[0.0]; 2], [&mut [0.0], &mut [0.0]]);
+            reference.step(if i == 0 { 1.0 } else { 0.0 });
+        }
+        fx.set(FxParamChange { index: 1, value: 0.5 });
+        fx.set(high_pass_change(to));
+        reference.coefficients = high_pass(to, hz);
+        let mut right = [0.0; 2];
+        fx.process([&[0.0; 2]; 2], [&mut [0.0; 2], &mut right]);
+        assert!((right[1] - 0.5 * reference.step(0.0)).abs() < 1e-12);
+    }
 }

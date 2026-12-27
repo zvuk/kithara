@@ -255,6 +255,16 @@ fn bypass_and_retuned_delay_preserve_adjacent_integer_codes() {
 }
 
 #[kithara::test]
+fn delay_copies_the_destination_at_the_end_of_a_tap_fade() {
+    let slot = TypedSlot::<f64, _>::new(delay(1.0, 2, 0.0, 100.0));
+    let mut fx = slot.prepare(RATE, RATE, &pools()).unwrap();
+    set(fx.as_mut(), 0, 2.0);
+    let mut dry = [0.0; 960];
+    dry[957..959].copy_from_slice(&[1.0, f64::MAX]);
+    assert_eq!(render(fx.as_mut(), &dry)[959], 1.0);
+}
+
+#[kithara::test]
 fn working_delay_crossfades_a_live_tail_and_retires_on_bypass() {
     let slot = TypedSlot::<f64, _>::new(delay(4.0, 8, 0.5, 100.0));
     let mut fx = Switch::new(slot).prepare(RATE, RATE, &pools()).unwrap();
@@ -325,7 +335,7 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         .build();
     let mut phaser = TypedSlot::<i8, _>::new(cfg).prepare(RATE, RATE, &pools()).unwrap();
     let mut eq = TypedSlot::<i8, _>::new(GraphicEqConfig::default())
-        .prepare(RATE, RATE, &pools())
+        .prepare(RATE, FAST, &pools())
         .unwrap();
     set(eq.as_mut(), BAND, 12.0);
     eq.reset();
@@ -344,6 +354,14 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         assert_eq!(render(effect, &[0; FRAMES]), [0; FRAMES]);
         assert!(effect.tail_exhausted());
     }
+    eq.update_sample_rate(NonZeroU32::new(64_000).unwrap());
+    set(eq.as_mut(), BAND, 0.0);
+    set(eq.as_mut(), 10, 12.0);
+    eq.reset();
+    let _ = render(eq.as_mut(), &[24_000, 0]);
+    eq.update_sample_rate(NonZeroU32::new(32_001).unwrap());
+    let _ = render(eq.as_mut(), &[0; FRAMES]);
+    assert!(eq.tail_exhausted());
 }
 
 #[kithara::test]

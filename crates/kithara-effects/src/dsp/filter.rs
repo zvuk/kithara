@@ -126,22 +126,23 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
             return Ok(samples);
         }
         let [a, b, c] = self.coefficients;
-        let previous = self.state;
+        let mut quiet = silent;
+        let below = |x: &T::History| x.to_f64().is_some_and(|x| x.abs() <= self.floor);
         let (one, neg, two) = (T::coefficient(1.0)?, T::coefficient(-1.0)?, T::coefficient(2.0)?);
         for (x, state) in samples.iter_mut().zip(&mut self.state) {
             let [s1, s2] = *state;
             let v = T::weighted(&[*x, s2], &[one, neg])?;
             let band = T::weighted(&[s1, v], &[a, b])?;
             let low = T::weighted(&[s2, s1, v], &[one, b, c])?;
+            let stalled = [band, low] == *state || [band, low] == [T::ZERO; 2];
             *state = [
                 T::weighted(&[band, s1], &[two, neg])?,
                 T::weighted(&[low, s2], &[two, neg])?,
             ];
             *x = T::weighted(&[*x, band, low, band], &self.mix)?;
+            quiet = quiet && (stalled || (below(x) && state.iter().all(below)));
         }
-        let mut tail = self.state.iter().flatten().chain(&samples);
-        let quiet = |x: &T::History| x.to_f64().is_some_and(|x| x.abs() <= self.floor);
-        if silent && (previous == self.state || tail.all(quiet)) {
+        if quiet {
             self.quiet += 1;
             if self.is_reset() {
                 self.reset();
