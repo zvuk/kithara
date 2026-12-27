@@ -23,6 +23,32 @@ fn raw_pcm16_laws_match_typed_without_dither() {
 }
 
 #[kithara::test]
+fn seed_zero_draws_place_adjacent_inputs_on_opposite_sides_of_pcm16_ties() {
+    let mut lower = TpdfDither::new(0);
+    let mut exact = TpdfDither::new(0);
+    let mut upper = TpdfDither::new(0);
+    for (numerator, expected) in [
+        (808_950.0_f32, [0, 1, 1]),
+        (7_456_603.0, [-1, -1, 0]),
+        (-4_681_194.0, [-1, -1, 0]),
+        (1_638_777.0, [-1, -1, 0]),
+    ] {
+        let input = numerator * 2.0_f32.powi(-39);
+        assert_eq!(
+            [
+                lower.quantize(input.next_down()),
+                exact.quantize(input),
+                upper.quantize(input.next_up()),
+            ],
+            expected
+        );
+    }
+    assert_eq!(exact.state(), 0xf1bb_cdcb_fa53_e0a8);
+    assert_eq!(lower, exact);
+    assert_eq!(upper, exact);
+}
+
+#[kithara::test]
 fn dither_rails_exceptional_codes_and_draw_count() {
     let mut state = TpdfDither::new(0);
     let mut position = 0_u64;
@@ -38,7 +64,7 @@ fn dither_rails_exceptional_codes_and_draw_count() {
         assert_eq!(state.state(), position);
     }
     for _ in 0..1024 {
-        assert!((i16::MAX - 1..=i16::MAX).contains(&state.quantize(1.0)));
+        assert_eq!(state.quantize(1.0), i16::MAX);
         assert!((i16::MIN..=i16::MIN + 1).contains(&state.quantize(-1.0)));
     }
 }

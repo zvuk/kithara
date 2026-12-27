@@ -1,4 +1,3 @@
-//! Independent conversion contracts for default `From` and explicit quantization.
 #![forbid(unsafe_code)]
 use kithara_sample::{
     Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample,
@@ -336,6 +335,8 @@ not_from!(S<i32>, S<I20>);
 not_from!(S<f32>, S<I20>);
 not_from!(S<I20>, S<i16>);
 not_from!(S<f32, Unit>, S<i16>);
+not_from!(S<f32, Unit>, S<f32>);
+not_from!(S<f64, Unit>, S<f32>);
 not_from!(S<i16, TightI>, S<i16>);
 not_from!(S<f32>, S<i16, TightI>);
 not_cvt!(S<f32>, S<f64>, Truncate);
@@ -379,16 +380,19 @@ fn exact_matrix_has_infallible_bounds() {
 
 #[kithara::test(native)]
 fn twelve_by_twelve_default_policy_matrix() {
+    let mid24 = 1_u32 << 23;
+    let mid32 = 1_u32 << 31;
+    let mid64 = 1_u64 << 63;
     matrix_src!(i8, [i8::MIN, -1, 0, 1, i8::MAX]);
-    matrix_src!(u8, [0_u8, 1, 127, 128, 255]);
+    matrix_src!(u8, [0_u8, 1, 127, 128, 129, 255]);
     matrix_src!(i16, [i16::MIN, -1, 0, 1, i16::MAX]);
-    matrix_src!(u16, [0_u16, 1, 32767, 32768, 65535]);
+    matrix_src!(u16, [0_u16, 1, 32767, 32768, 32769, 65535]);
     matrix_src!(I24, [I24::MIN, -1, 0, 1, I24::MAX]);
-    matrix_src!(U24, [0_u32, 1, (1 << 23) - 1, 1 << 23, U24::MAX]);
+    matrix_src!(U24, [0, 1, mid24 - 1, mid24, mid24 + 1, U24::MAX]);
     matrix_src!(i32, [i32::MIN, -1, 0, 1, i32::MAX]);
-    matrix_src!(u32, [0_u32, 1, 1 << 31, u32::MAX]);
+    matrix_src!(u32, [0, 1, mid32 - 1, mid32, mid32 + 1, u32::MAX]);
     matrix_src!(i64, [i64::MIN, -1, 0, 1, i64::MAX]);
-    matrix_src!(u64, [0_u64, 1, 1 << 63, u64::MAX]);
+    matrix_src!(u64, [0, 1, mid64 - 1, mid64, mid64 + 1, u64::MAX]);
     matrix_src!(f32, [-1.0_f32, -0.0, 0.0, 0.5, 1.0, 1.5]);
     matrix_src!(f64, [-1.0_f64, -0.0, 0.0, 0.5, 1.0, 1.5]);
 }
@@ -586,6 +590,36 @@ fn float_quantization_ties_and_rails() {
 }
 
 #[kithara::test(native)]
+fn finite_extremes_and_inner_neighbors_keep_all_pcm64_bits() {
+    for (amplitude, signed, unsigned) in [
+        (f64::MIN, i64::MIN, 0),
+        (-1.0, i64::MIN, 0),
+        ((-1.0_f64).next_up(), i64::MIN + 1024, 1024),
+        (1.0_f64.next_down(), i64::MAX - 1023, u64::MAX - 1023),
+        (1.0, i64::MAX, u64::MAX),
+        (f64::MAX, i64::MAX, u64::MAX),
+    ] {
+        let src = S::<f64>::new(amplitude).expect("finite amplitude");
+        assert_eq!(
+            src.try_convert::<S<i64>, _>(Truncate).map(Sample::get),
+            Ok(signed)
+        );
+        assert_eq!(
+            src.try_convert::<S<u64>, _>(Truncate).map(Sample::get),
+            Ok(unsigned)
+        );
+        assert_eq!(
+            src.try_convert::<S<i64>, _>(RoundNearest).map(Sample::get),
+            Ok(signed)
+        );
+        assert_eq!(
+            src.try_convert::<S<u64>, _>(RoundNearest).map(Sample::get),
+            Ok(unsigned)
+        );
+    }
+}
+
+#[kithara::test(native)]
 fn float_widening_narrowing_headroom_and_zero() {
     assert_eq!(
         S::<f64>::from(S::<f32>::new(-0.0).expect("PCM conversion contract"))
@@ -617,11 +651,20 @@ fn float_widening_narrowing_headroom_and_zero() {
         .try_convert(RoundNearest)
         .expect("PCM conversion contract");
     assert_eq!(head.get(), 1.5);
-    let over = S::<f64>::new(f64::from(f32::MAX) * 2.0).expect("PCM conversion contract");
-    assert_eq!(
-        over.try_convert::<S<f32>, _>(RoundNearest),
-        Err(E::OutOfRange)
-    );
+    for bound in [f32::MIN, f32::MAX] {
+        let limit = f64::from(bound);
+        let edge = S::<f64>::new(limit).expect("finite boundary");
+        assert_eq!(
+            edge.try_convert::<S<f32>, _>(RoundNearest).map(Sample::get),
+            Ok(bound)
+        );
+        let outside = limit.abs().next_up().copysign(limit);
+        let over = S::<f64>::new(outside).expect("finite neighbor");
+        assert_eq!(
+            over.try_convert::<S<f32>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+    }
     assert_eq!(
         S::<f64>::new(f64::MAX)
             .expect("PCM conversion contract")

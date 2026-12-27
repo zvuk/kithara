@@ -28,15 +28,16 @@ assert_eq!(I24::from_le_bytes(I24::try_new(-1)?.to_le_bytes()).get(), -1);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-sample).
-
 Exact default-policy PCM pairs use `From`. Lossy pairs need an explicit law.
+For integer output, `Truncate` drops the fraction toward zero.
+`RoundNearest` rounds ties away from zero for integer output and to even for float output.
 The destination policy checks the converted value without clipping.
 
 ```rust
 use kithara_sample::{RoundNearest, Sample, Truncate};
 let code = Sample::<i16>::new(-123)?;
-let amplitude = Sample::<f32>::from(code);
+let widen: fn(Sample<i16>) -> Sample<f32> = From::from;
+let amplitude = widen(code);
 assert_eq!(amplitude.get(), -123.0 / 32768.0);
 let narrowed: Sample<i16> = Sample::<i32>::new(-1)?.try_convert(Truncate)?;
 assert_eq!(narrowed.get(), 0);
@@ -45,9 +46,40 @@ assert_eq!(rounded.get(), -123);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+Integer codes through 24 bits convert exactly to `f32`. Codes through 32 bits convert exactly to `f64`.
+
 ```compile_fail
 use kithara_sample::Sample;
-let _: Sample<f32> = Sample::<i32>::silence().unwrap().into();
+let _: fn(Sample<i32>) -> Sample<f32> = From::from;
+```
+
+```compile_fail
+use kithara_sample::Sample;
+let _: fn(Sample<i64>) -> Sample<f64> = From::from;
+```
+
+Narrowing and float-to-integer conversion require an explicit policy.
+
+```compile_fail
+use kithara_sample::Sample;
+let _: fn(Sample<f64>) -> Sample<f32> = From::from;
+```
+
+```compile_fail
+use kithara_sample::Sample;
+let _: fn(Sample<i32>) -> Sample<i16> = From::from;
+```
+
+```compile_fail
+use kithara_sample::Sample;
+let _: fn(Sample<f32>) -> Sample<i16> = From::from;
+```
+
+Use `try_into_policy` to check a tighter bound.
+
+```compile_fail
+use kithara_sample::{Bounded, RatioBound, Sample};
+let _: fn(Sample<f32>) -> Sample<f32, Bounded<RatioBound<1>>> = From::from;
 ```
 
 Use caller-owned TPDF only for an intentional reduction to signed PCM16.
