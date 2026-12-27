@@ -139,8 +139,8 @@ pub trait LiveConsumer {
     fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error>;
 
     /// Drain one scratch buffer. While admission is open, process at most
-    /// one trailing boundary per pass. After the writer exits, check its
-    /// final status and apply all remaining boundaries.
+    /// one trailing boundary per pass. On the final pass, apply all trailing
+    /// boundaries before checking for failures raised during the pass.
     /// # Errors
     /// Return an intake, boundary, or sink failure before finalization.
     fn drain(&mut self, scratch: &mut [f32]) -> Result<Drain, Self::Error> {
@@ -158,8 +158,8 @@ pub trait LiveConsumer {
             }
         }
         if self.is_finished() {
-            self.check()?;
             while self.apply_boundary()? {}
+            self.check()?;
             return Ok(Drain::Finished);
         }
         if self.apply_boundary()? || taken > 0 {

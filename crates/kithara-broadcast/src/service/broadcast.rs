@@ -55,18 +55,13 @@ pub struct BroadcastStatus {
 pub(crate) struct Control {
     pub(crate) intake: LiveIntakeControl,
     dropped: AtomicU64,
+    pub(super) segments: AtomicU64,
 }
 
 impl Control {
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Acquire)
     }
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Counters {
-    pub(crate) dropped: AtomicU64,
-    pub(crate) segments: AtomicU64,
 }
 
 /// Real-time broadcast endpoint. Pressure drops the unwritten stereo tail.
@@ -184,7 +179,6 @@ impl Broadcast {
             completed_tx,
             Arc::clone(&origin),
         )?;
-        let counters = task.counters();
         let (bind_addr, server_thread) =
             match server::start(bind, Arc::clone(&origin), scope.token()) {
                 Ok(started) => started,
@@ -229,7 +223,6 @@ impl Broadcast {
         );
         let handle = BroadcastHandle {
             control,
-            counters,
             dispatcher,
             origin,
             scope,
@@ -247,7 +240,6 @@ impl Broadcast {
 
 pub struct BroadcastHandle {
     control: Arc<Control>,
-    counters: Arc<Counters>,
     origin: Arc<Origin>,
     url: Arc<str>,
     bind_addr: SocketAddr,
@@ -267,8 +259,8 @@ impl BroadcastHandle {
         BroadcastStatus {
             url: Arc::clone(&self.url),
             is_live: !snapshot.is_finished,
-            dropped_samples: self.counters.dropped.load(Ordering::Relaxed),
-            segments: self.counters.segments.load(Ordering::Relaxed),
+            dropped_samples: self.control.dropped(),
+            segments: self.control.segments.load(Ordering::Relaxed),
             encoder_delay_frames: snapshot.encoder_delay_frames,
             bind_addr: self.bind_addr,
             active_listeners: self.origin.active_listeners(),
@@ -458,6 +450,7 @@ mod tests {
         let (mut output, handle) = start();
         write_second(&mut output);
         output.write_stereo(3, &[], &[]);
+        assert_eq!(handle.status().dropped_samples, 6);
         handle.stop();
 
         let status = handle.status();

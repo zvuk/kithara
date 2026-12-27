@@ -193,6 +193,7 @@ fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
 fn the_last_write_failure_precedes_successful_finish() {
     let mut sink = Sink {
         pcm: VecDeque::from([[0.5, -0.5]]),
+        formats: VecDeque::from([(1, stereo(44_100)), (1, stereo(32_000))]),
         blocks: vec![(stereo(48_000), Vec::new())],
         closed: true,
         overflow_on_finish: true,
@@ -200,6 +201,14 @@ fn the_last_write_failure_precedes_successful_finish() {
     };
     assert_eq!(sink.drain(&mut [0.0; 2]), Err("overflow"));
     assert_eq!(sink.frames, 1);
+    assert_eq!(
+        sink.blocks,
+        [
+            (stereo(48_000), vec![0.5, -0.5]),
+            (stereo(44_100), vec![]),
+            (stereo(32_000), vec![]),
+        ]
+    );
 }
 
 #[kithara::test]

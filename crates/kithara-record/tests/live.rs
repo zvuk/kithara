@@ -297,6 +297,7 @@ fn bounded_overflow_aborts_the_open_part(record_signed: Vec<f32>) {
 struct OverflowOnOpen {
     output: Arc<Mutex<Option<RecordingOutput>>>,
     factory: TestFactory,
+    format: Option<AudioSpec>,
 }
 
 impl PartSinkFactory for OverflowOnOpen {
@@ -304,14 +305,16 @@ impl PartSinkFactory for OverflowOnOpen {
 
     fn open(&mut self, part: u64) -> Result<Self::Sink, io::Error> {
         let mut output = self.output.lock().take().expect("first accepted block");
+        if let Some(format) = self.format {
+            output.reconfigure(format);
+        }
         output.write_stereo(2, &[0.2; 2], &[-0.2; 2]);
         drop(output);
         self.factory.open(part)
     }
 }
 
-#[kithara::test(native)]
-fn overflow_during_open_preserves_the_completed_rotation() {
+fn assert_part_before_overflow(rotation: Option<NonZeroU64>, format: Option<AudioSpec>) {
     let parts = Parts::default();
     let slot = Arc::new(Mutex::new(None));
     let factory = OverflowOnOpen {
@@ -319,11 +322,12 @@ fn overflow_during_open_preserves_the_completed_rotation() {
         factory: TestFactory {
             parts: parts.clone(),
         },
+        format,
     };
     let config = LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools(), factory)
         .buffer_frames(NonZeroUsize::MIN)
         .tick_frames(NonZeroUsize::MIN)
-        .rotation_frames(NonZeroU64::MIN)
+        .maybe_rotation_frames(rotation)
         .build();
     let (output, handle) = LiveRecorder::start(config).expect("start");
     slot.lock().insert(output).write_stereo(1, &[0.5], &[-0.5]);
@@ -334,10 +338,26 @@ fn overflow_during_open_preserves_the_completed_rotation() {
     ));
     let status = handle.status();
     assert_eq!((status.frames, status.parts), (1, 1));
+    assert_eq!(
+        status.sample_rate,
+        format.map_or(48_000, |spec| spec.sample_rate.get())
+    );
     assert!(status.overflowed);
     let parts = parts.0.lock();
     assert_eq!(parts.len(), 1);
+    assert_eq!(wav_sample_rate(&parts[0]), 48_000);
     assert_eq!(wav_samples(&parts[0]), [0.5, -0.5]);
+}
+
+#[kithara::test(native)]
+fn overflow_during_open_preserves_the_completed_rotation() {
+    assert_part_before_overflow(Some(NonZeroU64::MIN), None);
+}
+
+#[kithara::test(native)]
+fn overflow_during_open_preserves_the_part_at_a_format_boundary() {
+    let format = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
+    assert_part_before_overflow(None, Some(format));
 }
 
 struct FrameProbe(Arc<AtomicUsize>);

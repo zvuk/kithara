@@ -6,7 +6,7 @@ use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
 
-use super::{Control, Counters, FormatChange};
+use super::{Control, FormatChange};
 use crate::{
     BroadcastResult,
     config::BroadcastConfig,
@@ -22,7 +22,6 @@ pub(super) struct BroadcastTask<S> {
 
 struct BroadcastStream<S> {
     control: Arc<Control>,
-    counters: Arc<Counters>,
     origin: Arc<Origin>,
     config: BroadcastConfig<S>,
     formats: FormatQueue<HeapCons<FormatChange>>,
@@ -32,7 +31,7 @@ struct BroadcastStream<S> {
     encoder: Option<StreamEncoder>,
     encoder_delay_frames: Option<u32>,
     segmenter: Segmenter,
-    counted_drops: u64,
+    marked_drops: u64,
     frames: u64,
     generation_capacity: usize,
 }
@@ -62,8 +61,7 @@ where
             completed: Some(completed),
             config,
             control,
-            counted_drops: 0,
-            counters: Arc::new(Counters::default()),
+            marked_drops: 0,
             encoder: Some(encoder),
             encoder_delay_frames,
             formats: FormatQueue::new(formats),
@@ -75,10 +73,6 @@ where
             window,
         };
         Ok(Self { scratch, stream })
-    }
-
-    pub(super) fn counters(&self) -> Arc<Counters> {
-        Arc::clone(&self.stream.counters)
     }
 }
 
@@ -126,12 +120,10 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 
     fn mark_drops(&mut self) {
         let total = self.control.dropped();
-        let dropped = total.saturating_sub(self.counted_drops);
-        self.counted_drops = total;
-        if dropped == 0 {
+        if total == self.marked_drops {
             return;
         }
-        self.counters.dropped.fetch_add(dropped, Ordering::Relaxed);
+        self.marked_drops = total;
         if let Some(segment) = self.segmenter.mark_drop() {
             self.publish(segment);
         }
@@ -149,7 +141,7 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 
     fn publish(&mut self, segment: Segment) {
         self.window.push(segment);
-        self.counters.segments.fetch_add(1, Ordering::Relaxed);
+        self.control.segments.fetch_add(1, Ordering::Relaxed);
         self.publish_snapshot();
     }
 
@@ -344,7 +336,7 @@ mod tests {
         assert_eq!(snapshot.segments[1].timescale, 44_100);
         assert!(!snapshot.segments[0].discontinuity);
         assert!(snapshot.segments[1].discontinuity);
-        assert_eq!(task.stream.counters.dropped.load(Ordering::Acquire), 0);
+        assert_eq!(task.stream.control.dropped(), 0);
     }
 
     #[kithara::test(native)]
