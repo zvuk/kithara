@@ -60,14 +60,14 @@ impl Cursor {
     }
 
     fn positions<T: GlideSample>(self, span: usize, output: &mut [T::Position]) -> usize {
-        for (i, dst) in output.iter_mut().enumerate() {
+        for (i, dst) in output.chunks_exact_mut(T::POSITION_WIDTH).enumerate() {
             let (frame, phase) = self.at(i);
             if frame >= span {
                 return i;
             }
-            *dst = T::position(frame + 1, phase);
+            T::position(dst, frame + 1, phase);
         }
-        output.len()
+        output.len() / T::POSITION_WIDTH
     }
 }
 
@@ -200,7 +200,7 @@ impl<T: GlideSample> GlideResampler<T> {
                 detail: "exact Glide span ratio is not representable",
             })?;
         validate_runtime_ratio(self.options, ratio)?;
-        let positions = self.engine.positions_mut(output_frames)?;
+        let positions = self.engine.positions_mut(output_frames);
         let cursor = Cursor::new((0, 0.0), RateRamp::hold(ratio));
         if cursor.positions::<T>(input_frames.saturating_add(1), positions) < output_frames {
             return Err(ResamplerError::InvalidBuffer {
@@ -239,7 +239,7 @@ impl<T: GlideSample> GlideResampler<T> {
                 position_capacity = position_capacity.min(remaining);
             }
         }
-        let positions = self.engine.positions_mut(position_capacity)?;
+        let positions = self.engine.positions_mut(position_capacity);
         let padding = usize::from(self.config.interpolation.padding().1);
         let after = if final_input { 0 } else { padding };
         let span = input_frames.saturating_sub(after);

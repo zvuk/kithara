@@ -71,7 +71,8 @@ impl<T: GlideSample> GlideEngine<T> {
             })?;
         let max_output_frames =
             max_output_frames(max_input_frames, settings.options.max_ratio_adjustment);
-        let positions = T::Positions::prepare(pools, max_output_frames)?;
+        let positions =
+            T::Positions::prepare(pools, max_output_frames.saturating_mul(T::POSITION_WIDTH))?;
         let mut windows = SmallVec::new();
         let mut output = SmallVec::new();
         let window_len = max_input_frames
@@ -151,16 +152,8 @@ impl<T: GlideSample> GlideEngine<T> {
         Ok(())
     }
 
-    pub(in crate::glide) fn positions_mut(
-        &mut self,
-        frames: usize,
-    ) -> Result<&mut [T::Position], ResamplerError> {
-        if frames > self.max_output_frames {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "output frame request exceeds preallocated position buffer",
-            });
-        }
-        Ok(&mut self.positions[..frames])
+    pub(super) fn positions_mut(&mut self, frames: usize) -> &mut [T::Position] {
+        &mut self.positions[..frames * T::POSITION_WIDTH]
     }
 
     pub(in crate::glide) fn render<I, O>(
@@ -206,12 +199,10 @@ impl<T: GlideSample> GlideEngine<T> {
         for (window, target) in self.windows.iter_mut().zip(self.output.iter_mut()) {
             let last = window[frames];
             window[end..=tail].fill(last);
-            T::render(
-                self.interpolation,
-                &window[..=tail],
-                &self.positions[..produced],
-                &mut target.deref_mut()[..produced],
-            )?;
+            let positions = self.positions.chunks_exact(T::POSITION_WIDTH);
+            for (dst, pos) in target[..produced].iter_mut().zip(positions) {
+                *dst = T::render(self.interpolation, &window[..=tail], pos)?;
+            }
         }
         for (((window, target), rendered), history) in self
             .windows

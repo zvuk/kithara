@@ -8,7 +8,7 @@ use kithara_bufpool::{
 };
 use kithara_dsp::{
     filter::{Biquad, Coefficients, StatefulSample, TypedFilter},
-    interp::{Interpolation, interpolate, interpolate_working},
+    interp::{InterpError, Interpolation, interpolate_working},
     pcm::Store,
 };
 use kithara_sample::{Sample, SamplePolicy};
@@ -26,7 +26,6 @@ fn build_error(error: impl std::fmt::Display) -> ResamplerBuildError {
 #[doc(hidden)]
 pub trait WindowFilter<W>: Send + Sized + 'static {
     fn new(channels: NonZeroUsize, frames: NonZeroUsize) -> Result<Self, ResamplerBuildError>;
-
     fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
 
     fn process<B: DerefMut<Target = [W]>>(
@@ -49,14 +48,12 @@ impl WindowFilter<f32> for Biquad {
     }
 
     delegate::delegate! {
+        #[expr($.map_err(Into::into))]
         to self {
-            #[expr($.map_err(Into::into))]
             fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
-            #[expr($.map_err(Into::into))]
             fn process<B: DerefMut<Target = [f32]>>(
                 &mut self, planes: &mut [B], range: Range<usize>,
             ) -> Result<(), ResamplerError>;
-            #[expr($.map_err(Into::into))]
             fn settle(&mut self, levels: &[f32]) -> Result<(), ResamplerError>;
         }
     }
@@ -74,17 +71,14 @@ where
     }
 
     delegate::delegate! {
+        #[expr($.map_err(Into::into))]
         to self {
-            #[expr($.map_err(Into::into))]
             fn copy_state(&mut self, source: &Self) -> Result<(), ResamplerError>;
-            #[expr($.map_err(Into::into))]
             #[call(process_working)]
             fn process<B: DerefMut<Target = [T::History]>>(
                 &mut self, planes: &mut [B], range: Range<usize>,
             ) -> Result<(), ResamplerError>;
-            #[expr($.map_err(Into::into))]
             fn retune(&mut self, c: Coefficients<f64>) -> Result<(), ResamplerError>;
-            #[expr($.map_err(Into::into))]
             #[call(settle_working)]
             fn settle(&mut self, levels: &[T::History]) -> Result<(), ResamplerError>;
         }
@@ -126,6 +120,7 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
     type Position: Copy + Send + 'static;
     type Positions: ScratchKey<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
     type Working: Copy + Send + 'static;
+    const POSITION_WIDTH: usize;
 
     fn output_buffer<S: HasPool<Self::Output>>(
         pools: &PoolRegion<S>,
@@ -133,16 +128,14 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
     ) -> Result<<Self::Output as PoolKey>::Buffer, ResamplerBuildError>;
 
     fn passthrough(ratio: f64, tolerance: f64) -> bool;
-    fn position(frame: usize, phase: f64) -> Self::Position;
-
+    fn position(dst: &mut [Self::Position], frame: usize, phase: f64);
     fn read(self) -> Result<Self::Working, ResamplerError>;
 
     fn render(
         method: Interpolation,
         window: &[Self::Working],
-        positions: &[Self::Position],
-        output: &mut [Self],
-    ) -> Result<(), ResamplerError>;
+        pos: &[Self::Position],
+    ) -> Result<Self, ResamplerError>;
 
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool;
 }
@@ -150,12 +143,11 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
 impl GlideSample for f32 {
     type Filter = Biquad;
     type Output = Self;
-
     type Pool = Self;
-
     type Position = Self;
     type Positions = Self;
     type Working = Self;
+    const POSITION_WIDTH: usize = 2;
 
     fn output_buffer<S: HasPool<Self>>(
         pools: &PoolRegion<S>,
@@ -168,10 +160,9 @@ impl GlideSample for f32 {
         (ratio - 1.0).abs() <= tolerance
     }
 
-    fn position(frame: usize, phase: f64) -> Self::Position {
-        (frame.to_f64().unwrap_or(0.0) + phase)
-            .to_f32()
-            .unwrap_or(0.0)
+    fn position(dst: &mut [Self], frame: usize, phase: f64) {
+        dst[0] = frame.to_f32().unwrap_or(Self::NAN);
+        dst[1] = phase.to_f32().unwrap_or(Self::NAN);
     }
 
     fn read(self) -> Result<Self, ResamplerError> {
@@ -181,11 +172,18 @@ impl GlideSample for f32 {
     fn render(
         method: Interpolation,
         window: &[Self],
-        positions: &[Self],
-        output: &mut [Self],
-    ) -> Result<(), ResamplerError> {
-        interpolate(method, window, positions, output)?;
-        Ok(())
+        pos: &[Self],
+    ) -> Result<Self, ResamplerError> {
+        if window.len() > 1 << 24 {
+            return Err(InterpError::OutOfWindow.into());
+        }
+        let base = pos[0].to_usize().ok_or(InterpError::OutOfWindow)?;
+        let taps = taps(method, window, base)?;
+        if pos[1] == 1.0 {
+            return Ok(taps[2]);
+        }
+        let value = interpolate_working::<Self>(method, taps.map(f64::from), f64::from(pos[1]))?;
+        Ok(value.to_f32().unwrap_or(Self::NAN))
     }
 
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
@@ -202,12 +200,11 @@ where
 {
     type Filter = TypedFilter<T, P>;
     type Output = VecKey<Self, 8>;
-
     type Pool = VecKey<T::History, 8>;
-
     type Position = (usize, f64);
     type Positions = VecKey<Self::Position, 8>;
     type Working = T::History;
+    const POSITION_WIDTH: usize = 1;
 
     fn output_buffer<S: HasPool<Self::Output>>(
         pools: &PoolRegion<S>,
@@ -225,8 +222,8 @@ where
         ratio == 1.0
     }
 
-    fn position(frame: usize, phase: f64) -> Self::Position {
-        (frame, phase)
+    fn position(dst: &mut [Self::Position], frame: usize, phase: f64) {
+        dst[0] = (frame, phase);
     }
 
     fn read(self) -> Result<T::History, ResamplerError> {
@@ -236,26 +233,27 @@ where
     fn render(
         method: Interpolation,
         window: &[T::History],
-        positions: &[Self::Position],
-        output: &mut [Self],
-    ) -> Result<(), ResamplerError> {
-        let (before, after) = method.padding();
-        let valid = usize::from(before)..window.len().saturating_sub(usize::from(after));
-        for (&(base, phase), slot) in positions.iter().zip(output) {
-            if !valid.contains(&base) {
-                return Err(ResamplerError::InvalidBuffer {
-                    detail: "source position outside prepared window",
-                });
-            }
-            let tap = |index: usize| window.get(index).copied().unwrap_or(T::ZERO);
-            let taps = [base.wrapping_sub(1), base, base + 1, base + 2].map(tap);
-            let value = interpolate_working::<T>(method, taps, phase)?;
-            *slot = T::output(value, Store::Saturating)?;
-        }
-        Ok(())
+        pos: &[Self::Position],
+    ) -> Result<Self, ResamplerError> {
+        let (base, phase) = pos[0];
+        let value = interpolate_working::<T>(method, taps(method, window, base)?, phase)?;
+        Ok(T::output(value, Store::Saturating)?)
     }
 
     fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
         std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
     }
+}
+
+fn taps<W: Copy + Default>(
+    method: Interpolation,
+    window: &[W],
+    base: usize,
+) -> Result<[W; 4], InterpError> {
+    let (before, after) = method.padding();
+    if base < usize::from(before) || base >= window.len().saturating_sub(usize::from(after)) {
+        return Err(InterpError::OutOfWindow);
+    }
+    Ok([base.wrapping_sub(1), base, base + 1, base + 2]
+        .map(|i| window.get(i).copied().unwrap_or_default()))
 }

@@ -349,11 +349,10 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         position += 0.75 + f64::from(frame.min(9)) * (0.5 / 9.0);
     }
     assert_eq!(actual, reference);
-    let mut live = processor::<Sample<i64>>(1.25, true);
+    let [mut live, mut fresh] = std::array::from_fn(|_| processor::<Sample<i64>>(1.25, true));
     let mut scratch = vec![input[0]; 32];
     process(&mut live, &input, &mut scratch);
     live.reset();
-    let mut fresh = processor::<Sample<i64>>(1.25, true);
     let mut expected = scratch.clone();
     let a = flush(&mut live, &input[..13], &mut scratch);
     let b = flush(&mut fresh, &input[..13], &mut expected);
@@ -574,12 +573,17 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
 }
 
 #[kithara::test(native)]
-fn fractional_hold_preserves_f32_flush_partitions() {
+#[case::short(4, -0.5)]
+#[case::precision(1_026, -1.0)]
+fn fractional_hold_preserves_f32_flush_partitions(#[case] frames: usize, #[case] tail: f32) {
     let delta = 1.0 / 16_384.0;
-    let input = [0.0_f32, 0.25, 0.5, -0.5, 1.0];
+    let mut input = vec![0.0_f32; frames + 1];
+    input[..3].copy_from_slice(&[0.0, 0.25, 0.5]);
+    input[frames - 1..].copy_from_slice(&[tail, 1.0]);
     let render = |cap| {
-        let mut r = processor(2.0 + delta, false);
-        let mut out = [0.0; 4];
+        let s = settings(2.0 + delta, 1, input.len().max(32), 1 << 20);
+        let mut r = configured(s, false, Interpolation::Linear);
+        let mut out = vec![0.0; frames];
         assert_eq!(process(&mut r, &input, &mut out[..1]), (2, 1));
         set_ratio(&mut r, 1.0 - delta);
         let (first, rest) = out.split_at_mut(cap);
@@ -590,10 +594,10 @@ fn fractional_hold_preserves_f32_flush_partitions() {
             taken += used;
         }
         assert_eq!(taken, input.len());
-        out.map(f32::to_bits)
+        out.into_iter().map(f32::to_bits).collect::<Vec<_>>()
     };
-    let whole = render(4);
-    for cap in 1..4 {
-        assert_eq!(render(cap), whole);
+    let whole = render(frames);
+    for cap in [1, 2, frames - 1] {
+        assert_eq!(render(cap), whole, "split {cap}");
     }
 }
