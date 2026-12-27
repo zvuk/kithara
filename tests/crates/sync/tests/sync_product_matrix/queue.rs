@@ -1055,11 +1055,12 @@ fn mapped_attacks(
         .attacks
         .iter()
         .filter_map(|&(source, beat)| {
-            let host = beat_frame(grid, beat as f64);
+            let host = beat_frame(grid, beat.as_());
             if !range.contains(&host) {
                 return None;
             }
-            let target = Duration::from_secs_f64(source as f64 / f64::from(RATE));
+            let source_frames: f64 = source.as_();
+            let target = Duration::from_secs_f64(source_frames / f64::from(RATE));
             let consumed = slices
                 .iter()
                 .find_map(|(&start, slice)| {
@@ -1092,7 +1093,7 @@ fn mapped_attacks(
 
 fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value {
     let beats: Vec<_> = (first..=first + 16)
-        .map(|beat| beat_frame(grid, beat as f64))
+        .map(|beat| beat_frame(grid, beat.as_()))
         .collect();
     let range = beats[0]..beats[16];
     let mut pcm = vec![[0.0; 2]; usize::try_from(range.end - range.start).expect("four bars")];
@@ -1105,7 +1106,9 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
             host,
         });
         for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
-            let time = i as f32 / RATE as f32;
+            let sample: f32 = i.as_();
+            let rate: f32 = RATE.as_();
+            let time = sample / rate;
             *frame = [(time * 75.0 * std::f32::consts::TAU).cos() * (-90.0 * time).exp(); 2];
         }
     }
@@ -1114,7 +1117,7 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
             RATE,
             range.clone(),
             &beats,
-            [pcm.as_slice(), incoming].map(|samples| Deck {
+            &[pcm.as_slice(), incoming].map(|samples| Deck {
                 profile: Percussion::Kick,
                 pcm: samples,
                 attacks: &attacks,
@@ -1153,10 +1156,10 @@ fn queue_phase(
             .2;
         let range = frame(start)..native_end(spec.capture, pair[0].item, data.bounded_end);
         assert!(!range.is_empty());
-        let first = host_beat(grid, range.start).floor() as i64;
-        let last = host_beat(grid, range.end).ceil() as i64;
+        let first: i64 = host_beat(grid, range.start).floor().as_();
+        let last: i64 = host_beat(grid, range.end).ceil().as_();
         let beats: Vec<_> = (first..=last)
-            .map(|beat| beat_frame(grid, beat as f64))
+            .map(|beat| beat_frame(grid, beat.as_()))
             .collect();
         assert!(
             beats
@@ -1184,12 +1187,14 @@ fn queue_phase(
                 "annotation_source": inputs[i].map(|n| &n.provenance),
             })
         });
-        let master = &data.pcm[range.start as usize * 2..range.end as usize * 2];
+        let start = usize::try_from(range.start).expect("overlap start");
+        let end = usize::try_from(range.end).expect("overlap end");
+        let master = &data.pcm.as_chunks::<2>().0[start..end];
         let mut stems = [0, 1].map(|i| {
             let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
             master
-                .chunks_exact(2)
-                .zip(others.chunks_exact(2))
+                .iter()
+                .zip(others.as_chunks::<2>().0)
                 .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
                 .collect::<Vec<_>>()
         });
@@ -1198,7 +1203,7 @@ fn queue_phase(
                 RATE,
                 range.clone(),
                 &beats,
-                [0, 1].map(|i| Deck {
+                &[0, 1].map(|i| Deck {
                     profile: inputs[i].map_or(Percussion::Kick, |n| n.profile),
                     pcm: &pcm[i],
                     attacks: &mapped[i],

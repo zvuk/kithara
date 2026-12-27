@@ -38,7 +38,7 @@ impl Control {
             self.rate,
             0..self.pcm.len() as i64,
             &self.beats,
-            [self, other].map(|c| Deck {
+            &[self, other].map(|c| Deck {
                 profile: c.profile,
                 pcm: &c.pcm,
                 attacks: &c.attacks,

@@ -30,7 +30,7 @@ pub struct Side {
     pub p95: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Eq, PartialEq, Serialize)]
 pub enum Verdict {
     Indeterminate(&'static str),
     Failed,
@@ -198,7 +198,7 @@ pub fn measure_phase(
     rate: u32,
     frames: Range<i64>,
     beats: &[i64],
-    decks: [Deck<'_>; 2],
+    decks: &[Deck<'_>; 2],
 ) -> PhaseReport {
     assert!(matches!(rate, 44_100 | 48_000));
     let context = decks.iter().all(|d| {
