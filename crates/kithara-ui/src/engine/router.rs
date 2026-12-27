@@ -127,8 +127,16 @@ impl Router {
         };
 
         for target in targets.iter().rev() {
-            let Some(target) = routed(target, targets, input) else {
-                break;
+            let target = if target.native && target.hit.over() {
+                let Some(parent) = targets
+                    .iter()
+                    .find(|t| press && Some(t.path) == target.parent)
+                else {
+                    break;
+                };
+                parent
+            } else {
+                target
             };
             let Some(component) = components
                 .iter_mut()
@@ -136,18 +144,12 @@ impl Router {
             else {
                 continue;
             };
-            if matches!(input, Input::Wheel(_))
-                && target.hit.over()
-                && matches!(component, RetainedComponent::Activation(_))
-            {
-                break;
-            }
             if press {
                 let held = Input::ModifiersChanged(self.modifiers);
                 let _ = component.handle(held, &target.hit, target.index, now);
             }
             let (outcome, child) = component.handle(input, &target.hit, target.index, now);
-            if outcome == Outcome::IGNORED {
+            if outcome == Outcome::IGNORED && !target.blocks {
                 continue;
             }
             let result = emission(component.event_path().to_owned(), child, outcome);
@@ -215,21 +217,4 @@ fn emission(
         outcome,
         path,
     })
-}
-
-fn routed<'t, 'p>(
-    target: &'t Target<'p>,
-    targets: &'t [Target<'p>],
-    input: Input<'_>,
-) -> Option<&'t Target<'p>> {
-    if !target.native || !target.hit.over() {
-        return Some(target);
-    }
-    match input {
-        Input::Wheel(_) => None,
-        Input::Pointer(p) if p.phase == PointerPhase::Down => {
-            targets.iter().find(|t| Some(t.path) == target.parent)
-        }
-        _ => Some(target),
-    }
 }

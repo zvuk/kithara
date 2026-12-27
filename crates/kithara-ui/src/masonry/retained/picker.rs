@@ -435,6 +435,7 @@ impl HostedEngine {
                 Some(engine),
                 &mut targets,
             );
+            Target::layer(&mut targets[start..]);
             if let Some(native) = targets.get_mut(start) {
                 native.parent = target.parent.as_deref();
             }

@@ -206,6 +206,7 @@ pub(super) enum HostedLayout {
         child: Box<Self>,
     },
     Scroll {
+        grip: Option<String>,
         /// Width of each rail that hides content from the pointer. A plain
         /// window and a placed child keep zero.
         rail: f32,
@@ -326,11 +327,15 @@ impl HostedLayout {
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
             },
-            ExpandedNode::Placed { child, .. } => Self::Scroll {
+            ExpandedNode::Placed {
+                child, path, write, ..
+            } => Self::Scroll {
+                grip: write.as_ref().map(|_| ctx.ui.resolve(*path).to_owned()),
                 rail: 0.0,
                 child: Box::new(Self::new(child, ctx, skin)),
             },
             ExpandedNode::Scroll { id, child, .. } => Self::Scroll {
+                grip: None,
                 rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
                 child: Box::new(Self::new(child, ctx, skin)),
             },
@@ -534,6 +539,11 @@ impl HostedLayout {
     }
 }
 
+fn native(path: Option<&str>, bounds: Rectangle, cursor: Cursor) -> Option<Target<'_>> {
+    let path = path.filter(|_| cursor.is_over(bounds))?;
+    Some(Target::native(path, iced_interact::hit(bounds, cursor)))
+}
+
 fn append_targets<'a>(
     node: &'a HostedLayout,
     layout: Layout<'_>,
@@ -592,14 +602,7 @@ fn append_targets<'a>(
             framed,
             children,
         } => {
-            if let Some(path) = surfaced
-                && cursor.is_over(layout.bounds())
-            {
-                targets.push(Target::native(
-                    path,
-                    iced_interact::hit(layout.bounds(), cursor),
-                ));
-            }
+            targets.extend(native(surfaced.as_deref(), layout.bounds(), cursor));
             let Some(layout) = group_children(layout, *sized, *framed) else {
                 return;
             };
@@ -627,7 +630,7 @@ fn append_targets<'a>(
                 append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
-        HostedLayout::Scroll { rail, child } => {
+        HostedLayout::Scroll { grip, rail, child } => {
             let bounds = layout.bounds();
             let shown = Rectangle {
                 x: bounds.x + *rail,
@@ -642,25 +645,29 @@ fn append_targets<'a>(
             let Some(layout) = first_child(layout) else {
                 return;
             };
+            targets.extend(native(grip.as_deref(), layout.bounds(), cursor));
             append_targets(child, layout, cursor, engine, targets, visit);
         }
-        HostedLayout::Control(Some(control)) => {
-            let Some(layout) = first_child(layout) else {
-                return;
+        HostedLayout::Control(Some(control)) | HostedLayout::SelfMeasuredControl(Some(control)) => {
+            let layout = match node {
+                HostedLayout::Control(_) => first_child(layout),
+                _ => Some(layout),
             };
+            let Some(layout) = layout else { return };
+            let start = targets.len();
             append_control_targets(control, layout, cursor, engine, targets);
-        }
-        HostedLayout::SelfMeasuredControl(Some(control)) => {
-            append_control_targets(control, layout, cursor, engine, targets);
+            Target::layer(&mut targets[start..]);
         }
         HostedLayout::Pressable { sized, plan, child } => {
             let Some(layout) = sized_child(layout, *sized) else {
                 return;
             };
+            let layer = targets.len();
             targets.push(Target::new(
                 plan.path(),
                 iced_interact::hit(layout.bounds(), cursor),
             ));
+            Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();
                 append_targets(child, layout, cursor, engine, targets, visit);

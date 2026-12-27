@@ -752,11 +752,9 @@ where
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         let grip = placement.write.map(|_| {
-            Grip::new(
-                self.ctx.ui.resolve(placement.path).to_owned(),
-                placement.snap.clone(),
-                Rc::clone(&self.map_event),
-            )
+            let path = self.ctx.ui.resolve(placement.path).to_owned();
+            output.add_engine_control(HostedControlPlan::Native { path: path.clone() }, true);
+            Grip::new(path, placement.snap.clone(), Rc::clone(&self.map_event))
         });
         output.set_spot(Spot::new(placement.at, grip));
         if let Some(read) = placement.read {

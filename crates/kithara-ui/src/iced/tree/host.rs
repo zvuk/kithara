@@ -63,7 +63,7 @@ pub(super) fn module_host<'a>(
 pub(super) fn blur_tree(tree: &mut Tree) {
     if tree.tag == Tag::of::<State>() {
         let engine = &mut tree.state.downcast_mut::<State>().engine;
-        engine.router.clear_focus(&mut engine.components);
+        engine.retain_visible_input(&[]);
     } else if tree.tag == Tag::of::<measure::State>()
         && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
     {

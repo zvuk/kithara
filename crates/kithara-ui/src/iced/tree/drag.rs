@@ -290,7 +290,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .child
             .as_widget_mut()
             .layout(&mut children[0], renderer, limits);
-        if crate::iced::immediate::opened(&mut children[0]) {
+        if super::measure::opened(&mut children[0]) {
             super::host::blur_tree(&mut children[0]);
         }
         let root = state.downcast_mut::<Root>();

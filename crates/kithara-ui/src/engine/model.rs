@@ -378,6 +378,7 @@ pub(crate) struct Target<'a> {
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
     pub(crate) native: bool,
+    pub(crate) blocks: bool,
     pub(crate) parent: Option<&'a str>,
 }
 
@@ -387,6 +388,7 @@ impl<'a> Target<'a> {
             path,
             hit,
             native: false,
+            blocks: false,
             parent: None,
             index: None,
         }
@@ -394,11 +396,14 @@ impl<'a> Target<'a> {
 
     pub(crate) const fn item(path: &'a str, hit: Hit, index: usize) -> Self {
         Self {
-            path,
-            hit,
-            native: false,
-            parent: None,
             index: Some(index),
+            ..Self::new(path, hit)
+        }
+    }
+
+    pub(crate) fn layer(targets: &mut [Self]) {
+        if let Some((first, rest)) = targets.split_first_mut() {
+            first.blocks = first.hit.over() || rest.iter().any(|t| t.hit.over());
         }
     }
 

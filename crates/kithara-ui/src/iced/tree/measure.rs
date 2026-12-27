@@ -276,6 +276,17 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
     }
 }
 
+pub(super) fn opened(tree: &mut Tree) -> bool {
+    let mut changed = crate::iced::immediate::opened(tree);
+    let shown = (tree.tag == Tag::of::<State>())
+        .then(|| stood(&tree.state, tree.children.len()))
+        .flatten();
+    for (index, child) in tree.children.iter_mut().enumerate() {
+        changed |= standing(shown, index) && opened(child);
+    }
+    changed
+}
+
 /// Returns the last layout record, or `None` if child counts differ. Unlaid
 /// flows show all children, so missing data means every child.
 fn stood(state: &widget::tree::State, count: usize) -> Option<&[bool]> {
