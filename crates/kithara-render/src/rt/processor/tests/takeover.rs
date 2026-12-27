@@ -180,3 +180,32 @@ fn late_manual_gain_leaves_the_sounding_slot_program_intact() {
     assert_eq!(output.program(), Some(owner));
     assert_eq!(output.authority(), None);
 }
+
+#[kithara::test]
+fn early_slot_replacement_uses_its_own_first_knot_for_a_later_manual_write() {
+    let (mut mixer, mut ends) =
+        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    for (delivery, start, gain) in [(0, 0, 0.75), (8, 16, 0.25)] {
+        let program = SlotGainProgram::new(vec![
+            ParameterKnot::new(frame_at(BLOCK + start), gain, CurveShape::HOLD).expect("start"),
+            ParameterKnot::new(frame_at(BLOCK + 32), 0.0, CurveShape::HOLD).expect("mute"),
+        ])
+        .expect("slot program");
+        let command = slot_part(&mut ends, program);
+        send(&mut ends, at(BLOCK + delivery), vec![command]);
+    }
+    let at_knot = BLOCK + 16;
+    let write = SlotGainProgram::manual(frame_at(at_knot), 0.5).expect("manual gain");
+    let manual = slot_part(&mut ends, write);
+    let owner = send(&mut ends, at(at_knot), vec![manual]);
+    let pcm = render_frames(&mut mixer, BLOCK, 17);
+    assert_eq!(&pcm[..16], &[0.75; 16]);
+    let mut reference =
+        SmoothedParam64::new(0.25, 0.25, SmootherConfig::default(), shape().sample_rate);
+    reference.set_value(0.5);
+    assert_eq!(pcm[16], reference.next_smoothed().to_f32().expect("gain"));
+    let output = ends.deck.snapshot.read().slots[A.index()].output;
+    assert_eq!(output.authority(), Some(owner));
+    assert_eq!(output.program(), None);
+}

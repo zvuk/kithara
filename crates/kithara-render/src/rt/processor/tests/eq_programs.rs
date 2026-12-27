@@ -852,3 +852,28 @@ fn manual_eq_steps_keep_their_pcm_law_at_the_exact_deck_frame() {
         assert_eq!(ends.deck.snapshot.read().metrics.underruns(), 0);
     }
 }
+
+#[kithara::test]
+fn eq_reset_at_a_knot_matches_a_manual_return_to_neutral() {
+    let take = |change| {
+        let (mut mixer, mut ends) = prepared(1);
+        let sweep = eq_program(
+            0,
+            vec![
+                ParameterKnot::new(frame_at(BLOCK), 0.0, CurveShape::HOLD).expect("neutral"),
+                ParameterKnot::new(frame_at(BLOCK + 8), -12.0, CurveShape::HOLD).expect("cut"),
+            ],
+        );
+        let command = part(&mut ends, sweep);
+        send(&mut ends, at(BLOCK), vec![command]);
+        send(&mut ends, at(BLOCK + 8), vec![DeckPart::Eq(change)]);
+        render_frames(&mut mixer, BLOCK, 16)
+    };
+    let reset = take(DeckEqChange::Reset);
+    let manual = take(DeckEqChange::Gain {
+        band: 0,
+        gain: GainDb::DEFAULT,
+    });
+    assert!(reset[8] < reset[7]);
+    assert_eq!(reset, manual);
+}

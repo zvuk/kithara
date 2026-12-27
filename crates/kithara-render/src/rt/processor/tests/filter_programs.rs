@@ -379,3 +379,31 @@ fn a_program_switching_between_the_knob_ends_is_admitted_and_stays_finite() {
     assert_eq!(snapshot.metrics.underruns(), 0);
     assert_eq!(snapshot.slots[A.index()].state, SlotState::Playing);
 }
+
+#[kithara::test]
+fn repeated_filter_turns_on_a_knot_retain_its_position() {
+    let (mut mixer, mut ends) = prepared();
+    let sweep = DeckProgram::new(
+        DeckParameter::Filter,
+        vec![
+            ParameterKnot::new(frame_at(BLOCK), -0.75, CurveShape::HOLD).expect("left"),
+            ParameterKnot::new(frame_at(BLOCK + 8), 0.75, CurveShape::HOLD).expect("right"),
+        ],
+    )
+    .expect("step");
+    let command = program_part(&mut ends, sweep);
+    send(&mut ends, at(BLOCK), vec![command]);
+    send(&mut ends, at(BLOCK + 8), vec![turn(-0.5)]);
+    let owner = send(&mut ends, at(BLOCK + 8), vec![turn(0.25)]);
+    render_frames(&mut mixer, BLOCK, 9);
+    let mut glide = kithara_dsp::param::SmoothedParam64::new(
+        0.75,
+        0.5,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    glide.set_value(0.25);
+    let filter = ends.deck.snapshot.read().filter;
+    assert_eq!(filter.knob(), glide.next_smoothed());
+    assert_eq!((filter.authority(), filter.program()), (Some(owner), None));
+}

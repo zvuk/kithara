@@ -226,7 +226,7 @@ impl PlayerTrack {
         let output = &mut self.output;
         output.gain = output.state.takeover_value(curve, at, output.gain);
         let previous = output.cancel();
-        output.state.origin = Some(output.gain);
+        output.state.origin = Some((at, output.gain));
         previous
     }
 

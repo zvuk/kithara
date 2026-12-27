@@ -43,7 +43,7 @@ pub(in crate::rt) struct ParameterState {
     pub(in crate::rt) logarithmic: bool,
     pub(in crate::rt) seen_revision: u64,
     cursor: CurveCursor,
-    pub(in crate::rt) origin: Option<f64>,
+    pub(in crate::rt) origin: Option<(SessionFrame, f64)>,
     pub(in crate::rt) manual: Option<ManualGlide>,
 }
 
@@ -60,7 +60,9 @@ impl ParameterState {
         at: SessionFrame,
         current: f64,
     ) -> f64 {
-        if let Some(origin) = self.origin {
+        if let Some((frame, origin)) = self.origin
+            && frame == at
+        {
             return origin;
         }
         let mut sample = [current];
@@ -121,6 +123,14 @@ impl ManualGlide {
             smoother: glide(from, to, rate),
             endpoints: None,
         }
+    }
+
+    pub(in crate::rt) fn current_value(&self) -> f64 {
+        let mut sample = [self.smoother.current_value()];
+        if let Some(endpoints) = self.endpoints {
+            CurveShape::LINEAR.process(&mut sample, endpoints);
+        }
+        sample[0]
     }
 
     pub(in crate::rt) fn effect(from: f64, to: f64, rate: NonZeroU32) -> Self {

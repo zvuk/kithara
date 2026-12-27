@@ -404,7 +404,7 @@ impl Deck {
             .and_then(|seq| level.committed_mut(seq))
             .and_then(|commands| supersede(slots, commands, index, field, at))
             .map(|(_, value)| value)
-            .or_else(|| field.manual.and_then(|_| self.render.fx_delivered(unit, param)));
+            .or_else(|| field.manual.as_ref().map(ManualGlide::current_value));
         field.manual = origin.map(|value| ManualGlide::effect(value, target, self.sample_rate));
         field.program = ProgramState::Manual;
         field.origin = None;
@@ -496,10 +496,17 @@ impl Deck {
             let at = due.at();
             let origin = previous
                 .and_then(|seq| due.committed_mut(seq))
-                .and_then(|commands| supersede(self.programs.slots, commands, index, field, at));
+                .and_then(|commands| supersede(self.programs.slots, commands, index, field, at))
+                .or_else(|| match part {
+                    DeckPart::Mix(DeckMixSettingsChange::Filter(_)) => field
+                        .manual
+                        .as_ref()
+                        .map(|glide| (DeckParameter::Filter, glide.current_value())),
+                    _ => None,
+                });
             field.program = ProgramState::Manual;
             let replacing = matches!(part, DeckPart::Program { .. });
-            field.origin = origin.map(|(_, value)| value).filter(|_| replacing);
+            field.origin = origin.map(|(_, value)| (at, value)).filter(|_| replacing);
             field.manual = None;
             if !replacing {
                 field.authority = Some(due.seq());
@@ -530,7 +537,10 @@ impl Deck {
                 self.programs.fields[DeckParameter::FILTER].manual =
                     Some(ManualGlide::native(value, f64::from(*target), self.sample_rate));
             }
-            (DeckParameter::EqBand { band, .. }, DeckPart::Eq(DeckEqChange::Gain { .. })) => {
+            (
+                DeckParameter::EqBand { band, .. },
+                DeckPart::Eq(DeckEqChange::Gain { .. } | DeckEqChange::Reset),
+            ) => {
                 let bands = DeckParameter::EQ_START..self.programs.slots.fx_start();
                 let rows = &mut self.programs.values[bands];
                 for row in &mut *rows {

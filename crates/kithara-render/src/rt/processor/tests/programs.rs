@@ -586,3 +586,40 @@ fn entering_program_preserves_the_other_output_glide(
         assert_eq!(other.program(), Some(other_seq));
     }
 }
+
+#[kithara::test]
+#[case::trim(DeckParameter::Trim, 1.0 / 128.0)]
+#[case::volume(DeckParameter::Volume, 1.0 / 16.0)]
+#[case::crossfader(DeckParameter::Crossfader, 1.0 / 128.0)]
+fn takeover_settles_on_the_same_sample_in_every_partition(
+    #[case] parameter: DeckParameter,
+    #[case] initial: f64,
+) {
+    for block in [1, 2, 8] {
+        let (mut mixer, mut ends) =
+            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let command = part(
+            &mut ends,
+            program(parameter, BLOCK, BLOCK + 32, initial, initial),
+        );
+        send(&mut ends, at(BLOCK), vec![command]);
+        send(&mut ends, at(BLOCK + 8), vec![channel_mix(parameter, 0.0)]);
+        render_frames(&mut mixer, BLOCK, 8);
+        let mut pcm = Vec::new();
+        for offset in (0..8).step_by(block) {
+            pcm.extend(render_frames(&mut mixer, BLOCK + 8 + offset, block));
+        }
+        let gain = channel_gain(parameter, initial.to_f32().expect("native gain"));
+        let mut reference = kithara_dsp::param::SmoothedParam::new(
+            gain,
+            crate::consts::GAIN_SPAN,
+            SmootherConfig::default(),
+            shape().sample_rate,
+        );
+        reference.set_value(0.0);
+        assert_eq!(pcm[0], reference.next_smoothed());
+        assert!(reference.settle());
+        assert_eq!(&pcm[1..], &[0.0; 7]);
+    }
+}

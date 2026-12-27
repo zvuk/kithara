@@ -36,6 +36,7 @@ impl OutputFactor {
 /// series, the filter knob, then fader and crossfader.
 pub(crate) struct RenderPass {
     trim_value: f32,
+    trim_takeover: bool,
     mix: DeckMixSettings,
     trim: SmoothedParam,
     control_buffers: [SampleBuffer; DeckParameter::CHANNELS],
@@ -79,6 +80,7 @@ impl RenderPass {
         filter.reset();
         Ok(Self {
             trim_value: f32::from(mix.trim()),
+            trim_takeover: false,
             mix,
             trim: smoothed(f32::from(mix.trim()), shape.sample_rate),
             output: smoothed(mix.output_gain(), shape.sample_rate),
@@ -156,6 +158,7 @@ impl RenderPass {
     }
 
     pub(crate) fn idle(&mut self) {
+        self.trim_takeover = false;
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
         for factor in &mut self.output_factors {
@@ -215,7 +218,15 @@ impl RenderPass {
         let trim_values = programs.and_then(|rows| rows.values(DeckParameter::TRIM, frames));
         let trim_state = trim_values.is_none().then_some(self.trim);
         let trim = &mut self.control_buffers[DeckParameter::TRIM][..frames];
-        if let Some(value) = native_values(&mut self.trim, trim_values, trim, false) {
+        let last = if self.trim_takeover && trim_values.is_none() {
+            write_takeover(&mut self.trim, trim);
+            self.trim_takeover = self.trim.is_smoothing();
+            trim.last().copied()
+        } else {
+            self.trim_takeover = false;
+            native_values(&mut self.trim, trim_values, trim, false)
+        };
+        if let Some(value) = last {
             self.trim_value = value;
         }
         apply_gain(trim_state, left, right, trim);
@@ -241,7 +252,7 @@ impl RenderPass {
             ] {
                 let output = &mut self.control_buffers[index][..frames];
                 if let OutputFactor::Takeover(glide) = &mut self.output_factors[index] {
-                    glide.process_into_buffer(output);
+                    write_takeover(glide, output);
                 } else if self.output_factors[index].separate() {
                     if let Some(values) = programs.and_then(|rows| rows.values(index, frames)) {
                         kithara_dsp::narrow_f64(values, output);
@@ -315,6 +326,10 @@ impl RenderPass {
     pub(in crate::rt) fn take_channel(&mut self, parameter: DeckParameter, value: f64) {
         self.seed_channel(parameter, value);
         let index = match parameter {
+            DeckParameter::Trim => {
+                self.trim_takeover = true;
+                return;
+            }
             DeckParameter::Volume => DeckParameter::VOLUME,
             DeckParameter::Crossfader => DeckParameter::CROSSFADER,
             _ => return,
@@ -456,6 +471,17 @@ fn smoothed(value: f32, sample_rate: NonZeroU32) -> SmoothedParam {
 fn retune(param: &mut SmoothedParam, sample_rate: NonZeroU32) {
     param.update_sample_rate(sample_rate);
     param.set_value(param.target_value());
+}
+
+fn write_takeover(control: &mut SmoothedParam, output: &mut [f32]) {
+    for value in output {
+        if control.has_settled() {
+            *value = control.target_value();
+        } else {
+            *value = control.next_smoothed();
+            control.settle();
+        }
+    }
 }
 
 fn native_values(
