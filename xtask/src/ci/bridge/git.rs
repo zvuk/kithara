@@ -302,29 +302,21 @@ impl GitRepo {
     }
 
     fn check_controls(&self, base: &str, merge: &str, hosted_head: Option<&str>) -> Result<()> {
-        let mut controls = vec![
-            ".cargo",
+        let controls = [
             ".ci-artifacts",
-            ".config",
             ".gitattributes",
-            ".gitlab-ci.yml",
-            ".gitlab",
             ".gitmodules",
-            "Cargo.lock",
             ":(glob)**/Cargo.toml",
             "crates/kithara-devtools*",
             "crates/kithara-test-args",
-            "justfile",
             "rust-toolchain*",
             "scripts",
-            "xtask",
         ];
-        if hosted_head.is_some() {
-            controls.push(".github");
-        }
         for object in [Some(merge), hosted_head].into_iter().flatten() {
+            let inputs = consts::WORKSPACE_INPUTS.iter().chain(consts::GLOBAL_CI_INPUTS)
+                .map(|path| path.trim_end_matches('/')).chain(controls);
             ensure!(
-                self.diff_names(&[base, object], controls.iter().copied())?.is_empty(),
+                self.diff_names(&[base, object], inputs)?.is_empty(),
                 "review checkout changes trusted CI controls"
             );
         }
@@ -957,6 +949,16 @@ mod tests {
         repo.run(&["fetch", "--no-tags", work.to_str().unwrap(), &head], None)
             .unwrap();
         head
+    }
+
+    #[test]
+    fn placement_refuses_candidate_dependency_policy() {
+        let (state, repo, base, product, head, _) = repository();
+        repo.check_controls(&base, &product, None).unwrap();
+        let work = state.path().join("work");
+        fs::write(work.join("deny.toml"), "[licenses]\n").unwrap();
+        let changed = commit_review(&repo, &work);
+        assert!(repo.check_controls(&head, &changed, None).is_err());
     }
 
     #[test]

@@ -96,7 +96,7 @@ struct JudgeInput<'a> {
     verified_base: Option<String>,
     base_sha: &'a str,
     trusted: &'a TrustedAuthors,
-    trusted_shas: &'a BTreeSet<&'a str>,
+    owners: Option<&'a BTreeSet<u64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,9 +123,7 @@ trait PullBridge {
     fn judge_placement(
         &self,
         ledger: &Ledger,
-        pull: &PullRequest,
-        base: &str,
-        target: &str,
+        input: &JudgeInput<'_>,
         entry: &LedgerEntry,
     ) -> Result<()>;
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
@@ -235,12 +233,10 @@ impl PullBridge for Bridge {
     fn judge_placement(
         &self,
         ledger: &Ledger,
-        pull: &PullRequest,
-        base: &str,
-        target: &str,
+        input: &JudgeInput<'_>,
         entry: &LedgerEntry,
     ) -> Result<()> {
-        self.reconcile_placement(ledger, pull, base, target, entry)
+        self.reconcile_placement(ledger, input, entry)
     }
 
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
@@ -575,27 +571,18 @@ fn verify_open_pulls_with<B: PullBridge>(
         bridge.resolve_trusted_authors()?
     };
     let target_repo = &bridge.config().github_repo;
-    let trusted_shas: BTreeSet<&str> = pulls
-        .iter()
-        .filter(|pull| is_trusted_pull(pull, &trusted, target_repo))
-        .map(|pull| pull.head_sha.as_str())
-        .collect();
+    let mut owners = BTreeMap::<&str, BTreeSet<u64>>::new();
+    for pull in &pulls {
+        if is_trusted_pull(pull, &trusted, target_repo) {
+            owners.entry(&pull.head_sha).or_default().insert(pull.number);
+        }
+    }
     let mut workspace = None;
     let live = judge_each(
         &pulls,
         |pull| {
             if is_trusted_pull(pull, &trusted, target_repo) {
-                let base = base_for(bridge, ledger, &mut workspace, pull, base_sha)?;
-                if let Some(run) = ledger.get(&pull.head_sha, &base)?.and_then(|e| e.execution)
-                    && run.placement.pull_number != pull.number
-                    && pulls.iter().any(|owner| {
-                        owner.number == run.placement.pull_number && owner.head_sha == pull.head_sha
-                            && is_trusted_pull(owner, &trusted, target_repo)
-                    })
-                {
-                    return Ok(None);
-                }
-                Ok(Some(base))
+                base_for(bridge, ledger, &mut workspace, pull, base_sha).map(Some)
             } else {
                 Ok(None)
             }
@@ -609,7 +596,7 @@ fn verify_open_pulls_with<B: PullBridge>(
                     verified_base,
                     base_sha,
                     trusted: &trusted,
-                    trusted_shas: &trusted_shas,
+                    owners: owners.get(pull.head_sha.as_str()),
                 },
             )
         },
@@ -646,12 +633,25 @@ fn judge_pull<B: PullBridge>(
     input: JudgeInput<'_>,
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
+    if let Some(base) = &input.verified_base
+        && let Some(entry) = ledger.get(&pull.head_sha, base)?
+        && let Some(run) = &entry.execution
+    {
+        let owner = run.placement.pull_number;
+        if owner != pull.number && input.owners.is_some_and(|ids| ids.contains(&owner)) {
+            return Ok(None);
+        }
+        if let Err(error) = bridge.judge_placement(ledger, &input, &entry) {
+            warn!(pull_number = pull.number, %error, "placement reconciliation failed");
+        }
+        return Ok(Some(LiveRef::Placement(run.placement.reference(entry.attempt))));
+    }
     let Some(verified_base) = input.verified_base else {
         let live_ref = input
             .trusted
             .is_incomplete()
             .then(|| LiveRef::PreservedHead(pull.head_sha.clone()));
-        if input.trusted_shas.contains(pull.head_sha.as_str()) {
+        if input.owners.is_some() {
             return Ok(live_ref);
         }
         let (_, source) = bridge.observe_source(pull);
@@ -679,16 +679,6 @@ fn judge_pull<B: PullBridge>(
         return Ok(live_ref);
     };
 
-    if let Some(entry) = ledger.get(&pull.head_sha, &verified_base)?
-        && let Some(run) = &entry.execution
-    {
-        if let Err(error) =
-            bridge.judge_placement(ledger, pull, &verified_base, input.base_sha, &entry)
-        {
-            warn!(pull_number = pull.number, %error, "placement reconciliation failed");
-        }
-        return Ok(Some(LiveRef::Placement(run.placement.reference(entry.attempt))));
-    }
     let (source_failed, source) = bridge.observe_source(pull);
     if let Err(error) = verify_pull(
         bridge,
@@ -4376,9 +4366,7 @@ mod tests {
         fn judge_placement(
             &self,
             _: &Ledger,
-            _: &PullRequest,
-            _: &str,
-            _: &str,
+            _: &JudgeInput<'_>,
             _: &LedgerEntry,
         ) -> Result<()> {
             bail!("native fixture cannot dispatch a placement")

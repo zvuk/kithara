@@ -511,7 +511,9 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
             .collect();
     }
     let mut selection = render(&ext.ci.lanes, &args)?;
-    bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    if args.print_narrow.is_none() || std::env::var_os("KITHARA_PLAN_GENERATION").is_none() {
+        bind_ready_narrow(&mut selection, ctx, &ext.ci, &args);
+    }
     if let Some(lane) = args.print_narrow.as_deref() {
         println!("{}", printed_narrow(&selection, lane).unwrap_or(""));
         return Ok(());

@@ -56,31 +56,13 @@ impl Api {
         )
     }
 
-    pub(super) fn gitlab_page(
-        &self,
-        url: &Url,
-        token: &str,
-    ) -> Result<(Value, Option<String>)> {
-        let response = self
-            .build_request(&Method::GET, url, ("PRIVATE-TOKEN", token), None)
-            .send()
-            .with_context(|| format!("GET {url} failed"))?;
-        let next = response
-            .headers()
-            .get("x-next-page")
-            .map(|value| value.to_str().map(str::to_owned))
-            .transpose()?;
-        let page = read_json(response, &Method::GET, url, false)?.context("missing page")?;
-        Ok((page, next))
-    }
-
-    pub(super) fn artifact(&self, url: &Url, token: &str) -> Result<String> {
+    pub(super) fn gitlab_get(&self, url: &Url, token: &str) -> Result<Response> {
         let response = self.build_request(&Method::GET, url, ("PRIVATE-TOKEN", token), None)
             .send()?.error_for_status()?;
         if !response.status().is_success() {
-            bail!("missing job artifact");
+            bail!("unexpected GitLab status {} for {url}", response.status());
         }
-        Ok(String::from_utf8(response.bytes()?.to_vec())?)
+        Ok(response)
     }
 
     fn build_request(
@@ -115,15 +97,6 @@ fn send_optional_json(
     let response = request
         .send()
         .with_context(|| format!("{method} {url} failed"))?;
-    read_json(response, method, url, allow_not_found)
-}
-
-fn read_json(
-    response: Response,
-    method: &Method,
-    url: &Url,
-    allow_not_found: bool,
-) -> Result<Option<Value>> {
     let status = response.status();
     let request_id = response.headers().get("x-github-request-id").cloned();
     let server = response.headers().get("server").cloned();

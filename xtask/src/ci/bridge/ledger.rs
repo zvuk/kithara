@@ -232,17 +232,14 @@ impl Ledger {
             {
                 return Ok(entry.clone());
             }
-            let mut next = fresh(placement.scope())?;
             if let Some((base, prior)) = latest_verification(data, &identity.head)
                 && base != identity.base && prior.state == VerificationState::Testing
             {
-                let run = prior.execution.as_ref().context("native verification is still active")?;
-                if !run.gitlab_requested {
-                    let old = ledger_key(&identity.head, base);
-                    data.verifications.get_mut(&old).context("missing previous attempt")?.state =
-                        VerificationState::Cancelled;
-                }
+                ensure!(prior.execution.is_some(), "native verification is still active");
+                let old = ledger_key(&identity.head, base);
+                cancel_unstarted(data.verifications.get_mut(&old).context("missing attempt")?);
             }
+            let mut next = fresh(placement.scope())?;
             next.updated_at = admitted_updated_at(data, &identity.head)?;
             next.tree = identity
                 .expected_trees
@@ -273,7 +270,8 @@ impl Ledger {
         key: String,
         mut next: LedgerEntry,
     ) -> Result<LedgerEntry> {
-        if let Some(previous) = data.verifications.remove(&key) {
+        if let Some(mut previous) = data.verifications.remove(&key) {
+            cancel_unstarted(&mut previous);
             next.attempt = previous.attempt.checked_add(1).context("attempt overflow")?;
             let receipt = format!("{key}:{}", previous.attempt);
             ensure!(data.retired.insert(receipt, previous).is_none(), "duplicate receipt");
@@ -308,17 +306,25 @@ impl Ledger {
         let run = current.execution.as_ref().context("missing placement")?;
         let identity = &run.placement.plan.request.identity;
         self.update(&identity.head, &identity.base, |data, key| {
-            let entry = testing_attempt(data, key, current.attempt)?;
+            require_current_placement(data, key)?;
+            let entry = data.verifications.get_mut(key).context("missing placement")?;
             ensure!(*entry == *current, "placement changed during observation");
-            ensure!(
-                state == VerificationState::Rejected
-                    || (state == VerificationState::Verified
-                        && entry.pipeline_id.is_some()
-                        && !blocked),
-                "invalid terminal placement state"
-            );
-            entry.execution.as_mut().context("missing placement")?.queue_blocked = blocked;
-            entry.state = state;
+            let execution = entry.execution.as_mut().context("missing execution")?;
+            if entry.state == VerificationState::Rejected && blocked {
+                execution.queue_blocked = true;
+                return Ok(!run.queue_blocked);
+            }
+            ensure!(entry.state == VerificationState::Testing, "terminal placement");
+            if state == VerificationState::Cancelled {
+                cancel_unstarted(entry);
+                ensure!(entry.state == state, "dispatch requires observed termination");
+            } else {
+                let verified = state == VerificationState::Verified && entry.pipeline_id.is_some();
+                ensure!(state == VerificationState::Rejected || (verified && !blocked),
+                    "invalid terminal placement state");
+                execution.queue_blocked = blocked;
+                entry.state = state;
+            }
             entry.detail = Some(detail);
             Ok(true)
         })
@@ -915,6 +921,14 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     }
     entry.updated_at = entry.updated_at.max(unix_time_secs()?);
     Ok(())
+}
+
+fn cancel_unstarted(entry: &mut LedgerEntry) {
+    if entry.state == VerificationState::Testing && entry.pipeline_id.is_none()
+        && entry.execution.as_ref().is_some_and(|run| !run.gitlab_requested)
+    {
+        entry.state = VerificationState::Cancelled;
+    }
 }
 
 fn latest_verification<'a>(data: &'a LedgerData, head: &str) -> Option<(&'a str, &'a LedgerEntry)> {

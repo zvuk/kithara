@@ -106,29 +106,6 @@ impl Github {
         branch: &str,
         expected_sha: &str,
     ) -> Result<()> {
-        self.dispatch(repository, branch, expected_sha, None).map(drop)
-    }
-
-    pub(in crate::ci::bridge) fn dispatch_placement(&self, placement: &Placement) -> Result<u64> {
-        let plan = &placement.plan;
-        let identity = &plan.request.identity;
-        let inputs = serde_json::json!({
-            "plan-request": serde_json::to_string(&plan.request)?,
-            "plan-policy": plan.policy,
-            "plan": plan.github.as_deref().context("missing GitHub projection")?,
-        });
-        self.dispatch(&identity.repository, &placement.branch, &identity.head, Some(inputs))?
-            .context("GitHub did not identify the dispatched run")
-    }
-
-    fn dispatch(
-        &self,
-        repository: &str,
-        branch: &str,
-        expected_sha: &str,
-        inputs: Option<Value>,
-    ) -> Result<Option<u64>> {
-        let mut run = None;
         dispatch_verified_ci(
             DispatchTarget {
                 repository,
@@ -140,24 +117,49 @@ impl Github {
                 if !simple_repository(repository) || !safe_branch_path(branch) {
                     bail!("invalid GitHub workflow dispatch target {repository}:{branch}");
                 }
-                let mut payload = payload.clone();
-                if let Some(mut inputs) = inputs {
-                    inputs["expected_sha"] = expected_sha.into();
-                    payload["inputs"] = inputs;
-                    payload["return_run_details"] = true.into();
-                }
-                let response = self.request(
+                self.request(
                     &Method::POST,
                     &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
-                    Some(&payload),
-                )?;
-                run = response["workflow_run_id"].as_u64().filter(|id| *id != 0);
-                Ok(())
+                    Some(payload),
+                )
+                .map(drop)
             },
             || self.workflow_dispatch_runs(repository, branch),
             |run_id| self.cancel_workflow_run(repository, run_id),
-        )?;
-        Ok(run)
+        )
+    }
+
+    pub(in crate::ci::bridge) fn dispatch_placement(
+        &self,
+        placement: &Placement,
+        mut record: impl FnMut(Option<u64>) -> Result<()>,
+    ) -> Result<()> {
+        let plan = &placement.plan;
+        let repository = &plan.request.identity.repository;
+        let branch = &placement.branch;
+        let expected_sha = &plan.request.identity.head;
+        dispatch_verified_ci(
+            DispatchTarget { repository, branch, expected_sha },
+            || self.branch_head(repository, branch),
+            |payload| {
+                let mut body = payload.clone();
+                body["inputs"]["plan-request"] = serde_json::to_string(&plan.request)?.into();
+                body["inputs"]["plan-policy"] = plan.policy.clone().into();
+                let projection = plan.github.as_deref().context("missing projection")?;
+                body["inputs"]["plan"] = projection.into();
+                body["return_run_details"] = true.into();
+                record(None)?;
+                let response = self.request(
+                    &Method::POST,
+                    &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
+                    Some(&body),
+                )?;
+                let id = response["workflow_run_id"].as_u64().filter(|id| *id != 0);
+                record(Some(id.context("missing GitHub run receipt")?))
+            },
+            || self.workflow_dispatch_runs(repository, branch),
+            |id| self.cancel_workflow_run(repository, id),
+        )
     }
 
     fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
@@ -172,19 +174,27 @@ impl Github {
         string_field(&response, &["object", "sha"], "GitHub branch head SHA")
     }
 
-    pub(in crate::ci::bridge) fn job_runner(&self, run: &Execution, check: &Value) -> Result<u64> {
+    pub(in crate::ci::bridge) fn job_runner(
+        &self,
+        run: &Execution,
+        check: &Value,
+    ) -> Result<Option<u64>> {
         let repo = &run.placement.plan.request.identity.repository;
         let id = run.github_run.context("missing run")?;
         let prefix = format!("https://github.com/{repo}/actions/runs/{id}/job/");
-        let job = check["html_url"].as_str().and_then(|url| url.strip_prefix(&prefix))
-            .context("unbound Actions job")?.parse::<u64>()?;
+        let Some(job) = check["html_url"].as_str()
+            .and_then(|url| url.strip_prefix(&prefix)?.parse::<u64>().ok())
+        else {
+            return Ok(None);
+        };
         let path = format!("/repos/{repo}/actions/jobs/{job}");
         let receipt = self.request(&Method::GET, &path, None)?;
-        ensure!(receipt["run_id"] == id && receipt["run_attempt"] == 1
-            && receipt["id"] == job && check["url"].is_string()
-            && receipt["check_run_url"] == check["url"]
-            && receipt["conclusion"] == "success", "wrong Actions job");
-        receipt["runner_id"].as_u64().context("missing Actions runner")
+        Ok(receipt["runner_id"].as_u64().filter(|_| {
+            receipt["run_id"] == id && receipt["run_attempt"] == 1
+                && receipt["id"] == job && check["url"].is_string()
+                && receipt["check_run_url"] == check["url"]
+                && receipt["conclusion"] == "success"
+        }))
     }
 
     fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
@@ -442,20 +452,23 @@ impl Gitlab {
             let url = self.project_url(&format!(
                 "pipelines/{pipeline_id}/variables?per_page=100&page={page}"
             ))?;
-            let (response, next) = self.api.gitlab_page(&url, &self.token)?;
-            let entries = response.as_array().context("invalid pipeline variables")?;
-            for variable in entries {
+            let response = self.api.gitlab_get(&url, &self.token)?;
+            let next = response.headers().get("x-next-page")
+                .map(|value| value.to_str().map(str::to_owned)).transpose()?;
+            let entries: Vec<Value> = response.json()?;
+            for variable in &entries {
                 let key = variable["key"].as_str().context("missing variable name")?;
                 ensure!(keys.insert(key.to_owned()), "duplicate GitLab variable {key}");
-                variables.push(variable.clone());
             }
+            let count = entries.len();
+            variables.extend(entries);
             match next.as_deref() {
                 Some("") => break,
                 Some(number) => ensure!(
-                    !entries.is_empty() && number.parse::<u64>()? == page + 1,
+                    count != 0 && number.parse::<u64>()? == page + 1,
                     "invalid GitLab variable pagination"
                 ),
-                None if entries.len() != 100 => break,
+                None if count != 100 => break,
                 None => {}
             }
             page += 1;
@@ -477,7 +490,7 @@ impl Gitlab {
 
     pub(in crate::ci::bridge) fn report(&self, id: u64, file: &str) -> Result<String> {
         let url = self.project_url(&format!("jobs/{id}/artifacts/.ci-artifacts/junit/{file}"))?;
-        self.api.artifact(&url, &self.token)
+        Ok(String::from_utf8(self.api.gitlab_get(&url, &self.token)?.bytes()?.to_vec())?)
     }
 
     pub(in crate::ci::bridge) fn create_placement(
@@ -499,24 +512,22 @@ impl Gitlab {
         placement: &Placement,
         attempt: u64,
         pipeline_id: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let pipeline = self.pipeline(pipeline_id)?;
-        ensure!(
-            pipeline["id"] == pipeline_id
-                && pipeline["project_id"] == self.config.gitlab_project_id
-                && pipeline["ref"] == placement.reference(attempt)
-                && pipeline["sha"] == placement.merge_commit
-                && pipeline["source"] == "api",
-            "unexpected GitLab placement pipeline"
-        );
+        if pipeline["id"] != pipeline_id || pipeline["project_id"] != self.config.gitlab_project_id
+            || pipeline["ref"] != placement.reference(attempt)
+            || pipeline["sha"] != placement.merge_commit || pipeline["source"] != "api"
+        {
+            return Ok(false);
+        }
         let variables = self.pipeline_variables(pipeline_id)?;
         let mut url = self.project_url("pipelines")?;
         url.query_pairs_mut().append_pair("ref", &placement.reference(attempt))
             .append_pair("source", "parent_pipeline").append_pair("per_page", "2");
         let children = self.api.request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        ensure!(children.as_array().is_some_and(|items| items.len() <= 1),
-            "retried child requires a new placement attempt");
-        check_variables(&placement_variables(placement, attempt)?, &variables)
+        let children = children.as_array().context("missing GitLab child list")?;
+        Ok(children.len() <= 1
+            && check_variables(&placement_variables(placement, attempt)?, &variables).is_ok())
     }
 
     delegate::delegate! {
