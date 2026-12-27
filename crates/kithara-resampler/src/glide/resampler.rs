@@ -17,6 +17,9 @@ use crate::{
     ResamplerError, ResamplerMode, ResamplerOptions, ResamplerProcess, ResamplerSettings,
 };
 
+/// Snap to the nearest frame within 32 IEEE-754 binary64 epsilons.
+/// Ramps scale this bound by max(1, |position|), up to 5e-7 frames.
+/// Constant rates use the absolute bound. Unity advances whole frames.
 #[derive(Clone, Copy)]
 struct Cursor {
     ramp: RateRamp,
@@ -46,24 +49,18 @@ impl Cursor {
         let rate = self.ramp.target();
         let steps = total.min(u64::from(count));
         let held = total - steps;
-        let from = self.ramp.current();
-        let k = steps.to_f64().unwrap_or(0.0);
-        let offset = if steps < 2 {
-            k * from
-        } else {
-            let n = f64::from(count);
-            let pairs = k * (k - 1.0) * 0.5;
-            ((k * n - pairs) * from + pairs * rate) / n
-        };
-        let start = self.origin.1 + offset;
-        let (position, advance) = if rate == 1.0 {
+        let start = self.origin.1 + self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX));
+        let (mut position, advance) = if rate == 1.0 {
             (start, held)
         } else {
             (start + held.to_f64().unwrap_or(0.0) * rate, 0)
         };
-        let next = position.next_down().ceil().max(position.floor());
-        let aligned = position + 1.0 >= next + 1.0 || (held > 0 && position / rate >= next / rate);
-        let position = if aligned { next } else { position };
+        let scale = if count == 0 { 1.0 } else { position };
+        let tolerance = (32.0 * f64::EPSILON * scale.max(1.0)).min(5e-7);
+        let nearest = position.round();
+        if (position - nearest).abs() <= tolerance {
+            position = nearest;
+        }
         let whole = self.origin.0.to_u64().unwrap_or(0) + advance + position.to_u64().unwrap_or(0);
         let pending = whole.saturating_sub(self.consumed);
         (pending.to_usize().unwrap_or(usize::MAX), position.fract())
@@ -139,12 +136,7 @@ impl<T: GlideSample> GlideResampler<T> {
         output: &mut [&mut [T]],
         final_input: bool,
     ) -> Result<ResamplerProcess, ResamplerError> {
-        if self.finished {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "reset required after final Glide input",
-            });
-        }
-        let input_frames = validate_input(input, self.channels.get())?;
+        let input_frames = validate_input(input, self.channels.get(), self.finished)?;
         let output_capacity = validate_output(output, self.channels.get())?;
         if input_frames == 0 || output_capacity == 0 {
             return Ok(ResamplerProcess::new(0, 0));
@@ -187,12 +179,7 @@ impl<T: GlideSample> GlideResampler<T> {
         I: Deref<Target = [T]>,
         O: DerefMut<Target = [T]>,
     {
-        if self.finished {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "reset required after final Glide input",
-            });
-        }
-        let input_frames = validate_input(input, self.channels.get())?;
+        let input_frames = validate_input(input, self.channels.get(), self.finished)?;
         let output_frames = validate_output(output, self.channels.get())?;
         if input_frames == 0 || output_frames == 0 {
             return Err(ResamplerError::InvalidBuffer {
@@ -402,7 +389,13 @@ fn initial_ratio(mode: ResamplerMode) -> f64 {
 fn validate_input<T, I: Deref<Target = [T]>>(
     input: &[I],
     channels: usize,
+    finished: bool,
 ) -> Result<usize, ResamplerError> {
+    if finished {
+        return Err(ResamplerError::InvalidBuffer {
+            detail: "reset required after final Glide input",
+        });
+    }
     validate_buffer(
         input,
         channels,

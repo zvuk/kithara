@@ -216,9 +216,11 @@ fn unity_after_ramp_bypasses_filter_at_every_capacity() {
     assert_eq!(process(&mut stream, &input[..4], &mut out), (3, 3));
     assert_eq!(flush(&mut stream, &input[3..], &mut out), (4, 3));
     assert_eq!(out, input[4..]);
-    let mut fractional = glide(processor(1.25, false), 3, 1.0);
-    let (_, output) = drain(&mut fractional, &input, 2);
-    assert_eq!(output[3].get(), 0.5);
+    for phase in [0.5, 1e-6] {
+        let mut r = glide(processor(1.0 + phase / 2.0, false), 3, 1.0);
+        let (_, output) = drain(&mut r, &input, 2);
+        assert_eq!(output[3].get(), (3.0_f64 + phase).fract());
+    }
 }
 
 #[kithara::test(native)]
@@ -629,11 +631,13 @@ fn consecutive_glides_reach_unity_on_the_impulse() {
     let mut input = [Sample::<f64>::new(0.0).expect("zero"); 8];
     input[6] = Sample::<f64>::new(1.0).expect("impulse");
     let mut out = [input[0]; 3];
-    let mut r = glide(processor(3.2, true), 1, 2.8);
-    assert_eq!(process(&mut r, &input, &mut out[..1]), (3, 1));
-    r = glide(r, 3, 1.0);
-    assert_eq!(process(&mut r, &input[3..], &mut out[..1]), (3, 1));
-    r.set_ratio(1.0).expect("ratio");
-    assert_eq!(flush(&mut r, &input[6..], &mut out), (2, 2));
-    assert_eq!(out[..2], input[6..]);
+    for (mid, n, target, k) in [(2.8, 3, 1.0, 1), (1.275, 6, 2.775, 2)] {
+        let mut r = glide(processor(3.2, true), 1, mid);
+        assert_eq!(process(&mut r, &input, &mut out[..1]), (3, 1));
+        r = glide(r, n, target);
+        assert_eq!(process(&mut r, &input[3..], &mut out[..k]), (3, k));
+        r.set_ratio(1.0).expect("ratio");
+        assert_eq!(flush(&mut r, &input[6..], &mut out), (2, 2));
+        assert_eq!(out[..2], input[6..]);
+    }
 }
