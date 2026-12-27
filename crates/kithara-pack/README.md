@@ -81,3 +81,28 @@ exceptions close the reader permanently. Hosts use the same reader without
 imposing application-specific payload formats.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/Crates) for the workspace ownership map.
+
+## Runtime loading
+
+Enable `runtime` and select the application's HTTP backend and TLS features.
+Construct `PackLoader::new(store, pools)` with the shared store and its pool
+region. Pass the application downloader to `remote` even on a cache hit.
+Supply a distinct discriminator for each security namespace that shares a URL.
+The default layout ignores the query and fragment. The full digest and decoded
+length select the version within that namespace.
+
+Each open takes a cancellation child. Concurrent opens share the pending
+writer and its transfer. The last waiter releases uncommitted storage.
+The first writer's limits bound the transfer. Each waiter also checks its own
+limits before admission. A failed open returns an error without a retry.
+Keep the previous ready pack until the replacement succeeds.
+
+On native targets, `local` copies an absolute source into owned store backing.
+Cache hits and local copies use one pooled buffer of at most 16 KiB.
+Remote writes use borrowed downloader chunks. The decoder retains one header
+and bounded directory metadata. The memory store uses the pool for writes.
+At commit, storage copies the snapshot and releases the working buffer.
+Browser memory entries last at most for the store lifetime.
+
+A ready pack retains its reader lease. Entry reads require the entire requested
+span to fit. No entry includes padding or bytes from another file.

@@ -10,6 +10,10 @@ description = "Deterministic USTAR resource packs with bounded incremental verif
 keywords = ["assets", "archive", "streaming", "wasm"]
 categories = ["encoding"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["runtime", "client-reqwest"]
+
 [lib]
 crate-type = ["rlib", "cdylib"]
 
@@ -19,11 +23,37 @@ path = "bin/pack.rs"
 required-features = ["cli"]
 
 [features]
+runtime = [
+    "dep:futures",
+    "dep:hex",
+    "dep:kithara-abr",
+    "dep:kithara-assets",
+    "dep:kithara-bufpool",
+    "dep:kithara-download",
+    "dep:kithara-net",
+    "dep:kithara-platform",
+    "dep:kithara-storage",
+    "dep:url",
+]
+client-reqwest = ["kithara-download?/client-reqwest"]
+client-wreq = ["kithara-download?/client-wreq"]
+tls-rustls = ["kithara-download?/tls-rustls"]
+tls-native = ["kithara-download?/tls-native"]
 web = ["dep:js-sys", "dep:wasm-bindgen"]
 cli = ["dep:clap"]
 
 [dependencies]
 clap = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+kithara-abr = { workspace = true, optional = true }
+kithara-assets = { workspace = true, optional = true }
+kithara-bufpool = { workspace = true, optional = true }
+kithara-download = { workspace = true, optional = true }
+kithara-net = { workspace = true, optional = true }
+kithara-platform = { workspace = true, optional = true }
+kithara-storage = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
@@ -33,7 +63,18 @@ js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+axum = { workspace = true }
+kithara-test-utils = { workspace = true, features = ["http-server"] }
+tempfile = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true

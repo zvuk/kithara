@@ -130,12 +130,42 @@ impl Decoder {
         if self.zeros != 2 || self.header_used != 0 {
             return Err(Error::Invalid("incomplete archive"));
         }
-        if self.received != self.pin.byte_length
-            || <[u8; 32]>::from(self.hash.finalize()) != self.pin.sha256
+        Self::verify(self.hash, self.received, self.pin)?;
+        Ok(Directory::new(self.index.into(), self.pin))
+    }
+
+    fn verify(hash: Sha256, received: u64, pin: PackPin) -> Result<(), Error> {
+        if received != pin.byte_length
+            || <[u8; 32]>::from(hash.finalize()) != pin.sha256
         {
             return Err(Error::Integrity);
         }
-        Ok(Directory::new(self.index.into(), self.pin))
+        Ok(())
+    }
+
+    // A caller limit can stop parsing a valid cache entry. Finish its digest before eviction.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn cached_chunk(&mut self, mut input: &[u8]) -> Result<(), Error> {
+        while !self.failed && !input.is_empty() {
+            match self.next(&mut input) {
+                Ok(_) | Err(Error::Limit) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let count = input.len();
+        if count != 0 {
+            self.consume(&mut input, count)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn finish_cached(self) -> Result<Directory, Error> {
+        if self.failed {
+            Self::verify(self.hash, self.received, self.pin)?;
+            return Err(Error::Limit);
+        }
+        self.finish()
     }
 
     /// Consume input through the next entry/data event, or until input is empty.
