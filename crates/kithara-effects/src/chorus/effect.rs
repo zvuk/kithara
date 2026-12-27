@@ -7,7 +7,8 @@ use kithara_dsp::{
     filter::StatefulError,
     last_loud,
 };
-use num_traits::{AsPrimitive, ToPrimitive};
+use kithara_signal::Sample;
+use num_traits::{AsPrimitive, FromBytes, ToBytes, ToPrimitive};
 
 use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math, parameters::ChorusParam};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts, delay::delay_ramp_frames};
@@ -179,7 +180,7 @@ impl<L: History> Prepared<L> {
     }
 
     #[must_use]
-    pub fn parameters(&self) -> &[FxParamDescriptor] {
+    fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 }
@@ -190,7 +191,7 @@ impl Prepared<DelayLine> {
     /// # Errors
     /// [`ChorusError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
-    pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
+    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), ChorusError> {
         let frames =
             crate::deck_effect::stereo_frame_count(input, &wet).ok_or(ChorusError::Shape)?;
         let [first, second] = input;
@@ -244,7 +245,7 @@ impl Prepared<DelayLine> {
 }
 
 impl<L: History> Prepared<L> {
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         finish_silent_cross(self, false);
         self.phase = 0.0;
     }
@@ -254,7 +255,7 @@ impl<L: History> Prepared<L> {
     /// # Errors
     /// [`ChorusError::Geometry`] when `sample_rate` exceeds `max_rate`, leaving
     /// the running state unchanged.
-    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
+    fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), ChorusError> {
         if sample_rate > self.max_rate {
             return Err(ChorusError::Geometry(sample_rate));
         }
@@ -294,7 +295,7 @@ impl<L: History> Prepared<L> {
     /// # Errors
     /// Refuses undeclared indices or values outside their ranged domains without
     /// altering the running configuration.
-    pub fn set(&mut self, change: FxParamChange) -> Result<(), ChorusError> {
+    fn set(&mut self, change: FxParamChange) -> Result<(), ChorusError> {
         let invalid = || ChorusError::Parameter {
             index: change.index,
             value: change.value,
@@ -320,7 +321,7 @@ impl<L: History> Prepared<L> {
     }
 
     #[must_use]
-    pub fn tail_exhausted(&self) -> bool {
+    fn tail_exhausted(&self) -> bool {
         self.tail_age >= active_tail_bound(self.voice, self.cross)
     }
 }
@@ -438,10 +439,10 @@ fn slice_stereo<'buf>(
     Ok(([il, ir], [ol, or]))
 }
 
-impl<S, T> crate::FxSlot<S, T::History> for crate::TypedSlot<T, ChorusConfig>
+impl<S: HasPool<u8>, T> crate::FxSlot<S, Sample<T>> for crate::TypedSlot<T, ChorusConfig>
 where
     T: StatefulSample,
-    T::History: Send + PartialEq,
+    T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
         self.config.declarations()
@@ -451,21 +452,25 @@ where
         &self,
         rate: NonZeroU32,
         max_rate: NonZeroU32,
-        _: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect<T::History>>, crate::FxPrepareError> {
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<Sample<T>>>, crate::FxPrepareError> {
         if max_rate < rate {
             return Err(ChorusError::Geometry(max_rate).into());
         }
-        let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?.get())?;
+        let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?.get(), pools)?;
         Ok(Box::new(Prepared::new(rate, max_rate, self.config, line)?))
     }
 }
 
-impl<T: StatefulSample> Prepared<crate::dsp::Ring<T>> {
+impl<T: StatefulSample> Prepared<crate::dsp::Ring<T>>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
     fn read_voice(&self, voice: math::TapVoice) -> Result<[T::History; 2], StatefulError> {
         let mut pair = [T::ZERO; 2];
         let geometry = (voice.geom.base_frames, voice.geom.depth_frames);
-        for (channel, offset) in [0.0, f64::from(voice.cfg.stereo_phase)].into_iter().enumerate() {
+        let offsets = [0.0, math::stereo_turn_offset(voice.cfg.stereo_phase)];
+        for (channel, offset) in offsets.into_iter().enumerate() {
             let mut delay = [0.0];
             math::fill_channel_delays(&[self.phase], offset, geometry, &mut [0.0], &mut delay);
             pair[channel] = self.line.read(delay[0])?[channel];
@@ -487,47 +492,33 @@ impl<T: StatefulSample> Prepared<crate::dsp::Ring<T>> {
     }
 }
 
-impl<T> DeckEffect<T::History> for Prepared<crate::dsp::Ring<T>>
+impl<T> DeckEffect<Sample<T>> for Prepared<crate::dsp::Ring<T>>
 where
     T: StatefulSample,
-    T::History: Send + PartialEq,
+    T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
-        let Some(frames) = crate::deck_effect::stereo_frame_count(input, &wet) else {
-            for plane in wet {
-                plane.fill(T::ZERO);
-            }
-            return;
-        };
-        let [left, right] = wet;
-        for i in 0..frames {
-            let dry = input.map(|plane| plane[i]);
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
             let silent = dry == [T::ZERO; 2];
-            if silent && self.tail_exhausted() {
-                left[i] = T::ZERO;
-                right[i] = T::ZERO;
+            let wet = if silent && effect.tail_exhausted() {
+                dry
             } else {
-                let Ok([l, r]) = self.read_frame() else {
-                    self.reset();
-                    left.fill(T::ZERO);
-                    right.fill(T::ZERO);
-                    return;
-                };
-                left[i] = l;
-                right[i] = r;
-                self.line.write(dry);
-                self.tail_age = if silent { self.tail_age.saturating_add(1) } else { 0 };
-                advance_cross(self, 1);
-                if self.tail_exhausted() {
-                    finish_silent_cross(self, false);
+                let wet = effect.read_frame()?;
+                effect.line.write(dry);
+                effect.tail_age = if silent { effect.tail_age.saturating_add(1) } else { 0 };
+                advance_cross(effect, 1);
+                if effect.tail_exhausted() {
+                    finish_silent_cross(effect, false);
                 }
-            }
-            self.phase = math::wrap_phase(self.phase + self.phase_step);
-        }
+                wet
+            };
+            effect.phase = math::wrap_phase(effect.phase + effect.phase_step);
+            Ok(wet)
+        });
     }
 
     fn reset(&mut self) {

@@ -1,192 +1,163 @@
-use std::num::{NonZeroU32, NonZeroUsize};
-
-use kithara_dsp::{
-    StatefulSample,
-    filter::{Coefficients, StatefulError, Type, TypedFilter},
+use std::{
+    f64::consts::{LN_10, PI},
+    num::NonZeroU32,
 };
+
+use kithara_dsp::{StatefulSample, filter::StatefulError};
+use kithara_signal::Sample;
 use num_traits::ToPrimitive;
 
 use super::{EqBandConfig, FilterKind, Glide};
 use crate::{
-    consts,
-    dsp::{filter::hertz, full_scale},
+    DeckEffect, FxParamChange, FxParamDescriptor, consts,
+    dsp::{
+        filter::Section,
+        gain::{amplitude, decibels},
+    },
 };
 
-const QUIET_FRAMES: usize = 2;
-
-/// Stereo EQ bands in series on unpacked working planes.
-/// Shared [`Glide`] controls match [`super::Cascade`]. A settled 0 dB band, or
-/// a centre at or above Nyquist, leaves every sample unchanged.
-pub(crate) struct TypedCascade<T: StatefulSample, const N: usize>([Band<T>; N]);
+pub(crate) struct TypedCascade<T: StatefulSample, const N: usize> {
+    bands: [Band<T>; N],
+    preamp: Option<Glide>,
+    parameters: Box<[FxParamDescriptor]>,
+}
 
 struct Band<T: StatefulSample> {
     config: EqBandConfig,
-    rate: NonZeroU32,
-    floor: f64,
+    warp: Option<f64>,
     gain: Glide,
-    filter: TypedFilter<T>,
-    quiet: usize,
-    reset: bool,
+    filter: Section<T, 2>,
 }
 
 impl<T: StatefulSample, const N: usize> TypedCascade<T, N> {
-    pub(crate) fn new(bands: [EqBandConfig; N], rate: NonZeroU32) -> Result<Self, StatefulError> {
-        let bands = bands
-            .into_iter()
-            .map(|config| Band::<T>::new(config, rate))
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| StatefulError::Shape)?;
-        Ok(Self(bands))
-    }
-
-    pub(crate) fn is_at_rest(&self) -> bool {
-        self.0
-            .iter()
-            .all(|band| band.gain.has_settled() && band.reset)
-    }
-
-    pub(crate) fn process(
-        &mut self,
-        left: &mut [T::History],
-        right: &mut [T::History],
-    ) -> Result<(), StatefulError>
-    where
-        T::History: ToPrimitive,
-    {
-        if left.len() != right.len() {
-            return Err(StatefulError::Shape);
-        }
-        for band in &mut self.0 {
-            band.process(left, right)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reset(&mut self) {
-        for band in &mut self.0 {
-            band.clear();
-            band.gain.reset_to_target();
+    pub(crate) fn new<const M: usize>(
+        rate: NonZeroU32,
+        configs: [EqBandConfig; N],
+        parameters: [FxParamDescriptor; M],
+    ) -> Self {
+        let preamp = (M == N + 1).then(|| {
+            let range = consts::GRAPHIC_EQ_RANGE_DB;
+            Glide::new(1.0, amplitude(range) - amplitude(-range), rate)
+        });
+        Self {
+            bands: configs.map(|config| Band {
+                config,
+                warp: warp(config, rate),
+                gain: Glide::new(0.0, consts::EQ_BAND_SPAN_DB, rate),
+                filter: Section::new(),
+            }),
+            preamp,
+            parameters: Box::new(parameters),
         }
     }
+}
 
-    pub(crate) fn retune(&mut self, rate: NonZeroU32) {
-        for band in &mut self.0 {
-            band.gain.update_sample_rate(rate);
-            band.rate = rate;
-            if !band.audible() {
-                band.clear();
-            }
-        }
-    }
-
-    pub(crate) fn set(&mut self, index: usize, gain: f64) -> Result<(), StatefulError> {
-        let band = self.0.get_mut(index).ok_or(StatefulError::Shape)?;
-        band.gain.set_value(gain);
-        Ok(())
-    }
+fn warp(config: EqBandConfig, rate: NonZeroU32) -> Option<f64> {
+    let relative = f64::from(config.frequency()) / f64::from(rate.get());
+    (relative < 0.5).then(|| (PI * relative).tan())
 }
 
 impl<T: StatefulSample> Band<T> {
-    fn new(config: EqBandConfig, rate: NonZeroU32) -> Result<Self, StatefulError> {
-        Ok(Self {
-            config,
-            rate,
-            floor: full_scale::<T>() * 1.0e-9,
-            gain: Glide::new(0.0, consts::EQ_BAND_SPAN_DB, rate),
-            filter: TypedFilter::new(consts::STEREO, NonZeroUsize::MIN, identity())?,
-            quiet: 0,
-            reset: true,
-        })
-    }
-
-    fn audible(&self) -> bool {
-        f64::from(self.config.frequency()) < f64::from(self.rate.get()) * 0.5
-    }
-
-    fn process(
-        &mut self,
-        left: &mut [T::History],
-        right: &mut [T::History],
-    ) -> Result<(), StatefulError>
-    where
-        T::History: ToPrimitive,
-    {
-        let mut armed = false;
-        for (left, right) in left.iter_mut().zip(right) {
-            let settled = self.gain.has_settled();
-            if !settled {
-                self.gain.next_smoothed();
+    fn tune(&mut self) {
+        let db = self.gain.current_value();
+        let Some(g) = self.warp.filter(|_| db != 0.0 || !self.gain.has_settled()) else {
+            self.filter.reset();
+            return;
+        };
+        let k = f64::from(self.config.q_factor()).recip();
+        let quarter = (db * (LN_10 / 80.0)).exp();
+        let root = quarter * quarter;
+        let excess = root * root - 1.0;
+        match self.config.kind() {
+            FilterKind::Peaking => {
+                let k = k / root;
+                self.filter.tune(g, k, [1.0, k * excess, 0.0]);
             }
-            let gain = self.gain.current_value();
-            if !self.audible() || (gain == 0.0 && self.gain.has_settled()) {
-                self.clear();
-                if self.gain.has_settled() {
-                    break;
-                }
-                continue;
+            FilterKind::LowShelf => {
+                self.filter.tune(g / quarter, k, [1.0, k * (root - 1.0), excess]);
             }
-            if !armed {
-                let kind = match self.config.kind() {
-                    FilterKind::Peaking => Type::PeakingEQ(gain),
-                    FilterKind::LowShelf => Type::LowShelf(gain),
-                    FilterKind::HighShelf => Type::HighShelf(gain),
-                };
-                let coeff = Coefficients::from_params(
-                    kind,
-                    hertz(f64::from(self.rate.get())),
-                    hertz(f64::from(self.config.frequency())),
-                    f64::from(self.config.q_factor()),
-                )
-                .map_err(|_| StatefulError::Parameters)?;
-                self.filter.retune(coeff)?;
-                armed = self.gain.has_settled();
-            }
-            self.tick(left, right)?;
+            FilterKind::HighShelf => self.filter.tune(
+                g * quarter, k, [1.0 + excess, k * (1.0 - root) * root, -excess],
+            ),
         }
-        Ok(())
     }
 
-    fn tick(
-        &mut self,
-        left: &mut T::History,
-        right: &mut T::History,
-    ) -> Result<(), StatefulError>
+    fn frame(&mut self, pair: [T::History; 2]) -> Result<[T::History; 2], StatefulError>
     where
-        T::History: ToPrimitive,
+        T::History: PartialEq + ToPrimitive,
     {
-        let floor = self.floor;
-        let silent = |x: T::History| x.to_f64().is_some_and(|x| x.abs() <= floor);
-        let input_quiet = silent(*left) && silent(*right);
-        self.filter.process_working(
-            &mut [std::slice::from_mut(left), std::slice::from_mut(right)],
-            0..1,
-        )?;
-        self.reset = false;
-        if input_quiet && silent(*left) && silent(*right) {
-            self.quiet = self.quiet.saturating_add(1).min(QUIET_FRAMES);
-            if self.quiet == QUIET_FRAMES {
-                self.clear();
-            }
-        } else {
-            self.quiet = 0;
+        if !self.gain.has_settled() {
+            self.gain.next_smoothed();
+            self.tune();
         }
-        Ok(())
-    }
-
-    fn clear(&mut self) {
-        self.filter.reset();
-        self.quiet = 0;
-        self.reset = true;
+        if self.warp.is_none() || (self.gain.has_settled() && self.gain.current_value() == 0.0) {
+            return Ok(pair);
+        }
+        self.filter.frame(pair)
     }
 }
 
-fn identity() -> Coefficients<f64> {
-    Coefficients {
-        b0: 1.0,
-        b1: 0.0,
-        b2: 0.0,
-        a1: 0.0,
-        a2: 0.0,
+impl<T: StatefulSample, const N: usize> DeckEffect<Sample<T>> for TypedCascade<T, N>
+where
+    T::History: Send + PartialEq + ToPrimitive,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |eq, mut pair| {
+            if let Some(preamp) = &mut eq.preamp {
+                if !preamp.has_settled() {
+                    preamp.next_smoothed();
+                }
+                if preamp.current_value() != 1.0 {
+                    let gain = T::coefficient(preamp.current_value())?;
+                    for x in &mut pair {
+                        *x = T::weighted(&[*x], &[gain])?;
+                    }
+                }
+            }
+            eq.bands.iter_mut().try_fold(pair, |frame, band| band.frame(frame))
+        });
+    }
+
+    fn reset(&mut self) {
+        if let Some(preamp) = &mut self.preamp {
+            preamp.reset_to_target();
+        }
+        for band in &mut self.bands {
+            band.gain.reset_to_target();
+            band.filter.reset();
+            band.tune();
+        }
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let FxParamChange { index, value } = change;
+        if !self.parameters.get(index).is_some_and(|p| p.contains(value)) {
+            return;
+        }
+        match &mut self.preamp {
+            Some(preamp) if index == 0 => preamp.set_value(amplitude(value)),
+            Some(_) => self.bands[index - 1].gain.set_value(value),
+            None => self.bands[index].gain.set_value(decibels(value)),
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.preamp.as_ref().is_none_or(Glide::has_settled)
+            && self.bands.iter().all(|b| b.gain.has_settled() && b.filter.is_reset())
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        if let Some(preamp) = &mut self.preamp {
+            preamp.update_sample_rate(rate);
+        }
+        for band in &mut self.bands {
+            band.gain.update_sample_rate(rate);
+            band.warp = warp(band.config, rate);
+            band.tune();
+        }
     }
 }

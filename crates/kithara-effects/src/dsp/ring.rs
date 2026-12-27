@@ -1,52 +1,82 @@
-use kithara_dsp::{StatefulSample, filter::StatefulError};
-use num_traits::ToPrimitive;
+use std::marker::PhantomData;
 
-/// Working history. Reads precede the write at the same frame.
+use kithara_bufpool::{ByteBuffer, HasPool, PoolError, PoolRegion};
+use kithara_dsp::{StatefulSample, filter::StatefulError};
+use num_traits::{FromBytes, ToBytes, ToPrimitive};
+
+/// Working history in the session byte pool. Reads precede the write at the same frame.
 pub(crate) struct Ring<T: StatefulSample, const N: usize = 2> {
-    ring: Box<[[T::History; N]]>,
+    bytes: ByteBuffer,
+    capacity: usize,
     cursor: usize,
     valid: usize,
+    sample: PhantomData<fn() -> T>,
 }
 
 impl<T: StatefulSample, const N: usize> Ring<T, N> {
-    pub(crate) fn new(capacity: usize) -> Result<Self, StatefulError> {
+    pub(crate) fn new<S: HasPool<u8>>(
+        capacity: usize,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, PoolError> {
         if capacity == 0 {
-            return Err(StatefulError::Shape);
+            return Err(PoolError::EmptyRing);
         }
-        let mut ring = Vec::new();
-        ring.try_reserve_exact(capacity).map_err(|_| StatefulError::Shape)?;
-        ring.resize(capacity, [T::ZERO; N]);
+        let element_size = size_of::<[T::History; N]>();
+        let len = capacity.checked_mul(element_size).ok_or(PoolError::CapacityOverflow {
+            elements: capacity,
+            element_size,
+        })?;
         Ok(Self {
-            ring: ring.into_boxed_slice(),
+            bytes: pools.get_with_len::<u8>(len)?,
+            capacity,
             cursor: 0,
             valid: 0,
+            sample: PhantomData,
         })
     }
 
     pub(crate) fn capacity(&self) -> usize {
-        self.ring.len()
-    }
-
-    pub(crate) fn write(&mut self, frame: [T::History; N]) {
-        self.ring[self.cursor] = frame;
-        self.cursor = (self.cursor + 1) % self.ring.len();
-        self.valid = (self.valid + 1).min(self.ring.len());
+        self.capacity
     }
 
     pub(crate) fn reset(&mut self) {
         self.valid = 0;
     }
+}
+
+impl<T: StatefulSample, const N: usize> Ring<T, N>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
+    pub(crate) fn write(&mut self, frame: [T::History; N]) {
+        let start = self.cursor * size_of::<[T::History; N]>();
+        let samples = self.bytes[start..].chunks_exact_mut(size_of::<T::History>());
+        for (dst, sample) in samples.zip(frame) {
+            dst.copy_from_slice(sample.to_ne_bytes().as_ref());
+        }
+        self.cursor = (self.cursor + 1) % self.capacity;
+        self.valid = (self.valid + 1).min(self.capacity);
+    }
 
     pub(crate) fn behind(&self, distance: usize) -> [T::History; N] {
         if distance > self.valid {
-            [T::ZERO; N]
-        } else {
-            self.ring[(self.cursor + self.ring.len() - distance) % self.ring.len()]
+            return [T::ZERO; N];
         }
+        let index = (self.cursor + self.capacity - distance) % self.capacity;
+        let width = size_of::<T::History>();
+        std::array::from_fn(|channel| {
+            let start = (index * N + channel) * width;
+            let mut bytes = <T::History as FromBytes>::Bytes::default();
+            bytes.as_mut().copy_from_slice(&self.bytes[start..start + width]);
+            T::History::from_ne_bytes(&bytes)
+        })
     }
 }
 
-impl<T: StatefulSample> Ring<T> {
+impl<T: StatefulSample> Ring<T>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
     pub(crate) fn read(&self, time: f64) -> Result<[T::History; 2], StatefulError> {
         let whole = time.to_usize().ok_or(StatefulError::Parameters)?;
         let current = self.behind(whole);

@@ -1,8 +1,8 @@
 use std::num::NonZeroU32;
 
-use kithara_bufpool::PoolRegion;
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{StatefulSample, filter::StatefulError};
-use num_traits::ToPrimitive;
+use num_traits::{FromBytes, ToBytes, ToPrimitive};
 
 use super::{
     Damping, Decay, Geometry, ReverbConfig, ReverbError, ReverbParam, Width, feedback_ratio,
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
-    consts, deck_effect::stereo_frame_count, dsp::Ring,
+    consts, dsp::Ring,
 };
 
 struct Channel<T: StatefulSample> {
@@ -38,13 +38,20 @@ struct Network<T: StatefulSample> {
     pending: bool,
 }
 
-impl<T: StatefulSample> Channel<T> {
-    fn new(rate: NonZeroU32, channel: usize) -> Result<Self, FxPrepareError> {
+impl<T: StatefulSample> Channel<T>
+where
+    T::History: ToBytes + FromBytes<Bytes: Default>,
+{
+    fn new<S: HasPool<u8>>(
+        rate: NonZeroU32,
+        channel: usize,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, FxPrepareError> {
         let geometry = Geometry::new(rate, channel)?;
         let lines = |lengths: &[std::num::NonZeroUsize]| {
             lengths
                 .iter()
-                .map(|n| Ring::<T, 1>::new(n.get()))
+                .map(|n| Ring::<T, 1>::new(n.get(), pools))
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(Self {
@@ -105,10 +112,10 @@ impl<T: StatefulSample> Tuning<T> {
     }
 }
 
-impl<S, T> FxSlot<S, T::History> for TypedSlot<T, ReverbConfig>
+impl<S: HasPool<u8>, T> FxSlot<S, kithara_signal::Sample<T>> for TypedSlot<T, ReverbConfig>
 where
     T: StatefulSample,
-    T::History: Send + PartialEq,
+    T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> Vec<FxSlotParam> {
         self.config.declarations()
@@ -118,15 +125,15 @@ where
         &self,
         rate: NonZeroU32,
         max_rate: NonZeroU32,
-        _: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect<T::History>>, FxPrepareError> {
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, FxPrepareError> {
         if rate > max_rate {
             return Err(ReverbError::Geometry(max_rate).into());
         }
         let decay = self.config.decay();
         let (tuning, bound) = Tuning::<T>::pair(rate, decay)?;
         Ok(Box::new(Network::<T> {
-            channels: [Channel::new(max_rate, 0)?, Channel::new(max_rate, 1)?],
+            channels: [Channel::new(max_rate, 0, pools)?, Channel::new(max_rate, 1, pools)?],
             tuning,
             parameters: parameter_domains()?,
             rate,
@@ -141,45 +148,36 @@ where
     }
 }
 
-impl<T> DeckEffect<T::History> for Network<T>
+impl<T> DeckEffect<kithara_signal::Sample<T>> for Network<T>
 where
     T: StatefulSample,
-    T::History: Send + PartialEq,
+    T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
-        let Some(frames) = stereo_frame_count(input, &wet) else {
-            for plane in wet {
-                plane.fill(T::ZERO);
-            }
-            return;
-        };
-        let [left, right] = wet;
-        for i in 0..frames {
-            let dry = input.map(|plane| plane[i]);
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
             let silent = dry == [T::ZERO; 2];
-            if silent && self.tail_exhausted() {
-                left[i] = T::ZERO;
-                right[i] = T::ZERO;
-                continue;
+            if silent && effect.tail_exhausted() {
+                return Ok(dry);
             }
-            let Ok([l, r]) = self.frame(dry) else {
-                self.reset();
-                left.fill(T::ZERO);
-                right.fill(T::ZERO);
-                return;
+            let tap = |i: usize, bank: &mut Channel<T>| {
+                bank.frame(dry[i], &effect.tuning[i], effect.damping)
             };
-            left[i] = l;
-            right[i] = r;
-            self.age = if silent && !self.pending { self.age + 1 } else { 0 };
-            self.pending = false;
-            if self.tail_exhausted() {
-                self.reset();
+            let left = tap(0, &mut effect.channels[0])?;
+            let right = tap(1, &mut effect.channels[1])?;
+            let cross = (1.0 - effect.width) * 0.5;
+            let l = T::lerp(left, right, cross)?;
+            let r = if effect.width == 0.0 { l } else { T::lerp(right, left, cross)? };
+            effect.age = if silent && !effect.pending { effect.age + 1 } else { 0 };
+            effect.pending = false;
+            if effect.tail_exhausted() {
+                effect.reset();
             }
-        }
+            Ok([l, r])
+        });
     }
 
     fn reset(&mut self) {
@@ -244,14 +242,5 @@ where
                 self.reset();
             }
         }
-    }
-}
-
-impl<T: StatefulSample> Network<T> {
-    fn frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
-        let left = self.channels[0].frame(input[0], &self.tuning[0], self.damping)?;
-        let right = self.channels[1].frame(input[1], &self.tuning[1], self.damping)?;
-        let cross = (1.0 - self.width) * 0.5;
-        Ok([T::lerp(left, right, cross)?, T::lerp(right, left, cross)?])
     }
 }

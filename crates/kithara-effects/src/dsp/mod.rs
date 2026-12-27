@@ -15,3 +15,11 @@ pub(crate) fn full_scale<T: kithara_dsp::StatefulSample>() -> f64 {
         _ => 2.0_f64.powi(i32::from(T::BIT_DEPTH) - 1 + 16),
     }
 }
+
+/// Integer recurrences can retain a sub-code residual after rounding.
+pub(crate) fn residual<T: kithara_dsp::StatefulSample>(level: f64, units: f64) -> f64 {
+    match T::DOMAIN {
+        kithara_signal::SampleDomain::Float => level,
+        _ => (full_scale::<T>() * level).max(units),
+    }
+}

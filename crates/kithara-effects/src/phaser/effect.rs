@@ -289,7 +289,6 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
 struct Cascade<T: StatefulSample> {
     stages: [[T::History; 2]; consts::PHASER_STAGES],
     previous: [T::History; 2],
-    floor: f64,
     silent: bool,
 }
 
@@ -335,7 +334,10 @@ where
             self.previous[channel] = x;
             if silent {
                 energy += x.to_f64().ok_or(StatefulError::Shape)?.powi(2);
-                self.silent &= energy <= self.floor;
+                let stages = consts::PHASER_STAGES.to_f64().ok_or(StatefulError::Shape)?;
+                let rounding = stages * stages.sqrt() / ((1.0 - a.abs()) * (1.0 - feedback));
+                let floor = crate::dsp::residual::<T>(1e-6, rounding.min(32_768.0));
+                self.silent &= energy <= floor * floor;
             }
         }
         let result = self.previous;
@@ -346,7 +348,7 @@ where
     }
 }
 
-impl<S, T> crate::FxSlot<S, T::History> for crate::TypedSlot<T, PhaserConfig>
+impl<S, T> crate::FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, PhaserConfig>
 where
     T: StatefulSample,
     T::History: Send + PartialEq + ToPrimitive,
@@ -360,18 +362,17 @@ where
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         _: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect<T::History>>, crate::FxPrepareError> {
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, crate::FxPrepareError> {
         let cascade = Cascade::<T> {
             stages: [[T::ZERO; 2]; consts::PHASER_STAGES],
             previous: [T::ZERO; 2],
-            floor: crate::dsp::full_scale::<T>().powi(2) * 1e-12,
             silent: true,
         };
         Ok(Box::new(Phaser::prepare(rate, max_rate, self.config, cascade)?))
     }
 }
 
-impl<T> DeckEffect<T::History> for Phaser<Cascade<T>>
+impl<T> DeckEffect<kithara_signal::Sample<T>> for Phaser<Cascade<T>>
 where
     T: StatefulSample,
     T::History: Send + PartialEq + ToPrimitive,
@@ -398,10 +399,10 @@ where
                 right.fill(T::ZERO);
                 return;
             }
-            for i in 0..count {
+            for (i, (&a, &b)) in a[..count].iter().zip(&b).enumerate() {
                 let frame = start + i;
                 let dry = input.map(|plane| plane[frame]);
-                let Ok([l, r]) = self.cascade.frame(dry, [a[i], b[i]], rate, feedback) else {
+                let Ok([l, r]) = self.cascade.frame(dry, [a, b], rate, feedback) else {
                     self.cascade.clear();
                     left.fill(T::ZERO);
                     right.fill(T::ZERO);

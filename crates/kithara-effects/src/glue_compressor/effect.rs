@@ -215,13 +215,11 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 1], GlueCompressorError> {
     Ok([amount])
 }
 
-struct WorkingGlue<T> {
-    compressor: GlueCompressor,
-    scale: f64,
-    sample: std::marker::PhantomData<fn() -> T>,
-}
+/// The detector and make-up use f64. For the same computed gain, the integer
+/// product rounds once within half a Q16 unit. Neutral gain copies the input.
+struct WorkingGlue(GlueCompressor);
 
-impl<S, T> crate::FxSlot<S, T::History> for crate::TypedSlot<T, GlueCompressorConfig>
+impl<S, T> crate::FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, GlueCompressorConfig>
 where
     T: kithara_dsp::StatefulSample,
     T::History: num_traits::ToPrimitive,
@@ -235,16 +233,14 @@ where
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         _: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect<T::History>>, crate::FxPrepareError> {
-        Ok(Box::new(WorkingGlue::<T> {
-            compressor: GlueCompressor::new(rate, max_rate, self.config)?,
-            scale: crate::dsp::full_scale::<T>(),
-            sample: std::marker::PhantomData,
-        }))
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, crate::FxPrepareError> {
+        let mut state = GlueCompressor::new(rate, max_rate, self.config)?;
+        state.dynamics = state.dynamics.with_wide_makeup();
+        Ok(Box::new(WorkingGlue(state)))
     }
 }
 
-impl<T> DeckEffect<T::History> for WorkingGlue<T>
+impl<T> DeckEffect<kithara_signal::Sample<T>> for WorkingGlue
 where
     T: kithara_dsp::StatefulSample,
     T::History: num_traits::ToPrimitive,
@@ -252,62 +248,37 @@ where
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         use num_traits::ToPrimitive;
 
-        if crate::deck_effect::stereo_frame_count(input, &wet).is_none() {
-            for plane in wet {
-                plane.fill(T::ZERO);
-            }
-            return;
-        }
-        let [a, b] = input;
-        let [left, right] = wet;
-        let state = &mut self.compressor;
-        for (((&a, &b), l), r) in a.iter().zip(b).zip(left).zip(right) {
+        let scale = crate::dsp::full_scale::<T>();
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, pair| {
+            let state = &mut effect.0;
             state.amount.next_smoothed();
             state.amount.settle();
-            let peak = [a, b]
-                .into_iter()
+            let peak = pair.into_iter()
                 .filter_map(|x| x.to_f64().filter(|v| v.is_finite()))
                 .fold(0.0_f64, |peak, x| peak.max(x.abs()));
             let amount = state.amount.current_value();
-            match state.dynamics.working_gain(peak / self.scale, amount) {
-                Ok(None) => {
-                    state.reset();
-                    (*l, *r) = (a, b);
-                }
-                Ok(Some(gain)) => {
-                    let Ok(gain) = T::coefficient(gain) else {
-                        (*l, *r) = (T::ZERO, T::ZERO);
-                        continue;
-                    };
-                    let scale = |x| T::weighted(&[x], &[gain]).unwrap_or(T::ZERO);
-                    (*l, *r) = (scale(a), scale(b));
-                }
-                Err(_) => (*l, *r) = (T::ZERO, T::ZERO),
-            }
-        }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        self.compressor.parameters()
-    }
-
-    fn reset(&mut self) {
-        self.compressor.reset();
+            let gain = state.dynamics.working_gain(peak / scale, amount)
+                .map_err(|_| kithara_dsp::filter::StatefulError::Parameters)?;
+            let Some(gain) = gain else {
+                state.reset();
+                return Ok(pair);
+            };
+            let gain = [T::coefficient(gain)?];
+            Ok([T::weighted(&[pair[0]], &gain)?, T::weighted(&[pair[1]], &gain)?])
+        });
     }
 
     fn set(&mut self, change: FxParamChange) {
-        let _ = self.compressor.set(change);
+        let _ = self.0.set(change);
     }
 
-    fn set_half_beat(&mut self, seconds: f64) {
-        self.compressor.set_half_beat(seconds);
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        self.compressor.tail_exhausted()
-    }
-
-    fn update_sample_rate(&mut self, rate: NonZeroU32) {
-        self.compressor.update_sample_rate(rate);
+    delegate::delegate! {
+        to self.0 {
+            fn parameters(&self) -> &[FxParamDescriptor];
+            fn reset(&mut self);
+            fn set_half_beat(&mut self, seconds: f64);
+            fn tail_exhausted(&self) -> bool;
+            fn update_sample_rate(&mut self, rate: NonZeroU32);
+        }
     }
 }

@@ -33,7 +33,9 @@ mod switch;
 /// Prepared stereo three-band tone control and its ranged gains.
 pub mod tone;
 
-pub use deck_effect::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
+pub use deck_effect::{
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit,
+};
 pub use gain_db::GainDb;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;

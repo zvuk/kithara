@@ -4,7 +4,8 @@ use kithara_bufpool::PoolRegion;
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use crate::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot,
+    FxSlotParam,
     switch::{Cell, Switched, WorkingPlane, enabled},
 };
 
@@ -84,17 +85,17 @@ impl FxChoices {
 /// A slot that prepares every choice, of which at most one stands in it. An edit
 /// of the selection or Enabled crossfades linearly over 5 ms to that choice, or
 /// to the input when off or empty. An absent choice takes edits but no audio.
-pub struct MasterSlot<S, W = f32> {
+pub struct MasterSlot<S, W: EffectFormat = f32> {
     choices: Vec<Choice<S, W>>,
     initial: MasterFx,
 }
 
-struct Choice<S, W> {
+struct Choice<S, W: EffectFormat> {
     fx: MasterFx,
     slot: Box<dyn FxSlot<S, W>>,
 }
 
-impl<S, W> Choice<S, W> {
+impl<S, W: EffectFormat> Choice<S, W> {
     /// The processor must have the parameters its definition declares, also at
     /// `rate`. The slot lays out its cells per choice, so equal totals over all
     /// choices do not make up for a mismatch.
@@ -118,7 +119,7 @@ impl<S, W> Choice<S, W> {
     }
 }
 
-impl<S, W> MasterSlot<S, W> {
+impl<S, W: EffectFormat> MasterSlot<S, W> {
     /// A slot that starts off, with `initial` in it. It starts empty while
     /// it does not offer `initial`. A slot that offers nothing stays empty.
     #[must_use]
@@ -171,7 +172,10 @@ impl<S, W> MasterSlot<S, W> {
     }
 }
 
-impl<S, W: WorkingPlane> FxSlot<S, W> for MasterSlot<S, W> {
+impl<S, W: EffectFormat> FxSlot<S, W> for MasterSlot<S, W>
+where
+    W::Plane: WorkingPlane,
+{
     fn choices(&self) -> Option<FxChoices> {
         let choices = self.choices.iter();
         Some(FxChoices::new(

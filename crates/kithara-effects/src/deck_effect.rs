@@ -1,5 +1,7 @@
 use std::{fmt, num::NonZeroU32, ops::RangeInclusive};
 
+use kithara_dsp::{StatefulSample, filter::StatefulError};
+
 /// Interpolation in an effect parameter's native unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxParamMapping {
@@ -89,12 +91,25 @@ pub struct FxParamChange {
     pub value: f64,
 }
 
+/// A graph representation and the sample type of its prepared planes.
+pub trait EffectFormat: 'static {
+    type Plane: Copy;
+}
+
+impl EffectFormat for f32 {
+    type Plane = f32;
+}
+
+impl<T: StatefulSample> EffectFormat for kithara_signal::Sample<T> {
+    type Plane = T::History;
+}
+
 /// Prepared FX processor for a deck unit, shared send, or master chain.
 /// Master chain processors pass the full signal on.
 ///
 /// It arrives prepared off the audio thread with all the memory it uses when
 /// its owner is built, and stays there for the owner's lifetime.
-pub trait DeckEffect<W = f32>: Send {
+pub trait DeckEffect<W: EffectFormat = f32>: Send {
     /// Domains prepared outside RT. They MUST remain unchanged for the deck's lifetime,
     /// across every supported sample-rate retune; storage MUST cover that domain.
     fn parameters(&self) -> &[FxParamDescriptor];
@@ -102,7 +117,7 @@ pub trait DeckEffect<W = f32>: Send {
     /// Processes planar stereo `input` into `wet` of equal length.
     /// Deck units and sends emit wet only; master processors emit the full
     /// signal.
-    fn process(&mut self, input: [&[W]; 2], wet: [&mut [W]; 2]);
+    fn process(&mut self, input: [&[W::Plane]; 2], wet: [&mut [W::Plane]; 2]);
 
     /// Starts afresh with the present parameter values. No history, glide or
     /// fade remains. Neither allocates nor frees.
@@ -125,7 +140,7 @@ pub trait DeckEffect<W = f32>: Send {
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32);
 }
 
-impl<W> fmt::Debug for dyn DeckEffect<W> {
+impl<W: EffectFormat> fmt::Debug for dyn DeckEffect<W> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("DeckEffect")
     }
@@ -203,6 +218,35 @@ pub(crate) fn stereo_frame_count<W>(input: [&[W]; 2], wet: &[&mut [W]; 2]) -> Op
     let [first, second] = input;
     let frames = first.len();
     (second.len() == frames && wet.iter().all(|plane| plane.len() == frames)).then_some(frames)
+}
+
+pub(crate) fn process_working<T, E, F>(
+    effect: &mut E,
+    input: [&[T::History]; 2],
+    wet: [&mut [T::History]; 2],
+    mut step: F,
+) where
+    T: StatefulSample,
+    E: DeckEffect<kithara_signal::Sample<T>>,
+    F: FnMut(&mut E, [T::History; 2]) -> Result<[T::History; 2], StatefulError>,
+{
+    if stereo_frame_count(input, &wet).is_none() {
+        for plane in wet {
+            plane.fill(T::ZERO);
+        }
+        return;
+    }
+    let [left, right] = wet;
+    let [a, b] = input;
+    for (i, (&a, &b)) in a.iter().zip(b).enumerate() {
+        let Ok([l, r]) = step(effect, [a, b]) else {
+            effect.reset();
+            left.fill(T::ZERO);
+            right.fill(T::ZERO);
+            return;
+        };
+        (left[i], right[i]) = (l, r);
+    }
 }
 
 #[cfg(test)]

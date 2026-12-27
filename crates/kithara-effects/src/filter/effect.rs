@@ -3,13 +3,19 @@ use std::{
     ops::{DerefMut, Range},
 };
 
+use kithara_bufpool::PoolRegion;
 use kithara_dsp::{
+    StatefulSample,
     filter::{FilterError, Response, SVF_CHUNK_FRAMES, StateVariableFilter},
     param::{SmoothedParam64, SmootherConfig},
 };
+use kithara_signal::Sample;
 
 use super::{FilterKnob, FilterSettings, Kind};
-use crate::consts;
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxPrepareError,
+    FxSlot, FxSlotParam, TypedSlot, consts, dsp::filter::Section,
+};
 
 /// The deck filter: one bipolar knob over the low-pass and high-pass outputs
 /// of one stereo state-variable filter.
@@ -79,15 +85,7 @@ impl FilterEffect {
     }
 
     pub fn configure(&mut self, knob: FilterKnob) {
-        let current = self.knob.current_value();
-        let target = f64::from(knob);
-        self.knob = SmoothedParam64::new(
-            current,
-            (target - current).abs(),
-            SmootherConfig::default(),
-            self.rate,
-        );
-        self.knob.set_value(target);
+        self.knob = glide(self.rate, self.knob.current_value(), f64::from(knob));
     }
 
     #[must_use]
@@ -237,5 +235,117 @@ impl Stage {
             offset = end;
         }
         Ok(())
+    }
+}
+
+fn glide(rate: NonZeroU32, current: f64, target: f64) -> SmoothedParam64 {
+    let span = (target - current).abs();
+    let mut knob = SmoothedParam64::new(current, span, SmootherConfig::default(), rate);
+    knob.set_value(target);
+    knob
+}
+
+struct WorkingFilter<T: StatefulSample> {
+    settings: FilterSettings,
+    rate: NonZeroU32,
+    knob: SmoothedParam64,
+    side: Option<Kind>,
+    section: Section<T, 2>,
+    parameters: [FxParamDescriptor; 1],
+}
+
+fn knob_domain() -> FxParamDescriptor {
+    let range = f64::from(FilterKnob::MIN)..=f64::from(FilterKnob::MAX);
+    FxParamDescriptor::checked(range, FxParamUnit::Ratio, Some(FxParamMapping::Linear))
+        .expect("ordered bipolar knob bounds")
+}
+
+impl<S, T: StatefulSample> FxSlot<S, Sample<T>> for TypedSlot<T, FilterSettings>
+where
+    T::History: Send + PartialEq + num_traits::ToPrimitive,
+{
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        FxSlotParam::from_domains([knob_domain()], [0.0])
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        _: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<Sample<T>>>, FxPrepareError> {
+        Ok(Box::new(WorkingFilter::<T> {
+            settings: self.config,
+            rate,
+            knob: glide(rate, 0.0, 0.0),
+            side: None,
+            section: Section::new(),
+            parameters: [knob_domain()],
+        }))
+    }
+}
+
+impl<T: StatefulSample> WorkingFilter<T> {
+    fn tune(&mut self) {
+        let response = self.settings.response(self.rate, self.knob.current_value());
+        let side = response.map(|(kind, _)| kind);
+        if side != self.side {
+            self.section.reset();
+            self.side = side;
+        }
+        if let Some((kind, cutoff)) = response {
+            let g = (std::f64::consts::PI * cutoff / f64::from(self.rate.get())).tan();
+            let k = f64::from(self.settings.q()).recip();
+            let mix = match kind {
+                Kind::LowPass => [0.0, 0.0, 1.0],
+                Kind::HighPass => [1.0, -k, -1.0],
+            };
+            self.section.tune(g, k, mix);
+        }
+    }
+}
+
+impl<T: StatefulSample> DeckEffect<Sample<T>> for WorkingFilter<T>
+where
+    T::History: Send + PartialEq + num_traits::ToPrimitive,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |filter, pair| {
+            if !filter.knob.has_settled() {
+                filter.knob.next_smoothed();
+                filter.knob.settle();
+                filter.tune();
+            }
+            if filter.side.is_none() {
+                return Ok(pair);
+            }
+            filter.section.frame(pair)
+        });
+    }
+
+    fn reset(&mut self) {
+        self.knob.reset_to_target();
+        self.section.reset();
+        self.tune();
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        if change.index == 0 && self.parameters[0].contains(change.value) {
+            self.knob = glide(self.rate, self.knob.current_value(), change.value);
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.knob.has_settled() && self.section.is_reset()
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        self.rate = rate;
+        self.knob.update_sample_rate(rate);
+        self.tune();
     }
 }

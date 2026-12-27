@@ -182,7 +182,7 @@ fn read_voice_pair(
     Ok(())
 }
 
-fn stereo_turn_offset(stereo_phase: StereoPhase) -> f64 {
+pub(super) fn stereo_turn_offset(stereo_phase: StereoPhase) -> f64 {
     let turns = f64::from(stereo_phase);
     if turns == 1.0 { 0.0 } else { turns }
 }

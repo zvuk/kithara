@@ -63,7 +63,7 @@ impl<T, C> TypedSlot<T, C> {
 
 /// An immutable definition that prepares a fresh processor for each deck,
 /// shared send or master chain position it serves.
-pub trait FxSlot<S, W = f32>: Send + Sync {
+pub trait FxSlot<S, W: crate::EffectFormat = f32>: Send + Sync {
     /// The processors this slot lets the user choose from, or `None` when its
     /// processor is fixed.
     fn choices(&self) -> Option<FxChoices> {

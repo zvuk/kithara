@@ -1,9 +1,13 @@
 use std::{
-    f64::consts::FRAC_1_SQRT_2,
+    f64::consts::{FRAC_1_SQRT_2, PI},
     num::{NonZeroU32, NonZeroUsize},
 };
 
-use kithara_dsp::filter::{Coefficients, Crossover, FilterError, Hertz, StatefulError, Type};
+use kithara_dsp::{
+    StatefulSample,
+    filter::{Crossover, FilterError, Hertz, StatefulError, SvfDesign},
+};
+use num_traits::ToPrimitive;
 
 pub(crate) fn build_crossover(
     channels: NonZeroUsize,
@@ -58,15 +62,88 @@ fn hertz_checked(value: f64) -> Result<Hertz<f64>, FilterError> {
     Hertz::from_hz(value).map_err(|_| FilterError::Parameters)
 }
 
-pub(crate) fn butterworth_high_pass(
-    rate: NonZeroU32,
-    cutoff: f64,
-) -> Result<Coefficients<f64>, StatefulError> {
-    Coefficients::from_params(
-        Type::HighPass,
-        Hertz::from_hz(f64::from(rate.get())).map_err(|_| StatefulError::Parameters)?,
-        Hertz::from_hz(cutoff).map_err(|_| StatefulError::Parameters)?,
-        FRAC_1_SQRT_2,
-    )
-    .map_err(|_| StatefulError::Parameters)
+/// Trapezoidal integrators retain their state across cutoff and rate changes.
+pub(crate) struct Section<T: StatefulSample, const N: usize> {
+    state: [[T::History; 2]; N],
+    coefficients: [T::History; 3],
+    mix: [T::History; 4],
+    quiet: u8,
+    floor: f64,
+}
+
+impl<T: StatefulSample, const N: usize> Section<T, N> {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: [[T::ZERO; 2]; N],
+            coefficients: [T::ZERO; 3],
+            mix: [T::ZERO; 4],
+            quiet: 2,
+            floor: 0.0,
+        }
+    }
+
+    pub(crate) fn high_pass(rate: NonZeroU32, cutoff: f64) -> Self {
+        let mut section = Self::new();
+        section.retune(rate, cutoff);
+        section
+    }
+
+    pub(crate) fn retune(&mut self, rate: NonZeroU32, cutoff: f64) {
+        let g = (PI * cutoff.min(SvfDesign::max_cutoff(rate)) / f64::from(rate.get())).tan();
+        let k = FRAC_1_SQRT_2.recip();
+        self.tune(g, k, [1.0, -k, -1.0]);
+    }
+
+    pub(crate) fn tune(&mut self, g: f64, k: f64, [direct, band, low]: [f64; 3]) {
+        let a = (1.0 + g * (g + k)).recip();
+        let gain = |x| T::coefficient(x).expect("bounded section gain");
+        self.coefficients = [a, g * a, g * (g * a)].map(gain);
+        let first = band.clamp(-8.0, 8.0);
+        self.mix = [direct, first, low, band - first].map(gain);
+        self.floor = super::residual::<T>(1e-9, (2.0 / g).clamp(2.0, 4096.0));
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.state.fill([T::ZERO; 2]);
+        self.quiet = 2;
+    }
+
+    pub(crate) fn is_reset(&self) -> bool {
+        self.quiet == 2
+    }
+
+    pub(crate) fn frame(
+        &mut self,
+        mut samples: [T::History; N],
+    ) -> Result<[T::History; N], StatefulError>
+    where
+        T::History: ToPrimitive + PartialEq,
+    {
+        let silent = samples == [T::ZERO; N];
+        if silent && self.is_reset() {
+            return Ok(samples);
+        }
+        let [a, b, c] = self.coefficients;
+        let (one, neg, two) = (T::coefficient(1.0)?, T::coefficient(-1.0)?, T::coefficient(2.0)?);
+        for (x, state) in samples.iter_mut().zip(&mut self.state) {
+            let [s1, s2] = *state;
+            let v = T::weighted(&[*x, s2], &[one, neg])?;
+            let band = T::weighted(&[s1, v], &[a, b])?;
+            let low = T::weighted(&[s2, s1, v], &[one, b, c])?;
+            *state = [
+                T::weighted(&[band, s1], &[two, neg])?,
+                T::weighted(&[low, s2], &[two, neg])?,
+            ];
+            *x = T::weighted(&[*x, band, low, band], &self.mix)?;
+        }
+        if silent && samples.iter().all(|x| x.to_f64().is_some_and(|x| x.abs() <= self.floor)) {
+            self.quiet += 1;
+            if self.is_reset() {
+                self.reset();
+            }
+        } else {
+            self.quiet = 0;
+        }
+        Ok(samples)
+    }
 }

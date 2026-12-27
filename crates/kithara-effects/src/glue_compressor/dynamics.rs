@@ -8,13 +8,43 @@ use num_traits::ToPrimitive;
 
 use crate::consts;
 
+#[derive(Debug)]
+enum Makeup {
+    Native(OnePoleLowPass<1>),
+    Wide(f64),
+}
+
+impl Makeup {
+    fn reset(&mut self) {
+        match self {
+            Self::Native(filter) => filter.reset(),
+            Self::Wide(value) => *value = 0.0,
+        }
+    }
+
+    fn step(&mut self, applied: f64, step: f64) -> Result<f64, FilterError> {
+        match self {
+            Self::Native(filter) => {
+                filter.retune(feedback(step))?;
+                let mut average = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
+                filter.process(&mut [&mut average[..]], 0..1)?;
+                Ok(f64::from(average[0]))
+            }
+            Self::Wide(value) => {
+                *value += step * (applied - *value);
+                Ok(*value)
+            }
+        }
+    }
+}
+
 /// Cascaded attack poles and a timed first-pole release, with reduction-averaged make-up.
 #[derive(Debug)]
 pub(super) struct Dynamics {
     rate: NonZeroU32,
     release_seconds: f64,
     reduction: AttackPoles,
-    makeup: OnePoleLowPass<1>,
+    makeup: Makeup,
     elapsed: f64,
     initial: f64,
     steady: f64,
@@ -26,13 +56,18 @@ impl Dynamics {
             rate,
             release_seconds: consts::GLUE_RELEASE_SECONDS,
             reduction: AttackPoles::new(0.0, 0.0),
-            makeup: OnePoleLowPass::new(0.0)?,
+            makeup: Makeup::Native(OnePoleLowPass::new(0.0)?),
             elapsed: 0.0,
             initial: 0.0,
             steady: 0.0,
         };
         state.retune(rate)?;
         Ok(state)
+    }
+
+    pub(super) fn with_wide_makeup(mut self) -> Self {
+        self.makeup = Makeup::Wide(0.0);
+        self
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
@@ -68,11 +103,8 @@ impl Dynamics {
         } else {
             (hz * elapsed).recip().clamp(self.steady, self.initial)
         };
-        self.makeup.retune(feedback(step))?;
-        let mut average = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
-        self.makeup.process(&mut [&mut average[..]], 0..1)?;
+        let average = self.makeup.step(applied, step)?;
         self.elapsed = elapsed;
-        let average = f64::from(average[0]);
         if average < consts::GLUE_FLUSH_DB {
             self.makeup.reset();
             if self.reduction.is_reset() {
@@ -92,7 +124,9 @@ impl Dynamics {
     pub(super) fn retune(&mut self, rate: NonZeroU32) -> Result<(), FilterError> {
         let frame = f64::from(rate.get()).recip();
         let steady = -(-frame / consts::GLUE_MAKEUP_SECONDS).exp_m1();
-        self.makeup.retune(feedback(steady))?;
+        if let Makeup::Native(filter) = &mut self.makeup {
+            filter.retune(feedback(steady))?;
+        }
         self.steady = steady;
         self.initial = -(-frame / consts::GLUE_ATTACK_SECONDS).exp_m1();
         self.rate = rate;

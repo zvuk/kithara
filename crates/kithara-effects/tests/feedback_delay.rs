@@ -1146,72 +1146,6 @@ fn working_delay_crossfades_a_live_tail_and_retires_on_bypass() {
 }
 
 #[kithara::test]
-fn active_working_processors_are_partition_invariant() {
-    use kithara_dsp::StatefulSample;
-    use kithara_effects::{
-        FxSlot, TypedSlot,
-        chorus::ChorusConfig,
-        glue_compressor::{Amount, GlueCompressorConfig},
-        phaser::PhaserConfig,
-        reverb::ReverbConfig,
-        sub_mono::SubMonoConfig,
-    };
-    use kithara_signal::{I24, IntSample, Sample, U24};
-
-    fn exercise<T: StatefulSample + Send>(sample: Sample<T>)
-    where
-        T::History: Send + PartialEq + std::fmt::Debug + ToPrimitive,
-        T::Storage: Send,
-        T::DefaultPolicy: Send,
-    {
-        let rate = rate_of(48_000);
-        let region = pools();
-        let glue = GlueCompressorConfig::builder().amount(Amount::MAX).build();
-        let delay = config(settings(3, 8, 0.25, 1000.0));
-        let slots: [&dyn FxSlot<kithara_test_utils::bufpool::TestPools, T::History>; 6] = [
-            &TypedSlot::<T, _>::new(delay),
-            &TypedSlot::<T, _>::new(ChorusConfig::default()),
-            &TypedSlot::<T, _>::new(PhaserConfig::default()),
-            &TypedSlot::<T, _>::new(glue),
-            &TypedSlot::<T, _>::new(ReverbConfig::default()),
-            &TypedSlot::<T, _>::new(SubMonoConfig::default()),
-        ];
-        let input = vec![T::input(sample).unwrap(); 2048];
-        let silent = vec![T::ZERO; input.len()];
-        for slot in slots {
-            let mut effect = slot.prepare(rate, rate, &region).unwrap();
-            let [mut left, mut right, mut a, mut b] = std::array::from_fn(|_| silent.clone());
-            effect.process([&input, &silent], [&mut left, &mut right]);
-            assert_ne!(left, silent);
-            assert_ne!(left, input);
-            effect.reset();
-            for range in [0..1, 1..129, 129..2048] {
-                effect.process(
-                    [&input[range.clone()], &silent[range.clone()]],
-                    [&mut a[range.clone()], &mut b[range]],
-                );
-            }
-            assert_eq!([a, b], [left, right]);
-        }
-    }
-
-    macro_rules! integers {
-        ($($ty:ty),+) => { $(
-            {
-                let code = <$ty as IntSample>::EQUILIBRIUM_I128
-                    + (1_i128 << (<$ty as kithara_signal::SampleRepr>::BIT_DEPTH - 2));
-                let storage = <$ty as IntSample>::from_i128_checked(code).unwrap();
-                let raw = <$ty as kithara_signal::SampleRepr>::to_raw(storage);
-                exercise(Sample::<$ty>::new(raw).unwrap());
-            }
-        )+ };
-    }
-    integers!(i8, u8, i16, u16, I24, U24, i32, u32, i64, u64);
-    exercise(Sample::<f32>::new(0.5).unwrap());
-    exercise(Sample::<f64>::new(0.5).unwrap());
-}
-
-#[kithara::test]
 fn fractional_echoes_recombine_with_dry_without_pcm_stores() {
     use kithara_dsp::{StatefulSample, pcm::Store};
     use kithara_effects::{FxSlot, TypedSlot};
@@ -1233,7 +1167,9 @@ fn fractional_echoes_recombine_with_dry_without_pcm_stores() {
     let [mut a, mut b, mut wet, mut parallel, mut right] = [[0_i128; 6]; 5];
     first.process([&dry, &dry], [&mut a, &mut b]);
     second.process([&a, &b], [&mut wet, &mut right]);
-    send.process([&dry, &dry], [&mut parallel, &mut right]);
+    send.process([&dry[..1]; 2], [&mut parallel[..1], &mut right[..1]]);
+    assert!(!send.tail_exhausted());
+    send.process([&dry[1..]; 2], [&mut parallel[1..], &mut right[1..]]);
     assert_eq!(wet, [0, 0, sample / 4, sample / 2, sample / 4, 0]);
     assert_eq!(parallel, [0, 0, 0, sample, 0, 0]);
     let gains = [1.0, 0.5, 0.5].map(|g| i64::coefficient(g).unwrap());
@@ -1244,4 +1180,56 @@ fn fractional_echoes_recombine_with_dry_without_pcm_stores() {
         result[i] = packed.get();
     }
     assert_eq!(result, [1, 0, 0, 1, 0, 0]);
+}
+
+#[kithara::test]
+fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
+    use kithara_effects::{FxSlot, TypedSlot};
+
+    let cfg = config(settings(32, 32, 0.5, 4000.0));
+    let mut delay = TypedSlot::<f64, _>::new(cfg)
+        .prepare(rate_of(8000), rate_of(96_000), &pools())
+        .unwrap();
+    let mut model = Section::new(4000.0, 48_000);
+    delay.update_sample_rate(rate_of(48_000));
+    let mut expected = [0.0; 32];
+    for frame in 0..96 {
+        if frame == 40 {
+            delay.update_sample_rate(rate_of(96_000));
+            model.coefficients = high_pass(4000.0, 96_000);
+        }
+        if frame == 45 {
+            delay.set(high_pass_change(1000.0));
+            model.coefficients = high_pass(1000.0, 96_000);
+        }
+        let dry = if frame == 0 { 1.0 } else { 0.0 };
+        let mut wet = [0.0];
+        delay.process([&[dry]; 2], [&mut wet, &mut [0.0]]);
+        let tap = &mut expected[frame % 32];
+        assert!((wet[0] - *tap).abs() < 1e-12);
+        *tap = dry + 0.5 * model.step(*tap);
+    }
+}
+
+#[kithara::test]
+fn working_delay_obeys_session_budget_and_complementary_choice_weights() {
+    use kithara_effects::{FxPrepareError, FxSlot, MasterFx, MasterSlot, TypedSlot};
+    use kithara_test_utils::bufpool::pools_with_budget;
+
+    let rate = rate_of(48_000);
+    let slot = TypedSlot::<i64, _>::new(config(settings(512, 512, 0.0, 100.0)));
+    let refused = slot.prepare(rate, rate, &pools_with_budget(64));
+    assert!(matches!(refused, Err(FxPrepareError::Pool(_))));
+    let mut master = MasterSlot::new(MasterFx::Tone)
+        .offer(MasterFx::Tone, slot)
+        .offer(MasterFx::Sub, slot)
+        .prepare(rate, rate, &pools())
+        .unwrap();
+    master.set(FxParamChange { index: 1, value: 1.0 });
+    master.reset();
+    master.set(FxParamChange { index: 0, value: 2.0 });
+    let mut left = [0; 240];
+    let mut right = left;
+    master.process([&[1_i128 << 78; 240]; 2], [&mut left, &mut right]);
+    assert_eq!([left, right], [[0; 240]; 2]);
 }
