@@ -638,18 +638,20 @@ fn a_gesture_learns_the_modifiers_held_before_its_control_stood() {
         value(turned)
     };
     assert_eq!(turn(&mut engine, now), Some(f64::from(0.6_f32)));
-    let looped = engine.handle(down, &[target(wave, 25.0, 50.0)], now);
+    let wave_at = [target(wave, 25.0, 50.0)];
+    let looped = engine.handle(down, &wave_at, now);
     assert_eq!(
         looped.and_then(|emission| emission.child),
         Some("loop_start")
     );
-    let _ = engine.handle(up, &[target(wave, 25.0, 50.0)], now);
-    let _ = engine.handle(down, &[text_target(field, 30.0, 0.0, 0.0)], now);
+    let _ = engine.handle(up, &wave_at, now);
+    let field_at = [text_target(field, 30.0, 0.0, 0.0)];
+    let _ = engine.handle(down, &field_at, now);
     let selection = engine
         .text_input_snapshot(field)
         .and_then(|snapshot| snapshot.selection);
     assert_eq!(selection, Some(0..2));
-    let _ = engine.handle(up, &[text_target(field, 30.0, 0.0, 0.0)], now);
+    let _ = engine.handle(up, &field_at, now);
 
     assert!(engine.handle(hold(false), &[], now).is_none());
     let later = now + Duration::from_secs(1);
@@ -663,51 +665,37 @@ fn a_reset_key_under_the_hand_ends_the_gesture_and_frees_the_pointer() {
     let at = [target(dial, 50.0, 50.0)];
     let down = pointer_input(PointerPhase::Down, None);
     let up = pointer_input(PointerPhase::Up, None);
-    for owner_resets in [true, false] {
-        let reset = if owner_resets {
-            EngineEvent::Activate
-        } else {
-            EngineEvent::Scalar(0.5)
-        };
+    for (owner_resets, reset) in [
+        (true, EngineEvent::Activate),
+        (false, EngineEvent::Scalar(0.5)),
+    ] {
         for key in [Key::Enter, Key::Space] {
             let mut engine = Engine::default();
             engine.reconcile([resetting(dial, owner_resets), knob(other, 0.5)]);
             let _ = engine.handle(down, &at, now);
             let answered = engine
                 .handle(key_pressed(key), &[], now)
-                .and_then(|emission| emission.outcome.value());
+                .and_then(|e| e.outcome.value());
             assert_eq!(answered, Some(reset.clone()), "{key:?}");
-            let repeated = engine
-                .handle(key_pressed(key), &[], now)
-                .map(|emission| emission.outcome);
+            let repeated = engine.handle(key_pressed(key), &[], now).map(|e| e.outcome);
             assert_eq!(repeated, Some(Outcome::captured()), "{key:?} is held");
             assert!(!engine.captures_pointer(), "{key:?} must free the pointer");
             let moved = pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 40.0 }));
-            assert!(
-                engine
-                    .handle(moved, &[target(dial, 50.0, 40.0)], now)
-                    .is_none(),
-                "the drag from before {key:?} must not write"
-            );
+            let moved = engine.handle(moved, &[target(dial, 50.0, 40.0)], now);
+            assert!(moved.is_none(), "{key:?}");
             assert!(engine.handle(up, &at, now).is_none());
             let turned = engine.handle(
                 Input::Wheel(Scroll::lines(-1.0)),
                 &[target(dial, 150.0, 50.0), target(other, 50.0, 50.0)],
                 now,
             );
-            assert_eq!(
-                turned.map(|emission| emission.path).as_deref(),
-                Some(other),
-                "after {key:?} the wheel belongs to the control under it"
-            );
+            let path = turned.map(|event| event.path);
+            assert_eq!(path.as_deref(), Some(other), "{key:?}");
 
             let _ = engine.handle(key_released(key), &[], now);
             let next = engine.handle(down, &at, now).map(|next| next.outcome);
-            assert_eq!(
-                next,
-                Some(Outcome::captured().with_ownership(PointerOwnership::Claim)),
-                "a press after {key:?} is the first press of a new gesture"
-            );
+            let claim = Outcome::captured().with_ownership(PointerOwnership::Claim);
+            assert_eq!(next, Some(claim), "{key:?}");
         }
     }
 }
@@ -717,11 +705,8 @@ fn a_lost_focus_ends_the_gesture_of_a_text_field() {
     let field = "library/search";
     let mut engine = Engine::default();
     engine.reconcile([text_input(field, "ab")]);
-    let _ = engine.handle(
-        pointer_input(PointerPhase::Down, None),
-        &[target(field, 10.0, 10.0)],
-        Instant::now(),
-    );
+    let down = pointer_input(PointerPhase::Down, None);
+    let _ = engine.handle(down, &[target(field, 10.0, 10.0)], Instant::now());
     assert!(engine.captures(field));
     engine.router.clear_focus(&mut engine.components);
     assert!(!engine.captures(field));
@@ -2303,19 +2288,16 @@ fn window_focus_loss_releases_held_reset_keys() {
     for key in [Key::Enter, Key::Space] {
         let mut engine = Engine::default();
         engine.reconcile([resetting("dial", true)]);
-        let _ = engine.handle(pointer_input(PointerPhase::Down, None), &at, now);
+        let down = pointer_input(PointerPhase::Down, None);
+        let _ = engine.handle(down, &at, now);
         for _ in 0..2 {
+            let answered = engine.handle(key_pressed(key), &[], now);
             assert_eq!(
-                engine
-                    .handle(key_pressed(key), &[], now)
-                    .and_then(|event| event.outcome.value()),
+                answered.and_then(|event| event.outcome.value()),
                 Some(EngineEvent::Activate)
             );
-            let _ = engine.handle(
-                Input::Pointer(crate::interact::PointerInput::cancel_every()),
-                &at,
-                now,
-            );
+            let cancel = Input::Pointer(crate::interact::PointerInput::cancel_every());
+            let _ = engine.handle(cancel, &at, now);
         }
     }
 }

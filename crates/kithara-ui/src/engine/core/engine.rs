@@ -19,18 +19,13 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
-    pub(crate) fn active_hit<'a>(&self, targets: &[Target<'a>]) -> Option<&'a str> {
+    pub(crate) fn active_hit<'a>(&self, targets: &[Target<'a>]) -> Option<Target<'a>> {
+        let active = |path| self.components.iter().any(|c| c.path() == path);
         targets
             .iter()
             .rev()
-            .find(|target| {
-                target.hit.over()
-                    && self
-                        .components
-                        .iter()
-                        .any(|component| component.path() == target.path)
-            })
-            .map(|target| target.path)
+            .copied()
+            .find(|t| t.hit.over() && (t.native || active(t.path)))
     }
 
     pub(crate) fn captures(&self, path: &str) -> bool {
@@ -95,8 +90,6 @@ impl Engine {
         }
     }
 
-    /// The control that shows a focus ring: one a key drives, and no text
-    /// field, which shows its caret.
     pub(crate) fn outlined_path(&self) -> Option<&str> {
         let path = self.router.keyed_path()?;
         self.components

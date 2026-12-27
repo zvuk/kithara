@@ -25,7 +25,10 @@ use crate::{
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
-    mount::panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
+    mount::{
+        panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
+        scalar::knob::host::sample,
+    },
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
 };
@@ -60,6 +63,9 @@ pub(crate) trait HostedState: Clone {
 
 #[derive(Clone)]
 pub(crate) enum HostedControlPlan<S: HostedState> {
+    Native {
+        path: String,
+    },
     Activation {
         path: String,
         presses: Presses,
@@ -120,10 +126,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     },
 }
 
-/// A knob and what drives it.
-///
-/// The value and the inert flag are live state. A retained host re-reads them
-/// in place, so the next gesture starts from the value the knob shows.
+/// A retained knob reads its current value and availability before input.
 #[derive(Clone)]
 pub(crate) struct KnobPlan {
     path: String,
@@ -135,15 +138,15 @@ pub(crate) struct KnobPlan {
 
 impl KnobPlan {
     fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
-        let inert = ctx.flag(self.disabled.as_ref());
-        if let Some(ReadValue::Scalar(value)) =
-            self.read.as_ref().and_then(|binding| ctx.read(binding))
-        {
+        let read = self.read.as_ref().and_then(|binding| ctx.read(binding));
+        let current = sample(read.as_ref());
+        if let Some(current) = current {
             self.input.set(KnobInput {
-                current: value.clamp(0.0, 1.0).as_(),
+                current,
                 ..self.input.get()
             });
         }
+        let inert = current.is_none() || ctx.flag(self.disabled.as_ref());
         self.inert.replace(inert) != inert
     }
 }
@@ -310,6 +313,7 @@ impl DividerPaths {
 impl<S: HostedState> HostedControlPlan<S> {
     pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
+            Self::Native { .. } => {}
             Self::Activation { path, presses } => {
                 descriptors.push(Descriptor::pressable(path.clone(), *presses));
             }
@@ -372,7 +376,8 @@ impl<S: HostedState> HostedControlPlan<S> {
 
     pub(crate) fn path(&self) -> &str {
         match self {
-            Self::Activation { path, .. }
+            Self::Native { path }
+            | Self::Activation { path, .. }
             | Self::Crossing { path }
             | Self::Segmented { path, .. }
             | Self::Picker { path, .. }
@@ -389,12 +394,7 @@ impl<S: HostedState> HostedControlPlan<S> {
         }
     }
 
-    /// Re-reads whatever this plan measures a gesture against. Answers whether
-    /// the control went inert or came back.
-    ///
-    /// A host that rebuilds its tree every frame resolves the whole plan afresh
-    /// and never calls this. One that keeps a tree calls it instead, so a
-    /// standing control answers a hand the same way a newly mounted one would.
+    /// Refresh the gesture inputs and report eligibility changes.
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
         match self {
             Self::HeroWave {
@@ -422,6 +422,9 @@ impl<S: HostedState> HostedControlPlan<S> {
         let Resolving { ctx, skin } = cx;
         let skin = skin.at(path);
         match (spec, value) {
+            (spec, _) if spec.owns_gesture() => Some(Self::Native {
+                path: path.to_owned(),
+            }),
             (ControlSpec::Search, value) => {
                 let query = match value {
                     Some(ReadValue::Text(query)) => query,
@@ -535,20 +538,23 @@ impl<S: HostedState> HostedControlPlan<S> {
                 ControlSpec::Knob {
                     disabled, resets, ..
                 },
-                Some(ReadValue::Scalar(value)),
-            ) => Some(Self::Knob(KnobPlan {
-                path: path.to_owned(),
-                disabled: disabled.clone(),
-                read: read.cloned(),
-                inert: Cell::new(ctx.flag(disabled.as_ref())),
-                input: Cell::new(KnobInput {
-                    current: value.clamp(0.0, 1.0).as_(),
-                    drag_range: skin.knob.drag_range,
-                    fine_drag: skin.knob.fine_drag,
-                    step: skin.knob.wheel_step,
-                    owner_resets: *resets,
-                }),
-            })),
+                value,
+            ) => {
+                let current = sample(value.as_ref());
+                Some(Self::Knob(KnobPlan {
+                    path: path.to_owned(),
+                    disabled: disabled.clone(),
+                    read: read.cloned(),
+                    inert: Cell::new(current.is_none() || ctx.flag(disabled.as_ref())),
+                    input: Cell::new(KnobInput {
+                        current: current.unwrap_or_default(),
+                        drag_range: skin.knob.drag_range,
+                        fine_drag: skin.knob.fine_drag,
+                        step: skin.knob.wheel_step,
+                        owner_resets: *resets,
+                    }),
+                }))
+            }
             (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),

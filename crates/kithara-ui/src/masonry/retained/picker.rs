@@ -40,6 +40,7 @@ use crate::{
 /// The box is a carrier, not a source of truth. The tree owns node
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
+    pub(crate) parent: Option<String>,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
     /// node only for self-hosted controls. A module owns one engine above all
@@ -52,7 +53,11 @@ impl EngineTarget {
         stood: Rc<NodeBox>,
         plan: HostedControlPlan<MasonryHostedState>,
     ) -> Self {
-        Self { plan, stood }
+        Self {
+            plan,
+            stood,
+            parent: None,
+        }
     }
 
     fn open_snapshot(&self, engine: &Engine) -> Option<PickerSnapshot> {
@@ -102,7 +107,6 @@ pub(crate) struct HostedEngine {
     /// Where that layer drew the menu last.
     menu_anchor: Cell<Option<Rect>>,
     menu_changed: Cell<bool>,
-    /// Where the owner drew the focus ring last.
     outlined: Cell<Option<MasonryRect>>,
     focus_color: Rgba,
     engine: Rc<RefCell<Engine>>,
@@ -115,6 +119,14 @@ pub(crate) struct HostedEngine {
     owner: WidgetId,
     #[field(get(copy), vis = "pub(crate)", rename = "accepts_text_input")]
     text_input: bool,
+}
+
+fn descriptors<'a>(targets: impl Iterator<Item = &'a EngineTarget>) -> Vec<Descriptor> {
+    let mut plans = Vec::with_capacity(targets.size_hint().0);
+    for target in targets {
+        target.plan.append_descriptors(&mut plans);
+    }
+    plans
 }
 
 impl HostedEngine {
@@ -131,11 +143,7 @@ impl HostedEngine {
             )
         });
         let mut engine = Engine::default();
-        engine.reconcile(
-            targets
-                .iter()
-                .flat_map(|target| target.item.plan.descriptors()),
-        );
+        engine.reconcile(descriptors(targets.iter().map(|target| &target.item)));
         let engine = Rc::new(RefCell::new(engine));
         let pointer = Rc::new(Cell::new(None));
         Rc::new_cyclic(|host| {
@@ -194,7 +202,7 @@ impl HostedEngine {
     }
 
     pub(crate) fn bubbles_press(&self) -> bool {
-        self.activation().is_some()
+        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     /// Whether this engine holds the pointer, so the event is its alone.
@@ -220,14 +228,13 @@ impl HostedEngine {
     }
 
     pub(crate) fn defers_press(&self, point: Option<Pt>) -> bool {
-        let Some(owner) = self.activation() else {
-            return false;
-        };
         if self.captures_pointer() || self.has_open_picker() {
             return false;
         }
         let engine = self.engine.borrow();
-        engine.active_hit(&self.targets(&engine, point)) == Some(owner)
+        engine
+            .active_hit(&self.targets(&engine, point))
+            .is_some_and(|hit| hit.native || Some(hit.path) == self.activation())
     }
 
     fn faces(&self, engine: &Engine, point: Option<Pt>) -> Vec<Face> {
@@ -257,7 +264,6 @@ impl HostedEngine {
             .collect()
     }
 
-    /// Returns the focused descendant when the owner delegates focus.
     pub(crate) fn focused(&self) -> Option<WidgetId> {
         let engine = self.engine.borrow();
         let path = engine.focused_path()?;
@@ -299,8 +305,7 @@ impl HostedEngine {
         })
     }
 
-    /// The box of the control that the keyboard drives, and the colour of its
-    /// ring. A window that hides a part of the control hides the ring too.
+    /// Return the focus bounds only for a fully visible control.
     pub(crate) fn outline(&self) -> Option<(MasonryRect, Rgba)> {
         let engine = self.engine.borrow();
         let path = engine.outlined_path()?;
@@ -312,11 +317,6 @@ impl HostedEngine {
         (stood.shown() == area).then_some((area, self.focus_color))
     }
 
-    /// Re-reads every plan this engine drives against the frame just read.
-    ///
-    /// The tree persists between frames, so a build-time plan goes stale
-    /// for later gestures. A control that turned inert loses its gesture and
-    /// its focus here. The rest of a plan reconciles on the next event.
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
         let mut turned = false;
         for target in self.targets.iter().filter(|target| target.within.shown()) {
@@ -334,11 +334,7 @@ impl HostedEngine {
             self.pointer.set(point);
         }
         let targets = self.targets(&engine, point);
-        let descriptors = self
-            .standing()
-            .flat_map(|target| target.plan.descriptors())
-            .collect::<Vec<Descriptor>>();
-        engine.reconcile(descriptors);
+        engine.reconcile(descriptors(self.standing()));
         for target in &targets {
             engine.set_scroll_viewport(target.path, target.hit.area());
         }
@@ -389,14 +385,9 @@ impl HostedEngine {
 
     pub(crate) fn stand(&self, shown: bool) {
         let open = self.has_open_picker();
-        let descriptors: Vec<Descriptor> = if shown {
-            self.standing()
-                .flat_map(|target| target.plan.descriptors())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.engine.borrow_mut().reconcile(descriptors);
+        self.engine
+            .borrow_mut()
+            .reconcile(descriptors(self.standing().filter(|_| shown)));
         if self.has_open_picker() != open {
             self.menu_changed.set(true);
         }
@@ -420,7 +411,6 @@ impl HostedEngine {
         (changed || moved).then(|| self.menu.get())?
     }
 
-    /// Returns true if the focus outline changed since the last check.
     pub(crate) fn take_moved_outline(&self) -> bool {
         let area = self.outline().map(|(area, _)| area);
         self.outlined.replace(area) != area
@@ -438,12 +428,16 @@ impl HostedEngine {
                 menu = Some(target);
                 continue;
             }
+            let start = targets.len();
             target.plan.append_targets(
                 target_bounds(target),
                 point.filter(|at| held || target.stood.shows(*at)),
                 Some(engine),
                 &mut targets,
             );
+            if let Some(native) = targets.get_mut(start) {
+                native.parent = target.parent.as_deref();
+            }
         }
         if let Some(target) = menu {
             target
@@ -504,7 +498,7 @@ impl EngineProjection {
         if let Some(host) = self.host.upgrade() {
             host.engine
                 .borrow_mut()
-                .reconcile(host.standing().flat_map(|target| target.plan.descriptors()));
+                .reconcile(descriptors(host.standing()));
         }
     }
 }

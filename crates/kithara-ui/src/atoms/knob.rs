@@ -10,7 +10,7 @@ use crate::{
 pub(crate) struct KnobData {
     pub(crate) label: Option<String>,
     pub(crate) disabled: bool,
-    pub(crate) value: f32,
+    pub(crate) value: Option<f32>,
 }
 
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
@@ -43,7 +43,6 @@ impl Knob {
         }
     }
 
-    /// Where the pointer begins and ends, measured from the centre.
     fn indicator_span(&self, body_radius: f32) -> (f32, f32) {
         match self.style {
             KnobStyle::Small => (
@@ -61,6 +60,9 @@ impl Knob {
         data: &KnobData,
         bounds: Rect,
     ) {
+        let Some(value) = data.value else {
+            return;
+        };
         let metrics = self.metrics;
         let shown = |color: Rgba| Rgba {
             a: if data.disabled {
@@ -77,7 +79,7 @@ impl Knob {
             x: dial.x + dial.w / 2.0,
             y: dial.y + dial.h / 2.0,
         };
-        let angle = metrics.start_angle + metrics.sweep_angle * data.value;
+        let angle = metrics.start_angle + metrics.sweep_angle * value;
         let origin = match self.origin {
             KnobOrigin::Center => metrics.neutral_angle,
             KnobOrigin::Start => metrics.start_angle,
@@ -140,8 +142,7 @@ impl Knob {
         }
     }
 
-    /// The dial and the row its caption takes. The small face takes no caption,
-    /// so it has no such row.
+    /// Small knobs have no caption row.
     fn rects(&self, bounds: Rect) -> (Rect, Rect) {
         const DIAMETER_SCALE: f32 = 2.0;
 
@@ -187,18 +188,6 @@ mod tests {
         draw::{DrawCmd, DrawList, Geom, Paint},
         ids::SourceUri,
     };
-
-    mod consts {
-        use super::Rect;
-
-        /// The box of the small face without a caption.
-        pub(super) const FACE: Rect = Rect {
-            h: 26.0,
-            w: 26.0,
-            x: 0.0,
-            y: 0.0,
-        };
-    }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Kind {
@@ -318,18 +307,28 @@ mod tests {
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {
-        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, skin);
-        let data = KnobData {
-            label: label.map(str::to_owned),
-            ..at(0.25)
+        const BOUNDS: Rect = Rect {
+            h: 39.0,
+            w: 28.0,
+            x: 0.0,
+            y: 0.0,
         };
-        painted(&knob, &data, captioned(28.0))
+
+        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, skin);
+        painted(
+            &knob,
+            &KnobData {
+                label: label.map(str::to_owned),
+                ..at(0.25)
+            },
+            BOUNDS,
+        )
     }
 
-    fn captioned(side: f32) -> Rect {
+    fn bounds(w: f32, h: f32) -> Rect {
         Rect {
-            h: side + 11.0,
-            w: side,
+            h,
+            w,
             x: 0.0,
             y: 0.0,
         }
@@ -354,74 +353,60 @@ mod tests {
 
         let round = |value: f32| (value * 1000.0).round() / 1000.0;
         let degrees = |angle: f32| (angle.to_degrees() * DEGREES).round() / DEGREES;
-        let [
-            DrawCmd::Stroke {
-                geom:
-                    Geom::Arc {
-                        center,
-                        radius,
-                        start,
-                        end,
-                    },
-                color: track,
-                pen: track_pen,
-            },
-            DrawCmd::Stroke {
-                geom:
-                    Geom::Arc {
-                        start: from,
-                        end: to,
-                        ..
-                    },
-                color: value,
-                ..
-            },
-            DrawCmd::Fill {
-                geom: Geom::Circle { radius: body, .. },
-                paint: Paint::Solid(body_color),
-            },
-            DrawCmd::Stroke {
-                geom: Geom::Circle { radius: rim, .. },
-                color: rim_color,
-                pen: rim_pen,
-            },
-            DrawCmd::Stroke {
-                geom:
-                    Geom::Line {
-                        from: inner,
-                        to: outer,
-                    },
-                color: pointer,
-                pen: pointer_pen,
-            },
-            ..,
-        ] = list.commands()
-        else {
-            panic!("a dial draws two arcs, a body, a rim and a pointer");
+        let commands = list.commands();
+        let stroke = |index: usize| match &commands[index] {
+            DrawCmd::Stroke { geom, color, pen } => (geom, *color, pen.width),
+            other => panic!("expected stroke at {index}, got {other:?}"),
         };
+        let arc = |i| {
+            let (geom, color, width) = stroke(i);
+            let Geom::Arc {
+                center,
+                radius,
+                start,
+                end,
+            } = geom
+            else {
+                panic!("expected arc at {i}")
+            };
+            (
+                *center,
+                (round(*radius), degrees(*start), degrees(*end), width, color),
+            )
+        };
+        let (center, track) = arc(0);
+        let (_, (_, from, to, _, value)) = arc(1);
+        let DrawCmd::Fill {
+            geom: Geom::Circle { radius: body, .. },
+            paint: Paint::Solid(fill),
+        } = &commands[2]
+        else {
+            panic!("solid body")
+        };
+        let (Geom::Circle { radius: rim, .. }, border, edge) = stroke(3) else {
+            panic!("rim")
+        };
+        let (line, pointer, weight) = stroke(4);
+        let Geom::Line {
+            from: inner,
+            to: outer,
+        } = line
+        else {
+            panic!("pointer")
+        };
+        let distance = |p| round(center.distance(p));
         Dial {
-            track: (
-                round(*radius),
-                degrees(*start),
-                degrees(*end),
-                track_pen.width,
-                *track,
-            ),
-            value: (degrees(*from), degrees(*to), *value),
-            body: (round(*body), *body_color),
-            rim: (round(*rim), rim_pen.width, *rim_color),
-            pointer: (
-                round(center.distance(*inner)),
-                round(center.distance(*outer)),
-                pointer_pen.width,
-                *pointer,
-            ),
+            track,
+            value: (from, to, value),
+            body: (round(*body), *fill),
+            rim: (round(*rim), edge, border),
+            pointer: (distance(*inner), distance(*outer), weight, pointer),
         }
     }
 
     fn at(value: f32) -> KnobData {
         KnobData {
-            value,
+            value: Some(value),
             disabled: false,
             label: None,
         }
@@ -436,7 +421,7 @@ mod tests {
         let palette = &skin.palette;
         for (origin, from) in [(KnobOrigin::Start, 135.0), (KnobOrigin::Center, 270.0)] {
             let knob = Knob::new(KnobStyle::Small, origin, skin);
-            let drawn = dial(&painted(&knob, &at(value), consts::FACE));
+            let drawn = dial(&painted(&knob, &at(value), bounds(26.0, 26.0)));
             assert_eq!(drawn.track, (10.0, 135.0, 405.0, 2.0, palette.line));
             assert_eq!(drawn.value, (from, angle, palette.accent));
             assert_eq!(drawn.body, (6.8, palette.bg_select));
@@ -454,7 +439,7 @@ mod tests {
             (KnobStyle::Large, 38.0),
         ] {
             let knob = Knob::new(style, KnobOrigin::Center, skin);
-            let drawn = dial(&painted(&knob, &at(0.5), captioned(side)));
+            let drawn = dial(&painted(&knob, &at(0.5), bounds(side, side + 11.0)));
             let radius = side / 2.0 - 3.0;
 
             assert_eq!(drawn.track.0, radius);
@@ -470,10 +455,8 @@ mod tests {
             disabled: true,
             ..at(0.5)
         };
-        let (live, faded) = (
-            dial(&painted(&knob, &at(0.5), consts::FACE)),
-            dial(&painted(&knob, &inert, consts::FACE)),
-        );
+        let live = dial(&painted(&knob, &at(0.5), bounds(26.0, 26.0)));
+        let faded = dial(&painted(&knob, &inert, bounds(26.0, 26.0)));
         let fade = |color: Rgba| Rgba {
             a: color.a * 0.3,
             ..color

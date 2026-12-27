@@ -514,7 +514,7 @@ impl DemoReads {
             (Some("gallery"), _) => self.gallery_write(id, scope, value),
             (Some("library"), _) => self.library_write(id, value),
             (Some("demo" | "vis" | "player"), _) => self.demo_write(id, value),
-            (Some("settings"), _) => self.settings_write(id, scope, &value),
+            (Some("settings"), _) => self.set_binding(id, scope, &value),
             _ => {}
         }
     }
@@ -570,7 +570,7 @@ impl Reads for DemoReads {
             return Some(ReadValue::Bool(self.table_columns[index]));
         }
         let value = match endpoint {
-            _ if endpoint.starts_with("settings.") => return self.settings_get(endpoint, scope),
+            _ if endpoint.starts_with("settings.") => return self.read_setting(endpoint, scope),
             "gallery.motion.phase" => ReadValue::Scalar(f64::from(self.motion_phase)),
             "gallery.motion.clock" => ReadValue::Scalar(f64::from(self.motion_clock)),
             "gallery.sprite.scrub" => ReadValue::Scalar(f64::from(self.sprite_scrub)),
@@ -768,43 +768,14 @@ impl Default for SettingsDemo {
 }
 
 impl DemoReads {
-    fn set_number(&mut self, number: f64) {
-        self.settings.number = number;
-        let text = format!("{number:.4}");
-        self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
-    }
-
-    fn setting_text(&self, key: &str) -> ReadValue<'_> {
-        match key {
-            "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
-            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
-            "sample.number" => ReadValue::Text(&self.settings.number_text),
-            "sample.text" => ReadValue::Text(&self.settings.text),
-            "sample.path" => ReadValue::Text(&self.settings.path),
-            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
-            _ => ReadValue::Text(""),
-        }
-    }
-
-    fn setting_value(&self, key: &str) -> ReadValue<'_> {
-        match key {
-            "sample.switch" => ReadValue::Bool(self.settings.on),
-            "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),
-            "sample.number" => ReadValue::Scalar(self.settings.number),
-            "sample.text" => ReadValue::Text(&self.settings.text),
-            "sample.path" => ReadValue::Text(&self.settings.path),
-            _ => ReadValue::Text(""),
-        }
-    }
-
-    fn settings_get(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
+    fn read_setting(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
         match endpoint {
             "settings.refusal" => Some(ReadValue::Text("")),
             "settings.restart_pending_hidden" => Some(ReadValue::Bool(true)),
             _ => {
                 let key = scope.get("key")?;
                 if let Some(name) = endpoint.strip_prefix("settings.value.") {
-                    return (name == key).then(|| self.setting_value(key));
+                    return (name == key).then(|| self.setting_read(key));
                 }
                 if let Some(name) = endpoint.strip_prefix("settings.text.") {
                     return (name == key).then(|| self.setting_text(key));
@@ -814,7 +785,7 @@ impl DemoReads {
         }
     }
 
-    fn settings_write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+    fn set_binding(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
         let Some(key) = scope.get("key") else {
             return;
         };
@@ -839,6 +810,35 @@ impl DemoReads {
             ("sample.text", WriteValue::Text(text)) => self.settings.text.clone_from(text),
             ("sample.path", WriteValue::Text(text)) => self.settings.path.clone_from(text),
             _ => {}
+        }
+    }
+
+    fn set_number(&mut self, number: f64) {
+        self.settings.number = number;
+        let text = format!("{number:.4}");
+        self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+
+    fn setting_read(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Bool(self.settings.on),
+            "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),
+            "sample.number" => ReadValue::Scalar(self.settings.number),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            _ => ReadValue::Text(""),
+        }
+    }
+
+    fn setting_text(&self, key: &str) -> ReadValue<'_> {
+        match key {
+            "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
+            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
+            "sample.number" => ReadValue::Text(&self.settings.number_text),
+            "sample.text" => ReadValue::Text(&self.settings.text),
+            "sample.path" => ReadValue::Text(&self.settings.path),
+            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
+            _ => ReadValue::Text(""),
         }
     }
 }

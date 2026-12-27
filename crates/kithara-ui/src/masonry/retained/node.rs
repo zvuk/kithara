@@ -61,8 +61,6 @@ pub(crate) struct Faces {
     pub(crate) lit: Face,
 }
 
-/// The accessible name of a button, and whether it is pressed in where the
-/// document says so.
 pub(crate) struct ButtonAccess {
     pub(crate) name: String,
     pub(crate) pressed: Option<bool>,
@@ -155,6 +153,36 @@ impl Node {
                 let area = own_box(size);
                 detent.step(ctx, input, &Hit::new(None, area))
             })
+    }
+
+    fn engine_input(&self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
+        let Some(engine) = &self.engine else {
+            return false;
+        };
+        let routed = match input {
+            Input::Pointer(pointer) => {
+                let routed = engine.route(input, pointer.at);
+                if routed.focused {
+                    ctx.request_focus();
+                }
+                routed
+            }
+            _ => {
+                let routed = engine.route(input, None);
+                sync_ime_area(ctx, engine);
+                routed
+            }
+        };
+        let outcome = routed.outcome;
+        let captured = outcome.is_captured();
+        if let Some(action) = outcome.value() {
+            ctx.submit_action::<HostAction>(action);
+        }
+        if captured {
+            ctx.request_paint_only();
+            ctx.set_handled();
+        }
+        captured
     }
 
     pub(crate) const fn face(&self) -> Face {
@@ -263,8 +291,6 @@ impl Node {
         flow || leaf
     }
 
-    /// The ring around the control of this engine that the keyboard drives.
-    /// It stands over the children, outside the box of the control.
     fn paint_focus(&self, ctx: &PaintCtx<'_>, list: &mut DrawListBuilder) {
         let Some((area, color)) = self.engine.as_ref().and_then(|engine| engine.outline()) else {
             return;
@@ -383,6 +409,18 @@ impl Node {
         self.engine_input(ctx, input);
     }
 
+    pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> bool {
+        let hit = Hit::new(None, own_box(this.ctx.size()));
+        let outcome = this.widget.layout.scroll(key, &hit);
+        if outcome.has_value() {
+            this.ctx.request_layout();
+        }
+        outcome.is_captured()
+    }
+}
+
+/// A child can claim the pointer before the viewport handles the press.
+impl Node {
     /// Offers this node's viewport an input, and answers whether it took it.
     fn scroll_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         let outcome = self.layout.scroll(input, hit);
@@ -442,16 +480,6 @@ impl Node {
             .is_some_and(|detent| detent.step(ctx, input, hit))
     }
 
-    /// Offers this rack a key, and answers whether the rack took it.
-    pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> bool {
-        let hit = Hit::new(None, own_box(this.ctx.size()));
-        let outcome = this.widget.layout.scroll(key, &hit);
-        if outcome.has_value() {
-            this.ctx.request_layout();
-        }
-        outcome.is_captured()
-    }
-
     pub(crate) fn text_size(&mut self) -> Option<Size> {
         self.layout.leaf().and_then(Leaf::text_size)
     }
@@ -476,38 +504,8 @@ impl Node {
     }
 }
 
-/// Input from the engine and primary presses on a node.
+/// What a primary press on a node runs.
 impl Node {
-    fn engine_input(&self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
-        let Some(engine) = &self.engine else {
-            return false;
-        };
-        let routed = match input {
-            Input::Pointer(pointer) => {
-                let routed = engine.route(input, pointer.at);
-                if routed.focused {
-                    ctx.request_focus();
-                }
-                routed
-            }
-            _ => {
-                let routed = engine.route(input, None);
-                sync_ime_area(ctx, engine);
-                routed
-            }
-        };
-        let outcome = routed.outcome;
-        let captured = outcome.is_captured();
-        if let Some(action) = outcome.value() {
-            ctx.submit_action::<HostAction>(action);
-        }
-        if captured {
-            ctx.request_paint_only();
-            ctx.set_handled();
-        }
-        captured
-    }
-
     fn queue_pointer(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
         let (PointerEvent::Down(button), Some(action)) = (event, &self.primary) else {
             return;
@@ -624,7 +622,6 @@ impl Node {
         self.engine = Some(engine);
     }
 
-    /// Shows another hover title, answering whether it changed.
     pub(crate) fn set_hint(&mut self, hint: Option<String>) -> bool {
         let changed = self.hint != hint;
         self.hint = hint;
@@ -944,6 +941,15 @@ impl Widget for Node {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
+        if matches!(event, Update::StashedChanged(true))
+            && std::mem::take(&mut self.leaf_holds)
+            && let Some(leaf) = self.layout.leaf()
+        {
+            let _ = leaf.input(
+                Input::Pointer(PointerInput::cancel_every()),
+                Hit::new(None, own_box(ctx.size())),
+            );
+        }
         if matches!(event, Update::WidgetAdded | Update::StashedChanged(false))
             && let Some(leaf) = self.layout.leaf()
         {

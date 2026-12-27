@@ -112,8 +112,7 @@ impl TabLarge {
         }
     }
 
-    /// The label stands on its end and reads from bottom to top, centred in
-    /// what the mark and the divider leave.
+    /// Center the vertical label between the divider and the active mark.
     fn paint_upright(
         &self,
         list: &mut DrawListBuilder,
@@ -249,16 +248,11 @@ mod tests {
         let skin = builtin::skin();
         let bounds = |x, y, w, h| Rect { x, y, w, h };
         let tab = TabLarge::new(TabSide::Left, skin);
+        let area = bounds(3.0, 5.0, 20.0, 41.0);
         let draw = |active| {
             let mut text = TextContext::from(skin.text_resources.as_ref());
             let mut builder = DrawListBuilder::default();
-            tab.paint(
-                &mut builder,
-                &mut text,
-                "MASTER",
-                active,
-                bounds(3.0, 5.0, 20.0, 41.0),
-            );
+            tab.paint(&mut builder, &mut text, "MASTER", active, area);
             builder.finish()
         };
         let rect = |command: &DrawCmd| match command {
@@ -281,7 +275,7 @@ mod tests {
             mark,
         ] = open.commands()
         else {
-            panic!("an open rail tab draws its label, its divider and its mark");
+            panic!("expected label, divider and mark");
         };
         let at = |x: f32, y: f32| {
             let point = transform.apply(Pt { x, y });

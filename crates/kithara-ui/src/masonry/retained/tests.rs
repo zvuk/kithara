@@ -5145,17 +5145,19 @@ impl Reads for LimiterReads {
             "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
             "limiter.on" => Some(ReadValue::Bool(self.on.get())),
             "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
-            "limiter.title" => Some(ReadValue::Text(if self.on.get() {
-                "protected"
-            } else {
-                "not protected"
-            })),
+            "limiter.title" => {
+                let text = if self.on.get() {
+                    "protected"
+                } else {
+                    "not protected"
+                };
+                Some(ReadValue::Text(text))
+            }
             _ => None,
         }
     }
 }
 
-/// What a reader hears of every named node this frame changed.
 fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
     let (_, update) = root
         .redraw()
@@ -5184,21 +5186,14 @@ fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
 
 #[kithara::test]
 fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
+    use EndpointCategory::{Command, Model};
     let mut registry = FixtureRegistry::default();
     for (category, id, kind) in [
-        (
-            EndpointCategory::Model,
-            "limiter.ceiling",
-            ValueKind::Scalar,
-        ),
-        (EndpointCategory::Model, "limiter.on", ValueKind::Bool),
-        (EndpointCategory::Model, "limiter.inert", ValueKind::Bool),
-        (EndpointCategory::Model, "limiter.title", ValueKind::Text),
-        (
-            EndpointCategory::Command,
-            "limiter.turn",
-            ValueKind::Trigger,
-        ),
+        (Model, "limiter.ceiling", ValueKind::Scalar),
+        (Model, "limiter.on", ValueKind::Bool),
+        (Model, "limiter.inert", ValueKind::Bool),
+        (Model, "limiter.title", ValueKind::Text),
+        (Command, "limiter.turn", ValueKind::Trigger),
     ] {
         registry.insert(category, id, EndpointDesc::new(kind));
     }

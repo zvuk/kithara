@@ -44,17 +44,33 @@ pub(super) struct Root {
     ghost: DragGhost,
     hovered: Option<String>,
     lead: LeadPointer,
-    /// New engines receive the current modifiers before each press.
     modifiers: Modifiers,
     text: RefCell<Option<TextContext>>,
 }
 
 impl Root {
-    /// Send the current modifiers before each pointer press.
-    fn before(&self, event: &Event) -> Option<Event> {
-        let input = iced_interact::input(event)?;
-        matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down)
-            .then(|| Event::Keyboard(keyboard::Event::ModifiersChanged(self.modifiers)))
+    fn dispatch(&mut self, event: &Event, cursor: Cursor) -> Option<(Cursor, Option<Event>)> {
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.modifiers = *modifiers;
+            }
+            Event::Window(iced::window::Event::Unfocused) => self.modifiers = Modifiers::default(),
+            _ => {}
+        }
+        let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
+            return Some((cursor, None));
+        };
+        let at = if matches!(event, Event::Touch(_)) {
+            pointer
+                .at
+                .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()))
+        } else {
+            cursor
+        };
+        let before = (pointer.phase == PointerPhase::Down).then_some(Event::Keyboard(
+            keyboard::Event::ModifiersChanged(self.modifiers),
+        ));
+        self.lead.admits(pointer).then_some((at, before))
     }
 
     fn follow(
@@ -97,21 +113,6 @@ impl Root {
         self.ghost.carry(self.session.label());
         shell.request_redraw();
     }
-
-    /// The tree and its overlays accept events from one active pointer.
-    fn hears(&mut self, event: &Event) -> bool {
-        match event {
-            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                self.modifiers = *modifiers;
-            }
-            Event::Window(iced::window::Event::Unfocused) => self.modifiers = Modifiers::default(),
-            _ => {}
-        }
-        match iced_interact::input(event) {
-            Some(Input::Pointer(pointer)) => self.lead.admits(pointer),
-            _ => true,
-        }
-    }
 }
 
 struct DragOverlay<'a> {
@@ -141,11 +142,10 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
-        if !self.root.hears(event) {
+        let Some((cursor, before)) = self.root.dispatch(event, cursor) else {
             shell.capture_event();
             return;
-        }
-        let before = self.root.before(event);
+        };
         let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
             shell,
@@ -290,6 +290,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .child
             .as_widget_mut()
             .layout(&mut children[0], renderer, limits);
+        if crate::iced::immediate::opened(&mut children[0]) {
+            super::host::blur_tree(&mut children[0]);
+        }
         let root = state.downcast_mut::<Root>();
         if root.session.hovered() != root.hovered.as_deref() {
             root.hovered = root.session.hovered().map(str::to_owned);
@@ -389,16 +392,15 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             state, children, ..
         } = tree;
         let root = state.downcast_mut::<Root>();
-        if !root.hears(event) {
+        let Some((cursor, before)) = root.dispatch(event, cursor) else {
             shell.capture_event();
             return;
-        }
+        };
         if root.session.label().is_some()
             && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
         {
             shell.request_redraw();
         }
-        let before = root.before(event);
         let child = RefCell::new((&mut self.child, &mut children[0]));
         root.follow(
             shell,

@@ -17,9 +17,9 @@ use kithara_ui::{
     backends::paint_color,
     builtin,
     compile::{CompiledUi, compile},
-    draw::Pt,
+    draw::{Pt, Rect},
     error::UiDocError,
-    interact::{Input, InputMethod, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
+    interact::{Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase},
     registry::{
         EndpointCategory::{Command, Model, Parameter},
         EndpointDesc, MapEndpoints, ValueKind,
@@ -30,11 +30,13 @@ use kithara_ui::{
     view,
 };
 
-use self::Act::{Blur, Commit, Disable, HoldEnter, Press, Release, Resize, Shift, Travel, Wheel};
+use self::Act::{
+    Blur, Commit, Disable, Hide, HoldEnter, Press, Release, Resize, Shift, Touch, Travel, Wheel,
+};
 use super::{modal::centre, press::trigger};
 use crate::immediate::Immediate;
 
-const WINDOW: (u32, u32) = (120, 200);
+pub(super) const WINDOW: (u32, u32) = (120, 200);
 const WIDE: Act = Resize((240, 200));
 const TURN: Act = Travel(0.0, 14.0);
 const DIAL: &str = "demo/dial";
@@ -63,6 +65,8 @@ pub(super) enum Act {
     Shift(bool),
     Key(Key<'static>, Named, Code),
     Disable,
+    Hide,
+    Touch,
 }
 
 pub(super) const CLICK: [Act; 2] = [Press, Release];
@@ -72,6 +76,7 @@ pub(super) struct Desk {
     value: f64,
     answer: Option<f64>,
     disabled: Cell<bool>,
+    gone: Cell<bool>,
     front: usize,
     pub(super) published: Vec<UiEvent>,
 }
@@ -92,7 +97,8 @@ impl Reads for Desk {
         match endpoint {
             "ui.preset" => Some(ReadValue::Text(builtin::MICRO_PRESET)),
             "fixture.range" => Some(ReadValue::Range(ScalarRange { min: 0.2, max: 0.8 })),
-            "fixture.dial" => Some(ReadValue::Scalar(self.value)),
+            "fixture.span" => Some(ReadValue::Range(ScalarRange { min: 0.4, max: 0.6 })),
+            "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
             "fixture.disabled" => Some(ReadValue::Bool(self.disabled.get())),
             "fixture.locked" => Some(ReadValue::Bool(self.value > 0.65)),
             "fixture.front0" => Some(ReadValue::Bool(self.front == 0)),
@@ -144,6 +150,8 @@ fn endpoints() -> MapEndpoints {
         (Parameter, "ui.preset", ValueKind::Text),
         (Model, "fixture.range", ValueKind::Range),
         (Parameter, "fixture.range", ValueKind::Range),
+        (Model, "fixture.span", ValueKind::Range),
+        (Parameter, "fixture.span", ValueKind::Range),
         (Model, "fixture.dial", ValueKind::Scalar),
         (Parameter, "fixture.dial", ValueKind::Scalar),
         (Command, "fixture.reset", ValueKind::Trigger),
@@ -212,6 +220,10 @@ fn from(middle: Pt, across: f32, up: f32) -> Pt {
     }
 }
 
+fn toward(origin: Pt, to: Pt) -> Act {
+    Travel(to.x - origin.x, origin.y - to.y)
+}
+
 fn config<'a>(endpoints: &'a MapEndpoints, resolver: &'a MemResolver) -> Config<'a> {
     Config::builder()
         .endpoints(endpoints)
@@ -240,7 +252,7 @@ pub(super) fn retained<R>(
 }
 
 fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
-    let point = |phase, at| Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1));
+    let point = |id, phase, at| Input::Pointer(PointerInput::new(id, None, phase, Some(at), 1));
     match act {
         Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
         Blur => ui.blur(),
@@ -250,12 +262,12 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
             text: None,
         })),
         Resize(size) => ui.resize(size, 1.0),
-        Press => drop(ui.input(point(PointerPhase::Down, *at))),
+        Press => drop(ui.input(point(MOUSE, PointerPhase::Down, *at))),
         Travel(across, up) => {
             *at = from(*at, across, up);
-            ui.input(point(PointerPhase::Move, *at));
+            ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
-        Release => drop(ui.input(point(PointerPhase::Up, *at))),
+        Release => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
         Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
         Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
             false, false, false, held,
@@ -272,6 +284,14 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
         Disable => {
             ui.app().disabled.set(true);
             ui.frame(Duration::ZERO);
+        }
+        Hide => {
+            ui.app().gone.set(true);
+            ui.frame(Duration::ZERO);
+        }
+        Touch => {
+            ui.input(point(PointerId::finger(0), PointerPhase::Down, *at));
+            ui.input(point(PointerId::finger(0), PointerPhase::Up, *at));
         }
     }
 }
@@ -305,16 +325,12 @@ pub(super) fn immediate<R>(
             }
             Release => host.release_at(at),
             Wheel => host.wheel_at(at, -1.0),
-            Shift(held) => host.modifiers_at(
-                at,
-                if held {
-                    IcedModifiers::SHIFT
-                } else {
-                    IcedModifiers::empty()
-                },
-            ),
+            Shift(true) => host.modifiers_at(at, IcedModifiers::SHIFT),
+            Shift(false) => host.modifiers_at(at, IcedModifiers::empty()),
             Act::Key(_, named, code) => host.key_at(at, iced::keyboard::Key::Named(named), code),
             Disable => host.app().disabled.replace(true),
+            Hide => host.app().gone.replace(true),
+            Touch => host.touch_at(at),
         };
     }
     check(&mut host)
@@ -360,15 +376,7 @@ pub(super) fn rings(resolver: &MemResolver, path: &str, acts: &[Act]) -> [usize;
             .filter(|(_, quad, _)| quad.border.color == ink.into())
             .inspect(|(_, quad, _)| {
                 assert_eq!(quad.border.width, 1.0);
-                assert_eq!(
-                    quad.bounds,
-                    iced::Rectangle {
-                        x: control.x - 2.0,
-                        y: control.y - 2.0,
-                        width: control.w + 4.0,
-                        height: control.h + 4.0,
-                    }
-                );
+                assert_eq!(Rect::from(quad.bounds.shrink(2.0)), control);
             })
             .count()
     });
@@ -495,11 +503,11 @@ fn a_dial_of_another_page_learns_the_shift_that_was_down_before_it_stood() {
 }
 
 fn shift_before(resolver: &MemResolver, dial: &str) -> Vec<Act> {
-    let (across, up) = retained(resolver, Desk::at(0.2), TAB, &CLICK, |ui, tab| {
+    let travel = retained(resolver, Desk::at(0.2), TAB, &CLICK, |ui, tab| {
         let dial = centre(ui.rect_of(dial).expect("the tab brings up the dial"));
-        (dial.x - tab.x, tab.y - dial.y)
+        toward(tab, dial)
     });
-    let turn = [Travel(across, up), Press, TURN, Release];
+    let turn = [travel, Press, TURN, Release];
     [&[Shift(true)][..], &CLICK, &turn].concat()
 }
 
@@ -733,7 +741,7 @@ fn a_nested_knob_consumes_its_reset_press() {
     );
     let resolver = row("page", 0.0, 10.0, &child);
     let acts = [CLICK, CLICK].concat();
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
+    for (host, events) in page(&resolver, DIAL, &acts) {
         assert_eq!(events, [trigger("fixture.reset")], "{host}");
     }
 }
@@ -743,7 +751,7 @@ fn a_hidden_branch_releases_the_leaf_drag() {
     let resolver = adaptive("page", KNOB, SPACER);
     let half = Travel(0.0, 7.0);
     let acts = [Press, half, WIDE, Release, Resize(WINDOW), half];
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
+    for (host, events) in page(&resolver, DIAL, &acts) {
         assert_wrote(&host, &events, &[0.55]);
     }
 }
@@ -854,7 +862,7 @@ fn unbound_header_conflicts_with_reset() {
     assert_conflicting_write(&resolver, "demo/header");
 }
 
-fn compiled(resolver: &MemResolver) -> Result<CompiledUi, UiDocError> {
+pub(super) fn compiled(resolver: &MemResolver) -> Result<CompiledUi, UiDocError> {
     compile(
         "desk.klayout.ron",
         resolver,
@@ -923,7 +931,7 @@ fn stage_moves_focus_to_the_pressed_tab() {
             read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1")))"#,
     );
     let acts = [Press, Release, Travel(56.0, 0.0), Press, Release, END];
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
+    for (host, events) in page(&resolver, DIAL, &acts) {
         assert_eq!(events, [trigger("fixture.show1")], "{host}");
     }
 }
@@ -993,59 +1001,144 @@ fn stage(children: &str) -> MemResolver {
     )
 }
 
-#[kithara::test]
-fn stage_routes_preset_selection() {
-    let resolver = stage(
-        r#"PresetSelector(id: "dial", size: Some((w: Fixed(110.0), h: Fixed(36.0))), write: Parameter(id: "ui.preset"))"#,
+const SMALL: &str = r#"Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
+const GRAB: Act = Travel(-30.0, 0.0);
+
+fn layer(axis: &str, child: &str) -> MemResolver {
+    if axis == "Stage" {
+        return stage(child);
+    }
+    let root = format!(
+        r#"{axis}(id: "group", size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0,
+        write: Parameter(id: "fixture.dial"), children: [{child}])"#
     );
+    documents("page", &root)
+}
+
+fn page(resolver: &MemResolver, path: &str, acts: &[Act]) -> [(String, Vec<UiEvent>); 2] {
+    published("page", resolver, || Desk::at(0.5), path, acts)
+}
+
+#[kithara::test]
+#[case("Stage")]
+#[case("Row")]
+#[case("Column")]
+fn preset_selection(#[case] axis: &str) {
+    const PICK: &str = r#"PresetSelector(id: "dial", size: Some((w: Fixed(110.0), h: Fixed(36.0))), write: Parameter(id: "ui.preset"))"#;
+
     let acts = [Travel(24.0, 0.0), Press, Release];
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
-        let value = WriteValue::Text(builtin::PLAYER_PRESET.into());
-        let picked = UiEvent::Write {
-            value,
-            key: "ui.preset".into(),
+    let value = WriteValue::Text(builtin::PLAYER_PRESET.into());
+    let picked = UiEvent::Write {
+        value,
+        key: "ui.preset".into(),
+    };
+    for (host, events) in page(&layer(axis, PICK), DIAL, &acts) {
+        assert_eq!(events, std::slice::from_ref(&picked), "{host}");
+    }
+}
+
+#[kithara::test]
+#[case(true)]
+#[case(false)]
+fn foreground_owns_the_press(#[case] shield: bool) {
+    const SHIELD: &str = r#"Pressable(id: "switch", press: Command(id: "fixture.show1"), child: Spacer(id: "face", size: Some((w: Fixed(26.0), h: Fixed(26.0)))))"#;
+
+    let mut children = [SMALL, SHIELD];
+    if !shield {
+        children.reverse();
+    }
+    for (host, events) in page(&stage(&children.join(",")), DIAL, &[Press, Release, END]) {
+        if shield {
+            assert_eq!(events, [trigger("fixture.show1")], "{host}");
+        } else {
+            assert_wrote(&host, &events, &[1.0]);
+        }
+    }
+}
+
+fn range(event: Option<&UiEvent>, low: f64, high: f64) -> bool {
+    matches!(event, Some(UiEvent::Write {key,value:WriteValue::Range(a,b)})
+        if key=="fixture.range" && (a-low).abs()<1.0e-5 && (b-high).abs()<1.0e-5)
+}
+
+#[kithara::test]
+#[case("Row")]
+#[case("Column")]
+#[case("Stage")]
+fn range_owns_the_drag(#[case] axis: &str) {
+    let children = if axis == "Stage" {
+        format!("{SMALL},{SPAN}")
+    } else {
+        SPAN.into()
+    };
+    let acts = [GRAB, Press, Travel(10.0, 4.0), Release];
+    for (host, events) in page(&layer(axis, &children), "demo/span", &acts) {
+        let [start, end] = events.as_slice() else {
+            panic!("{host}: {events:?}")
         };
-        assert_eq!(events, [picked], "{host}");
+        assert!(range(Some(start), 0.2, 0.8), "{host}: {events:?}");
+        assert!(range(Some(end), 0.3, 0.8), "{host}: {events:?}");
     }
 }
 
 #[kithara::test]
-fn foreground_press_shields_the_knob() {
-    let resolver = stage(
-        r#"Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
-        Pressable(id: "switch", press: Command(id: "fixture.show1"), child: Spacer(id: "face", size: Some((w: Fixed(26.0), h: Fixed(26.0)))))"#,
+fn hiding_a_dragged_range_does_not_write_the_slot_occupant() {
+    let second = SPAN
+        .replace("fixture.range", "fixture.span")
+        .replace("id: \"span\"", "id: \"b\"");
+    let root = format!(
+        r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+        Optional(id: "hold", hidden: Model(id: "fixture.disabled"),child:{SPAN}), {second}])"#
     );
-    let acts = [Press, Release, END];
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
-        assert_eq!(events, [trigger("fixture.show1")], "{host}");
-    }
-}
-
-#[kithara::test]
-fn adaptive_releases_the_range_drag() {
-    let resolver = adaptive("app-bar", SPAN, SPACER);
-    let grab = Travel(-30.0, 0.0);
-    let hover = Travel(10.0, 0.0);
-    let acts = [grab, Press, WIDE, Release, Resize(WINDOW), hover];
-    for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), "demo/span", &acts) {
+    let acts = [GRAB, Press, Disable, Travel(10.0, 0.0), Release];
+    for (host, events) in page(&documents("page", &root), "demo/span", &acts) {
         assert!(
-            matches!(events.as_slice(), [UiEvent::Write { key, value: WriteValue::Range(min, max) }]
-            if key == "fixture.range" && (min - 0.2).abs() < 1.0e-5 && (max - 0.8).abs() < 1.0e-5),
+            events.len() == 1 && range(events.last(), 0.2, 0.8),
             "{host}: {events:?}"
         );
     }
 }
 
 #[kithara::test]
-#[case("page", true)]
-#[case("app-bar", true)]
-#[case("page", false)]
-#[case("app-bar", false)]
-fn popover_releases_anchor_focus(#[case] module: &str, #[case] inside: bool) {
+fn missing_value_revokes_input() {
+    for (host, events) in page(&dial("page", ""), DIAL, &[Press, Release, Hide, END, Wheel]) {
+        assert!(events.is_empty(), "{host}: {events:?}");
+    }
+}
+
+#[kithara::test]
+fn adaptive_releases_the_range_drag() {
+    let resolver = adaptive("app-bar", SPAN, SPACER);
+    let hover = Travel(10.0, 0.0);
+    let acts = [GRAB, Press, WIDE, Release, Resize(WINDOW), hover];
+    for (host, events) in published("app-bar", &resolver, || Desk::at(0.5), "demo/span", &acts) {
+        assert!(
+            events.len() == 1 && range(events.last(), 0.2, 0.8),
+            "{host}: {events:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case("page", true, false)]
+#[case("app-bar", true, false)]
+#[case("page", false, false)]
+#[case("app-bar", false, false)]
+#[case("page", true, true)]
+#[case("app-bar", true, true)]
+#[case("page", false, true)]
+#[case("app-bar", false, true)]
+fn popover_releases_anchor_focus(#[case] module: &str, #[case] inside: bool, #[case] spacer: bool) {
+    let pick = r#"Pressable(id: "switch", press: Command(id: "fixture.show1"), button: (name: "Pick"),
+        child: Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(32.0)))))"#;
+    let anchor = r#"Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0))))"#;
+    let (anchor, tail) = if spacer {
+        (anchor, format!(", {KNOB}"))
+    } else {
+        (KNOB, String::new())
+    };
     let menu = format!(
-        r#"Popover(id: "menu", open: Model(id: "fixture.locked"), align: Start, anchor: {KNOB},
-        content: Pressable(id: "switch", press: Command(id: "fixture.show1"), button: (name: "Pick"),
-        child: Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(32.0))))))"#
+        r#"Popover(id: "menu", open: Model(id: "fixture.locked"), align: Start, anchor: {anchor}, content: {pick}){tail}"#
     );
     let resolver = row(module, 0.0, 10.0, &menu);
     let start = [Press, Release, END];
@@ -1053,7 +1146,7 @@ fn popover_releases_anchor_focus(#[case] module: &str, #[case] inside: bool) {
         ui.frame(Duration::ZERO);
         let face = centre(ui.rect_of("demo/face").expect("open popover"));
         if inside {
-            Travel(face.x - at.x, at.y - face.y)
+            toward(at, face)
         } else {
             Travel(75.0, 0.0)
         }
@@ -1074,13 +1167,9 @@ fn stage_keeps_range_handles_draggable(#[case] layer: &str) {
     for (side, low, high) in [(-1.0_f32, 0.3, 0.8), (1.0, 0.2, 0.7)] {
         let across = |dx: f32| Travel(side * dx, 0.0);
         let acts = [across(30.0), Press, across(-10.0), Release];
-        for (host, events) in published("page", &resolver, || Desk::at(0.5), "demo/span", &acts) {
+        for (host, events) in page(&resolver, "demo/span", &acts) {
             assert!(!events.contains(&trigger("fixture.show0")), "{host}");
-            assert!(
-                matches!(events.last(), Some(UiEvent::Write { key, value: WriteValue::Range(min,max) })
-                if key == "fixture.range" && (min - low).abs() < 1.0e-5 && (max - high).abs() < 1.0e-5),
-                "{host}: {events:?}"
-            );
+            assert!(range(events.last(), low, high), "{host}: {events:?}");
         }
     }
 }
@@ -1090,7 +1179,42 @@ fn header_takes_focus_from_the_knob() {
     let resolver = with_chrome("page", KNOB, "Full");
     let up = retained(&resolver, Desk::at(0.5), DIAL, &[], |_, at| at.y - 10.0);
     let acts = [Press, Release, HOME, Travel(0.0, up), Press, Release, END];
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), DIAL, &acts) {
+    for (host, events) in page(&resolver, DIAL, &acts) {
         assert_wrote(&host, &events, &[0.0]);
+    }
+}
+
+#[kithara::test]
+fn a_view_popover_touch_outside_closes_without_the_tab() {
+    let resolver = documents(
+        "page",
+        r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Popover(id: "menu", open: View(id: "menu"), dismiss: OnTapOutside, align: Start,
+                anchor: Pressable(id: "burger", press: View(id: "menu"),
+                    child: Spacer(id: "icon", size: Some((w: Fixed(20.0), h: Fixed(20.0))))),
+                content: Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fixed(32.0))))),
+            TabLarge(id: "tab", side: Left, label: "WAVES",
+                read: Model(id: "fixture.front0"), write: Command(id: "fixture.show0")),
+        ])"#,
+    );
+    let acts = retained(&resolver, Desk::at(0.5), "demo/icon", &CLICK, |ui, icon| {
+        ui.frame(Duration::ZERO);
+        let tab = centre(ui.rect_of(TAB).expect("the tab stands"));
+        vec![Press, Release, toward(icon, tab), Touch]
+    });
+    let (kept, aim) = retained(&resolver, Desk::at(0.5), "demo/icon", &acts, |ui, at| {
+        assert!(!ui.view().flag("demo/menu"));
+        (ui.app().published.clone(), at)
+    });
+
+    let rebuilt = immediate(&resolver, Desk::at(0.5), aim, &acts, |host| {
+        assert!(!host.view().flag("demo/menu"));
+        host.app().published.clone()
+    });
+    for (host, events) in [("retained", kept), ("immediate", rebuilt)] {
+        assert!(
+            !events.contains(&trigger("fixture.show0")),
+            "{host}: {events:?}"
+        );
     }
 }

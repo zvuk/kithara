@@ -554,6 +554,7 @@ pub(crate) struct GestureState<Painter>
 where
     Painter: PainterLength,
 {
+    path: String,
     crossing: Crossing,
     index: IndexPress,
     paint: ControlState<Painter>,
@@ -691,6 +692,12 @@ where
     Painter: PainterLength + 'static,
     Painter::Data: 'static,
 {
+    fn diff(&self, tree: &mut Tree) {
+        if tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
+            tree.state = self.state();
+        }
+    }
+
     fn draw(
         &self,
         tree: &Tree,
@@ -745,7 +752,10 @@ where
     }
 
     fn state(&self) -> State {
-        State::new(GestureState::<Painter>::default())
+        State::new(GestureState::<Painter> {
+            path: self.path.clone(),
+            ..Default::default()
+        })
     }
 
     fn tag(&self) -> Tag {
@@ -1379,7 +1389,7 @@ mod tests {
                     KnobData {
                         disabled,
                         label: label.map(str::to_owned),
-                        value: 0.25,
+                        value: Some(0.25),
                     },
                 )
             });
@@ -2335,6 +2345,7 @@ mod cached {
 
 #[cfg(test)]
 pub(super) mod picture_tests {
+    pub(crate) use consts::WORDS;
     use iced::{Font, Pixels, Rectangle, Renderer, Size};
     use iced_tiny_skia::{Layer, Primitive};
     use kithara_test_utils::kithara;
@@ -2347,7 +2358,9 @@ pub(super) mod picture_tests {
         skin::{TextRoleSkin, parse_skin_over},
     };
 
-    pub(crate) const WORDS: &str = "WWWWiiii";
+    mod consts {
+        pub(crate) const WORDS: &str = "WWWWiiii";
+    }
 
     pub(crate) fn skin(font: FontId) -> Skin {
         let origin = SourceUri("theme/skin.ron".into());

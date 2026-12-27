@@ -285,7 +285,7 @@ fn replaying_a_knob_list_encodes_one_path_per_geometry_command() {
         &KnobData {
             disabled: false,
             label: Some("GAIN".to_owned()),
-            value: 0.25,
+            value: Some(0.25),
         },
         BOUNDS,
     );

@@ -285,7 +285,6 @@ pub(crate) enum Watched {
     Snapshot {
         id: WidgetId,
     },
-    /// A node whose hover title or pressed state the document reads.
     About {
         id: WidgetId,
         hint: Option<HintSpec>,
@@ -474,6 +473,14 @@ impl<Action> MasonryNode<Action> {
     ) {
         let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
+        if let HostedControlPlan::Activation { path, .. } = &target.plan {
+            for child in targets
+                .iter_mut()
+                .filter(|child| matches!(child.item.plan, HostedControlPlan::Native { .. }))
+            {
+                child.item.parent.get_or_insert_with(|| path.clone());
+            }
+        }
         let index = if prepend { 0 } else { targets.len() };
         targets.insert(index, target.into());
     }
@@ -572,8 +579,6 @@ impl<Action> MasonryNode<Action> {
         self.natural.now()
     }
 
-    /// Gives the node its hover title and its accessible button, and re-reads
-    /// what the document reads for them.
     pub(crate) fn describe(
         &mut self,
         ctx: Ctx<'_, '_>,

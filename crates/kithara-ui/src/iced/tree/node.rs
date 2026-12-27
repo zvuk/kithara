@@ -5,7 +5,7 @@ use iced::{
 
 use super::{
     control::{Placed, render_control},
-    geometry::{Rendered, apply_box, apply_size, bordered, filled, hinted, padding},
+    geometry::{HostedLayout, Rendered, apply_box, apply_size, bordered, filled, hinted, padding},
     host,
     measure::{Flex, Measured},
 };
@@ -72,8 +72,6 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         )
     }
 
-    /// Draws the hover title. This toolkit has no accessibility tree, so the
-    /// name and the state have no reader here.
     fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
         match about.hint() {
             Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
@@ -256,7 +254,8 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         let element = if owner == InputOwner::Engine {
             child
         } else {
-            host::pressable(child, self.ctx.ui.resolve(path), presses, self.skin)
+            let layout = HostedLayout::pressable(self.ctx.ui.resolve(path), presses);
+            host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)
     }
@@ -402,7 +401,8 @@ fn wheeled<'a>(
         )
         .build()
         .view();
-    Stack::with_children([element, wheel])
+    Stack::with_children([element])
+        .push_under(wheel)
         .width(size.0)
         .height(size.1)
         .into()

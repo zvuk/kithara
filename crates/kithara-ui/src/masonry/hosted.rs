@@ -18,7 +18,7 @@ use crate::{
         tree::Tree,
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, Engine, Target, TextInputSnapshot},
+    engine::{Engine, Target, TextInputSnapshot},
     expand::{Binding, ControlSpec},
     hosts::{
         hosted::{
@@ -189,6 +189,7 @@ impl HostedControlPlan<MasonryHostedState> {
         targets: &mut Vec<Target<'a>>,
     ) {
         match self {
+            Self::Native { path } => targets.push(Target::native(path, Hit::new(point, bounds))),
             Self::Picker {
                 path,
                 items,
@@ -263,18 +264,9 @@ impl HostedControlPlan<MasonryHostedState> {
         }
     }
 
-    fn descriptor_count(&self) -> usize {
-        if let Self::Tree(plan) = self {
-            return plan.descriptor_count();
-        }
-        if let Self::Table(plan) = self {
-            return plan.descriptor_count();
-        }
-        1
-    }
-
-    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
-        let mut descriptors = Vec::with_capacity(self.descriptor_count());
+    #[cfg(test)]
+    fn descriptors(&self) -> Vec<crate::engine::Descriptor> {
+        let mut descriptors = Vec::new();
         self.append_descriptors(&mut descriptors);
         descriptors
     }
@@ -335,10 +327,6 @@ impl TreePlan<MasonryHostedState> {
                 )
                 .ok_or(MissingEntry { entry: &self.path })?,
         })
-    }
-
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
     }
 
     pub(crate) fn drawn(&self) -> Option<TreeDrawn> {
@@ -522,22 +510,6 @@ impl TablePlan<MasonryHostedState> {
             vertical,
             thumb,
         })
-    }
-
-    fn descriptor_count(&self) -> usize {
-        let picture = self.picture.borrow();
-        picture
-            .columns()
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(picture.columns(), *index))
-            .count()
-            + picture
-                .columns()
-                .iter()
-                .filter(|column| column.column.write().is_some())
-                .count()
-            + 3
     }
 
     pub(crate) fn drawn(&self) -> Option<Drawn> {

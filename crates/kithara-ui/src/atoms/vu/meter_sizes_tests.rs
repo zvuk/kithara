@@ -185,7 +185,7 @@ fn paint_knob(area: Rect, value: f32) -> DrawList {
             list,
             &mut TextContext::new().expect("text context"),
             &KnobData {
-                value,
+                value: Some(value),
                 disabled: false,
                 label: None,
             },

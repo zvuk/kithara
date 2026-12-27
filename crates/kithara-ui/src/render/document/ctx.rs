@@ -117,25 +117,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// The instance of the module that takes drops and contains `at`.
-    ///
-    /// A module that is laid out here but does not take drops is skipped, so a
-    /// point over ordinary content names nothing. The near and far edges of the
-    /// box both count.
-    #[must_use]
-    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
-        self.modules_at(viewport)
-            .into_iter()
-            .find(|(name, rect)| {
-                rect.x <= at.x
-                    && at.x <= rect.x + rect.w
-                    && rect.y <= at.y
-                    && at.y <= rect.y + rect.h
-                    && takes_drops(&self.ui.root, self.ui, name)
-            })
-            .map(|(name, _)| name)
-    }
-
     /// The endpoint a binding reads from, or nothing when it only writes.
     ///
     /// A name outlives the frame that found it. A value does not. This is what
@@ -215,6 +196,27 @@ impl<'a, 'r> Ctx<'a, 'r> {
             );
         }
         modules
+    }
+}
+
+impl<'a, 'r> Ctx<'a, 'r> {
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A module that is laid out here but does not take drops is skipped, so a
+    /// point over ordinary content names nothing. The near and far edges of the
+    /// box both count.
+    #[must_use]
+    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
+        self.modules_at(viewport)
+            .into_iter()
+            .find(|(name, rect)| {
+                rect.x <= at.x
+                    && at.x <= rect.x + rect.w
+                    && rect.y <= at.y
+                    && at.y <= rect.y + rect.h
+                    && takes_drops(&self.ui.root, self.ui, name)
+            })
+            .map(|(name, _)| name)
     }
 
     /// Module instance highlighted by an active OS file drag, if any.

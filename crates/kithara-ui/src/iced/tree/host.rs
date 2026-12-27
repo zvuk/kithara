@@ -17,11 +17,11 @@ use iced::{
 };
 use kithara_platform::time::Instant;
 
-use super::{control::HostedControl, geometry::HostedLayout};
+use super::geometry::HostedLayout;
 use crate::{
     backends::rect_rectangle,
     consts,
-    engine::{Engine, Presses, Target},
+    engine::{Engine, Target},
     expand::ExpandedNode,
     hosts::surface::SteppingSurface,
     iced::{
@@ -61,43 +61,19 @@ pub(super) fn module_host<'a>(
     })
 }
 
-pub(super) fn pressable<'a>(
-    child: Element<'a, Published>,
-    path: &str,
-    presses: Presses,
-    skin: &Skin,
-) -> Element<'a, Published> {
-    hosted(child, HostedLayout::pressable(path, presses), skin)
-}
-
-/// Hosts one control that takes the focus where no engine stands above it.
-pub(super) fn control<'a>(
-    child: Element<'a, Published>,
-    control: Option<HostedControl>,
-    skin: &Skin,
-) -> Element<'a, Published> {
-    hosted(child, HostedLayout::SelfMeasuredControl(control), skin)
-}
-
-pub(crate) fn blur_tree<M>(tree: &mut Tree, shell: &mut Shell<'_, M>) {
+pub(super) fn blur_tree(tree: &mut Tree) {
     if tree.tag == Tag::of::<State>() {
         let engine = &mut tree.state.downcast_mut::<State>().engine;
-        if engine.focused_path().is_some() {
-            engine.router.clear_focus(&mut engine.components);
-            shell.request_redraw();
-        }
+        engine.router.clear_focus(&mut engine.components);
     } else if let widget::tree::State::Some(state) = &mut tree.state
         && let Some(surface) = state.downcast_mut::<SteppingSurface>()
-        && surface.close()
     {
-        shell.request_redraw();
+        surface.close();
     }
-    for child in &mut tree.children {
-        blur_tree(child, shell);
-    }
+    tree.children.iter_mut().for_each(blur_tree);
 }
 
-fn hosted<'a>(
+pub(super) fn hosted<'a>(
     child: Element<'a, Published>,
     layout: HostedLayout,
     skin: &Skin,
@@ -129,7 +105,6 @@ struct Host<'a> {
     child: Element<'a, Published>,
     layout: HostedLayout,
     outline: Border,
-    /// The ring around the control that the keyboard drives.
     focus: Border,
     os_hovered: bool,
 }
@@ -203,11 +178,12 @@ impl Host<'_> {
             || (pointer_down(input)
                 && !engine.captures_pointer()
                 && !menu_open
-                && self.layout.defers_press(engine, targets))
+                && engine
+                    .active_hit(targets)
+                    .is_some_and(|target| target.native))
     }
 
-    /// The box of the control that the keyboard drives, unless a window around
-    /// it hides a part of it.
+    /// Return the focus bounds only for a fully visible control.
     fn focused_bounds(
         &self,
         engine: &Engine,
@@ -264,7 +240,10 @@ impl Host<'_> {
                     self.layout,
                     HostedLayout::SelfMeasuredControl(_)
                         | HostedLayout::Stage { .. }
-                        | HostedLayout::Group { surfaced: true, .. }
+                        | HostedLayout::Group {
+                            surfaced: Some(_),
+                            ..
+                        }
                         | HostedLayout::Pressable { child: None, .. }
                 )
                 && pointer_down(Some(input)));
@@ -595,7 +574,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         if captured.event && pointer_down(input) {
-            blur_tree(&mut tree.children[0], shell);
+            blur_tree(&mut tree.children[0]);
+            shell.request_redraw();
         }
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)
@@ -907,7 +887,7 @@ mod tests {
         builtin,
         compile::{Address, CompiledNode, CompiledUi, compile},
         draw::{DrawList, Pt, Rect},
-        engine::{Descriptor, PickerSnapshot, ScrollConfig},
+        engine::{Descriptor, PickerSnapshot, Presses, ScrollConfig},
         expand::{ControlSpec, ExpandedNode, header_path},
         hosts::{
             drop_fixture,

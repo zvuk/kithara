@@ -340,6 +340,12 @@ where
         )
         .rounded(group.round(), self.skin.chrome.frame.radius);
         if let Some(surface) = group.surface() {
+            output.add_engine_control(
+                HostedControlPlan::Native {
+                    path: self.ctx.ui.resolve(surface.path).to_owned(),
+                },
+                true,
+            );
             output.set_detent(Detent::new(
                 self.ctx.ui.resolve(surface.path).to_owned(),
                 Rc::clone(&self.map_event),
@@ -625,6 +631,9 @@ where
             output.watch(read);
         }
         if owns_pointer == InputOwner::Leaf {
+            if let Some(plan @ HostedControlPlan::Native { .. }) = plan {
+                output.add_engine_control(plan, false);
+            }
             return output;
         }
         output = mount::controls!(
@@ -767,7 +776,7 @@ where
         &mut self,
         path: InternId,
         presses: Presses,
-        _owner: InputOwner,
+        owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
     ) -> Self::Output {
@@ -782,7 +791,9 @@ where
             },
             true,
         );
-        output.host_engine(Rc::clone(&self.map_event), self.skin);
+        if owner == InputOwner::Leaf {
+            output.host_engine(Rc::clone(&self.map_event), self.skin);
+        }
         output
     }
 

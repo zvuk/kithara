@@ -6,7 +6,6 @@ use super::{
 };
 use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerInput, PointerPhase};
 
-/// Routes keys to the focused component and pointer events to the active gesture.
 #[derive(Default)]
 pub(crate) struct Router {
     focus: Option<String>,
@@ -47,6 +46,7 @@ impl Router {
         targets
             .iter()
             .rev()
+            .take_while(|target| !target.native || !target.hit.over())
             .filter_map(|target| {
                 components
                     .iter()
@@ -127,6 +127,14 @@ impl Router {
         };
 
         for target in targets.iter().rev() {
+            let target = if press && target.native && target.hit.over() {
+                let Some(parent) = targets.iter().find(|t| Some(t.path) == target.parent) else {
+                    break;
+                };
+                parent
+            } else {
+                target
+            };
             let Some(component) = components
                 .iter_mut()
                 .find(|component| component.path() == target.path)
@@ -176,7 +184,6 @@ impl Router {
         emission(component.event_path().to_owned(), child, outcome)
     }
 
-    /// The focused path, while the keyboard and not the pointer drives it.
     pub(super) fn keyed_path(&self) -> Option<&str> {
         if self.keyed {
             self.focused_path()

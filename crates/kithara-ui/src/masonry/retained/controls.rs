@@ -48,8 +48,6 @@ pub(crate) trait MasonryControl {
         CursorShape::None
     }
 
-    /// Says what the control is, and what it stands at, to an accessibility
-    /// reader.
     fn describe(&self, _node: &mut AccessNode) {}
 
     fn draw_list(&mut self, bounds: Rect) -> DrawList;
@@ -447,20 +445,19 @@ impl Retained for Knob {
     fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
         const PERCENT: f64 = 100.0;
 
+        let Some(value) = data.value else {
+            return;
+        };
         node.set_role(Role::Slider);
         if let Some(label) = &data.label {
             node.set_label(label.as_str());
         }
         node.set_min_numeric_value(0.0);
         node.set_max_numeric_value(PERCENT);
-        node.set_numeric_value((f64::from(data.value) * PERCENT).round());
+        node.set_numeric_value((f64::from(value) * PERCENT).round());
         if data.disabled {
             node.set_disabled();
         }
-    }
-
-    fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(&mut data.value, value)
     }
 }
 

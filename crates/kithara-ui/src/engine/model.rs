@@ -170,14 +170,12 @@ pub(crate) enum Descriptor {
     },
 }
 
-/// How a hand and the keys turn one knob.
 #[derive(Clone, Copy)]
 pub(crate) struct KnobInput {
     pub(crate) current: f32,
     pub(crate) drag_range: f32,
     pub(crate) fine_drag: f32,
     pub(crate) step: f32,
-    /// Whether a reset is a command to the owner of the value.
     pub(crate) owner_resets: bool,
 }
 
@@ -379,6 +377,8 @@ pub(crate) struct Target<'a> {
     pub(crate) path: &'a str,
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
+    pub(crate) native: bool,
+    pub(crate) parent: Option<&'a str>,
 }
 
 impl<'a> Target<'a> {
@@ -386,6 +386,8 @@ impl<'a> Target<'a> {
         Self {
             path,
             hit,
+            native: false,
+            parent: None,
             index: None,
         }
     }
@@ -394,7 +396,16 @@ impl<'a> Target<'a> {
         Self {
             path,
             hit,
+            native: false,
+            parent: None,
             index: Some(index),
+        }
+    }
+
+    pub(crate) const fn native(path: &'a str, hit: Hit) -> Self {
+        Self {
+            native: true,
+            ..Self::new(path, hit)
         }
     }
 }

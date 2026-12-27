@@ -68,12 +68,6 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
-    pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
-        self.play(cursor, &commit)
-    }
-
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
         let Self {
             app,
@@ -153,101 +147,6 @@ impl<'a, A: App> Immediate<'a, A> {
         (published, captured)
     }
 
-    /// One event of a finger.
-    pub(crate) fn finger_at(&mut self, finger: u64, phase: PointerPhase, at: Pt) -> bool {
-        let (id, position) = (touch::Finger(finger), Point::new(at.x, at.y));
-        let event = match phase {
-            PointerPhase::Down => touch::Event::FingerPressed { id, position },
-            PointerPhase::Move => touch::Event::FingerMoved { id, position },
-            PointerPhase::Up => touch::Event::FingerLifted { id, position },
-            _ => touch::Event::FingerLost { id, position },
-        };
-        self.play(position, &Event::Touch(event))
-    }
-
-    pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
-        self.play(cursor, &moved)
-    }
-
-    pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
-        let pressed = self.key_down_at(at, key.clone(), code);
-        self.play(
-            Point::new(at.x, at.y),
-            &Event::Keyboard(keyboard::Event::KeyReleased {
-                modified_key: key.clone(),
-                key,
-                physical_key: Physical::Code(code),
-                location: Location::Standard,
-                modifiers: Modifiers::empty(),
-            }),
-        ) || pressed
-    }
-
-    pub(crate) fn key_down_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let text = match &key {
-            keyboard::Key::Character(character) => Some(character.clone()),
-            keyboard::Key::Named(_) | keyboard::Key::Unidentified => None,
-        };
-        self.play(
-            cursor,
-            &Event::Keyboard(keyboard::Event::KeyPressed {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: Physical::Code(code),
-                location: Location::Standard,
-                modifiers: Modifiers::empty(),
-                text,
-                repeat: false,
-            }),
-        )
-    }
-
-    pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
-        self.play(cursor, &changed)
-    }
-
-    pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
-        load_once().expect("load toolkit fonts");
-        Self {
-            app,
-            skin,
-            ui,
-            cache: Cache::default(),
-            hand: Interaction::None,
-            frames: 0,
-            renderer: renderer(),
-            size: Size::new(size.0.as_(), size.1.as_()),
-            state: State::Outdated,
-            view: ViewState::default(),
-        }
-    }
-
-    pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
-        let (published, captured) = self.dispatch(cursor, event);
-        for event in published {
-            self.settle(event);
-        }
-        captured
-    }
-
-    /// The pointer arrives at one point and presses without letting go, which
-    /// is where a drag starts. Travel is `hover_at`, which is the same move
-    /// event with the button already down.
-    pub(crate) fn press_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        [
-            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
-            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
-        ]
-        .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
-    }
-
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
         let Self {
             app,
@@ -304,11 +203,115 @@ impl<'a, A: App> Immediate<'a, A> {
             })
             .collect()
     }
+}
 
-    pub(crate) fn release_at(&mut self, at: Pt) -> bool {
+impl<'a, A: App> Immediate<'a, A> {
+    pub(crate) fn hover_at(&mut self, at: Pt) -> bool {
         let cursor = Point::new(at.x, at.y);
-        let released = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
-        self.play(cursor, &released)
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position: cursor });
+        self.play(cursor, &moved)
+    }
+
+    pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        let pressed = self.key_down_at(at, key.clone(), code);
+        self.play(
+            Point::new(at.x, at.y),
+            &Event::Keyboard(keyboard::Event::KeyReleased {
+                modified_key: key.clone(),
+                key,
+                physical_key: Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+            }),
+        ) || pressed
+    }
+
+    pub(crate) fn key_down_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let text = match &key {
+            keyboard::Key::Character(character) => Some(character.clone()),
+            keyboard::Key::Named(_) | keyboard::Key::Unidentified => None,
+        };
+        self.play(
+            cursor,
+            &Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text,
+                repeat: false,
+            }),
+        )
+    }
+
+    pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let changed = Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers));
+        self.play(cursor, &changed)
+    }
+}
+
+impl<'a, A: App> Immediate<'a, A> {
+    pub(crate) fn commit_at(&mut self, at: Pt, text: &str) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let commit = Event::InputMethod(input_method::Event::Commit(text.to_owned()));
+        self.play(cursor, &commit)
+    }
+
+    /// One event of a finger.
+    pub(crate) fn finger_at(&mut self, finger: u64, phase: PointerPhase, at: Pt) -> bool {
+        let (id, position) = (touch::Finger(finger), Point::new(at.x, at.y));
+        let event = match phase {
+            PointerPhase::Down => touch::Event::FingerPressed { id, position },
+            PointerPhase::Move => touch::Event::FingerMoved { id, position },
+            PointerPhase::Up => touch::Event::FingerLifted { id, position },
+            _ => touch::Event::FingerLost { id, position },
+        };
+        self.play(position, &Event::Touch(event))
+    }
+
+    pub(crate) fn fingers_pressed(&mut self, first: (u64, Pt), second: (u64, Pt)) -> bool {
+        let press = |(finger, at): (u64, Pt)| {
+            Event::Touch(touch::Event::FingerPressed {
+                id: touch::Finger(finger),
+                position: Point::new(at.x, at.y),
+            })
+        };
+        let cursor = Point::new(second.1.x, second.1.y);
+        let (published, captured) = self.deliver(cursor, &[press(first), press(second)]);
+        for event in published {
+            self.settle(event);
+        }
+        captured
+    }
+
+    pub(crate) fn touch_at(&mut self, at: Pt) -> bool {
+        self.finger_at(0, PointerPhase::Down, at) | self.finger_at(0, PointerPhase::Up, at)
+    }
+
+    /// One event of the window itself, the pointer resting at one point.
+    pub(crate) fn window_at(&mut self, at: Pt, event: window::Event) -> bool {
+        self.play(Point::new(at.x, at.y), &Event::Window(event))
+    }
+}
+
+impl<'a, A: App> Immediate<'a, A> {
+    pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
+        load_once().expect("load toolkit fonts");
+        Self {
+            app,
+            skin,
+            ui,
+            cache: Cache::default(),
+            hand: Interaction::None,
+            frames: 0,
+            renderer: renderer(),
+            size: Size::new(size.0.as_(), size.1.as_()),
+            state: State::Outdated,
+            view: ViewState::default(),
+        }
     }
 
     /// The window takes another size.
@@ -317,34 +320,46 @@ impl<'a, A: App> Immediate<'a, A> {
         self.deliver(Point::ORIGIN, &[]);
     }
 
+    /// The document is drawn in another skin from now on.
+    pub(crate) fn wear(&mut self, skin: &'a Skin) {
+        self.skin = skin;
+    }
+}
+
+impl<'a, A: App> Immediate<'a, A> {
+    pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
+        let (published, captured) = self.dispatch(cursor, event);
+        for event in published {
+            self.settle(event);
+        }
+        captured
+    }
+
+    /// The pointer arrives at one point and presses without letting go, which
+    /// is where a drag starts. Travel is `hover_at`, which is the same move
+    /// event with the button already down.
+    pub(crate) fn press_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        [
+            Event::Mouse(mouse::Event::CursorMoved { position: cursor }),
+            Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+        ]
+        .into_iter()
+        .fold(false, |took, event| self.play(cursor, &event) || took)
+    }
+
+    pub(crate) fn release_at(&mut self, at: Pt) -> bool {
+        let cursor = Point::new(at.x, at.y);
+        let released = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+        self.play(cursor, &released)
+    }
+
     fn settle(&mut self, published: Published) {
         let Self { app, ui, view, .. } = self;
         let delivered = app.reads(|reads| ui.views().settle(published, reads, view));
         if let Some(event) = delivered {
             self.app.update(event);
         }
-    }
-
-    pub(crate) fn touch_at(&mut self, at: Pt) -> bool {
-        let cursor = Point::new(at.x, at.y);
-        let finger = touch::Finger(0);
-        [
-            Event::Touch(touch::Event::FingerPressed {
-                id: finger,
-                position: cursor,
-            }),
-            Event::Touch(touch::Event::FingerLifted {
-                id: finger,
-                position: cursor,
-            }),
-        ]
-        .into_iter()
-        .fold(false, |took, event| self.play(cursor, &event) || took)
-    }
-
-    /// The document is drawn in another skin from now on.
-    pub(crate) fn wear(&mut self, skin: &'a Skin) {
-        self.skin = skin;
     }
 
     /// One wheel notch over a window point after moving the pointer there.
@@ -359,10 +374,5 @@ impl<'a, A: App> Immediate<'a, A> {
             delta: ScrollDelta::Lines { x: 0.0, y: notches },
         });
         self.play(cursor, &wheel)
-    }
-
-    /// One event of the window itself, the pointer resting at one point.
-    pub(crate) fn window_at(&mut self, at: Pt, event: window::Event) -> bool {
-        self.play(Point::new(at.x, at.y), &Event::Window(event))
     }
 }

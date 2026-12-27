@@ -3,7 +3,7 @@ use std::rc::Rc;
 use iced::advanced::{layout::Layout, mouse};
 
 use super::{
-    geometry::{Rendered, tree_input_layouts},
+    geometry::{HostedLayout, Rendered, tree_input_layouts},
     host,
     mount::{Cx, ViewControl, painted},
     table::TableHost,
@@ -62,7 +62,8 @@ pub(super) fn render_control<'a>(
             ctx.scope(read),
             Resolving { skin, ctx },
         );
-        return rendered.map(|element| host::control(element, control, skin));
+        let layout = HostedLayout::SelfMeasuredControl(control);
+        return rendered.map(|element| host::hosted(element, layout, skin));
     }
     rendered
 }
@@ -221,7 +222,12 @@ pub(super) fn append_control_targets<'a>(
         }
         return;
     }
-    if let Some(table) = &control.table {
+    if let HostedControlPlan::Native { path } = &control.plan {
+        targets.push(Target::native(
+            path,
+            iced_interact::hit(layout.bounds(), cursor),
+        ));
+    } else if let Some(table) = &control.table {
         let HostedControlPlan::Table(plan) = &control.plan else {
             return;
         };

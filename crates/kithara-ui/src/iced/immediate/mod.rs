@@ -10,7 +10,7 @@ mod viewport;
 mod wave;
 mod wheel;
 
-pub(crate) use anchored::{Anchored, Placement};
+pub(crate) use anchored::{Anchored, Placement, opened};
 pub(crate) use chrome::{ModuleChrome, corner_radius, drop_outline, frame_overlay};
 pub(crate) use custom::Custom;
 pub(crate) use modal::Modal;

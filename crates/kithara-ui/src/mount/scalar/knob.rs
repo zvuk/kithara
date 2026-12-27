@@ -38,21 +38,25 @@ pub(crate) mod host {
         pub(crate) style: KnobStyle,
     }
 
+    pub(crate) fn sample(value: Option<&ReadValue<'_>>) -> Option<f32> {
+        match value? {
+            ReadValue::Scalar(value) => Some(value.clamp(0.0, 1.0).as_()),
+            _ => None,
+        }
+    }
+
     impl Draws for Knob<'_> {
         type Painter = Face;
 
         /// A knob is the fraction it points at, so one whose endpoint has not
         /// reported a fraction draws nothing rather than a dial at rest.
         fn data(&self, read: Reading<'_>) -> Option<KnobData> {
-            let Some(ReadValue::Scalar(value)) = read.value else {
-                return None;
-            };
             Some(KnobData {
                 disabled: read.ctx.flag(self.disabled),
                 label: self
                     .label
                     .map(|label| read.ctx.ui.resolve(label).to_owned()),
-                value: value.clamp(0.0, 1.0).as_(),
+                value: sample(read.value),
             })
         }
 

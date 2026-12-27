@@ -28,7 +28,7 @@ use crate::{
         panel::{lottie::host::Lottie, sprite::host::Sprite},
         scalar::{
             crossfader::host::{Crossfader, Side},
-            knob::host::Knob,
+            knob::host::{Knob, sample},
         },
     },
     render::{ReadValue, document::Ctx},
@@ -295,11 +295,13 @@ impl Refresh for Knob<'_> {
     fn refresh(
         &self,
         _read: Reading<'_>,
-        _binding: Option<&Binding>,
+        binding: Option<&Binding>,
     ) -> Option<DataRefresh<KnobData>> {
-        let disabled = self.disabled?.clone();
+        let disabled = self.disabled.cloned();
+        let binding = binding?.clone();
         Some(Box::new(move |data, ctx| {
-            replace_if_changed(&mut data.disabled, ctx.flag(Some(&disabled)))
+            replace_if_changed(&mut data.disabled, ctx.flag(disabled.as_ref()))
+                | replace_if_changed(&mut data.value, sample(ctx.read(&binding).as_ref()))
         }))
     }
 }

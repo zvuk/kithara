@@ -144,9 +144,17 @@ fn claims(content: Interaction, surface: Rectangle, cursor: Cursor) -> Interacti
     }
 }
 
+fn down(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(iced::touch::Event::FingerPressed { .. })
+    )
+}
+
 fn dismisses(event: &Event, popover: Rectangle, cursor: Cursor) -> bool {
     match event {
-        Event::Mouse(mouse::Event::ButtonPressed(_)) => !cursor.is_over(popover),
+        _ if down(event) => !cursor.is_over(popover),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             ..
@@ -172,11 +180,21 @@ pub(crate) use with_overlay_child;
 struct State {
     pointer: Option<Point>,
     press: Option<Point>,
+    opened: bool,
     open: bool,
 }
 
+pub(crate) fn opened(tree: &mut Tree) -> bool {
+    let mut changed = tree.tag == Tag::of::<State>()
+        && std::mem::take(&mut tree.state.downcast_mut::<State>().opened);
+    for child in &mut tree.children {
+        changed |= opened(child);
+    }
+    changed
+}
+
 fn press(state: &mut State, event: &Event, cursor: Cursor) {
-    if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+    if down(event) {
         state.press = cursor.position();
     }
 }
@@ -199,6 +217,8 @@ where
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<State>();
+        state.opened |= latch(state, self.open) && self.open;
         tree.diff_children(&[self.anchor.as_widget(), self.content.as_widget()]);
     }
 
@@ -258,7 +278,11 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State {
+            open: self.open,
+            opened: self.open,
+            ..State::default()
+        })
     }
 
     fn tag(&self) -> Tag {
@@ -278,12 +302,6 @@ where
     ) {
         let state = tree.state.downcast_mut::<State>();
         press(state, event, cursor);
-        if latch(state, self.open) {
-            if self.open {
-                crate::iced::tree::blur_tree(&mut tree.children[0], shell);
-            }
-            shell.invalidate_layout();
-        }
         self.anchor.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -419,6 +437,9 @@ where
                 self.tree, event, child, cursor, renderer, clipboard, shell, &surface,
             );
         });
+        if down(event) && cursor.is_over(surface) {
+            shell.capture_event();
+        }
         if shell.is_event_captured() || !dismisses(event, surface, cursor) {
             return;
         }

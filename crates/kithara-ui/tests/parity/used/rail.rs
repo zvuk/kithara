@@ -1,12 +1,18 @@
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    builtin,
     render::{UiEvent, WriteValue},
     source::MemResolver,
 };
 
-use super::dial::{
-    Act, CLICK, Desk, ENTER, MODULES, SPACE, documents, published, retained, rings, row,
+use super::{
+    dial::{
+        Act, CLICK, Desk, ENTER, MODULES, SPACE, WINDOW, compiled, documents, published, retained,
+        rings, row,
+    },
+    modal::centre,
 };
+use crate::immediate::Immediate;
 
 const RAIL: &str = r#"Row(size: (w: Fill, h: Fixed(82.0)), gap: 0.0, pad: 0.0, children: [
     Row(id: "rail", size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, background: BgFooter, children: [
@@ -175,4 +181,16 @@ fn nested_step_surface_consumes_the_drag(
     };
     assert_eq!(rebuilt, [show(0), step]);
     assert_eq!(kept, rebuilt);
+}
+
+#[kithara::test]
+fn one_update_keeps_the_first_finger_press() {
+    let resolver = documents("page", RAIL);
+    let (tab0, tab1) = retained(&resolver, Desk::at(0.5), "demo/tab0", &[], |ui, tab0| {
+        (tab0, centre(ui.rect_of("demo/tab1").expect("tab1 stands")))
+    });
+    let ui = compiled(&resolver).expect("the rail must compile");
+    let mut host = Immediate::mount(Desk::at(0.5), &ui, builtin::skin(), WINDOW);
+    host.fingers_pressed((0, tab0), (1, tab1));
+    assert_eq!(host.app().published, [show(0)]);
 }

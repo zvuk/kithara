@@ -54,8 +54,7 @@ impl<'a> Rendered<'a> {
     }
 }
 
-/// Gives an element its hover title. An empty title draws nothing and keeps the
-/// wrap, because this toolkit drops the state below a wrap that comes or goes.
+/// Keep the wrapper when the title clears so the child retains its state.
 pub(super) fn hinted<'a>(
     element: Element<'a, Published>,
     hint: Option<&str>,
@@ -188,7 +187,7 @@ pub(super) enum HostedLayout {
     },
     Group {
         sized: bool,
-        surfaced: bool,
+        surfaced: Option<String>,
         framed: bool,
         children: Vec<Self>,
     },
@@ -212,7 +211,6 @@ pub(super) enum HostedLayout {
         rail: f32,
         child: Box<Self>,
     },
-    Leaf,
     Control(Option<HostedControl>),
     SelfMeasuredControl(Option<HostedControl>),
     Pressable {
@@ -241,7 +239,7 @@ impl HostedLayout {
                 ..
             } => Self::Group {
                 sized: size.is_some(),
-                surfaced: surface.is_some(),
+                surfaced: surface.as_ref().map(|s| ctx.ui.resolve(s.path).to_owned()),
                 framed: frame.is_some(),
                 children: children
                     .iter()
@@ -286,7 +284,6 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
-            ExpandedNode::Control { spec, .. } if spec.owns_gesture() => Self::Leaf,
             ExpandedNode::Control {
                 path, spec, read, ..
             } => {
@@ -360,7 +357,6 @@ impl HostedLayout {
             | Self::Stage { .. }
             | Self::Scroll { .. }
             | Self::Wrapper { .. }
-            | Self::Leaf
             | Self::Control(None)
             | Self::SelfMeasuredControl(None) => {}
         }
@@ -417,27 +413,6 @@ impl HostedLayout {
         });
     }
 
-    pub(super) fn defers_press(&self, engine: &Engine, targets: &[Target<'_>]) -> bool {
-        let Some(path) = engine.active_hit(targets) else {
-            return false;
-        };
-        let mut found = false;
-        self.for_each_layout(&mut |node| {
-            if let Self::Pressable {
-                plan,
-                child: Some(child),
-                ..
-            } = node
-                && plan.path() == path
-            {
-                child.for_each_layout(&mut |descendant| {
-                    found |= matches!(descendant, Self::Leaf | Self::Group { surfaced: true, .. });
-                });
-            }
-        });
-        found
-    }
-
     pub(super) fn descriptors(&self) -> Vec<Descriptor> {
         let mut descriptors = Vec::new();
         self.for_each_layout(&mut |node| node.append_descriptors(&mut descriptors));
@@ -472,7 +447,6 @@ impl HostedLayout {
             } => child.for_each_layout(visit),
             Self::Chrome { .. }
             | Self::Pressable { child: None, .. }
-            | Self::Leaf
             | Self::Control(_)
             | Self::SelfMeasuredControl(_) => {}
         }
@@ -618,7 +592,15 @@ fn append_targets<'a>(
             framed,
             children,
         } => {
-            let Some(layout) = group_children(layout, *sized, *surfaced, *framed) else {
+            if let Some(path) = surfaced
+                && cursor.is_over(layout.bounds())
+            {
+                targets.push(Target::native(
+                    path,
+                    iced_interact::hit(layout.bounds(), cursor),
+                ));
+            }
+            let Some(layout) = group_children(layout, *sized, surfaced.is_some(), *framed) else {
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
@@ -680,12 +662,16 @@ fn append_targets<'a>(
                 iced_interact::hit(layout.bounds(), cursor),
             ));
             if let Some(child) = child {
+                let start = targets.len();
                 append_targets(child, layout, cursor, engine, targets, visit);
+                for target in &mut targets[start..] {
+                    if target.native {
+                        target.parent.get_or_insert_with(|| plan.path());
+                    }
+                }
             }
         }
-        HostedLayout::Leaf
-        | HostedLayout::Control(None)
-        | HostedLayout::SelfMeasuredControl(None) => {}
+        HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}
     }
 }
 
@@ -712,7 +698,7 @@ pub(super) fn group_children(
         layout = first_child(layout)?;
     }
     if surfaced {
-        layout = first_child(layout)?;
+        layout = layout.children().nth(1)?;
     }
     if framed {
         layout = first_child(first_child(layout)?)?;
