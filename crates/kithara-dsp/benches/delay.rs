@@ -2,12 +2,21 @@
 
 use std::num::NonZeroUsize;
 
-use criterion::{BenchmarkId, Criterion, Throughput};
-use kithara_dsp::delay::{DelayLine, Tap};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
+use kithara_dsp::{
+    PreparedStorage,
+    delay::{DelayLine, Tap, TypedDelay},
+    pcm::Store,
+};
+use kithara_sample::Sample;
 use kithara_test_utils::bufpool::pools;
 
-const CAPACITY: usize = 192_000;
-const BLOCK: usize = 256;
+use self::consts::{BLOCK, CAPACITY};
+
+mod consts {
+    pub(super) const CAPACITY: usize = 192_000;
+    pub(super) const BLOCK: usize = 256;
+}
 
 struct Prepared {
     line: DelayLine,
@@ -60,12 +69,66 @@ fn feedback_case(mut prepared: Prepared) -> Prepared {
     prepared
 }
 
+fn bench_typed(c: &mut Criterion) {
+    let mut group = c.benchmark_group("delay_typed");
+    for delay in [480.0, 96_000.0, 96_000.5] {
+        let channels = NonZeroUsize::MIN.saturating_add(1);
+        let capacity = NonZeroUsize::new(CAPACITY).expect("nonzero capacity");
+        let block = NonZeroUsize::new(BLOCK).expect("nonzero block");
+        let build = || TypedDelay::<f32>::new(channels, capacity, block).expect("prepared delay");
+        let (mut typed, mut split) = (build(), build());
+        let template = vec![vec![Sample::<f32>::new(0.25).expect("finite input"); BLOCK]; 2];
+        let run = |line: &mut TypedDelay<f32>, planes: &mut [Vec<Sample<f32>>], range| {
+            line.process(planes, range, delay, 0.5, Store::Checked)
+                .expect("prepared block");
+        };
+        let mut raw = prepare(delay);
+        raw.input.fill(0.25);
+        for _ in 0..800 {
+            let mut actual = template.clone();
+            let mut expected = template.clone();
+            run(&mut typed, &mut actual, 0..BLOCK);
+            for start in (0..BLOCK).step_by(31) {
+                run(&mut split, &mut expected, start..(start + 31).min(BLOCK));
+            }
+            assert_eq!(actual, expected);
+            for (channel, (plane, output)) in raw.planes.iter_mut().zip(&actual).enumerate() {
+                raw.line.read(channel, raw.tap, plane).expect("valid tap");
+                for ((y, x), expected) in plane.iter_mut().zip(&raw.input).zip(output) {
+                    assert!((*y - expected.get()).abs() < 1e-6);
+                    *y = 0.5_f32.mul_add(*y, *x);
+                }
+            }
+            raw.line
+                .write(&raw.planes, 0..BLOCK)
+                .expect("prepared block");
+        }
+        let bytes = typed.storage_bytes();
+        group.throughput(Throughput::Elements(
+            u64::try_from(2 * BLOCK).expect("bounded block"),
+        ));
+        let id = BenchmarkId::new(format!("checked_bytes_{bytes}"), delay);
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || template.clone(),
+                |planes| run(&mut typed, std::hint::black_box(planes), 0..BLOCK),
+                BatchSize::SmallInput,
+            );
+        });
+        group.bench_function(BenchmarkId::new("raw_float", delay), |b| {
+            b.iter(|| process(&mut raw));
+        });
+    }
+    group.finish();
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     const DELAYS: [(&str, f64); 3] = [
         ("integer_480", 480.0),
         ("integer_96k", 96_000.0),
         ("fractional_96k", 96_000.5),
     ];
+    bench_typed(c);
 
     let mut group = c.benchmark_group("delay");
     group.throughput(Throughput::Elements(

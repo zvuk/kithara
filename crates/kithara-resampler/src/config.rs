@@ -3,7 +3,7 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
 };
 
-use kithara_bufpool::PoolRegion;
+use kithara_bufpool::{PoolKey, PoolRegion};
 use kithara_config::Config;
 use serde::Deserialize;
 
@@ -86,9 +86,12 @@ impl<S> ResamplerSettings<S> {
     /// Returns [`ResamplerBuildError`] when the selected backend does not
     /// support the requested placement or mode, or when numeric tunables are
     /// invalid.
-    pub fn validate<B>(&self, backend: &B) -> Result<(), ResamplerBuildError>
+    pub fn validate<B, T, K: PoolKey, P: PoolKey, O: PoolKey>(
+        &self,
+        backend: &B,
+    ) -> Result<(), ResamplerBuildError>
     where
-        B: ResamplerBackend,
+        B: ResamplerBackend<T, K, P, O>,
     {
         validate_settings(backend.name(), backend.capabilities(), self)
     }
@@ -117,17 +120,17 @@ where
     }
 }
 
-impl<B, S> ResamplerConfig<B, S>
-where
-    B: ResamplerBackend,
-{
+impl<B, S> ResamplerConfig<B, S> {
     /// Validate the configured backend and settings without constructing it.
     ///
     /// # Errors
     ///
     /// Returns [`ResamplerBuildError`] when the backend does not support the
     /// requested placement or mode, or when numeric tunables are invalid.
-    pub fn validate(&self) -> Result<(), ResamplerBuildError> {
+    pub fn validate<T, K: PoolKey, P: PoolKey, O: PoolKey>(&self) -> Result<(), ResamplerBuildError>
+    where
+        B: ResamplerBackend<T, K, P, O>,
+    {
         self.settings.validate(&self.backend)
     }
 }
@@ -371,5 +374,19 @@ mod tests {
 
             assert!(error.to_string().contains("resample_ratio"), "{error}");
         }
+    }
+
+    #[kithara::test(native)]
+    fn absent_backend_declares_no_pcm_format() {
+        assert!(crate::NoResamplerBackend.validate_format::<f32>().is_err());
+        assert!(crate::NoResamplerBackend.validate_format::<i64>().is_err());
+    }
+
+    #[kithara::test(platform = apple, native)]
+    fn apple_rejects_unqualified_precision_before_creation() {
+        let backend = crate::apple::AppleAudioConverterBackend::new();
+        backend.validate_format::<f32>().expect("native format");
+        assert!(backend.validate_format::<f64>().is_err());
+        assert!(backend.validate_format::<i64>().is_err());
     }
 }
