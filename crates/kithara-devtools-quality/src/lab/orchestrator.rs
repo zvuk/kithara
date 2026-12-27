@@ -23,7 +23,12 @@ pub(super) fn run_with_callback_tail(
     callback_tail: CallbackTailRunner<'_>,
 ) -> Result<()> {
     let (profile, tools) = selection(args, config)?;
-    let revision = workspace::git_text(&ctx.root, &["rev-parse", "HEAD"], "resolve Git revision")?;
+    let revision = workspace::git_text(
+        ctx,
+        &ctx.root,
+        &["rev-parse", "HEAD"],
+        "resolve Git revision",
+    )?;
     let revision_dir = ctx.root.join(&config.output_dir).join(&revision);
 
     let profile_started = Instant::now();
@@ -50,7 +55,7 @@ pub(super) fn run_with_callback_tail(
     let run_context = ToolRunContext {
         profile,
         config,
-        workspace_root: &ctx.root,
+        workspace: ctx,
         revision_dir: &revision_dir,
         revision: &revision,
         options: &options,
