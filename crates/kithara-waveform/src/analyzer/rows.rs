@@ -1,6 +1,6 @@
 use std::{array, collections::BTreeMap, f64::consts::PI};
 
-use kithara_blob::{BlobError, Writer};
+use kithara_blob::Writer;
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::{
     filter::FilterError,
@@ -9,10 +9,7 @@ use kithara_dsp::{
 use num_traits::ToPrimitive;
 
 use super::{WaveformAnalyzer, waveform::window_index};
-use crate::{
-    AnalyzerError, Spectrogram,
-    resume::{Levels, RowResume},
-};
+use crate::{AnalyzerError, Spectrogram, resume::Levels};
 
 struct Triangle {
     weights: Box<[f64]>,
@@ -83,7 +80,7 @@ fn hann_amplitude(offset: f64, len: f64) -> f64 {
 }
 
 pub(super) struct Rows {
-    windows: BTreeMap<u64, (usize, Levels)>,
+    windows: BTreeMap<u64, (Option<usize>, Levels)>,
     history: SampleBuffer,
     fft: Fft,
     mono: SampleBuffer,
@@ -113,7 +110,7 @@ impl Rows {
         let levels = self.reduce(stereo)?;
         let offset = self.history.len();
         self.history.try_extend_from_slice(&self.mono)?;
-        self.windows.insert(index, (offset, levels));
+        self.windows.insert(index, (Some(offset), levels));
         Ok(())
     }
 
@@ -125,24 +122,12 @@ impl Rows {
         self.transform(frames.len())
     }
 
-    pub(super) fn restore(
-        &mut self,
-        record: RowResume,
-        indices: impl Iterator<Item = u64>,
-    ) -> Result<(), BlobError> {
-        let len = self.mono.len();
-        if record.levels.len().checked_mul(len) != Some(record.samples.len()) {
-            return Err(BlobError::Corrupt);
-        }
-        self.history.ensure_len(record.samples.len())?;
-        self.history.truncate(record.samples.len());
-        self.history.copy_from_slice(&record.samples);
+    pub(super) fn restore(&mut self, record: Vec<Levels>, indices: impl Iterator<Item = u64>) {
+        self.history.clear();
         self.windows = indices
-            .zip(record.levels)
-            .enumerate()
-            .map(|(slot, (index, levels))| (index, (slot * len, levels)))
+            .zip(record)
+            .map(|(index, levels)| (index, (None, levels)))
             .collect();
-        Ok(())
     }
 
     fn transform(&mut self, frames: usize) -> Result<Levels, AnalyzerError> {
@@ -155,12 +140,6 @@ impl Rows {
         for (_, levels) in self.windows.values() {
             writer.write_bytes(levels);
         }
-        writer.write_len(self.history.len());
-        for &(offset, _) in self.windows.values() {
-            for &sample in &self.history[offset..offset + self.mono.len()] {
-                writer.write_f32(sample);
-            }
-        }
     }
 }
 
@@ -169,7 +148,8 @@ impl WaveformAnalyzer {
     /// A zero ceiling gives an empty image.
     ///
     /// # Errors
-    /// Invalid source coordinates or a failed transform of the covered tail.
+    /// Returns [`AnalyzerError::ClippedResume`] if the extent cuts a completed
+    /// window from a checkpoint. Invalid coordinates or transforms also fail.
     pub fn spectrogram(
         &mut self,
         columns: usize,
@@ -222,6 +202,7 @@ impl WaveformAnalyzer {
             };
             let frames = usize::try_from(limit.saturating_sub(span.start))
                 .map_err(|_| FilterError::Shape)?;
+            let offset = offset.ok_or(AnalyzerError::ClippedResume)?;
             rows.mono[..frames].copy_from_slice(&rows.history[offset..offset + frames]);
             return rows.transform(frames).map(Some);
         }

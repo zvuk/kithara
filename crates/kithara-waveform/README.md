@@ -77,9 +77,13 @@ window pass without retaining display columns.
 
 Enable `AnalysisParams::builder().spectrogram(true).build()` for mono Hann
 analysis of the first two channels. At 44.1 kHz each 4096-frame window
-advances 3072 frames. The pass and resume record retain 16 KiB of mono PCM
-per window to transform only the prefix inside a shorter extent. Pool
-exhaustion returns an error. Restart analysis on a resume version error.
+advances 3072 frames. The live pass keeps mono samples for shorter extents.
+
+A checkpoint stores 108 level bytes per complete window and samples for
+partial windows. If a shorter extent cuts a restored complete window,
+`spectrogram` returns `AnalyzerError::ClippedResume`. Use the original
+source extent or analyse the shorter source again. Restart analysis on a
+resume version error.
 
 `spectrogram(columns, extent)` returns `None` by default. It folds complete
 groups by maximum and leaves gaps at zero. Each column has 108 semitones

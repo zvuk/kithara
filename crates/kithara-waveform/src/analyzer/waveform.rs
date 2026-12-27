@@ -210,7 +210,7 @@ impl WaveformAnalyzer {
             }
         }
         if let (Some(rows), Some(levels)) = (&mut self.rows, resume.rows) {
-            rows.restore(levels, columns.keys().copied())?;
+            rows.restore(levels, columns.keys().copied());
         }
         self.columns = columns;
         self.partial = partial;

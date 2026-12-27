@@ -10,7 +10,9 @@ use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
 };
-use kithara_waveform::{AnalysisParams, Spectrogram, WaveformAnalyzer, WaveformResume};
+use kithara_waveform::{
+    AnalysisParams, AnalyzerError, Spectrogram, WaveformAnalyzer, WaveformResume,
+};
 use rangemap::RangeSet;
 
 fn analyzer(region: &PoolRegion<TestPools>) -> WaveformAnalyzer {
@@ -288,9 +290,7 @@ fn spectrogram_completed_window_respects_extent() {
 }
 
 #[kithara::test]
-fn spectrogram_clipped_windows_match_independent_prefixes_after_resume(
-    spectrogram_octave: [Vec<f32>; 2],
-) {
+fn spectrogram_clipped_windows_require_live_samples(spectrogram_octave: [Vec<f32>; 2]) {
     let region = pools();
     let mut pass = analyzer(&region);
     let [tone, _] = spectrogram_octave;
@@ -308,6 +308,10 @@ fn spectrogram_clipped_windows_match_independent_prefixes_after_resume(
         let expected = whole(&tone[..extent]);
         assert!(expected.cells().iter().any(|cell| *cell > 0));
         assert_eq!(view(&mut pass, extent), expected);
-        assert_eq!(view(&mut restored, extent), expected);
+        assert_eq!(
+            restored.spectrogram(1000, Some(extent as u64)),
+            Err(AnalyzerError::ClippedResume)
+        );
     }
+    assert_eq!(view(&mut restored, tone.len()), whole(&tone));
 }
