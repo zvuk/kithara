@@ -91,6 +91,7 @@ fn full_record_preserves_every_artifact_and_confidence() {
     assert_eq!(record["status"], "complete");
     assert_eq!(record["missing"], json!([]));
     assert_eq!(record["tool_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(record["decoder_backend"], Engine::decoder_backend().to_string());
     assert_eq!(
         record["source"],
         json!({"sample_rate": 48_000, "media_origin_s": 0.0, "extent_frames": 96_000})

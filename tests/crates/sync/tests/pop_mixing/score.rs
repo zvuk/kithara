@@ -68,9 +68,17 @@ pub(super) fn track(reference: &Reference, record: &Value) -> Value {
     }
     let bpm = raw.map(|grid| grid.bpm).or_else(|| record["beat"]["bpm"].as_f64());
     let width = meter.map(|m| m.beats_per_bar.get());
+    let downbeat = phase(&reference.downbeats_s, &downbeats);
+    let false_confirmation = width.map(|value| {
+        Some(value) != reference.beats_per_bar
+            || downbeat["p95_abs_ms"]
+                .as_f64()
+                .is_none_or(|error| error >= 30_000.0 / reference.bpm)
+    });
     json!({
         "status": record["status"],
         "tool_version": record["tool_version"],
+        "decoder_backend": record["decoder_backend"],
         "fingerprint": record["fingerprint"],
         "grid_state": record["grid"]["state"],
         "grid_unavailable": record["grid_unavailable"],
@@ -82,9 +90,9 @@ pub(super) fn track(reference: &Reference, record: &Value) -> Value {
         "error_bpm": bpm.map(|value| value - reference.bpm),
         "octave": bpm.map(|value| octave(value / reference.bpm)),
         "beats_per_bar": width,
-        "false_confirmation": width.map(|value| Some(value) != reference.beats_per_bar),
+        "false_confirmation": false_confirmation,
         "beat": phase(&reference.beats_s, &beats),
-        "downbeat": phase(&reference.downbeats_s, &downbeats),
+        "downbeat": downbeat,
         "backbeat": phase(&reference.backbeats_s, &beats),
     })
 }
@@ -114,6 +122,15 @@ fn phase_detects_common_shift_and_wrong_bar_origin() {
     assert!(row["beat"]["p95_abs_ms"].as_f64().expect("beat") > 24.9);
     assert!(row["downbeat"]["p95_abs_ms"].as_f64().expect("bar") > 1000.0);
     assert_eq!(row["status"], "incomplete");
+    let reference = Reference {
+        bpm: 120.0,
+        beats_per_bar: Some(4),
+        ..reference
+    };
+    assert_eq!(track(&reference, &record)["false_confirmation"], true);
+    let mut aligned = record;
+    aligned["grid"]["meter"] = json!([4, 0]);
+    assert_eq!(track(&reference, &aligned)["false_confirmation"], false);
     let failure = track(&reference, &json!({"status":"failed"}));
     assert_eq!(failure["status"], "failed");
     assert!(failure["clean_fraction"].is_null());

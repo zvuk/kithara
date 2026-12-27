@@ -102,6 +102,15 @@ The native `pop_mixing_matrix` test target runs public WAV controls. It prints
 `not run` for the private matrix when `KITHARA_POP_ROOT` is absent. A green
 test without private inputs gives no commercial acceptance evidence.
 
+Run the registered analyzer target with the pinned model and decoder.
+
+```sh
+just test run --flash=off --net-backend=none -p kithara-analyze --no-default-features --features beat-nn-full,symphonia --test pop_mixing_matrix --success-output immediate
+```
+
+For private runs, add `--profile stress -E 'test(=private_baseline)'`.
+For the scoring pass, use `--profile stress -E 'test(=independent_receipts)'`.
+
 Keep the private directory outside Git. Store each delivered rendition as
 `<id>.mp3`. Freeze `corpus.json` as an ordered array of entries with these fields.
 
@@ -123,12 +132,16 @@ run name with `KITHARA_POP_REPORT`. The runner creates
 `<run>-<split>.json` once. Freeze settings before the held-out run.
 Compare runs only with identical corpus digests and splits. Keep missing
 files, incomplete records, and unknown meters in the denominator of track
-counts. False confirmation rate uses only confirmed meters. Phase errors
+counts. False confirmation rate uses only confirmed meters. A confirmation
+is false if the reference lacks a meter, the bar widths differ, or the
+downbeat absolute p95 is absent or at least half a reference beat. Phase errors
 use nearest published markers without a fitted offset. Half and double
 tempo tags use a relative tolerance of two percent around each ratio.
 
-The fixed Host uses 120 BPM and a ten-second crossfade. The report measures
-positions, speed and overlap at 512-frame intervals. Captured Master PCM
+Both passes select Symphonia. The Host uses 120 BPM and a ten-second crossfade.
+The report records the queue advance reason and the consumed source marks
+relative to the media origin. It samples speed and overlap every 512 frames.
+Captured Master PCM
 uses 48 kHz stereo interleaved little-endian floats in `<pcm_sha256>.f32le`
 beside the report. Keep these files private.
 

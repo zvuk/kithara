@@ -7,7 +7,7 @@ use kithara::{
     },
     assets::{AssetStore, StorageBackend},
     audio::AudioDecoderConfig,
-    decode::GaplessMode,
+    decode::{DecoderBackend, GaplessMode},
     download::{Downloader, DownloaderConfig},
     net::{HttpClient, NetOptions},
     platform::{
@@ -36,6 +36,13 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    pub(crate) fn decoder_backend() -> DecoderBackend {
+        #[cfg(feature = "symphonia")]
+        return DecoderBackend::Symphonia;
+        #[cfg(not(feature = "symphonia"))]
+        DecoderBackend::default()
+    }
+
     pub(crate) async fn analyze(&self, track: &Track) -> Result<AnalysisOutcome, OpenError> {
         let resource = select! {
             biased;
@@ -67,6 +74,7 @@ impl Engine {
         let config = ResourceConfig::<AnalyzePools>::for_src(src)
             .decoder(
                 AudioDecoderConfig::builder()
+                    .backend(Self::decoder_backend())
                     .gapless_mode(GaplessMode::Disabled)
                     .build(),
             )

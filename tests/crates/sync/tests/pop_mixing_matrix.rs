@@ -151,6 +151,7 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
             assert_eq!(digest(&bytes), track.sha256, "rendition changed");
             let record = analyze(&path);
             if matches!(record["status"].as_str(), Some("complete" | "incomplete")) {
+                assert_eq!(record["decoder_backend"], "symphonia");
                 let fingerprint = record["fingerprint"]["beat"].as_str().expect("beat fingerprint");
                 assert_eq!(fingerprint.split(':').next(), Some(MODEL));
             }
@@ -244,6 +245,7 @@ async fn private_baseline() {
     result["split"] = json!(split);
     result["pin"] = json!({
         "model":MODEL, "features":["beat-nn-full","symphonia"], "backend":"BeatThis",
+        "decoder_backend":"symphonia",
         "tool_version":env!("CARGO_PKG_VERSION"), "artifacts":["waveform","beat","key"]
     });
     let mut file = fs::File::create_new(output).expect("immutable report");
@@ -258,6 +260,7 @@ fn public_controls() {
         fs::write(&path, controls::wav(class, bpm)).expect("control");
         let record = analyze(&path);
         assert!(matches!(record["status"].as_str(), Some("complete" | "incomplete")));
+        assert_eq!(record["decoder_backend"], "symphonia");
         assert!(record["grid_support"]["clean_spans"].is_array());
         let period = 60.0 / f64::from(bpm);
         let active = if class == "kickless" { 16..48 } else { 0..64 };
@@ -323,9 +326,17 @@ async fn asymmetric_queue_controls() {
     for manual in [true, false] {
         let observed = capture::capture([&slow, &fast], [&first, &second], manual, None).await;
         assert_eq!(observed["status"], "captured", "{observed}");
+        assert_eq!(observed["decoder_backend"], "symphonia");
+        assert_eq!(observed["advance_reason"], if manual { "UserNext" } else { "NaturalEof" });
         assert_eq!(observed["next_frame"].is_number(), manual);
         assert!(observed["overlap_s"].as_f64().expect("overlap") > 0.0);
         assert_eq!(observed["target_speed_ratios"], json!([1.5, 0.8]));
+        for (side, expected) in [1.5, 0.8].into_iter().enumerate() {
+            for bound in 0..2 {
+                let speed = observed["speed_bounds"][side][bound].as_f64().expect("speed");
+                assert!((speed - expected).abs() < 1e-4, "{observed}");
+            }
+        }
         eprintln!("{observed}");
     }
 }
@@ -389,17 +400,48 @@ async fn transition(a: &Row<'_>, b: &Row<'_>, manual: bool, root: &Path) -> Valu
         }
         _ => json!({"status":"not run","reason":"missing audio or complete final grid"}),
     };
-    let binding = json!([a.track.sha256, b.track.sha256, mode, a.model, b.model, observed]);
-    let key = digest(&serde_json::to_vec(&binding).expect("pair binding"));
-    json!({
+    let grid_hashes = [a, b].map(|row| {
+        row.model.as_ref().map(|model| {
+            digest(&serde_json::to_vec(model).expect("grid"))
+        })
+    });
+    let mut pair = json!({
         "from": a.track.id, "to": b.track.id, "mode": mode,
-        "capture_sha256": key, "host": observed,
+        "audio_sha256": [a.track.sha256, b.track.sha256],
+        "grid_sha256": grid_hashes,
+        "host": observed,
         "fixed_120_target_ratios": [120.0 / a.track.reference.bpm, 120.0 / b.track.reference.bpm],
         "auto_native_ride": "not run",
         "pcm": windows::score(&[]),
         "listening_id": null,
         "vocal_clashes": null,
-    })
+    });
+    pair["capture_sha256"] = json!(capture_id(&pair));
+    pair
+}
+
+fn capture_id(pair: &Value) -> String {
+    let fields = ["from", "to", "mode", "audio_sha256", "grid_sha256", "host"];
+    let binding = fields.map(|field| &pair[field]);
+    digest(&serde_json::to_vec(&binding).expect("pair binding"))
+}
+
+fn verify_master(host: &Value, root: &Path) {
+    assert_eq!(host["status"], "captured");
+    assert_eq!(host["sample_rate"], 48_000);
+    assert_eq!(host["channels"], 2);
+    assert_eq!(host["target_bpm"], 120.0);
+    let frames = host["frames"].as_u64().expect("Master frames");
+    let outgoing = host["start_frames"][0].as_u64().expect("outgoing start");
+    let incoming = host["start_frames"][1].as_u64().expect("incoming start");
+    let end = host["outgoing_end_frame"].as_u64().expect("outgoing end");
+    assert!(outgoing < incoming && incoming < frames && outgoing < end && end <= frames);
+    let hash = host["pcm_sha256"].as_str().expect("PCM digest");
+    assert!(hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()));
+    let pcm = fs::read(root.join(format!("{hash}.f32le"))).expect("original capture");
+    let expected = frames.checked_mul(8).expect("stereo float byte count");
+    assert_eq!(u64::try_from(pcm.len()).expect("PCM byte count"), expected);
+    assert_eq!(digest(&pcm), hash);
 }
 
 fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
@@ -411,12 +453,9 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
         };
         let receipt = receipts.swap_remove(index);
         let host = &pair["host"];
-        assert_eq!(host["status"], "captured");
+        assert_eq!(pair["capture_sha256"], capture_id(pair));
         assert_eq!(pair["capture_sha256"], receipt.capture_sha256);
-        let hash = host["pcm_sha256"].as_str().expect("PCM digest");
-        assert!(hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()));
-        let pcm = fs::read(root.join(format!("{hash}.f32le"))).expect("original capture");
-        assert_eq!(digest(&pcm), hash);
+        verify_master(host, root);
         assert!(receipt.listening_id.as_ref().is_none_or(|id| !id.is_empty()));
         assert!(receipt.vocal_clashes.is_none() || receipt.listening_id.is_some());
         if !receipt.windows.is_empty() {
@@ -457,23 +496,28 @@ fn independent_receipts() {
     output.write_all(&serde_json::to_vec_pretty(&baseline).expect("scored report")).expect("private output");
 }
 
-#[kithara::test]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn independent_evidence_binds_to_the_recorded_master() {
     let dir = tempfile::tempdir().expect("PCM directory");
-    let audio = [0_u8; 8];
+    let audio = vec![0_u8; 480_000 * 8];
     let hash = digest(&audio);
     let path = dir.path().join(format!("{hash}.f32le"));
     fs::write(&path, audio).expect("PCM");
     let mut baseline = json!({"pairs":[{
-        "from":"a", "to":"b", "mode":"next", "capture_sha256":"capture",
+        "from":"a", "to":"b", "mode":"next",
+        "audio_sha256":[digest(b"a"),digest(b"b")],
+        "grid_sha256":[digest(b"grid-a"),digest(b"grid-b")],
         "host":{"status":"captured", "sample_rate":48000, "pcm_sha256":hash,
+            "frames":480000, "channels":2, "target_bpm":120.0,
             "start_frames":[0,96000], "outgoing_end_frame":480000}
     }]});
+    let key = capture_id(&baseline["pairs"][0]);
+    baseline["pairs"][0]["capture_sha256"] = json!(key);
     let receipt = || Receipt {
         from: "a".into(),
         to: "b".into(),
         mode: "next".into(),
-        capture_sha256: "capture".into(),
+        capture_sha256: key.clone(),
         windows: vec![windows::Window {
             start_bar: 1,
             left_ms: vec![8.0; 16],
@@ -488,8 +532,21 @@ fn independent_evidence_binds_to_the_recorded_master() {
     assert_eq!(pair["pcm"]["aggregate"]["mutual_abs_p95_ms"], 0.0);
     assert_eq!(pair["listening_id"], "audit");
     assert_eq!(pair["vocal_clashes"], 0);
-    fs::write(path, [1_u8; 8]).expect("replace test PCM");
-    assert!(std::panic::catch_unwind(move || {
-        attach(&mut baseline, vec![receipt()], dir.path());
-    }).is_err());
+    let rejects = |mut changed: Value| {
+        let evidence = receipt();
+        let root = dir.path();
+        assert!(std::panic::catch_unwind(move || {
+            attach(&mut changed, vec![evidence], root);
+        }).is_err());
+    };
+    let mut changed = baseline.clone();
+    changed["pairs"][0]["host"]["start_frames"][1] = json!(95_999);
+    rejects(changed);
+    let mut short = pair["host"].clone();
+    let hash = digest(&[0_u8; 8]);
+    fs::write(dir.path().join(format!("{hash}.f32le")), [0_u8; 8]).expect("short PCM");
+    short["pcm_sha256"] = json!(hash);
+    assert!(std::panic::catch_unwind(|| verify_master(&short, dir.path())).is_err());
+    fs::write(path, vec![1_u8; 480_000 * 8]).expect("replace test PCM");
+    rejects(baseline);
 }

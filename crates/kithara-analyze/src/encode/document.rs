@@ -8,7 +8,11 @@ use kithara::analysis::{
 };
 use serde::Serialize;
 
-use crate::{RunError, analysis::OpenError, input::Track};
+use crate::{
+    RunError,
+    analysis::{Engine, OpenError},
+    input::Track,
+};
 
 pub(crate) fn json(
     track: &Track,
@@ -63,6 +67,7 @@ fn settled(
         id: &track.id,
         src: &track.src,
         tool_version: env!("CARGO_PKG_VERSION"),
+        decoder_backend: Engine::decoder_backend().to_string(),
         missing: analysis.missing().iter().map(range_pair).collect(),
         fingerprint: Fingerprint {
             waveform: fingerprint.waveform(),
@@ -112,6 +117,7 @@ struct Document<'a> {
     src: &'a str,
     status: &'static str,
     tool_version: &'static str,
+    decoder_backend: String,
     fingerprint: Fingerprint<'a>,
     beat: Option<Beat>,
     grid: Option<RawBeatGrid>,

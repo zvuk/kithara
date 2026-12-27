@@ -50,3 +50,4 @@ workspace = true
 [[test]]
 name = "pop_mixing_matrix"
 path = "../../tests/crates/sync/tests/pop_mixing_matrix.rs"
+required-features = ["symphonia"]

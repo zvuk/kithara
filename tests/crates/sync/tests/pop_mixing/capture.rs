@@ -6,7 +6,9 @@ use std::{
 
 use kithara::{
     analysis::BeatGridModel,
+    audio::AudioDecoderConfig,
     command::Seq,
+    decode::{DecoderBackend, GaplessMode},
     events::TrackId,
     host::{HostConfig, HostSettings, Tap, api::Tempo},
     link::{
@@ -16,18 +18,20 @@ use kithara::{
     platform::{
         sync::{Arc, Mutex},
         time::Duration,
+        tokio::sync::broadcast::error::TryRecvError,
     },
     play::{DeckMixerConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
     queue::{
-        CrossfadeLength, CrossfadeSettings, Queue, QueueConfig, QueueError, QueueSettings,
-        TrackSource, TrackStatus, Transition,
+        AdvanceReason, CrossfadeLength, CrossfadeSettings, Queue, QueueConfig, QueueError,
+        QueueEvent, QueueSettings, TrackSource, TrackStatus, Transition,
     },
-    render::bridge::SlotState,
+    render::bridge::{SlotSnapshot, SlotState},
     stretch::StretchKind,
     warp::WarpConfig,
 };
 use kithara_integration_tests::{
     bufpool_ext::{TestPools, pools},
+    event::TestEvent,
     memory_asset_store,
     offline::{
         OfflineHostHarness,
@@ -35,6 +39,7 @@ use kithara_integration_tests::{
     },
     waits::wait_for_loader_done_event,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -46,19 +51,46 @@ const FADE_S: f32 = 10.0;
 type Host = OfflineHostHarness<TestPools, LinkedOwner<TestPools>>;
 type Deck = LinkedQueueHandle<TestPools>;
 
+#[derive(Clone, Copy, Serialize)]
+struct Boundary {
+    session_frame: i64,
+    lane_frame: u64,
+    segment: u64,
+    raw_s: f64,
+    media_origin_s: f64,
+    media_s: f64,
+}
+
+fn boundary(slot: &SlotSnapshot) -> Option<Boundary> {
+    let mark = slot.mark?;
+    let source = slot.source?;
+    let origin = source.media_origin?;
+    if slot.state != SlotState::Playing || slot.gain <= 0.0 || mark.lane.frame == 0
+        || mark.lane.segment != source.segment || mark.lane.frame != source.lane_frame
+    {
+        return None;
+    }
+    Some(Boundary {
+        session_frame: i64::from(mark.session),
+        lane_frame: mark.lane.frame,
+        segment: mark.lane.segment.get(),
+        raw_s: mark.position.as_secs_f64(),
+        media_origin_s: origin.as_secs_f64(),
+        media_s: source.spec.elapsed_since(origin, mark.position).as_secs_f64(),
+    })
+}
+
 #[derive(Default)]
 struct Voice {
-    first_s: Option<f64>,
-    last_s: Option<f64>,
+    first: Option<Boundary>,
+    last: Option<Boundary>,
     min_speed: Option<f32>,
     max_speed: Option<f32>,
     unsynced: bool,
 }
 
 impl Voice {
-    fn observe(&mut self, position: f64, speed: f32, sync: SyncStatus) {
-        self.first_s.get_or_insert(position);
-        self.last_s = Some(position);
+    fn observe(&mut self, speed: f32, sync: SyncStatus) {
         self.min_speed = Some(self.min_speed.map_or(speed, |s| s.min(speed)));
         self.max_speed = Some(self.max_speed.map_or(speed, |s| s.max(speed)));
         self.unsynced |= !matches!(sync, SyncStatus::On | SyncStatus::Correcting { .. });
@@ -148,6 +180,12 @@ pub(super) async fn capture(
 
 async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value> {
     let source = ResourceConfig::for_src(ResourceSrc::Path(path.to_path_buf()))
+        .decoder(
+            AudioDecoderConfig::builder()
+                .backend(DecoderBackend::Symphonia)
+                .gapless_mode(GaplessMode::Disabled)
+                .build(),
+        )
         .store(memory_asset_store())
         .build();
     let control = deck.control().clone();
@@ -204,6 +242,7 @@ async fn drive(
     let mut answered = Vec::new();
     let mut play_sent = false;
     let mut next_frame = None;
+    let mut advance = None;
     let mut overlap_blocks = 0_u32;
     let mut signal = false;
     let mut terminal = None;
@@ -250,22 +289,42 @@ async fn drive(
             if track.sync == SyncStatus::Unsyncable {
                 return Err(json!({"status":"refused","kind":"SyncStatus::Unsyncable","side":i}));
             }
-            if slot.state == SlotState::Playing && slot.gain > 0.0
-                && let Some(mark) = slot.mark
-            {
+            if boundary(&slot).is_some() {
                 playing[i] = true;
-                voices[i].observe(mark.position.as_secs_f64(), track.track.speed, track.sync);
+                voices[i].observe(track.track.speed, track.sync);
             }
         }
         {
             let mut observed = observation.lock();
             let capture = observed.capture.as_mut().expect("native queue capture");
-            capture.consumed.clear();
+            for (_, owner, _, slot) in capture.consumed.drain(..) {
+                if let Some(point) = boundary(&slot) {
+                    let index = items.iter().position(|&id| id == owner).expect("pair owner");
+                    voices[index].first.get_or_insert(point);
+                    voices[index].last = Some(point);
+                }
+            }
             if !capture.faults.is_empty() {
                 return Err(failure("deck fault or underrun"));
             }
             terminal = capture.faded.iter().chain(&capture.ended)
                 .find(|(id, ..)| *id == items[0]).map(|(_, _, frame)| i64::from(*frame));
+        }
+        loop {
+            match events.try_recv() {
+                Ok(envelope) => {
+                    if let TestEvent::Queue(QueueEvent::CurrentTrackAdvance {
+                        id: Some(id), reason,
+                    }) = envelope.event
+                        && id == items[1]
+                        && advance.replace(reason).is_some()
+                    {
+                        return Err(failure("duplicate incoming advance"));
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(_) => return Err(failure("queue event stream lost")),
+            }
         }
         for item in items {
             if let Some(TrackStatus::Failed(reason)) = deck.track(item).map(|t| t.status) {
@@ -273,7 +332,7 @@ async fn drive(
             }
         }
         if manual && next_frame.is_none() && playing[0]
-            && voices[0].last_s.is_some_and(|at| at >= 2.0)
+            && voices[0].last.is_some_and(|point| point.media_s >= 2.0)
             && deck.current().is_some_and(|t| t.id == items[0])
         {
             let control = deck.control().clone();
@@ -293,8 +352,12 @@ async fn drive(
         items.map(|id| capture.starts.iter().find(|(owner, ..)| *owner == id)
             .map(|(_, _, at, _)| i64::from(*at)))
     });
+    let expected = if manual { AdvanceReason::UserNext } else { AdvanceReason::NaturalEof };
+    if advance != Some(expected) {
+        return Err(json!({"status":"failed","stage":"incoming advance","reason":format!("{advance:?}")}));
+    }
     if !settled || !signal || manual != next_frame.is_some() || starts.contains(&None)
-        || voices.iter().any(|v| v.first_s.is_none() || v.unsynced)
+        || voices.iter().any(|v| v.first.is_none() || v.min_speed.is_none() || v.unsynced)
         || !items.iter().all(|id| answered.iter().any(|(item, _)| item == id))
     {
         return Err(failure("incomplete synchronized handover"));
@@ -309,14 +372,51 @@ async fn drive(
     }
     Ok(json!({
         "status":"captured", "sample_rate": RATE, "channels":2, "pcm_sha256":hash,
+        "decoder_backend": DecoderBackend::Symphonia.to_string(),
+        "advance_reason": format!("{expected:?}"),
         "target_bpm":TARGET_BPM, "requested_crossfade_s":FADE_S, "next_frame":next_frame,
         "start_frames":starts, "outgoing_end_frame":terminal, "frames":host.position(),
         "measurement_block_frames":BLOCK,
-        "skipped_intro_s":voices[1].first_s,
-        "skipped_outro_s":models[0].as_raw().duration.zip(voices[0].last_s)
-            .map(|(duration, last)| (duration - last).max(0.0)),
+        "incoming_first":voices[1].first, "outgoing_last":voices[0].last,
+        "skipped_intro_s":voices[1].first.map(|point| point.media_s),
+        "skipped_outro_s":models[0].as_raw().duration.zip(voices[0].last)
+            .map(|(duration, last)| (duration - last.media_s).max(0.0)),
         "overlap_s":f64::from(overlap_blocks) * 512.0 / f64::from(RATE),
         "speed_bounds":voices.map(|v| [v.min_speed, v.max_speed]),
         "target_speed_ratios":models.map(|model| TARGET_BPM / model.as_raw().bpm),
     }))
+}
+
+#[kithara::test]
+fn consumed_mark_uses_the_matching_source_clock() {
+    use kithara::{
+        render::{LaneFrame, bridge::SlotMark},
+        signal::{AudioChunkInfo, SegmentId, SessionFrame},
+    };
+
+    let lane = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 48_000,
+    };
+    let mut slot = SlotSnapshot {
+        state: SlotState::Playing,
+        gain: 1.0,
+        mark: Some(SlotMark {
+            session: SessionFrame::new(72_000),
+            lane,
+            position: Duration::from_millis(1_025),
+        }),
+        source: Some(AudioChunkInfo {
+            segment: lane.segment,
+            lane_frame: lane.frame,
+            media_origin: Some(Duration::from_millis(25)),
+            ..AudioChunkInfo::default()
+        }),
+        ..SlotSnapshot::default()
+    };
+    let consumed = boundary(&slot).expect("matched mark");
+    assert_eq!(consumed.session_frame, 72_000);
+    assert_eq!(consumed.media_s, 1.0);
+    slot.source.as_mut().expect("source").segment = SegmentId::FIRST.next();
+    assert!(boundary(&slot).is_none());
 }
