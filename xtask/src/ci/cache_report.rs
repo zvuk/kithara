@@ -11,6 +11,22 @@ use sha2::{Digest, Sha256};
 /// Maximum bytes read from one cache observation.
 pub const INPUT_LIMIT: usize = 8 * 1024 * 1024;
 
+const KACHE_ENV_NAMES: &[&str] = &[
+    "KACHE_AUTO_GC",
+    "KACHE_CACHE_DIR",
+    "KACHE_CONFIG",
+    "KACHE_DAEMON_IDLE_TIMEOUT",
+    "KACHE_FALLBACK",
+    "KACHE_HOST_CONFIG",
+    "KACHE_INDEX_AUTO_COMPACT",
+    "KACHE_LOCAL_ONLY",
+    "KACHE_MAX_SIZE",
+    "KACHE_PREFETCH_ENABLED",
+    "KACHE_RUNTIME_DIR",
+    "KACHE_SCHEDULER",
+    "KACHE_SOCKET_PATH",
+];
+
 /// Parse one bounded JSON observation; unavailable data remains unknown.
 #[must_use]
 pub fn parse(input: Option<&str>) -> Option<Value> {
@@ -96,12 +112,18 @@ where
             .and_then(|s| hex(s, 40))
     );
     report["lane"] = json!(lane);
+    let kache_env_names: Vec<_> = KACHE_ENV_NAMES
+        .iter()
+        .copied()
+        .filter(|name| environment(name).is_some())
+        .collect();
     report["job"] = json!({
         "gitlab_job_id": var("CI_JOB_ID").and_then(|v| v.parse::<u64>().ok()),
         "github_run_id": var("GITHUB_RUN_ID").and_then(|v| v.parse::<u64>().ok()),
         "github_run_attempt": var("GITHUB_RUN_ATTEMPT").and_then(|v| v.parse::<u64>().ok()),
         "github_job_sha256": var("GITHUB_JOB").map(|v| hex::encode(Sha256::digest(v.as_bytes()))),
         "cache_runtime_sha256": runtime_sha256(&environment),
+        "kache_env_names": kache_env_names,
     });
     let bytes = serde_json::to_vec(&report)?;
     if bytes.len() > 256 * 1024 {
@@ -379,4 +401,47 @@ fn retained_records(records: &[Value]) -> &[Value] {
 fn key_groups() -> impl Iterator<Item = &'static str> {
     const GROUPS: &str = "compiler args sources env_deps externs link env_cfg remap crate";
     GROUPS.split_whitespace()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_evidence_publishes_only_present_kache_names() {
+        let root = tempfile::tempdir().unwrap();
+        let environment = |name: &str| match name {
+            "KACHE_FALLBACK" => Some(OsString::new()),
+            "KACHE_HOST_CONFIG" | "KACHE_RUNTIME_DIR" | "KACHE_SCHEDULER" => {
+                Some(OsString::from("private-cache-value"))
+            }
+            "KACHE_UNLISTED" => Some(OsString::from("private-unlisted-value")),
+            _ => None,
+        };
+        write(root.path(), "linux-lint", environment, json!({})).unwrap();
+        let file = path(root.path(), "linux-lint", environment).unwrap();
+        let text = fs::read_to_string(file).unwrap();
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            report["job"]["kache_env_names"],
+            json!([
+                "KACHE_FALLBACK",
+                "KACHE_HOST_CONFIG",
+                "KACHE_RUNTIME_DIR",
+                "KACHE_SCHEDULER"
+            ])
+        );
+        assert!(!text.contains("private-cache-value"));
+        assert!(!text.contains("private-unlisted-value"));
+        assert!(!text.contains("KACHE_UNLISTED"));
+    }
+
+    #[test]
+    fn cache_evidence_reports_no_kache_names_for_an_empty_environment() {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "linux-lint", |_| None, json!({})).unwrap();
+        let file = path(root.path(), "linux-lint", |_| None).unwrap();
+        let report: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(report["job"]["kache_env_names"], json!([]));
+    }
 }
