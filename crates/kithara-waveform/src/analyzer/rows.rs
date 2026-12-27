@@ -1,5 +1,6 @@
 use std::{array, collections::BTreeMap, f64::consts::PI};
 
+use kithara_blob::{BlobError, Writer};
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
 use kithara_dsp::{
     filter::FilterError,
@@ -8,7 +9,10 @@ use kithara_dsp::{
 use num_traits::ToPrimitive;
 
 use super::{WaveformAnalyzer, waveform::window_index};
-use crate::{AnalyzerError, Spectrogram, resume::Levels};
+use crate::{
+    AnalyzerError, Spectrogram,
+    resume::{Levels, RowResume},
+};
 
 struct Triangle {
     weights: Box<[f64]>,
@@ -79,7 +83,8 @@ fn hann_amplitude(offset: f64, len: f64) -> f64 {
 }
 
 pub(super) struct Rows {
-    pub(super) windows: BTreeMap<u64, Levels>,
+    windows: BTreeMap<u64, (usize, Levels)>,
+    history: SampleBuffer,
     fft: Fft,
     mono: SampleBuffer,
     spectrum: Spectrum,
@@ -95,6 +100,7 @@ impl Rows {
         let fft = Fft::new(FftLen::new(len)?)?;
         let bin_hz = f64::from(rate) / len.to_f64().ok_or(FilterError::Shape)?;
         Ok(Self {
+            history: pools.get::<f32>(),
             spectrum: fft.spectrum(pools)?,
             mono: pools.get_with_len::<f32>(len)?,
             table: array::from_fn(|row| Triangle::new(row, bin_hz, len)),
@@ -103,14 +109,58 @@ impl Rows {
         })
     }
 
-    pub(super) fn reduce(&mut self, stereo: &[f32]) -> Result<Levels, AnalyzerError> {
+    pub(super) fn capture(&mut self, index: u64, stereo: &[f32]) -> Result<(), AnalyzerError> {
+        let levels = self.reduce(stereo)?;
+        let offset = self.history.len();
+        self.history.try_extend_from_slice(&self.mono)?;
+        self.windows.insert(index, (offset, levels));
+        Ok(())
+    }
+
+    fn reduce(&mut self, stereo: &[f32]) -> Result<Levels, AnalyzerError> {
         let frames = stereo.as_chunks::<2>().0;
         for (sample, [left, right]) in self.mono.iter_mut().zip(frames) {
             *sample = 0.5 * left + 0.5 * right;
         }
-        self.fft
-            .forward(&self.mono[..frames.len()], &mut self.spectrum)?;
+        self.transform(frames.len())
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        record: RowResume,
+        indices: impl Iterator<Item = u64>,
+    ) -> Result<(), BlobError> {
+        let len = self.mono.len();
+        if record.levels.len().checked_mul(len) != Some(record.samples.len()) {
+            return Err(BlobError::Corrupt);
+        }
+        self.history.ensure_len(record.samples.len())?;
+        self.history.truncate(record.samples.len());
+        self.history.copy_from_slice(&record.samples);
+        self.windows = indices
+            .zip(record.levels)
+            .enumerate()
+            .map(|(slot, (index, levels))| (index, (slot * len, levels)))
+            .collect();
+        Ok(())
+    }
+
+    fn transform(&mut self, frames: usize) -> Result<Levels, AnalyzerError> {
+        let samples = &self.mono[..frames];
+        self.fft.forward(samples, &mut self.spectrum)?;
         Ok(array::from_fn(|row| self.table[row].level(&self.spectrum)))
+    }
+
+    pub(super) fn write_resume(&self, writer: &mut Writer<'_>) {
+        for (_, levels) in self.windows.values() {
+            writer.write_bytes(levels);
+        }
+        writer.write_len(self.history.len());
+        for &(offset, _) in self.windows.values() {
+            for &sample in &self.history[offset..offset + self.mono.len()] {
+                writer.write_f32(sample);
+            }
+        }
     }
 }
 
@@ -163,8 +213,17 @@ impl WaveformAnalyzer {
         index: u64,
         extent: Option<u64>,
     ) -> Result<Option<Levels>, AnalyzerError> {
-        if let Some(levels) = self.rows.as_ref().and_then(|rows| rows.windows.get(&index)) {
-            return Ok(Some(*levels));
+        let span = self.window_span(index).ok_or(FilterError::Shape)?;
+        if let Some(rows) = &mut self.rows
+            && let Some(&(offset, levels)) = rows.windows.get(&index)
+        {
+            let Some(limit) = extent.filter(|limit| *limit < span.end) else {
+                return Ok(Some(levels));
+            };
+            let frames = usize::try_from(limit.saturating_sub(span.start))
+                .map_err(|_| FilterError::Shape)?;
+            rows.mono[..frames].copy_from_slice(&rows.history[offset..offset + frames]);
+            return rows.transform(frames).map(Some);
         }
         let Some(extent) = extent else {
             return Ok(None);

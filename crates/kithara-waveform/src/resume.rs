@@ -5,11 +5,16 @@ pub(crate) type Levels = [u8; crate::Spectrogram::ROWS];
 pub(crate) type Columns = [[u8; 8]; crate::consts::COLUMNS];
 pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 
+pub(crate) struct RowResume {
+    pub(crate) samples: Box<[f32]>,
+    pub(crate) levels: Vec<Levels>,
+}
+
 /// Analyzer state that lets a stopped waveform pass continue without decoding
 /// the source ranges it already reduced. This is a checkpoint of the algorithm,
 /// not a waveform result: a served waveform never carries one.
 pub struct WaveformResume {
-    pub(crate) rows: Option<Vec<Levels>>,
+    pub(crate) rows: Option<RowResume>,
     pub(crate) columns: Vec<ReducedWindow>,
     pub(crate) partials: Vec<WaveformPartialResume>,
     pub(crate) opened: u64,
@@ -55,7 +60,10 @@ impl WaveformResume {
                     .checked_mul(crate::Spectrogram::ROWS)
                     .ok_or(BlobError::Corrupt)?,
             )?;
-            Some(bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec())
+            Some(RowResume {
+                levels: bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec(),
+                samples: reader.read_samples()?,
+            })
         } else {
             None
         };
@@ -94,11 +102,10 @@ impl WaveformResume {
     }
 
     fn validate(&self) -> Result<(), BlobError> {
-        if self
-            .rows
-            .as_ref()
-            .is_some_and(|rows| rows.len() != self.columns.len())
-        {
+        if self.rows.as_ref().is_some_and(|rows| {
+            rows.levels.len() != self.columns.len()
+                || rows.samples.iter().any(|sample| !sample.is_finite())
+        }) {
             return Err(BlobError::Corrupt);
         }
         let mut partials = self.partials.iter();

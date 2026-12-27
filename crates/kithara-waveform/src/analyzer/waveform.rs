@@ -210,7 +210,7 @@ impl WaveformAnalyzer {
             }
         }
         if let (Some(rows), Some(levels)) = (&mut self.rows, resume.rows) {
-            rows.windows = columns.keys().copied().zip(levels).collect();
+            rows.restore(levels, columns.keys().copied())?;
         }
         self.columns = columns;
         self.partial = partial;
@@ -338,9 +338,7 @@ impl WaveformAnalyzer {
         writer.write_u64(self.opened);
         writer.write_header(consts::RESUME_MAGIC, u16::from(self.rows.is_some()));
         if let Some(rows) = &self.rows {
-            for levels in rows.windows.values() {
-                writer.write_bytes(levels);
-            }
+            rows.write_resume(&mut writer);
         }
     }
 }

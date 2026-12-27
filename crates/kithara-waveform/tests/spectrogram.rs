@@ -266,3 +266,48 @@ fn spectrogram_sparse_ranges_survive_peak_eviction_limit() {
     }
     assert!(view(&mut pass, pcm.len()) == whole(&pcm));
 }
+
+#[kithara::test]
+fn spectrogram_completed_window_respects_extent() {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    pass.push(&region, &[0.0; 3072], 1, 0)
+        .expect("silent prefix");
+    let silent = view(&mut pass, 3072);
+    assert_eq!(silent.columns(), 1);
+    assert!(silent.cells().iter().all(|cell| *cell == 0));
+    let mut tail = [0.0; 1024];
+    tail[0] = 1.0;
+    pass.push(&region, &tail, 1, 3072).expect("complete window");
+    assert_eq!(view(&mut pass, 3072), silent);
+    assert!(
+        view(&mut pass, 4096).cells()[..Spectrogram::ROWS]
+            .iter()
+            .any(|cell| *cell > 0)
+    );
+}
+
+#[kithara::test]
+fn spectrogram_clipped_windows_match_independent_prefixes_after_resume(
+    spectrogram_octave: [Vec<f32>; 2],
+) {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let [tone, _] = spectrogram_octave;
+    pass.push(&region, &tone[4500..], 1, 4500).expect("suffix");
+    pass.push(&region, &tone[..4500], 1, 0).expect("prefix");
+    let mut bytes = Vec::new();
+    pass.write_resume(&mut bytes);
+    let resume = WaveformResume::decode(&mut Reader::new(&bytes)).expect("own record");
+    let mut restored = analyzer(&region);
+    let coverage = RangeSet::from_iter(std::iter::once(0..tone.len() as u64));
+    restored
+        .restore(&region, resume, &coverage, Some(tone.len() as u64))
+        .expect("matching coverage");
+    for extent in [1800, 3072, 3500, 5050, 6500, 12000] {
+        let expected = whole(&tone[..extent]);
+        assert!(expected.cells().iter().any(|cell| *cell > 0));
+        assert_eq!(view(&mut pass, extent), expected);
+        assert_eq!(view(&mut restored, extent), expected);
+    }
+}

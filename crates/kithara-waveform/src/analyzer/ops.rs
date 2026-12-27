@@ -89,14 +89,11 @@ impl WaveformAnalyzer {
     ) -> Result<(), AnalyzerError> {
         let start = index.saturating_mul(self.hop());
         let end = start.saturating_add(self.size());
-        if !self
+        let Some(held) = self
             .partial
             .get(&index)
-            .is_some_and(|held| held.written.covers(&(start..end)))
-        {
-            return Ok(());
-        }
-        let Some(held) = self.partial.remove(&index) else {
+            .filter(|held| held.written.covers(&(start..end)))
+        else {
             return Ok(());
         };
         let (columns, power) = self.envelope.reduce(
@@ -107,8 +104,7 @@ impl WaveformAnalyzer {
             sink.is_some(),
         )?;
         if let Some(rows) = &mut self.rows {
-            let levels = rows.reduce(&held.samples)?;
-            rows.windows.insert(index, levels);
+            rows.capture(index, &held.samples)?;
         }
         if let Some(sink) = sink {
             let start = body(index)
@@ -119,6 +115,7 @@ impl WaveformAnalyzer {
                 .ok_or(FilterError::Shape)?;
             sink(start..end, power);
         }
+        self.partial.remove(&index);
         self.columns.insert(index, columns);
         Ok(())
     }
