@@ -375,26 +375,17 @@ mod tests {
             assert!(error.to_string().contains("resample_ratio"), "{error}");
         }
     }
-}
-
-#[cfg(test)]
-mod format_tests {
-    use kithara_test_utils::kithara;
-
-    use crate::{NoResamplerBackend, ResamplerBackend};
 
     #[kithara::test(native)]
     fn absent_backend_declares_no_pcm_format() {
-        assert!(NoResamplerBackend.validate_format::<f32>().is_err());
-        assert!(NoResamplerBackend.validate_format::<i64>().is_err());
+        assert!(crate::NoResamplerBackend.validate_format::<f32>().is_err());
+        assert!(crate::NoResamplerBackend.validate_format::<i64>().is_err());
     }
 
     #[kithara::test(platform = apple, native)]
     fn apple_rejects_unqualified_precision_before_creation() {
         let backend = crate::apple::AppleAudioConverterBackend::new();
-        backend
-            .validate_format::<f32>()
-            .expect("existing native boundary");
+        backend.validate_format::<f32>().expect("native format");
         assert!(backend.validate_format::<f64>().is_err());
         assert!(backend.validate_format::<i64>().is_err());
     }

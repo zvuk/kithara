@@ -119,6 +119,7 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
     type Pool: ScratchKey<Buffer: DerefMut<Target = [Self::Working]> + Send + 'static>;
     type Position: Copy + Send + 'static;
     type Positions: ScratchKey<Buffer: DerefMut<Target = [Self::Position]> + Send + 'static>;
+    type Repr: kithara_sample::SampleRepr;
     type Working: Copy + Send + 'static;
     const POSITION_WIDTH: usize;
 
@@ -136,8 +137,6 @@ pub trait GlideSample: Copy + Send + Sync + 'static {
         window: &[Self::Working],
         pos: &[Self::Position],
     ) -> Result<Self, ResamplerError>;
-
-    fn supports_format<R: kithara_sample::SampleRepr>() -> bool;
 }
 
 impl GlideSample for f32 {
@@ -146,6 +145,7 @@ impl GlideSample for f32 {
     type Pool = Self;
     type Position = Self;
     type Positions = Self;
+    type Repr = Self;
     type Working = Self;
     const POSITION_WIDTH: usize = 2;
 
@@ -185,10 +185,6 @@ impl GlideSample for f32 {
         let value = interpolate_working::<Self>(method, taps.map(f64::from), f64::from(pos[1]))?;
         Ok(value.to_f32().unwrap_or(Self::NAN))
     }
-
-    fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<Self>()
-    }
 }
 
 impl<T, P> GlideSample for Sample<T, P>
@@ -203,6 +199,7 @@ where
     type Pool = VecKey<T::History, 8>;
     type Position = (usize, f64);
     type Positions = VecKey<Self::Position, 8>;
+    type Repr = T;
     type Working = T::History;
     const POSITION_WIDTH: usize = 1;
 
@@ -238,10 +235,6 @@ where
         let (base, phase) = pos[0];
         let value = interpolate_working::<T>(method, taps(method, window, base)?, phase)?;
         Ok(T::output(value, Store::Saturating)?)
-    }
-
-    fn supports_format<R: kithara_sample::SampleRepr>() -> bool {
-        std::any::TypeId::of::<R>() == std::any::TypeId::of::<T>()
     }
 }
 

@@ -24,11 +24,7 @@ impl RoundNearest {
         let quotient = magnitude / divisor;
         let remainder = magnitude % divisor;
         let rounded = quotient + u128::from(remainder >= divisor - remainder);
-        if rounded == 1_u128 << 127 {
-            return i128::MIN;
-        }
-        let rounded = i128::try_from(rounded).expect("invariant: magnitude < 2^127");
-        if code < 0 { -rounded } else { rounded }
+        code.signum().wrapping_mul(rounded.cast_signed())
     }
 }
 

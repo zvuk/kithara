@@ -74,6 +74,6 @@ impl<T: GlideSample> ResamplerBackend<T, T::Pool, T::Positions, T::Output> for G
     }
 
     fn supports_format<R: kithara_sample::SampleRepr>(&self) -> bool {
-        T::supports_format::<R>()
+        std::any::TypeId::of::<R>() == std::any::TypeId::of::<T::Repr>()
     }
 }

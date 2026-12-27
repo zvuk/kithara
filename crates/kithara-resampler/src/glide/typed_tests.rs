@@ -623,3 +623,17 @@ fn intermediate_ramp_retains_unity_phase() {
         assert_eq!([out[0].get(), out[1].get()], [first, 1.0 - first]);
     }
 }
+
+#[kithara::test(native)]
+fn consecutive_glides_reach_unity_on_the_impulse() {
+    let mut input = [Sample::<f64>::new(0.0).expect("zero"); 8];
+    input[6] = Sample::<f64>::new(1.0).expect("impulse");
+    let mut out = [input[0]; 3];
+    let mut r = glide(processor(3.2, true), 1, 2.8);
+    assert_eq!(process(&mut r, &input, &mut out[..1]), (3, 1));
+    r = glide(r, 3, 1.0);
+    assert_eq!(process(&mut r, &input[3..], &mut out[..1]), (3, 1));
+    r.set_ratio(1.0).expect("ratio");
+    assert_eq!(flush(&mut r, &input[6..], &mut out), (2, 2));
+    assert_eq!(out[..2], input[6..]);
+}
