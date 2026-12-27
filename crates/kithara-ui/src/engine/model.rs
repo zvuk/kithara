@@ -379,7 +379,6 @@ pub(crate) struct Target<'a> {
     pub(crate) index: Option<usize>,
     pub(crate) native: bool,
     pub(crate) blocks: bool,
-    pub(crate) shields: bool,
     pub(crate) parent: Option<&'a str>,
 }
 
@@ -390,7 +389,6 @@ impl<'a> Target<'a> {
             hit,
             native: false,
             blocks: false,
-            shields: false,
             parent: None,
             index: None,
         }

@@ -6,6 +6,14 @@ use super::{
 };
 use crate::interact::{CursorShape, Input, Modifiers, Outcome, PointerInput, PointerPhase};
 
+fn native_hit(target: &Target<'_>) -> bool {
+    target.native && target.hit.over()
+}
+
+fn pointer_down(input: Input<'_>) -> bool {
+    matches!(input, Input::Pointer(p) if p.phase == PointerPhase::Down)
+}
+
 #[derive(Default)]
 pub(crate) struct Router {
     focus: Option<String>,
@@ -46,7 +54,7 @@ impl Router {
         targets
             .iter()
             .rev()
-            .take_while(|target| !target.native || !target.hit.over())
+            .take_while(|target| !native_hit(target))
             .filter_map(|target| {
                 components
                     .iter()
@@ -67,10 +75,7 @@ impl Router {
         input: Input<'_>,
         targets: &[Target<'_>],
     ) {
-        if !matches!(
-            input,
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down
-        ) {
+        if !pointer_down(input) {
             return;
         }
         self.keyed = false;
@@ -124,14 +129,13 @@ impl Router {
             self.focus_on_press(components, input, targets);
             return Self::handle_captured(&mut components[index], input, targets, now);
         }
-        let press = match input {
-            Input::ModifiersChanged(_) => return None,
-            Input::Pointer(pointer) => pointer.phase == PointerPhase::Down,
-            _ => false,
-        };
-
+        if matches!(input, Input::ModifiersChanged(_)) {
+            return None;
+        }
+        let press = pointer_down(input);
+        let targeting = press || matches!(input, Input::Wheel(_));
         for target in targets.iter().rev() {
-            let target = if target.native && target.hit.over() {
+            let target = if targeting && native_hit(target) {
                 let Some(parent) = targets
                     .iter()
                     .find(|t| press && Some(t.path) == target.parent)
@@ -153,14 +157,9 @@ impl Router {
                 let _ = component.handle(held, &target.hit, target.index, now);
             }
             let (outcome, child) = component.handle(input, &target.hit, target.index, now);
-            if outcome == Outcome::IGNORED && !target.blocks {
+            if outcome == Outcome::IGNORED && !(targeting && target.blocks) {
                 continue;
             }
-            let outcome = if target.shields && outcome == Outcome::IGNORED {
-                Outcome::captured()
-            } else {
-                outcome
-            };
             let result = emission(component.event_path().to_owned(), child, outcome);
             self.focus_on_press(components, input, std::slice::from_ref(target));
             return result;

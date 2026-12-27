@@ -42,7 +42,6 @@ use crate::{
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
     pub(crate) parent: Option<String>,
-    pub(crate) shields: bool,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
     /// node only for self-hosted controls. A module owns one engine above all
@@ -59,7 +58,6 @@ impl EngineTarget {
             plan,
             stood,
             parent: None,
-            shields: false,
         }
     }
 
@@ -441,7 +439,6 @@ impl HostedEngine {
             Target::layer(&mut targets[start..]);
             if let Some(native) = targets.get_mut(start) {
                 native.parent = target.parent.as_deref();
-                native.shields = target.shields;
             }
         }
         if let Some(target) = menu {

@@ -1,5 +1,7 @@
 use iced::{
     Alignment, Element, Length, Size,
+    mouse::Interaction,
+    widget,
     widget::{Space, Stack, container},
 };
 
@@ -255,7 +257,9 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let element = if owner == InputOwner::Engine {
-            child
+            widget::mouse_area(child)
+                .interaction(Interaction::Pointer)
+                .into()
         } else {
             let layout = HostedLayout::pressable(self.ctx.ui.resolve(path), presses);
             host::hosted(child, layout, self.skin)

@@ -1,13 +1,9 @@
 use kithara_test_utils::kithara;
-use kithara_ui::{
-    builtin,
-    render::{UiEvent, WriteValue},
-    source::MemResolver,
-};
+use kithara_ui::{builtin, render::UiEvent, source::MemResolver};
 
 use super::{
     dial::{
-        Act, CLICK, Desk, ENTER, MODULES, SPACE, WINDOW, compiled, documents, published, retained,
+        Act, CLICK, Desk, ENTER, MODULES, SPACE, WINDOW, check, compiled, documents, retained,
         rings, row,
     },
     modal::centre,
@@ -36,32 +32,21 @@ fn rail_hit(#[case] x: f32, #[case] y: f32, #[case] tab: Option<usize>) {
     let acts = [Act::Travel(x, y), Act::Press, Act::Release];
     for module in MODULES {
         let doc = documents(module, RAIL);
-        for (host, events) in published(module, &doc, Desk::mid, "demo/tab1", &acts) {
-            assert_eq!(events, tab.map(show).as_slice(), "{host} at {x}, {y}");
-        }
+        check(&doc, "demo/tab1", &acts, tab.map(show).as_slice());
     }
 }
 
 #[kithara::test]
-fn enter_and_space_press_the_focused_rail_tab_and_ring_it() {
-    let acts = [&CLICK[..], &[ENTER, SPACE]].concat();
-    for module in MODULES {
-        let resolver = documents(module, RAIL);
-        for (host, events) in published(module, &resolver, Desk::mid, "demo/tab1", &acts) {
-            assert_eq!(events, [show(1), show(1), show(1)], "{host}");
-        }
-        assert_eq!(rings(&resolver, "demo/tab1", &CLICK), [0; 2], "in {module}");
-        assert_eq!(rings(&resolver, "demo/tab1", &acts), [1; 2], "in {module}");
-    }
-}
-
-#[kithara::test]
-fn keys_press_a_button_and_no_other_target() {
+fn enter_and_space_activate_only_the_focused_tab_or_button() {
     let target = r#"Pressable(id: "switch", press: Command(id: "fixture.show1"), {fields} child: Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0)))))"#;
     let fields =
         r#"button: (name: "Limiter on", active: Model(id: "fixture.front1")), hint: "Turn","#;
     let acts = [&CLICK[..], &[ENTER, SPACE]].concat();
     for module in MODULES {
+        let rail = documents(module, RAIL);
+        check(&rail, "demo/tab1", &acts, &[show(1), show(1), show(1)]);
+        assert_eq!(rings(&rail, "demo/tab1", &CLICK), [0; 2], "in {module}");
+        assert_eq!(rings(&rail, "demo/tab1", &acts), [1; 2], "in {module}");
         let button = |spec| row(module, 0.0, 10.0, &target.replace("{fields}", spec));
         let resolver = button(fields);
         retained(&resolver, Desk::mid(), "demo/face", &[], |ui, _| {
@@ -69,47 +54,20 @@ fn keys_press_a_button_and_no_other_target() {
             assert_eq!(hint.as_deref(), Some("Turn"), "in {module}");
         });
         for (resolver, times) in [(resolver, 3), (button(""), 1)] {
-            for (host, events) in published(module, &resolver, Desk::mid, "demo/face", &acts) {
-                assert_eq!(events, vec![show(1); times], "{host}");
-            }
+            check(&resolver, "demo/face", &acts, &vec![show(1); times]);
         }
     }
 }
 
-#[kithara::test]
-#[case("{tab}", "demo/tab")]
-#[case(
-    r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#,
-    "demo/tab"
-)]
-#[case(r#"Include(id: "bar", source: "bar.kmodule.ron")"#, "demo/bar/tab")]
-fn a_nested_rail_tab_consumes_the_press(#[case] layer: &str, #[case] path: &str) {
-    let tab = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
+pub(super) fn nested_tab(layer: &str) -> MemResolver {
+    let tab = super::dial::MASTER;
     let mut resolver = nested("page", &layer.replace("{tab}", tab));
-    resolver.insert(
-        "bar.kmodule.ron",
-        &format!(
-            r#"(schema: "kithara.module", version: 1, id: "app-bar", chrome: Plain, root: Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [{tab}]))"#
-        ),
-    );
-    for (host, events) in published("page", &resolver, Desk::mid, path, &CLICK) {
-        assert_eq!(events, [show(1)], "{host}");
-    }
+    let bar = r#"(schema: "kithara.module", version: 1, id: "app-bar", chrome: Plain, root: Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [{tab}]))"#;
+    resolver.insert("bar.kmodule.ron", &bar.replace("{tab}", tab));
+    resolver
 }
 
-#[kithara::test]
-#[case("page", None, false)]
-#[case("app-bar", None, false)]
-#[case("page", Some("fixture.front0"), false)]
-#[case("app-bar", Some("fixture.front0"), false)]
-#[case("app-bar", Some("fixture.front1"), false)]
-#[case("page", None, true)]
-#[case("app-bar", None, true)]
-fn nested_step_surface_consumes_the_drag(
-    #[case] module: &str,
-    #[case] disabled: Option<&str>,
-    #[case] knob: bool,
-) {
+pub(super) fn step_surface(module: &str, disabled: Option<&str>, knob: bool) -> MemResolver {
     let face = if knob {
         r#"Knob(id: "face", style: Small, disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"))"#
     } else {
@@ -125,12 +83,7 @@ fn nested_step_surface_consumes_the_drag(
     } else {
         surface
     };
-    let resolver = nested(module, &child);
-    let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
-    let [(_, kept), (_, rebuilt)] = published(module, &resolver, Desk::mid, "demo/face", &acts);
-    let step = super::dial::write("fixture.dial", WriteValue::Step(3.5));
-    assert_eq!(rebuilt, [show(0), step]);
-    assert_eq!(kept, rebuilt);
+    nested(module, &child)
 }
 
 #[kithara::test]
@@ -145,21 +98,10 @@ fn one_update_keeps_the_first_finger_press() {
     assert_eq!(host.app().published, [show(0)]);
 }
 
-#[kithara::test]
-#[case::replacement(r#"Optional(id: "slot", hidden: Model(id: "fixture.disabled"), child: {field}), {next}"#, &[Act::Disable], &[])]
-#[case::outside(r#"Pressable(id: "pick", press: Command(id: "fixture.show1"), child: Spacer(id: "box", size: Some((w: Fixed(50.0), h: Fixed(40.0))))), {field}"#, &[Act::Travel(-50.0,0.0),Act::Press,Act::Release], &[show(1)])]
-fn entry_stays_with_its_row(
-    #[case] body: &str,
-    #[case] tail: &[Act],
-    #[case] expected: &[UiEvent],
-) {
+pub(super) fn entry_rows(body: &str) -> MemResolver {
     let field = r#"Row(id: "first", size: (w: Fixed(50.0), h: Fixed(40.0)), background: BgFooter, entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [Spacer(id: "firstFace", size: Some((w: Fill, h: Fill)))])"#;
     let children = body
         .replace("{field}", field)
         .replace("{next}", &field.replace("first", "next"));
-    let resolver = row("page", 0.0, 0.0, &children);
-    let acts = [&CLICK[..], &CLICK, &[Act::Commit("128")], tail, &[ENTER]].concat();
-    for (host, events) in published("page", &resolver, Desk::mid, "demo/firstFace", &acts) {
-        assert_eq!(events, expected, "{host}");
-    }
+    row("page", 0.0, 0.0, &children)
 }

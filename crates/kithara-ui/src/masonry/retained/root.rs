@@ -149,6 +149,17 @@ where
         (!widget.ctx().is_stashed()).then(|| widget.ctx().bounding_rect())
     }
 
+    fn cancel_background(&mut self) {
+        self.drag = DragSession::default();
+        self.double_click = false;
+        for engine in &self.engines {
+            engine.item.retain_visible_input(&[]);
+        }
+        if self.root.pointer_capture_target().is_some() {
+            self.root.handle_pointer_event(picker::cancel());
+        }
+    }
+
     /// Complete the frame and return whether it requested animation. Keep other signals in order.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
@@ -415,15 +426,19 @@ where
         }
     }
 
-    /// Hangs every surface on where its anchor stands now. A surface whose
-    /// anchor moved, for example in a rack that scrolled, is placed again.
     fn sync_popovers(&mut self) {
+        let mut opened = false;
         for Within { item: surface, .. } in &self.popovers {
+            let hidden = surface.state.standing().is_none();
             let moved = surface.state.set_anchor(self.anchor_box(surface.anchor));
+            opened |= hidden && surface.state.standing().is_some();
             if moved && self.root.has_widget(surface.layer) {
                 self.root
                     .edit_widget(surface.layer, |mut layer| layer.ctx.request_compose());
             }
+        }
+        if opened {
+            self.cancel_background();
         }
     }
 
@@ -433,14 +448,6 @@ where
     }
 
     /// Takes the cursor the tree last asked its window to show, if it asked.
-    ///
-    /// Every cursor the tree resolves reaches a host this way. That includes
-    /// the shape a widget answers a hover with, the resize edge, the text
-    /// caret, and the shape [`Self::show_cursor`] takes from a router. A host
-    /// that never reads them shows one cursor for the life of its window. It
-    /// also keeps them queued forever, so a window runner takes them here. Only
-    /// the last one is worth showing. Every other platform signal is left where
-    /// it stands.
     pub fn take_cursor(&mut self) -> Option<CursorIcon> {
         let mut cursor = None;
         self.platform.retain(|signal| {
@@ -832,14 +839,7 @@ where
             }
         }
         if opened {
-            self.drag = DragSession::default();
-            self.double_click = false;
-            for engine in &self.engines {
-                engine.item.retain_visible_input(&[]);
-            }
-            if self.root.pointer_capture_target().is_some() {
-                self.root.handle_pointer_event(picker::cancel());
-            }
+            self.cancel_background();
         }
         if !changed.is_empty() && self.surface_shuts_out(self.root.focused_widget(), true) {
             self.root.focus_on(None);

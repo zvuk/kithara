@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use iced::{
     keyboard::{
+        Key::Named as NamedKey,
         Modifiers as IcedModifiers,
         key::{Code, Named},
     },
@@ -36,13 +37,18 @@ use kithara_ui::{
 use self::Act::{
     Blur, Commit, Disable, Hide, HoldEnter, Press, Release, Resize, Shift, Touch, Travel, Wheel,
 };
-use super::{modal::centre, press::trigger};
+use super::{
+    modal::centre,
+    press::trigger,
+    rail::{entry_rows, nested_tab, step_surface},
+};
 use crate::immediate::Immediate;
 
 pub(super) const WINDOW: (u32, u32) = (120, 200);
 const WIDE: Act = Resize((240, 200));
 const TURN: Act = Travel(0.0, 14.0);
 const DIAL: &str = "demo/dial";
+pub(super) const MASTER: &str = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
 const TAB: &str = "demo/tab";
 
 pub(super) const MODULES: [&str; 2] = ["page", "app-bar"];
@@ -75,13 +81,14 @@ pub(super) enum Act {
     Disable,
     Enable,
     Secondary,
+    RightUp,
     Hide,
     Touch,
 }
 
 pub(super) const CLICK: [Act; 2] = [Press, Release];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Desk {
     value: f64,
     answer: Option<f64>,
@@ -212,10 +219,7 @@ fn with_chrome(module: &str, root: &str, chrome: &str) -> MemResolver {
 }
 
 fn from(middle: Pt, across: f32, up: f32) -> Pt {
-    Pt {
-        x: middle.x + across,
-        y: middle.y - up,
-    }
+    super::rack::pt(middle.x + across, middle.y - up)
 }
 
 fn toward(origin: Pt, to: Pt) -> Act {
@@ -241,8 +245,7 @@ pub(super) fn retained<R>(
     let mut ui = Ui::new(desk, config(&endpoints, resolver), WINDOW, 1.0).expect("desk");
     let aim = centre(ui.rect_of(path).expect("the control must be laid out"));
     let mut at = aim;
-    play(&mut ui, &mut at, Travel(0.0, 0.0));
-    for act in acts {
+    for act in [Travel(0.0, 0.0)].iter().chain(acts) {
         play(&mut ui, &mut at, *act);
     }
     check(&mut ui, aim)
@@ -255,7 +258,7 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
         modifiers,
         text: None,
     };
-    let button = matches!(act, Act::Secondary).then_some(PointerButton::Secondary);
+    let button = matches!(act, Act::Secondary | Act::RightUp).then_some(PointerButton::Secondary);
     let point = |id, phase, at| Input::Pointer(PointerInput::new(id, button, phase, Some(at), 1));
     match act {
         Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
@@ -267,7 +270,7 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
             *at = from(*at, across, up);
             ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
-        Release => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
+        Release | Act::RightUp => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
         Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
         Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
             false, false, false, held,
@@ -276,12 +279,11 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
             ui.input(down(key));
             ui.input(Input::KeyReleased { key, modifiers });
         }
-        Disable | Act::Enable => {
-            ui.app().disabled.set(matches!(act, Disable));
-            ui.frame(Duration::ZERO);
-        }
-        Hide => {
-            ui.app().gone.set(true);
+        Disable | Act::Enable | Hide => {
+            match act {
+                Hide => ui.app().gone.set(true),
+                _ => ui.app().disabled.set(matches!(act, Disable)),
+            }
             ui.frame(Duration::ZERO);
         }
         Touch => {
@@ -291,7 +293,7 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
     }
 }
 
-pub(super) fn immediate<R>(
+fn immediate<R>(
     resolver: &MemResolver,
     desk: Desk,
     aim: Pt,
@@ -306,9 +308,7 @@ pub(super) fn immediate<R>(
         match *act {
             Commit(text) => host.commit_at(at, text),
             Blur => host.window_at(at, iced::window::Event::Unfocused),
-            HoldEnter => {
-                host.key_down_at(at, iced::keyboard::Key::Named(Named::Enter), Code::Enter)
-            }
+            HoldEnter => host.key_down_at(at, NamedKey(Named::Enter), Code::Enter),
             Resize(size) => {
                 host.resize(size);
                 false
@@ -322,7 +322,8 @@ pub(super) fn immediate<R>(
             Wheel => host.wheel_at(at, -1.0),
             Shift(true) => host.modifiers_at(at, IcedModifiers::SHIFT),
             Shift(false) => host.modifiers_at(at, IcedModifiers::empty()),
-            Act::Key(_, named, code) => host.key_at(at, iced::keyboard::Key::Named(named), code),
+            Act::Key(_, named, code) => host.key_at(at, NamedKey(named), code),
+            Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
             Disable | Act::Enable => host.app().disabled.replace(matches!(act, Disable)),
             Hide => host.app().gone.replace(true),
@@ -332,21 +333,14 @@ pub(super) fn immediate<R>(
     check(&mut host)
 }
 
-pub(super) fn published(
-    module: &str,
-    resolver: &MemResolver,
-    desk: impl Fn() -> Desk,
-    path: &str,
-    acts: &[Act],
-) -> [(String, Vec<UiEvent>); 2] {
-    let (kept, aim) = retained(resolver, desk(), path, acts, |ui, aim| {
+type Events = [(&'static str, Vec<UiEvent>); 2];
+
+fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Events {
+    let (kept, aim) = retained(resolver, desk.clone(), path, acts, |ui, aim| {
         (ui.app().published.clone(), aim)
     });
-    let rebuilt = immediate(resolver, desk(), aim, acts, |h| h.app().published.clone());
-    [
-        (format!("retained {module}"), kept),
-        (format!("immediate {module}"), rebuilt),
-    ]
+    let rebuilt = immediate(resolver, desk, aim, acts, |h| h.app().published.clone());
+    [("retained", kept), ("immediate", rebuilt)]
 }
 
 pub(super) fn rings(resolver: &MemResolver, path: &str, acts: &[Act]) -> [usize; 2] {
@@ -389,7 +383,7 @@ fn assert_wrote(host: &str, events: &[UiEvent], expected: &[f64]) {
 #[kithara::test]
 #[case::blur_clears_shift(|module| dial(module, ""), 0.5, None, &[Shift(true), Blur, Press, TURN, Release], &[0.6])]
 #[case::a_hidden_branch_releases_the_leaf_drag(|module| adaptive(module, KNOB, SPACER), 0.5, None, &[Press, HALF, WIDE, Release, Resize(WINDOW), HALF], &[0.55])]
-#[case::a_dial_that_turns_inert_lets_go_of_the_hand_and_the_keys(|module| row(module, 8.0, 10.0, PAIR), 0.5, None, &[Press, TURN, TURN, TURN, Travel(34.0, -42.0), Wheel, Release, UP], &[0.6, 0.7, 0.72])]
+#[case::a_dial_that_turns_inert_lets_go_of_the_hand_and_the_keys(|module| row(module, 8.0, 10.0, r#"Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), disabled: Model(id: "fixture.locked")), Knob(id: "beside", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#), 0.5, None, &[Press, TURN, TURN, TURN, Travel(34.0, -42.0), Wheel, Release, UP], &[0.6, 0.7, 0.72])]
 #[case::nested_knob_owns_the_wheel(|module| documents(module, &format!(r#"Row(id: "tempo", size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, write: Parameter(id: "fixture.dial"), children: [{KNOB}])"#)), 0.5, None, &[Wheel], &[0.52])]
 #[case::shift_during_drag(|m| dial(m, ""), 0.5, None, &[Press, TURN, Shift(true), TURN, Shift(false), TURN, Release], &[0.6, 0.625, 0.725])]
 #[case::held_shift(|m| dial(m, ""), 0.5, None, &[Shift(true), Press, TURN], &[0.525])]
@@ -406,13 +400,11 @@ fn dial_values(
     #[case] acts: &[Act],
     #[case] expected: &[f64],
 ) {
-    let desk = || Desk {
-        answer,
-        ..Desk::at(value)
-    };
     for module in MODULES {
-        for (host, events) in published(module, &build(module), desk, DIAL, acts) {
-            assert_wrote(&host, &events, expected);
+        let mut desk = Desk::at(value);
+        desk.answer = answer;
+        for (host, events) in published(&build(module), desk, DIAL, acts) {
+            assert_wrote(host, &events, expected);
         }
     }
 }
@@ -422,13 +414,11 @@ fn dial_values(
 #[case::in_a_popover(&format!(r#"Popover(id: "menu", open: Model(id: "fixture.front1"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: {SMALL})"#))]
 fn a_dial_learns_the_shift_that_was_down_before_it_answered(#[case] dial: &str) {
     for module in MODULES {
-        let children = format!(
-            r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1")), {dial}"#
-        );
+        let children = format!("{MASTER}, {dial}");
         let resolver = row(module, 8.0, 10.0, &children);
         let acts = shift_before(&resolver, DIAL);
-        for (host, events) in published(module, &resolver, || Desk::at(0.2), TAB, &acts) {
-            assert_wrote(&host, &events[1..], &[0.225]);
+        for (host, events) in published(&resolver, Desk::at(0.2), TAB, &acts) {
+            assert_wrote(host, &events[1..], &[0.225]);
         }
     }
 }
@@ -447,10 +437,9 @@ fn a_dial_of_another_page_learns_the_shift_that_was_down_before_it_stood() {
             &format!(r#"(schema: "kithara.module", version: 1, id: "{module}", chrome: Plain, root: Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 40.0, children: [ Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")), ]))"#),
         );
         let acts = shift_before(&resolver, "back/dial");
-        let events = retained(&resolver, Desk::at(0.2), TAB, &acts, |ui, _| {
-            ui.app().published.clone()
+        retained(&resolver, Desk::at(0.2), TAB, &acts, |ui, _| {
+            assert_wrote(module, &ui.app().published, &[0.225]);
         });
-        assert_wrote(module, &events, &[0.225]);
     }
 }
 
@@ -463,6 +452,7 @@ fn shift_before(resolver: &MemResolver, dial: &str) -> Vec<Act> {
 }
 
 #[kithara::test]
+#[case::blur(RESET_KNOB, &[Press, Release, HoldEnter, Blur, ENTER], 2)]
 #[case::double_click(RESET_KNOB, &[Press, Release, Press, Release], 1)]
 #[case::enter(RESET_KNOB, &[Press, Release, ENTER], 1)]
 #[case::space(RESET_KNOB, &[Press, Release, SPACE], 1)]
@@ -471,7 +461,12 @@ fn reset_commands(#[case] child: &str, #[case] acts: &[Act], #[case] count: usiz
     for module in MODULES {
         let pad = if child == RESET_KNOB { 40.0 } else { 10.0 };
         let doc = row(module, 0.0, pad, child);
-        for (host, events) in published(module, &doc, || Desk::at(0.2), DIAL, acts) {
+        let mut desk = Desk::at(0.2);
+        if matches!(acts, [.., Blur, _]) {
+            desk = Desk::mid();
+            assert_eq!(rings(&doc, DIAL, &acts[..acts.len() - 1]), [0; 2]);
+        }
+        for (host, events) in published(&doc, desk, DIAL, acts) {
             assert_eq!(events, vec![trigger("fixture.reset"); count], "{host}");
         }
     }
@@ -480,16 +475,13 @@ fn reset_commands(#[case] child: &str, #[case] acts: &[Act], #[case] count: usiz
 #[kithara::test]
 fn a_disabled_dial_writes_nothing() {
     let fields = r#"disabled: Model(id: "fixture.disabled"), reset: Command(id: "fixture.reset")"#;
-    let acts = [
-        Wheel, Press, TURN, Release, Press, Release, Press, Release, UP, ENTER,
-    ];
-    for disabled in [true, false] {
-        let desk = || Desk {
-            disabled: Cell::new(disabled),
-            ..Desk::mid()
-        };
-        for m in MODULES {
-            for (host, events) in published(m, &dial(m, fields), desk, DIAL, &acts) {
+    let turn = [Wheel, Press, TURN, Release];
+    let acts = [&turn[..], &CLICK, &CLICK, &[UP, ENTER]].concat();
+    for m in MODULES {
+        for disabled in [true, false] {
+            let desk = Desk::mid();
+            desk.disabled.set(disabled);
+            for (host, events) in published(&dial(m, fields), desk, DIAL, &acts) {
                 assert_eq!(events.is_empty(), disabled, "{host}: {events:?}");
             }
         }
@@ -497,30 +489,21 @@ fn a_disabled_dial_writes_nothing() {
 }
 
 #[kithara::test]
-#[case::click(&CLICK, 0)]
-#[case::key(&[Press, Release, UP], 1)]
-#[case::press_again(&[Press, Release, UP, Travel(0.0, 9.0), Press, Release], 0)]
-#[case::disabled(&[Press, Release, UP, Disable], 0)]
-fn keyboard_ring(#[case] acts: &[Act], #[case] expected: usize) {
+#[case::click(None, &CLICK, 0)]
+#[case::key(None, &[Press, Release, UP], 1)]
+#[case::press_again(None, &[Press, Release, UP, Travel(0.0, 9.0), Press, Release], 0)]
+#[case::disabled(None, &[Press, Release, UP, Disable], 0)]
+#[case::visible(Some("60.0"), &[Press, Release, UP], 1)]
+#[case::clipped(Some("45.0"), &[Press, Release, UP], 0)]
+fn keyboard_ring(#[case] height: Option<&str>, #[case] acts: &[Act], #[case] expected: usize) {
     for module in MODULES {
-        let doc = dial(module, r#"disabled: Model(id: "fixture.disabled")"#);
+        let doc = if let Some(window) = height {
+            let frame = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Scroll(id: "list", size: (w: Fill, h: Fixed({window})), child: Column(gap: 0.0, pad: 10.0, children: [ Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(40.0)), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")), ])), ])"#;
+            documents(module, &frame.replace("{window}", window))
+        } else {
+            dial(module, r#"disabled: Model(id: "fixture.disabled")"#)
+        };
         assert_eq!(rings(&doc, DIAL, acts), [expected; 2], "{module}");
-    }
-}
-
-#[kithara::test]
-#[case(60.0, 1)]
-#[case(45.0, 0)]
-fn clipped_ring(#[case] window: f32, #[case] expected: usize) {
-    for module in MODULES {
-        let resolver = documents(
-            module,
-            &format!(
-                r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Scroll(id: "list", size: (w: Fill, h: Fixed({window:?})), child: Column(gap: 0.0, pad: 10.0, children: [ Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(40.0)), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")), ])), ])"#
-            ),
-        );
-        let acts = [Press, Release, UP];
-        assert_eq!(rings(&resolver, DIAL, &acts), [expected; 2], "{module}");
     }
 }
 
@@ -608,20 +591,17 @@ fn resize_revokes_keyboard_input_to_the_hidden_branch() {
         aim
     });
     immediate(&resolver, Desk::mid(), aim, &CLICK, |host| {
-        assert!(host.key_at(aim, iced::keyboard::Key::Named(Named::Home), Code::Home));
+        assert!(host.key_at(aim, NamedKey(Named::Home), Code::Home));
         let count = host.app().published.len();
         host.resize((240, 200));
         for (key, code) in [(Named::End, Code::End), (Named::Enter, Code::Enter)] {
-            assert!(!host.key_at(aim, iced::keyboard::Key::Named(key), code));
+            assert!(!host.key_at(aim, NamedKey(key), code));
         }
         assert_eq!(host.app().published.len(), count);
     });
 }
 
 const WIDE_DIAL: &str = r#"Knob(id: "dial", disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#;
-const HEADER: &str = r#"Knob(id: "header", disabled: Model(id: "fixture.front1"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#;
-const UNBOUND_DIAL: &str =
-    r#"Knob(id: "dial", read: Model(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#;
 const UNBOUND_TAB: &str =
     r#"TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1"))"#;
 const UNBOUND_ROW: &str = r#"Row(id: "dial", write: Parameter(id: "fixture.dial"), children: [])"#;
@@ -629,8 +609,15 @@ const UNBOUND_MENU: &str = r#"Popover(id: "dial", open: Model(id: "fixture.front
 
 #[kithara::test]
 #[case::reset(adaptive("app-bar", RESET_KNOB, WIDE_DIAL), DIAL)]
-#[case::write(adaptive("app-bar", UNBOUND_DIAL, WIDE_DIAL), DIAL)]
-#[case::header(with_chrome("page", HEADER, "Full"), "demo/header")]
+#[case::write(
+    adaptive(
+        "app-bar",
+        r#"Knob(id: "dial", read: Model(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#,
+        WIDE_DIAL
+    ),
+    DIAL
+)]
+#[case::header(with_chrome("page", r#"Knob(id: "header", disabled: Model(id: "fixture.front1"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#, "Full"), "demo/header")]
 #[case::tab(adaptive("page", UNBOUND_TAB, RESET_KNOB), DIAL)]
 #[case::bar_tab(adaptive("app-bar", UNBOUND_TAB, RESET_KNOB), DIAL)]
 #[case::row(adaptive("page", UNBOUND_ROW, RESET_KNOB), DIAL)]
@@ -679,67 +666,34 @@ fn assert_conflicting_write(resolver: &MemResolver, expected: &str) {
     assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == expected));
 }
 
-#[kithara::test]
-fn blur_clears_held_keys_and_rings() {
-    let fields = r#"reset: Command(id: "fixture.reset")"#;
-    let acts = [Press, Release, HoldEnter, Blur];
-    for module in MODULES {
-        let doc = dial(module, fields);
-        assert_eq!(rings(&doc, DIAL, &acts), [0; 2]);
-        let keys = [&acts[..], &[ENTER]].concat();
-        for (host, events) in published(module, &doc, Desk::mid, DIAL, &keys) {
-            assert_eq!(events, vec![trigger("fixture.reset"); 2], "{host}");
-        }
-    }
-}
-
 const POSITIONS: &str = r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [ Placed(id: "a", at: (8.0,12.0), child: Knob(id: "off", style: Small, disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), ])"#;
 
 #[kithara::test]
-#[case(
-    "app-bar",
-    r#"Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad: 0.0, children: [ Row(id: "tempo", size: (w: Fixed(60.0), h: Fill), gap: 0.0, pad: 0.0, entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [ Spacer(id: "face", size: Some((w: Fill, h: Fill)))]),"#
-)]
-#[case(
-    "page",
-    r#"Row(id: "tempo", size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad: 0.0, entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [ Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill))),"#
-)]
+#[case::bar("app-bar", r#"Row(size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad: 0.0, children: [ Row(id: "tempo", size: (w: Fixed(60.0), h: Fill), gap: 0.0, pad: 0.0, entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [ Spacer(id: "face", size: Some((w: Fill, h: Fill)))]),"#)]
+#[case::page("page", r#"Row(id: "tempo", size: (w: Fill, h: Fixed(48.0)), gap: 0.0, pad: 0.0, entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [ Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill))),"#)]
 fn knob_cancels_the_previous_entry(#[case] module: &str, #[case] row: &str) {
-    let root = format!(
-        r#"{row} Knob(id: "dial", style: Small, disabled: Model(id: "fixture.locked"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))])"#
-    );
-    let resolver = documents(module, &root);
+    let knob = SMALL.replace("style:", r#"disabled: Model(id: "fixture.locked"), style:"#);
+    let resolver = documents(module, &format!("{row} {knob}])"));
     let start = [Press, Release, Press, Release, Commit("128")];
-    let turn = [Travel(44.0, 0.0), Press, Release, END, ENTER];
-    for (tail, expected) in [
-        (&[ENTER][..], 128.0),
-        (&[Press, Release, ENTER], 128.0),
-        (&turn, 1.0),
-    ] {
+    let left = [Travel(44.0, 0.0), Press, Release, END, ENTER];
+    let right = [Travel(44.0, 0.0), Act::Secondary, Act::RightUp, END, ENTER];
+    let edits = [(&[ENTER][..], 128.0), (&[Press, Release, ENTER][..], 128.0)];
+    for (tail, expected) in edits
+        .into_iter()
+        .chain([(&left[..], 1.0), (&right[..], 1.0)])
+    {
         let acts = [&start[..], tail].concat();
-        for (host, events) in published(module, &resolver, Desk::mid, "demo/face", &acts) {
-            assert_wrote(&host, &events, &[expected]);
+        for (host, events) in published(&resolver, Desk::mid(), "demo/face", &acts) {
+            assert_wrote(host, &events, &[expected]);
         }
     }
-    let aim = retained(&resolver, Desk::mid(), "demo/face", &[], |_, at| at);
-    immediate(&resolver, Desk::mid(), aim, &start, |host| {
-        let at = from(aim, 44.0, 0.0);
-        for event in [ButtonPressed(Right), ButtonReleased(Right)] {
-            host.play(at.into(), &iced::Event::Mouse(event));
-        }
-        for (key, code) in [(Named::End, Code::End), (Named::Enter, Code::Enter)] {
-            host.key_at(at, iced::keyboard::Key::Named(key), code);
-        }
-        assert_wrote("secondary", &host.app().published, &[1.0]);
-    });
 }
 
 const SPAN: &str = r#"Range(id: "span", size: (w: Fixed(100.0), h: Fixed(24.0)), read: Model(id: "fixture.range"), write: Parameter(id: "fixture.range"))"#;
 
 fn stage(children: &str) -> MemResolver {
-    let root =
-        format!(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{children}])"#);
-    documents("page", &root)
+    let layer = r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{children}])"#;
+    documents("page", &layer.replace("{children}", children))
 }
 
 const SMALL: &str = r#"Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
@@ -787,7 +741,7 @@ fn swappable_range() -> MemResolver {
 #[case::removed(swappable_range(), &[GRAB, Press, Disable, Travel(10.0, 0.0), Release], &[0.2])]
 #[case::resized(adaptive("app-bar", SPAN, SPACER), &[GRAB, Press, WIDE, Release, Resize(WINDOW), Travel(10.0, 0.0)], &[0.2])]
 fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f64]) {
-    for (host, events) in published("range", &doc, Desk::mid, "demo/span", acts) {
+    for (host, events) in published(&doc, Desk::mid(), "demo/span", acts) {
         assert_eq!(events.len(), lows.len(), "{host}: {events:?}");
         for (event, low) in events.iter().zip(lows) {
             assert!(range(Some(event), *low, 0.8), "{host}: {events:?}");
@@ -810,22 +764,19 @@ fn popover_releases_anchor_focus(#[case] inside: bool, #[case] spacer: bool) {
     for module in MODULES {
         let resolver = row(module, 0.0, 10.0, &menu);
         let keys = [Press, Release, END, HOME];
-        for (host, events) in published(module, &resolver, Desk::mid, DIAL, &keys) {
-            assert_wrote(&host, &events, &[1.0]);
+        for (host, events) in published(&resolver, Desk::mid(), DIAL, &keys) {
+            assert_wrote(host, &events, &[1.0]);
         }
         let start = &keys[..3];
         let to = retained(&resolver, Desk::mid(), DIAL, start, |ui, at| {
             ui.frame(Duration::ZERO);
             let face = centre(ui.rect_of("demo/face").expect("open popover"));
-            if inside {
-                toward(at, face)
-            } else {
-                Travel(75.0, 0.0)
-            }
+            toward(at, face)
         });
-        let acts = [start, &[to, Press, Release, HOME]].concat();
-        for (host, events) in published(module, &resolver, Desk::mid, DIAL, &acts) {
-            assert_wrote(&host, &events[..1], &[1.0]);
+        let travel = if inside { to } else { Travel(75.0, 0.0) };
+        let acts = [start, &[travel, Press, Release, HOME]].concat();
+        for (host, events) in published(&resolver, Desk::mid(), DIAL, &acts) {
+            assert_wrote(host, &events[..1], &[1.0]);
             let expected = inside.then(|| trigger("fixture.show1"));
             assert_eq!(&events[1..], expected.as_slice(), "{host}");
         }
@@ -840,7 +791,7 @@ fn stage_keeps_range_handles_draggable(#[case] layer: &str) {
     for (side, low, high) in [(-1.0_f32, 0.3, 0.8), (1.0, 0.2, 0.7)] {
         let across = |dx: f32| Travel(side * dx, 0.0);
         let acts = [across(30.0), Press, across(-10.0), Release];
-        for (host, events) in published("page", &resolver, Desk::mid, "demo/span", &acts) {
+        for (host, events) in published(&resolver, Desk::mid(), "demo/span", &acts) {
             assert!(!events.contains(&trigger("fixture.show0")), "{host}");
             assert!(range(events.last(), low, high), "{host}: {events:?}");
         }
@@ -852,8 +803,8 @@ fn header_takes_focus_from_the_knob() {
     let resolver = with_chrome("page", KNOB, "Full");
     let up = retained(&resolver, Desk::mid(), DIAL, &[], |_, at| at.y - 10.0);
     let acts = [Press, Release, HOME, Travel(0.0, up), Press, Release, END];
-    for (host, events) in published("page", &resolver, Desk::mid, DIAL, &acts) {
-        assert_wrote(&host, &events, &[0.0]);
+    for (host, events) in published(&resolver, Desk::mid(), DIAL, &acts) {
+        assert_wrote(host, &events, &[0.0]);
     }
 }
 
@@ -891,12 +842,10 @@ const SPACED: &str = r#"Spacer(id: "void", size: Some((w: Fixed(0.0), h: Fixed(2
 #[case(false)]
 fn absent_tab_cannot_activate(#[case] absent: bool) {
     let resolver = documents("page", super::rail::RAIL);
-    let desk = || Desk {
-        gone: Cell::new(absent),
-        ..Desk::mid()
-    };
+    let desk = Desk::mid();
+    desk.gone.set(absent);
     let acts = [Press, Release, Hide, ENTER, Press, Release];
-    for (host, events) in published("page", &resolver, desk, "demo/tab2", &acts) {
+    for (host, events) in published(&resolver, desk, "demo/tab2", &acts) {
         let expected = (!absent).then(|| trigger("fixture.show2"));
         assert_eq!(events, expected.as_slice(), "{host}");
     }
@@ -904,10 +853,6 @@ fn absent_tab_cannot_activate(#[case] absent: bool) {
 
 const HALF: Act = Travel(0.0, 7.0);
 const OFF: &str = r#"Knob(id: "dial", disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
-const SWITCH: &str = r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Fixed(60.0))), base: Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))]), steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")))])"#;
-const PLACED: &str = r#"Placed(id: "a", at: (8.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: TabLarge(id: "tab", side: Left, label: "Mix", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1")))"#;
-const REVEAL: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fixed(42.0)), pad: 0.0, gap: 0.0, children: [ Reveal(from: 100.0, child: Pressable(id: "switch", press: Command(id: "fixture.show1"), button: (name: "Switch"), child: Row(pad: 0.0, gap: 0.0, children: [ Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0)))), ]))), ])"#;
-const PAIR: &str = r#"Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), disabled: Model(id: "fixture.locked")), Knob(id: "beside", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
 
 const VOID_STAGE: &str = r#"Placed(id: "a", at: (8.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: Knob(id: "other", style: Small, read: Model(id: "fixture.gain"), write: Parameter(id: "fixture.gain"))), Spacer(id: "void", size: Some((w: Fixed(0.0), h: Fixed(26.0))))"#;
 const HIDDEN_MENU: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [Reveal(from: 400.0, child: Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: Spacer(id: "face"))), {dial}])"#;
@@ -916,8 +861,9 @@ const MODAL_ENTRY: &str = r#"Row(id: "tempo", size: (w: Fill, h: Fixed(48.0)), e
 const ENTRY: &str = r#"Row(id: "tempo", size: (w: Fill, h: Fill), entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [Spacer(id: "field", size: Some((w: Fill, h: Fill)))])"#;
 
 fn modal(child: &str) -> MemResolver {
-    let face = r#"Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill)))"#;
-    documents("page", &MODAL_ENTRY.replace(face, child))
+    const FACE: &str = r#"Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill)))"#;
+
+    documents("page", &MODAL_ENTRY.replace(FACE, child))
 }
 
 const INACTIVE: &str = r#"Popover(id: "menu", open: Model(id: "fixture.disabled"), align: Start, anchor: Spacer(id: "anchor"), content: Spacer(id: "content"))"#;
@@ -925,54 +871,84 @@ const INACTIVE: &str = r#"Popover(id: "menu", open: Model(id: "fixture.disabled"
 const GRIP: &str = r#"Placed(id: "grip", at: (0.0, 0.0), read: Model(id: "fixture.at"), write: Parameter(id: "fixture.at"), child: Spacer(id: "box", size: Some((w: Fixed(26.0), h: Fixed(26.0)))))"#;
 const TABS: &str = r#"Segmented(id: "tabs", items: ["A", "B"], read: Model(id: "fixture.gain"))"#;
 
+fn step_events() -> [UiEvent; 2] {
+    let step = write("fixture.dial", WriteValue::Step(3.5));
+    [trigger("fixture.show0"), step]
+}
+
+const REVEALED_MODAL: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [{dial}, Reveal(from: 180.0, child: Modal(id: "settings", open: Model(id: "fixture.front0"), close: Command(id: "fixture.show1"), content: Spacer(id: "body", size: Some((w: Fixed(50.0), h: Fixed(40.0))))))])"#;
+const SWITCHES: &str = r#"Pressable(id: "a", press: Command(id: "fixture.show0"), double: Command(id: "fixture.reset"), child: Spacer(id: "first", size: Some((w: Fixed(26.0), h: Fixed(26.0))))), {shield}"#;
+
 #[kithara::test]
-#[case::modal_drag("page", modal(SMALL), DIAL, &[Press, Disable, Release, Act::Enable, TURN], &[])]
-#[case::modal_move("page", modal(SMALL), DIAL, &[Press, Disable, TURN, Release, Act::Enable], &[])]
-#[case::modal_step_move("page", documents("page", MODAL_ENTRY), "demo/face", &[Press, Disable, TURN, Release, Act::Enable], &[])]
-#[case::modal_step("page", documents("page", MODAL_ENTRY), "demo/face", &[Press, Disable, Release, Act::Enable, TURN], &[])]
-#[case::adaptive_focus("page", adaptive("page", SMALL, INACTIVE), DIAL, &[Press, Release, Disable, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::adaptive_draft("page", adaptive("page", &ENTRY.replacen("h: Fill", "h: Fixed(48.0)", 1), INACTIVE), "demo/field", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER], &[write("fixture.dial", WriteValue::Scalar(128.0))])]
-#[case::native_shield("page", stage(&format!("{}, {SHIELD}", ENTRY.replace("fixture.dial", "fixture.gain"))), "demo/face", &[Wheel], &[])]
-#[case::blur_drag("page", dial("page", ""), DIAL, &[Press, Blur, TURN], &[])]
-#[case::segments("page", stage(&format!("{SMALL}, {TABS}")), DIAL, &[Wheel], &[])]
-#[case::secondary_drag("page", stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Act::Secondary, TURN], &[])]
-#[case::placed_drag("page", stage(&format!("{SMALL}, {GRIP}")), DIAL, &[Press, Travel(5.0, -6.0), Release], &[0; 2].map(|_| write("fixture.at", WriteValue::Point(Pt { x: 5.0, y: 6.0 }))))]
-#[case::hidden_editor("page", documents("page", &HIDDEN_MENU.replace("fixture.front0", "fixture.disabled").replace("{dial}", ENTRY)), "demo/field", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER], &[write("fixture.dial", WriteValue::Scalar(128.0))])]
-#[case::hidden_open("page", documents("page", &HIDDEN_MENU.replace("{dial}", SMALL).replace("fixture.front0", "fixture.disabled")), DIAL, &[Press, Release, Disable, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::void_stage_first("page", stage(VOID_STAGE), DIAL, &[Wheel], &[write("fixture.dial", WriteValue::Scalar(f64::from(0.52_f32)))])]
-#[case::void_stage_second("page", stage(VOID_STAGE), "demo/other", &[Wheel], &[write("fixture.gain", WriteValue::Scalar(f64::from(0.52_f32)))])]
-#[case::foreground_wheel("page", stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Wheel], &[])]
-#[case::hidden_menu("page", documents("page", &HIDDEN_MENU.replace("{dial}", SMALL)), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::modal_entry("page", documents("page", MODAL_ENTRY), "demo/face", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER, ESC], &[trigger("fixture.show1")])]
-#[case::covered_page("page", documents("page", &COVERED.replace("{dial}", SMALL)), DIAL, &[Wheel], &[write("fixture.gain", WriteValue::Step(1.0))])]
-#[case::covered_app_bar("app-bar", documents("app-bar", &COVERED.replace("{dial}", SMALL)), DIAL, &[Wheel], &[write("fixture.gain", WriteValue::Step(1.0))])]
-#[case::padding_page("page", documents("page", &PADDING.replace("{dial}", SMALL)), DIAL, &[Press, Release, GRAB, Press, TURN, Release, END], &[write("fixture.gain", WriteValue::Step(3.5))])]
-#[case::padding_app_bar("app-bar", documents("app-bar", &PADDING.replace("{dial}", SMALL)), DIAL, &[Press, Release, GRAB, Press, TURN, Release, END], &[write("fixture.gain", WriteValue::Step(3.5))])]
-#[case::leaf_page("page", row("page", 0.0, 10.0, BUTTON), TAB, &[Press, Release, ENTER], &[trigger("fixture.show1")])]
-#[case::leaf_bar("app-bar", row("app-bar", 0.0, 10.0, BUTTON), TAB, &[Press, Release, ENTER], &[trigger("fixture.show1")])]
-#[case::stage_disabled("app-bar", documents("app-bar", POSITIONS), "demo/off", &[Press, Release, END], &[])]
-#[case::stage_enabled("app-bar", documents("app-bar", POSITIONS), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::zero_width_first("page", layer("Row", &SPACED.replace("{SMALL}", SMALL)), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::zero_width_second("page", layer("Row", &SPACED.replace("{SMALL}", SMALL)), "demo/b", &[Press, Release, END], &[write("fixture.gain", WriteValue::Scalar(1.0))])]
-#[case::foreground_button("page", stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Press, Release, END], &[trigger("fixture.show1")])]
-#[case::foreground_knob("page", stage(&format!("{SHIELD}, {SMALL}")), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
-#[case::preset_row("page", layer("Row", PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
-#[case::preset_column("page", layer("Column", PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
-#[case::preset_stage("page", stage(PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
-#[case::resize_does_not_transfer_tab_focus_to_a_knob("app-bar", documents("app-bar", SWITCH), DIAL, &[Press, Release, WIDE, END], &[trigger("fixture.show1")])]
-#[case::stage_moves_focus_to_the_pressed_tab("page", stage(PLACED), DIAL, &[Press, Release, Travel(56.0, 0.0), Press, Release, END], &[trigger("fixture.show1")])]
-#[case::a_nested_knob_consumes_its_reset_press("page", row("page", 0.0, 10.0, &format!(r#"Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {RESET_KNOB})"#)), DIAL, &[Press, Release, Press, Release], &[trigger("fixture.reset")])]
-#[case::a_hidden_reveal_button_loses_keyboard_focus("app-bar", documents("app-bar", REVEAL), "demo/face", &[Press, Release, ENTER, Resize((80, 200)), ENTER, SPACE], &[trigger("fixture.show1"), trigger("fixture.show1")])]
-#[case::a_disabled_branch_rejects_input_for_a_shared_id("app-bar", adaptive("app-bar", KNOB, OFF), DIAL, &[Press, Release, WIDE, END, Press, HALF, Release], &[])]
-#[case::missing_value_revokes_input("page", dial("page", ""), DIAL, &[Press, Release, Hide, END, Wheel], &[])]
+#[case::step_plain_page(step_surface("page", None, false), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_plain_bar(step_surface("app-bar", None, false), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_disabled_page(step_surface("page", Some("fixture.front0"), false), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_disabled_bar(step_surface("app-bar", Some("fixture.front0"), false), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_enabled_bar(step_surface("app-bar", Some("fixture.front1"), false), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_knob_page(step_surface("page", None, true), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::step_knob_bar(step_surface("app-bar", None, true), "demo/face", &[Press, TURN, Release], &step_events())]
+#[case::replacement(entry_rows(r#"Optional(id: "slot", hidden: Model(id: "fixture.disabled"), child: {field}), {next}"#), "demo/firstFace", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER], &[])]
+#[case::outside(entry_rows(r#"Pressable(id: "pick", press: Command(id: "fixture.show1"), child: Spacer(id: "box", size: Some((w: Fixed(50.0), h: Fixed(40.0))))), {field}"#), "demo/firstFace", &[Press, Release, Press, Release, Commit("128"), Travel(-50.0,0.0), Press, Release, ENTER], &[trigger("fixture.show1")])]
+#[case::nested_tab(nested_tab("{tab}"), TAB, &CLICK, &[trigger("fixture.show1")])]
+#[case::nested_stage_tab(nested_tab(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#), TAB, &CLICK, &[trigger("fixture.show1")])]
+#[case::nested_include_tab(nested_tab(r#"Include(id: "bar", source: "bar.kmodule.ron")"#), "demo/bar/tab", &CLICK, &[trigger("fixture.show1")])]
+#[case::stage_scroll(documents("page", r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Spacer(id: "back", size: Some((w: Fill, h: Fill))), Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Pressable(id: "upper", press: Command(id: "fixture.show0"), child: Spacer(id: "top", size: Some((w: Fill, h: Fixed(80.0))))), Pressable(id: "lower", press: Command(id: "fixture.show1"), child: Spacer(id: "bottom", size: Some((w: Fill, h: Fixed(80.0)))))])]))])"#), "demo/top", &[Wheel, Travel(0.0, 0.5), Press, Release, Travel(0.0, -1.0), Press, Release], &[trigger("fixture.show0"), trigger("fixture.show1")])]
+#[case::modal_resize(documents("page", &REVEALED_MODAL.replace("{dial}", SMALL)), DIAL, &[Press, WIDE, Resize((241, 200)), TURN, Release], &[])]
+#[case::shield_release(stage(&format!("{}, {SHIELD}", ENTRY.replace("fixture.dial", "fixture.gain"))), "demo/face", &[Travel(40.0, 0.0), Press, Travel(-40.0, 0.0), Release, Travel(40.0, -14.0)], &[])]
+#[case::double_release(row("app-bar", 0.0, 0.0, &SWITCHES.replace("{shield}", SHIELD)), "demo/first", &[Press, Release, Press, Travel(26.0, 0.0), Release], &[trigger("fixture.show0"), trigger("fixture.show0"), trigger("fixture.reset")])]
+#[case::double_blank(row("app-bar", 0.0, 0.0, &SWITCHES.replace("{shield}", SHIELD)), "demo/first", &[Press, Release, Press, Travel(26.0, 0.0), Release, Travel(40.0, 0.0), Press, Release], &[trigger("fixture.show0"), trigger("fixture.show0"), trigger("fixture.reset")])]
+#[case::modal_drag(modal(SMALL), DIAL, &[Press, Disable, Release, Act::Enable, TURN], &[])]
+#[case::modal_move(modal(SMALL), DIAL, &[Press, Disable, TURN, Release, Act::Enable], &[])]
+#[case::modal_step_move(documents("page", MODAL_ENTRY), "demo/face", &[Press, Disable, TURN, Release, Act::Enable], &[])]
+#[case::modal_step(documents("page", MODAL_ENTRY), "demo/face", &[Press, Disable, Release, Act::Enable, TURN], &[])]
+#[case::adaptive_focus(adaptive("page", SMALL, INACTIVE), DIAL, &[Press, Release, Disable, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::adaptive_draft(adaptive("page", &ENTRY.replacen("h: Fill", "h: Fixed(48.0)", 1), INACTIVE), "demo/field", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER], &[write("fixture.dial", WriteValue::Scalar(128.0))])]
+#[case::native_disabled(stage(&format!("{}, {OFF}", ENTRY.replace("fixture.dial", "fixture.gain"))), DIAL, &[Wheel], &[])]
+#[case::native_segments(stage(&format!("{}, {TABS}", ENTRY.replace("fixture.dial", "fixture.gain"))), "demo/tabs", &[Wheel], &[])]
+#[case::native_shield(stage(&format!("{}, {SHIELD}", ENTRY.replace("fixture.dial", "fixture.gain"))), "demo/face", &[Wheel], &[])]
+#[case::blur_drag(dial("page", ""), DIAL, &[Press, Blur, TURN], &[])]
+#[case::segments(stage(&format!("{SMALL}, {TABS}")), DIAL, &[Wheel], &[])]
+#[case::secondary_drag(stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Act::Secondary, TURN], &[])]
+#[case::placed_drag(stage(&format!("{SMALL}, {GRIP}")), DIAL, &[Press, Travel(5.0, -6.0), Release], &[0; 2].map(|_| write("fixture.at", WriteValue::Point(Pt { x: 5.0, y: 6.0 }))))]
+#[case::hidden_editor(documents("page", &HIDDEN_MENU.replace("fixture.front0", "fixture.disabled").replace("{dial}", ENTRY)), "demo/field", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER], &[write("fixture.dial", WriteValue::Scalar(128.0))])]
+#[case::hidden_open(documents("page", &HIDDEN_MENU.replace("{dial}", SMALL).replace("fixture.front0", "fixture.disabled")), DIAL, &[Press, Release, Disable, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::void_stage_first(stage(VOID_STAGE), DIAL, &[Wheel], &[write("fixture.dial", WriteValue::Scalar(f64::from(0.52_f32)))])]
+#[case::void_stage_second(stage(VOID_STAGE), "demo/other", &[Wheel], &[write("fixture.gain", WriteValue::Scalar(f64::from(0.52_f32)))])]
+#[case::foreground_wheel(stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Wheel], &[])]
+#[case::hidden_menu(documents("page", &HIDDEN_MENU.replace("{dial}", SMALL)), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::modal_entry(documents("page", MODAL_ENTRY), "demo/face", &[Press, Release, Press, Release, Commit("128"), Disable, ENTER, ESC], &[trigger("fixture.show1")])]
+#[case::covered_page(documents("page", &COVERED.replace("{dial}", SMALL)), DIAL, &[Wheel], &[write("fixture.gain", WriteValue::Step(1.0))])]
+#[case::covered_app_bar(documents("app-bar", &COVERED.replace("{dial}", SMALL)), DIAL, &[Wheel], &[write("fixture.gain", WriteValue::Step(1.0))])]
+#[case::padding_page(documents("page", &PADDING.replace("{dial}", SMALL)), DIAL, &[Press, Release, GRAB, Press, TURN, Release, END], &[write("fixture.gain", WriteValue::Step(3.5))])]
+#[case::padding_app_bar(documents("app-bar", &PADDING.replace("{dial}", SMALL)), DIAL, &[Press, Release, GRAB, Press, TURN, Release, END], &[write("fixture.gain", WriteValue::Step(3.5))])]
+#[case::leaf_page(row("page", 0.0, 10.0, BUTTON), TAB, &[Press, Release, ENTER], &[trigger("fixture.show1")])]
+#[case::leaf_bar(row("app-bar", 0.0, 10.0, BUTTON), TAB, &[Press, Release, ENTER], &[trigger("fixture.show1")])]
+#[case::stage_disabled(documents("app-bar", POSITIONS), "demo/off", &[Press, Release, END], &[])]
+#[case::stage_enabled(documents("app-bar", POSITIONS), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::zero_width_first(layer("Row", &SPACED.replace("{SMALL}", SMALL)), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::zero_width_second(layer("Row", &SPACED.replace("{SMALL}", SMALL)), "demo/b", &[Press, Release, END], &[write("fixture.gain", WriteValue::Scalar(1.0))])]
+#[case::foreground_button(stage(&format!("{SMALL}, {SHIELD}")), DIAL, &[Press, Release, END], &[trigger("fixture.show1")])]
+#[case::foreground_knob(stage(&format!("{SHIELD}, {SMALL}")), DIAL, &[Press, Release, END], &[write("fixture.dial", WriteValue::Scalar(1.0))])]
+#[case::preset_row(layer("Row", PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
+#[case::preset_column(layer("Column", PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
+#[case::preset_stage(stage(PICK), DIAL, &[Travel(24.0, 0.0), Press, Release], &[write("ui.preset", WriteValue::Text(builtin::PLAYER_PRESET.into()))])]
+#[case::resize_does_not_transfer_tab_focus_to_a_knob(documents("app-bar", r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Fixed(60.0))), base: Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))]), steps: [(from: 180.0, node: Knob(id: "dial", read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")))])"#), DIAL, &[Press, Release, WIDE, END], &[trigger("fixture.show1")])]
+#[case::stage_moves_focus_to_the_pressed_tab(stage(r#"Placed(id: "a", at: (8.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: TabLarge(id: "tab", side: Left, label: "Mix", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1")))"#), DIAL, &[Press, Release, Travel(56.0, 0.0), Press, Release, END], &[trigger("fixture.show1")])]
+#[case::a_nested_knob_consumes_its_reset_press(row("page", 0.0, 10.0, &format!(r#"Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {RESET_KNOB})"#)), DIAL, &[Press, Release, Press, Release], &[trigger("fixture.reset")])]
+#[case::a_hidden_reveal_button_loses_keyboard_focus(documents("app-bar", r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fixed(42.0)), pad: 0.0, gap: 0.0, children: [ Reveal(from: 100.0, child: Pressable(id: "switch", press: Command(id: "fixture.show1"), button: (name: "Switch"), child: Row(pad: 0.0, gap: 0.0, children: [ Spacer(id: "face", size: Some((w: Fixed(40.0), h: Fixed(18.0)))), ]))), ])"#), "demo/face", &[Press, Release, ENTER, Resize((80, 200)), ENTER, SPACE], &[trigger("fixture.show1"), trigger("fixture.show1")])]
+#[case::a_disabled_branch_rejects_input_for_a_shared_id(adaptive("app-bar", KNOB, OFF), DIAL, &[Press, Release, WIDE, END, Press, HALF, Release], &[])]
+#[case::missing_value_revokes_input(dial("page", ""), DIAL, &[Press, Release, Hide, END, Wheel], &[])]
 fn activation(
-    #[case] module: &str,
     #[case] doc: MemResolver,
     #[case] path: &str,
     #[case] acts: &[Act],
     #[case] expected: &[UiEvent],
 ) {
-    for (host, events) in published(module, &doc, Desk::mid, path, acts) {
-        assert_eq!(events, expected, "{host}");
-    }
+    check(&doc, path, acts, expected);
+}
+
+pub(super) fn check(doc: &MemResolver, path: &str, acts: &[Act], expected: &[UiEvent]) {
+    let [(_, kept), (_, rebuilt)] = published(doc, Desk::mid(), path, acts);
+    assert_eq!(rebuilt, expected, "immediate");
+    assert_eq!(kept, rebuilt, "retained");
 }

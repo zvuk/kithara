@@ -114,8 +114,11 @@ impl Component for ActivationComponent {
             PointerPhase::Up | PointerPhase::DoubleClick if std::mem::take(&mut self.double) => {
                 Outcome::set(EngineEvent::DoubleActivate)
             }
-            PointerPhase::Cancel
-            | PointerPhase::Up
+            PointerPhase::Cancel => {
+                self.cancel_pointer();
+                Outcome::IGNORED
+            }
+            PointerPhase::Up
             | PointerPhase::DoubleClick
             | PointerPhase::Leave
             | PointerPhase::LongPress

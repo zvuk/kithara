@@ -463,6 +463,10 @@ impl<Action> MasonryNode<Action> {
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
     ) {
+        self.widget.widget.engine_target |= !matches!(
+            plan,
+            HostedControlPlan::Native { .. } | HostedControlPlan::Crossing { .. }
+        );
         let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
         if let HostedControlPlan::Activation { path, .. } = &target.plan {
@@ -734,13 +738,7 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn stage(size: Option<SizeSpec>, children: Vec<StageChild<Self>>) -> Self {
         let (sized, nodes) = children
             .into_iter()
-            .enumerate()
-            .map(|(index, (block, floats, mut node))| {
-                for target in &mut node.registrations.engine_targets {
-                    target.item.shields |= index > 0;
-                }
-                ((block, floats, node.natural.clone()), node)
-            })
+            .map(|(block, floats, node)| ((block, floats, node.natural.clone()), node))
             .unzip();
         let size = Rc::new(StageSize::new(size, sized));
         Self::document(

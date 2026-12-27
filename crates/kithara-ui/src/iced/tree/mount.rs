@@ -1,4 +1,4 @@
-use iced::{alignment::Horizontal, widget::Space};
+use iced::{alignment::Horizontal, mouse::Interaction, widget, widget::Space};
 
 use super::{
     geometry::Rendered,
@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     draw::Transform,
-    hosts::controls::{Draws, Reading},
+    hosts::controls::{Draws, Grip, Reading},
     iced::{
         controls::{Gesture, Paint},
         immediate::{Custom, MiniWave, Text},
@@ -48,6 +48,7 @@ pub(crate) struct Cx<'a, 'ctx, 'value> {
     pub(super) scope: &'a str,
     pub(super) ctx: Ctx<'a, 'ctx>,
     pub(super) owner: InputOwner,
+    pub(super) takes_focus: bool,
     pub(super) value: Option<&'value ReadValue<'ctx>>,
     /// Every enclosing object's pose, folded into the box this control paints
     /// into. Identity for a control no object wraps.
@@ -223,8 +224,12 @@ where
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
             .map_or_else(Paint::view, Gesture::view)
-    } else {
+    } else if !cx.takes_focus && matches!(grip, Grip::None) {
         paint.view()
+    } else {
+        widget::mouse_area(paint.view())
+            .interaction(Interaction::Idle)
+            .into()
     };
     Rendered::leading(element)
 }

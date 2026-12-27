@@ -409,12 +409,17 @@ fn segmented_publishes_the_uniform_cell_index_on_press() {
 }
 
 #[kithara::test]
-fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
+#[case(false)]
+#[case(true)]
+fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index(#[case] blocked: bool) {
     let mut engine = Engine::default();
     let path = "library/tracks";
     let target_path = "library/tracks/rows";
     let now = Instant::now();
-    engine.reconcile([Descriptor::item(target_path.to_owned(), path.to_owned(), 4)]);
+    engine.reconcile([
+        Descriptor::item(target_path.to_owned(), path.to_owned(), 4),
+        Descriptor::pressable("button".into(), Presses::default()),
+    ]);
 
     assert_eq!(
         engine
@@ -454,12 +459,13 @@ fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
     );
     assert!(!engine.captures_pointer());
 
+    let mut targets = vec![target(target_path, 200.0, 200.0)];
+    if blocked {
+        targets.push(target("button", 10.0, 10.0));
+        Target::layer(&mut targets[1..]);
+    }
     let dropped = engine
-        .handle(
-            pointer_input(PointerPhase::Up, None),
-            &[target(target_path, 200.0, 200.0)],
-            now,
-        )
+        .handle(pointer_input(PointerPhase::Up, None), &targets, now)
         .expect("the row watcher must publish after its hit leaves view");
     assert_eq!(
         dropped.outcome,

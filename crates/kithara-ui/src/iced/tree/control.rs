@@ -45,6 +45,7 @@ pub(super) fn render_control<'a>(
     let path = ctx.ui.resolve(path);
     let cx = Cx {
         owner: placed.owner,
+        takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path,
         ctx,
