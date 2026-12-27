@@ -4,7 +4,9 @@ use kithara_ui::{
     source::MemResolver,
 };
 
-use super::dial::{Act, CLICK, Desk, ENTER, MODULES, SPACE, documents, published, retained, rings};
+use super::dial::{
+    Act, CLICK, Desk, ENTER, MODULES, SPACE, documents, published, retained, rings, row,
+};
 
 const RAIL: &str = r#"Row(size: (w: Fill, h: Fixed(82.0)), gap: 0.0, pad: 0.0, children: [
     Row(id: "rail", size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, background: BgFooter, children: [
@@ -29,11 +31,9 @@ fn show(tab: usize) -> UiEvent {
 }
 
 fn nested(module: &str, child: &str) -> MemResolver {
-    let root = format!(
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
-        Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {child})])"#
-    );
-    documents(module, &root)
+    let switch =
+        format!(r#"Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {child})"#);
+    row(module, 0.0, 10.0, &switch)
 }
 
 #[kithara::test]
@@ -99,13 +99,24 @@ fn keys_press_a_button_and_no_other_target() {
 }
 
 #[kithara::test]
-#[case("{tab}")]
-#[case(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#)]
-fn a_nested_rail_tab_consumes_the_press(#[case] layer: &str) {
+#[case("{tab}", "demo/tab")]
+#[case(
+    r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#,
+    "demo/tab"
+)]
+#[case(r#"Include(id: "bar", source: "bar.kmodule.ron")"#, "demo/bar/tab")]
+fn a_nested_rail_tab_consumes_the_press(#[case] layer: &str, #[case] path: &str) {
     let tab = r#"TabLarge(id: "tab", side: Left, label: "MASTER",
                 read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
-    let resolver = nested("page", &layer.replace("{tab}", tab));
-    for (host, events) in published("page", &resolver, || Desk::at(0.5), "demo/tab", &CLICK) {
+    let mut resolver = nested("page", &layer.replace("{tab}", tab));
+    resolver.insert(
+        "bar.kmodule.ron",
+        &format!(
+            r#"(schema: "kithara.module", version: 1, id: "app-bar", chrome: Plain,
+        root: Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [{tab}]))"#
+        ),
+    );
+    for (host, events) in published("page", &resolver, || Desk::at(0.5), path, &CLICK) {
         assert_eq!(events, [show(1)], "{host}");
     }
 }
@@ -114,13 +125,9 @@ fn a_nested_rail_tab_consumes_the_press(#[case] layer: &str) {
 #[case("page")]
 #[case("app-bar")]
 fn nested_leaf_consumes_the_press(#[case] module: &str) {
-    let resolver = documents(
-        module,
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
-        Pressable(id: "switch", press: Command(id: "fixture.show0"),
-            button: (name: "Switch"), child: Button(id: "tab", label: "Tab", write: Command(id: "fixture.show1"))),
-    ])"#,
-    );
+    let switch = r#"Pressable(id: "switch", press: Command(id: "fixture.show0"),
+        button: (name: "Switch"), child: Button(id: "tab", label: "Tab", write: Command(id: "fixture.show1")))"#;
+    let resolver = row(module, 0.0, 10.0, switch);
     let acts = [Act::Press, Act::Release, ENTER];
     for (host, events) in published(module, &resolver, || Desk::at(0.5), "demo/tab", &acts) {
         assert_eq!(events, [show(1)], "{host}");
@@ -162,15 +169,10 @@ fn nested_step_surface_consumes_the_drag(
     let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
     let [(_, kept), (_, rebuilt)] =
         published(module, &resolver, || Desk::at(0.5), "demo/face", &acts);
-    assert_eq!(
-        rebuilt,
-        [
-            show(0),
-            UiEvent::Write {
-                key: "fixture.dial".to_owned(),
-                value: WriteValue::Step(3.5)
-            }
-        ]
-    );
+    let step = UiEvent::Write {
+        key: "fixture.dial".to_owned(),
+        value: WriteValue::Step(3.5),
+    };
+    assert_eq!(rebuilt, [show(0), step]);
     assert_eq!(kept, rebuilt);
 }

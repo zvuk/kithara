@@ -547,6 +547,7 @@ where
             return Ok(false);
         }
         let action = (popover.item.dismiss)();
+        self.root.focus_on(None);
         self.push_action(Box::new(action))?;
         Ok(true)
     }
@@ -682,11 +683,11 @@ where
         for engine in self.routers() {
             let owner = engine.owner();
             let held = engine.captures_pointer();
-            if matches!(event, PointerEvent::Down(_)) && engine.defers_press(at) {
-                continue;
-            }
             if !self.reaches(&engine, covered) {
                 continue;
+            }
+            if matches!(event, PointerEvent::Down(_)) && engine.defers_press(at) {
+                return Ok(false);
             }
             let routed = engine.route(input, at);
             for node in &routed.repaint {

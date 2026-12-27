@@ -198,8 +198,19 @@ impl<'a> Flex<'a> {
 }
 
 impl<'a> Flex<'a> {
-    fn record(&self, limits: &layout::Limits, state: &mut State) {
-        self.stand(limits, &mut state.shown);
+    fn record(&self, limits: &layout::Limits, state: &mut State, trees: &mut [Tree]) {
+        state.shown.resize(self.children.len(), true);
+        let room = self.measure.map(|axis| match axis {
+            MeasureAxis::Width => limits.max().width,
+            MeasureAxis::Height => limits.max().height,
+        });
+        for (index, shown) in state.shown.iter_mut().enumerate() {
+            let visible = room.is_none_or(|room| self.child_layouts[index].band.stands(room));
+            if *shown && !visible {
+                trees[index] = Tree::new(&self.children[index]);
+            }
+            *shown = visible;
+        }
         state.slots.clear();
         state.slots.extend(
             state
@@ -244,23 +255,6 @@ impl<'a> Flex<'a> {
             .filter_map(move |(index, ((child, state), bounds))| {
                 standing(stood, index).then_some((child, state, bounds))
             })
-    }
-
-    fn stand(&self, limits: &layout::Limits, into: &mut Vec<bool>) {
-        into.clear();
-        let Some(axis) = self.measure else {
-            into.resize(self.children.len(), true);
-            return;
-        };
-        let room = match axis {
-            MeasureAxis::Width => limits.max().width,
-            MeasureAxis::Height => limits.max().height,
-        };
-        into.extend(
-            self.child_layouts
-                .iter()
-                .map(|child| child.band.stands(room)),
-        );
     }
 }
 
@@ -333,15 +327,8 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             ..
         } = tree;
         let state = state.downcast_mut::<State>();
-        self.record(&limits, state);
+        self.record(&limits, state, trees);
         let State { shown, slots } = &*state;
-        if self.measure.is_some() {
-            for (tree, visible) in trees.iter_mut().zip(shown) {
-                if !visible {
-                    super::host::deactivate(tree);
-                }
-            }
-        }
         let padding = fitted_padding(self.padding, limits.max());
         let solver_limits = limits.into();
         let items = slots
@@ -657,7 +644,7 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
         let drawn = self.pick(limits.max());
         let previous = self.drawn(tree);
         if previous != drawn {
-            super::host::deactivate(&mut tree.children[previous]);
+            tree.children[previous] = Tree::new(&self.branches[previous]);
             tree.state.downcast_mut::<Drawn>().drawn = drawn;
         }
 

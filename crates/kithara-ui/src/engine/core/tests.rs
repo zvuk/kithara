@@ -19,33 +19,24 @@ use crate::{
 };
 
 fn knob(path: &str, current: f32) -> Descriptor {
-    turned(path, current, 100.0, 0.1)
+    turned(path, current, 100.0, 0.1, false)
 }
 
-fn turned(path: &str, current: f32, drag_range: f32, step: f32) -> Descriptor {
+fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bool) -> Descriptor {
     Descriptor::knob(
         path.to_owned(),
         KnobInput {
             current,
             drag_range,
             step,
+            owner_resets,
             fine_drag: 0.25,
-            owner_resets: false,
         },
     )
 }
 
 fn resetting(path: &str, owner_resets: bool) -> Descriptor {
-    Descriptor::knob(
-        path.to_owned(),
-        KnobInput {
-            owner_resets,
-            current: 0.2,
-            drag_range: 100.0,
-            step: 0.1,
-            fine_drag: 0.25,
-        },
-    )
+    turned(path, 0.2, 100.0, 0.1, owner_resets)
 }
 
 fn scroll(path: &str) -> Descriptor {
@@ -1033,7 +1024,7 @@ fn reconciliation_refreshes_config_and_retains_an_active_drag() {
         Some(Outcome::captured().with_ownership(PointerOwnership::Claim))
     );
 
-    engine.reconcile([turned("studio/gain", 0.9, 200.0, 0.2)]);
+    engine.reconcile([turned("studio/gain", 0.9, 200.0, 0.2, false)]);
     assert_eq!(
         value(engine.handle(
             pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 0.0 })),
@@ -2057,7 +2048,7 @@ fn pointer_capture_and_keyboard_focus_are_independent() {
     let now = Instant::now();
     engine.reconcile([
         Descriptor::picker(picker.to_owned(), 2, Some(0)),
-        turned(knob, 0.5, 100.0, 0.1),
+        turned(knob, 0.5, 100.0, 0.1, false),
     ]);
     let _ = engine.handle(
         pointer_input(PointerPhase::Down, None),

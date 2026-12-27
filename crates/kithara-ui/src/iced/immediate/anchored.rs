@@ -279,6 +279,9 @@ where
         let state = tree.state.downcast_mut::<State>();
         press(state, event, cursor);
         if latch(state, self.open) {
+            if self.open {
+                crate::iced::tree::blur_tree(&mut tree.children[0], shell);
+            }
             shell.invalidate_layout();
         }
         self.anchor.as_widget_mut().update(

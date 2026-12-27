@@ -247,17 +247,18 @@ mod tests {
     #[kithara::test]
     fn a_rail_tab_reads_upwards_and_marks_the_side_of_its_body() {
         let skin = builtin::skin();
-        let bounds = Rect {
-            h: 41.0,
-            w: 20.0,
-            x: 3.0,
-            y: 5.0,
-        };
+        let bounds = |x, y, w, h| Rect { x, y, w, h };
         let tab = TabLarge::new(TabSide::Left, skin);
         let draw = |active| {
             let mut text = TextContext::from(skin.text_resources.as_ref());
             let mut builder = DrawListBuilder::default();
-            tab.paint(&mut builder, &mut text, "MASTER", active, bounds);
+            tab.paint(
+                &mut builder,
+                &mut text,
+                "MASTER",
+                active,
+                bounds(3.0, 5.0, 20.0, 41.0),
+            );
             builder.finish()
         };
         let rect = |command: &DrawCmd| match command {
@@ -297,30 +298,10 @@ mod tests {
             at(0.0, 0.0).1 > at(run.width(), 0.0).1 && at(0.0, 0.0).0 == at(run.width(), 0.0).0,
             "the label must run straight up"
         );
-        assert_eq!(
-            rect(divider),
-            (
-                Rect {
-                    h: 1.0,
-                    w: 20.0,
-                    x: 3.0,
-                    y: 45.0,
-                },
-                skin.palette.line_inner,
-            )
-        );
-        assert_eq!(
-            rect(mark),
-            (
-                Rect {
-                    h: 41.0,
-                    w: 2.0,
-                    x: 21.0,
-                    y: 5.0,
-                },
-                skin.palette.accent,
-            )
-        );
+        let line = bounds(3.0, 45.0, 20.0, 1.0);
+        let stripe = bounds(21.0, 5.0, 2.0, 41.0);
+        assert_eq!(rect(divider), (line, skin.palette.line_inner));
+        assert_eq!(rect(mark), (stripe, skin.palette.accent));
 
         assert!(matches!(
             draw(false).commands(),

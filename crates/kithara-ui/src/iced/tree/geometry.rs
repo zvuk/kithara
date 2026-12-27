@@ -212,6 +212,7 @@ pub(super) enum HostedLayout {
         rail: f32,
         child: Box<Self>,
     },
+    Leaf,
     Control(Option<HostedControl>),
     SelfMeasuredControl(Option<HostedControl>),
     Pressable {
@@ -285,6 +286,7 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
+            ExpandedNode::Control { spec, .. } if spec.owns_gesture() => Self::Leaf,
             ExpandedNode::Control {
                 path, spec, read, ..
             } => {
@@ -302,6 +304,7 @@ impl HostedLayout {
                     Self::Control(control)
                 }
             }
+            ExpandedNode::Popover { open, .. } if ctx.flag(Some(open)) => Self::Control(None),
             ExpandedNode::Popover { anchor, .. } => Self::Wrapper {
                 sized: effective_size(node, skin, snapshot).is_some(),
                 child: Box::new(Self::new(anchor, ctx, skin)),
@@ -357,6 +360,7 @@ impl HostedLayout {
             | Self::Stage { .. }
             | Self::Scroll { .. }
             | Self::Wrapper { .. }
+            | Self::Leaf
             | Self::Control(None)
             | Self::SelfMeasuredControl(None) => {}
         }
@@ -413,6 +417,27 @@ impl HostedLayout {
         });
     }
 
+    pub(super) fn defers_press(&self, engine: &Engine, targets: &[Target<'_>]) -> bool {
+        let Some(path) = engine.active_hit(targets) else {
+            return false;
+        };
+        let mut found = false;
+        self.for_each_layout(&mut |node| {
+            if let Self::Pressable {
+                plan,
+                child: Some(child),
+                ..
+            } = node
+                && plan.path() == path
+            {
+                child.for_each_layout(&mut |descendant| {
+                    found |= matches!(descendant, Self::Leaf | Self::Group { surfaced: true, .. });
+                });
+            }
+        });
+        found
+    }
+
     pub(super) fn descriptors(&self) -> Vec<Descriptor> {
         let mut descriptors = Vec::new();
         self.for_each_layout(&mut |node| node.append_descriptors(&mut descriptors));
@@ -447,30 +472,10 @@ impl HostedLayout {
             } => child.for_each_layout(visit),
             Self::Chrome { .. }
             | Self::Pressable { child: None, .. }
+            | Self::Leaf
             | Self::Control(_)
             | Self::SelfMeasuredControl(_) => {}
         }
-    }
-
-    pub(super) fn hits_pressable_surface(&self, engine: &Engine, targets: &[Target<'_>]) -> bool {
-        let Some(path) = engine.active_hit(targets) else {
-            return false;
-        };
-        let mut found = false;
-        self.for_each_layout(&mut |node| {
-            if let Self::Pressable {
-                plan,
-                child: Some(child),
-                ..
-            } = node
-                && plan.path() == path
-            {
-                child.for_each_layout(&mut |descendant| {
-                    found |= matches!(descendant, Self::Group { surfaced: true, .. });
-                });
-            }
-        });
-        found
     }
 
     pub(super) fn module(spec: ModuleHost<'_>) -> Self {
@@ -678,7 +683,9 @@ fn append_targets<'a>(
                 append_targets(child, layout, cursor, engine, targets, visit);
             }
         }
-        HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}
+        HostedLayout::Leaf
+        | HostedLayout::Control(None)
+        | HostedLayout::SelfMeasuredControl(None) => {}
     }
 }
 

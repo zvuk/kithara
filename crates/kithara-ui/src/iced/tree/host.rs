@@ -79,16 +79,7 @@ pub(super) fn control<'a>(
     hosted(child, HostedLayout::SelfMeasuredControl(control), skin)
 }
 
-pub(super) fn deactivate(tree: &mut Tree) {
-    if tree.tag == Tag::of::<State>() {
-        tree.state.downcast_mut::<State>().engine.reconcile([]);
-    }
-    for child in &mut tree.children {
-        deactivate(child);
-    }
-}
-
-fn blur_tree(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+pub(crate) fn blur_tree<M>(tree: &mut Tree, shell: &mut Shell<'_, M>) {
     if tree.tag == Tag::of::<State>() {
         let engine = &mut tree.state.downcast_mut::<State>().engine;
         if engine.focused_path().is_some() {
@@ -209,10 +200,10 @@ impl Host<'_> {
         menu_open: bool,
     ) -> bool {
         matches!(self.layout, HostedLayout::Pressable { child: None, .. })
-            || (matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
+            || (pointer_down(input)
                 && !engine.captures_pointer()
                 && !menu_open
-                && self.layout.hits_pressable_surface(engine, targets))
+                && self.layout.defers_press(engine, targets))
     }
 
     /// The box of the control that the keyboard drives, unless a window around
@@ -254,7 +245,7 @@ impl Host<'_> {
             return Captured::default();
         };
         if child_first && shell.is_event_captured() {
-            if matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down) {
+            if pointer_down(Some(input)) {
                 engine.router.clear_focus(&mut engine.components);
             }
             return Captured::default();
@@ -276,7 +267,7 @@ impl Host<'_> {
                         | HostedLayout::Group { surfaced: true, .. }
                         | HostedLayout::Pressable { child: None, .. }
                 )
-                && matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down));
+                && pointer_down(Some(input)));
         let captured = Captured {
             event,
             pointer,
@@ -576,6 +567,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             picker_before.iter().any(|(_, snapshot)| snapshot.open),
         );
         if child_first {
+            let mut messages = Vec::new();
+            let mut child = Shell::new(&mut messages);
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
                 event,
@@ -583,9 +576,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 cursor,
                 renderer,
                 clipboard,
-                shell,
+                &mut child,
                 viewport,
             );
+            merge_child(shell, child, pointer_down(input));
         }
         let state = tree.state.downcast_mut::<State>();
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
@@ -600,9 +594,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 &mut unfocus,
             );
         }
-        if captured.event
-            && matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
-        {
+        if captured.event && pointer_down(input) {
             blur_tree(&mut tree.children[0], shell);
         }
         if captured.event
@@ -820,6 +812,17 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
                 if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
         )
         && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
+}
+
+fn pointer_down(input: Option<Input<'_>>) -> bool {
+    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
+}
+
+fn merge_child<M>(shell: &mut Shell<'_, M>, mut child: Shell<'_, M>, down: bool) {
+    if down && !child.is_empty() {
+        child.capture_event();
+    }
+    shell.merge(child, std::convert::identity);
 }
 
 pub(super) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {

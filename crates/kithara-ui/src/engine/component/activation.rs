@@ -276,86 +276,54 @@ mod tests {
         assert_eq!(events, [EngineEvent::Activate, EngineEvent::Activate]);
     }
 
-    #[kithara::test]
-    fn a_held_key_presses_a_button_once() {
-        const ENTER: Key<'static> = Key::Enter;
-        const SPACE: Key<'static> = Key::Space;
-        let control = Modifiers::new(false, true, false, false);
-        let plain = Modifiers::default();
-        let down = |key, modifiers| Input::KeyPressed {
+    fn button(double: bool) -> ActivationComponent {
+        let presses = Presses {
+            keys: true,
+            double,
+            ..Presses::default()
+        };
+        ActivationComponent::new("demo/limiter".to_owned(), Press::Activate(presses))
+    }
+
+    fn key_down(key: Key<'static>, modifiers: Modifiers) -> Input<'static> {
+        Input::KeyPressed {
             key,
             modifiers,
             text: None,
-        };
+        }
+    }
+
+    #[kithara::test]
+    fn a_held_key_presses_a_button_once() {
+        let plain = Modifiers::default();
+        let space = key_down(Key::Space, plain);
+        let enter = key_down(Key::Enter, plain);
+        let shortcut = key_down(Key::Space, Modifiers::new(false, true, false, false));
         let up = |key| Input::KeyReleased {
             key,
             modifiers: plain,
         };
-        for (name, keys, presses) in [
-            (
-                "repeats, then a second press",
-                &[
-                    down(SPACE, plain),
-                    down(SPACE, plain),
-                    up(SPACE),
-                    down(SPACE, plain),
-                ][..],
-                2,
-            ),
-            (
-                "another key goes up",
-                &[down(SPACE, plain), up(Key::Other), down(SPACE, plain)],
-                1,
-            ),
-            (
-                "the other press key goes up",
-                &[
-                    down(SPACE, plain),
-                    down(ENTER, plain),
-                    up(ENTER),
-                    down(SPACE, plain),
-                ],
-                2,
-            ),
-            (
-                "a shortcut loses its modifier",
-                &[down(SPACE, control), down(SPACE, plain)],
-                0,
-            ),
+        for (keys, presses) in [
+            (&[space, space, up(Key::Space), space][..], 2),
+            (&[space, up(Key::Other), space], 1),
+            (&[space, enter, up(Key::Enter), space], 2),
+            (&[shortcut, space], 0),
         ] {
-            let mut button = ActivationComponent::new(
-                "demo/limiter".to_owned(),
-                Press::Activate(Presses {
-                    keys: true,
-                    ..Presses::default()
-                }),
-            );
+            let mut button = button(false);
             let events = keys
                 .iter()
                 .filter_map(|input| button.handle_key(*input).0.value())
                 .collect::<Vec<_>>();
-            assert_eq!(events, vec![EngineEvent::Activate; presses], "{name}");
+            assert_eq!(events, vec![EngineEvent::Activate; presses], "{keys:?}");
         }
     }
 
     #[kithara::test]
     fn a_key_press_between_two_clicks_leaves_two_single_clicks() {
-        let mut button = ActivationComponent::new(
-            "demo/limiter".to_owned(),
-            Press::Activate(Presses {
-                double: true,
-                keys: true,
-                ..Presses::default()
-            }),
-        );
+        let mut button = button(true);
         let now = Instant::now();
         let first = click(&mut button, now);
-        let _ = button.handle_key(Input::KeyPressed {
-            key: Key::Enter,
-            modifiers: Modifiers::default(),
-            text: None,
-        });
-
+        let _ = button.handle_key(key_down(Key::Enter, Modifiers::default()));
         assert_eq!(first, [EngineEvent::Activate]);
         assert_eq!(click(&mut button, now), [EngineEvent::Activate]);
     }

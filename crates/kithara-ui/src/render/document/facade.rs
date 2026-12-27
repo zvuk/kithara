@@ -7,7 +7,7 @@ use super::{
 use crate::{
     compile::{Address, CompiledNode, CompiledUi, SplitCell},
     draw::{Pt, Transform},
-    expand::{Binding, ColorSpec, ControlSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
+    expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
@@ -553,7 +553,7 @@ where
                 *path,
                 spec,
                 read.as_ref(),
-                if matches!(spec, ControlSpec::Range) {
+                if spec.owns_gesture() {
                     InputOwner::Leaf
                 } else {
                     branch.input_owner

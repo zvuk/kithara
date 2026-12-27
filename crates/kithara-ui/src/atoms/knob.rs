@@ -272,7 +272,7 @@ mod tests {
             y: 0.0,
         };
         let metrics = skin.knob;
-        let knob = face(KnobStyle::Default, KnobOrigin::Center, &skin);
+        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, &skin);
         let (dial, caption) = knob.rects(bounds);
 
         assert_eq!(
@@ -318,26 +318,21 @@ mod tests {
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {
-        const BOUNDS: Rect = Rect {
-            h: 39.0,
-            w: 28.0,
-            x: 0.0,
-            y: 0.0,
+        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, skin);
+        let data = KnobData {
+            label: label.map(str::to_owned),
+            ..at(0.25)
         };
-
-        painted(
-            &face(KnobStyle::Default, KnobOrigin::Center, skin),
-            &KnobData {
-                disabled: false,
-                label: label.map(str::to_owned),
-                value: 0.25,
-            },
-            BOUNDS,
-        )
+        painted(&knob, &data, captioned(28.0))
     }
 
-    fn face(style: KnobStyle, origin: KnobOrigin, skin: &Skin) -> Knob {
-        Knob::new(style, origin, skin)
+    fn captioned(side: f32) -> Rect {
+        Rect {
+            h: side + 11.0,
+            w: side,
+            x: 0.0,
+            y: 0.0,
+        }
     }
 
     fn painted(knob: &Knob, data: &KnobData, bounds: Rect) -> DrawList {
@@ -346,7 +341,6 @@ mod tests {
         list.finish()
     }
 
-    /// The parts of a dial in drawing order, each with its colour.
     struct Dial {
         track: (f32, f32, f32, f32, Rgba),
         value: (f32, f32, Rgba),
@@ -441,12 +435,8 @@ mod tests {
         let skin = builtin::skin();
         let palette = &skin.palette;
         for (origin, from) in [(KnobOrigin::Start, 135.0), (KnobOrigin::Center, 270.0)] {
-            let drawn = dial(&painted(
-                &face(KnobStyle::Small, origin, skin),
-                &at(value),
-                consts::FACE,
-            ));
-
+            let knob = Knob::new(KnobStyle::Small, origin, skin);
+            let drawn = dial(&painted(&knob, &at(value), consts::FACE));
             assert_eq!(drawn.track, (10.0, 135.0, 405.0, 2.0, palette.line));
             assert_eq!(drawn.value, (from, angle, palette.accent));
             assert_eq!(drawn.body, (6.8, palette.bg_select));
@@ -463,17 +453,8 @@ mod tests {
             (KnobStyle::Medium, 34.0),
             (KnobStyle::Large, 38.0),
         ] {
-            let bounds = Rect {
-                h: side + 11.0,
-                w: side,
-                x: 0.0,
-                y: 0.0,
-            };
-            let drawn = dial(&painted(
-                &face(style, KnobOrigin::Center, skin),
-                &at(0.5),
-                bounds,
-            ));
+            let knob = Knob::new(style, KnobOrigin::Center, skin);
+            let drawn = dial(&painted(&knob, &at(0.5), captioned(side)));
             let radius = side / 2.0 - 3.0;
 
             assert_eq!(drawn.track.0, radius);
@@ -484,7 +465,7 @@ mod tests {
     #[kithara::test]
     fn an_inert_dial_draws_the_same_shapes_at_the_skin_opacity() {
         let skin = builtin::skin();
-        let knob = face(KnobStyle::Small, KnobOrigin::Start, skin);
+        let knob = Knob::new(KnobStyle::Small, KnobOrigin::Start, skin);
         let inert = KnobData {
             disabled: true,
             ..at(0.5)

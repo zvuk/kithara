@@ -517,6 +517,10 @@ impl ControlSpec {
         }
     }
 
+    pub(crate) const fn owns_gesture(&self) -> bool {
+        matches!(self, Self::PresetSelector | Self::Range)
+    }
+
     /// Whether the control needs a new frame without endpoint changes or input.
     /// Visualisation retains temporal decay, so stopping frames stops it. Other
     /// controls redraw when their reads change. Shader uniforms are endpoints:
