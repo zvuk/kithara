@@ -86,7 +86,7 @@ where
         }
         for filter in &mut self.filters {
             filter.retune(rate, cutoff);
-            if !filter.is_reset() {
+            if filter.has_energy() {
                 self.quiet = 0;
             }
         }
@@ -95,7 +95,6 @@ where
         self.window = window(self.ring.capacity(), rate, cutoff);
         self.ramp = delay_ramp_frames(rate).get();
         self.advance(0);
-        self.retire();
     }
 
     fn retime(&mut self, time: f64) {
@@ -108,14 +107,15 @@ where
     }
 
     fn advance(&mut self, frames: usize) {
-        if let Some((_, done)) = &mut self.cross {
-            *done += frames;
-            if *done >= self.ramp {
-                self.cross = None;
-                if let Some(time) = self.pending.take() {
-                    self.retime(time);
-                }
-            }
+        if let Some((from, done)) = self.cross {
+            let next = done + frames;
+            self.cross = (next < self.ramp).then_some((from, next));
+        }
+        if self.cross.is_none() && let Some(time) = self.pending.take() {
+            self.retime(time);
+        }
+        if self.tail_exhausted() {
+            self.reset();
         }
     }
 
@@ -138,19 +138,12 @@ where
             }
         }
         self.ring.write(write);
-        self.advance(1);
         let floor = self.floor.max(self.filters[0].floor);
         let loud = dry.iter().any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
             || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
         self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
-        self.retire();
+        self.advance(1);
         Ok(wet)
-    }
-
-    fn retire(&mut self) {
-        if self.tail_exhausted() {
-            self.reset();
-        }
     }
 }
 
@@ -185,9 +178,7 @@ where
         match DelayParam::try_from(change.index) {
             Ok(DelayParam::Time) => self.retime(value),
             Ok(DelayParam::Feedback) => {
-                if let Ok(gain) = T::coefficient(value) {
-                    self.gains[1] = gain;
-                }
+                self.gains[1] = T::coefficient(value).unwrap_or(self.gains[1]);
             }
             Ok(DelayParam::HighPass) => self.tune(self.rate, value),
             Err(()) => {}

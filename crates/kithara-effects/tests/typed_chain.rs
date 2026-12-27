@@ -217,13 +217,19 @@ fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
 }
 
 #[kithara::test]
-fn integer_delay_drains_after_a_live_feedback_change() {
+fn integer_delay_drains_after_feedback_changes_and_during_cutoff_automation() {
     let slot = TypedSlot::<i8, _>::new(delay(1.0, 1, 1.0 / 1024.0, 20.0));
     let mut fx = slot.prepare(RATE, RATE, &pools()).unwrap();
     assert_eq!(render(fx.as_mut(), &[65536, 0]), [0, 65536]);
     set(fx.as_mut(), 1, 0.25);
-    let tail = render(fx.as_mut(), &[0; 8192]);
-    assert_eq!(tail[0], 64);
+    assert_eq!(render(fx.as_mut(), &[0; 8192])[0], 64);
+    assert!(fx.tail_exhausted());
+    set(fx.as_mut(), 1, 0.5);
+    assert_eq!(render(fx.as_mut(), &[1]), [0]);
+    for cutoff in [20.0, 21.0].into_iter().cycle().take(8192 / FRAMES) {
+        set(fx.as_mut(), 2, cutoff);
+        let _ = render(fx.as_mut(), &[0; FRAMES]);
+    }
     assert!(fx.tail_exhausted());
 }
 
@@ -345,9 +351,6 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         assert!(!effect.tail_exhausted());
         let _ = render(effect, &[0]);
         for _ in 0..256 {
-            if effect.tail_exhausted() {
-                break;
-            }
             let _ = render(effect, &[0; FRAMES]);
         }
         assert!(effect.tail_exhausted());

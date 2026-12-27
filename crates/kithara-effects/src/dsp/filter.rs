@@ -114,6 +114,13 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         self.quiet == 2
     }
 
+    pub(crate) fn has_energy(&self) -> bool
+    where
+        T::History: ToPrimitive,
+    {
+        self.state.iter().flatten().any(|x| x.to_f64().is_none_or(|v| v.abs() > self.floor))
+    }
+
     pub(crate) fn frame(
         &mut self,
         mut samples: [T::History; N],
@@ -121,12 +128,11 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
     where
         T::History: ToPrimitive + PartialEq,
     {
-        let silent = samples == [T::ZERO; N];
-        if silent && self.is_reset() {
+        let mut quiet = samples == [T::ZERO; N];
+        if quiet && self.is_reset() {
             return Ok(samples);
         }
         let [a, b, c] = self.coefficients;
-        let mut quiet = silent;
         let below = |x: &T::History| x.to_f64().is_some_and(|x| x.abs() <= self.floor);
         let (one, neg, two) = (T::coefficient(1.0)?, T::coefficient(-1.0)?, T::coefficient(2.0)?);
         for (x, state) in samples.iter_mut().zip(&mut self.state) {
