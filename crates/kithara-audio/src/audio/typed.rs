@@ -15,8 +15,10 @@ pub trait ReadChunk: Sized + Send + 'static {
 
     fn info(&self) -> AudioChunkInfo;
 
-    fn stale(&self, _source: &dyn AudioSource<Chunk = Self>) -> bool {
-        false
+    /// # Errors
+    /// Rejects a format change within the current source revision.
+    fn stale(&self, _source: &dyn AudioSource<Chunk = Self>) -> DecodeResult<bool> {
+        Ok(false)
     }
 
     /// # Errors
@@ -85,10 +87,19 @@ where
         self.meta()
     }
 
-    fn stale(&self, source: &dyn AudioSource<Chunk = Self>) -> bool {
-        source.discontinuity().is_some_and(|epoch| {
-            epoch.revision() != self.meta().source_revision || epoch.spec() != self.spec()
-        })
+    fn stale(&self, source: &dyn AudioSource<Chunk = Self>) -> DecodeResult<bool> {
+        let Some(epoch) = source.discontinuity() else {
+            return Ok(false);
+        };
+        if epoch.revision() != self.meta().source_revision {
+            return Ok(true);
+        }
+        if epoch.spec() != self.spec() {
+            return Err(crate::DecodeError::InvalidData {
+                detail: "PCM format differs from the admitted source revision",
+            });
+        }
+        Ok(false)
     }
 
     fn geometry(&mut self) -> DecodeResult<SourceSpan> {

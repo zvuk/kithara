@@ -1,8 +1,7 @@
 use std::num::NonZeroU32;
 
-use kithara_bufpool::{
-    HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, PooledVec, VecKey,
-};
+use kithara_bufpool::{HasPool, PooledVec};
+use kithara_decode::mock::{Key, TypedPools, typed_pools as pools};
 use kithara_platform::time::Duration;
 use kithara_signal::{
     AudioChunkInfo, AudioSpec, Chunk, FrameCount, I24, Sample, SampleRepr, SourceSpan, U24,
@@ -13,46 +12,6 @@ use crate::{
     Audio, AudioControl, AudioRead, AudioReader, ChunkOutcome, Fetch, ReadOutcome, SeekOutcome,
     TrackFailureKind, TrackStep, mock::scripted_chunks,
 };
-
-type Key<T> = VecKey<Sample<T>, 8>;
-
-#[derive(Pool)]
-struct TypedPools {
-    f32: PoolSlot<Key<f32>>,
-    f64: PoolSlot<Key<f64>>,
-    i8: PoolSlot<Key<i8>>,
-    i16: PoolSlot<Key<i16>>,
-    i24: PoolSlot<Key<I24>>,
-    i32: PoolSlot<Key<i32>>,
-    i64: PoolSlot<Key<i64>>,
-    u8: PoolSlot<Key<u8>>,
-    u16: PoolSlot<Key<u16>>,
-    u24: PoolSlot<Key<U24>>,
-    u32: PoolSlot<Key<u32>>,
-    u64: PoolSlot<Key<u64>>,
-}
-
-fn pool_config() -> PoolConfig {
-    PoolConfig::builder().max_buffers(64).build()
-}
-
-fn pools() -> PoolRegion<TypedPools> {
-    TypedPools::builder(OverallBudget(8 * 1024 * 1024))
-        .f32(pool_config())
-        .f64(pool_config())
-        .i8(pool_config())
-        .i16(pool_config())
-        .i24(pool_config())
-        .i32(pool_config())
-        .i64(pool_config())
-        .u8(pool_config())
-        .u16(pool_config())
-        .u24(pool_config())
-        .u32(pool_config())
-        .u64(pool_config())
-        .build()
-        .expect("typed pools")
-}
 
 fn spec() -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"))
@@ -69,25 +28,6 @@ fn meta(spec: AudioSpec, frames: u32, offset: u64, epoch: u64, variant: usize) -
             .expect("end"),
         source_revision: epoch,
         variant_index: Some(variant),
-        ..AudioChunkInfo::default()
-    }
-}
-
-fn mapped_meta(spec: AudioSpec, frames: u32, offset: u64) -> AudioChunkInfo {
-    let span = SourceSpan::new(
-        offset,
-        offset + u64::from(frames),
-        spec.sample_rate,
-        u64::from(frames),
-    )
-    .expect("mapped span");
-    AudioChunkInfo {
-        spec,
-        frames,
-        frame_offset: offset,
-        timestamp: span.position_at(0).expect("mapped start"),
-        end_timestamp: span.position_at(u64::from(frames)).expect("mapped end"),
-        source_span: Some(span),
         ..AudioChunkInfo::default()
     }
 }
@@ -120,55 +60,47 @@ fn reader_i16(chunks: Vec<Chunk<i16>>) -> Audio<(), Chunk<i16>> {
 }
 
 #[kithara::test]
-fn partial_interleaved_then_planar_then_remaining_chunk() {
-    let pools = pools();
-    let spec = spec();
-    let chunk = chunk(
-        pools.get::<Key<i16>>(),
-        meta(spec, 4, 0, 0, 0),
-        &codes_i16(),
-    );
-    let mut reader = reader_i16(vec![chunk]);
-    let mut interleaved = fill::<i16>(2);
-    let first = reader.read(&mut interleaved).expect("partial interleaved");
-    assert!(matches!(first, ReadOutcome::Frames { count, .. } if count.get() == 2));
-    assert_eq!(
-        interleaved.iter().map(|sample| sample.get()).collect::<Vec<_>>(),
-        vec![1000, -1000]
-    );
+fn read_ahead_publishes_the_format_of_the_returned_samples() {
+    use kithara_signal::AudioChunk;
 
-    let mut left = fill::<i16>(1);
-    let mut right = fill::<i16>(1);
-    let second = reader
-        .read_planar(&mut [&mut left, &mut right])
-        .expect("partial planar");
-    assert!(matches!(second, ReadOutcome::Frames { count, .. } if count.get() == 1));
-    assert_eq!(left[0].get(), 2000);
-    assert_eq!(right[0].get(), -2000);
-
-    let ChunkOutcome::Chunk(remaining) = reader.next_chunk().expect("remaining tail") else {
-        panic!("expected remaining mapped chunk");
+    let pools = crate::test_pools::pools();
+    let mono = AudioSpec::mono(spec().sample_rate);
+    let pcm = |spec, data: &[f32]| {
+        produced(AudioChunk::new(
+            meta(spec, 1, 0, 0, 0),
+            crate::test_pools::sample_buffer(&pools, data),
+        ))
     };
-    assert_eq!(remaining.frames(), FrameCount::new(2));
-    assert_eq!(remaining.meta().frame_offset, 2);
-    let samples = remaining.samples().expect("remaining samples");
-    assert_eq!(
-        samples.iter().map(|sample| sample.get()).collect::<Vec<_>>(),
-        vec![3000, -3000, 4000, -4000]
-    );
+    let mut reader = scripted_chunks(spec(), [pcm(spec(), &[0.5, -0.5]), pcm(mono, &[0.25])]);
+    let mut out = [0.0; 4];
+    assert!(matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2));
+    assert_eq!(reader.spec(), spec());
+    assert_eq!(out, [0.5, -0.5, 0.0, 0.0]);
+    reader.read_planar(&mut [&mut out]).unwrap();
+    assert_eq!(reader.spec(), mono);
+    assert_eq!(out[0], 0.25);
+}
+
+#[kithara::test]
+fn wrong_format_in_the_live_revision_is_terminal_across_interfaces() {
+    let mono = AudioSpec::mono(spec().sample_rate);
+    let bad = chunk(pools().get::<Key<i16>>(), meta(mono, 1, 0, 0, 0), &[7]);
+    let mut reader = reader_i16(vec![bad]);
+    assert!(matches!(crate::AudioSource::step_track(&mut reader), TrackStep::Failed(_)));
+    assert!(reader.next_chunk().is_err());
+    assert_eq!(reader.position(), Duration::ZERO);
 }
 
 #[kithara::test]
 fn remaining_mapped_tail_keeps_source_span() {
     let pools = pools();
     let spec = spec();
-    let info = mapped_meta(spec, 4, 10);
-    let span = info.source_span.expect("span");
-    let chunk = chunk(
-        pools.get::<Key<i16>>(),
-        info,
-        &codes_i16(),
-    );
+    let span = SourceSpan::new(10, 14, spec.sample_rate, 4).unwrap();
+    let info = AudioChunkInfo {
+        source_span: Some(span),
+        ..meta(spec, 4, 10, 0, 0)
+    };
+    let chunk = chunk(pools.get::<Key<i16>>(), info, &codes_i16());
     let mut reader = reader_i16(vec![chunk]);
     let mut interleaved = fill::<i16>(4);
     let first = reader.read(&mut interleaved).expect("mapped prefix");
@@ -287,15 +219,18 @@ replay_case!(replay_u24, U24, 0x00ab_cdef, 0x0001_0203);
 replay_case!(replay_u32, u32, 0x8000_0001, 0x0000_00ff);
 replay_case!(replay_u64, u64, 0x8000_0000_0000_0001, 0x0000_0000_0000_00ff);
 
-#[cfg(feature = "symphonia")]
+#[cfg(all(feature = "symphonia", not(target_arch = "wasm32")))]
 mod packets {
+    use std::io::Cursor;
+
     use kithara_decode::{
-        Admission, TypedDecoder,
+        Admission,
         mock::{
-            AudioCodecParameters, ChannelLabel, Channels, Position, layouts,
-            well_known::{CODEC_ID_PCM_F32LE, CODEC_ID_PCM_F64LE, CODEC_ID_PCM_S32LE},
+            AudioCodecParameters, ChannelLabel, Channels, Position, pcm_chunk,
+            well_known::CODEC_ID_PCM_S32LE,
         },
     };
+    use kithara_platform::{CancelScope, thread::yield_runnable};
 
     use super::*;
 
@@ -313,15 +248,13 @@ mod packets {
                 ]
                 .into_boxed_slice(),
             ));
-        let mut decoder = TypedDecoder::<i32>::new(&params, Admission::Exact).expect("PCM32");
         let high = i32::MAX;
         let bytes = [high, high - 1, high - 2, high - 3, high - 4, high - 5]
             .map(i32::to_le_bytes)
             .concat();
-        let packet = decoder
-            .decode(&bytes, meta(spec(), 3, 0, 0, 0), pools.get::<Key<i32>>())
-            .expect("decoded PCM32");
-        let mut reader = scripted_chunks(spec(), [produced(packet.chunk)]);
+        let info = meta(spec(), 3, 0, 0, 0);
+        let packet = pcm_chunk(&params, &bytes, info, pools.get::<Key<i32>>()).unwrap();
+        let mut reader = scripted_chunks(spec(), [produced(packet)]);
         let mut first = fill::<i32>(2);
         reader.read(&mut first).expect("interleaved");
         assert_eq!((first[0].get(), first[1].get()), (high - 1, high));
@@ -337,38 +270,69 @@ mod packets {
         assert_eq!(tail.samples().expect("tail")[1].get(), high - 4);
     }
 
-    #[kithara::test]
-    fn exact_reader_rejects_a_narrower_variant_after_seek() {
+    fn wave(bits: u16, samples: &[u8]) -> Cursor<Vec<u8>> {
+        let size = u32::try_from(samples.len()).unwrap();
+        let align = bits / 4;
+        let mut data = b"RIFF".to_vec();
+        data.extend((36 + size).to_le_bytes());
+        data.extend(b"WAVEfmt \x10\0\0\0\x03\0\x02\0");
+        data.extend(48_000u32.to_le_bytes());
+        data.extend((48_000 * u32::from(align)).to_le_bytes());
+        data.extend(align.to_le_bytes());
+        data.extend(bits.to_le_bytes());
+        data.extend(b"data");
+        data.extend(size.to_le_bytes());
+        data.extend(samples);
+        Cursor::new(data)
+    }
+
+    #[kithara::test(native)]
+    #[kithara::hang_watchdog]
+    fn seek_admits_the_next_variant_before_delivery() {
         let pools = pools();
-        let mut params = AudioCodecParameters::new();
-        params
-            .for_codec(CODEC_ID_PCM_F64LE)
-            .with_sample_rate(48_000)
-            .with_channels(layouts::CHANNEL_LAYOUT_STEREO);
-        let mut decoder = TypedDecoder::<f64>::new(&params, Admission::Exact).expect("PCM64");
         let code = 0.5 + f64::EPSILON;
-        let bytes = [code, -code, 1.0, -1.0].map(f64::to_le_bytes).concat();
-        let packet = decoder
-            .decode(&bytes, meta(spec(), 2, 0, 0, 0), pools.get::<Key<f64>>())
-            .expect("decoded PCM64");
-        params.for_codec(CODEC_ID_PCM_F32LE);
-        let Err(error) = TypedDecoder::<f64>::new(&params, Admission::Exact) else {
-            panic!("float32 cannot supply native float64");
-        };
-        let mut reader = scripted_chunks(spec(), [
-            produced(packet.chunk),
-            TrackStep::Failed(TrackFailureKind::Decode {
-                kind: crate::map_decode_error_kind(&error),
-            }),
-        ]);
-        let mut output = fill::<f64>(2);
-        reader.read(&mut output).expect("float64 samples");
-        assert_eq!(output[0].get().to_bits(), code.to_bits());
-        assert_eq!(output[1].get().to_bits(), (-code).to_bits());
-        reader.seek(Duration::ZERO).expect("seek");
-        assert!(reader.read(&mut output).is_err());
-        assert!(reader.next_chunk().is_err());
-        assert_eq!(reader.position(), Duration::ZERO);
-        assert_eq!(output[0].get().to_bits(), code.to_bits());
+        let original = [code, -code, 1.0, -1.0].map(f64::to_le_bytes).concat();
+        let next = [0.25_f32, -0.25].map(f32::to_le_bytes).concat();
+        for policy in [Admission::Exact, Admission::WidenFloat] {
+            let mut reader = Audio::<(), Chunk<f64>>::open_typed(
+                wave(64, &original), pools.clone(), policy, None, CancelScope::new(None).token(),
+            ).unwrap();
+            let mut out = fill::<f64>(2);
+            while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
+                hang_tick!();
+                yield_runnable();
+            }
+            assert_eq!(out[0].get().to_bits(), code.to_bits());
+            assert_eq!(out[1].get().to_bits(), (-code).to_bits());
+            assert_eq!(reader.pcm_format().unwrap().native_bits, 64);
+            reader.seek(Duration::ZERO).unwrap();
+            let position = reader.position();
+            assert_eq!(reader.decoded_frontier(), position);
+            let switch = reader.switch_variant(wave(32, &next), pools.clone(), 3, Duration::ZERO);
+            if policy == Admission::Exact {
+                assert!(matches!(
+                    switch,
+                    Err(crate::AudioReadError::Decode(crate::DecodeError::InvalidData { .. }))
+                ));
+                assert!(reader.read(&mut out).is_err());
+                assert!(reader.next_chunk().is_err());
+                assert_eq!(reader.position(), position);
+                continue;
+            }
+            switch.unwrap();
+            let chunk = loop {
+                hang_tick!();
+                match reader.next_chunk().unwrap() {
+                    ChunkOutcome::Pending { .. } => yield_runnable(),
+                    ChunkOutcome::Chunk(chunk) => break chunk,
+                    ChunkOutcome::Eof { .. } => panic!("missing replacement PCM"),
+                }
+            };
+            let format = reader.pcm_format().unwrap();
+            assert_eq!((format.significant_bits, format.output_bits), (Some(32), 64));
+            assert_eq!(chunk.meta().source_revision, 2);
+            assert_eq!(chunk.meta().variant_index, Some(3));
+            assert_eq!(chunk.samples().unwrap()[0].get().to_bits(), 0.25_f64.to_bits());
+        }
     }
 }

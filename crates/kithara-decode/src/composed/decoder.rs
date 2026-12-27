@@ -1,8 +1,8 @@
 use std::{num::NonZeroU32, sync::atomic::Ordering, task::Poll};
 
-use kithara_bufpool::{HasPool, SampleBuffer};
+use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
+use kithara_signal::{AudioChunkInfo, AudioSpec};
 use kithara_stream::{AudioCodec, PendingReason, ReaderSeekSignal};
 use kithara_test_utils::kithara;
 
@@ -27,20 +27,20 @@ enum Step<'frame> {
     Eof,
 }
 
-struct DecodedFrame {
+struct DecodedFrame<B> {
     duration: Duration,
     pts: Duration,
     metadata: PacketMetadata,
-    buf: SampleBuffer,
+    buf: B,
     frames: u32,
 }
 
-fn pending_after_progress(
+fn pending_after_progress<C>(
     reason: PendingReason,
     advanced: bool,
     metadata: PacketMetadata,
     decoded_end: u64,
-) -> DecoderChunkOutcome {
+) -> DecoderChunkOutcome<C> {
     match (advanced, reason) {
         (true, PendingReason::Retry) => DecoderChunkOutcome::Advanced,
         (_, reason) => {
@@ -68,11 +68,12 @@ impl HeadStrip {
     }
 }
 
-impl<D, C, S> ComposedDecoder<D, C, S>
+impl<D, C, S, B> ComposedDecoder<D, C, S, B>
 where
     D: Demuxer,
-    C: FrameCodec,
-    S: HasPool<f32>,
+    B: crate::composed::state::PacketBuffer,
+    C: FrameCodec<B>,
+    S: HasPool<B::Key>,
 {
     pub(crate) fn new(demuxer: D, codec: C, runtime: DecoderRuntime<S>) -> Self {
         let spec = codec.spec();
@@ -80,6 +81,8 @@ where
             demuxer,
             codec,
             spec,
+            source_revision: 0,
+            variant_index: None,
             encoder_delay: None,
             origin: PcmOriginState::Observing(None),
             pools: runtime.pools,
@@ -136,18 +139,13 @@ where
         outcome
     }
 
-    /// Build the output `AudioChunk` from a just-filled pool buffer plus
-    /// the demuxed frame's metadata. Takes inlined fields instead of
-    /// `&Frame<'_>` so callers can release the demuxer borrow first.
-    /// `Frame<'_>` borrows the demuxer and would conflict with `&mut self`.
     #[kithara::probe(timestamp, frames)]
-    fn build_chunk(
+    fn build_metadata(
         &mut self,
-        buf: SampleBuffer,
         frames: u32,
         timestamp: Duration,
         packet: PacketMetadata,
-    ) -> AudioChunk {
+    ) -> AudioChunkInfo {
         if let PcmOriginState::Observing(packet) = self.origin {
             self.origin = packet.map_or(PcmOriginState::Sealed, |packet| {
                 PcmOriginState::Captured(PcmOrigin::new(timestamp, timestamp.min(packet)))
@@ -193,7 +191,7 @@ where
         let frame_duration = Duration::from_secs_f64(chunk_secs);
         let end_timestamp = timestamp.saturating_add(frame_duration);
 
-        let meta = AudioChunkInfo {
+        AudioChunkInfo {
             end_timestamp,
             timestamp,
             media_origin: self.source_media_origin(),
@@ -202,13 +200,13 @@ where
             source_bytes: packet.source_bytes,
             segment_index: packet.segment_index,
             source_byte_offset: None,
-            variant_index: packet.variant_index,
+            variant_index: packet.variant_index.or(self.variant_index),
+            source_revision: self.source_revision,
             spec: live_spec,
             render_revision: 0,
             mapping_revision: None,
             ..AudioChunkInfo::default()
-        };
-        AudioChunk::new(meta, buf)
+        }
     }
 
     fn chunk_pts(
@@ -236,9 +234,9 @@ where
     fn decode_frame(
         codec: &mut C,
         origin: &mut PcmOriginState,
-        output: &mut Option<DecodeResult<SampleBuffer>>,
+        output: &mut Option<DecodeResult<B>>,
         step: Step<'_>,
-    ) -> DecodeResult<Option<DecodedFrame>> {
+    ) -> DecodeResult<Option<DecodedFrame<B>>> {
         let (frame, mut packet, at_eof) = match step {
             Step::Frame(frame, packet) => (Some(frame), packet, false),
             Step::Drain(frame, packet) => (Some(frame), packet, true),
@@ -287,7 +285,7 @@ where
         }))
     }
 
-    fn decode_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+    fn decode_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome<B::Chunk>> {
         let output = self.output.take().ok_or(DecodeError::InvalidData {
             detail: "decoder output was not prepared",
         })??;
@@ -295,7 +293,7 @@ where
         self.next_chunk_inner()
     }
 
-    fn emit_chunk_signal(&mut self, outcome: &DecoderChunkOutcome) {
+    fn emit_chunk_signal(&mut self, outcome: &DecoderChunkOutcome<B::Chunk>) {
         let Some(signal) = outcome.reader_signal() else {
             return;
         };
@@ -323,7 +321,7 @@ where
     }
 
     #[kithara::hang_watchdog]
-    fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+    fn next_chunk_inner(&mut self) -> DecodeResult<DecoderChunkOutcome<B::Chunk>> {
         let mut advanced = false;
         loop {
             hang_tick!();
@@ -384,7 +382,7 @@ where
         })
     }
 
-    fn seek_selected(
+    pub(super) fn seek_selected(
         &mut self,
         pos: Duration,
         prefix: bool,
@@ -414,10 +412,10 @@ where
     /// in sample space.
     fn trim_and_budget(
         &mut self,
-        decoded: DecodedFrame,
-    ) -> DecodeResult<Option<DecoderChunkOutcome>> {
+        decoded: DecodedFrame<B>,
+    ) -> DecodeResult<Option<DecoderChunkOutcome<B::Chunk>>> {
         let DecodedFrame {
-            mut buf,
+            buf,
             mut frames,
             pts,
             duration,
@@ -440,22 +438,17 @@ where
             false
         };
         let mut chunk_pts = self.chunk_pts(pts, frames, decoded_pts, prior_head_strip);
-        let trimmed = self.trim_seek_chunk(&mut buf, &mut frames, &mut chunk_pts, frame_end)?;
+        let original = (frames, chunk_pts);
+        let trimmed = self.trim_seek_chunk(&mut frames, &mut chunk_pts, frame_end)?;
         if trimmed || frames == 0 {
             self.output = Some(Ok(buf));
             return Ok(zero_frame_budget_reached.then_some(DecoderChunkOutcome::Advanced));
         }
-        let chunk = self.build_chunk(buf, frames, chunk_pts, metadata);
+        let meta = self.build_metadata(frames, chunk_pts, metadata);
+        let chunk = buf.finish(meta, original.0, original.1)?;
         Ok(Some(DecoderChunkOutcome::Chunk(Box::new(chunk))))
     }
-}
 
-impl<D, C, S> Decoder for ComposedDecoder<D, C, S>
-where
-    D: Demuxer + 'static,
-    C: FrameCodec,
-    S: HasPool<f32> + Send + Sync + 'static,
-{
     fn duration(&self) -> Option<crate::DecoderDuration> {
         match self.demuxer.duration()? {
             crate::DecoderDuration::MediaEnd(end) => {
@@ -490,7 +483,7 @@ where
         }
     }
 
-    fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+    fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome<B::Chunk>> {
         if matches!(self.prefill, Prefill::Seeking(_)) {
             return self.next_chunk_prepared();
         }
@@ -505,7 +498,7 @@ where
         }
     }
 
-    fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome> {
+    pub(super) fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome<B::Chunk>> {
         if self.past_eof {
             let outcome = DecoderChunkOutcome::Eof;
             self.emit_chunk_signal(&outcome);
@@ -546,7 +539,7 @@ where
         self.prepare_next_chunk_with_wait(PrepareWait::Wait);
     }
 
-    fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait) {
+    pub(super) fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait) {
         if self.past_eof {
             return;
         }
@@ -563,7 +556,7 @@ where
             return;
         }
         if self.output.is_none() {
-            let mut buffer = self.pools.get::<f32>();
+            let mut buffer = self.pools.get::<B::Key>();
             self.output = Some(self.codec.prepare_output(&mut buffer).map(|()| buffer));
         }
         if matches!(self.prefill, Prefill::Needed) {
@@ -575,7 +568,7 @@ where
         self.prepare_seek_with_wait(PrepareWait::Wait)
     }
 
-    fn prepare_seek_with_wait(
+    pub(super) fn prepare_seek_with_wait(
         &mut self,
         wait: PrepareWait,
     ) -> DecodeResult<Option<DecoderSeekOutcome>> {
@@ -583,6 +576,31 @@ where
             .demuxer
             .prepare_seek_with_wait(wait)?
             .map(|outcome| self.apply_seek_outcome(outcome)))
+    }
+}
+
+impl<D, C, S> Decoder for ComposedDecoder<D, C, S>
+where
+    D: Demuxer + 'static,
+    C: FrameCodec,
+    S: HasPool<f32> + Send + Sync + 'static,
+{
+    delegate::delegate! {
+        to self {
+            fn duration(&self) -> Option<crate::DecoderDuration>;
+            fn flush_reader_signals(&mut self);
+            fn has_prepared_result(&self) -> bool;
+            fn initial_pcm_origin(&self) -> Option<PcmOrigin>;
+            fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome>;
+            fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome>;
+            fn prepare_next_chunk(&mut self);
+            fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait);
+            fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>>;
+            fn prepare_seek_with_wait(
+                &mut self,
+                wait: PrepareWait,
+            ) -> DecodeResult<Option<DecoderSeekOutcome>>;
+        }
     }
 
     fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {

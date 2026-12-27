@@ -1,21 +1,19 @@
 use std::{any::TypeId, marker::PhantomData};
 
 use kithara_bufpool::PooledVec;
-use kithara_signal::{AudioChunkInfo, AudioSpec, Chunk, I24, Sample, SampleDomain, SampleRepr, U24};
+use kithara_platform::time::Duration;
+use kithara_signal::{AudioSpec, I24, Sample, SampleDomain, SampleRepr, U24};
 use kithara_stream::AudioCodec;
 use symphonia_core::{
     audio::GenericAudioBufferRef,
     codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions},
-    packet::PacketRef,
-    units::{Duration, Timestamp},
 };
 
 use crate::{
-    DecodeError, DecodeResult,
+    CodecPriming, DecodeError, DecodeResult,
     codec::{DecodedPacket, FrameCodec},
     demuxer::{Frame, PacketMetadata},
     symphonia::{layout, track},
-    types::checked_audio_spec,
 };
 
 /// Conversion permission for one decoder epoch.
@@ -31,21 +29,14 @@ pub struct PcmFormat {
     pub codec: AudioCodecId,
     pub native_domain: SampleDomain,
     pub native_bits: u16,
-    pub significant_bits: u16,
+    /// Unknown for lossy sources and absent lossless declarations.
+    pub significant_bits: Option<u16>,
     pub output_bits: u16,
 }
 
-/// One packet with the precision of its decoder output.
-pub struct DecodedPcm<T: SampleRepr> {
-    pub chunk: Chunk<T>,
-    pub format: PcmFormat,
-}
-
-/// A prepared packet decoder. The caller owns demuxing and the source timeline.
-pub struct TypedDecoder<T: SampleRepr> {
-    decoder: Box<dyn AudioDecoder>,
-    spec: AudioSpec,
-    format: PcmFormat,
+pub(crate) struct TypedDecoder<T: SampleRepr> {
+    codec: super::SymphoniaCodec,
+    pub(crate) format: PcmFormat,
     output: PhantomData<fn() -> T>,
 }
 
@@ -71,11 +62,9 @@ fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, 
 }
 
 impl<T: SampleRepr> TypedDecoder<T> {
-    /// Bind one output representation before decoding.
-    /// # Errors
-    /// Rejects unsupported codecs, invalid precision and unauthorized conversion.
-    pub fn new(params: &AudioCodecParameters, admission: Admission) -> DecodeResult<Self> {
+    pub(crate) fn new(params: &AudioCodecParameters, admission: Admission) -> DecodeResult<Self> {
         let decoder = Self::open(params)?;
+        let params = decoder.codec_params();
         let decoded = decoder.last_decoded();
         let (native, native_domain, native_bits) = native_format(&decoded);
         let widening = admission == Admission::WidenFloat
@@ -86,30 +75,29 @@ impl<T: SampleRepr> TypedDecoder<T> {
                 detail: "decoder cannot supply the requested PCM representation",
             });
         }
-        let precision = if track::pcm_bytes_per_sample(params.codec).is_some() {
-            params.bits_per_coded_sample.or(params.bits_per_sample)
-        } else {
-            params.bits_per_sample
+        let codec = params.codec;
+        let origin = track::map_codec_id(codec);
+        let precision = match track::pcm_bytes_per_sample(codec) {
+            Some(width) if width * 8 == native_bits => params
+                .bits_per_coded_sample
+                .or(params.bits_per_sample)
+                .or(Some(u32::from(native_bits))),
+            None if matches!(origin, AudioCodec::Flac | AudioCodec::Alac) => params.bits_per_sample,
+            _ => None,
         };
         let significant_bits = match precision {
-            Some(bits) if bits > 0 && bits <= u32::from(native_bits) => u16::try_from(bits)?,
-            None => native_bits,
+            Some(bits) if bits > 0 && bits <= u32::from(native_bits) => Some(u16::try_from(bits)?),
+            None => None,
             Some(_) => {
                 return Err(DecodeError::InvalidData {
                     detail: "invalid decoded PCM precision",
                 });
             }
         };
-        let spec = checked_audio_spec(
-            layout::output_order(decoded.spec().channels())?.layout,
-            decoded.spec().rate(),
-            "typed.codec",
-        )?;
         Ok(Self {
-            decoder,
-            spec,
+            codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin))?,
             format: PcmFormat {
-                codec: params.codec,
+                codec,
                 native_domain,
                 native_bits,
                 significant_bits,
@@ -133,70 +121,23 @@ impl<T: SampleRepr> TypedDecoder<T> {
             .map_err(DecodeError::backend)
     }
 
-    #[must_use]
-    pub const fn spec(&self) -> AudioSpec {
-        self.spec
-    }
-
-    #[must_use]
-    pub const fn format(&self) -> PcmFormat {
-        self.format
-    }
-
-    /// Reset codec state after a seek.
-    /// # Errors
-    /// Returns the codec reset error.
-    pub fn reset(&mut self) -> DecodeResult<()> {
-        self.flush()
-    }
-
-    /// Decode one access unit against its expected output interval.
-    /// # Errors
-    /// Rejects a format change, invalid timeline, or pool exhaustion.
-    pub fn decode(
-        &mut self,
-        data: &[u8],
-        meta: AudioChunkInfo,
-        mut samples: PooledVec<Sample<T>, 8>,
-    ) -> DecodeResult<DecodedPcm<T>> {
-        if meta.spec != self.spec || meta.end_timestamp < meta.timestamp {
-            return Err(DecodeError::InvalidData {
-                detail: "packet does not match the prepared PCM interval",
-            });
+    fn copy(
+        &self,
+        block: super::core::Block,
+        out: &mut PooledVec<Sample<T>, 8>,
+    ) -> DecodeResult<DecodedPacket> {
+        let decoded = self.codec.decoder.last_decoded();
+        let frames = u32::try_from(block.range.len())?;
+        if frames == 0 {
+            out.clear();
+        } else {
+            let order = block.order.ok_or(DecodeError::InvalidChannelLayout {
+                detail: "decoded PCM has no channel order",
+            })?;
+            let widen = self.format.native_bits != T::BIT_DEPTH;
+            layout::copy_typed(&decoded, &order, out, widen, block.range)?;
         }
-        if let Some(width) = track::pcm_bytes_per_sample(self.format.codec) {
-            let frame_bytes = usize::from(width) * usize::from(self.spec.channels());
-            if !data.len().is_multiple_of(frame_bytes)
-                || data.len() / frame_bytes != usize::try_from(meta.frames)?
-            {
-                return Err(DecodeError::InvalidData {
-                    detail: "PCM packet does not contain the declared complete frames",
-                });
-            }
-        }
-        let packet = self.decode_frame(
-            Frame {
-                data,
-                packet_desc: &[],
-                pts: meta.timestamp,
-                duration: meta.end_timestamp - meta.timestamp,
-            },
-            PacketMetadata {
-                segment_index: meta.segment_index,
-                variant_index: meta.variant_index,
-                source_bytes: meta.source_bytes,
-            },
-            &mut samples,
-        )?;
-        if packet.frames != meta.frames {
-            return Err(DecodeError::InvalidData {
-                detail: "decoded frame count differs from the packet interval",
-            });
-        }
-        Ok(DecodedPcm {
-            chunk: Chunk::new(meta, samples)?,
-            format: self.format,
-        })
+        Ok(DecodedPacket::new(frames, block.metadata))
     }
 }
 
@@ -207,41 +148,42 @@ impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
         metadata: PacketMetadata,
         out: &mut PooledVec<Sample<T>, 8>,
     ) -> DecodeResult<DecodedPacket> {
-        let packet = PacketRef::new(0, Timestamp::ZERO, Duration::new(0), frame.data);
-        let decoded = self
-            .decoder
-            .decode_ref(&packet)
-            .map_err(DecodeError::backend)?;
-        let order = layout::output_order(decoded.spec().channels())?;
-        if decoded.spec().rate() != self.spec.sample_rate.get()
-            || (self.format.native_bits != self.format.output_bits
-                && !matches!(&decoded, GenericAudioBufferRef::F32(_)))
-            || order.layout != self.spec.layout
+        if let Some(width) = track::pcm_bytes_per_sample(self.format.codec)
+            && !frame
+                .data
+                .len()
+                .is_multiple_of(usize::from(width) * usize::from(self.spec().channels()))
         {
             return Err(DecodeError::InvalidData {
-                detail: "decoded format requires a new PCM epoch",
+                detail: "partial PCM frame",
             });
         }
-        layout::copy_typed(
-            &decoded,
-            &order,
-            out,
-            self.format.native_bits != self.format.output_bits,
-        )?;
-        Ok(DecodedPacket::new(u32::try_from(decoded.frames())?, metadata))
+        let block = self.codec.submit(frame, metadata, true)?;
+        self.copy(block, out)
     }
 
-    fn decoded_codec(&self) -> Option<AudioCodec> {
-        Some(track::map_codec_id(self.format.codec))
-    }
-
-    fn flush(&mut self) -> DecodeResult<()> {
-        self.decoder.reset();
+    fn prepare_output(&self, out: &mut PooledVec<Sample<T>, 8>) -> DecodeResult<()> {
+        out.clear();
+        out.try_reserve(self.codec.output_samples()?)?;
         Ok(())
     }
 
-    fn spec(&self) -> AudioSpec {
-        self.spec
+    fn take_output(&mut self, out: &mut PooledVec<Sample<T>, 8>) -> DecodeResult<DecodedPacket> {
+        let block = self.codec.buffered()?;
+        self.copy(block, out)
+    }
+
+    delegate::delegate! {
+        to self.codec {
+            fn decoded_codec(&self) -> Option<AudioCodec>;
+            fn decoded_pts(&self) -> Option<Duration>;
+            fn decoder_algo_delay(&self, codec: AudioCodec) -> u64;
+            fn flush(&mut self) -> DecodeResult<()>;
+            fn has_output(&self) -> bool;
+            fn needs_eof_drain(&self, rate: u32) -> bool;
+            fn priming(&self, codec: AudioCodec) -> CodecPriming;
+            fn spec(&self) -> AudioSpec;
+        }
     }
 }
 

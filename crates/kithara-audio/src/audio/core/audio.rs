@@ -24,6 +24,9 @@ use crate::{
     TrackStep,
 };
 
+#[cfg(feature = "symphonia")]
+mod native;
+
 /// Open decoded source owned and driven by one lane thread.
 pub struct Audio<S, C: ReadChunk = AudioChunk> {
     source: Box<dyn AudioSource<Chunk = C>>,
@@ -41,6 +44,8 @@ pub struct Audio<S, C: ReadChunk = AudioChunk> {
     pub(super) current_chunk: Option<C>,
     preloaded: bool,
     failure: Option<crate::TrackFailureKind>,
+    #[cfg(feature = "symphonia")]
+    native: Option<(kithara_decode::Admission, kithara_decode::PcmFormat)>,
     marker: PhantomData<fn() -> S>,
 }
 
@@ -97,6 +102,8 @@ impl<S, C: ReadChunk> Audio<S, C> {
             current_chunk: None,
             preloaded: false,
             failure: None,
+            #[cfg(feature = "symphonia")]
+            native: None,
             marker: PhantomData,
         }
     }
@@ -194,16 +201,23 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     fn discard_stale(&mut self) {
-        if self
-            .current_chunk
-            .as_ref()
-            .is_some_and(|chunk| chunk.stale(self.source.as_ref()))
-        {
-            if let Some(chunk) = self.current_chunk.take() {
-                self.source.retire_chunk(chunk);
+        let Some(chunk) = &self.current_chunk else {
+            return;
+        };
+        match chunk.stale(self.source.as_ref()) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.failure = Some(crate::TrackFailureKind::Decode {
+                    kind: crate::map_decode_error_kind(&error),
+                });
+                self.release_seek_lock();
             }
-            self.cursor.clear();
         }
+        if let Some(chunk) = self.current_chunk.take() {
+            self.source.retire_chunk(chunk);
+        }
+        self.cursor.clear();
     }
 
     fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome<C>>, AudioReadError> {
@@ -213,7 +227,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
         }
         match self.pull_chunk()? {
             ChunkOutcome::Chunk(chunk) => {
-                self.cursor.begin_chunk(chunk.as_ref());
+                self.cursor.clear();
                 self.current_chunk = Some(*chunk);
                 Ok(ControlFlow::Continue(()))
             }
@@ -317,13 +331,23 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     fn step_current(&mut self) -> TrackStep<C> {
-        match self.source.step_track() {
-            TrackStep::Produced(Fetch::Data { data, .. }) if data.stale(self.source.as_ref()) => {
-                self.source.retire_chunk(data);
-                TrackStep::StateChanged
-            }
-            step => step,
+        let step = self.source.step_track();
+        if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
+            return match data.stale(self.source.as_ref()) {
+                Ok(false) => TrackStep::Produced(Fetch::Data { data, source_end }),
+                Ok(true) => {
+                    self.source.retire_chunk(data);
+                    TrackStep::StateChanged
+                }
+                Err(error) => {
+                    self.source.retire_chunk(data);
+                    TrackStep::Failed(crate::TrackFailureKind::Decode {
+                        kind: crate::map_decode_error_kind(&error),
+                    })
+                }
+            };
         }
+        step
     }
 
     fn pull_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
@@ -333,9 +357,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 source: FailureSource::Producer { failure },
             });
         }
-        if let Some(spec) = self.source.prepare_deferred() {
-            self.cursor.set_spec(spec);
-        }
+        let _ = self.source.prepare_deferred();
         let step = self.step_current();
         self.source.finish_deferred();
         match step {
@@ -406,6 +428,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
             {
                 break;
             }
+            self.cursor.set_spec(meta.spec);
             let copied =
                 self.cursor
                     .copy_into(chunk, span, &mut output, written, self.playhead.as_ref())?;
@@ -511,6 +534,10 @@ impl<S, C: ReadChunk> Audio<S, C> {
     /// Rebuild the decoder at a host-rate change on the owning thread.
     /// A rebuild error becomes the source's terminal read failure.
     pub fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
+        #[cfg(feature = "symphonia")]
+        if self.native.is_some() {
+            return;
+        }
         if self.source.host_sample_rate() == Some(rate) {
             return;
         }
@@ -579,6 +606,11 @@ impl<S, C: ReadChunk> Drop for Audio<S, C> {
 }
 
 impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
+    #[cfg(feature = "symphonia")]
+    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
+        self.native.map(|(_, format)| format)
+    }
+
     fn cached_span(&self) -> Duration {
         self.playhead.cached()
     }
@@ -586,7 +618,7 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
     fn decoded_frontier(&self) -> Duration {
         self.current_chunk
             .as_ref()
-            .filter(|chunk| !chunk.stale(self.source.as_ref()))
+            .filter(|chunk| matches!(chunk.stale(self.source.as_ref()), Ok(false)))
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
@@ -661,10 +693,10 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
     }
 
     fn step_track(&mut self) -> TrackStep<C> {
+        self.discard_stale();
         if let Some(failure) = self.failure {
             return TrackStep::Failed(failure);
         }
-        self.discard_stale();
         if let Some(chunk) = self.current_chunk.take() {
             let applied = chunk
                 .remaining(self.cursor.consumed_frames())
@@ -699,12 +731,12 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
                 self.release_seek_lock();
                 self.publish_final_progress();
             }
-            TrackStep::Produced(Fetch::Failure { .. }) | TrackStep::Failed(_) => {
+            TrackStep::Produced(Fetch::Failure { failure }) | TrackStep::Failed(failure) => {
+                self.failure = Some(failure);
                 self.release_seek_lock();
             }
-            TrackStep::Produced(Fetch::Data { .. })
-            | TrackStep::Blocked(_)
-            | TrackStep::StateChanged => {}
+            TrackStep::Produced(Fetch::Data { ref data, .. }) => self.cursor.begin_chunk(data),
+            TrackStep::Blocked(_) | TrackStep::StateChanged => {}
         }
         step
     }

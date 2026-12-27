@@ -49,7 +49,9 @@ pub use gapless::{
     GaplessInfo, GaplessMode, GaplessOutput, GaplessTailCompensation, GaplessTrimmer,
 };
 #[cfg(feature = "symphonia")]
-pub use symphonia::{Admission, DecodedPcm, PcmFormat, TypedDecoder};
+pub use composed::TypedStream;
+#[cfg(feature = "symphonia")]
+pub use symphonia::{Admission, PcmFormat};
 pub use traits::{
     Decoder, DecoderChunkOutcome, DecoderInput, DecoderSeekOutcome, InputReadOutcome, InputState,
     LandingClock, PrepareWait,

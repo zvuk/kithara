@@ -1,5 +1,5 @@
 #[cfg(feature = "symphonia")]
-use std::any::Any;
+use std::{any::Any, ops::Range};
 
 #[cfg(feature = "symphonia")]
 use kithara_bufpool::PooledVec;
@@ -108,6 +108,7 @@ pub(crate) fn copy_typed<T: SampleRepr>(
     order: &ChannelOrder,
     out: &mut PooledVec<Pcm<T>, 8>,
     widen: bool,
+    frames: Range<usize>,
 ) -> DecodeResult<()> {
     use GenericAudioBufferRef as Buffer;
 
@@ -117,17 +118,20 @@ pub(crate) fn copy_typed<T: SampleRepr>(
         });
     }
     match decoded {
-        Buffer::U8(b) => copy_native::<_, u8>(b, order, out, |s| s),
-        Buffer::U16(b) => copy_native::<_, u16>(b, order, out, |s| s),
-        Buffer::U24(b) => copy_native::<_, U24>(b, order, out, |s| s.0),
-        Buffer::U32(b) => copy_native::<_, u32>(b, order, out, |s| s),
-        Buffer::S8(b) => copy_native::<_, i8>(b, order, out, |s| s),
-        Buffer::S16(b) => copy_native::<_, i16>(b, order, out, |s| s),
-        Buffer::S24(b) => copy_native::<_, I24>(b, order, out, |s| s.0),
-        Buffer::S32(b) => copy_native::<_, i32>(b, order, out, |s| s),
-        Buffer::F32(b) if widen => copy_native::<_, f64>(b, order, out, f64::from),
-        Buffer::F32(b) => copy_native::<_, f32>(b, order, out, |s| s),
-        Buffer::F64(b) => copy_native::<_, f64>(b, order, out, |s| s),
+        Buffer::U8(b) => copy_native::<_, u8>(b, order, out, frames, |s| s),
+        Buffer::U16(b) => copy_native::<_, u16>(b, order, out, frames, |s| s),
+        Buffer::U24(b) => copy_native::<_, U24>(b, order, out, frames, |s| s.0),
+        Buffer::U32(b) => copy_native::<_, u32>(b, order, out, frames, |s| s),
+        Buffer::S8(b) => copy_native::<_, i8>(b, order, out, frames, |s| s),
+        Buffer::S16(b) => copy_native::<_, i16>(b, order, out, frames, |s| s),
+        Buffer::S24(b) => copy_native::<_, I24>(b, order, out, frames, |s| s.0),
+        Buffer::S32(b) => copy_native::<_, i32>(b, order, out, frames, |s| s),
+        Buffer::F32(b) if widen => copy_native::<_, f64>(b, order, out, frames, f64::from),
+        Buffer::F32(b) => copy_native::<_, f32>(b, order, out, frames, |s| s),
+        Buffer::F64(_) if widen => Err(DecodeError::InvalidData {
+            detail: "float precision changed within a PCM epoch",
+        }),
+        Buffer::F64(b) => copy_native::<_, f64>(b, order, out, frames, |s| s),
     }
 }
 
@@ -136,6 +140,7 @@ fn copy_native<S: Sample, T: SampleRepr>(
     buffer: &AudioBuffer<S>,
     order: &ChannelOrder,
     out: &mut dyn Any,
+    frames: Range<usize>,
     raw: impl Fn(S) -> T::Raw,
 ) -> DecodeResult<()> {
     let out = out
@@ -144,7 +149,8 @@ fn copy_native<S: Sample, T: SampleRepr>(
             detail: "decoded PCM representation changed",
         })?;
     out.clear();
-    out.try_reserve(buffer.samples_interleaved())?;
+    let channels = buffer.num_planes();
+    out.try_reserve(frames.len() * channels)?;
     let mut append = |sample| -> DecodeResult<()> {
         let sample = Pcm::<T>::new(raw(sample)).map_err(|_| DecodeError::InvalidData {
             detail: "invalid native PCM code",
@@ -153,7 +159,11 @@ fn copy_native<S: Sample, T: SampleRepr>(
         Ok(())
     };
     if order.is_identity() {
-        return buffer.iter_interleaved().try_for_each(append);
+        return buffer
+            .iter_interleaved()
+            .skip(frames.start * channels)
+            .take(frames.len() * channels)
+            .try_for_each(append);
     }
     let mut planes = SmallVec::<[&[S]; 8]>::new();
     for native in order.indices() {
@@ -161,7 +171,7 @@ fn copy_native<S: Sample, T: SampleRepr>(
             detail: "native channel plane is absent",
         })?);
     }
-    for frame in 0..buffer.frames() {
+    for frame in frames {
         for plane in &planes {
             append(plane[frame])?;
         }

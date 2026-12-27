@@ -1,8 +1,8 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, ops::Range};
 
 use kithara_bufpool::SampleBuffer;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioSpec, ChannelLayout};
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCount};
 use kithara_stream::AudioCodec;
 use symphonia::core::{
     audio::{Channels, GenericAudioBufferRef},
@@ -26,8 +26,8 @@ use symphonia::core::{
 use crate::{
     GaplessInfo,
     channel_layout::ChannelOrder,
-    codec::{CodecPriming, FrameCodec, access_unit_frames},
-    demuxer::TrackInfo,
+    codec::{CodecPriming, DecodedPacket, FrameCodec, access_unit_frames},
+    demuxer::{Frame, PacketMetadata, TrackInfo},
     error::{DecodeError, DecodeResult},
     gapless::DeclaredGapless,
     symphonia::SymphoniaConfig,
@@ -50,7 +50,7 @@ mod consts {
 /// Frame codec backed by a symphonia codec registry decoder.
 pub(crate) struct SymphoniaCodec {
     spec: AudioSpec,
-    decoder: Box<dyn AudioDecoder>,
+    pub(super) decoder: Box<dyn AudioDecoder>,
     /// Decoder-owned playback contract. Populated from container-level
     /// gapless metadata captured by the demuxer before the codec is
     /// opened; left empty otherwise.
@@ -68,34 +68,13 @@ pub(crate) struct SymphoniaCodec {
     decoded_offset: usize,
 }
 
-impl SymphoniaCodec {
-    fn handle_decode_error(
-        &mut self,
-        error: SymphoniaError,
-        out: &mut SampleBuffer,
-        metadata: crate::demuxer::PacketMetadata,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
-        match error {
-            SymphoniaError::DecodeError(err) => {
-                if self.aac_timing.is_some() {
-                    return Err(DecodeError::backend(SymphoniaError::DecodeError(err)));
-                }
-                tracing::debug!(error = %err, "SymphoniaCodec: skipping undecodable frame");
-                out.clear();
-                Ok(crate::codec::DecodedPacket::new(0, metadata))
-            }
-            SymphoniaError::ResetRequired => {
-                if self.aac_timing.is_some() {
-                    return Err(DecodeError::backend(SymphoniaError::ResetRequired));
-                }
-                self.decoder.reset();
-                out.clear();
-                Ok(crate::codec::DecodedPacket::new(0, metadata))
-            }
-            error => Err(DecodeError::backend(error)),
-        }
-    }
+pub(super) struct Block {
+    pub(super) order: Option<ChannelOrder>,
+    pub(super) range: Range<usize>,
+    pub(super) metadata: PacketMetadata,
+}
 
+impl SymphoniaCodec {
     /// Build a [`SymphoniaCodec`] from native Symphonia codec
     /// parameters. Used by the factory when wiring a
     /// [`crate::symphonia::SymphoniaDemuxer`] for PCM/ADPCM tracks where
@@ -113,21 +92,37 @@ impl SymphoniaCodec {
             .make_audio_decoder(params, &opts)
             .map_err(DecodeError::backend)?;
 
+        Self::from_decoder(decoder, None)
+    }
+
+    pub(super) fn from_decoder(
+        decoder: Box<dyn AudioDecoder>,
+        codec: Option<AudioCodec>,
+    ) -> DecodeResult<Self> {
         let decoded = decoder.last_decoded();
-        let native = decoded.spec();
+        let params = decoder.codec_params();
+        let (channels, rate) = if decoded.is_unused() {
+            (
+                params.channels.as_ref().ok_or(DecodeError::ProbeFailed)?,
+                params.sample_rate.ok_or(DecodeError::ProbeFailed)?,
+            )
+        } else {
+            (decoded.spec().channels(), decoded.spec().rate())
+        };
         let spec = checked_audio_spec(
-            crate::symphonia::layout::output_order(native.channels())?.layout,
-            native.rate(),
+            crate::symphonia::layout::output_order(channels)?.layout,
+            rate,
             "symphonia.codec.native",
         )?;
+        let aac = params.codec == CODEC_ID_AAC;
         Ok(Self {
             decoder,
             spec,
-            codec: None,
+            codec,
             track_info: DecoderTrackInfo::default(),
             declared_gapless: None,
             logged_first_frame: false,
-            aac_timing: None,
+            aac_timing: aac.then(super::timing::Timing::default),
             decoded_offset: 0,
         })
     }
@@ -215,17 +210,19 @@ impl SymphoniaCodec {
         !matches!(codec, AudioCodec::Pcm | AudioCodec::Adpcm)
     }
 
-    fn take_aac_output(
-        &mut self,
-        out: &mut SampleBuffer,
-        order: Option<&ChannelOrder>,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
+    pub(super) fn output_samples(&self) -> DecodeResult<usize> {
+        let frames = self.decoder.codec_params().max_frames_per_packet.unwrap_or_else(|| {
+            self.codec.map_or(0, |codec| u64::from(access_unit_frames(codec)))
+        });
+        Ok(self.spec.sample_count(FrameCount::new(usize::try_from(frames)?))?.get())
+    }
+
+    fn take_aac_output(&mut self, order: Option<ChannelOrder>) -> DecodeResult<Block> {
         let timing = self.aac_timing.as_mut().ok_or(DecodeError::InvalidData {
             detail: "AAC output has no packet timing owner",
         })?;
         let decoded = self.decoder.last_decoded();
         let total_frames = decoded.frames();
-        let channels = usize::from(self.spec.channels());
         while self.decoded_offset < total_frames {
             let available = u64::try_from(total_frames - self.decoded_offset)?;
             match timing.take(available, self.spec)? {
@@ -234,24 +231,34 @@ impl SymphoniaCodec {
                 }
                 super::timing::Output::Samples { frames, metadata } => {
                     let frames = usize::try_from(frames)?;
-                    copy_decoded(&decoded, out, order, metadata)?;
-                    let start = self.decoded_offset * channels;
-                    let end = (self.decoded_offset + frames) * channels;
-                    out.copy_within(start..end, 0);
-                    out.truncate(frames * channels);
+                    let start = self.decoded_offset;
                     self.decoded_offset += frames;
-                    return Ok(crate::codec::DecodedPacket::new(
-                        u32::try_from(frames)?,
-                        metadata,
-                    ));
+                    return Ok(Block { order, range: start..self.decoded_offset, metadata });
                 }
             }
         }
-        out.clear();
-        Ok(crate::codec::DecodedPacket::new(
-            0,
-            crate::demuxer::PacketMetadata::default(),
-        ))
+        Ok(Block { order, range: 0..0, metadata: PacketMetadata::default() })
+    }
+
+    pub(super) fn buffered(&mut self) -> DecodeResult<Block> {
+        let decoded = self.decoder.last_decoded();
+        let order = crate::symphonia::layout::output_order(decoded.spec().channels())?;
+        self.take_aac_output(Some(order))
+    }
+
+    fn copy_float(&self, block: Block, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
+        if block.range.is_empty() {
+            out.clear();
+        } else {
+            let decoded = self.decoder.last_decoded();
+            copy_decoded(&decoded, out, block.order.as_ref(), block.metadata)?;
+            if block.range.len() != decoded.frames() {
+                let channels = usize::from(self.spec.channels());
+                out.copy_within(block.range.start * channels..block.range.end * channels, 0);
+                out.truncate(block.range.len() * channels);
+            }
+        }
+        Ok(DecodedPacket::new(u32::try_from(block.range.len())?, block.metadata))
     }
 }
 
@@ -324,13 +331,13 @@ fn copy_decoded(
     Ok(crate::codec::DecodedPacket::new(frames, metadata))
 }
 
-impl FrameCodec for SymphoniaCodec {
-    fn decode_frame(
+impl SymphoniaCodec {
+    pub(super) fn submit(
         &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
-        out: &mut SampleBuffer,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
+        strict: bool,
+    ) -> DecodeResult<Block> {
         if self.has_output() {
             return Err(DecodeError::InvalidData {
                 detail: "buffered codec output must be consumed before another packet",
@@ -352,17 +359,32 @@ impl FrameCodec for SymphoniaCodec {
 
         let decoded = match self.decoder.decode_ref(&packet_ref) {
             Ok(d) => d,
-            Err(error) => return self.handle_decode_error(error, out, metadata),
+            Err(error @ (SymphoniaError::DecodeError(_) | SymphoniaError::ResetRequired))
+                if !strict && self.aac_timing.is_none() =>
+            {
+                if matches!(error, SymphoniaError::ResetRequired) {
+                    self.decoder.reset();
+                }
+                tracing::debug!(%error, "SymphoniaCodec: skipping undecodable frame");
+                return Ok(Block { order: None, range: 0..0, metadata });
+            }
+            Err(error) => return Err(DecodeError::backend(error)),
         };
 
-        let previous_rate = self.spec.sample_rate;
+        let previous = self.spec;
+        let established = self.logged_first_frame;
         let order = update_decoded_spec(
             &mut self.spec,
             &mut self.logged_first_frame,
             &decoded,
             pts_ticks,
         )?;
-        if self.spec.sample_rate != previous_rate {
+        if strict && established && self.spec != previous {
+            return Err(DecodeError::InvalidData {
+                detail: "new PCM geometry requires a new decoder epoch",
+            });
+        }
+        if self.spec.sample_rate != previous.sample_rate {
             self.track_info.gapless =
                 output_rate_gapless(self.declared_gapless, self.codec, self.spec.sample_rate)?;
         }
@@ -385,9 +407,21 @@ impl FrameCodec for SymphoniaCodec {
                     detail: "AAC decoder ended before all supplied PCM was recovered",
                 });
             }
-            return self.take_aac_output(out, order.as_ref());
+            return self.take_aac_output(order);
         }
-        copy_decoded(&decoded, out, order.as_ref(), metadata)
+        Ok(Block { order, range: 0..decoded_frames, metadata })
+    }
+}
+
+impl FrameCodec for SymphoniaCodec {
+    fn decode_frame(
+        &mut self,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<DecodedPacket> {
+        let block = self.submit(frame, metadata, false)?;
+        self.copy_float(block, out)
     }
 
     fn decoded_codec(&self) -> Option<AudioCodec> {
@@ -433,20 +467,7 @@ impl FrameCodec for SymphoniaCodec {
     }
 
     fn prepare_output(&self, out: &mut SampleBuffer) -> DecodeResult<()> {
-        let frames = self
-            .decoder
-            .codec_params()
-            .max_frames_per_packet
-            .unwrap_or_else(|| {
-                self.codec
-                    .map_or(0, |codec| u64::from(access_unit_frames(codec)))
-            });
-        let samples = usize::try_from(frames)?
-            .checked_mul(usize::from(self.spec.channels()))
-            .ok_or(DecodeError::InvalidData {
-                detail: "codec output sample count overflow",
-            })?;
-        out.ensure_len(samples)?;
+        out.ensure_len(self.output_samples()?)?;
         out.clear();
         Ok(())
     }
@@ -468,15 +489,8 @@ impl FrameCodec for SymphoniaCodec {
     }
 
     fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<crate::codec::DecodedPacket> {
-        let decoded = self.decoder.last_decoded();
-        let order = if decoded.is_unused() {
-            None
-        } else {
-            Some(crate::symphonia::layout::output_order(
-                decoded.spec().channels(),
-            )?)
-        };
-        self.take_aac_output(out, order.as_ref())
+        let block = self.buffered()?;
+        self.copy_float(block, out)
     }
 
     fn track_info(&self) -> DecoderTrackInfo {

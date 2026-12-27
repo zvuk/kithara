@@ -8,7 +8,8 @@ mod registry;
 mod timing;
 mod typed;
 
-pub(crate) use core::SymphoniaCodec;
 pub(crate) use config::SymphoniaConfig;
+pub(crate) use core::SymphoniaCodec;
 pub(super) use registry::{get_probe, get_probe_without_wave};
-pub use typed::{Admission, DecodedPcm, PcmFormat, TypedDecoder};
+pub use typed::{Admission, PcmFormat};
+pub(crate) use typed::TypedDecoder;

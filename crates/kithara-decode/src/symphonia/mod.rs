@@ -18,9 +18,9 @@ mod tests;
 pub(crate) mod track;
 
 #[cfg(feature = "symphonia")]
-pub use codec::{Admission, DecodedPcm, PcmFormat, TypedDecoder};
+pub use codec::{Admission, PcmFormat};
 #[cfg(feature = "symphonia")]
-pub(crate) use codec::{SymphoniaCodec, SymphoniaConfig};
+pub(crate) use codec::{SymphoniaCodec, SymphoniaConfig, TypedDecoder};
 pub(crate) use demuxer::SymphoniaDemuxer;
 #[cfg(feature = "symphonia")]
 pub(crate) use open::FileOpen;
