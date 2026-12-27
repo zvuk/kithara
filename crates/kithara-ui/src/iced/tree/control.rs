@@ -181,12 +181,6 @@ impl HostedControl {
             _ => None,
         }
     }
-
-    delegate::delegate! {
-        to self.plan {
-            fn path(&self) -> &str;
-        }
-    }
 }
 
 pub(super) fn append_control_targets<'a>(
@@ -223,24 +217,15 @@ pub(super) fn append_control_targets<'a>(
         }
         return;
     }
-    if let HostedControlPlan::Native { path } = &control.plan {
-        targets.push(Target::native(
-            path,
-            iced_interact::hit(layout.bounds(), cursor),
-        ));
-    } else if let Some(table) = &control.table {
+    if let Some(table) = &control.table {
         let HostedControlPlan::Table(plan) = &control.plan else {
             return;
         };
         table.append_targets(layout, cursor, engine, plan, targets);
     } else {
-        targets.push(Target::new(
-            control.path(),
-            Hit::new(
-                cursor.position().map(Into::into),
-                control.input_bounds(layout.bounds().into()),
-            ),
-        ));
+        let bounds = control.input_bounds(layout.bounds().into());
+        let hit = Hit::new(cursor.position().map(Into::into), bounds);
+        targets.push(control.plan.target(hit));
     }
 }
 

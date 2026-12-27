@@ -470,10 +470,12 @@ impl<Action> MasonryNode<Action> {
         let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
         if let HostedControlPlan::Activation { path, .. } = &target.plan {
-            for child in targets
-                .iter_mut()
-                .filter(|child| matches!(child.item.plan, HostedControlPlan::Native { .. }))
-            {
+            for child in targets.iter_mut().filter(|child| {
+                matches!(
+                    child.item.plan,
+                    HostedControlPlan::Native { .. } | HostedControlPlan::Knob(_)
+                )
+            }) {
                 child.item.parent.get_or_insert_with(|| path.clone());
             }
         }

@@ -569,6 +569,14 @@ impl<S: HostedState> HostedControlPlan<S> {
             _ => None,
         }
     }
+
+    pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
+        match self {
+            Self::Native { .. } => Target::native(self.path(), hit),
+            Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
+            _ => Target::new(self.path(), hit),
+        }
+    }
 }
 
 fn tree_plan<S: HostedState>(

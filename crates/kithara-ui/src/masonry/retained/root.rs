@@ -149,17 +149,6 @@ where
         (!widget.ctx().is_stashed()).then(|| widget.ctx().bounding_rect())
     }
 
-    fn cancel_background(&mut self) {
-        self.drag = DragSession::default();
-        self.double_click = false;
-        for engine in &self.engines {
-            engine.item.retain_visible_input(&[]);
-        }
-        if self.root.pointer_capture_target().is_some() {
-            self.root.handle_pointer_event(picker::cancel());
-        }
-    }
-
     /// Complete the frame and return whether it requested animation. Keep other signals in order.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
@@ -389,13 +378,7 @@ where
         Ok(())
     }
 
-    /// Re-reads the box every mounted surface that answers a hand stands in.
-    ///
-    /// A control an engine drives answers the pointer against a box. That box
-    /// moves without the control being told. Masonry recomputes a whole subtree
-    /// itself when a window above it scrolls, and it calls no widget back. So
-    /// the boxes are read out of the tree here, after every event, the same way
-    /// a popover reads its anchor.
+    /// Refresh hit boxes after layout or scroll moves the controls.
     fn sync_boxes(&self) {
         let mut changed = false;
         for stood in &self.boxes {
@@ -408,11 +391,7 @@ where
         }
     }
 
-    /// Repaints the layer of every engine whose menu has changed.
-    ///
-    /// The menu is drawn above the tree by a layer of its own. The widget that
-    /// routed the press cannot mark that layer. From Masonry's side, a press
-    /// that opens a menu is a press that changed nothing on screen.
+    /// Repaint changed menus on their own layers.
     fn sync_menus(&mut self) {
         let changed: Vec<WidgetId> = self
             .engines
@@ -429,16 +408,38 @@ where
     fn sync_popovers(&mut self) {
         let mut opened = false;
         for Within { item: surface, .. } in &self.popovers {
-            let hidden = surface.state.standing().is_none();
+            let was_visible = surface.state.standing().is_some();
             let moved = surface.state.set_anchor(self.anchor_box(surface.anchor));
-            opened |= hidden && surface.state.standing().is_some();
+            let visible = surface.state.standing().is_some();
+            opened |= !was_visible && visible;
             if moved && self.root.has_widget(surface.layer) {
-                self.root
-                    .edit_widget(surface.layer, |mut layer| layer.ctx.request_compose());
+                self.root.edit_widget(surface.layer, |mut layer| {
+                    if was_visible != visible {
+                        layer.ctx.request_layout();
+                    } else {
+                        layer.ctx.request_compose();
+                    }
+                });
             }
         }
         if opened {
-            self.cancel_background();
+            self.sync_surface_input(opened);
+        }
+    }
+
+    fn sync_surface_input(&mut self, opened: bool) {
+        if opened {
+            self.drag = DragSession::default();
+            self.double_click = false;
+            for engine in &self.engines {
+                engine.item.retain_visible_input(&[]);
+            }
+            if self.root.pointer_capture_target().is_some() {
+                self.root.handle_pointer_event(picker::cancel());
+            }
+        }
+        if self.surface_shuts_out(self.root.focused_widget(), true) {
+            self.root.focus_on(None);
         }
     }
 
@@ -838,11 +839,8 @@ where
                 changed.push(item.layer);
             }
         }
-        if opened {
-            self.cancel_background();
-        }
-        if !changed.is_empty() && self.surface_shuts_out(self.root.focused_widget(), true) {
-            self.root.focus_on(None);
+        if !changed.is_empty() {
+            self.sync_surface_input(opened);
         }
         for layer in changed {
             self.root.edit_widget(layer, |mut layer| {

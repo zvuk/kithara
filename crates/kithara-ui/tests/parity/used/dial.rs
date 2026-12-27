@@ -876,6 +876,17 @@ fn step_events() -> [UiEvent; 2] {
     [trigger("fixture.show0"), step]
 }
 
+const FRONT: &str = r#"Knob(id: "front", style: Small, disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
+
+#[kithara::test]
+fn resize_reveals_modal_content() {
+    let doc = documents("page", &REVEALED_MODAL.replace("{dial}", SMALL));
+    retained(&doc, Desk::mid(), DIAL, &[WIDE], |ui, _| {
+        let body = ui.rect_of("demo/body").expect("visible modal");
+        assert!(body.w > 0.0 && body.h > 0.0);
+    });
+}
+
 const REVEALED_MODAL: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [{dial}, Reveal(from: 180.0, child: Modal(id: "settings", open: Model(id: "fixture.front0"), close: Command(id: "fixture.show1"), content: Spacer(id: "body", size: Some((w: Fixed(50.0), h: Fixed(40.0))))))])"#;
 const SWITCHES: &str = r#"Pressable(id: "a", press: Command(id: "fixture.show0"), double: Command(id: "fixture.reset"), child: Spacer(id: "first", size: Some((w: Fixed(26.0), h: Fixed(26.0))))), {shield}"#;
 
@@ -893,6 +904,10 @@ const SWITCHES: &str = r#"Pressable(id: "a", press: Command(id: "fixture.show0")
 #[case::nested_stage_tab(nested_tab(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#), TAB, &CLICK, &[trigger("fixture.show1")])]
 #[case::nested_include_tab(nested_tab(r#"Include(id: "bar", source: "bar.kmodule.ron")"#), "demo/bar/tab", &CLICK, &[trigger("fixture.show1")])]
 #[case::stage_scroll(documents("page", r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Spacer(id: "back", size: Some((w: Fill, h: Fill))), Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Pressable(id: "upper", press: Command(id: "fixture.show0"), child: Spacer(id: "top", size: Some((w: Fill, h: Fixed(80.0))))), Pressable(id: "lower", press: Command(id: "fixture.show1"), child: Spacer(id: "bottom", size: Some((w: Fill, h: Fixed(80.0)))))])]))])"#), "demo/top", &[Wheel, Travel(0.0, 0.5), Press, Release, Travel(0.0, -1.0), Press, Release], &[trigger("fixture.show0"), trigger("fixture.show1")])]
+#[case::disabled_scroll(documents("page", &format!(r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Column(gap: 0.0, pad: 0.0, children: [{FRONT}, {SHIELD}])]))])"#)), "demo/front", &[Wheel, Travel(0.0, 6.0), Press, Release], &[trigger("fixture.show1")])]
+#[case::disabled_wheel(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Wheel], &[])]
+#[case::disabled_pointer(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Press, TURN, Release, END], &[])]
+#[case::resize_draft(documents("page", &REVEALED_MODAL.replace("{dial}", ENTRY)), "demo/field", &[Press, Release, Press, Release, Commit("128"), WIDE, Resize(WINDOW), ENTER], &[])]
 #[case::modal_resize(documents("page", &REVEALED_MODAL.replace("{dial}", SMALL)), DIAL, &[Press, WIDE, Resize((241, 200)), TURN, Release], &[])]
 #[case::shield_release(stage(&format!("{}, {SHIELD}", ENTRY.replace("fixture.dial", "fixture.gain"))), "demo/face", &[Travel(40.0, 0.0), Press, Travel(-40.0, 0.0), Release, Travel(40.0, -14.0)], &[])]
 #[case::double_release(row("app-bar", 0.0, 0.0, &SWITCHES.replace("{shield}", SHIELD)), "demo/first", &[Press, Release, Press, Travel(26.0, 0.0), Release], &[trigger("fixture.show0"), trigger("fixture.show0"), trigger("fixture.reset")])]

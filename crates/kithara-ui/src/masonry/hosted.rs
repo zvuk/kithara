@@ -171,7 +171,6 @@ impl HostedControlPlan<MasonryHostedState> {
         targets: &mut Vec<Target<'a>>,
     ) {
         match self {
-            Self::Native { path } => targets.push(Target::native(path, Hit::new(point, bounds))),
             Self::Picker {
                 path,
                 items,
@@ -225,7 +224,9 @@ impl HostedControlPlan<MasonryHostedState> {
                 path,
                 Hit::new(point, fader_bounds(bounds, *style, *labelled, *metrics)),
             )),
-            Self::Knob(_) => targets.push(Target::new(self.path(), Hit::new(point, bounds))),
+            Self::Native { .. } | Self::Knob(_) => {
+                targets.push(self.target(Hit::new(point, bounds)))
+            }
             Self::Activation { path, .. }
             | Self::Crossing { path }
             | Self::Segmented { path, .. }
