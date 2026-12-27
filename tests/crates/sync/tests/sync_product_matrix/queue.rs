@@ -4485,7 +4485,10 @@ async fn capture_music(
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_complete",
                 wall_s = wall.elapsed().as_secs_f64());
             let phase = (kind == MusicCase::PhaseNext).then(|| {
-                queue_phase(&spec, &voice_refs, &data, &consumed, &final_grid, &mut failures)
+                let report = queue_phase(&spec, &voice_refs, &data, &consumed, &final_grid, &mut failures);
+                tracing::info!(target: "kithara_test::sync::queue321", phase = "phase_complete",
+                    wall_s = wall.elapsed().as_secs_f64());
+                report
             });
             let final_checks = serde_json::json!({
                 "percussion_phase": phase,

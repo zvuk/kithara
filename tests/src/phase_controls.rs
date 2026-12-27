@@ -569,14 +569,19 @@ fn real_music_phase_burst_cannot_claim_late_backbeat() {
 }
 
 #[kithara::test(native)]
-fn real_music_phase_short_burst_cannot_claim_sustained_kick() {
+#[case::isolated(336, 3)]
+#[case::boundary(360, 4)]
+fn real_music_phase_short_burst_cannot_claim_sustained_kick(
+    #[case] offset: usize,
+    #[case] width: usize,
+) {
     let mut reference = Control::new(48_000, Percussion::Kick, 16);
     reference.render(0);
     let mut late = Control::new(48_000, Percussion::Kick, 16);
     late.render(376);
     for attack in &late.attacks {
-        let at = attack.host as usize + 336;
-        late.pcm[at..at + 3].fill([0.6; 2]);
+        let at = attack.host as usize + offset;
+        late.pcm[at..at + width].fill([0.6; 2]);
     }
     let report = reference.check(&late);
     assert_eq!(report.windows[0].sides[1].offsets, vec![376; 8]);
@@ -600,4 +605,27 @@ fn real_music_phase_rejected_pulse_cannot_suppress_double_tempo() {
     let report = reference.check(&twin);
     assert!(!report.complete);
     assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_silence_rearms_quieter_attack() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut conflict = Control::new(48_000, Percussion::Kick, 16);
+    for attack in conflict.attacks.clone() {
+        let at = attack.host as usize;
+        conflict.strike(at, 75.0, 0.9);
+        conflict.pcm[at + 480..at + 1920].fill([0.0; 2]);
+    }
+    for attack in &mut conflict.attacks {
+        attack.consumed = Some(attack.host + 960);
+    }
+    conflict.render(0);
+    let report = reference.check(&conflict);
+    assert!(!report.complete);
+    let side = &report.windows[0].sides[1];
+    assert_eq!(side.candidates.len(), 16);
+    assert!(side.offsets.is_empty());
+    conflict.pcm.rotate_right(960);
+    assert!(!report.discriminates_20ms(&reference.check(&conflict)));
 }
