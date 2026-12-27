@@ -336,7 +336,7 @@ impl<P: Track> Player for Linked<P> {
             TrackCommand::PlayAfter { track } if self.synced() => {
                 let sent = self.inner.apply(TrackCommand::PlayAfter { track }, out)?;
                 if let Some(seq) = sent {
-                    self.record_entry(EntryAdmission::Sent(seq, None), out);
+                    self.record_entry(EntryAdmission::Chain(seq), out);
                 }
                 Ok(sent)
             }

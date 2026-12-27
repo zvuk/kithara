@@ -86,12 +86,13 @@ impl<P: Track> Linked<P> {
         if dir == FadeDir::Out && matches!(self.waiting, Some(Waiting::Play { .. })) {
             self.waiting = None;
         }
-        if dir == FadeDir::In
-            && let When::At(frame) = at
-            && self.inner.fade_starts_playback(sent)
-        {
-            let admission = sent.map_or(EntryAdmission::Staged(frame), |seq| {
-                EntryAdmission::Sent(seq, Some(frame))
+        if dir == FadeDir::In && self.inner.fade_starts_playback(sent) {
+            let frame = match at {
+                When::At(frame) => Some(frame),
+                When::Next | When::Deferred => None,
+            };
+            let admission = sent.map_or(EntryAdmission::StagedFade(frame), |seq| {
+                EntryAdmission::Sent(seq, frame)
             });
             self.record_entry(admission, out);
         }
@@ -364,7 +365,7 @@ impl<P: Track> Linked<P> {
             out,
         )?;
         self.waiting = None;
-        let admission = sent.map_or(EntryAdmission::Staged(frame), |seq| {
+        let admission = sent.map_or(EntryAdmission::StagedPlay(frame), |seq| {
             EntryAdmission::Play(seq, frame)
         });
         self.record_entry(admission, out);

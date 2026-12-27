@@ -238,7 +238,9 @@ pub(super) struct Entry {
 
 #[derive(Clone, Copy)]
 pub(super) enum EntryAdmission {
-    Staged(SessionFrame),
+    StagedPlay(SessionFrame),
+    StagedFade(Option<SessionFrame>),
+    Chain(Seq),
     Play(Seq, SessionFrame),
     Replaced(Seq),
     Sent(Seq, Option<SessionFrame>),

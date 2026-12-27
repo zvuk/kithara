@@ -1,6 +1,6 @@
 use kithara_command::Seq;
 use kithara_play::{Outbox, Settled, SyncObservation, Track, TrackSnapshot, TrackStatus};
-use kithara_signal::FrameCount;
+use kithara_signal::{FrameCount, SegmentId};
 
 use super::{
     Linked, LinkedPlayer, SyncMode, SyncStatus,
@@ -22,48 +22,76 @@ impl<P: Track> Linked<P> {
     }
 
     pub(super) fn record_entry(&mut self, admission: EntryAdmission, out: &Outbox<'_>) {
-        if matches!(admission, EntryAdmission::Staged(_)) {
-            if !out.is_grouped() {
-                return;
+        let segment = self.inner.snapshot().as_ref().segment;
+        match admission {
+            EntryAdmission::StagedPlay(_) | EntryAdmission::StagedFade(_) => {
+                if !out.is_grouped() {
+                    return;
+                }
+                if let Some(index) = self.staged_entry() {
+                    if matches!(admission, EntryAdmission::StagedFade(_))
+                        && matches!(self.entries[index].admission, EntryAdmission::StagedPlay(_))
+                    {
+                        return;
+                    }
+                    self.entries.remove(index);
+                }
             }
-            self.entries
-                .retain(|entry| !matches!(entry.admission, EntryAdmission::Staged(_)));
+            EntryAdmission::Play(..) => self.supersede_start(segment),
+            _ => {}
         }
-        let snapshot = self.inner.snapshot();
-        let track = snapshot.as_ref();
-        if matches!(admission, EntryAdmission::Play(..))
-            && !matches!(
-                track.status,
-                TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+        self.entries.push(Entry {
+            program: Program::sent(out),
+            segment,
+            admission,
+        });
+    }
+
+    fn staged_entry(&self) -> Option<usize> {
+        self.entries.iter().position(|entry| {
+            matches!(
+                entry.admission,
+                EntryAdmission::StagedPlay(_) | EntryAdmission::StagedFade(_)
             )
-        {
+        })
+    }
+
+    fn supersede_start(&mut self, segment: SegmentId) {
+        if !matches!(
+            self.inner.snapshot().as_ref().status,
+            TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+        ) {
             for entry in self.entries.iter_mut().rev() {
-                if entry.segment == track.segment
-                    && let (EntryAdmission::Play(seq, _) | EntryAdmission::Sent(seq, _)) =
-                        entry.admission
+                if entry.segment == segment
+                    && let (EntryAdmission::Play(seq, _)
+                    | EntryAdmission::Sent(seq, _)
+                    | EntryAdmission::Chain(seq)) = entry.admission
                 {
                     entry.admission = EntryAdmission::Replaced(seq);
                     break;
                 }
             }
         }
-        self.entries.push(Entry {
-            program: Program::sent(out),
-            segment: track.segment,
-            admission,
-        });
     }
 
     pub(super) fn bind_entry(&mut self, seq: Option<Seq>) {
-        self.entries.retain_mut(|entry| {
-            if let EntryAdmission::Staged(at) = entry.admission {
-                let Some(seq) = seq else {
-                    return false;
-                };
-                entry.admission = EntryAdmission::Sent(seq, Some(at));
+        let Some(index) = self.staged_entry() else {
+            return;
+        };
+        let mut entry = self.entries.remove(index);
+        let Some(seq) = seq else {
+            return;
+        };
+        let frame = match entry.admission {
+            EntryAdmission::StagedPlay(at) => {
+                self.supersede_start(entry.segment);
+                Some(at)
             }
-            true
-        });
+            EntryAdmission::StagedFade(at) => at,
+            _ => return,
+        };
+        entry.admission = EntryAdmission::Sent(seq, frame);
+        self.entries.push(entry);
     }
 
     pub(super) fn settle_entry(&mut self, settled: &Settled) {
@@ -75,6 +103,7 @@ impl<P: Track> Linked<P> {
             matches!(
                 entry.admission,
                 EntryAdmission::Sent(sent, _)
+                    | EntryAdmission::Chain(sent)
                     | EntryAdmission::Play(sent, _)
                     | EntryAdmission::Replaced(sent) if sent == seq
             )
@@ -89,7 +118,7 @@ impl<P: Track> Linked<P> {
         let TrackStatus::Playing { since } = self.inner.snapshot().as_ref().status else {
             return;
         };
-        if at != since && !matches!(entry.admission, EntryAdmission::Sent(_, None)) {
+        if at != since && !matches!(entry.admission, EntryAdmission::Chain(_)) {
             return;
         }
         self.entries.retain(|prior| {

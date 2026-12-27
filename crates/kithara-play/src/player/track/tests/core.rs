@@ -6262,6 +6262,7 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
     })
     .expect("native resume admission")
     .expect("actual resumed entry");
+    assert!(track.fade_starts_playback(Some(resumed)));
     let [left, right] = &mut pcm;
     mixer
         .block_frames(frame(132), [&mut left[..1], &mut right[..1]])

@@ -167,7 +167,9 @@ fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) 
 }
 
 #[kithara::test]
-fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision() {
+#[case::exact(false)]
+#[case::next(true)]
+fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision(#[case] next: bool) {
     let (mut deck, control, mut rig, _) = sounding();
     let stop = rig
         .run(|out| deck.apply(TrackCommand::Pause { at: When::Next }, out))
@@ -177,7 +179,7 @@ fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision() {
     rig.revision = Some(revision);
     let at = SessionFrame::new(128);
     let fade = TrackCommand::Fade {
-        at: When::At(at),
+        at: if next { When::Next } else { When::At(at) },
         envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
         dir: FadeDir::In,
     };
@@ -185,7 +187,12 @@ fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision() {
         .run(|out| deck.apply(fade, out))
         .expect("fade")
         .expect("resume");
-    assert_scheduled(&deck, at);
+    if next {
+        assert_eq!(observation(&deck).status, SyncStatus::Preparing);
+        assert_eq!(observation(&deck).accepted, None);
+    } else {
+        assert_scheduled(&deck, at);
+    }
     rig.revision = None;
     rig.apply(&mut deck, stop, 0);
     rig.apply(&mut deck, start, 128);
