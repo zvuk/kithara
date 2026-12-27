@@ -2276,48 +2276,65 @@ async fn a_stalled_body_publishes_its_resume_events(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RangeReply {
+    Full,
+    Chunked,
+    Partial,
+}
+
 #[kithara::test(tokio, timeout(Long))]
-#[case::ignored(3, false, None)]
-#[case::from_zero(0, false, Some("abcdef"))]
-#[case::honoured(3, true, Some("de"))]
-async fn collected_ranges_must_match_their_response_headers(
-    #[case] start: u64,
-    #[case] partial: bool,
+#[case::ignored(RangeSpec::new(3, Some(4)), RangeReply::Full, None)]
+#[case::ignored_chunked(RangeSpec::new(3, None), RangeReply::Chunked, None)]
+#[case::from_zero(RangeSpec::new(0, Some(4)), RangeReply::Full, Some("abcdef"))]
+#[case::chunked_from_zero(RangeSpec::new(0, None), RangeReply::Chunked, Some("abcdef"))]
+#[case::honoured(RangeSpec::new(3, Some(4)), RangeReply::Partial, Some("de"))]
+async fn open_and_collected_ranges_must_match_their_response_headers(
+    #[case] range: RangeSpec,
+    #[case] reply: RangeReply,
     #[case] expected: Option<&str>,
 ) {
     let app = Router::new().route(
         "/file",
         get(move || async move {
-            if partial {
-                Response::builder()
+            match reply {
+                RangeReply::Full => Response::new(Body::from("abcdef")),
+                RangeReply::Chunked => {
+                    let chunks = stream::iter([Ok::<_, Infallible>(Bytes::from("abcdef"))]);
+                    Response::new(Body::from_stream(chunks))
+                }
+                RangeReply::Partial => Response::builder()
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(header::CONTENT_RANGE, "bytes 3-4/6")
                     .body(Body::from("de"))
-                    .expect("partial response")
-            } else {
-                Response::new(Body::from("abcdef"))
+                    .expect("partial response"),
             }
         }),
     );
     let server = TestHttpServer::new(app).await;
     let dl = Downloader::new(test_config());
     let handle = dl.register(Arc::new(MockPeer::new()), None);
-    let response = handle
-        .execute(
-            FetchCmd::get(server.url("/file"))
-                .range(RangeSpec::new(start, Some(4)))
-                .build(),
-        )
-        .await;
-    if let Some(expected) = expected {
-        let response = response.expect("range response");
-        let length = expected.len().to_string();
-        assert_eq!(response.headers.get("content-length"), Some(length.as_str()));
-        let body = response.body.collect().await.expect("body");
-        assert_eq!(body.as_ref(), expected.as_bytes());
-    } else {
-        assert!(matches!(response, Err(FetchError::Decode(_))));
+    let url = server.url("/file");
+    let request = || FetchCmd::get(url.clone()).range(range.clone()).build();
+    let collected = handle.execute(request()).await;
+    let opened = handle.open(request()).await;
+    let Some(expected) = expected else {
+        assert!(matches!(collected, Err(FetchError::Decode(_))));
+        assert!(matches!(opened, Err(FetchError::Decode(_))));
+        return;
+    };
+    let collected = collected.expect("collected response");
+    let mut opened = opened.expect("live response");
+    let length = (reply != RangeReply::Chunked).then(|| expected.len().to_string());
+    assert_eq!(collected.headers.get("content-length"), length.as_deref());
+    assert_eq!(opened.headers.get("content-length"), length.as_deref());
+    let body = collected.body.collect().await.expect("collected body");
+    assert_eq!(body.as_ref(), expected.as_bytes());
+    let mut live = Vec::new();
+    while let Some(chunk) = opened.next().await {
+        live.extend_from_slice(&chunk.expect("live body"));
     }
+    assert_eq!(live, expected.as_bytes());
 }
 
 /// Active peer (PLAYING=true from the start) must finish its batch

@@ -91,7 +91,7 @@ impl<'a> RequestContext<'a> {
             });
         }
 
-        let needs_interval = matches!(target, ResponseTarget::Channel(_))
+        let needs_interval = !matches!(target, ResponseTarget::Streaming)
             && range.as_ref().is_some_and(|range| range.start > 0);
         let fetch_url = url.clone();
         let fetch = async {
@@ -107,7 +107,7 @@ impl<'a> RequestContext<'a> {
 
         if needs_interval && !byte_stream.is_partial() {
             return Err(NetError::Decode(
-                "cannot collect a suffix with full response headers".to_owned(),
+                "cannot return a suffix with full response headers".to_owned(),
             ));
         }
 

@@ -254,7 +254,7 @@ impl PeerHandle {
     /// # Errors
     /// Returns request and cancellation errors.
     /// If the server ignores a range past zero, returns [`NetError::Decode`].
-    /// The original headers cannot describe the collected suffix.
+    /// The original headers cannot describe the suffix.
     pub async fn execute(&self, cmd: FetchCmd) -> Result<FetchResponse, NetError> {
         let (internal, resp_rx) = self.make_imperative(cmd, self.bus(), self.inner.abr.peer_id());
         self.inner
@@ -272,6 +272,7 @@ impl PeerHandle {
     ///
     /// # Errors
     /// Returns transport or cancellation errors without protocol retries.
+    /// Returns [`NetError::Decode`] if the server ignores a range past zero.
     pub async fn open(&self, mut cmd: FetchCmd) -> Result<InitialResponse, NetError> {
         let cancel = CancelScope::new(cmd.cancel.clone().or_else(|| Some(self.cancel()))).token();
         cmd.cancel = Some(cancel.clone());
