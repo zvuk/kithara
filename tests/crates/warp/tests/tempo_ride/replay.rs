@@ -15,12 +15,12 @@ use kithara_test_utils::{
 use num_traits::ToPrimitive;
 use serde::Serialize;
 
-use super::{
-    BEAT_TOLERANCE, BLOCK, CHANGES, CHANNELS, SAMPLE_RATE, Take, field, onsets, request, revision,
+use super::session::{
+    BEAT_TOLERANCE, BLOCK, CHANGES, CHANNELS, SAMPLE_RATE, Take, field, request, revision,
 };
 use crate::{
     prepared::{drain_prepared, render_prepared, reset_prepared},
-    speed_change::deck_config,
+    speed_change::{deck_config, onsets},
 };
 
 #[derive(Serialize)]
@@ -46,7 +46,11 @@ struct Beat {
 
 fn source_at(origin: usize, change: Option<&Change>, frame: usize) -> f64 {
     let (start, source, speed) = change.map_or((origin, 0.0, 1.0), |change| {
-        (change.applied_at, change.expected_source_frame, change.speed)
+        (
+            change.applied_at,
+            change.expected_source_frame,
+            change.speed,
+        )
     });
     source + (frame - start).to_f64().expect("output distance") * f64::from(speed)
 }
@@ -56,8 +60,8 @@ fn check_span(span: SourceSpan, at: usize, origin: usize, change: Option<&Change
     for offset in [0, span.output_frames()] {
         let frame = at + usize::try_from(offset).expect("output offset");
         let expected = source_at(origin, change, frame);
-        let actual = span.seconds_at(offset).expect("source boundary")
-            * f64::from(span.sample_rate().get());
+        let actual =
+            span.seconds_at(offset).expect("source boundary") * f64::from(span.sample_rate().get());
         assert!(
             (actual - expected).abs() < 1e-6,
             "output {frame}: expected source {expected}, heard {actual}"
@@ -98,7 +102,10 @@ impl Replay<'_> {
         if let Some(target) = scheduled_at {
             assert_eq!(applied_at, target, "lane missed the scheduled speed change");
         }
-        assert!(requested_at <= applied_at, "rate applied before its request");
+        assert!(
+            requested_at <= applied_at,
+            "rate applied before its request"
+        );
         assert_eq!(at, applied_at, "device missed the admitted lane boundary");
         let applied = take
             .applied
@@ -118,7 +125,10 @@ impl Replay<'_> {
             .expect("prepared latency")
             .get();
         assert_eq!(latency == 0, speed == 1.0, "native keylock latency");
-        assert_eq!(receipt.latency, latency, "published lane latency at {speed}");
+        assert_eq!(
+            receipt.latency, latency,
+            "published lane latency at {speed}"
+        );
         Change {
             speed,
             revision,
@@ -130,6 +140,23 @@ impl Replay<'_> {
             live_latency_frames: receipt.latency,
             replay_latency_frames: latency,
         }
+    }
+
+    fn finish(&mut self) {
+        self.renderer.prepare(self.spec);
+        let tail = assert_no_alloc(|| drain_prepared(&mut self.renderer, BLOCK))
+            .expect("bounded drain")
+            .expect("native lookahead remains");
+        assert!((1..=BLOCK).contains(&tail.frames()));
+        assert!(tail.samples.iter().all(|sample| sample.is_finite()));
+        drop(tail);
+        assert_no_alloc(|| reset_prepared(&mut self.renderer));
+        self.renderer.prepare(self.spec);
+        assert!(
+            assert_no_alloc(|| drain_prepared(&mut self.renderer, BLOCK))
+                .expect("reset drain")
+                .is_none()
+        );
     }
 
     #[kithara::hang_watchdog]
@@ -191,23 +218,6 @@ impl Replay<'_> {
             hang_reset!();
         }
     }
-
-    fn finish(&mut self) {
-        self.renderer.prepare(self.spec);
-        let tail = assert_no_alloc(|| drain_prepared(&mut self.renderer, BLOCK))
-            .expect("bounded drain")
-            .expect("native lookahead remains");
-        assert!((1..=BLOCK).contains(&tail.frames()));
-        assert!(tail.samples.iter().all(|sample| sample.is_finite()));
-        drop(tail);
-        assert_no_alloc(|| reset_prepared(&mut self.renderer));
-        self.renderer.prepare(self.spec);
-        assert!(
-            assert_no_alloc(|| drain_prepared(&mut self.renderer, BLOCK))
-                .expect("reset drain")
-                .is_none()
-        );
-    }
 }
 
 fn beats(take: &Take, origin: usize, replay: &Replay<'_>, changes: &[Change]) -> Vec<Beat> {
@@ -257,7 +267,7 @@ fn beats(take: &Take, origin: usize, replay: &Replay<'_>, changes: &[Change]) ->
     beats
 }
 
-pub(super) fn check(backend: StretchKind, take: &Take) {
+pub(crate) fn check(backend: StretchKind, take: &Take) {
     let asset = rhythm_wav_deck_b_120bpm_48k();
     let source = reference::authored(&asset).expect("authored pulse track");
     let entry_frame = LaneFrame {

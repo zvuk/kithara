@@ -11,6 +11,7 @@
 
 use kithara_signal::{AudioChunk, AudioChunkInfo};
 use kithara_stretch::{BackendCapabilities, StretchKind};
+use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -255,6 +256,47 @@ fn admitted_extrema_keep_transients_on_the_source_clock(#[case] backend: Stretch
                 "{backend:?}, speed={requested}, keylock={keylock}, latency={latency}: attack {peak} vs {expected}"
             );
         }
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn leaving_unity_does_not_repeat_an_attack_at_the_old_speed(#[case] backend: StretchKind) {
+    const ATTACK: u64 = 4096;
+    const AUDIBLE: f32 = 0.06;
+
+    let tolerance = 0.015 * f64::from(spec().sample_rate.get());
+    for speed in [0.8_f32, 1.25] {
+        let mut fx = renderer(
+            &WarpConfig::builder()
+                .backend(backend)
+                .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+                .build(),
+        );
+        let mut source = 0;
+        let lead = mapped_signal(&mut fx, &mut source, 512, |_| 0.0);
+        assert_eq!(lead.frames(), 512);
+        fx.set_speed(SpeedCurve::Constant(speed), 1).expect("step");
+        let expected = ATTACK.to_f64().expect("attack frame") / f64::from(speed);
+        let mut heard = false;
+        for block in 0..48 {
+            let output = mapped_signal(&mut fx, &mut source, 128, |frame| {
+                if frame == 512 + ATTACK { 1.0 } else { 0.0 }
+            });
+            assert_eq!(output.frames(), 128);
+            for (offset, sample) in output.samples.iter().step_by(2).enumerate() {
+                if sample.abs() >= AUDIBLE {
+                    heard = true;
+                    let frame = block * 128 + offset;
+                    assert!(
+                        (frame_f64(frame) - expected).abs() <= tolerance,
+                        "{backend:?} at {speed}: attack {frame} vs {expected}"
+                    );
+                }
+            }
+        }
+        assert!(heard, "{backend:?} at {speed}: missing attack");
     }
 }
 

@@ -12,3 +12,4 @@ mod prepared;
 mod rate_response;
 mod response;
 mod speed_change;
+mod tempo_ride;

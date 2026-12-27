@@ -6,7 +6,7 @@ use kithara_stretch::ElasticError;
 use kithara_test_macros as kithara;
 use num_traits::ToPrimitive;
 
-use super::core::WarpRenderer;
+use super::{super::trajectory::Trajectory, core::WarpRenderer};
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
     /// Fold the next piece of the stateless tail, at most `frames` long, and
@@ -36,10 +36,15 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok((sampled.output_frames() >= span.output_frames()).then_some(folded))
     }
 
-    /// Sample the retired stateless side from `start` on under its captured law
-    /// into the replacement, as far as the residency and its capacity hold it.
+    /// Sample the retired stateless side under its captured law.
+    /// At a speed step from unity, limit the fade to one native packet.
+    /// A longer fade can repeat a transient at the old speed.
     #[kithara::hang_watchdog]
-    fn capture_stateless_tail(&mut self, start: u64) -> Result<(), ElasticError> {
+    fn capture_stateless_tail(
+        &mut self,
+        start: u64,
+        incoming: &Trajectory,
+    ) -> Result<(), ElasticError> {
         let channels = usize::from(self.spec.channels().max(1));
         let reach = self.source_reach()?;
         let (resident, scratch) = self
@@ -49,6 +54,9 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .ok_or(ElasticError::PoolCapacity)?;
         resident.next_replacement.clear();
         let mut remaining = resident.next_replacement.capacity() / channels;
+        if self.trajectory.constant_unity() && incoming.speed()? != 1.0 {
+            remaining = remaining.min(crate::consts::NATIVE_PACKET_FRAMES);
+        }
         let piece = scratch.capacity() / channels;
         let limit = resident
             .end
@@ -108,7 +116,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     ) -> Result<(), ElasticError> {
         if let Some(retired) = self.stateless_tail_owed.take() {
             let law = mem::replace(&mut self.trajectory, retired);
-            let captured = self.capture_stateless_tail(span.start());
+            let captured = self.capture_stateless_tail(span.start(), &law);
             debug_assert!(self.deferred_trajectory.is_none());
             self.deferred_trajectory = Some(mem::replace(&mut self.trajectory, law));
             captured?;
