@@ -171,6 +171,7 @@ impl Registrations {
                     hidden,
                     state,
                     flow,
+                    requires_bool: false,
                 }
                 .into()
             }));
@@ -200,6 +201,7 @@ impl Registrations {
 }
 
 pub(crate) struct BlockRegistration {
+    pub(crate) requires_bool: bool,
     pub(crate) hidden: Binding,
     pub(crate) state: Rc<BlockState>,
     /// The flow that hides it, which is the node whose layout has to run again
@@ -296,16 +298,12 @@ pub(crate) enum Watched {
         id: WidgetId,
         path: InternId,
     },
-    /// A placement of a stage whose point an endpoint answers. The point moves
-    /// the box the child stands in, so the answer is a layout rather than a
-    /// repaint.
+    /// Placement changes require layout.
     Spot {
         id: WidgetId,
         binding: Binding,
     },
-    /// A flow or a run of text that shows another face while the flag it names
-    /// reads true. What a flag lights is a value, so the face is swapped into
-    /// the node standing rather than settled where the tree is built.
+    /// Update the face when the flag changes.
     Lit {
         id: WidgetId,
         flag: Binding,
@@ -377,7 +375,7 @@ fn show_node(
         if shown && relayout {
             node.ctx.request_layout();
         } else if shown {
-            node.ctx.request_paint_only();
+            node.ctx.request_render();
         }
         if shown {
             node.ctx.request_accessibility_update();
@@ -386,11 +384,7 @@ fn show_node(
     })
 }
 
-/// Where one node stands, as the root reads it out of the tree.
-///
-/// Engine controls and window layers need their node's box, which can
-/// move without notice. Masonry shifts scrolled subtrees with no widget
-/// callback. Each node carries a cell that the root fills.
+/// The root updates this shared box after scrolling because Masonry sends no widget callback.
 pub(crate) struct NodeBox {
     pub(crate) area: Rc<Cell<MasonryRect>>,
     pub(crate) node: WidgetId,
@@ -456,9 +450,7 @@ pub struct MasonryNode<Action> {
     layers: Vec<NewWidget<dyn Widget>>,
     registrations: Registrations,
     block: Option<(Binding, Rc<BlockState>)>,
-    /// The cell holding this node's box, allocated on first ask. Only
-    /// interactive nodes need one. One node can back many surfaces, so they
-    /// share the cell once created.
+    /// Interactive surfaces on the same node share this box.
     geometry: Option<Rc<NodeBox>>,
     boxes: Vec<Rc<NodeBox>>,
     native: Vec<WidgetId>,
@@ -705,11 +697,7 @@ impl<Action> MasonryNode<Action> {
         self.widget.widget.place(transform);
     }
 
-    /// Rounds the corners of this node's own box that the layout says are the
-    /// window's own.
-    ///
-    /// The shape belongs to the painting node. It is set after build
-    /// instead of threading through constructors that never round corners.
+    /// Round the corners that touch the window.
     pub(crate) fn rounded(mut self, round: FrameCorners, radius: f32) -> Self {
         self.widget.widget.set_round(round, radius);
         self
@@ -909,6 +897,22 @@ impl<Action> MasonryNode<Action> {
         self.geometry = Some(Rc::clone(&stood));
         self.boxes.push(Rc::clone(&stood));
         stood
+    }
+
+    pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
+        let state = Rc::new(BlockState::default());
+        state.latch(missing);
+        self.registrations.stands_in(&state);
+        self.widget.widget.availability = Some(Rc::clone(&state));
+        self.registrations.blocks.push(
+            BlockRegistration {
+                hidden: binding.clone(),
+                state,
+                flow: self.widget.id(),
+                requires_bool: true,
+            }
+            .into(),
+        );
     }
 }
 

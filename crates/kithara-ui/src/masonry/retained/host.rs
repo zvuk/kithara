@@ -28,7 +28,7 @@ use crate::{
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
         controls::{Draws, declared_box},
-        hosted::HostedControlPlan,
+        hosted::{HostedControlPlan, Resolving},
         scroll::{Bar, Window},
         solve::{self, Alignment, Length, Padding, Size, declared},
         surface::entry_value,
@@ -36,8 +36,7 @@ use crate::{
     },
     ids::InternId,
     layout::{Axis, FrameSides},
-    masonry::hosted::hosted_control_plan,
-    module::{MeasureAxis, TextStyle},
+    module::{MeasureAxis, TabSide, TextStyle},
     mount,
     mount::label::text::host::Text,
     render::{
@@ -585,13 +584,29 @@ where
         transform: Transform,
     ) -> Self::Output {
         let declared = declared_box(spec, size, self.skin);
-        let plan = hosted_control_plan(path, spec, read, self.ctx, self.skin);
         let path_id = path;
-        let path = self.ctx.ui.resolve(path);
+        let ctx = self.ctx;
+        let path = ctx.ui.resolve(path);
+        let rail = matches!(
+            spec,
+            ControlSpec::TabLarge {
+                side: TabSide::Left,
+                ..
+            }
+        );
+        let sample = read.and_then(|binding| ctx.read(binding));
+        let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
+        let value = missing.then_some(ReadValue::Bool(false)).or(sample);
+        let resolve = Resolving {
+            ctx,
+            skin: self.skin,
+        };
+        let plan = HostedControlPlan::resolved(path, spec, value, read, ctx.scope(read), resolve);
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
         let cx = Cx {
+            value,
             declared,
             owner: owns_pointer,
             path,
@@ -646,10 +661,13 @@ where
         );
         if let Some(plan) = plan {
             output.add_engine_control(plan, false);
+            if rail && let Some(binding) = read {
+                output.require_bool(binding, missing);
+            }
             if owner == InputOwner::Leaf {
                 output.host_engine(Rc::clone(&self.map_event), self.skin);
             }
-        } else if activates(spec) {
+        } else if !rail && activates(spec) {
             output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
         }
         output

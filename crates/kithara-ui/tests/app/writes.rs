@@ -138,7 +138,6 @@ fn mount(play: &str) -> (MapEndpoints, MemResolver) {
     (endpoints(), deck(play))
 }
 
-/// The last write that the gesture delivers.
 fn delivered(play: &str, gesture: impl FnOnce(&mut Scenario<'_, Deck>)) -> Option<UiEvent> {
     writes(play, gesture).pop()
 }

@@ -69,21 +69,35 @@ impl TabLarge {
         active: bool,
         bounds: Rect,
     ) {
-        match self.side {
-            TabSide::Top => self.paint_across(list, text, label, active, bounds),
-            TabSide::Left => self.paint_upright(list, text, label, active, bounds),
-        }
-    }
-
-    fn paint_across(
-        &self,
-        list: &mut DrawListBuilder,
-        text: &mut TextContext,
-        label: &str,
-        active: bool,
-        bounds: Rect,
-    ) {
         let run = self.shape(text, label);
+        if self.side == TabSide::Left {
+            let mark = self.metrics.underline_width;
+            let divider = self.metrics.rail.divider_width;
+            let x = bounds.x + (bounds.w - mark - run.height()) / 2.0;
+            let y = bounds.y + (bounds.h - divider + run.width()) / 2.0;
+            let transform = Transform::rotate(-FRAC_PI_2).then(Transform::translate(Pt { x, y }));
+            let ink = if active {
+                self.active_color
+            } else {
+                self.idle_color
+            };
+            list.text(&run, label, transform, ink);
+            let line = Rect {
+                h: divider,
+                y: bounds.y + bounds.h - divider,
+                ..bounds
+            };
+            list.fill_rect(line, self.divider);
+            if active {
+                let stripe = Rect {
+                    w: mark,
+                    x: bounds.x + bounds.w - mark,
+                    ..bounds
+                };
+                list.fill_rect(stripe, self.underline);
+            }
+            return;
+        }
         let label_height =
             (bounds.h - self.metrics.pad_y * 2.0 - self.metrics.underline_width).max(0.0);
         list.text(
@@ -106,61 +120,6 @@ impl TabLarge {
                     w: (bounds.w - self.metrics.pad_x * 2.0).max(0.0),
                     x: bounds.x + self.metrics.pad_x,
                     y: bounds.y + bounds.h - self.metrics.pad_y - self.metrics.underline_width,
-                },
-                self.underline,
-            );
-        }
-    }
-
-    /// Center the vertical label between the divider and the active mark.
-    fn paint_upright(
-        &self,
-        list: &mut DrawListBuilder,
-        text: &mut TextContext,
-        label: &str,
-        active: bool,
-        bounds: Rect,
-    ) {
-        let (mark, divider) = (
-            self.metrics.underline_width,
-            self.metrics.rail.divider_width,
-        );
-        let run = self.shape(text, label);
-        let color = if active {
-            self.active_color
-        } else {
-            self.idle_color
-        };
-        list.text(
-            &run,
-            label,
-            Transform::translate(Pt {
-                x: -run.width() / 2.0,
-                y: -run.height() / 2.0,
-            })
-            .then(Transform::rotate(-FRAC_PI_2))
-            .then(Transform::translate(Pt {
-                x: bounds.x + (bounds.w - mark) / 2.0,
-                y: bounds.y + (bounds.h - divider) / 2.0,
-            })),
-            color,
-        );
-        list.fill_rect(
-            Rect {
-                h: divider,
-                w: bounds.w,
-                x: bounds.x,
-                y: bounds.y + bounds.h - divider,
-            },
-            self.divider,
-        );
-        if active {
-            list.fill_rect(
-                Rect {
-                    h: bounds.h,
-                    w: mark,
-                    x: bounds.x + bounds.w - mark,
-                    y: bounds.y,
                 },
                 self.underline,
             );
@@ -255,27 +214,18 @@ mod tests {
             tab.paint(&mut builder, &mut text, "MASTER", active, area);
             builder.finish()
         };
-        let rect = |command: &DrawCmd| match command {
-            DrawCmd::Fill {
-                geom: Geom::Rect(rect),
-                paint: Paint::Solid(color),
-            } => (*rect, *color),
-            other => panic!("a rail tab must fill a rect here, not {other:?}"),
-        };
-
         let open = draw(true);
-        let [
-            DrawCmd::Text {
-                run,
-                transform,
-                color,
-                ..
-            },
-            divider,
-            mark,
-        ] = open.commands()
+        let [label, divider, mark] = open.commands() else {
+            panic!("expected label, divider and mark")
+        };
+        let DrawCmd::Text {
+            run,
+            transform,
+            color,
+            ..
+        } = label
         else {
-            panic!("expected label, divider and mark");
+            panic!("expected label")
         };
         let at = |x: f32, y: f32| {
             let point = transform.apply(Pt { x, y });
@@ -283,20 +233,21 @@ mod tests {
         };
         assert_eq!(*color, skin.palette.text);
         assert_eq!(tab.role.size, 7.0);
+        assert_eq!(at(run.width() / 2.0, run.height() / 2.0), (1200.0, 2500.0));
+        let end = at(run.width(), 0.0);
+        assert!(at(0.0, 0.0).1 > end.1 && at(0.0, 0.0).0 == end.0);
+        let fill = |rect, color| DrawCmd::Fill {
+            geom: Geom::Rect(rect),
+            paint: Paint::Solid(color),
+        };
         assert_eq!(
-            at(run.width() / 2.0, run.height() / 2.0),
-            (1200.0, 2500.0),
-            "the label stands in the middle of what the mark and the divider leave"
+            *divider,
+            fill(bounds(3.0, 45.0, 20.0, 1.0), skin.palette.line_inner)
         );
-        assert!(
-            at(0.0, 0.0).1 > at(run.width(), 0.0).1 && at(0.0, 0.0).0 == at(run.width(), 0.0).0,
-            "the label must run straight up"
+        assert_eq!(
+            *mark,
+            fill(bounds(21.0, 5.0, 2.0, 41.0), skin.palette.accent)
         );
-        let line = bounds(3.0, 45.0, 20.0, 1.0);
-        let stripe = bounds(21.0, 5.0, 2.0, 41.0);
-        assert_eq!(rect(divider), (line, skin.palette.line_inner));
-        assert_eq!(rect(mark), (stripe, skin.palette.accent));
-
         assert!(matches!(
             draw(false).commands(),
             [DrawCmd::Text { color, .. }, DrawCmd::Fill { .. }] if *color == skin.palette.muted

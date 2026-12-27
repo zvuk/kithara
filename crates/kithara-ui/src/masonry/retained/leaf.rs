@@ -119,7 +119,7 @@ impl Leaf {
 
     pub(crate) fn animate(&self, ctx: &mut UpdateCtx<'_>, repaint: Repaint) {
         if repaint != Repaint::None {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         if self.repaint() == Repaint::Continuous {
             ctx.request_anim_frame();
@@ -579,7 +579,7 @@ where
             self.program
                 .update(&mut self.state, input, &layer, self.pointer.get());
         if redraw {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         match outcome.ownership() {
             PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {

@@ -203,21 +203,15 @@ mod tests {
             field: Some(NumberField::open(entry)),
             ..SteppingSurface::default()
         };
-        let hit = Hit::new(
-            None,
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 40.0,
-                h: 20.0,
-            },
-        );
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 40.0,
+            h: 20.0,
+        };
         let input = Input::ModifiersChanged(Modifiers::default());
-        assert!(
-            !surface
-                .on_input(input, &hit, Instant::now(), Some(entry))
-                .is_captured()
-        );
+        let outcome = surface.on_input(input, &Hit::new(None, area), Instant::now(), Some(entry));
+        assert!(!outcome.is_captured());
         assert!(surface.editing());
     }
 }

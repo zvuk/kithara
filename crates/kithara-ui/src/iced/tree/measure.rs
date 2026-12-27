@@ -13,7 +13,11 @@ use iced::{
 };
 
 use crate::{
-    hosts::solve::{self, Distribution, Input, Item, Measure},
+    hosts::{
+        solve::{self, Distribution, Input, Item, Measure},
+        surface::SteppingSurface,
+    },
+    iced::immediate::WheelSurface,
     layout::Axis,
     module::MeasureAxis,
     render::{
@@ -23,6 +27,7 @@ use crate::{
 };
 
 pub(super) struct Flex<'a> {
+    pub(super) wheel: Option<WheelSurface<'a>>,
     align: Alignment,
     axis: Axis,
     height: Length,
@@ -49,7 +54,8 @@ struct ChildLayout {
 /// last time the room was measured, and which slots the solver was given. Both
 /// refill in place on each resizing frame when widgets rebuild.
 #[derive(Default)]
-struct State {
+pub(super) struct State {
+    pub(super) surface: Option<(String, Box<SteppingSurface>)>,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -120,9 +126,9 @@ impl<'a> Flex<'a> {
         if !size_hint.is_void() {
             self.width = self.width.enclose(size_hint.width);
             self.height = self.height.enclose(size_hint.height);
-            self.children.push(child);
-            self.child_layouts.push(layout);
         }
+        self.children.push(child);
+        self.child_layouts.push(layout);
 
         self
     }
@@ -179,6 +185,7 @@ impl<'a> Flex<'a> {
         let capacity = iterator.size_hint().0;
         let mut flex = Self {
             axis,
+            wheel: None,
             measure: None,
             spacing: 0.0,
             padding: Padding::ZERO,
@@ -327,8 +334,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             ..
         } = tree;
         let state = state.downcast_mut::<State>();
+        let path = self.wheel.as_ref().map(|wheel| &wheel.path);
+        if state.surface.as_ref().map(|(id, _)| id) != path {
+            state.surface = path.map(|id| (id.clone(), Box::default()));
+        }
         self.record(&limits, state, trees);
-        let State { shown, slots } = &*state;
+        let State { shown, slots, .. } = &*state;
         let padding = fitted_padding(self.padding, limits.max());
         let solver_limits = limits.into();
         let items = slots
@@ -385,6 +396,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> Interaction {
+        let state = tree.state.downcast_ref::<State>();
         self.shown(tree, layout)
             .map(|(child, tree, layout)| {
                 child
@@ -392,6 +404,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
                     .mouse_interaction(tree, layout, cursor, viewport, renderer)
             })
             .max()
+            .filter(|hand| *hand != Interaction::None)
+            .or_else(|| {
+                let (_, surface) = state.surface.as_ref()?;
+                let hit = crate::interact::iced::hit(layout.bounds(), cursor);
+                Some(surface.cursor(&hit).into())
+            })
             .unwrap_or_default()
     }
 
@@ -420,6 +438,15 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        let state = tree.state.downcast_ref::<State>();
+        if state.surface.as_ref().is_some_and(|(_, s)| s.editing()) {
+            let surface = &mut tree.state.downcast_mut::<State>().surface.as_mut()?.1;
+            return Some(
+                self.wheel
+                    .as_ref()?
+                    .editor(surface, layout.bounds() + translation),
+            );
+        }
         let floating: Vec<_> = self
             .shown_mut(tree, layout)
             .filter_map(|(child, tree, layout)| {
@@ -462,6 +489,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             child.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
+        }
+        if !shell.is_event_captured()
+            && let Some(wheel) = &self.wheel
+            && let Some((_, surface)) = &mut tree.state.downcast_mut::<State>().surface
+        {
+            wheel.dispatch(surface, event, layout.bounds(), cursor, shell);
         }
     }
 }

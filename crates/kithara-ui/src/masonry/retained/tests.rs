@@ -5134,6 +5134,7 @@ fn shrink_live_text_grows_and_shrinks_between_nonempty_values() {
 
 #[derive(Default)]
 struct LimiterReads {
+    missing: Cell<bool>,
     ceiling: Cell<f64>,
     on: Cell<bool>,
     inert: Cell<bool>,
@@ -5143,7 +5144,7 @@ impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
             "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
-            "limiter.on" => Some(ReadValue::Bool(self.on.get())),
+            "limiter.on" => (!self.missing.get()).then_some(ReadValue::Bool(self.on.get())),
             "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
             "limiter.title" => {
                 let text = if self.on.get() {
@@ -5159,12 +5160,7 @@ impl Reads for LimiterReads {
 }
 
 fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
-    let (_, update) = root
-        .redraw()
-        .unwrap_or_else(|error| panic!("the limiter must draw: {error}"));
-    let nodes = update
-        .unwrap_or_else(|| panic!("an active accessibility tree must report each frame"))
-        .nodes;
+    let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
     let focused = nodes.iter().find_map(|(_, node)| node.active_descendant());
     nodes
         .iter()
@@ -5199,17 +5195,7 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
     }
     let ui = fixture_ui(
         "gallery-knobs",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-            TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on")),
-            Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"),
-                disabled: Model(id: "limiter.inert")),
-            Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"),
-                read: Model(id: "limiter.ceiling")),
-            Pressable(id: "switch", press: Command(id: "limiter.turn"),
-                button: (name: "Limiter on", active: Model(id: "limiter.on")),
-                hint: Model(id: "limiter.title"),
-                child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))),
-        ])"#,
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on"), write: Command(id: "limiter.turn")), Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"), disabled: Model(id: "limiter.inert")), Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"), read: Model(id: "limiter.ceiling")), Pressable(id: "switch", press: Command(id: "limiter.turn"), button: (name: "Limiter on", active: Model(id: "limiter.on")), hint: Model(id: "limiter.title"), child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))), ])"#,
         &registry,
     );
     let reads = LimiterReads {
@@ -5246,16 +5232,25 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
             "Button Limiter on: pressed True (protected)",
         ]
     );
+    reads.missing.set(true);
+    root.refresh(ctx(&ui, &reads));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .expect("access event");
+    assert!(
+        !spoken(&mut root)
+            .iter()
+            .any(|line| line.starts_with("Tab "))
+    );
+    root.handle_pointer_event(pointer_down(10.0, 60.0))
+        .expect("access event");
+    assert!(root.take_actions().is_empty());
 }
 
 #[kithara::test]
 fn a_leaf_engine_has_no_active_descendant_of_its_own() {
     let ui = fixture_ui(
         "page",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-            Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"),
-                write: Parameter(id: "player.output.volume")),
-        ])"#,
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume")), ])"#,
         &fixture_registry(),
     );
     let mut root = fixture_root(&ui, &FixtureReads, (200, 120));
@@ -5264,10 +5259,7 @@ fn a_leaf_engine_has_no_active_descendant_of_its_own() {
     root.handle_pointer_event(pointer_down(15.0, 60.0))
         .unwrap_or_else(|error| panic!("{error}"));
     root.refresh(ctx(&ui, &FixtureReads));
-    let (_, update) = root.redraw().unwrap_or_else(|error| panic!("{error}"));
-    let nodes = update
-        .unwrap_or_else(|| panic!("missing access tree"))
-        .nodes;
+    let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
     assert!(
         nodes.iter().any(|(_, node)| node.label() == Some("DRIVE")),
         "{nodes:?}"

@@ -23,7 +23,6 @@ use crate::{
     consts,
     engine::{Engine, Target},
     expand::ExpandedNode,
-    hosts::surface::SteppingSurface,
     iced::{
         controls::{snapped, sync_tree_scroll},
         immediate::{Pressed, clipped},
@@ -31,7 +30,7 @@ use crate::{
         skin::IcedSkin,
         table::sync_table_scroll,
         text_input::sync_text_input,
-        tree::engine as engine_event,
+        tree::{engine as engine_event, measure},
     },
     interact::{Hit, Input, PointerPhase, iced as iced_interact},
     module::ChromeStyle,
@@ -65,8 +64,8 @@ pub(super) fn blur_tree(tree: &mut Tree) {
     if tree.tag == Tag::of::<State>() {
         let engine = &mut tree.state.downcast_mut::<State>().engine;
         engine.router.clear_focus(&mut engine.components);
-    } else if let widget::tree::State::Some(state) = &mut tree.state
-        && let Some(surface) = state.downcast_mut::<SteppingSurface>()
+    } else if tree.tag == Tag::of::<measure::State>()
+        && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
     {
         surface.close();
     }
@@ -175,7 +174,7 @@ impl Host<'_> {
         menu_open: bool,
     ) -> bool {
         matches!(self.layout, HostedLayout::Pressable { child: None, .. })
-            || (pointer_down(input)
+            || ((pointer_down(input) || matches!(input, Some(Input::Wheel(_))))
                 && !engine.captures_pointer()
                 && !menu_open
                 && engine
@@ -900,7 +899,7 @@ mod tests {
             layer::window_layer,
             testing::headless_renderer,
             text_input::ClipboardText,
-            tree::{Widget, control::HostedControl},
+            tree::control::HostedControl,
         },
         ids::EndpointId,
         interact::{CursorShape, Key, Modifiers, ScrollAxis, mouse as mouse_input},
@@ -2305,7 +2304,14 @@ mod tests {
 
     #[kithara::test]
     fn unanswered_wheel_reaches_the_still_iced_tempo_surface_once() {
-        let child = WheelSurface::builder().path("deck-a/tempo").build().view();
+        let mut flex = measure::Flex::row([])
+            .width(Length::Fill)
+            .height(Length::Fill);
+        flex.wheel = Some(WheelSurface {
+            path: "deck-a/tempo".into(),
+            entry: None,
+        });
+        let child = flex.into();
         let mut element = Element::new(Host {
             child,
             layout: HostedLayout::Control(None),

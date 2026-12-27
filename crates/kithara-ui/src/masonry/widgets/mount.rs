@@ -66,6 +66,7 @@ pub(crate) trait NodeControl {
 }
 
 pub(crate) struct Cx<'a> {
+    pub(crate) value: Option<ReadValue<'a>>,
     /// The skin this instance wears, which is the host's own unless the skin
     /// names this path.
     pub(crate) skin: &'a Skin,
@@ -541,12 +542,11 @@ where
     Control::Painter: Retained + 'static,
     A: std::fmt::Debug + Send + 'static,
 {
-    let value = cx.read.and_then(|binding| host.ctx.read(binding));
     let reading = Reading {
         ctx: host.ctx,
         scope: host.ctx.scope(cx.read),
         skin: cx.skin,
-        value: value.as_ref(),
+        value: cx.value.as_ref(),
     };
     let Some(data) = control.data(reading) else {
         return MasonryNode::empty(cx.declared);

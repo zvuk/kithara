@@ -127,6 +127,9 @@ impl Router {
         };
 
         for target in targets.iter().rev() {
+            if target.native && target.hit.over() && matches!(input, Input::Wheel(_)) {
+                break;
+            }
             let target = if press && target.native && target.hit.over() {
                 let Some(parent) = targets.iter().find(|t| Some(t.path) == target.parent) else {
                     break;

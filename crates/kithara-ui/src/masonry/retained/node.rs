@@ -69,6 +69,7 @@ pub(crate) struct ButtonAccess {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Node {
+    pub(crate) availability: Option<Rc<super::built::BlockState>>,
     button: Option<ButtonAccess>,
     round: FrameCorners,
     layout: NodeLayout,
@@ -111,6 +112,7 @@ impl Node {
             background,
             frame,
             button: None,
+            availability: None,
             hint: None,
             hovered: false,
             limits: None,
@@ -179,7 +181,7 @@ impl Node {
             ctx.submit_action::<HostAction>(action);
         }
         if captured {
-            ctx.request_paint_only();
+            ctx.request_render();
             ctx.set_handled();
         }
         captured
@@ -218,7 +220,7 @@ impl Node {
         let outcome = leaf.input(input, hit);
         if !matches!(leaf.repaint(), Repaint::None) {
             ctx.request_anim_frame();
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         if matches!(event, PointerEvent::Down(_)) && hit.over() {
             ctx.request_focus();
@@ -260,7 +262,7 @@ impl Node {
         let outcome = leaf.input(input, Hit::new(None, own_box(size)));
         if !matches!(leaf.repaint(), Repaint::None) {
             ctx.request_anim_frame();
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         let captured = outcome.is_captured();
         if let Some(action) = outcome.value() {
@@ -272,9 +274,7 @@ impl Node {
         captured
     }
 
-    /// Shows the face the flag now reads for, answering whether the picture
-    /// changed. What a flag lights is a value the document reads, so it is
-    /// swapped in place rather than by building the tree again.
+    /// Update the face in place and report a visual change.
     pub(crate) fn light(&mut self, on: bool) -> bool {
         let flow = self.lit.is_some_and(|faces| {
             let face = if on { faces.lit } else { faces.idle };
@@ -502,6 +502,10 @@ impl Node {
             .leaf()
             .is_some_and(|leaf| leaf.tint_text(role, color, on, active_uses_base))
     }
+
+    fn unavailable(&self) -> bool {
+        self.availability.as_ref().is_some_and(|s| s.is_hidden())
+    }
 }
 
 /// What a primary press on a node runs.
@@ -561,22 +565,18 @@ impl Node {
     }
 }
 
-/// What the mount sets on a node, and what a refresh sets on it afterwards.
-///
-/// These setters hold the node's own state, not computed values. Only
-/// the tree builder and render root call them. Keeping them separate
-/// from widget behaviour marks that boundary.
+/// The mount and the render root update retained state through these methods.
 impl Node {
     pub(crate) fn close_entry(mut widget: WidgetMut<'_, dyn Widget>) {
         let mut node = widget.downcast::<Self>();
         if node.widget.detent.as_mut().is_some_and(Detent::close) {
-            node.ctx.request_paint_only();
+            node.ctx.request_render();
         }
     }
 
     pub(crate) fn invalidate(mut widget: WidgetMut<'_, dyn Widget>) {
         let mut node = widget.downcast::<Self>();
-        node.ctx.request_paint_only();
+        node.ctx.request_render();
         if node
             .widget
             .layout
@@ -600,10 +600,7 @@ impl Node {
         self.spot.as_mut().is_some_and(|spot| spot.move_to(at))
     }
 
-    /// Records the pose the document now gives this node, and answers whether
-    /// that moved it. The caller hands the same pose to Masonry as the node's
-    /// transform; the node keeps it to refuse the pointer while it has no
-    /// inverse. A pose changes nothing the layout measured.
+    /// Keep the inverse for pointer input. Transform changes preserve measured size.
     pub(crate) fn place(&mut self, transform: Transform) -> bool {
         let moved = self.transform != transform;
         self.transform = transform;
@@ -704,6 +701,9 @@ impl Widget for Node {
         _props: &PropertiesRef<'_>,
         node: &mut AccessNode,
     ) {
+        if self.unavailable() {
+            return;
+        }
         if let NodeLayout::Leaf(leaf) = &self.layout {
             leaf.describe(node);
         }
@@ -828,8 +828,7 @@ impl Widget for Node {
             leaf.animate(ctx, repaint);
         }
         if let Some(animating) = self.layout.thumb_animating() {
-            ctx.request_paint_only();
-            ctx.request_post_paint();
+            ctx.request_render();
             if animating {
                 ctx.request_anim_frame();
             }
@@ -888,7 +887,7 @@ impl Widget for Node {
             && self.detent.as_mut().is_some_and(Detent::close)
         {
             ctx.resign_focus();
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         if let TextEvent::Keyboard(event) = event {
             self.route_text_input(
@@ -903,6 +902,9 @@ impl Widget for Node {
 
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _props: &PropertiesRef<'_>, scene: &mut Scene) {
         let size = ctx.size();
+        if self.unavailable() {
+            return;
+        }
         let bounds = own_box(size);
         let scale: f32 = ctx.get_scale_factor().as_();
         let mut list = DrawListBuilder::default();
@@ -959,7 +961,7 @@ impl Widget for Node {
             self.hovered = *hovered;
             let leaf_changed = self.layout.leaf().is_some_and(|leaf| leaf.hover(*hovered));
             if leaf_changed || self.hint.is_some() {
-                ctx.request_paint_only();
+                ctx.request_render();
             }
         }
         if matches!(
@@ -967,8 +969,7 @@ impl Widget for Node {
             Update::HoveredChanged(_) | Update::ChildHoveredChanged(_)
         ) && self.layout.thumb_animating().is_some()
         {
-            ctx.request_paint_only();
-            ctx.request_post_paint();
+            ctx.request_render();
         }
         if matches!(event, Update::FocusChanged(false))
             && let Some(engine) = &self.engine
@@ -978,7 +979,7 @@ impl Widget for Node {
         if matches!(event, Update::FocusChanged(false))
             && self.detent.as_mut().is_some_and(Detent::close)
         {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
     }
 }

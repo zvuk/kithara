@@ -19,7 +19,7 @@ use crate::{
     },
     draw::{Pt, Rect},
     engine::{Engine, Target, TextInputSnapshot},
-    expand::{Binding, ControlSpec},
+    expand::Binding,
     hosts::{
         hosted::{
             HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan,
@@ -27,7 +27,6 @@ use crate::{
         },
         picker::picker_hits,
     },
-    ids::InternId,
     interact::Hit,
     masonry::paint::tree::Drawn as TreeDrawn,
     module::{TableColumn, TableFrame},
@@ -74,23 +73,6 @@ impl HostedState for MasonryHostedState {
         );
         let _ = state.source.get_or_init(|| source);
     }
-}
-
-pub(crate) fn hosted_control_plan(
-    path: InternId,
-    spec: &ControlSpec,
-    read: Option<&Binding>,
-    ctx: Ctx<'_, '_>,
-    skin: &Skin,
-) -> Option<HostedControlPlan<MasonryHostedState>> {
-    HostedControlPlan::resolved(
-        ctx.ui.resolve(path),
-        spec,
-        read.and_then(|binding| ctx.read(binding)),
-        read,
-        ctx.scope(read),
-        Resolving { skin, ctx },
-    )
 }
 
 pub(crate) trait TableProjection {
