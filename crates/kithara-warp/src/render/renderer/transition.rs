@@ -37,14 +37,16 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     }
 
     /// Sample the retired stateless side under its captured law.
-    /// At a speed step from unity, limit the fade to one native packet.
-    /// A longer fade can repeat a transient at the old speed.
+    /// Unity plays source offset `x` at frame `x`. Rate `r` plays it at
+    /// `x / r`. Limit this difference to 15 ms over the incoming rate range.
     #[kithara::hang_watchdog]
     fn capture_stateless_tail(
         &mut self,
         start: u64,
         incoming: &Trajectory,
     ) -> Result<(), ElasticError> {
+        const MAX_SKEW_SECONDS: f64 = 0.015;
+
         let channels = usize::from(self.spec.channels().max(1));
         let reach = self.source_reach()?;
         let (resident, scratch) = self
@@ -54,8 +56,20 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             .ok_or(ElasticError::PoolCapacity)?;
         resident.next_replacement.clear();
         let mut remaining = resident.next_replacement.capacity() / channels;
-        if self.trajectory.constant_unity() && incoming.speed()? != 1.0 {
-            remaining = remaining.min(crate::consts::NATIVE_PACKET_FRAMES);
+        if self.trajectory.constant_unity() {
+            let (slowest, fastest) = incoming.speed_bounds();
+            let skew = (f64::from(slowest).recip() - 1.0).max(1.0 - f64::from(fastest).recip());
+            let budget = f64::from(self.spec.sample_rate.get()) * MAX_SKEW_SECONDS;
+            if skew
+                * remaining
+                    .to_f64()
+                    .ok_or(ElasticError::SampleCountOverflow)?
+                > budget
+            {
+                remaining = (budget / skew)
+                    .to_usize()
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+            }
         }
         let piece = scratch.capacity() / channels;
         let limit = resident

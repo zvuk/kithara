@@ -267,7 +267,7 @@ fn leaving_unity_does_not_repeat_an_attack_at_the_old_speed(#[case] backend: Str
     const AUDIBLE: f32 = 0.06;
 
     let tolerance = 0.015 * f64::from(spec().sample_rate.get());
-    for speed in [0.8_f32, 1.25] {
+    for speed in [0.8_f32, 1.25, 4.0] {
         let mut fx = renderer(
             &WarpConfig::builder()
                 .backend(backend)
@@ -297,6 +297,57 @@ fn leaving_unity_does_not_repeat_an_attack_at_the_old_speed(#[case] backend: Str
             }
         }
         assert!(heard, "{backend:?} at {speed}: missing attack");
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn minimum_rate_step_drops_the_unity_copy_before_the_attack(#[case] backend: StretchKind) {
+    const ATTACK: u64 = 64;
+    const SPEED: f32 = 0.05;
+    const QUANTUM: usize = 4096;
+    const AUDIBLE: f32 = 0.06;
+
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let mut fx = renderer(&config);
+    let mut source = 0;
+    let lead = mapped_signal(&mut fx, &mut source, 512, |_| 0.0);
+    assert_eq!(lead.frames(), 512);
+    fx.set_speed(SpeedCurve::Constant(SPEED), 1).expect("step");
+    let output = mapped_signal(&mut fx, &mut source, QUANTUM, |frame| {
+        if frame == 512 + ATTACK { 1.0 } else { 0.0 }
+    });
+    let mut steady = renderer(&config.starting_at(SPEED, config.controls()));
+    let reference = mapped_signal(&mut steady, &mut 0, QUANTUM, |frame| {
+        if frame == ATTACK { 1.0 } else { 0.0 }
+    });
+    assert_eq!(output.frames(), QUANTUM);
+    assert_eq!(reference.frames(), QUANTUM);
+    let expected = ATTACK.to_f64().expect("attack frame") / f64::from(SPEED);
+    let tolerance = 0.015 * f64::from(spec().sample_rate.get());
+    let dry = usize::try_from(ATTACK).expect("unity attack");
+    for channel in 0..2 {
+        let mut heard = false;
+        let actual = output.samples.iter().skip(channel).step_by(2);
+        let control = reference.samples.iter().skip(channel).step_by(2);
+        for (frame, (&actual, &control)) in actual.zip(control).enumerate() {
+            if frame == dry {
+                assert!(actual.abs() < AUDIBLE, "{backend:?}: early unity attack");
+            }
+            if (frame_f64(frame) - expected).abs() <= tolerance {
+                heard |= actual.abs() >= AUDIBLE;
+            } else {
+                assert!(
+                    (actual - control).abs() < AUDIBLE,
+                    "{backend:?}: extra attack at frame {frame}, channel {channel}"
+                );
+            }
+        }
+        assert!(heard, "{backend:?}: no attack near frame {expected}");
     }
 }
 
