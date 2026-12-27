@@ -569,6 +569,13 @@ impl Node {
 /// the tree builder and render root call them. Keeping them separate
 /// from widget behaviour marks that boundary.
 impl Node {
+    pub(crate) fn close_entry(mut widget: WidgetMut<'_, dyn Widget>) {
+        let mut node = widget.downcast::<Self>();
+        if node.widget.detent.as_mut().is_some_and(Detent::close) {
+            node.ctx.request_paint_only();
+        }
+    }
+
     pub(crate) fn invalidate(mut widget: WidgetMut<'_, dyn Widget>) {
         let mut node = widget.downcast::<Self>();
         node.ctx.request_paint_only();

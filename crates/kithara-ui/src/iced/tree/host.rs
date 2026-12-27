@@ -67,13 +67,7 @@ pub(super) fn pressable<'a>(
     presses: Presses,
     skin: &Skin,
 ) -> Element<'a, Published> {
-    Element::new(Host {
-        child,
-        layout: HostedLayout::pressable(path, presses),
-        outline: Border::default(),
-        focus: focus_ring(skin),
-        os_hovered: false,
-    })
+    hosted(child, HostedLayout::pressable(path, presses), skin)
 }
 
 /// Hosts one control that takes the focus where no engine stands above it.
@@ -82,13 +76,7 @@ pub(super) fn control<'a>(
     control: Option<HostedControl>,
     skin: &Skin,
 ) -> Element<'a, Published> {
-    Element::new(Host {
-        child,
-        layout: HostedLayout::SelfMeasuredControl(control),
-        outline: Border::default(),
-        focus: focus_ring(skin),
-        os_hovered: false,
-    })
+    hosted(child, HostedLayout::SelfMeasuredControl(control), skin)
 }
 
 pub(super) fn deactivate(tree: &mut Tree) {
@@ -100,24 +88,41 @@ pub(super) fn deactivate(tree: &mut Tree) {
     }
 }
 
-fn close_entries(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
-    if let widget::tree::State::Some(state) = &mut tree.state
+fn blur_tree(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+    if tree.tag == Tag::of::<State>() {
+        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        if engine.focused_path().is_some() {
+            engine.router.clear_focus(&mut engine.components);
+            shell.request_redraw();
+        }
+    } else if let widget::tree::State::Some(state) = &mut tree.state
         && let Some(surface) = state.downcast_mut::<SteppingSurface>()
         && surface.close()
     {
         shell.request_redraw();
     }
     for child in &mut tree.children {
-        close_entries(child, shell);
+        blur_tree(child, shell);
     }
 }
 
-fn focus_ring(skin: &Skin) -> Border {
-    Border {
+fn hosted<'a>(
+    child: Element<'a, Published>,
+    layout: HostedLayout,
+    skin: &Skin,
+) -> Element<'a, Published> {
+    let focus = Border {
         color: skin.color(ColorRole::AccentStrong),
         width: consts::FOCUS_WIDTH,
         ..Border::default()
-    }
+    };
+    Element::new(Host {
+        child,
+        layout,
+        focus,
+        outline: Border::default(),
+        os_hovered: false,
+    })
 }
 
 pub(super) fn host<'a>(
@@ -126,13 +131,7 @@ pub(super) fn host<'a>(
     ctx: Ctx<'_, '_>,
     skin: &Skin,
 ) -> Element<'a, Published> {
-    Element::new(Host {
-        child,
-        layout: HostedLayout::new(root, ctx, skin),
-        outline: Border::default(),
-        focus: focus_ring(skin),
-        os_hovered: false,
-    })
+    hosted(child, HostedLayout::new(root, ctx, skin), skin)
 }
 
 struct Host<'a> {
@@ -273,6 +272,8 @@ impl Host<'_> {
                 && matches!(
                     self.layout,
                     HostedLayout::SelfMeasuredControl(_)
+                        | HostedLayout::Stage { .. }
+                        | HostedLayout::Group { surfaced: true, .. }
                         | HostedLayout::Pressable { child: None, .. }
                 )
                 && matches!(input, Input::Pointer(pointer) if pointer.phase == PointerPhase::Down));
@@ -602,7 +603,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         if captured.event
             && matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
         {
-            close_entries(&mut tree.children[0], shell);
+            blur_tree(&mut tree.children[0], shell);
         }
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)

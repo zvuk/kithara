@@ -6,7 +6,6 @@ use kithara_ui::{
 
 use super::dial::{Act, CLICK, Desk, ENTER, MODULES, SPACE, documents, published, retained, rings};
 
-/// A rail of three tabs, two to a column, and its divider beside the columns.
 const RAIL: &str = r#"Row(size: (w: Fill, h: Fixed(82.0)), gap: 0.0, pad: 0.0, children: [
     Row(id: "rail", size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, background: BgFooter, children: [
         Column(size: (w: Shrink, h: Fill), gap: 0.0, pad: 0.0, children: [
@@ -25,21 +24,22 @@ const RAIL: &str = r#"Row(size: (w: Fill, h: Fixed(82.0)), gap: 0.0, pad: 0.0, c
     Spacer(id: "body", size: Some((w: Fill, h: Fill))),
 ])"#;
 
-fn rail(module: &str) -> MemResolver {
-    documents(module, RAIL)
+fn show(tab: usize) -> UiEvent {
+    super::press::trigger(&format!("fixture.show{tab}"))
 }
 
-fn show(tab: usize) -> UiEvent {
-    UiEvent::Write {
-        key: format!("fixture.show{tab}"),
-        value: WriteValue::Trigger,
-    }
+fn nested(module: &str, child: &str) -> MemResolver {
+    let root = format!(
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
+        Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {child})])"#
+    );
+    documents(module, &root)
 }
 
 #[kithara::test]
 fn a_rail_tab_answers_in_its_whole_box_and_nowhere_else() {
     for module in MODULES {
-        let resolver = rail(module);
+        let resolver = documents(module, RAIL);
         for (across, up, expected) in [
             (-9.5, 20.0, &[show(1)][..]),
             (9.5, -20.0, &[show(1)]),
@@ -60,7 +60,7 @@ fn a_rail_tab_answers_in_its_whole_box_and_nowhere_else() {
 fn enter_and_space_press_the_focused_rail_tab_and_ring_it() {
     let acts = [&CLICK[..], &[ENTER, SPACE]].concat();
     for module in MODULES {
-        let resolver = rail(module);
+        let resolver = documents(module, RAIL);
         for (host, events) in published(module, &resolver, || Desk::at(0.5), "demo/tab1", &acts) {
             assert_eq!(events, [show(1), show(1), show(1)], "{host}");
         }
@@ -84,18 +84,12 @@ fn keys_press_a_button_and_no_other_target() {
     );
     let acts = [&CLICK[..], &[ENTER, SPACE]].concat();
     for module in MODULES {
-        retained(
-            &documents(module, &button),
-            Desk::at(0.5),
-            "demo/face",
-            &[],
-            |ui, _| {
-                let hint = ui.hovered_hint().map(|(text, _)| text);
-                assert_eq!(hint.as_deref(), Some("Turn"), "in {module}");
-            },
-        );
-        for (root, times) in [(&button, 3), (&target(""), 1)] {
-            let resolver = documents(module, root);
+        let resolver = documents(module, &button);
+        retained(&resolver, Desk::at(0.5), "demo/face", &[], |ui, _| {
+            let hint = ui.hovered_hint().map(|(text, _)| text);
+            assert_eq!(hint.as_deref(), Some("Turn"), "in {module}");
+        });
+        for (resolver, times) in [(resolver, 3), (documents(module, &target("")), 1)] {
             for (host, events) in published(module, &resolver, || Desk::at(0.5), "demo/face", &acts)
             {
                 assert_eq!(events, vec![show(1); times], "{host}");
@@ -105,15 +99,12 @@ fn keys_press_a_button_and_no_other_target() {
 }
 
 #[kithara::test]
-fn a_nested_rail_tab_consumes_the_press() {
-    let resolver = documents(
-        "page",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
-            Pressable(id: "switch", press: Command(id: "fixture.show0"),
-            child: TabLarge(id: "tab", side: Left, label: "MASTER",
-                read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))),
-        ])"#,
-    );
+#[case("{tab}")]
+#[case(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [{tab}])"#)]
+fn a_nested_rail_tab_consumes_the_press(#[case] layer: &str) {
+    let tab = r#"TabLarge(id: "tab", side: Left, label: "MASTER",
+                read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
+    let resolver = nested("page", &layer.replace("{tab}", tab));
     for (host, events) in published("page", &resolver, || Desk::at(0.5), "demo/tab", &CLICK) {
         assert_eq!(events, [show(1)], "{host}");
     }
@@ -130,13 +121,8 @@ fn nested_leaf_consumes_the_press(#[case] module: &str) {
             button: (name: "Switch"), child: Button(id: "tab", label: "Tab", write: Command(id: "fixture.show1"))),
     ])"#,
     );
-    for (host, events) in published(
-        module,
-        &resolver,
-        || Desk::at(0.5),
-        "demo/tab",
-        &[Act::Press, Act::Release, ENTER],
-    ) {
+    let acts = [Act::Press, Act::Release, ENTER];
+    for (host, events) in published(module, &resolver, || Desk::at(0.5), "demo/tab", &acts) {
         assert_eq!(events, [show(1)], "{host}");
     }
 }
@@ -172,14 +158,7 @@ fn nested_step_surface_consumes_the_drag(
     } else {
         surface
     };
-    let resolver = documents(
-        module,
-        &format!(
-            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 10.0, children: [
-        Pressable(id: "switch", press: Command(id: "fixture.show0"), child: {child}),
-    ])"#
-        ),
-    );
+    let resolver = nested(module, &child);
     let acts = [Act::Press, Act::Travel(0.0, 14.0), Act::Release];
     let [(_, kept), (_, rebuilt)] =
         published(module, &resolver, || Desk::at(0.5), "demo/face", &acts);

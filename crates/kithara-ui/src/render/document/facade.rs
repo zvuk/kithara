@@ -7,7 +7,7 @@ use super::{
 use crate::{
     compile::{Address, CompiledNode, CompiledUi, SplitCell},
     draw::{Pt, Transform},
-    expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
+    expand::{Binding, ColorSpec, ControlSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
     layout::{Axis, FrameCorners, FrameSides},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
@@ -271,18 +271,13 @@ fn expanded<H>(
 where
     H: Host,
 {
-    let layered = matches!(
-        node,
-        ExpandedNode::Stage { .. }
-            | ExpandedNode::Row {
-                surface: Some(_),
-                ..
-            }
-            | ExpandedNode::Column {
-                surface: Some(_),
-                ..
-            }
-    );
+    let layered = match node {
+        ExpandedNode::Stage { .. } => true,
+        ExpandedNode::Row { surface, .. } | ExpandedNode::Column { surface, .. } => {
+            surface.is_some()
+        }
+        _ => false,
+    };
     if branch.input_owner == InputOwner::Leaf
         && (layered || hosts_engine(ctx.ui, branch.owner, address))
     {
@@ -558,7 +553,11 @@ where
                 *path,
                 spec,
                 read.as_ref(),
-                branch.input_owner,
+                if matches!(spec, ControlSpec::Range) {
+                    InputOwner::Leaf
+                } else {
+                    branch.input_owner
+                },
                 effective_size(node, ctx.skin, snapshot),
                 branch.transform,
             );

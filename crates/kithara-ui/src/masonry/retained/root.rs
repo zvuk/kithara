@@ -768,7 +768,9 @@ where
     }
 
     fn sync_picker_focus(&mut self, owner: WidgetId, focused: bool) {
-        if focused {
+        if focused && self.root.focused_widget() == Some(owner) {
+            self.root.edit_widget(owner, Node::close_entry);
+        } else if focused {
             self.root.focus_on(Some(owner));
         } else if self.root.focused_widget() == Some(owner) {
             self.root.focus_on(None);
