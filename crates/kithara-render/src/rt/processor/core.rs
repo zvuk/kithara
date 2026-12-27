@@ -310,7 +310,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             self.deck
                 .observe_output_epoch(level, context.session_epoch(), start);
         }
-        let fx_dirty = self.deck.begin_fx_block(level, fx_slots, frames);
+        let fx_dirty = self.deck.begin_fx_block(level, fx_slots, frames, start);
         self.deck.arrivals(level);
         let mut sounded = false;
         let mut cursor = 0;
@@ -318,7 +318,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             let at = SessionFrame::new(
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
-            self.deck.apply_fx_changes_at(level, fx_slots, cursor);
+            self.deck.apply_fx_changes_at(level, fx_slots, cursor, at);
             loop {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
@@ -600,6 +600,7 @@ impl Deck {
         for (_, track) in self.tracks.iter_mut() {
             track.set_host_sample_rate(sample_rate);
         }
+        self.programs.update_sample_rate(sample_rate);
         self.render.update_sample_rate(sample_rate);
     }
 }

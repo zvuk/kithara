@@ -2,7 +2,9 @@ use kithara_command::{Due, LevelInbox, Seq};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::super::{processor::Deck, track::PlayerTrack};
-use crate::bridge::{DeckPart, DeckProtocol, DeckRefusal, ParameterCurve, Slot, SlotState};
+use crate::bridge::{
+    DeckPart, DeckProtocol, DeckRefusal, ParameterCurve, ProgramVerdict, Slot, SlotState,
+};
 
 fn gain_curve(commands: &[DeckPart], slot: Slot) -> Option<&ParameterCurve> {
     commands.iter().find_map(|part| match part {
@@ -86,11 +88,24 @@ impl Deck {
             track.revoke_output(current, curve, at)
         };
         if let Some(seq) = previous
-            && due
-                .committed_mut(seq)
-                .is_some_and(|commands| self.output_finished(commands, seq))
+            && let Some(commands) = due.committed_mut(seq)
         {
-            due.complete(seq, ());
+            if matches!(part, DeckPart::GainProgram { .. }) {
+                for command in &mut *commands {
+                    if let DeckPart::GainProgram {
+                        slot: named,
+                        program,
+                        ..
+                    } = command
+                        && *named == slot
+                    {
+                        program.set_verdict(ProgramVerdict::Superseded);
+                    }
+                }
+            }
+            if self.output_finished(commands, seq) {
+                due.complete(seq, ());
+            }
         }
     }
 

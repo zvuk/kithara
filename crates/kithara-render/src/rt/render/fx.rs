@@ -107,6 +107,12 @@ impl RenderPass {
         }
     }
 
+    pub(in crate::rt) fn seed_route(&mut self, unit: usize, value: f64) {
+        if let Some(unit) = self.units.get_mut(unit) {
+            unit.follow(value);
+        }
+    }
+
     pub(in crate::rt) fn fx_delivered(&self, unit: usize, index: usize) -> Option<f64> {
         self.units
             .get(unit)

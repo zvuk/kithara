@@ -2,7 +2,7 @@ use kithara_command::Target;
 use kithara_effects::filter::{FilterEffect, FilterKnob};
 
 use super::{
-    filter::{bits, knob, prepared, reference, turn},
+    filter::{bits, prepared, reference, turn},
     *,
 };
 use crate::{
@@ -132,7 +132,7 @@ fn the_high_pass_and_volume_follow_their_simultaneous_programs() {
 }
 
 #[kithara::test]
-fn a_manual_turn_takes_over_from_the_last_applied_position() {
+fn a_manual_turn_takes_over_at_the_admitted_frame() {
     let mut outputs = Vec::new();
     for manual_first in [false, true] {
         let (mut mixer, mut ends) = prepared();
@@ -155,10 +155,23 @@ fn a_manual_turn_takes_over_from_the_last_applied_position() {
             .collect();
         let mut filter = reference(shape().sample_rate, FilterKnob::DEFAULT);
         let mut expected = programmed(&mut filter, &knobs);
-        filter.configure(knob(0.5));
-        let mut planes = [vec![1.0; 22], vec![1.0; 22]];
-        filter.process(&mut planes, 0..22).expect("manual glide");
-        expected.extend_from_slice(&planes[0]);
+        let origin = position(10, 0, 16, -0.2, -0.8);
+        assert_ne!(filter.knob(), origin);
+        let mut glide = kithara_dsp::param::SmoothedParam64::new(
+            origin,
+            (0.5 - origin).abs(),
+            SmootherConfig::default(),
+            shape().sample_rate,
+        );
+        glide.set_value(0.5);
+        let values: Vec<_> = (0..22)
+            .map(|_| {
+                glide.next_smoothed();
+                glide.settle();
+                glide.current_value()
+            })
+            .collect();
+        expected.extend(programmed(&mut filter, &values));
         assert_eq!(bits(&actual), bits(&expected));
         let replies = receipts(&mut ends);
         assert_applied_at(outcome_of(&replies, seq), origin);

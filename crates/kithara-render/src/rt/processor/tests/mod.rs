@@ -17,6 +17,7 @@ mod rt_click;
 mod rt_metrics;
 mod snapshot_contracts;
 mod stop;
+mod takeover;
 mod transport;
 mod zero_fade;
 

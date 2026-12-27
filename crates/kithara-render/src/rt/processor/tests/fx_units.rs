@@ -10,7 +10,8 @@ use crate::{
         CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxCellChange,
         FxRackSnapshot,
         FxSlotAddress::{Master, Rack},
-        FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError, ParameterKnot, RouteKnob,
+        FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError, ParameterKnot, ProgramVerdict,
+        RouteKnob,
     },
     mock::mixer_with_shape,
     rt::{
@@ -843,5 +844,141 @@ fn an_unadmitted_fx_request_refuses_the_whole_batch_before_the_deck_changes() {
         (after_param, after_unit),
         (level.clone(), level),
         "a refused batch leaves the running level"
+    );
+}
+
+fn block_with_store(mixer: &mut TestMixer, store: &FxSlotStore, start: usize) {
+    let output = OutputContext::new(
+        frame_at(start)..frame_at(start + BLOCK),
+        shape().sample_rate,
+        SessionEpoch::new(0),
+        None,
+    )
+    .expect("block clock");
+    let context = kithara_warp::RenderContext::new(output, &[]).expect("physical context");
+    let mut chans = [[0.0_f32; BLOCK]; 2];
+    let mut outputs: Vec<&mut [f32]> = chans.iter_mut().map(<[f32; BLOCK]>::as_mut_slice).collect();
+    let mut buffers = ProcBuffers {
+        inputs: &[],
+        outputs: &mut outputs,
+    };
+    mixer.inbox.0.drain();
+    let level = mixer.inbox.0.scope(mixer.mixer.scope);
+    mixer.mixer.render_block_with_fx(
+        level,
+        super::super::core::BlockTurn {
+            context: Some(&context),
+            fx_slots: Some(store),
+            start: frame_at(start),
+            frames: BLOCK,
+        },
+        &mut buffers,
+    );
+}
+
+#[kithara::test]
+fn manual_fx_parameter_takeover_keeps_the_dry_wet_program_running() {
+    const START: usize = BLOCK;
+    const TAKEOVER: usize = 2 * BLOCK;
+    const END: usize = 4 * BLOCK;
+    let lin = Some(FxParamMapping::Linear);
+    let domain = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, lin).expect("domain");
+    let rack = FxRackSnapshot::new(
+        [vec![FxSlotParam::checked(domain, 1.0).expect("initial")]],
+        [],
+    );
+    let edit = rack.resolve(&[FxSlotChange::new(Rack(0), 0, 1.5)]);
+    let [edit] = edit.expect("a declared edit")[..] else {
+        panic!("one edit resolves to one cell");
+    };
+    let mut store = FxSlotStore::new(&rack, 8);
+    let (mut mixer, mut ends) = deck(vec![Probe::boxed(1, 0, &rates())]);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let param_program = unowned(
+        &mut ends,
+        param(0, 0),
+        &[
+            (START, 1.0, CurveShape::LINEAR),
+            (END, 0.25, CurveShape::HOLD),
+        ],
+    );
+    let route_program = unowned(
+        &mut ends,
+        ROUTE,
+        &[(START, 1.0, CurveShape::HOLD), (END, 0.25, CurveShape::HOLD)],
+    );
+    let programmed = send(&mut ends, at(START), vec![param_program, route_program]);
+    render(&mut mixer, START);
+    let started = ends.deck.snapshot.read().clone();
+    let started_param = started.parameter(param(0, 0)).expect("param");
+    let started_route = started.parameter(ROUTE).expect("route");
+    assert_eq!(started_param.program(), Some(programmed));
+    assert_eq!(
+        (started_route.program(), started_route.value()),
+        (Some(programmed), Some(1.0))
+    );
+    let cfg = kithara_command::ChannelConfig::builder().build();
+    let empty = Batch {
+        basis: Vec::new(),
+        commands: Vec::new(),
+    };
+    let slot_seq = kithara_command::channel::<DeckProtocol>(cfg)
+        .0
+        .send(When::Next, empty)
+        .expect("seq");
+    store.begin_block();
+    store.record_change(0, slot_seq, edit);
+    block_with_store(&mut mixer, &store, TAKEOVER);
+    let taken = ends.deck.snapshot.read().clone();
+    let wet = taken.parameter(param(0, 0)).expect("param");
+    assert_eq!((wet.authority(), wet.program()), (Some(slot_seq), None));
+    let mut ramp = kithara_dsp::param::SmoothedParam64::new(
+        0.0,
+        1.0,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    ramp.set_value(1.0);
+    for _ in 0..BLOCK {
+        ramp.next_smoothed();
+        ramp.settle();
+    }
+    let mut expected = [ramp.current_value()];
+    CurveShape::LINEAR.process(&mut expected, [0.75, 1.5]);
+    assert_eq!(wet.value(), Some(expected[0]));
+    let route = taken.parameter(ROUTE).expect("route");
+    assert_eq!(
+        (route.program(), route.value()),
+        (Some(programmed), Some(1.0))
+    );
+    assert!(
+        receipts(&mut ends).is_empty(),
+        "the dry/wet program keeps the shared batch open"
+    );
+    for block in 3..9 {
+        render(&mut mixer, block * BLOCK);
+    }
+    let done = ends.deck.snapshot.read().clone();
+    assert_eq!(
+        done.parameter(ROUTE).expect("route").value(),
+        Some(0.25),
+        "the dry/wet program still reaches its last knot"
+    );
+    let done_param = done.parameter(param(0, 0)).expect("param");
+    assert_eq!((done_param.value(), done_param.program()), (Some(1.5), None));
+    let replies = receipts(&mut ends);
+    assert_eq!(replies.len(), 1);
+    assert_applied_at(outcome_of(&replies, programmed), START);
+    let verdicts: Vec<_> = replies[0]
+        .2
+        .iter()
+        .filter_map(|part| match part {
+            DeckPart::Returned(Returned::Program(program)) => Some(program.verdict()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        verdicts,
+        [ProgramVerdict::Superseded, ProgramVerdict::Completed]
     );
 }

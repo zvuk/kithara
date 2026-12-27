@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use kithara_command::Seq;
 use kithara_signal::{SessionEpoch, SessionFrame};
 
@@ -5,7 +7,7 @@ use super::{PlayerTrack, RtSink};
 use crate::{
     bridge::{ParameterCurve, SlotBinding, SlotOutputSnapshot},
     consts::FADE_CHUNK,
-    rt::command::parameter::{ParameterState, ProgramState},
+    rt::command::parameter::{ManualGlide, ParameterState, ProgramState},
 };
 
 /// Applied complete-output amplitude and the inbox-owned program that supplies it.
@@ -15,6 +17,7 @@ pub(super) struct SlotOutput {
     #[field(get, vis = "pub(super)")]
     gain: f64,
     state: ParameterState,
+    rendered: usize,
 }
 
 impl Default for SlotOutput {
@@ -22,6 +25,7 @@ impl Default for SlotOutput {
         Self {
             gain: 1.0,
             state: ParameterState::default(),
+            rendered: 0,
         }
     }
 }
@@ -41,7 +45,7 @@ impl SlotOutput {
         {
             return;
         }
-        if curve.is_none() && self.gain == 1.0 {
+        if curve.is_none() && self.state.manual.is_none() && self.gain == 1.0 {
             return;
         }
         for from in range.clone().step_by(FADE_CHUNK) {
@@ -53,6 +57,9 @@ impl SlotOutput {
                     i64::from(start).saturating_add(i64::try_from(from).unwrap_or(i64::MAX)),
                 );
                 self.state.write(curve, at, &mut values[..frames]);
+            } else if let Some(manual) = &mut self.state.manual {
+                manual.write(&mut values[..frames]);
+                self.rendered += frames;
             }
             if let Some(value) = values.get(frames.saturating_sub(1)) {
                 self.gain = *value;
@@ -64,6 +71,30 @@ impl SlotOutput {
                     kithara_dsp::multiply_in_place(samples, &gains[..frames]);
                 }
             }
+        }
+    }
+
+    pub(super) fn advance_manual(&mut self, frames: usize) {
+        let Some(manual) = &mut self.state.manual else {
+            return;
+        };
+        for _ in self.rendered..frames {
+            if manual.smoother.has_settled() {
+                break;
+            }
+            manual.smoother.next_smoothed();
+            manual.smoother.settle();
+        }
+        self.rendered = 0;
+        self.gain = manual.smoother.current_value();
+        if manual.smoother.has_settled() {
+            self.state.manual = None;
+        }
+    }
+
+    pub(super) fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        if let Some(manual) = &mut self.state.manual {
+            manual.smoother.update_sample_rate(rate);
         }
     }
 
@@ -99,6 +130,8 @@ impl SlotOutput {
     }
 
     pub(super) fn revoke(&mut self, seq: Seq) -> Option<Seq> {
+        self.state.manual = None;
+        self.rendered = 0;
         self.state.authority = Some(seq);
         self.cancel()
     }
@@ -147,6 +180,11 @@ impl PlayerTrack {
             self.output.observe(curve, at);
         }
         self.output.cancel()
+    }
+
+    pub(in crate::rt) fn manual_output(&mut self, seq: Seq, target: f64, rate: NonZeroU32) {
+        self.output.revoke(seq);
+        self.output.state.manual = Some(ManualGlide::native(self.output.gain, target, rate));
     }
 
     pub(in crate::rt) fn output_program(&self) -> Option<Seq> {

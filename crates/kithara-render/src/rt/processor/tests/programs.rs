@@ -1,7 +1,7 @@
 use super::*;
 use crate::bridge::{
-    CurveShape, DeckEqChange, DeckParameter, DeckPart, DeckProgram, DeckRefusal, LayoutRevision,
-    ParameterKnot, Returned,
+    CurveShape, DeckEqChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
+    DeckRefusal, LayoutRevision, ParameterKnot, ProgramVerdict, Returned, Trim,
 };
 
 fn program(
@@ -448,4 +448,91 @@ fn slot_output_automation_renders_curves_inside_the_checked_block() {
             .collect::<Vec<_>>(),
         expected
     );
+}
+
+fn channel_gain(parameter: DeckParameter, native: f32) -> f32 {
+    if parameter == DeckParameter::Volume {
+        native * native
+    } else {
+        native
+    }
+}
+
+fn channel_mix(parameter: DeckParameter, value: f32) -> DeckPart {
+    DeckPart::Mix(match parameter {
+        DeckParameter::Volume => DeckMixSettingsChange::Volume(
+            kithara_signal::FaderValue::checked(value).expect("manual volume"),
+        ),
+        DeckParameter::Trim => DeckMixSettingsChange::Trim(Trim::checked(value).expect("trim")),
+        DeckParameter::Crossfader => DeckMixSettingsChange::Crossfader(
+            crate::bridge::CrossfaderGain::checked(value).expect("crossfader"),
+        ),
+        _ => unreachable!("channel test parameter"),
+    })
+}
+
+#[kithara::test]
+#[case::volume(DeckParameter::Volume)]
+#[case::trim(DeckParameter::Trim)]
+#[case::crossfader(DeckParameter::Crossfader)]
+fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] parameter: DeckParameter) {
+    for offset in [0, 2, 8] {
+        let (mut mixer, mut ends) =
+            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let cubic = CurveShape::cubic(0.0, 1.0).expect("S shape");
+        let program = DeckProgram::new(
+            parameter,
+            vec![
+                ParameterKnot::new(frame_at(BLOCK), 0.75, cubic).expect("left"),
+                ParameterKnot::new(frame_at(BLOCK + 8), 0.5, cubic).expect("knot"),
+                ParameterKnot::new(frame_at(BLOCK + 16), 0.25, CurveShape::HOLD).expect("end"),
+            ],
+        )
+        .expect("knotted channel program");
+        let command = part(&mut ends, program);
+        let seq = send(&mut ends, at(BLOCK), vec![command]);
+        let before = (offset > 0).then(|| render_frames(&mut mixer, BLOCK, offset));
+        let takeover = BLOCK + offset;
+        let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, 0.875)]);
+        let after = render_frames(&mut mixer, takeover, 20);
+        let native = match offset {
+            0 => 0.75,
+            2 => 0.710_937_5,
+            _ => 0.5,
+        };
+        let origin = channel_gain(parameter, native);
+        let smoother = |initial| {
+            let mut reference = kithara_dsp::param::SmoothedParam::new(
+                initial,
+                crate::consts::GAIN_SPAN,
+                SmootherConfig::default(),
+                shape().sample_rate,
+            );
+            reference.set_value(channel_gain(parameter, 0.875));
+            reference
+        };
+        let mut reference = smoother(origin);
+        if let Some(before) = before {
+            assert_ne!(after[0], smoother(channel_gain(parameter, 0.75)).next_smoothed());
+            assert_ne!(after[0], smoother(before[offset - 1]).next_smoothed());
+        } else {
+            assert_ne!(after[0], smoother(1.0).next_smoothed());
+        }
+        assert_ne!(after[0], origin);
+        for sample in after {
+            assert_eq!(sample.to_bits(), reference.next_smoothed().to_bits());
+        }
+        let replies = receipts(&mut ends);
+        assert_applied_at(outcome_of(&replies, seq), BLOCK);
+        assert_applied_at(outcome_of(&replies, owner), takeover);
+        assert!(replies.iter().any(|(answered, _, parts)| {
+            *answered == seq
+                && matches!(parts.as_slice(), [DeckPart::Returned(Returned::Program(program))]
+                    if program.verdict() == ProgramVerdict::Superseded)
+        }));
+        let snapshot = ends.deck.snapshot.read();
+        let field = snapshot.parameter(parameter).expect("channel");
+        assert_eq!((field.program(), field.authority()), (None, Some(owner)));
+    }
 }

@@ -16,7 +16,7 @@ use super::{
 use crate::{
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckEqChange, DeckPart, DeckProtocol, Fade, Returned, Slot},
+    bridge::{DeckEqChange, DeckPart, DeckProtocol, Fade, ProgramVerdict, Returned, Slot},
 };
 
 impl Deck {
@@ -151,7 +151,8 @@ impl Deck {
                 .render
                 .take_eq_layout(layout)
                 .map(|layout| DeckPart::Returned(Returned::Eq(layout))),
-            DeckPart::Program { program, .. } => {
+            DeckPart::Program { mut program, .. } => {
+                program.set_verdict(ProgramVerdict::Completed);
                 self.programs.begin(program.parameter(), seq);
                 Some(DeckPart::Returned(Returned::Program(program)))
             }
@@ -163,12 +164,15 @@ impl Deck {
                 slot,
                 binding,
                 authority,
-                program,
+                mut program,
             } => {
-                self.tracks
-                    .at_mut(slot)
-                    .expect("validated output target")
-                    .begin_output(seq, program.curve(), at);
+                program.set_verdict(ProgramVerdict::Completed);
+                let track = self.tracks.at_mut(slot).expect("validated output target");
+                if let Some(target) = program.manual_target() {
+                    track.manual_output(seq, target, self.sample_rate);
+                } else {
+                    track.begin_output(seq, program.curve(), at);
+                }
                 Some(DeckPart::GainProgram {
                     slot,
                     binding,

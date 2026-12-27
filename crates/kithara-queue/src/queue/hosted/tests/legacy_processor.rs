@@ -1,4 +1,4 @@
-use kithara_render::bridge::SlotState;
+use kithara_render::bridge::{CurveShape, ParameterKnot, SlotGainProgram, SlotState};
 use kithara_worker::Worker;
 use num_traits::ToPrimitive;
 
@@ -39,6 +39,14 @@ impl ThresholdRig {
     fn apply(&mut self, command: QueueCommand<TestPools>) {
         self.pass(|queue, out| Player::apply(queue, command, out))
             .expect("threshold command");
+    }
+
+    fn gain_program(&mut self, program: SlotGainProgram) -> Result<Option<Seq>, PlayError> {
+        let command = QueueCommand::GainProgram {
+            item: THRESHOLD_ITEM,
+            program,
+        };
+        self.pass(|queue, out| Player::apply(queue, command, out))
     }
 
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
@@ -559,6 +567,92 @@ impl ThresholdRig {
             }
         }
     }
+}
+
+#[kithara::test(tokio)]
+async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = ThresholdRig::playing(&worker_owner.0, 10.0, 0.0, 3.5, None).await;
+    let baseline = rig.read(1024).await[0][1023];
+    let start = SessionFrame::new(rig.frame + 8);
+    let end = SessionFrame::new(i64::from(start) + 128);
+    let program = SlotGainProgram::new(vec![
+        ParameterKnot::new(start, 1.0, CurveShape::LINEAR).expect("unity knot"),
+        ParameterKnot::new(end, 0.5, CurveShape::HOLD).expect("program endpoint"),
+    ])
+    .expect("bounded gain program");
+    rig.gain_program(program).expect("program admitted");
+
+    let started = rig.read(9).await;
+    assert_eq!(started[0][8].to_bits(), baseline.to_bits());
+    assert_eq!(started[1][8].to_bits(), baseline.to_bits());
+    let seq = rig
+        .mixer
+        .as_mut()
+        .expect("real mixer")
+        .ends
+        .snapshot
+        .read()
+        .slots[0]
+        .output
+        .program()
+        .expect("running gain program");
+    let late = SlotGainProgram::manual(SessionFrame::new(i64::from(start) - 1), 0.25)
+        .expect("bounded manual gain");
+    assert!(matches!(rig.gain_program(late), Err(PlayError::Late)));
+    {
+        let output = rig
+            .mixer
+            .as_mut()
+            .expect("real mixer")
+            .ends
+            .snapshot
+            .read();
+        assert_eq!(output.slots[0].output.program(), Some(seq));
+        assert_eq!(output.slots[0].output.gain(), 1.0);
+    }
+    assert!(
+        rig.mixer
+            .as_mut()
+            .expect("real mixer")
+            .ring
+            .receipt()
+            .is_none(),
+        "late manual gain must not return or replace the running program"
+    );
+
+    let first_frame = rig.frame;
+    let pcm = rig.read(16).await;
+    for (index, (&left, &right)) in pcm[0].iter().zip(&pcm[1]).enumerate() {
+        let offset = first_frame + i64::try_from(index).expect("small frame offset")
+            - i64::from(start);
+        let time = offset.to_f64().expect("bounded program offset") / 128.0;
+        let gain = (1.0 + (0.5 - 1.0) * time)
+            .to_f32()
+            .expect("bounded program gain");
+        assert_eq!(left.to_bits(), (baseline * gain).to_bits());
+        assert_eq!(right.to_bits(), (baseline * gain).to_bits());
+    }
+
+    let reachable = SessionFrame::new(rig.frame + 8);
+    let manual = SlotGainProgram::manual(reachable, 0.75).expect("bounded manual gain");
+    let owner = rig
+        .gain_program(manual)
+        .expect("reachable manual gain")
+        .expect("scheduled write");
+    rig.read(9).await;
+    let output = rig
+        .mixer
+        .as_mut()
+        .expect("real mixer")
+        .ends
+        .snapshot
+        .read()
+        .slots[0]
+        .output;
+    assert_eq!(output.authority(), Some(owner));
+    assert_eq!(output.program(), None);
 }
 
 #[kithara::test(tokio)]

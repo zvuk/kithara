@@ -2,13 +2,17 @@ use kithara_command::Seq;
 use kithara_events::TrackId;
 use kithara_signal::{SegmentId, SessionEpoch, SessionFrame};
 
-use super::{ParameterCurve, ParameterCurveError, ParameterKnot};
+use super::{CurveShape, ParameterCurve, ParameterCurveError, ParameterKnot, ProgramVerdict};
 
 /// Prepared complete-output linear amplitude, including exact mute.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[non_exhaustive]
-#[fieldwork(get, vis = "pub(crate)")]
-pub struct SlotGainProgram(#[field(get = curve)] ParameterCurve);
+#[fieldwork(opt_in, get, vis = "pub(crate)")]
+pub struct SlotGainProgram {
+    #[field(get)]
+    curve: ParameterCurve,
+    manual: bool,
+}
 
 impl SlotGainProgram {
     pub const MAX_KNOTS: usize = ParameterCurve::MAX_KNOTS;
@@ -22,11 +26,37 @@ impl SlotGainProgram {
         if *range.start() < 0.0 || *range.end() > f64::from(f32::MAX) {
             return Err(ParameterCurveError::Range);
         }
-        Ok(Self(curve))
+        Ok(Self {
+            curve,
+            manual: false,
+        })
+    }
+
+    /// Schedule a manual amplitude through the slot program admission path.
+    /// # Errors
+    /// Refuses nonfinite, negative or unrepresentable amplitudes.
+    pub fn manual(at: SessionFrame, gain: f64) -> Result<Self, ParameterCurveError> {
+        let mut write = Self::new(vec![ParameterKnot::new(at, gain, CurveShape::HOLD)?])?;
+        write.manual = true;
+        Ok(write)
+    }
+
+    pub(crate) fn manual_target(&self) -> Option<f64> {
+        self.manual.then(|| *self.curve.value_range().start())
+    }
+
+    /// Read this verdict only on an applied receipt.
+    #[must_use]
+    pub fn verdict(&self) -> ProgramVerdict {
+        self.curve.verdict
+    }
+
+    pub(crate) fn set_verdict(&mut self, verdict: ProgramVerdict) {
+        self.curve.verdict = verdict;
     }
 
     delegate::delegate! {
-        to self.0 {
+        to self.curve {
             /// First addressed session frame.
             #[must_use]
             pub fn start(&self) -> SessionFrame;

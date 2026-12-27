@@ -1,7 +1,10 @@
+use std::num::NonZeroU32;
+
 use kithara_command::Seq;
+use kithara_dsp::param::{SmoothedParam64, SmootherConfig};
 use kithara_signal::SessionFrame;
 
-use crate::bridge::{CurveCursor, ParameterCurve};
+use crate::bridge::{CurveCursor, CurveShape, ParameterCurve};
 
 #[derive(Clone, Copy, Default)]
 pub(in crate::rt) enum ProgramState {
@@ -40,10 +43,13 @@ pub(in crate::rt) struct ParameterState {
     pub(in crate::rt) logarithmic: bool,
     pub(in crate::rt) seen_revision: u64,
     cursor: CurveCursor,
+    pub(in crate::rt) origin: Option<f64>,
+    pub(in crate::rt) manual: Option<ManualGlide>,
 }
 
 impl ParameterState {
     pub(in crate::rt) fn begin(&mut self, seq: Seq) {
+        self.manual = None;
         self.program = ProgramState::Pending(seq);
         self.cursor = CurveCursor::default();
     }
@@ -67,7 +73,53 @@ impl ParameterState {
             {
                 return;
             }
+            self.origin = None;
             self.program = ProgramState::Running(seq);
+        }
+    }
+}
+
+fn glide(from: f64, to: f64, rate: NonZeroU32) -> SmoothedParam64 {
+    let mut gain = SmoothedParam64::new(from, (to - from).abs(), SmootherConfig::default(), rate);
+    gain.set_value(to);
+    gain
+}
+
+fn write_glide(gain: &mut SmoothedParam64, values: &mut [f64]) {
+    for value in values {
+        if !gain.has_settled() {
+            gain.next_smoothed();
+            gain.settle();
+        }
+        *value = gain.current_value();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::rt) struct ManualGlide {
+    pub(in crate::rt) smoother: SmoothedParam64,
+    endpoints: Option<[f64; 2]>,
+}
+
+impl ManualGlide {
+    pub(in crate::rt) fn native(from: f64, to: f64, rate: NonZeroU32) -> Self {
+        Self {
+            smoother: glide(from, to, rate),
+            endpoints: None,
+        }
+    }
+
+    pub(in crate::rt) fn effect(from: f64, to: f64, rate: NonZeroU32) -> Self {
+        Self {
+            smoother: glide(0.0, 1.0, rate),
+            endpoints: Some([from, to]),
+        }
+    }
+
+    pub(in crate::rt) fn write(&mut self, values: &mut [f64]) {
+        write_glide(&mut self.smoother, values);
+        if let Some(endpoints) = self.endpoints {
+            CurveShape::LINEAR.process(values, endpoints);
         }
     }
 }

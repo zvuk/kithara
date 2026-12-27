@@ -44,11 +44,20 @@ pub enum ParameterCurveError {
     Range,
 }
 
+/// Completion of one program in an applied batch.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProgramVerdict {
+    #[default]
+    Completed,
+    Superseded,
+}
+
 /// Bounded immutable knots; the executor owns the clock and current program.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub(crate) struct ParameterCurve {
     knots: Box<[Point]>,
+    pub(crate) verdict: ProgramVerdict,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +109,7 @@ impl ParameterCurve {
         }
         Ok(Self {
             knots: points.into_boxed_slice(),
+            verdict: ProgramVerdict::Completed,
         })
     }
 

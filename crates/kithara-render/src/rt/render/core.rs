@@ -110,24 +110,7 @@ impl RenderPass {
                 .and_then(|index| programs.values(index, frames))
                 .and_then(<[f64]>::last)
             {
-                let value: f32 = value.as_();
-                match parameter {
-                    DeckParameter::Trim => {
-                        self.trim_value = value;
-                        self.trim.set_value(value);
-                        self.trim.reset_to_target();
-                    }
-                    DeckParameter::Volume => self
-                        .mix
-                        .apply_change(DeckMixSettingsChange::Volume(value.into())),
-                    DeckParameter::Crossfader => {
-                        if let Some(value) = CrossfaderGain::checked(value) {
-                            self.mix
-                                .apply_change(DeckMixSettingsChange::Crossfader(value));
-                        }
-                    }
-                    _ => unreachable!("only channel controls are advanced"),
-                }
+                self.seed_channel(parameter, *value);
             }
         }
         self.eq.advance_gains(programs.eq_values(), frames)?;
@@ -180,9 +163,7 @@ impl RenderPass {
             .zip(&self.output_owners)
             .any(|(new, old)| new.is_some() && new != old);
         if entering {
-            self.output.set_value(target);
-            self.output.reset_to_target();
-            self.output_current = target;
+            self.snap_output(target);
         } else {
             for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
                 if owners[index].is_none() {
@@ -205,9 +186,7 @@ impl RenderPass {
         };
         let mut current = [self.output_current];
         kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
-        self.output.set_value(current[0]);
-        self.output.reset_to_target();
-        self.output_current = current[0];
+        self.snap_output(current[0]);
     }
 
     pub(in crate::rt) fn run(
@@ -285,6 +264,42 @@ impl RenderPass {
         }
         apply_gain(state, left, right, output);
         Ok(())
+    }
+
+    pub(in crate::rt) fn seed_eq(&mut self, rows: &[Vec<f64>]) {
+        self.eq.advance_gains(rows, 1).expect("one addressed EQ frame");
+    }
+
+    pub(in crate::rt) fn seed_channel(&mut self, parameter: DeckParameter, value: f64) {
+        let value: f32 = value.as_();
+        match parameter {
+            DeckParameter::Trim => {
+                self.trim_value = value;
+                self.trim.set_value(value);
+                self.trim.reset_to_target();
+            }
+            DeckParameter::Volume => self
+                .mix
+                .apply_change(DeckMixSettingsChange::Volume(value.into())),
+            DeckParameter::Crossfader => {
+                if let Some(value) = CrossfaderGain::checked(value) {
+                    self.mix.apply_change(DeckMixSettingsChange::Crossfader(value));
+                }
+            }
+            _ => unreachable!("only channel controls have a gain seed"),
+        }
+        if parameter != DeckParameter::Trim
+            && let Some(index) = parameter.fixed()
+            && self.output_owners[index].is_none()
+        {
+            self.snap_output(output_target(self.mix, self.output_owners));
+        }
+    }
+
+    fn snap_output(&mut self, value: f32) {
+        self.output.set_value(value);
+        self.output.reset_to_target();
+        self.output_current = value;
     }
 
     pub(crate) fn set_mix(&mut self, change: DeckMixSettingsChange) {

@@ -294,9 +294,9 @@ fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
             &mut ends,
             program(0, BLOCK + 2, BLOCK + 18, CurveShape::LINEAR),
         );
-        let last_program_gain = match &command {
+        let takeover_gain = match &command {
             DeckPart::Program { program, .. } => GainDb::checked(
-                value_at(program.curve(), frame_at((BLOCK + 10).saturating_sub(1)))
+                value_at(program.curve(), frame_at(BLOCK + 10))
                     .to_f32()
                     .expect("native program gain"),
             )
@@ -328,8 +328,8 @@ fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
             smoothing.smooth_seconds,
             smoothing.settle_ratio,
         );
-        let last_applied = amplitude(last_program_gain);
-        let mut reference = kithara_dsp::param::SmoothingFilter::new(last_applied);
+        let origin = amplitude(takeover_gain);
+        let mut reference = kithara_dsp::param::SmoothingFilter::new(origin);
         reference.process(amplitude(GainDb::MAX), coeff);
         reference.try_settle(
             amplitude(GainDb::MAX),
@@ -338,15 +338,7 @@ fn same_frame_manual_control_does_not_start_from_an_unrendered_replacement() {
         );
         assert_eq!(pcm.get(2).copied(), Some(reference.z1));
         let before_manual = pcm.get(1).copied().expect("last programme frame");
-        let first_manual = pcm.get(2).copied().expect("takeover frame");
-        assert_eq!(
-            before_manual, last_applied,
-            "the origin is the last rendered programme value"
-        );
-        assert!(
-            (first_manual - before_manual).abs() <= (reference.z1 - last_applied).abs(),
-            "the takeover seam moves by at most one smoothing step"
-        );
+        assert_ne!(before_manual, origin);
         let replies = receipts(&mut ends);
         assert_applied_at(outcome_of(&replies, manual_seq), BLOCK + 10);
         if manual_first {

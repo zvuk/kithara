@@ -2,7 +2,7 @@ use kithara_command::{ScopeId, Seq};
 use kithara_effects::GainDb;
 use kithara_signal::SessionFrame;
 
-use super::{ParameterCurve, ParameterCurveError, ParameterKnot};
+use super::{ParameterCurve, ParameterCurveError, ParameterKnot, ProgramVerdict};
 
 /// Identity of the layout that gives an EQ band address its meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,6 +117,16 @@ impl DeckProgram {
     #[must_use]
     pub fn parameter(&self) -> DeckParameter {
         self.parameter
+    }
+
+    /// Read this verdict only on an applied receipt.
+    #[must_use]
+    pub fn verdict(&self) -> ProgramVerdict {
+        self.curve.verdict
+    }
+
+    pub(crate) fn set_verdict(&mut self, verdict: ProgramVerdict) {
+        self.curve.verdict = verdict;
     }
 
     delegate::delegate! {
