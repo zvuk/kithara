@@ -7,7 +7,7 @@ use iced::{
         overlay,
         overlay::Group,
         renderer::{self, Quad},
-        widget::{Operation, Tree},
+        widget::{Operation, Tree, tree, tree::Tag},
     },
     keyboard::{self, Key, key::Named},
 };
@@ -16,7 +16,7 @@ use crate::{
     backends::rect_rectangle,
     draw::Rect,
     hosts::{layer::ModalChrome, solve},
-    iced::immediate::anchored::with_overlay_child,
+    iced::immediate::anchored::{surface_state, sync_open, with_overlay_child},
     render::Skin,
 };
 
@@ -54,6 +54,7 @@ where
     }
 
     fn diff(&self, tree: &mut Tree) {
+        sync_open(tree, self.open);
         tree.diff_children(&[self.content.as_widget()]);
     }
 
@@ -97,6 +98,14 @@ where
 
     fn size(&self) -> Size<Length> {
         Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn state(&self) -> tree::State {
+        surface_state(self.open)
+    }
+
+    fn tag(&self) -> Tag {
+        Tag::of::<Modal<'static, ()>>()
     }
 }
 

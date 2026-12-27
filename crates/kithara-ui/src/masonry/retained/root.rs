@@ -342,7 +342,7 @@ where
             .iter()
             .rev()
             .find(|p| {
-                p.item.state.is_open()
+                p.item.state.standing().is_some()
                     && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
             })
             .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
@@ -671,7 +671,6 @@ where
             {
                 if matches!(event, PointerEvent::Down(_)) {
                     engine.clear_focus();
-                    self.sync_picker_focus(owner, false);
                 }
                 return Ok(false);
             }

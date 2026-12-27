@@ -185,12 +185,26 @@ struct State {
 }
 
 pub(crate) fn opened(tree: &mut Tree) -> bool {
-    let mut changed = tree.tag == Tag::of::<State>()
-        && std::mem::take(&mut tree.state.downcast_mut::<State>().opened);
+    let surface =
+        tree.tag == Tag::of::<State>() || tree.tag == Tag::of::<super::Modal<'static, ()>>();
+    let mut changed = surface && std::mem::take(&mut tree.state.downcast_mut::<State>().opened);
     for child in &mut tree.children {
         changed |= opened(child);
     }
     changed
+}
+
+pub(super) fn surface_state(open: bool) -> tree::State {
+    tree::State::new(State {
+        open,
+        opened: open,
+        ..State::default()
+    })
+}
+
+pub(super) fn sync_open(tree: &mut Tree, open: bool) {
+    let state = tree.state.downcast_mut::<State>();
+    state.opened |= latch(state, open) && open;
 }
 
 fn press(state: &mut State, event: &Event, cursor: Cursor) {
@@ -217,8 +231,7 @@ where
     }
 
     fn diff(&self, tree: &mut Tree) {
-        let state = tree.state.downcast_mut::<State>();
-        state.opened |= latch(state, self.open) && self.open;
+        sync_open(tree, self.open);
         tree.diff_children(&[self.anchor.as_widget(), self.content.as_widget()]);
     }
 
@@ -278,11 +291,7 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State {
-            open: self.open,
-            opened: self.open,
-            ..State::default()
-        })
+        surface_state(self.open)
     }
 
     fn tag(&self) -> Tag {

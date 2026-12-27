@@ -363,13 +363,20 @@ fn stage<'a>(
         .map(|child| child.output);
     let size = match (size, bare) {
         (Some(size), _) => size,
-        (None, false) => return Stack::with_children(children).into(),
+        (None, false) => {
+            let layers: Vec<_> = children.collect();
+            let hint = layers[0].as_widget().size_hint();
+            return Stack::from_vec(layers)
+                .width(hint.width)
+                .height(hint.height)
+                .into();
+        }
         (None, true) => SizeSpec::FILL,
     };
     let mut layers: Vec<Element<'a, Published>> = Vec::with_capacity(count + 1);
     layers.push(Element::from(Space::new()));
     layers.extend(children);
-    Stack::with_children(layers)
+    Stack::from_vec(layers)
         .width(Length::from(solve::over(size.w, solve::Length::Shrink)))
         .height(Length::from(solve::over(size.h, solve::Length::Shrink)))
         .into()
