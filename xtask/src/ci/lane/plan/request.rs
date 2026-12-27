@@ -44,7 +44,7 @@ pub(crate) enum Purpose {
     Revision,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VerificationIdentity {
     pub(crate) repository: String,
@@ -83,7 +83,7 @@ impl VerificationIdentity {
         Ok(())
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlanRequest {
     pub(crate) identity: VerificationIdentity,
@@ -180,6 +180,9 @@ pub(crate) struct PlanningPolicy {
     pub(crate) catalog_digest: String,
     pub(crate) mode: PlacementMode,
     pub(crate) platforms: BTreeSet<Platform>,
+    /// Select one required platform for a portable definition.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) portable: BTreeMap<String, Platform>,
     pub(crate) pools: BTreeMap<String, Pool>,
     pub(crate) assignments: BTreeMap<String, Vec<String>>,
     #[serde(default)]

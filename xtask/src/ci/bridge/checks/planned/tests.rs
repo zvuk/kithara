@@ -1,0 +1,356 @@
+use std::{collections::BTreeSet, fs, num::NonZeroU64};
+
+use anyhow::anyhow;
+use serde_json::json;
+
+use super::*;
+use crate::ci::{
+    bridge::{
+        ledger::Ledger,
+        model::Scope,
+        placement::{Cancellation, Placement, StopReport, check_request},
+    },
+    lane::plan::{Purpose, bridge::FrozenPlan},
+};
+
+const CHECK: &str = "linux-lint@merge/linux/x86_64";
+const LINK: &str = "https://gitlab.example/project/-/jobs/42";
+
+fn execution() -> Execution {
+    let request = serde_json::from_value(json!({
+        "kind": "merge-request",
+        "identity": {
+            "repository": "fork/project",
+            "head": "a".repeat(40),
+            "base": "b".repeat(40),
+            "policy_revision": "b".repeat(40),
+            "expected_trees": {"merge": "c".repeat(40)}
+        }
+    }))
+    .unwrap();
+    let assignment = Assignment {
+        provider: Fleet::Gitlab,
+        pool: "linux".into(),
+        runners: BTreeSet::from([9]),
+        digest: "5".repeat(64),
+        jobs: BTreeSet::from(["linux:lint".into()]),
+        acceptance: "native-exit".into(),
+        reports: BTreeSet::new(),
+    };
+    let placement = Placement {
+        plan: FrozenPlan {
+            request,
+            policy: "{}".into(),
+            generation: "1".repeat(64),
+            contract: "2".repeat(64),
+            checks: BTreeMap::from([(CHECK.into(), assignment)]),
+            gitlab: BTreeMap::from([("KITHARA_PLAN_GENERATION".into(), "1".repeat(64))]),
+            github: None,
+        },
+        pull_number: 1,
+        branch: "feature".into(),
+        source_tree: "d".repeat(40),
+        merge_commit: "e".repeat(40),
+        queue_seconds: NonZeroU64::new(30).unwrap(),
+    };
+    let mut run = Execution::new(placement).unwrap();
+    run.deadline = 1_800_000_000;
+    run.gitlab_requested = true;
+    run
+}
+
+fn attempt(run: &Execution) -> Attempt<'_> {
+    Attempt {
+        run,
+        number: 2,
+        pipeline: Some(11),
+        now: run.deadline - 1,
+        state: VerificationState::Testing,
+    }
+}
+
+fn job(name: &str, status: &str) -> Value {
+    json!({
+        "id": 42, "name": name, "status": status, "web_url": LINK,
+        "pipeline": {"id": 12}, "commit": {"id": "e".repeat(40)}, "runner":{"id":9},
+        "allow_failure": true, "started_at": "2026-01-02T03:04:05Z"
+    })
+}
+
+fn pipeline(run: &Execution, jobs: Vec<Value>) -> Snapshot {
+    let reference = run.placement.reference(2);
+    let mut verify = job("verify:plan", "success");
+    verify["id"] = json!(40);
+    verify["pipeline"]["id"] = json!(11);
+    Snapshot {
+        statuses: vec![check("GitLab / pipeline", "success", "accepted", Some(LINK))],
+        complete: true,
+        target_url: Some(LINK.into()),
+        evidence: Some(Evidence::Gitlab {
+            parent: json!({"id":11, "sha":"e".repeat(40), "ref":reference}),
+            controls: vec![verify],
+            child: Some(json!({
+                "id":12, "sha":"e".repeat(40), "ref":reference, "source":"parent_pipeline"
+            })),
+            jobs,
+        }),
+    }
+}
+
+fn status<'a>(projection: &'a Projection, name: &str) -> &'a CheckStatus {
+    projection.statuses.iter().find(|status| status.context == name).unwrap()
+}
+
+fn delegated(attempt: &Attempt<'_>, gitlab: Result<Snapshot>) -> Projection {
+    evaluate(attempt, Err(anyhow!("source unreadable")), gitlab, &BTreeMap::new(), true, proof)
+}
+
+fn proof(rule: &Assignment, job: &Value) -> Result<()> {
+    qualify(rule, job, job["runner"]["id"].as_u64().unwrap(), |id, file| {
+        ensure!(id == 42 && file == "linux.xml", "missing report");
+        Ok(r#"<testsuite><testcase classname="linux" name="ok" time="1"/></testsuite>"#.into())
+    })
+}
+
+#[test]
+fn no_github_execution_needs_real_delegated_evidence() {
+    let run = execution();
+    let current = attempt(&run);
+    let green = delegated(&current, Ok(pipeline(&run, vec![job("linux:lint", "success")])));
+    let summary = status(&green, "kithara/github-ci");
+    assert_eq!(summary.state, "pending");
+    assert!(summary.description.contains("not assigned"));
+    assert_eq!(status(&green, "kithara/ci").state, "success");
+    let logical = status(&green, &format!("kithara/check/{CHECK}"));
+    assert_eq!(logical.target_url.as_deref(), Some(LINK));
+    assert!(logical.description.contains("native-exit"));
+    for state in ["manual", "skipped", "canceled", "failed", "running", "pending"] {
+        let observed = delegated(&current, Ok(pipeline(&run, vec![job("linux:lint", state)])));
+        assert_ne!(status(&observed, "kithara/ci").state, "success", "{state}");
+    }
+    let missing = delegated(&current, Ok(pipeline(&run, vec![])));
+    assert_eq!(status(&missing, "kithara/ci").state, "pending");
+    let mut other = job("linux:lint", "success");
+    other["runner"]["id"] = json!(8);
+    let mut failed = job("linux:lint", "failed");
+    failed["id"] = json!(41);
+    for jobs in [vec![other], vec![failed, job("linux:lint", "success")]] {
+        let invalid = delegated(&current, Ok(pipeline(&run, jobs)));
+        assert_ne!(status(&invalid, "kithara/ci").state, "success");
+    }
+    let error = delegated(&current, Err(anyhow!("page two unreadable")));
+    assert_eq!(status(&error, "kithara/ci").state, "error");
+    let overdue = Attempt { now: run.deadline, ..current };
+    let unreadable = delegated(&overdue, Err(anyhow!("unreadable after green")));
+    assert!(!unreadable.queue_blocked);
+    assert_eq!(status(&unreadable, "kithara/ci").state, "error");
+    let mut invalid = pipeline(&run, vec![job("linux:lint", "success")]);
+    if let Some(Evidence::Gitlab { controls, .. }) = &mut invalid.evidence {
+        controls.clear();
+    }
+    let missing = delegated(&overdue, Ok(invalid));
+    assert_ne!(status(&missing, "kithara/ci").state, "success");
+}
+
+#[test]
+fn missing_reports_and_unsupported_baselines_keep_raw_failures() {
+    let mut run = execution();
+    let passed = job("linux:lint", "success");
+    run.placement.plan.checks.get_mut(CHECK).unwrap().reports.insert("linux-junit".into());
+    let missing = delegated(&attempt(&run), Ok(pipeline(&run, vec![passed.clone()])));
+    assert_ne!(status(&missing, "kithara/ci").state, "success");
+    for (finished, expected) in [
+        ("2026-01-02T03:04:06Z", "success"),
+        ("2026-01-02T03:04:08Z", "error"),
+    ] {
+        let mut producer = passed.clone();
+        producer["finished_at"] = json!(finished);
+        let mut verdict = job("verdict", "success");
+        verdict["id"] = json!(43);
+        verdict["started_at"] = json!("2026-01-02T03:04:07Z");
+        let snapshot = pipeline(&run, vec![producer, verdict]);
+        let result = delegated(&attempt(&run), Ok(snapshot));
+        assert_eq!(status(&result, "kithara/ci").state, expected);
+    }
+    run.placement.plan.checks.get_mut(CHECK).unwrap().acceptance = "unknown-baseline".into();
+    let mut raw = pipeline(&run, vec![passed, job("verdict", "success")]);
+    raw.statuses.push(check("GitLab / raw", "failure", "failed", Some(LINK)));
+    let result = delegated(&attempt(&run), Ok(raw));
+    assert_eq!(status(&result, "GitLab / raw").state, "failure");
+    assert_ne!(status(&result, "kithara/ci").state, "success");
+}
+
+#[test]
+fn a_new_attempt_rejects_late_evidence_and_exposes_queue_expiry() {
+    let run = execution();
+    let mut current = attempt(&run);
+    current.number += 1;
+    let late = delegated(&current, Ok(pipeline(&run, vec![job("linux:lint", "success")])));
+    assert_eq!(status(&late, "kithara/ci").state, "pending");
+    current.now = run.deadline;
+    let unstable = delegated(&current, Ok(pipeline(&run, vec![])));
+    assert!(!unstable.queue_blocked);
+    current.number = 2;
+    let mut queued = job("linux:lint", "pending");
+    queued["started_at"] = Value::Null;
+    let expired = delegated(&current, Ok(pipeline(&run, vec![queued])));
+    assert!(expired.queue_blocked);
+    assert_eq!(expired.state, VerificationState::Rejected);
+    assert!(status(&expired, "kithara/ci").description.contains("queue"));
+}
+
+#[test]
+fn an_unassigned_host_still_needs_the_declared_control_run() {
+    let mut run = execution();
+    run.placement.plan.github = Some("{}".into());
+    run.github_run = Some(5);
+    for (id, conclusion, expected) in [
+        (5, "success", "success"),
+        (5, "skipped", "failure"),
+        (4, "success", "pending"),
+    ] {
+        let controls = [(3, "CI authorization"), (4, "CI required")].map(|(job, name)| json!({
+            "name": name, "id": job, "head_sha": "a".repeat(40), "app": {"id":15368},
+            "status":"completed", "conclusion":conclusion, "started_at":"2026-01-02T03:04:05Z",
+            "html_url":format!("https://github.com/fork/project/actions/runs/5/job/{job}")
+        }));
+        let source = Snapshot {
+            evidence: Some(Evidence::Github {
+                run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1}),
+                jobs: controls.into(),
+            }),
+            statuses: vec![check("kithara/github-ci", "success", "passed", None)],
+            complete: true,
+            target_url: None,
+        };
+        let observed = evaluate(
+            &attempt(&run),
+            Ok(source),
+            Ok(pipeline(&run, vec![job("linux:lint", "success")])),
+            &BTreeMap::new(),
+            true,
+            proof,
+        );
+        assert_eq!(status(&observed, "kithara/ci").state, expected);
+    }
+}
+
+#[test]
+fn source_and_merge_objects_and_controller_cannot_substitute() {
+    let mut placement = execution().placement;
+    placement.plan = crate::ci::lane::plan::tests::ready_placement();
+    let mut request = placement.plan.request.clone();
+    let pull = PullRequest {
+        number: 1,
+        head_sha: request.identity.head.clone(),
+        head_repository: Some(request.identity.repository.clone()),
+        head_repository_owner_id: Some(7),
+        head_is_base_repository: false,
+        head_branch: "feature".into(),
+        scope: Scope::Full,
+        author_id: 7,
+        author: "fork".into(),
+        tests: Ok(None),
+    };
+    let source = &placement.source_tree;
+    let merge = &"c".repeat(40);
+    check_request(&request, &pull, source, merge).unwrap();
+    request.identity.expected_trees.insert(Purpose::SourceHead, source.clone());
+    assert!(check_request(&request, &pull, merge, source).is_err());
+    request.identity.policy_revision = request.identity.head.clone();
+    assert!(check_request(&request, &pull, source, merge).is_err());
+    assert_eq!(placement.variables(2).unwrap()["KITHARA_CACHE_TRUST"], "quarantine");
+}
+
+#[test]
+fn an_explicit_base_switch_fences_writes_and_retry_on_the_previous_base() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(directory.path()).unwrap();
+    let mut placement = execution().placement;
+    let head = &"a".repeat(40);
+    let base = &"b".repeat(40);
+    let prior = ledger.place(placement.clone()).unwrap();
+    let next = "f".repeat(40);
+    placement.plan.request.identity.base.clone_from(&next);
+    placement.plan.request.identity.policy_revision.clone_from(&next);
+    placement.plan.generation = "9".repeat(64);
+    let current = ledger.place(placement).unwrap();
+    assert!(ledger.attach(head, base, prior.attempt, 7).is_err());
+    assert!(ledger.restore_native(head, base, prior.attempt).is_err());
+    ledger
+        .finish_placement(&current, VerificationState::Rejected, true, "blocked".into())
+        .unwrap();
+    let blocked = ledger.get(head, &next).unwrap().unwrap();
+    assert!(blocked.execution.unwrap().queue_blocked);
+    assert_eq!(blocked.state, VerificationState::Rejected);
+    let retry = ledger.retry(head, &next).unwrap();
+    assert_eq!(retry.attempt, current.attempt + 1);
+    assert!(!retry.execution.unwrap().queue_blocked);
+    assert_eq!(ledger.latest_base(head).unwrap().unwrap().base, next);
+}
+
+#[test]
+fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(directory.path()).unwrap();
+    let mut placement = execution().placement;
+    let head = &"a".repeat(40);
+    let base = &"b".repeat(40);
+    let native = ledger.reserve(head, base, Scope::Full).unwrap();
+    ledger.attach(head, base, native.attempt, 7).unwrap();
+    let active = ledger.place(placement.clone()).unwrap();
+    assert_eq!(active.attempt, 2);
+    assert!(ledger.finish(head, base, 1, 7, VerificationState::Verified, None).is_err());
+    ledger.attach(head, base, 2, 11).unwrap();
+    let current = ledger.get(head, base).unwrap().unwrap();
+    ledger
+        .finish_placement(&current, VerificationState::Verified, false, "accepted".into())
+        .unwrap();
+    let replay = ledger.place(placement.clone()).unwrap();
+    assert_eq!(replay.state, VerificationState::Verified);
+    assert_eq!(replay.pipeline_id, Some(11));
+    assert!(!ledger.whole_proof(head, base).unwrap());
+    placement.plan.generation = "9".repeat(64);
+    let next = ledger.place(placement.clone()).unwrap();
+    assert_eq!(next.attempt, 3);
+    assert!(ledger.restore_native(head, base, 2).is_err());
+    ledger
+        .update_execution(head, base, 3, |run| {
+            run.gitlab_requested = true;
+            run.github_requested = true;
+            run.github_run = Some(13);
+            Ok(())
+        })
+        .unwrap();
+    ledger.attach(head, base, 3, 12).unwrap();
+    let reference = placement.reference(3);
+    assert!(!ledger.record_cancellation(&reference, &StopReport::Requested, None).unwrap());
+    for ids in [vec![], vec![11]] {
+        assert!(ledger.record_cancellation(&reference, &StopReport::Terminal(ids), None).is_err());
+    }
+    assert_eq!(
+        ledger.get(head, base).unwrap().unwrap().execution.unwrap().cancellation,
+        Some(Cancellation::Requested)
+    );
+    ledger.restore_native(head, base, 3).unwrap();
+    let restored = Ledger::new(directory.path()).unwrap().get(head, base).unwrap().unwrap();
+    assert_eq!(restored.attempt, 4);
+    assert!(restored.execution.is_none());
+    let bytes = fs::read(directory.path().join("verification-ledger.json")).unwrap();
+    let snapshot: Value = serde_json::from_slice(&bytes).unwrap();
+    let retired = &snapshot["retired"];
+    assert_eq!(retired[format!("{head}:{base}:1")]["pipeline_id"], 7);
+    assert_eq!(retired[format!("{head}:{base}:2")]["state"], "verified");
+    assert_eq!(retired[format!("{head}:{base}:3")]["execution"]["cancellation"], "requested");
+    let stopped = StopReport::Terminal(vec![12]);
+    let hosted = |state| ledger.record_cancellation(&reference, &stopped, Some(state)).unwrap();
+    assert!(!hosted(Cancellation::Requested));
+    assert!(hosted(Cancellation::Observed));
+    let data: Value = serde_json::from_slice(
+        &fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+    ).unwrap();
+    assert_eq!(data["retired"][format!("{head}:{base}:3")]["state"], "cancelled");
+    let retired = ledger.execution_for_ref(&reference).unwrap();
+    assert_eq!(retired.github_cancellation, Some(Cancellation::Observed));
+    assert_eq!(retired.cancellation, Some(Cancellation::Observed));
+}

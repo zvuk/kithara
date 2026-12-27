@@ -96,6 +96,7 @@ fn policy(catalog: &Catalog, request: &PlanRequest) -> PlanningPolicy {
         revision: request.identity.policy_revision.clone(),
         catalog_digest: catalog.fingerprint().unwrap(),
         mode: PlacementMode::Hybrid,
+        portable: BTreeMap::new(),
         platforms,
         pools,
         assignments,
@@ -146,6 +147,46 @@ fn equivalent_review_events_resolve_one_normalized_contract() {
     let mut merge = source;
     merge.kind = PipelineKind::Quarantine;
     assert_eq!(a, value(&catalog, &ext, merge, &policy));
+}
+
+pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
+    use super::bridge::{NativePool, Routes, freeze};
+
+    let root = root();
+    let ext = KitharaExt::load(&root).unwrap();
+    let catalog = Catalog::load(&root, &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    request.identity.expected_trees = BTreeMap::from([(Purpose::Merge, "c".repeat(40))]);
+    request.identity.policy_revision = request.identity.base.clone();
+    let mut policy = policy(&catalog, &request);
+    policy.pools.get_mut("pool-linux-x86-64").unwrap().provider = Fleet::Gitlab;
+    policy.mode = PlacementMode::GitlabOnly;
+    let routes: Routes = policy.pools.iter().enumerate().map(|(index, (id, pool))| {
+        (id.clone(), NativePool {
+            provider: pool.provider,
+            platform: pool.platform.clone(),
+            runners: BTreeSet::from([index as u64 + 1]),
+        })
+    }).collect();
+    for (id, check) in &catalog.checks {
+        if check.platforms.len() > 1 && check.platforms.contains("linux") {
+            let pool = match id.as_str() {
+                "android-test" => "pool-macos-aarch64",
+                _ => "pool-linux-x86-64",
+            };
+            policy.portable.insert(id.clone(), policy.pools[pool].platform.clone());
+        }
+    }
+    let plan = freeze(&root, request, &policy, &routes, false).unwrap();
+    assert_eq!(plan.gitlab["KITHARA_PLAN_GENERATION"], plan.generation);
+    assert_eq!(plan.gitlab["KITHARA_ADMIT_LINUX_LINT"], "1");
+    assert!(plan.github.is_none());
+    let assignment = &plan.checks["linux-lint@merge/linux/x86_64"];
+    assert_eq!(assignment.jobs, BTreeSet::from(["linux:lint".to_owned()]));
+    assert_eq!(assignment.acceptance, "native-exit");
+    assert!(plan.checks.contains_key("deps-deny@merge/linux/x86_64"));
+    assert!(plan.checks.contains_key("apple-lint@merge/macos/aarch64"));
+    plan
 }
 
 #[test]

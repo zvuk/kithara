@@ -15,9 +15,23 @@ use crate::ci::bridge::{
 };
 
 pub(super) struct Snapshot {
+    pub(super) evidence: Option<Evidence>,
     pub(super) statuses: Vec<CheckStatus>,
     pub(super) complete: bool,
     pub(super) target_url: Option<String>,
+}
+
+pub(super) enum Evidence {
+    Github {
+        run: Value,
+        jobs: Vec<Value>,
+    },
+    Gitlab {
+        parent: Value,
+        controls: Vec<Value>,
+        child: Option<Value>,
+        jobs: Vec<Value>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,10 +104,11 @@ pub(in crate::ci::bridge) fn report_pull(
     for (prefix, summary, observed) in sources {
         statuses.extend(project_source(prefix, summary, observed, &latest));
     }
+    super::planned::retire_missing(&mut statuses, &latest);
     github.report_checks(&pull.head_sha, &statuses, &latest)
 }
 
-fn project_source(
+pub(super) fn project_source(
     prefix: &str,
     summary: &str,
     observed: Result<Snapshot>,
@@ -104,6 +119,7 @@ fn project_source(
         Err(error) => {
             tracing::warn!(source = prefix, error = %format_args!("{error:#}"), "reading PR checks failed");
             Snapshot {
+                evidence: None,
                 statuses: vec![check(
                     summary,
                     "error",
@@ -239,6 +255,7 @@ mod tests {
     fn only_a_finished_red_github_ci_holds_the_verification() {
         let source = |state| {
             SourceCi(Ok(Snapshot {
+                evidence: None,
                 statuses: vec![check("kithara/github-ci", state, "", None)],
                 complete: state != "pending",
                 target_url: None,
@@ -341,6 +358,7 @@ mod tests {
                 healthy_prefix,
                 healthy_summary,
                 Ok(Snapshot {
+                    evidence: None,
                     statuses: vec![
                         check(healthy_summary, "success", "passed", None),
                         check(
@@ -373,6 +391,7 @@ mod tests {
             ("GitLab / keep".into(), json!({"state": "failure"})),
         ]);
         let mut snapshot = Snapshot {
+            evidence: None,
             statuses: Vec::new(),
             complete: false,
             target_url: None,
@@ -417,6 +436,7 @@ mod tests {
                 ));
             }
             Snapshot {
+                evidence: None,
                 statuses,
                 complete,
                 target_url: None,

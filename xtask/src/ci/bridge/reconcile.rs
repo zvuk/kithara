@@ -1,3 +1,5 @@
+mod delegated;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -73,6 +75,7 @@ impl LiveVerification {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum LiveRef {
     Exact(LiveVerification),
+    Placement(String),
     /// Kept when trust resolution hit a JSON `404` on a GitLab variable so a
     /// temporary missing variable blocks new runs without cancelling live refs.
     PreservedHead(String),
@@ -82,6 +85,7 @@ impl LiveRef {
     fn names(&self, reference: &str) -> bool {
         match self {
             Self::Exact(verification) => verification.names(reference),
+            Self::Placement(current) => current == reference,
             Self::PreservedHead(head_sha) => reference.contains(abbreviate(head_sha)),
         }
     }
@@ -116,6 +120,14 @@ trait PullBridge {
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        pull: &PullRequest,
+        base: &str,
+        target: &str,
+        entry: &LedgerEntry,
+    ) -> Result<()>;
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
 
@@ -201,8 +213,34 @@ impl PullBridge for Bridge {
             fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
             fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
             fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String>;
-            fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
+    }
+
+    fn cancel_pipelines(&self, reference: &str) -> Result<()> {
+        let report = self.gitlab.cancel_pipelines(reference)?;
+        if reference.starts_with("quarantine/gh/plan-") {
+            let ledger = Ledger::new(&self.config.state_dir)?;
+            let run = ledger.execution_for_ref(reference)?;
+            let hosted = self.github.stop_placement(&run);
+            let observed = hosted.as_ref().copied().unwrap_or(run.github_cancellation);
+            let stopped = ledger.record_cancellation(reference, &report, observed)?;
+            hosted?;
+            if !stopped {
+                bail!("waiting for termination of {reference}");
+            }
+        }
+        Ok(())
+    }
+
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        pull: &PullRequest,
+        base: &str,
+        target: &str,
+        entry: &LedgerEntry,
+    ) -> Result<()> {
+        self.reconcile_placement(ledger, pull, base, target, entry)
     }
 
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
@@ -322,7 +360,18 @@ fn open_reconcile_lock(state_dir: &Path) -> Result<File> {
 impl Bridge {
     pub(super) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
         let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
-        Ledger::new(&self.config.state_dir)?.retry(head, base)
+        let ledger = Ledger::new(&self.config.state_dir)?;
+        if let Some(entry) = ledger.get(head, base)?
+            && entry.execution.is_some()
+        {
+            if entry.state == VerificationState::Testing
+                || ledger.latest_base(head)?.is_none_or(|latest| latest.base != base)
+            {
+                bail!("only the current terminal placement can retry");
+            }
+            checks::retire_plan(&self.github, head)?;
+        }
+        ledger.retry(head, base)
     }
 
     pub(super) fn readmit(&self, head: &str, expected_base: &str) -> Result<LedgerEntry> {
@@ -536,7 +585,17 @@ fn verify_open_pulls_with<B: PullBridge>(
         &pulls,
         |pull| {
             if is_trusted_pull(pull, &trusted, target_repo) {
-                base_for(bridge, ledger, &mut workspace, pull, base_sha).map(Some)
+                let base = base_for(bridge, ledger, &mut workspace, pull, base_sha)?;
+                if let Some(run) = ledger.get(&pull.head_sha, &base)?.and_then(|e| e.execution)
+                    && run.placement.pull_number != pull.number
+                    && pulls.iter().any(|owner| {
+                        owner.number == run.placement.pull_number && owner.head_sha == pull.head_sha
+                            && is_trusted_pull(owner, &trusted, target_repo)
+                    })
+                {
+                    return Ok(None);
+                }
+                Ok(Some(base))
             } else {
                 Ok(None)
             }
@@ -620,6 +679,16 @@ fn judge_pull<B: PullBridge>(
         return Ok(live_ref);
     };
 
+    if let Some(entry) = ledger.get(&pull.head_sha, &verified_base)?
+        && let Some(run) = &entry.execution
+    {
+        if let Err(error) =
+            bridge.judge_placement(ledger, pull, &verified_base, input.base_sha, &entry)
+        {
+            warn!(pull_number = pull.number, %error, "placement reconciliation failed");
+        }
+        return Ok(Some(LiveRef::Placement(run.placement.reference(entry.attempt))));
+    }
     let (source_failed, source) = bridge.observe_source(pull);
     if let Err(error) = verify_pull(
         bridge,
@@ -686,7 +755,13 @@ fn base_for<B: PullBridge>(
     pull: &PullRequest,
     current: &str,
 ) -> Result<String> {
-    match verification_base(pull.scope, ledger.latest_base(&pull.head_sha)?, current) {
+    let latest = ledger.latest_base(&pull.head_sha)?;
+    if let Some(prior) = &latest
+        && ledger.get(&pull.head_sha, &prior.base)?.is_some_and(|entry| entry.execution.is_some())
+    {
+        return Ok(prior.base.clone());
+    }
+    match verification_base(pull.scope, latest, current) {
         BaseChoice::On(base) => Ok(base),
         BaseChoice::Moved(latest) => {
             moved_base_for(bridge, ledger, workspace, pull, latest, current)
@@ -1527,7 +1602,7 @@ fn pending_description(github_branch: &str, base_sha: &str, last_pass: Option<&s
 /// `KITHARA_QUARANTINE_HEAD_SHA` and `KITHARA_QUARANTINE_BASE_SHA` hold full
 /// shas, and `verification_pipelines` rejects mismatches. The branch rule
 /// matches the `quarantine/` prefix alone.
-fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) -> String {
+pub(super) fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) -> String {
     format!(
         "quarantine/gh/{}-{}/{}-{attempt}",
         abbreviate(head_sha),
@@ -1695,7 +1770,7 @@ fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&
 /// exhaust; 197 piled up on `GitLab`. Branch deletion does not stop queued
 /// pipelines, so cancellation needs its own call.
 ///
-/// A failed cancel stops before delete, keeping the ref for the next tick.
+/// Keep unconfirmed placement refs for the next tick.
 fn sweep_quarantine_refs(
     live: &[LiveRef],
     list: impl FnOnce() -> Result<Vec<String>>,
@@ -1703,16 +1778,22 @@ fn sweep_quarantine_refs(
     delete: impl FnOnce(&[&str]) -> Result<()>,
 ) -> Result<()> {
     let listed = list()?;
-    let superseded = superseded_quarantine_refs(&listed, live);
-    if superseded.is_empty() {
+    let mut stopped = Vec::new();
+    for reference in superseded_quarantine_refs(&listed, live) {
+        match cancel(reference) {
+            Ok(()) => stopped.push(reference),
+            Err(error) if reference.starts_with("quarantine/gh/plan-") => {
+                warn!(reference, %error, "retaining placement ref");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if stopped.is_empty() {
         return Ok(());
     }
-    for reference in &superseded {
-        cancel(reference)?;
-    }
-    delete(&superseded)?;
+    delete(&stopped)?;
     info!(
-        dropped = superseded.len(),
+        dropped = stopped.len(),
         "verification branches nothing will name again cancelled and removed"
     );
     Ok(())
@@ -4291,6 +4372,17 @@ mod tests {
 
     impl PullBridge for FakeBridge {
         type Source = ();
+
+        fn judge_placement(
+            &self,
+            _: &Ledger,
+            _: &PullRequest,
+            _: &str,
+            _: &str,
+            _: &LedgerEntry,
+        ) -> Result<()> {
+            bail!("native fixture cannot dispatch a placement")
+        }
 
         fn config(&self) -> &BridgeConfig {
             &self.config

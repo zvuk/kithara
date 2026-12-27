@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use super::projection::{GitlabTarget, Snapshot, check, check_context, job_contexts};
+use super::projection::{Evidence, GitlabTarget, Snapshot, check, check_context, job_contexts};
 use crate::ci::bridge::{
     api::Gitlab,
     ledger::Repeat,
@@ -14,6 +14,14 @@ struct Pipeline {
     parent: Value,
     bridges: Vec<Value>,
     child: Option<Value>,
+}
+
+pub(super) fn placement(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Snapshot> {
+    observe_current_pipeline(
+        scope,
+        || read_pipeline(gitlab, id, scope),
+        |id| gitlab.placement_jobs(id),
+    )
 }
 
 pub(super) fn observe(
@@ -198,12 +206,15 @@ fn observe_current_pipeline(
     let parent_id = initial.parent["id"]
         .as_u64()
         .context("GitLab parent pipeline has no id")?;
-    let mut statuses = job_checks("GitLab / parent", &read_jobs(parent_id)?)?;
+    let controls = read_jobs(parent_id)?;
+    let mut statuses = job_checks("GitLab / parent", &controls)?;
+    let mut jobs = Vec::new();
     if let Some(child) = &initial.child {
         let child_id = child["id"]
             .as_u64()
             .context("GitLab child pipeline has no id")?;
-        statuses.extend(job_checks("GitLab", &read_jobs(child_id)?)?);
+        jobs = read_jobs(child_id)?;
+        statuses.extend(job_checks("GitLab", &jobs)?);
     }
     let current = read_pipeline()?;
     if !same_pipeline(&initial, &current) {
@@ -222,11 +233,17 @@ fn observe_current_pipeline(
         snapshot.complete = false;
     }
     snapshot.statuses.extend(statuses);
+    snapshot.evidence = Some(Evidence::Gitlab {
+        parent: current.parent,
+        controls,
+        child: current.child,
+        jobs,
+    });
     Ok(snapshot)
 }
 
 fn same_pipeline(previous: &Pipeline, current: &Pipeline) -> bool {
-    let pipeline_fields = ["/id", "/sha", "/status"];
+    let pipeline_fields = ["/id", "/sha", "/status", "/ref", "/updated_at"];
     same_fields(&previous.parent, &current.parent, &pipeline_fields)
         && previous.bridges.len() == current.bridges.len()
         && previous
@@ -262,6 +279,7 @@ fn same_fields(previous: &Value, current: &Value, fields: &[&str]) -> bool {
 
 fn pending(url: Option<&str>, detail: &str) -> Snapshot {
     Snapshot {
+        evidence: None,
         statuses: vec![check("GitLab / pipeline", "pending", detail, url)],
         complete: false,
         target_url: url.map(str::to_owned),
@@ -311,6 +329,7 @@ fn summary(parent: &Value, bridges: &[Value], scope: Scope) -> Result<Snapshot> 
     };
     let url = parent["web_url"].as_str();
     Ok(Snapshot {
+        evidence: None,
         statuses: vec![check("GitLab / pipeline", state, detail, url)],
         complete: !matches!(
             observation,
@@ -330,6 +349,11 @@ fn job_checks(host: &str, jobs: &[Value]) -> Result<Vec<CheckStatus>> {
                 "manual" if job["allow_failure"].as_bool() == Some(true) => "success",
                 "failed" | "canceled" => "failure",
                 _ => "pending",
+            };
+            let context = if jobs.iter().filter(|other| other["name"] == job["name"]).count() > 1 {
+                format!("{context} [job {}]", job["id"])
+            } else {
+                context
             };
             Ok(check(context, state, status, job["web_url"].as_str()))
         })
@@ -375,6 +399,7 @@ mod tests {
         let mut statuses = vec![check("GitLab / pipeline", "success", "passed", None)];
         statuses.extend(jobs);
         Snapshot {
+            evidence: None,
             statuses,
             complete: true,
             target_url: None,

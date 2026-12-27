@@ -5,6 +5,7 @@ mod git;
 mod intersection;
 mod ledger;
 mod model;
+mod placement;
 mod reconcile;
 
 pub(super) use api::paginated;

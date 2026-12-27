@@ -6,7 +6,7 @@ use std::{
     process::Output,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use glob::Pattern;
 use kithara_devtools::common::{git::workspace_command, project::ProjectConfig};
 
@@ -14,8 +14,16 @@ use super::{
     api::{Github, Gitlab},
     command::BridgeConfig,
     intersection::{Member, Workspace},
+    model::PullRequest,
+    placement::{Placement, check_request},
 };
-use crate::{ci::process::path_text, consts};
+use crate::{
+    ci::{
+        lane::plan::{PlanRequest, PlanningPolicy, Purpose, bridge::{Routes, freeze}},
+        process::path_text,
+    },
+    consts,
+};
 
 pub(super) struct GitRepo {
     root: PathBuf,
@@ -234,6 +242,10 @@ impl GitRepo {
 
     /// Merges `base` into `head` so stale branches run current CI config.
     pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+        self.with_checkout(head, |tree| Self::judge_in(tree, base))
+    }
+
+    fn with_checkout<T>(&self, commit: &str, read: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
         self.run(
@@ -243,13 +255,107 @@ impl GitRepo {
                 "--detach",
                 "--force",
                 path_text(&tree)?,
-                head,
+                commit,
             ],
             None,
         )?;
-        let judged = Self::judge_in(&tree, base);
+        let result = read(&tree);
         self.discard_worktree(&tree)?;
-        judged
+        result
+    }
+
+    pub(super) fn placement(
+        &self,
+        pull: &PullRequest,
+        request: PlanRequest,
+        policy: &PlanningPolicy,
+        routes: &Routes,
+        queue_seconds: NonZeroU64,
+        github_control: bool,
+    ) -> Result<Placement> {
+        let base = request.identity.base.clone();
+        let head = &pull.head_sha;
+        let Judged::Commit(merge_commit) = self.judged_commit(&base, head)? else {
+            bail!("placement conflicts with the recorded base");
+        };
+        let source_tree = self.tree_of(head)?;
+        check_request(&request, pull, &source_tree, &self.tree_of(&merge_commit)?)?;
+        if let Some(paths) = &request.changed_paths {
+            let actual = self.pull_paths(&base, head)?;
+            ensure!(
+                paths.iter().collect::<BTreeSet<_>>() == actual.iter().collect(),
+                "placement paths differ from the pull request"
+            );
+        }
+        self.check_controls(&base, &merge_commit, github_control.then_some(head.as_str()))?;
+        let plan = self.with_checkout(&base, |root| {
+            freeze(root, request, policy, routes, github_control)
+        })?;
+        Ok(Placement {
+            plan,
+            pull_number: pull.number,
+            branch: pull.head_branch.clone(),
+            source_tree,
+            merge_commit,
+            queue_seconds,
+        })
+    }
+
+    fn check_controls(&self, base: &str, merge: &str, hosted_head: Option<&str>) -> Result<()> {
+        let mut controls = vec![
+            ".cargo",
+            ".ci-artifacts",
+            ".config",
+            ".gitattributes",
+            ".gitlab-ci.yml",
+            ".gitlab",
+            ".gitmodules",
+            "Cargo.lock",
+            ":(glob)**/Cargo.toml",
+            "crates/kithara-devtools*",
+            "crates/kithara-test-args",
+            "justfile",
+            "rust-toolchain*",
+            "scripts",
+            "xtask",
+        ];
+        if hosted_head.is_some() {
+            controls.push(".github");
+        }
+        for object in [Some(merge), hosted_head].into_iter().flatten() {
+            ensure!(
+                self.diff_names(&[base, object], controls.iter().copied())?.is_empty(),
+                "review checkout changes trusted CI controls"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_objects(&self, placement: &Placement) -> Result<()> {
+        let identity = &placement.plan.request.identity;
+        let merge = &placement.merge_commit;
+        let expected = identity
+            .expected_trees
+            .get(&Purpose::Merge)
+            .context("placement has no judged tree")?;
+        self.check_relation(&identity.head, &identity.base, merge)?;
+        ensure!(
+            self.tree_of(&identity.head)? == placement.source_tree
+                && self.tree_of(merge)? == *expected,
+            "placement objects no longer match their recorded trees"
+        );
+        Ok(())
+    }
+
+    fn check_relation(&self, head: &str, base: &str, merge: &str) -> Result<()> {
+        let relation = if merge == head {
+            self.is_ancestor(base, merge)?
+        } else {
+            self.rev_parse(&format!("{merge}^1"))? == head
+                && self.rev_parse(&format!("{merge}^2"))? == base
+        };
+        ensure!(relation, "placement parents differ from the authorized head and base");
+        Ok(())
     }
 
     fn manifest_dirs(&self, commit: &str) -> Result<Vec<String>> {
@@ -1035,6 +1141,19 @@ mod tests {
         assert_eq!(blob(&repo, &judged, "src.rs"), "product\n");
         assert_eq!(blob(&repo, &judged, ".gitlab-ci.yml"), "from patch\n");
         assert_eq!(blob(&repo, &judged, "xtask/src/main.rs"), "// from patch\n");
+    }
+
+    #[test]
+    fn placement_checks_the_subject_controller_and_ordered_merge_parents() {
+        let (_state, repo, base, product, head, additive) = repository();
+        let merge = judged(&repo, &additive, &product);
+        repo.check_relation(&product, &base, &product).unwrap();
+        repo.check_relation(&product, &additive, &merge).unwrap();
+        assert!(repo.check_relation(&additive, &product, &merge).is_err());
+        assert!(repo.check_relation(&product, &additive, &product).is_err());
+        repo.check_controls(&additive, &merge, None).unwrap();
+        assert!(repo.check_controls(&additive, &merge, Some(&product)).is_err());
+        assert!(repo.check_controls(&base, &head, None).is_err());
     }
 
     #[test]

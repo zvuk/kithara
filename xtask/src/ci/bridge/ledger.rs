@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use kithara_devtools::{
     common::timestamp::unix_time_secs,
     lock::{FileLock, Wait},
@@ -13,12 +13,17 @@ use kithara_devtools::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::model::{Scope, VerificationState};
+use super::{
+    model::{Scope, VerificationState},
+    placement::{Cancellation, Execution, Placement, StopReport},
+};
 use crate::affected::DisjointCheck;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LedgerEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) execution: Option<Execution>,
     pub(super) state: VerificationState,
     pub(super) attempt: u64,
     pub(super) pipeline_id: Option<u64>,
@@ -122,8 +127,24 @@ pub(super) struct DefaultBranchStatus {
 #[serde(deny_unknown_fields)]
 struct LedgerData {
     verifications: BTreeMap<String, LedgerEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retired: BTreeMap<String, LedgerEntry>,
     #[serde(default)]
     default_branch: BTreeMap<String, DefaultBranchStatus>,
+}
+
+impl LedgerData {
+    fn placement_for_ref(&mut self, reference: &str) -> Result<&mut LedgerEntry> {
+        self.verifications
+            .values_mut()
+            .chain(self.retired.values_mut())
+            .find(|entry| {
+                entry.execution.as_ref().is_some_and(|run| {
+                    run.placement.reference(entry.attempt) == reference
+                })
+            })
+            .context("unknown placement ref")
+    }
 }
 
 pub(super) struct Ledger {
@@ -193,19 +214,160 @@ impl Ledger {
     /// Latest verification base for `head_sha`; ties pick the later key.
     pub(super) fn latest_base(&self, head_sha: &str) -> Result<Option<Latest>> {
         self.with_locked_data(|data| {
-            Ok(data
-                .verifications
-                .iter()
-                .filter_map(|(key, entry)| {
-                    let (head, base) = key.split_once(':')?;
-                    (head == head_sha).then_some((entry.updated_at, key, base, entry))
-                })
-                .max_by_key(|(updated_at, key, _, _)| (*updated_at, *key))
-                .map(|(_, _, base, entry)| Latest {
-                    base: base.to_owned(),
-                    state: entry.state,
-                    scope: entry.scope,
-                }))
+            Ok(latest_verification(data, head_sha).map(|(base, entry)| Latest {
+                base: base.to_owned(),
+                state: entry.state,
+                scope: entry.scope,
+            }))
+        })
+    }
+
+    pub(super) fn place(&self, placement: Placement) -> Result<LedgerEntry> {
+        self.with_locked_data(|data| {
+            let identity = &placement.plan.request.identity;
+            let key = ledger_key(&identity.head, &identity.base);
+            if let Some((base, entry)) = latest_verification(data, &identity.head)
+                && base == identity.base
+                && entry.execution.as_ref().is_some_and(|run| run.placement == placement)
+            {
+                return Ok(entry.clone());
+            }
+            let mut next = fresh(placement.scope())?;
+            if let Some((base, prior)) = latest_verification(data, &identity.head)
+                && base != identity.base && prior.state == VerificationState::Testing
+            {
+                let run = prior.execution.as_ref().context("native verification is still active")?;
+                if !run.gitlab_requested {
+                    let old = ledger_key(&identity.head, base);
+                    data.verifications.get_mut(&old).context("missing previous attempt")?.state =
+                        VerificationState::Cancelled;
+                }
+            }
+            next.updated_at = admitted_updated_at(data, &identity.head)?;
+            next.tree = identity
+                .expected_trees
+                .get(&crate::ci::lane::plan::Purpose::Merge)
+                .cloned();
+            next.execution = Some(Execution::new(placement)?);
+            self.replace_attempt(data, key, next)
+        })
+    }
+
+    pub(super) fn restore_native(&self, head: &str, base: &str, attempt: u64) -> Result<()> {
+        let key = ledger_key(head, base);
+        self.with_locked_data(|data| {
+            require_current_placement(data, &key)?;
+            let entry = data.verifications.get(&key).context("no placement to restore")?;
+            require_attempt(entry, &key, attempt)?;
+            ensure!(entry.execution.is_some(), "native admission already active");
+            let mut next = fresh(entry.scope)?;
+            next.updated_at = admitted_updated_at(data, head)?;
+            self.replace_attempt(data, key, next)?;
+            Ok(())
+        })
+    }
+
+    fn replace_attempt(
+        &self,
+        data: &mut LedgerData,
+        key: String,
+        mut next: LedgerEntry,
+    ) -> Result<LedgerEntry> {
+        if let Some(previous) = data.verifications.remove(&key) {
+            next.attempt = previous.attempt.checked_add(1).context("attempt overflow")?;
+            let receipt = format!("{key}:{}", previous.attempt);
+            ensure!(data.retired.insert(receipt, previous).is_none(), "duplicate receipt");
+        }
+        data.verifications.insert(key, next.clone());
+        self.write(data)?;
+        Ok(next)
+    }
+
+    pub(super) fn update_execution(
+        &self,
+        head: &str,
+        base: &str,
+        attempt: u64,
+        change: impl FnOnce(&mut Execution) -> Result<()>,
+    ) -> Result<()> {
+        self.update(head, base, |data, key| {
+            let entry = testing_attempt(data, key, attempt)?;
+            let run = entry.execution.as_mut().context("missing placement")?;
+            change(run)?;
+            Ok(true)
+        })
+    }
+
+    pub(super) fn finish_placement(
+        &self,
+        current: &LedgerEntry,
+        state: VerificationState,
+        blocked: bool,
+        detail: String,
+    ) -> Result<()> {
+        let run = current.execution.as_ref().context("missing placement")?;
+        let identity = &run.placement.plan.request.identity;
+        self.update(&identity.head, &identity.base, |data, key| {
+            let entry = testing_attempt(data, key, current.attempt)?;
+            ensure!(*entry == *current, "placement changed during observation");
+            ensure!(
+                state == VerificationState::Rejected
+                    || (state == VerificationState::Verified
+                        && entry.pipeline_id.is_some()
+                        && !blocked),
+                "invalid terminal placement state"
+            );
+            entry.execution.as_mut().context("missing placement")?.queue_blocked = blocked;
+            entry.state = state;
+            entry.detail = Some(detail);
+            Ok(true)
+        })
+    }
+
+    pub(super) fn execution_for_ref(&self, reference: &str) -> Result<Execution> {
+        self.with_locked_data(|data| {
+            data.placement_for_ref(reference)?.execution.clone().context("missing placement")
+        })
+    }
+
+    pub(super) fn record_cancellation(
+        &self,
+        reference: &str,
+        report: &StopReport,
+        github: Option<Cancellation>,
+    ) -> Result<bool> {
+        self.with_locked_data(|data| {
+            let entry = data.placement_for_ref(reference)?;
+            let run = entry.execution.as_mut().context("missing placement")?;
+            let state = match report {
+                StopReport::Requested => Cancellation::Requested,
+                StopReport::Terminal(ids) => {
+                    if !run.gitlab_requested {
+                        return Ok(true);
+                    }
+                    ensure!(
+                        entry.pipeline_id.map_or(ids.len() == 1, |id| ids.contains(&id)),
+                        "missing parent termination evidence"
+                    );
+                    Cancellation::Observed
+                }
+            };
+            let stopped = state == Cancellation::Observed
+                && (!run.github_requested || github == Some(Cancellation::Observed));
+            let changed = run.cancellation != Some(state)
+                && run.cancellation != Some(Cancellation::Observed);
+            if changed {
+                run.cancellation = Some(state);
+            }
+            let settle = stopped && entry.state == VerificationState::Testing;
+            if settle {
+                entry.state = VerificationState::Cancelled;
+            }
+            if changed || settle || run.github_cancellation != github {
+                run.github_cancellation = github;
+                self.write(data)?;
+            }
+            Ok(stopped)
         })
     }
 
@@ -230,6 +392,7 @@ impl Ledger {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
             if let Some(entry) = data.verifications.get_mut(&key) {
+                ensure!(entry.execution.is_none(), "placement owns this verification");
                 if entry.scope == Scope::Draft && scope == Scope::Full {
                     match (entry.state, entry.pipeline_id) {
                         (VerificationState::Testing, Some(_)) => entry.turned_ready = true,
@@ -508,6 +671,7 @@ impl Ledger {
     ) -> Result<()> {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
+            require_current_placement(data, &key)?;
             let Some(entry) = data.verifications.get_mut(&key) else {
                 bail!("verification {key} has not been reserved");
             };
@@ -551,11 +715,19 @@ impl Ledger {
     pub(super) fn retry(&self, head_sha: &str, base_sha: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
+            require_current_placement(data, &key)?;
             let Some(entry) = data.verifications.get_mut(&key) else {
                 bail!("no verification recorded for {key}");
             };
             if entry.state == VerificationState::Testing {
                 bail!("verification {key} is still testing");
+            }
+            if let Some(run) = &entry.execution {
+                let mut next = fresh(entry.scope)?;
+                next.tree.clone_from(&entry.tree);
+                next.execution = Some(Execution::new(run.placement.clone())?);
+                next.updated_at = admitted_updated_at(data, head_sha)?;
+                return self.replace_attempt(data, key, next);
             }
             reopen(entry)?;
             let retry = entry.clone();
@@ -596,6 +768,7 @@ impl Ledger {
                     })
                 })
                 .context("a recorded head has no latest verification")?;
+            ensure!(latest.1.execution.is_none(), "place the new base explicitly");
             let mut entry = fresh(latest.1.scope)?;
             entry.updated_at = admitted_updated_at(data, head_sha)?;
             let admitted = entry.clone();
@@ -708,6 +881,7 @@ fn testing_attempt<'a>(
     key: &str,
     attempt: u64,
 ) -> Result<&'a mut LedgerEntry> {
+    require_current_placement(data, key)?;
     let Some(entry) = data.verifications.get_mut(key) else {
         bail!("verification {key} has not been reserved");
     };
@@ -719,6 +893,7 @@ fn testing_attempt<'a>(
 }
 
 fn reopen(entry: &mut LedgerEntry) -> Result<()> {
+    ensure!(entry.execution.is_none(), "placement needs a new attempt");
     entry.attempt = entry
         .attempt
         .checked_add(1)
@@ -742,6 +917,30 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     Ok(())
 }
 
+fn latest_verification<'a>(data: &'a LedgerData, head: &str) -> Option<(&'a str, &'a LedgerEntry)> {
+    data.verifications
+        .iter()
+        .filter_map(|(key, entry)| {
+            let (source, base) = key.split_once(':')?;
+            (source == head).then_some((base, entry))
+        })
+        .max_by_key(|(base, entry)| (entry.updated_at, *base))
+}
+
+fn require_current_placement(data: &LedgerData, key: &str) -> Result<()> {
+    let (head, base) = key.split_once(':').context("invalid ledger key")?;
+    if let Some((latest, current)) = latest_verification(data, head)
+        && latest != base
+    {
+        ensure!(
+            current.execution.is_none()
+                && data.verifications.get(key).is_none_or(|entry| entry.execution.is_none()),
+            "cannot update a superseded placement"
+        );
+    }
+    Ok(())
+}
+
 fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
     Ok(answering_entry(data, &ledger_key(head_sha, base_sha))?.and_then(|entry| entry.pipeline_id))
 }
@@ -753,6 +952,9 @@ fn answering_entry<'a>(data: &'a LedgerData, start: &str) -> Result<Option<&'a L
         let Some(entry) = data.verifications.get(&key) else {
             return Ok(None);
         };
+        if entry.execution.is_some() {
+            return Ok(None);
+        }
         match (entry.pipeline_id, &entry.carried_from) {
             (Some(_), _) => return Ok(Some(entry)),
             (None, Some(from)) => key.clone_from(from),
@@ -775,6 +977,7 @@ fn whole_proof(data: &LedgerData, key: &str) -> Result<bool> {
 
 fn fresh(scope: Scope) -> Result<LedgerEntry> {
     Ok(LedgerEntry {
+        execution: None,
         state: VerificationState::Testing,
         attempt: 1,
         pipeline_id: None,
@@ -807,6 +1010,7 @@ fn owned_pipeline<'a>(
     attempt: u64,
     pipeline_id: u64,
 ) -> Result<&'a mut LedgerEntry> {
+    require_current_placement(data, key)?;
     let Some(entry) = data.verifications.get_mut(key) else {
         bail!("verification {key} has not been reserved");
     };

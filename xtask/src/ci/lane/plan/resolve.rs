@@ -44,7 +44,7 @@ pub(super) struct Plan {
     schema: u32,
     pub(super) request: PlanRequest,
     catalog_digest: String,
-    contract_digest: String,
+    pub(super) contract_digest: String,
     pub(super) generation: String,
     pub(super) checks: BTreeMap<String, Check>,
     graph: Value,
@@ -136,6 +136,15 @@ fn validate_inputs(
         kithara_devtools::test::validate_pr_tests(&catalog.root, body)?;
     }
     let fingerprint = catalog.fingerprint()?;
+    for (id, axis) in &policy.portable {
+        ensure!(
+            policy.platforms.contains(axis)
+                && catalog.checks.get(id).is_some_and(|check| {
+                    check.platforms.len() > 1 && check.platforms.contains(&axis.os)
+                }),
+            "invalid platform for portable check {id}"
+        );
+    }
     ensure!(
         policy.catalog_digest == fingerprint,
         "candidate catalog differs from trusted policy; refusing weakened or drifted contracts"
@@ -326,6 +335,7 @@ fn instantiate_checks(
         ensure!(timeout_minutes > 0, "{id} has no valid time budget");
         for platform in policy.platforms.iter().filter(|platform| {
             definition.platforms.contains(&platform.os)
+                && policy.portable.get(id).is_none_or(|axis| axis == *platform)
                 && definition
                     .capabilities
                     .iter()

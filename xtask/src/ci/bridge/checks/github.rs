@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use super::projection::{Snapshot, check, check_context, check_contexts};
+use super::projection::{Evidence, Snapshot, check, check_context, check_contexts};
 use crate::ci::bridge::{
     api::Github,
     model::{CheckStatus, PullRequest},
@@ -64,7 +64,17 @@ fn observe_current_run(
         ));
     }
     let url = run.and_then(|run| run["html_url"].as_str());
-    Ok(source_summary(statuses, url))
+    let mut snapshot = source_summary(statuses, url);
+    if let Some(run) = run {
+        snapshot.evidence = Some(Evidence::Github {
+            run: run.clone(),
+            jobs: checks
+                .into_iter()
+                .filter(|job| job["check_suite"]["id"] == run["check_suite_id"])
+                .collect(),
+        });
+    }
+    Ok(snapshot)
 }
 
 fn source_summary(mut statuses: Vec<CheckStatus>, url: Option<&str>) -> Snapshot {
@@ -99,6 +109,7 @@ fn source_summary(mut statuses: Vec<CheckStatus>, url: Option<&str>) -> Snapshot
     statuses.retain(|status| status.context != "kithara/github-ci");
     statuses.push(check("kithara/github-ci", state, detail, url));
     Snapshot {
+        evidence: None,
         statuses,
         complete,
         target_url: url.map(str::to_owned),
@@ -320,7 +331,7 @@ fn check_detail(conclusion: &str, title: Option<&str>) -> String {
 }
 
 fn same_run(previous: &Value, current: &Value) -> bool {
-    ["id", "run_attempt", "status", "conclusion"]
+    ["id", "run_attempt", "check_suite_id", "status", "conclusion"]
         .iter()
         .all(|field| previous[*field] == current[*field])
 }
@@ -328,6 +339,7 @@ fn same_run(previous: &Value, current: &Value) -> bool {
 fn pending(run: Option<&Value>, detail: &str) -> Snapshot {
     let url = run.and_then(|run| run["html_url"].as_str());
     Snapshot {
+        evidence: None,
         statuses: vec![check("kithara/github-ci", "pending", detail, url)],
         complete: false,
         target_url: url.map(str::to_owned),
@@ -366,12 +378,12 @@ fn snapshot(run: &Value, jobs: &[&Value]) -> Result<Snapshot> {
     let complete = run["status"].as_str() == Some("completed");
     let url = run["html_url"].as_str();
     let mut statuses = workflow_job_checks(run, jobs)?;
-    let required = jobs
+    let mut required = jobs
         .iter()
-        .find(|job| job["name"].as_str() == Some("CI required"));
-    let required_succeeded = required.is_some_and(|job| {
+        .filter(|job| job["name"].as_str() == Some("CI required"));
+    let required_succeeded = required.next().is_some_and(|job| {
         job["status"].as_str() == Some("completed") && job["conclusion"].as_str() == Some("success")
-    });
+    }) && required.next().is_none();
     let state = if !complete {
         "pending"
     } else if run["conclusion"].as_str() == Some("success") && required_succeeded {
@@ -386,6 +398,7 @@ fn snapshot(run: &Value, jobs: &[&Value]) -> Result<Snapshot> {
     };
     statuses.push(check("kithara/github-ci", state, detail, url));
     Ok(Snapshot {
+        evidence: None,
         statuses,
         complete,
         target_url: url.map(str::to_owned),
@@ -1133,6 +1146,33 @@ mod tests {
         .unwrap();
         assert_eq!(aggregate(&observed), "success");
         assert!(observed.complete);
+    }
+
+    #[test]
+    fn fresh_head_cannot_complete_from_a_replaced_check_suite() {
+        let initial = run(2, "completed", "success");
+        let mut current = initial.clone();
+        current["check_suite_id"] = json!(21);
+        let mut reads = [initial, current].into_iter();
+        let snapshot = observe_current_run(
+            &pull(),
+            || Ok(vec![reads.next().unwrap()]),
+            || Ok((Vec::new(), vec![job("CI required", "success")])),
+        )
+        .unwrap();
+        assert_eq!(aggregate(&snapshot), "pending");
+        assert!(!snapshot.complete);
+        assert_eq!(snapshot.statuses.len(), 1);
+    }
+
+    #[test]
+    fn conflicting_required_jobs_cannot_prove_source_success() {
+        let snapshot = snap(
+            &run(2, "completed", "success"),
+            &[job("CI required", "success"), job("CI required", "skipped")],
+        )
+        .unwrap();
+        assert_eq!(aggregate(&snapshot), "failure");
     }
 
     #[test]
