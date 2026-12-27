@@ -42,10 +42,17 @@ impl Cursor {
 
     fn at(self, frames: usize) -> (usize, f64) {
         let total = self.progress + frames.to_u64().unwrap_or(0);
-        let steps = total.min(u64::from(self.ramp.remaining()));
-        let start = self.origin.1 + self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX));
+        let count = self.ramp.remaining();
         let rate = self.ramp.target();
+        let steps = total.min(u64::from(count));
         let held = total - steps;
+        let offset = if steps == u64::from(count) {
+            let n = f64::from(count);
+            ((n + 1.0) * self.ramp.current() + (n - 1.0) * rate) * 0.5
+        } else {
+            self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX))
+        };
+        let start = self.origin.1 + offset;
         let (position, advance) = if rate == 1.0 {
             (start, held)
         } else {
@@ -321,13 +328,8 @@ impl<T: GlideSample> Resampler<T> for GlideResampler<T> {
     }
 
     fn reset(&mut self) {
-        let ratio = initial_ratio(self.mode);
-        let ramp = match self.mode {
-            ResamplerMode::VariableRatio {
-                glide: Some(glide), ..
-            } => RateRamp::new(ratio, glide.target_ratio, glide.frames),
-            _ => RateRamp::hold(ratio),
-        };
+        let ramp = initial_ramp("glide", self.mode, self.options, initial_ratio(self.mode))
+            .expect("Glide construction validated the initial ramp");
         self.engine.reset();
         self.cursor = Cursor::new((0, 0.0), ramp);
         self.finished = false;

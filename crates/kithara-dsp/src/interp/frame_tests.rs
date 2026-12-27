@@ -3,8 +3,9 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::{
-    InterpError, Interpolation, interpolate_frame, interpolate_working, weighted_frames,
-    weighted_run,
+    InterpError,
+    Interpolation::{Hermite, Linear, Quadratic, Watte},
+    interpolate_frame, interpolate_working, weighted_frames, weighted_run,
 };
 use crate::{
     pcm::Store,
@@ -270,12 +271,7 @@ fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
     i64::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("linear");
     assert_eq!(output.map(Sample::get), [i64::MAX - 1]);
     let taps = [a, b, a, b].map(|s| i64::input(s).expect("unpacked"));
-    for method in [
-        Interpolation::Linear,
-        Interpolation::Quadratic,
-        Interpolation::Hermite,
-        Interpolation::Watte,
-    ] {
+    for method in [Linear, Quadratic, Hermite, Watte] {
         let value = interpolate_working::<i64>(method, taps, 0.0).expect("zero phase");
         assert_eq!(i64::output::<FullScale>(value, Store::Checked), Ok(b));
     }
@@ -284,8 +280,7 @@ fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
     assert_eq!(output.map(Sample::get), [-1]);
     let mut sums = [0_i128];
     i64::weighted_typed_frames(&[a, b], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
-    let [sum] = sums;
-    let stored = i64::output::<FullScale>(sum, Store::Checked).expect("store");
+    let stored = i64::output::<FullScale>(sums[0], Store::Checked).expect("store");
     assert_eq!(stored.get(), i64::MAX - 1);
     let saved = sums;
     assert!(i64::weighted_typed_frames(&[a], &[usize::MAX], &[1.0], 1, &mut sums).is_err());

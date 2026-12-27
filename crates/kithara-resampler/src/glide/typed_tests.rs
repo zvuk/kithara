@@ -261,12 +261,8 @@ fn unity_after_rounded_product_preserves_the_impulse() {
             set_ratio(&mut r, 1.0);
             for (i, dst) in out.chunks_mut(capacity).enumerate() {
                 let src = &input[skip + i * capacity..];
-                let c = if streaming {
-                    process(&mut r, src, dst)
-                } else {
-                    flush(&mut r, src, dst)
-                };
-                assert_eq!(c, (dst.len(), dst.len()));
+                let step = if streaming { process } else { flush };
+                assert_eq!(step(&mut r, src, dst), (dst.len(), dst.len()));
             }
             out
         };
@@ -282,26 +278,32 @@ fn unity_after_rounded_product_preserves_the_impulse() {
 
 #[kithara::test(native)]
 fn unity_boundary_is_independent_of_input_and_output_splits() {
-    let mut input = [Sample::<f64>::new(0.0).expect("zero"); 18];
-    input[16] = Sample::<f64>::new(1.0).expect("impulse");
-    let mut out = [input[0]; 9];
-    let start = || glide(processor::<Sample<f64>>(2.4, true), 9, 1.0);
-    let mut split = start();
-    let dst = &mut out[..8];
-    assert_eq!(flush(&mut split, &input[..16], dst), (14, 8));
-    assert_eq!(flush(&mut split, &input[14..16], dst), (2, 1));
-    assert_eq!(flush(&mut start(), &input[..16], &mut out), (16, 9));
-    for end in [15, 18] {
-        let mut stream = start();
-        let a = process(&mut stream, &input[..end], &mut out);
-        if end == 15 {
-            assert_eq!(a, (14, 8));
-            assert_eq!(flush(&mut stream, &input[14..], &mut out), (2, 1));
-        } else {
-            assert_eq!(a, (16, 9));
+    for (ratio, frames, end, chunk) in [(2.4, 9_u16, 16, 32), (8.0, 25, 116, 128)] {
+        let n = usize::from(frames);
+        let prior = end - 2;
+        let mut input = vec![Sample::<f64>::new(0.0).expect("zero"); end + 2];
+        input[end] = Sample::<f64>::new(1.0).expect("impulse");
+        let mut out = vec![input[0]; n];
+        let s = settings(ratio, 1, chunk, 4 * 1024 * 1024);
+        let build = || configured(s.clone(), true, Interpolation::Linear);
+        let start = || glide(build(), frames.into(), 1.0);
+        let mut split = start();
+        let dst = &mut out[..n - 1];
+        assert_eq!(flush(&mut split, &input[..end], dst), (prior, n - 1));
+        assert_eq!(flush(&mut split, &input[prior..end], dst), (2, 1));
+        assert_eq!(flush(&mut start(), &input[..end], &mut out), (end, n));
+        for len in [input.len(), end - 1] {
+            let mut r = start();
+            let a = process(&mut r, &input[..len], &mut out);
+            if len < end {
+                assert_eq!(a, (prior, n - 1));
+                assert_eq!(flush(&mut r, &input[prior..], &mut out), (2, 1));
+            } else {
+                assert_eq!(a, (end, n));
+            }
+            assert_eq!(flush(&mut r, &input[end..], &mut out), (2, 2));
+            assert_eq!(out[..2], input[end..]);
         }
-        assert_eq!(flush(&mut stream, &input[16..], &mut out), (2, 2));
-        assert_eq!(out[..2], input[16..]);
     }
 }
 
