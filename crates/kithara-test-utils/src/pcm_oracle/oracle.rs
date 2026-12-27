@@ -1,3 +1,5 @@
+use std::array;
+
 use num_traits::AsPrimitive as _;
 
 use super::{
@@ -10,6 +12,7 @@ const ACTIVE_RMS: f64 = 0.017_782_794_100_389_23;
 const DC_THRESHOLD: f64 = 0.125;
 /// Compare each difference to its own RMS to admit continuous high frequencies.
 const DIFFERENCE_RATIO: f64 = 3.0;
+const MAX_CLICK_FRAMES: usize = 5;
 const SILENCE: f64 = 1e-7;
 
 /// Minimum duration of digital silence in active audio.
@@ -131,7 +134,7 @@ impl ContinuityOracle {
         let mut last_click = None;
         for frame in 1..pcm.len() {
             let end = frame - 1;
-            let start = (frame + 2).min(pcm.len());
+            let start = (frame + MAX_CLICK_FRAMES + 1).min(pcm.len());
             before.slide(pcm, end.saturating_sub(self.step_window)..end);
             after.slide(pcm, start..(start + self.step_window).min(pcm.len()));
 
@@ -143,11 +146,9 @@ impl ContinuityOracle {
                 0.0
             };
             let past = before.prediction();
-            let forward = if frame >= 3 {
-                delta - past.slope(pcm[frame - 3], pcm[frame - 2], pcm[frame - 1])
-            } else {
-                delta
-            };
+            let forward = pcm[..frame]
+                .last_chunk()
+                .map_or(delta, |lead| delta - past.slope(increments(lead)));
             if first.max(second).max(forward.abs()) <= self.config.step_floor.min(DC_THRESHOLD) {
                 continue;
             }
@@ -161,13 +162,12 @@ impl ContinuityOracle {
                 .step_floor
                 .max(level * self.config.envelope_ratio);
             let future = after.prediction();
-            let pulse = if frame >= 3 && frame + 3 < pcm.len() {
-                let expected = future.slope(pcm[frame + 3], pcm[frame + 2], pcm[frame + 1]);
-                common_shift(forward, pcm[frame] - pcm[frame + 1] - expected).abs()
+            let noise = DIFFERENCE_RATIO * past.noise.max(future.noise);
+            let pulse = if forward.abs() > bound.max(noise) {
+                pulse_height(&pcm[frame..], forward, &future)
             } else {
                 0.0
             };
-            let noise = DIFFERENCE_RATIO * past.noise.max(future.noise);
             let steep = first > bound.max(slope) || pulse > bound.max(noise);
             if steep || second > bound.max(curvature) {
                 if last_click != Some(frame - 1) {
@@ -210,11 +210,9 @@ impl ContinuityOracle {
         let after = pcm.get(frame..frame + self.dc_window)?;
         let past = Prediction::fit(before);
         let future = Prediction::fit(after);
-        let (left, right) = match (before, after) {
-            ([.., a, b, c], [d, e, f, ..]) => (past.slope(*a, *b, *c), -future.slope(*f, *e, *d)),
-            _ => (0.0, 0.0),
-        };
-        let edge = common_shift(delta - left, delta - right);
+        let left = before.last_chunk().map_or([0.0; 4], increments);
+        let right = after.first_chunk().map_or([0.0; 4], reverse_increments);
+        let edge = common_shift(delta - past.slope(left), delta - future.slope(right));
         if edge.abs() <= DC_THRESHOLD {
             return None;
         }
@@ -270,6 +268,28 @@ impl ContinuityOracle {
             }
         }
     }
+}
+
+fn increments(samples: &[f64; 5]) -> [f64; 4] {
+    array::from_fn(|i| samples[i + 1] - samples[i])
+}
+
+fn reverse_increments(samples: &[f64; 5]) -> [f64; 4] {
+    let mut values = increments(samples);
+    values.reverse();
+    values
+}
+
+fn pulse_height(pcm: &[f64], forward: f64, future: &Prediction) -> f64 {
+    pcm[1..]
+        .array_windows::<5>()
+        .take(MAX_CLICK_FRAMES)
+        .enumerate()
+        .map(|(index, tail)| {
+            let expected = future.slope(reverse_increments(tail));
+            common_shift(forward, pcm[index] - tail[0] + expected).abs()
+        })
+        .fold(0.0, f64::max)
 }
 
 /// Keep only the signed shift that both flanks support.

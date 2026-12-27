@@ -82,15 +82,33 @@ fn carrier_cannot_hide_or_shift_an_impulse_or_dc_edge(#[case] hz: f64, #[case] d
     let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (amplitude * tone(frame, hz, RATE)).as_())
         .collect();
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("carrier");
+    check_carrier(&pcm);
+}
+
+#[kithara::test]
+fn two_tones_cannot_mask_an_impulse_or_dc_edge() {
+    let treble: Vec<_> = [0.0, 0.5, 0.0, 0.0, 0.0, -0.5]
+        .into_iter()
+        .cycle()
+        .take(2 * SEAM)
+        .collect();
+    let bass: Vec<f32> = (0..2 * SEAM)
+        .map(|frame| (-0.5 * tone(frame, 40.0, RATE) + 0.01 * tone(frame, 12_000.0, RATE)).as_())
+        .collect();
+    check_carrier(&treble);
+    check_carrier(&bass);
+}
+
+fn check_carrier(pcm: &[f32]) {
+    ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {
-        let mut impulse = pcm.clone();
+        let mut impulse = pcm.to_vec();
         impulse[SEAM] += sign * 0.5;
         let clicks = ContinuityOracle::check(STRICT, &impulse, 1, RATE);
         matching(&clicks, ContinuityArtifactKind::StepClick, SEAM, 0);
         assert_eq!(clicks.artifacts.len(), 1, "{clicks:?}");
 
-        let mut shifted = pcm.clone();
+        let mut shifted = pcm.to_vec();
         for sample in &mut shifted[SEAM..] {
             *sample += sign * 0.25;
         }
@@ -98,6 +116,30 @@ fn carrier_cannot_hide_or_shift_an_impulse_or_dc_edge(#[case] hz: f64, #[case] d
         let jump = matching(&jumps, ContinuityArtifactKind::DcJump, SEAM, 0);
         assert!((jump.magnitude - 0.25).abs() < 0.01, "{jumps:?}");
         assert!(jumps.artifacts.iter().all(|hit| hit.frame == SEAM));
+    }
+}
+
+#[kithara::test]
+#[case::minus_six_dbfs(10_f32.powf(-6.0 / 20.0), 2)]
+#[case::below_full_scale(0.49, 5)]
+fn short_steps_on_a_quarter_rate_tone_keep_their_onset(
+    #[case] amplitude: f32,
+    #[case] max_width: usize,
+) {
+    let pcm: Vec<_> = [0.0, -amplitude, 0.0, amplitude]
+        .into_iter()
+        .cycle()
+        .take(2 * SEAM)
+        .collect();
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate");
+    for width in 1..=max_width {
+        let mut damaged = pcm.clone();
+        for sample in &mut damaged[SEAM..SEAM + width] {
+            *sample += 0.5;
+        }
+        assert!(damaged.iter().all(|sample| sample.abs() < 1.0));
+        let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
+        matching(&report, ContinuityArtifactKind::StepClick, SEAM, 0);
     }
 }
 
