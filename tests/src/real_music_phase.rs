@@ -82,7 +82,7 @@ fn bandpass(rate: u32, center: f32) -> impl FnMut(f32) -> f32 {
     }
 }
 
-const FIR_CENTER: f32 = 70.0 / 256.0;
+const MIN_LEVEL: f32 = 0.01;
 
 impl Percussion {
     fn bands(self) -> &'static [f32] {
@@ -119,22 +119,20 @@ impl Percussion {
         }
     }
 
-    fn sustained(self, before: f32, onset: &[f32], basis: &[[f32; 4]]) -> bool {
+    fn sustained(self, before: &[f32], onset: &[f32], basis: &[[f32; 4]]) -> bool {
         match self {
             Self::Kick => {
-                let jump = (onset[0] - before).abs() / FIR_CENTER;
-                let mut low = jump;
-                let mut high = 0.0_f32;
-                for sample in onset {
-                    low = low.min(sample.abs());
-                    high = high.max(sample.abs());
-                    if low < 0.01 || low < 0.5 * high {
+                let mut energy = 0.0;
+                for &sample in onset {
+                    if sample.abs() < MIN_LEVEL {
                         return false;
                     }
+                    energy += sample * sample;
                 }
-                true
+                let prior = before.iter().map(|x| x * x).sum::<f32>();
+                energy > 1.5 * prior
             }
-            Self::Backbeat => self.envelope(onset, basis) >= 0.01,
+            Self::Backbeat => self.envelope(onset, basis) >= MIN_LEVEL,
         }
     }
 }
@@ -144,8 +142,7 @@ fn transient_band(pcm: &[[f32; 2]], step: usize) -> Vec<f32> {
     let mut band = vec![0.0; limit + step];
     let tail = pcm.last().copied().unwrap_or_default();
     for (i, &frame) in pcm.iter().chain(std::iter::repeat_n(&tail, 4)).enumerate() {
-        let input = mono(frame);
-        let sample = input / 256.0;
+        let sample = mono(frame) / 256.0;
         if sample != 0.0 {
             let [a, b, c, d, e, f, g, h, j] = band[i..]
                 .first_chunk_mut::<9>()
@@ -154,7 +151,7 @@ fn transient_band(pcm: &[[f32; 2]], step: usize) -> Vec<f32> {
             *b += 8.0 * sample;
             *c += 28.0 * sample;
             *d += 56.0 * sample;
-            *e += FIR_CENTER * input;
+            *e += 70.0 * sample;
             *f += 56.0 * sample;
             *g += 28.0 * sample;
             *h += 8.0 * sample;
@@ -194,7 +191,7 @@ fn attack_frame(
     };
     let mut previous = contrast(from);
     let mut change = 0.0;
-    let mut strongest = 0.01;
+    let mut strongest = 0.0;
     let mut at = None;
     for i in from..end {
         let current = contrast(i + 1);
@@ -202,11 +199,7 @@ fn attack_frame(
         let edge = slope - change;
         if edge > strongest
             && previous > 0.0
-            && profile.sustained(
-                i.checked_sub(1).map_or(0.0, |j| band[j]),
-                &band[i..i + step],
-                basis,
-            )
+            && profile.sustained(&band[i.saturating_sub(step)..i], &band[i..i + step], basis)
         {
             at = Some(i);
             strongest = edge;
@@ -261,21 +254,31 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
     let mut edges = Vec::new();
     let mut next = 0;
     let mut threshold = 0.0_f32;
-    let release = match deck.profile {
-        Percussion::Kick => 0.0,
-        Percussion::Backbeat => 0.5_f32.powf(1.0 / 12.0),
-    };
+    let release = 0.5_f32.powf(1.0 / 12.0);
+    let quiet_floor = MIN_LEVEL / (step as f32).sqrt();
+    let mut quiet = 0;
+    let mut segment = 0;
     for (i, block) in band.chunks(step).enumerate() {
-        if block.iter().all(|x| x.abs() < 0.01) {
-            next = 0;
-            threshold = 0.0;
+        for (j, sample) in block.iter().enumerate() {
+            if sample.abs() < quiet_floor {
+                quiet += 1;
+            } else {
+                if quiet >= step {
+                    segment = i * step + j;
+                    next = 0;
+                    threshold = 0.0;
+                }
+                quiet = 0;
+            }
+        }
+        if quiet >= block.len() {
             continue;
         }
         threshold *= release;
-        if i < next || deck.profile.envelope(block, &basis) < threshold.max(0.01) {
+        if i < next || deck.profile.envelope(block, &basis) < threshold.max(MIN_LEVEL) {
             continue;
         }
-        let from = i.saturating_sub(1) * step;
+        let from = (i.saturating_sub(1) * step).max(segment);
         let end = ((i + 2) * step).min(band.len());
         let Some(at) = attack_frame(deck.profile, &filtered[4..], from, end, &basis) else {
             if i * step + 7 * step > band.len() {
@@ -294,7 +297,7 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
         let onset = levels.next().expect("seven attack blocks");
         let body = levels.next().expect("second attack block");
         let sustain = levels.fold(0.0, f32::max);
-        if onset < 0.01 || body < 0.01 || sustain < 0.01 || onset.min(body) < 0.1 * sustain {
+        if onset.min(body).min(sustain) < MIN_LEVEL || onset.min(body) < 0.1 * sustain {
             continue;
         }
         next = at / step + 7;

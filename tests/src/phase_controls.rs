@@ -629,3 +629,56 @@ fn real_music_phase_silence_rearms_quieter_attack() {
     conflict.pcm.rotate_right(960);
     assert!(!report.discriminates_20ms(&reference.check(&conflict)));
 }
+
+#[kithara::test(native)]
+#[case::render_rate(48_000)]
+#[case::cd_rate(44_100)]
+fn real_music_phase_sine_kicks_cannot_hide_double_tempo(#[case] rate: u32) {
+    let mut reference = Control::new(rate, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(rate, Percussion::Kick, 16);
+    twin.render(0);
+    let period = rate as usize;
+    for at in (period..twin.pcm.len()).step_by(period) {
+        for (i, frame) in twin.pcm[at..at + period / 25].iter_mut().enumerate() {
+            let time = i as f32 / rate as f32;
+            *frame = [0.25 * (time * 75.0 * std::f32::consts::TAU).sin() * (-90.0 * time).exp(); 2];
+        }
+    }
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    let candidates = &report.windows[0].sides[1].candidates;
+    assert_eq!(candidates.len(), 15);
+    for (i, &at) in candidates.iter().skip(1).step_by(2).enumerate() {
+        assert!(
+            at.abs_diff(((i + 1) * period) as i64) <= u64::from(rate) / 1000,
+            "{at}"
+        );
+    }
+    twin.pcm.rotate_right(period / 50);
+    assert!(!report.discriminates_20ms(&reference.check(&twin)));
+}
+
+#[kithara::test(native)]
+#[case::exact(0, 0.0)]
+#[case::staggered(6, 0.0)]
+#[case::quiet(6, 0.001)]
+fn real_music_phase_quiet_gap_across_blocks(#[case] stride: usize, #[case] background: f32) {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    for (i, attack) in twin.attacks.clone().iter().enumerate() {
+        let start = attack.host as usize + 288 + i * stride;
+        twin.strike(start, 75.0, 0.9);
+        twin.pcm[start + 156..start + 1920].fill([background; 2]);
+        twin.attacks[i].consumed = Some((start + 228) as i64);
+    }
+    twin.render(0);
+    let report = reference.check(&twin);
+    let side = &report.windows[0].sides[1];
+    assert_eq!(side.candidates.len(), 16);
+    assert!(side.offsets.is_empty());
+    assert!(!report.complete);
+    twin.pcm.rotate_right(960);
+    assert!(!report.discriminates_20ms(&reference.check(&twin)));
+}
