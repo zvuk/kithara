@@ -45,6 +45,7 @@ pub struct Window {
     pub sides: [Side; 2],
     pub mutual: Vec<i64>,
     pub mutual_p95: Option<u64>,
+    pub min_kick_correlation: Option<f64>,
     pub verdict: Verdict,
 }
 
@@ -132,6 +133,7 @@ impl Percussion {
 struct Evidence {
     edges: Vec<(Option<i64>, i64)>,
     inverted: Vec<i64>,
+    kick_band: Option<Vec<f64>>,
 }
 
 fn power(signal: &[f64]) -> f64 {
@@ -326,7 +328,25 @@ fn support(signal: &[f64], step: usize, profile: Percussion) -> Vec<Range<usize>
 }
 
 impl Percussion {
-    fn edges(self, pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
+    fn corroborates(self, signal: &[f64], rate: u32) -> bool {
+        let step = rate as usize / 1000;
+        if signal.len() < step {
+            return false;
+        }
+        let interior = match self {
+            Self::Kick => signal.len(),
+            Self::Backbeat => signal.len() - step / 4,
+        };
+        let spectrum = Predictor::fit(&signal[..interior.min(12 * step)], true);
+        match self {
+            Self::Kick => spectrum.peak(rate, 35, 160, 5),
+            Self::Backbeat => {
+                spectrum.peak(rate, 800, 1800, 50) && spectrum.peak(rate, 2000, 4500, 50)
+            }
+        }
+    }
+
+    fn detect(self, pcm: &[[f32; 2]], rate: u32) -> (Vec<usize>, Option<Vec<f64>>) {
         let step = rate as usize / 1000;
         let guard = match self {
             Self::Kick => 20,
@@ -337,7 +357,7 @@ impl Percussion {
         let mut band = vec![0.0; signal.len() + 2 * pad];
         band[pad..pad + signal.len()].copy_from_slice(&signal);
         self.filter(rate, &mut band);
-        let mut edges = Vec::new();
+        let mut hits: Vec<Range<usize>> = Vec::new();
         for region in flux_regions(&band[pad..pad + signal.len()], step, guard) {
             let context = region.start.saturating_sub(step);
             for span in support(&signal[context..region.end], step, self) {
@@ -346,26 +366,35 @@ impl Percussion {
                     continue;
                 }
                 let end = context + span.end;
-                if at + 7 * step > signal.len() || self.sustained(&signal[at..end], rate) {
-                    edges.push(at);
+                if at + 7 * step > signal.len() {
+                    hits.push(at..end);
+                    continue;
+                }
+                if !self.corroborates(&signal[at..end], rate) {
+                    continue;
+                }
+                if matches!(self, Self::Backbeat)
+                    && let Some(last) = hits.last_mut()
+                    && at - last.end <= step / 4
+                    && (last.len() < 3 * step || end - at < 3 * step)
+                {
+                    last.end = end;
+                } else {
+                    hits.push(at..end);
                 }
             }
         }
-        edges
-    }
-
-    fn sustained(self, signal: &[f64], rate: u32) -> bool {
-        let step = rate as usize / 1000;
-        if signal.len() < 3 * step {
-            return false;
-        }
-        let spectrum = Predictor::fit(&signal[..signal.len().min(12 * step)], true);
-        match self {
-            Self::Kick => spectrum.peak(rate, 35, 160, 5),
-            Self::Backbeat => {
-                spectrum.peak(rate, 800, 1800, 50) && spectrum.peak(rate, 2000, 4500, 50)
-            }
-        }
+        let edges = hits
+            .into_iter()
+            .filter(|hit| hit.len() >= 3 * step || hit.start + 7 * step > signal.len())
+            .map(|hit| hit.start)
+            .collect();
+        let kick_band = matches!(self, Self::Kick).then(|| {
+            band.copy_within(pad..pad + signal.len(), 0);
+            band.truncate(signal.len());
+            band
+        });
+        (edges, kick_band)
     }
 }
 
@@ -394,12 +423,12 @@ fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
 }
 
 fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
-    let positions = deck.profile.edges(deck.pcm, rate);
+    let (positions, kick_band) = deck.profile.detect(deck.pcm, rate);
     let edges = positions
         .into_iter()
         .map(|at| {
             let edge = start + at as i64;
-            if at + 7 * (rate as usize / 1000) > deck.pcm.len() {
+            if at == 0 || at + 7 * (rate as usize / 1000) > deck.pcm.len() {
                 return (None, edge);
             }
             let mut owners = deck.attacks.iter().filter(|a| {
@@ -416,7 +445,18 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
     Evidence {
         edges,
         inverted: inverted_blocks(deck, rate, start),
+        kick_band,
     }
+}
+
+fn kick_correlation(decks: [&Evidence; 2], onsets: [i64; 2], rate: u32) -> Option<f64> {
+    let a = decks[0].kick_band.as_ref()?.get(onsets[0] as usize..)?;
+    let b = decks[1].kick_band.as_ref()?.get(onsets[1] as usize..)?;
+    let len = (rate as usize / 50).min(a.len()).min(b.len());
+    let (a, b) = (&a[..len], &b[..len]);
+    let norm = (power(a) * power(b)).sqrt() * len as f64;
+    let dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    (norm > 0.0).then(|| (dot / norm).clamp(-1.0, 1.0))
 }
 
 fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, evidence: &Evidence, rate: u32) -> Side {
@@ -509,6 +549,9 @@ impl Window {
                 .is_some_and(|x| x * 1000 > u64::from(rate) * 15)
         {
             return Verdict::Failed;
+        }
+        if self.min_kick_correlation.is_some_and(|corr| corr < 0.0) {
+            return Verdict::Indeterminate("opposite kick polarity across decks");
         }
         Verdict::Passed
     }
@@ -603,6 +646,7 @@ fn report(
     for (range, complete_bars) in coverage {
         let sides = [0, 1].map(|i| measure_side(&decks[i], &range, edges[i], rate));
         let mut mutual = Vec::new();
+        let mut min_kick_correlation: Option<f64> = None;
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
             if let Some((_, y)) = sides[1]
                 .annotations
@@ -611,12 +655,18 @@ fn report(
                 .find(|(b, _)| b.host == a.host)
             {
                 mutual.push(y - x);
+                let host = a.host - frames.start;
+                if let Some(corr) = kick_correlation(edges, [host + x, host + y], rate) {
+                    min_kick_correlation =
+                        Some(min_kick_correlation.map_or(corr, |prev| prev.min(corr)));
+                }
             }
         }
         let mut window = Window {
             frames: range,
             sides,
             mutual_p95: p95(&mutual),
+            min_kick_correlation,
             mutual,
             verdict: Verdict::Indeterminate("missing PCM or four-bar context"),
         };
@@ -681,7 +731,7 @@ mod regression {
 
     use kithara_test_utils::kithara;
 
-    use super::{Deck, Percussion, analyze};
+    use super::{Attack, Deck, Percussion, PhaseReport, analyze, measure_with_twin};
 
     fn observed(profile: Percussion, pcm: &[[f32; 2]]) -> Vec<i64> {
         let deck = Deck {
@@ -721,7 +771,7 @@ mod regression {
                     *frame = [0.8 * phase.cos() as f32; 2];
                 }
                 for profile in [Percussion::Kick, Percussion::Backbeat] {
-                    let hits = profile.edges(&pcm, rate);
+                    let (hits, _) = profile.detect(&pcm, rate);
                     assert!(hits.is_empty(), "{profile:?} {rate} {hz} Hz, {hits:?}");
                 }
             }
@@ -750,7 +800,7 @@ mod regression {
                             let decay = (-90.0 * i as f64 / f64::from(rate)).exp();
                             *frame = [frame[0] + (0.05 * hit * decay) as f32; 2];
                         }
-                        let hits = profile.edges(&pcm, rate);
+                        let (hits, _) = profile.detect(&pcm, rate);
                         assert_eq!(hits, [960], "{profile:?} {rate} {hz} Hz, {length} frames");
                     }
                 }
@@ -882,6 +932,94 @@ mod regression {
         assert_eq!(observed(profile, &pcm), [24_000, 48_000, 72_000]);
         pcm.rotate_right(960);
         assert_eq!(observed(profile, &pcm), [24_960, 48_960, 72_960]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_backbeat_dropout() {
+        for (width, level) in [(1, 0.0), (1, 1e-5), (4, 0.005)] {
+            check_masked(Percussion::Backbeat, 240, |i| {
+                let phase = TAU * i as f32 / 48.0;
+                let hit = 0.25 * (phase.cos() + (3.0 * phase).cos());
+                let dip = (119..119 + width).contains(&i);
+                (hit, if dip { level - hit } else { 0.0 })
+            });
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_separate_backbeats() {
+        let mut pcm = vec![[0.0; 2]; 4096];
+        for start in [960, 1201] {
+            for (i, frame) in pcm[start..start + 240].iter_mut().enumerate() {
+                let phase = TAU * i as f32 / 48.0;
+                *frame = [0.25 * (phase.cos() + (3.0 * phase).cos()); 2];
+            }
+        }
+        assert_eq!(observed(Percussion::Backbeat, &pcm), [960, 1201]);
+    }
+
+    fn kick_pair(first: usize, edit: impl FnOnce(&mut [[f32; 2]])) -> [PhaseReport; 2] {
+        let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
+        let attacks: Vec<_> = beats[first..16]
+            .iter()
+            .step_by(2)
+            .map(|&host| Attack {
+                source: host as u64,
+                host,
+                consumed: Some(host),
+            })
+            .collect();
+        let mut reference = vec![[0.0; 2]; 384_000];
+        for attack in &attacks {
+            kick(&mut reference[attack.host as usize..], 0);
+        }
+        let mut incoming = reference.clone();
+        edit(&mut incoming);
+        let decks = [&reference, &incoming].map(|pcm| Deck {
+            profile: Percussion::Kick,
+            pcm,
+            attacks: &attacks,
+        });
+        measure_with_twin(48_000, 0..384_000, &beats, decks)
+    }
+
+    fn kick(pcm: &mut [[f32; 2]], skip: usize) {
+        for (i, frame) in pcm[..1920 - skip].iter_mut().enumerate() {
+            let t = (i + skip) as f32 / 48_000.0;
+            *frame = [0.3 * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_cropped_leading_kick() {
+        let [original, twin] = kick_pair(0, |pcm| {
+            pcm[..1920].fill([0.0; 2]);
+            kick(pcm, 640);
+        });
+        assert!(!original.complete);
+        assert!(original.windows[0].sides[1].offsets.is_empty());
+        assert!(!original.discriminates_20ms(&twin));
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_cross_deck_antiphase() {
+        let [aligned, shifted] = kick_pair(1, |_| {});
+        assert!(aligned.discriminates_20ms(&shifted));
+        for (end, gain) in [(384_000, -1.0), (48_000, -0.25)] {
+            let [inverted, twin] = kick_pair(1, |pcm| {
+                for frame in &mut pcm[..end] {
+                    *frame = [gain * frame[0]; 2];
+                }
+            });
+            assert_eq!(inverted.windows[0].mutual_p95, Some(0));
+            assert!(
+                inverted.windows[0]
+                    .min_kick_correlation
+                    .is_some_and(|value| value < -0.99)
+            );
+            assert!(!inverted.complete);
+            assert!(!inverted.discriminates_20ms(&twin));
+        }
     }
 
     #[kithara::test(native)]
