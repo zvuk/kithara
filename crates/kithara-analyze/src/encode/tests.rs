@@ -96,6 +96,17 @@ fn full_record_preserves_every_artifact_and_confidence() {
         json!({"sample_rate": 48_000, "media_origin_s": 0.0, "extent_frames": 96_000})
     );
     assert_eq!(record["coverage"], json!([[0, 96_000]]));
+    let support = publication();
+    let measured = support.analysis().grid_support();
+    let spans: Vec<_> = measured
+        .clean_spans()
+        .iter()
+        .map(|span| [span.start, span.end])
+        .collect();
+    assert_eq!(
+        record["grid_support"],
+        json!({"clean_spans": spans, "phase_drift_seconds": measured.phase_drift_seconds()})
+    );
     assert_eq!(
         record["fingerprint"],
         json!({"waveform": "wave:fold10:v3", "beat": "beat:test", "key": "key:test"})

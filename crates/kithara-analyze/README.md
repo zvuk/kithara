@@ -95,3 +95,53 @@ The beat fingerprint identifies the selected model.
 
 The [kithara-analysis contract](https://github.com/zvuk/kithara/wiki/kithara-analysis)
 owns analysis snapshots, fingerprints and terminal outcomes.
+
+## Pop mixing baseline
+
+The native `pop_mixing_matrix` test target runs public WAV controls. It prints
+`not run` for the private matrix when `KITHARA_POP_ROOT` is absent. A green
+test without private inputs gives no commercial acceptance evidence.
+
+Keep the private directory outside Git. Store each delivered rendition as
+`<id>.mp3`. Freeze `corpus.json` as an ordered array of entries with these fields.
+
+- `id` is the decimal Zvuk ID as a string. `sha256` is the lowercase digest
+  of the delivered MP3. Both must be unique.
+- `split` is `dev` or `heldout`. The 48 original IDs use the listening-audited
+  `class` value `techno` or `pop`. New recordings use `dance`, `backbeat`,
+  `halftime`, `kickless` or `syncopated`. Each new class needs at least four
+  recordings and both splits. The additions span 80 through 150 BPM.
+- `reference` contains independent `bpm`, nullable `beats_per_bar`, and sorted
+  `beats_s`, `downbeats_s`, `backbeats_s` arrays in media seconds. Use null
+  for a reference with no provable meter. Never derive labels from CLI output.
+- `sections` contains `body_start_s`, `outro_start_s`, nullable
+  `first_mix_in_bar` and `last_mix_out_bar`, and `ambiguous_s` as an array
+  of half-open time pairs. Times before the body mark the intro.
+
+Select one split with `KITHARA_POP_SPLIT` and a new alphanumeric or hyphenated
+run name with `KITHARA_POP_REPORT`. The runner creates
+`<run>-<split>.json` once. Freeze settings before the held-out run.
+Compare runs only with identical corpus digests and splits. Keep missing
+files, incomplete records, and unknown meters in the denominator of track
+counts. False confirmation rate uses only confirmed meters. Phase errors
+use nearest published markers without a fitted offset. Half and double
+tempo tags use a relative tolerance of two percent around each ratio.
+
+The fixed Host uses 120 BPM and a ten-second crossfade. The report measures
+positions, speed and overlap at 512-frame intervals. Captured Master PCM
+uses 48 kHz stereo interleaved little-endian floats in `<pcm_sha256>.f32le`
+beside the report. Keep these files private.
+
+Run `independent_receipts` with `KITHARA_POP_BASELINE` set to the baseline
+path and `KITHARA_POP_RECEIPTS` set to the path of a private JSON array.
+This writes a separate `.scored.json` report without a second render.
+Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
+`capture_sha256` from the measured pair. Each element
+of `windows` contains `start_bar` and two signed PCM residual arrays
+`left_ms` and `right_ms` from the independent phase oracle, in beat order.
+Count Host bars from zero. Start at the first bar boundary at or after the
+incoming start. Supply all complete non-overlapping four-bar windows up to
+the outgoing end, including sparse windows. Empty evidence is
+indeterminate. Use a separate `listening_id` and `vocal_clashes` count,
+both nullable. A missing listening receipt cannot attest zero clashes.
+No baseline result authorizes publication or proves a post-fix improvement.

@@ -47,6 +47,7 @@ fn settled(
     status: &'static str,
 ) -> Result<Vec<u8>, RunError> {
     let fingerprint = analysis.fingerprint();
+    let support = analysis.grid_support();
     let (grid, grid_unavailable) = match BeatGridModel::try_from(analysis) {
         Ok(grid) => (Some(RawBeatGrid::from(grid)), None),
         Err(error) => (None, Some(error.to_string())),
@@ -55,6 +56,10 @@ fn settled(
         status,
         grid,
         grid_unavailable,
+        grid_support: Support {
+            clean_spans: support.clean_spans().iter().map(range_pair).collect(),
+            phase_drift_seconds: support.phase_drift_seconds(),
+        },
         id: &track.id,
         src: &track.src,
         tool_version: env!("CARGO_PKG_VERSION"),
@@ -111,11 +116,18 @@ struct Document<'a> {
     beat: Option<Beat>,
     grid: Option<RawBeatGrid>,
     grid_unavailable: Option<String>,
+    grid_support: Support,
     key: Option<Key>,
     waveform: Option<Wave>,
     source: Source,
     coverage: Vec<[u64; 2]>,
     missing: Vec<[u64; 2]>,
+}
+
+#[derive(Serialize)]
+struct Support {
+    clean_spans: Vec<[u64; 2]>,
+    phase_drift_seconds: Option<f64>,
 }
 
 #[derive(Serialize)]

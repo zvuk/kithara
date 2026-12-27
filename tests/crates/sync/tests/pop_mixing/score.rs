@@ -1,0 +1,123 @@
+use kithara::analysis::BeatGridModel;
+use serde_json::{Value, json};
+
+use super::Reference;
+
+fn phase(reference: &[f64], detected: &[f64]) -> Value {
+    if reference.is_empty() || detected.is_empty() {
+        return Value::Null;
+    }
+    let mut errors = Vec::new();
+    for &at in reference {
+        let next = detected.partition_point(|&time| time < at);
+        let nearest = detected[next.saturating_sub(1)..detected.len().min(next + 1)]
+            .iter()
+            .min_by(|a, b| (*a - at).abs().total_cmp(&(*b - at).abs()))
+            .expect("nonempty beat sequence");
+        errors.push((nearest - at) * 1000.0);
+    }
+    errors.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+    json!({
+        "count": errors.len(),
+        "p95_abs_ms": errors[(95 * errors.len()).div_ceil(100) - 1].abs(),
+        "worst_signed_ms": errors.last(),
+    })
+}
+
+fn coverage(record: &Value) -> Option<f64> {
+    let extent = record["source"]["extent_frames"].as_u64()?;
+    if extent == 0 {
+        return None;
+    }
+    let mut end = 0;
+    let mut total = 0;
+    for span in record["grid_support"]["clean_spans"].as_array()? {
+        let start = span[0].as_u64()?;
+        let stop = span[1].as_u64()?;
+        assert!(end <= start && start < stop && stop <= extent);
+        total += stop - start;
+        end = stop;
+    }
+    Some(total as f64 / extent as f64)
+}
+
+fn octave(ratio: f64) -> &'static str {
+    if (ratio - 0.5).abs() <= 0.01 {
+        "half"
+    } else if (ratio - 2.0).abs() <= 0.04 {
+        "double"
+    } else {
+        "neither"
+    }
+}
+
+pub(super) fn track(reference: &Reference, record: &Value) -> Value {
+    let model: Option<BeatGridModel> =
+        serde_json::from_value(record["grid"].clone()).expect("validated CLI grid");
+    let raw = model.as_ref().map(BeatGridModel::as_raw);
+    let meter = raw.and_then(|grid| grid.meter);
+    let mut beats = Vec::new();
+    let mut downbeats = Vec::new();
+    if let Some(grid) = raw {
+        for beat in &grid.beats {
+            beats.push(beat.at);
+            if meter.is_some_and(|m| m.is_downbeat(beat.ordinal)) {
+                downbeats.push(beat.at);
+            }
+        }
+    }
+    let bpm = raw.map(|grid| grid.bpm).or_else(|| record["beat"]["bpm"].as_f64());
+    let width = meter.map(|m| m.beats_per_bar.get());
+    json!({
+        "status": record["status"],
+        "tool_version": record["tool_version"],
+        "fingerprint": record["fingerprint"],
+        "grid_state": record["grid"]["state"],
+        "grid_unavailable": record["grid_unavailable"],
+        "source": record["source"],
+        "missing": record["missing"],
+        "clean_fraction": coverage(record),
+        "phase_drift_seconds": record["grid_support"]["phase_drift_seconds"],
+        "bpm": bpm,
+        "error_bpm": bpm.map(|value| value - reference.bpm),
+        "octave": bpm.map(|value| octave(value / reference.bpm)),
+        "beats_per_bar": width,
+        "false_confirmation": width.map(|value| Some(value) != reference.beats_per_bar),
+        "beat": phase(&reference.beats_s, &beats),
+        "downbeat": phase(&reference.downbeats_s, &downbeats),
+        "backbeat": phase(&reference.backbeats_s, &beats),
+    })
+}
+
+#[kithara::test]
+fn phase_detects_common_shift_and_wrong_bar_origin() {
+    let grid = json!({
+        "v":1, "state":"final", "model":"control", "rev":1,
+        "bpm":120.0, "dur":8.0, "meter":[4,2], "beats":[[0,0.025,0.5,16]]
+    });
+    let reference = Reference {
+        bpm: 60.0,
+        beats_per_bar: None,
+        beats_s: vec![0.0, 0.5, 1.0],
+        downbeats_s: vec![0.0, 2.0],
+        backbeats_s: vec![],
+    };
+    let record = json!({
+        "status":"incomplete", "grid":grid,
+        "source":{"extent_frames":100},
+        "grid_support":{"clean_spans":[[10,20],[30,70]]}
+    });
+    let row = track(&reference, &record);
+    assert_eq!(row["octave"], "double");
+    assert_eq!(row["false_confirmation"], true);
+    assert_eq!(row["clean_fraction"], 0.5);
+    assert!(row["beat"]["p95_abs_ms"].as_f64().expect("beat") > 24.9);
+    assert!(row["downbeat"]["p95_abs_ms"].as_f64().expect("bar") > 1000.0);
+    assert_eq!(row["status"], "incomplete");
+    let failure = track(&reference, &json!({"status":"failed"}));
+    assert_eq!(failure["status"], "failed");
+    assert!(failure["clean_fraction"].is_null());
+    assert!(failure["beat"].is_null());
+    assert!(failure["false_confirmation"].is_null());
+    assert_eq!(octave(0.5), "half");
+}

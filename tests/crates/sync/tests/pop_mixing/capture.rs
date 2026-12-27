@@ -1,0 +1,322 @@
+use std::{
+    io::Write,
+    num::{NonZeroU32, NonZeroUsize},
+    path::Path,
+};
+
+use kithara::{
+    analysis::BeatGridModel,
+    command::Seq,
+    events::TrackId,
+    host::{HostConfig, HostSettings, Tap, api::Tempo},
+    link::{
+        GridAnswer, LinkedConfig, LinkedFactory, LinkedHost, LinkedHostCommand, LinkedHostConfig,
+        SyncStatus,
+    },
+    platform::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    },
+    play::{DeckMixerConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
+    queue::{
+        CrossfadeLength, CrossfadeSettings, Queue, QueueConfig, QueueError, QueueSettings,
+        TrackSource, TrackStatus, Transition,
+    },
+    render::bridge::SlotState,
+    stretch::StretchKind,
+    warp::WarpConfig,
+};
+use kithara_integration_tests::{
+    bufpool_ext::{TestPools, pools},
+    memory_asset_store,
+    offline::{
+        OfflineHostHarness,
+        linked::{LinkCapture, LinkObservation, LinkVerdict, LinkedOwner, LinkedQueueHandle, ObservedFactory},
+    },
+    waits::wait_for_loader_done_event,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const BLOCK: usize = 512;
+const RATE: u32 = 48_000;
+const TARGET_BPM: f64 = 120.0;
+const FADE_S: f32 = 10.0;
+
+type Host = OfflineHostHarness<TestPools, LinkedOwner<TestPools>>;
+type Deck = LinkedQueueHandle<TestPools>;
+
+#[derive(Default)]
+struct Voice {
+    first_s: Option<f64>,
+    last_s: Option<f64>,
+    min_speed: Option<f32>,
+    max_speed: Option<f32>,
+    unsynced: bool,
+}
+
+impl Voice {
+    fn observe(&mut self, position: f64, speed: f32, sync: SyncStatus) {
+        self.first_s.get_or_insert(position);
+        self.last_s = Some(position);
+        self.min_speed = Some(self.min_speed.map_or(speed, |s| s.min(speed)));
+        self.max_speed = Some(self.max_speed.map_or(speed, |s| s.max(speed)));
+        self.unsynced |= !matches!(sync, SyncStatus::On | SyncStatus::Correcting { .. });
+    }
+}
+
+fn failure(stage: &str) -> Value {
+    json!({"status":"failed", "stage":stage})
+}
+
+fn queue_error(error: QueueError) -> Value {
+    match error {
+        QueueError::NotReady(_) => json!({"status":"refused", "kind":"QueueError::NotReady"}),
+        QueueError::Play(error) => json!({"status":"refused", "kind":"QueueError::Play", "detail":error.to_string()}),
+        _ => failure("queue"),
+    }
+}
+
+pub(super) async fn capture(
+    paths: [&Path; 2],
+    models: [&BeatGridModel; 2],
+    manual: bool,
+    destination: Option<&Path>,
+) -> Value {
+    let pools = pools();
+    let rate = NonZeroU32::new(RATE).expect("positive sample rate");
+    let settings = HostSettings::builder()
+        .sample_rate(rate)
+        .tempo(Tempo::new(TARGET_BPM).expect("fixed session tempo"))
+        .build();
+    let trajectory = settings.trajectory();
+    let config = HostConfig::offline(pools.clone())
+        .max_block_frames(NonZeroU32::new(512).expect("block"))
+        .settings(settings)
+        .build();
+    let host = Host::layered(config, None, |core| {
+        LinkedHost::new(LinkedHostConfig::builder().inner(core).build())
+    })
+    .await
+    .expect("offline Host");
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+    let observation = Arc::new(Mutex::new(LinkObservation {
+        capture: Some(LinkCapture::default()),
+        ..LinkObservation::default()
+    }));
+    let mixer = DeckMixerConfig::builder()
+        .eq_bands(0)
+        .sample_rate(rate)
+        .slots(NonZeroUsize::new(2).expect("pair"))
+        .build();
+    let warp = WarpConfig::builder()
+        .backend(StretchKind::Signalsmith)
+        .render_quantum_frames(NonZeroUsize::new(BLOCK).expect("render quantum"))
+        .build();
+    let crossfade = CrossfadeSettings {
+        duration: CrossfadeLength::Seconds(FADE_S),
+        ..CrossfadeSettings::default()
+    };
+    let queue = Queue::new(
+        QueueConfig::with_factory(LinkedFactory::new(
+            LinkedConfig::builder()
+                .inner(ObservedFactory::new(observation.clone()))
+                .trajectory(trajectory)
+                .build(),
+        ))
+        .mixer(mixer)
+        .settings(QueueSettings::builder().crossfade(crossfade).build())
+        .preload_lead(Duration::from_secs(14))
+        .prep(
+            ResourcePrep::builder()
+                .worker(worker.clone())
+                .block_on_underrun(true)
+                .warp(warp)
+                .build(),
+        )
+        .store(memory_asset_store())
+        .should_autoplay(false)
+        .build(),
+    );
+    let deck = host.insert_linked(queue, observation.clone()).await.expect("linked deck");
+    let result = drive(&host, &deck, paths, models, manual, destination, &observation).await;
+    host.close().await;
+    match result {
+        Ok(report) | Err(report) => report,
+    }
+}
+
+async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value> {
+    let source = ResourceConfig::for_src(ResourceSrc::Path(path.to_path_buf()))
+        .store(memory_asset_store())
+        .build();
+    let control = deck.control().clone();
+    host.run(move || control.append(TrackSource::Config(Box::new(source))))
+        .await
+        .map_err(queue_error)
+}
+
+async fn deliver(
+    host: &Host,
+    deck: &Deck,
+    items: [TrackId; 2],
+    models: [&BeatGridModel; 2],
+    answered: &mut Vec<(TrackId, Seq)>,
+) -> Result<(), Value> {
+    let loads = deck.observe(|observation| {
+        observation.loads.iter().copied().filter(|(item, seq)| {
+            observation.dispatcher.contains(&(*seq, LinkVerdict::Applied))
+                && !answered.contains(&(*item, *seq))
+        }).collect::<Vec<_>>()
+    });
+    for (item, seq) in loads {
+        let index = items.iter().position(|&id| id == item).expect("loaded pair member");
+        host.send(LinkedHostCommand::Grid {
+            deck: deck.id(),
+            answer: GridAnswer { item, model: Ok(models[index].clone()) },
+        })
+        .await
+        .map_err(|_| failure("grid delivery"))?;
+        answered.push((item, seq));
+    }
+    Ok(())
+}
+
+async fn drive(
+    host: &Host,
+    deck: &Deck,
+    paths: [&Path; 2],
+    models: [&BeatGridModel; 2],
+    manual: bool,
+    destination: Option<&Path>,
+    observation: &Arc<Mutex<LinkObservation>>,
+) -> Result<Value, Value> {
+    let mut master = host.attach_tap(Tap::Master, BLOCK * 8).await.expect("Master tap");
+    host.send(LinkedHostCommand::Sync { deck: deck.id(), on: true })
+        .await
+        .map_err(|_| failure("enable sync"))?;
+    let items = [append(host, deck, paths[0]).await?, append(host, deck, paths[1]).await?];
+    let mut events = deck.control().subscribe();
+    let mut pcm = destination.map(|dir| tempfile::NamedTempFile::new_in(dir).expect("private PCM"));
+    let mut digest = Sha256::new();
+    let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let mut voices = [Voice::default(), Voice::default()];
+    let mut answered = Vec::new();
+    let mut play_sent = false;
+    let mut next_frame = None;
+    let mut overlap_blocks = 0_u32;
+    let mut signal = false;
+    let mut terminal = None;
+    let mut settled = false;
+    let duration = models[0].as_raw().duration.unwrap_or(600.0);
+    let limit = duration * (models[0].as_raw().bpm / TARGET_BPM).max(1.0) + 32.0;
+    while host.position() as f64 / f64::from(RATE) < limit {
+        let control = deck.control().clone();
+        let (_, _, tick) = host.render_timed(BLOCK, move |_| control.tick()).await;
+        tick.map_err(queue_error)?;
+        let samples = master.drain();
+        if master.drops() != 0 || samples.len() != BLOCK * 2 {
+            return Err(failure("Master tap dropped frames"));
+        }
+        bytes.clear();
+        for sample in samples {
+            if !sample.is_finite() {
+                return Err(failure("nonfinite PCM"));
+            }
+            signal |= sample != 0.0;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        digest.update(&bytes);
+        if let Some(file) = &mut pcm {
+            file.write_all(&bytes).expect("write Master PCM");
+        }
+        if host.position() == u64::try_from(BLOCK).expect("block frames") {
+            wait_for_loader_done_event(&mut events, deck.control(), items[0], Duration::from_secs(15))
+                .await
+                .map_err(|_| failure("outgoing load"))?;
+        }
+        deliver(host, deck, items, models, &mut answered).await?;
+        if !play_sent && answered.iter().any(|&(item, _)| item == items[0]) {
+            let control = deck.control().clone();
+            host.run(move || control.play()).await;
+            play_sent = true;
+        }
+        let snapshot = deck.read_snapshot().await;
+        let mut playing = [false; 2];
+        for (track, slot) in snapshot {
+            let Some(i) = items.iter().position(|&id| id == track.track.item) else {
+                continue;
+            };
+            if track.sync == SyncStatus::Unsyncable {
+                return Err(json!({"status":"refused","kind":"SyncStatus::Unsyncable","side":i}));
+            }
+            if slot.state == SlotState::Playing && slot.gain > 0.0
+                && let Some(mark) = slot.mark
+            {
+                playing[i] = true;
+                voices[i].observe(mark.position.as_secs_f64(), track.track.speed, track.sync);
+            }
+        }
+        {
+            let mut observed = observation.lock();
+            let capture = observed.capture.as_mut().expect("native queue capture");
+            capture.consumed.clear();
+            if !capture.faults.is_empty() {
+                return Err(failure("deck fault or underrun"));
+            }
+            terminal = capture.faded.iter().chain(&capture.ended)
+                .find(|(id, ..)| *id == items[0]).map(|(_, _, frame)| i64::from(*frame));
+        }
+        for item in items {
+            if let Some(TrackStatus::Failed(reason)) = deck.track(item).map(|t| t.status) {
+                return Err(json!({"status":"failed","stage":"load","kind":format!("{:?}", reason.kind)}));
+            }
+        }
+        if manual && next_frame.is_none() && playing[0]
+            && voices[0].last_s.is_some_and(|at| at >= 2.0)
+            && deck.current().is_some_and(|t| t.id == items[0])
+        {
+            let control = deck.control().clone();
+            host.run(move || control.next(Transition::Crossfade)).await.map_err(queue_error)?;
+            next_frame = Some(host.position());
+        }
+        if playing == [true, true] {
+            overlap_blocks += 1;
+        }
+        if terminal.is_some() && playing == [false, true] && !deck.is_crossfading() {
+            settled = true;
+            break;
+        }
+    }
+    let starts = deck.observe(|o| {
+        let capture = o.capture.as_ref().expect("native starts");
+        items.map(|id| capture.starts.iter().find(|(owner, ..)| *owner == id)
+            .map(|(_, _, at, _)| i64::from(*at)))
+    });
+    if !settled || !signal || manual != next_frame.is_some() || starts.contains(&None)
+        || voices.iter().any(|v| v.first_s.is_none() || v.unsynced)
+        || !items.iter().all(|id| answered.iter().any(|(item, _)| item == id))
+    {
+        return Err(failure("incomplete synchronized handover"));
+    }
+    let hash = hex::encode(digest.finalize());
+    if let Some(file) = pcm {
+        let target = destination.expect("PCM directory").join(format!("{hash}.f32le"));
+        if let Err(error) = file.persist_noclobber(&target) {
+            assert_eq!(error.error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(super::digest(&std::fs::read(target).expect("existing PCM")), hash);
+        }
+    }
+    Ok(json!({
+        "status":"captured", "sample_rate": RATE, "channels":2, "pcm_sha256":hash,
+        "target_bpm":TARGET_BPM, "requested_crossfade_s":FADE_S, "next_frame":next_frame,
+        "start_frames":starts, "outgoing_end_frame":terminal, "frames":host.position(),
+        "measurement_block_frames":BLOCK,
+        "skipped_intro_s":voices[1].first_s,
+        "skipped_outro_s":models[0].as_raw().duration.zip(voices[0].last_s)
+            .map(|(duration, last)| (duration - last).max(0.0)),
+        "overlap_s":f64::from(overlap_blocks) * 512.0 / f64::from(RATE),
+        "speed_bounds":voices.map(|v| [v.min_speed, v.max_speed]),
+        "target_speed_ratios":models.map(|model| TARGET_BPM / model.as_raw().bpm),
+    }))
+}
