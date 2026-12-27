@@ -40,12 +40,16 @@ mod android_contract;
 #[cfg(apple_backend)]
 mod apple;
 
+#[cfg(android_backend)]
+pub use android::codec::AndroidPcm16Decoder;
 pub use codec::CodecPriming;
 pub use error::{DecodeError, DecodeResult, ErrorClass};
 pub use factory::{DecoderBackend, DecoderConfig, DecoderFactory, DecoderResamplerConfig};
 pub use gapless::{
     GaplessInfo, GaplessMode, GaplessOutput, GaplessTailCompensation, GaplessTrimmer,
 };
+#[cfg(feature = "symphonia")]
+pub use symphonia::{Admission, DecodedPcm, PcmFormat, TypedDecoder};
 pub use traits::{
     Decoder, DecoderChunkOutcome, DecoderInput, DecoderSeekOutcome, InputReadOutcome, InputState,
     LandingClock, PrepareWait,

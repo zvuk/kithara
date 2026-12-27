@@ -1,0 +1,66 @@
+use std::{collections::VecDeque, num::NonZeroU32};
+
+use kithara_platform::{CancelScope, sync::Arc, time::Duration};
+use kithara_signal::AudioSpec;
+use kithara_stream::{PlayheadState, PlayheadWrite};
+
+use crate::{
+    Audio, AudioReadError, AudioSource, ReadChunk, SeekOutcome, SourceDiscontinuity, TrackStep,
+};
+
+struct ScriptedChunks<C> {
+    steps: VecDeque<TrackStep<C>>,
+    playhead: Arc<PlayheadState>,
+    spec: AudioSpec,
+    revision: u64,
+}
+
+/// Replay prepared chunks. Each seek and state change starts the next revision.
+#[must_use]
+pub fn scripted_chunks<C: ReadChunk>(
+    spec: AudioSpec,
+    steps: impl IntoIterator<Item = TrackStep<C>>,
+) -> Audio<(), C> {
+    let playhead = Arc::new(PlayheadState::new());
+    let source = ScriptedChunks {
+        steps: steps.into_iter().collect(),
+        playhead: Arc::clone(&playhead),
+        spec,
+        revision: 0,
+    };
+    Audio::from_source(source, spec, playhead, None, CancelScope::new(None).token())
+}
+
+impl<C: ReadChunk> AudioSource for ScriptedChunks<C> {
+    type Chunk = C;
+
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        Some(SourceDiscontinuity::new(self.revision, self.spec))
+    }
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.spec.sample_rate)
+    }
+
+    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.revision += 1;
+        self.playhead.set_position(target);
+        Ok(SeekOutcome::Landed {
+            target,
+            landed_at: target,
+        })
+    }
+
+    fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
+        self.spec.sample_rate = rate;
+        self.revision += 1;
+    }
+
+    fn step_track(&mut self) -> TrackStep<C> {
+        let step = self.steps.pop_front().unwrap_or(TrackStep::Eof);
+        if matches!(step, TrackStep::StateChanged) {
+            self.revision += 1;
+        }
+        step
+    }
+}

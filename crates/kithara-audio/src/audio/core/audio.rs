@@ -13,9 +13,8 @@ use kithara_test_utils::kithara;
 
 use super::{
     super::{
-        chunk_position,
+        ReadChunk, chunk_position,
         cursor::{ChunkCursor, ReadBuffer, source_spans_coalesce},
-        normalize_geometry,
     },
     context::AudioContext,
 };
@@ -26,8 +25,8 @@ use crate::{
 };
 
 /// Open decoded source owned and driven by one lane thread.
-pub struct Audio<S> {
-    source: Box<dyn AudioSource<Chunk = AudioChunk>>,
+pub struct Audio<S, C: ReadChunk = AudioChunk> {
+    source: Box<dyn AudioSource<Chunk = C>>,
     playhead: Arc<dyn PlayheadWrite>,
     emit: Arc<DeferredBus<crate::AudioLaneEvent>>,
     seek_pending: bool,
@@ -39,15 +38,46 @@ pub struct Audio<S> {
     activity_writer: Option<ActivityWriter>,
     cancel: CancelToken,
     pub(super) cursor: ChunkCursor,
-    pub(super) current_chunk: Option<AudioChunk>,
+    pub(super) current_chunk: Option<C>,
     preloaded: bool,
     failure: Option<crate::TrackFailureKind>,
     marker: PhantomData<fn() -> S>,
 }
 
-impl<S> Audio<S> {
+impl<C: ReadChunk> Audio<(), C> {
+    /// Bind one prepared PCM source and its playhead to the reader.
+    /// The source must update this playhead at seek settlement.
+    #[must_use]
+    pub fn from_source(
+        source: impl AudioSource<Chunk = C>,
+        spec: AudioSpec,
+        playhead: Arc<dyn PlayheadWrite>,
+        abr: Option<kithara_abr::AbrHandle>,
+        cancel: CancelToken,
+    ) -> Self {
+        let activity = ActivityWriter::new();
+        Self::new(
+            Box::new(source),
+            AudioContext {
+                playhead,
+                emit: Arc::new(DeferredBus::new(
+                    EventBus::default(),
+                    crate::consts::AUDIO_EVENT_CAPACITY,
+                )),
+                metadata: TrackMetadata::default(),
+                abr,
+                activity: activity.reader(),
+                activity_writer: Some(activity),
+                cancel: cancel.child(),
+            },
+            spec,
+        )
+    }
+}
+
+impl<S, C: ReadChunk> Audio<S, C> {
     pub(in crate::audio) fn new(
-        source: Box<dyn AudioSource<Chunk = AudioChunk>>,
+        source: Box<dyn AudioSource<Chunk = C>>,
         context: AudioContext,
         spec: AudioSpec,
     ) -> Self {
@@ -130,7 +160,7 @@ impl<S> Audio<S> {
     }
 }
 
-impl<S> Audio<S> {
+impl<S, C: ReadChunk> Audio<S, C> {
     fn commit_read(&mut self, meta: AudioChunkInfo) {
         self.release_seek_lock();
         if std::mem::take(&mut self.seek_pending) {
@@ -163,13 +193,27 @@ impl<S> Audio<S> {
         });
     }
 
-    fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome>, AudioReadError> {
+    fn discard_stale(&mut self) {
+        if self
+            .current_chunk
+            .as_ref()
+            .is_some_and(|chunk| chunk.stale(self.source.as_ref()))
+        {
+            if let Some(chunk) = self.current_chunk.take() {
+                self.source.retire_chunk(chunk);
+            }
+            self.cursor.clear();
+        }
+    }
+
+    fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome<C>>, AudioReadError> {
+        self.discard_stale();
         if self.current_chunk.is_some() {
             return Ok(ControlFlow::Continue(()));
         }
         match self.pull_chunk()? {
             ChunkOutcome::Chunk(chunk) => {
-                self.cursor.begin_chunk(&chunk);
+                self.cursor.begin_chunk(chunk.as_ref());
                 self.current_chunk = Some(*chunk);
                 Ok(ControlFlow::Continue(()))
             }
@@ -209,10 +253,10 @@ impl<S> Audio<S> {
     ///
     /// # Errors
     /// Returns a source or decoder failure.
-    pub fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+    pub fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
+        self.discard_stale();
         let chunk = if let Some(chunk) = self.current_chunk.take() {
-            let mut consumed = self.cursor.consumed_frames();
-            crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed)?
+            chunk.remaining(self.cursor.consumed_frames())?
         } else {
             None
         };
@@ -221,14 +265,13 @@ impl<S> Audio<S> {
             None => self.pull_chunk()?,
         };
         if let ChunkOutcome::Chunk(chunk) = &outcome {
-            self.cursor.begin_chunk(chunk);
-            self.playhead.advance(&chunk_position(&chunk.meta));
-            self.source.commit_source_end(
-                source_end(&chunk.meta, u64::from(chunk.meta.frames))?,
-                chunk.meta,
-            );
-            if chunk.meta.frames > 0 {
-                self.commit_read(chunk.meta);
+            self.cursor.begin_chunk(chunk.as_ref());
+            let meta = chunk.info();
+            self.playhead.advance(&chunk_position(&meta));
+            self.source
+                .commit_source_end(source_end(&meta, u64::from(meta.frames))?, meta);
+            if meta.frames > 0 {
+                self.commit_read(meta);
             }
             self.publish_progress();
             self.emit.flush();
@@ -245,11 +288,12 @@ impl<S> Audio<S> {
     /// # Errors
     /// Returns a source or decoder failure.
     pub fn preload(&mut self) -> Result<(), AudioReadError> {
+        self.discard_stale();
         self.preloaded = true;
         if self.current_chunk.is_none()
             && let ChunkOutcome::Chunk(chunk) = self.pull_chunk()?
         {
-            self.cursor.begin_chunk(&chunk);
+            self.cursor.begin_chunk(chunk.as_ref());
             self.current_chunk = Some(*chunk);
         }
         Ok(())
@@ -272,7 +316,17 @@ impl<S> Audio<S> {
         self.emit_progress(position_ms);
     }
 
-    fn pull_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+    fn step_current(&mut self) -> TrackStep<C> {
+        match self.source.step_track() {
+            TrackStep::Produced(Fetch::Data { data, .. }) if data.stale(self.source.as_ref()) => {
+                self.source.retire_chunk(data);
+                TrackStep::StateChanged
+            }
+            step => step,
+        }
+    }
+
+    fn pull_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
         if let Some(failure) = self.failure {
             return Err(AudioReadError::Stream {
                 what: "read decoded source",
@@ -282,7 +336,7 @@ impl<S> Audio<S> {
         if let Some(spec) = self.source.prepare_deferred() {
             self.cursor.set_spec(spec);
         }
-        let step = self.source.step_track();
+        let step = self.step_current();
         self.source.finish_deferred();
         match step {
             TrackStep::Produced(Fetch::Data { data, .. }) => {
@@ -316,12 +370,15 @@ impl<S> Audio<S> {
     ///
     /// # Errors
     /// Returns invalid buffer geometry or a source failure.
-    pub fn read(&mut self, output: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
+    pub fn read(&mut self, output: &mut [C::Element]) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(ReadBuffer::Interleaved(output))
     }
 
     #[kithara::hang_watchdog]
-    fn read_into(&mut self, mut output: ReadBuffer<'_, '_>) -> Result<ReadOutcome, AudioReadError> {
+    fn read_into(
+        &mut self,
+        mut output: ReadBuffer<'_, '_, C::Element>,
+    ) -> Result<ReadOutcome, AudioReadError> {
         let capacity = output.capacity()?;
         let mut written = 0usize;
         let mut source_span: Option<SourceSpan> = None;
@@ -342,26 +399,18 @@ impl<S> Audio<S> {
             let Some(chunk) = self.current_chunk.as_mut() else {
                 break;
             };
-            let span = Some(normalize_geometry(&mut chunk.meta)?);
+            let span = Some(chunk.geometry()?);
+            let meta = chunk.info();
             if written > 0
-                && !read_geometry_coalesces(
-                    source_meta,
-                    &chunk.meta,
-                    source_span,
-                    output_frames,
-                    span,
-                )
+                && !read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
             {
                 break;
             }
             let copied =
                 self.cursor
                     .copy_into(chunk, span, &mut output, written, self.playhead.as_ref())?;
-            self.source.commit_source_end(
-                source_end(&chunk.meta, self.cursor.consumed_frames())?,
-                chunk.meta,
-            );
-            let meta = chunk.meta;
+            self.source
+                .commit_source_end(source_end(&meta, self.cursor.consumed_frames())?, meta);
             written += copied.count;
             if copied.count > 0 {
                 source_meta = Some(meta);
@@ -385,7 +434,7 @@ impl<S> Audio<S> {
     /// Returns invalid plane geometry or a source failure.
     pub fn read_planar<'a>(
         &mut self,
-        output: &'a mut [&'a mut [f32]],
+        output: &'a mut [&'a mut [C::Element]],
     ) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(ReadBuffer::Planar(output))
     }
@@ -483,7 +532,8 @@ fn read_geometry_coalesces(
     current_span: Option<SourceSpan>,
 ) -> bool {
     let changed = previous_meta.is_some_and(|previous| {
-        previous.source_revision != current_meta.source_revision
+        previous.spec != current_meta.spec
+            || previous.source_revision != current_meta.source_revision
             || previous.visible_origin != current_meta.visible_origin
             || previous.media_origin != current_meta.media_origin
     });
@@ -521,14 +571,14 @@ pub(super) fn source_end(meta: &AudioChunkInfo, consumed: u64) -> Result<SourceE
     .with_mapping_revision(meta.mapping_revision))
 }
 
-impl<S> Drop for Audio<S> {
+impl<S, C: ReadChunk> Drop for Audio<S, C> {
     fn drop(&mut self) {
         self.cancel.cancel();
         self.release_seek_lock();
     }
 }
 
-impl<S> AudioRead for Audio<S> {
+impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
     fn cached_span(&self) -> Duration {
         self.playhead.cached()
     }
@@ -536,24 +586,25 @@ impl<S> AudioRead for Audio<S> {
     fn decoded_frontier(&self) -> Duration {
         self.current_chunk
             .as_ref()
-            .map_or_else(|| self.position(), |chunk| chunk.meta.end_timestamp)
+            .filter(|chunk| !chunk.stale(self.source.as_ref()))
+            .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
     delegate::delegate! {
         to self {
             fn spec(&self) -> AudioSpec;
-            fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError>;
+            fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError>;
             fn position(&self) -> Duration;
-            fn read(&mut self, output: &mut [f32]) -> Result<ReadOutcome, AudioReadError>;
+            fn read(&mut self, output: &mut [C::Element]) -> Result<ReadOutcome, AudioReadError>;
             fn read_planar<'a>(
                 &mut self,
-                output: &'a mut [&'a mut [f32]],
+                output: &'a mut [&'a mut [C::Element]],
             ) -> Result<ReadOutcome, AudioReadError>;
         }
     }
 }
 
-impl<S> AudioSession for Audio<S> {
+impl<S, C: ReadChunk> AudioSession for Audio<S, C> {
     fn event_bus(&self) -> &EventBus {
         self.emit.bus()
     }
@@ -570,7 +621,7 @@ impl<S> AudioSession for Audio<S> {
     }
 }
 
-impl<S> AudioControl for Audio<S> {
+impl<S, C: ReadChunk> AudioControl for Audio<S, C> {
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek_controlled(position, false)
     }
@@ -583,8 +634,8 @@ impl<S> AudioControl for Audio<S> {
     }
 }
 
-impl<S: 'static> AudioSource for Audio<S> {
-    type Chunk = AudioChunk;
+impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
+    type Chunk = C;
 
     fn commit_source_end(&mut self, end: SourceEnd, meta: AudioChunkInfo) {
         self.source.commit_source_end(end, meta);
@@ -609,17 +660,19 @@ impl<S: 'static> AudioSource for Audio<S> {
         self.seek_controlled(position, true)
     }
 
-    fn step_track(&mut self) -> TrackStep<AudioChunk> {
+    fn step_track(&mut self) -> TrackStep<C> {
         if let Some(failure) = self.failure {
             return TrackStep::Failed(failure);
         }
+        self.discard_stale();
         if let Some(chunk) = self.current_chunk.take() {
-            let mut consumed = self.cursor.consumed_frames();
-            let applied =
-                crate::pipeline::seek::skip::apply_frames(chunk, &mut consumed).and_then(|chunk| {
+            let applied = chunk
+                .remaining(self.cursor.consumed_frames())
+                .and_then(|chunk| {
                     chunk
                         .map(|chunk| {
-                            source_end(&chunk.meta, u64::from(chunk.meta.frames))
+                            let meta = chunk.info();
+                            source_end(&meta, u64::from(meta.frames))
                                 .map(|end| (chunk, end))
                         })
                         .transpose()
@@ -640,7 +693,7 @@ impl<S: 'static> AudioSource for Audio<S> {
                 }
             }
         }
-        let step = self.source.step_track();
+        let step = self.step_current();
         match step {
             TrackStep::Produced(Fetch::NaturalEof) | TrackStep::Eof => {
                 self.release_seek_lock();

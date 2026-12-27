@@ -6,8 +6,9 @@ mod fdk;
 mod opus;
 mod registry;
 mod timing;
+mod typed;
 
 pub(crate) use core::SymphoniaCodec;
-
 pub(crate) use config::SymphoniaConfig;
 pub(super) use registry::{get_probe, get_probe_without_wave};
+pub use typed::{Admission, DecodedPcm, PcmFormat, TypedDecoder};
