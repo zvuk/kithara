@@ -420,6 +420,17 @@ impl PlayerImpl {
             .ok_or(PlayError::Untimed)
     }
 
+    pub(super) fn scratch_landed(&self, jumps: &[(Seq, SessionFrame)], now: SessionFrame) -> bool {
+        let Ok(changes) = self.lane_changes(false) else {
+            return false;
+        };
+        changes.iter().any(|(_, seq, change)| {
+            matches!(change, PlannedChange::Jump(_))
+                && jumps.iter().any(|&(queued, at)| queued == seq && at <= now)
+                && changes.operations.iter().any(|op| op.seq == seq && op.applied)
+        })
+    }
+
     fn lane_changes(&self, future: bool) -> Result<LaneChanges<'_>, PlayError> {
         let segment = self.segment.id;
         let declick = self

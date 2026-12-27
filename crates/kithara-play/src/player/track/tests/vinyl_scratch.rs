@@ -224,3 +224,95 @@ fn relocation_retires_only_on_confirmed_landing(#[case] align: bool, #[case] app
     player.advance_scratch(at);
     assert_eq!(token.is_cancelled(), applied);
 }
+
+#[kithara::test]
+fn late_warp_receipt_preserves_the_later_align_speed_on_seek() {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    player.geometry.declick = FrameCount::new(32);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    send_scratch(
+        &mut player,
+        &mut rig,
+        ScratchCommand::Wide {
+            speed: 1.25,
+            zero: ZeroSpeedBehavior::Silence,
+        },
+        60,
+    );
+    inbox.drain();
+    let warp = inbox.next_due(frame(60), 1).expect("Warp");
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Align {
+            to: Position::from_secs(1),
+            speed: SpeedCurve::Constant(1.5),
+            at: frame(100),
+        },
+    );
+    lane.drain();
+    let start = LaneFrame {
+        segment: player.segment.id,
+        frame: 68,
+    };
+    lane.next_due(start, 1)
+        .expect("Align")
+        .apply(lane_applied(None, None));
+    player.settle_lane();
+    warp.apply(80.25);
+    player.settle_lane();
+    assert_eq!(player.projected_settings().speed(), 1.5);
+    player.advance_scratch(frame(100));
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Seek {
+            to: Position::from_secs(2),
+        },
+    );
+    assert!(matches!(
+        lane_commands(&mut lane).as_slice(),
+        [LaneCommand::Segment { speed: SpeedCurve::Constant(speed), .. }] if *speed == 1.5
+    ));
+}
+
+#[kithara::test]
+#[case::overlap(110, 110)]
+#[case::adjacent(132, 100)]
+fn scratch_ends_at_the_first_effective_landing(#[case] second: i64, #[case] exit: i64) {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    player.geometry.declick = FrameCount::new(32);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    send_scratch(&mut player, &mut rig, platter(-1.0), 12);
+    inbox.drain();
+    let due = inbox.next_due(frame(12), 1).expect("platter");
+    let token = due.commands().first().expect("request").cancel.clone();
+    due.apply(20.0);
+    for at in [100, second] {
+        command_at_zero(
+            &mut player,
+            &mut rig,
+            TrackCommand::Jump {
+                to: Position::from_secs(1),
+                at: frame(at),
+            },
+        );
+    }
+    lane.drain();
+    let start = LaneFrame {
+        segment: player.segment.id,
+        frame: 0,
+    };
+    for _ in 0..2 {
+        lane.next_due(start, 133)
+            .expect("jump")
+            .apply(lane_applied(None, None));
+    }
+    player.settle_lane();
+    player.advance_scratch(frame(exit - 1));
+    assert!(!token.is_cancelled());
+    player.advance_scratch(frame(exit));
+    assert!(token.is_cancelled());
+}

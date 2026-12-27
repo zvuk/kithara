@@ -389,10 +389,9 @@ impl PlayerImpl {
             self.settings.settle(receipt);
         }
         let seq = receipt.seq();
-        self.settle_scratch_exit(
-            seq,
-            accepting && matches!(receipt.outcome(), Outcome::Applied { .. }),
-        );
+        if !accepting || matches!(receipt.outcome(), Outcome::Rejected(_)) {
+            self.reject_scratch_exit(seq);
+        }
         finish_speed(self, seq);
         let settled = match receipt.outcome() {
             Outcome::Applied { at, data } => {
