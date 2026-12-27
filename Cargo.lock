@@ -14661,7 +14661,6 @@ dependencies = [
  "quote",
  "regex",
  "reqwest",
- "roxmltree 0.21.3",
  "rustdoc-types",
  "serde",
  "serde_json",
