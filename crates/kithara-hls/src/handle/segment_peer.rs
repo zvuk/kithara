@@ -66,6 +66,7 @@ mod tests {
 
     #[kithara::test(native)]
     #[case::range_total(&[("Content-Range", "bytes 0-0/1234"), ("Content-Length", "1")], 1234)]
+    #[case::unknown_total(&[("Content-Range", "bytes 0-0/*"), ("Content-Length", "1")], 1)]
     #[case::length_only(&[("Content-Length", "1234")], 1234)]
     fn parse_size_headers_reads_the_probe_total(
         #[case] entries: &[(&str, &str)],
