@@ -303,12 +303,29 @@ fn response_change(
 }
 
 fn carrier_prefix(samples: &[f64], rate: u32, cutoff: f64, kernel: &[f64]) -> usize {
-    let span = rate as usize / 2000;
-    let Some(flank) = samples.get(..span) else {
-        return 0;
-    };
-    let tolerance = power(flank) * f64::from(f32::EPSILON);
-    for lag in 1..=span / 6 {
+    let max_period = (f64::from(rate) / cutoff).ceil() as usize;
+    for period in 2..max_period.min(samples.len() / 3 + 1) {
+        let cycle = &samples[..period];
+        let tolerance = power(cycle) * f64::from(f32::EPSILON);
+        let mean = cycle.iter().sum::<f64>() / period as f64;
+        if tolerance == 0.0 || mean * mean > tolerance {
+            continue;
+        }
+        let length = samples[period..]
+            .iter()
+            .zip(cycle.iter().cycle())
+            .take_while(|(sample, expected)| (*sample - *expected).powi(2) <= tolerance)
+            .count()
+            + period;
+        if length >= 3 * period {
+            return length;
+        }
+    }
+    let horizon = samples.len().min(rate as usize / 2000);
+    for lag in 1..=horizon / 6 {
+        let span = 6 * lag;
+        let flank = &samples[..span];
+        let tolerance = power(flank) * f64::from(f32::EPSILON);
         let Some((mut a, mut b)) = predictor(flank, lag) else {
             continue;
         };
@@ -445,7 +462,6 @@ fn kick_edges(pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
             }
             if let Some((a, b)) = bass_predictor(&signal[..step], rate)
                 && (a * signal[0] + b * signal[1]).abs() < bass.sqrt() * 0.001
-                && pair[0] == 0
                 && at > 0
                 && mono(pcm[at - 1]) == 0.0
             {
@@ -900,12 +916,40 @@ mod regression {
     }
 
     #[kithara::test(native)]
-    fn real_music_phase_contiguous_backbeat() {
-        let mut pcm = vec![[0.0; 2]; 2048];
-        for (i, frame) in pcm[348..372].iter_mut().enumerate() {
-            *frame = [0.32 * (TAU * i as f32 / 3.0).cos(); 2];
+    fn real_music_phase_periodic_carrier() {
+        let mut pcm = vec![[0.0; 2]; 4096];
+        let carrier = [0.8, -0.8, 0.0, 0.0, 0.0];
+        for (i, frame) in pcm[..960 + 1920].iter_mut().enumerate() {
+            *frame = [carrier[i % carrier.len()]; 2];
         }
-        for (i, frame) in pcm[372..540].iter_mut().enumerate() {
+        for (i, frame) in pcm[960..960 + 1920].iter_mut().enumerate() {
+            let time = i as f32 / 48_000.0;
+            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
+        }
+        assert_eq!(observed(Percussion::Kick, &pcm), [960]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(Percussion::Kick, &pcm), [1920]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_contiguous_backbeat() {
+        check_backbeat(348, 0.0);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_short_hat_backbeat() {
+        check_backbeat(360, 0.0);
+        check_backbeat(364, 0.0);
+        check_backbeat(360, 90.0);
+    }
+
+    fn check_backbeat(start: usize, decay: f32) {
+        let mut pcm = vec![[0.0; 2]; 2048];
+        for (i, frame) in pcm[start..372].iter_mut().enumerate() {
+            *frame =
+                [0.32 * (TAU * i as f32 / 3.0).cos() * (-decay * i as f32 / 48_000.0).exp(); 2];
+        }
+        for (i, frame) in pcm[372..start + 192].iter_mut().enumerate() {
             let phase = TAU * i as f32 / 48.0;
             *frame = [0.25 * (phase.cos() + (3.0 * phase).cos()); 2];
         }
@@ -916,7 +960,19 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_minimum_sine_double_tempo() {
+        check_sine(&[]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_prefixed_sine_double_tempo() {
+        check_sine(&[0.0, 0.3, -0.3].repeat(12));
+    }
+
+    fn check_sine(prefix: &[f32]) {
         let mut pcm = vec![[0.0; 2]; 96_000];
+        for (frame, &sample) in pcm[48_000 - prefix.len()..48_000].iter_mut().zip(prefix) {
+            *frame = [sample; 2];
+        }
         for at in [24_000, 48_000, 72_000] {
             for (i, frame) in pcm[at..at + 144].iter_mut().enumerate() {
                 let time = i as f32 / 48_000.0;
