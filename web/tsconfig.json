@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "ESNext.Disposable"],
+    "module": "NodeNext",
+    "strict": true,
+    "declaration": true,
+    "noEmitOnError": true,
+    "rootDirs": ["src", "dist"],
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src"]
+}

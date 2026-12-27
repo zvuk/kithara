@@ -1,6 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
+    `maven-publish`
 }
+
+group = "com.kithara"
+version = rootProject.version
 
 android {
     namespace = "com.kithara.okhttp"
@@ -12,6 +16,12 @@ android {
 
     buildFeatures {
         buildConfig = false
+    }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
     }
 
     compileOptions {
@@ -26,4 +36,11 @@ dependencies {
     api(libs.okhttp)
 
     testImplementation(libs.junit4)
+}
+
+afterEvaluate {
+    publishing.publications.create<MavenPublication>("release") {
+        artifactId = "kithara-okhttp"
+        from(components["release"])
+    }
 }

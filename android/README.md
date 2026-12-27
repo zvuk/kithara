@@ -25,24 +25,52 @@ just platform android test  # emulator tests
 Build once before IDE sync for generated bindings. `test` saves reports in
 `target/android-test/run-*`.
 
-## Installation
+## Install from Maven
 
-AARs omit dependency metadata; declare them in the app:
+Use the repository that hosts your SDK version, Google Maven, and Maven Central.
+For a local build, run this command from the workspace root.
+
+```bash
+./android/gradlew -p android :lib:publishToMavenLocal :okhttp:publishToMavenLocal
+```
+
+Add `mavenLocal()` to the consumer repositories for that build.
+Use the version in the workspace manifest. Choose one line.
+
+```kotlin
+implementation("com.kithara:kithara:0.0.1-alpha5")
+implementation("com.kithara:kithara-okhttp:0.0.1-alpha5")
+```
+
+Core resolves JNA, coroutines, and AndroidX annotations. Supply your own
+`HttpTransport`. The OkHttp adapter adds core and OkHttp. Neither pulls in Media3.
+
+Run `python3 android/maven-test/check.py` with Python 3.11 or later to check
+both POMs and build a consumer from a temporary Maven repository.
+
+## Install standalone AARs
+
+Use the core AAR and its dependencies. Add each optional row as a unit.
+The Kotlin plugin adds the standard library.
+
+| File | Required libraries |
+| --- | --- |
+| `kithara.aar` | `net.java.dev.jna:jna:5.18.1@aar`, `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2`, `androidx.annotation:annotation:1.9.1` |
+| `kithara-okhttp.aar` | Core and `com.squareup.okhttp3:okhttp:4.12.0` |
+| `kithara-media3.aar` | Core, `androidx.media3:media3-common:1.9.4`, `androidx.media3:media3-session:1.9.4` |
+
+For example, install core and the OkHttp adapter together.
 
 ```kotlin
 dependencies {
     implementation(files("libs/kithara.aar"))
     implementation("net.java.dev.jna:jna:5.18.1@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation("androidx.annotation:annotation:1.9.1")
     implementation(files("libs/kithara-okhttp.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation(files("libs/kithara-media3.aar"))
-    implementation("androidx.media3:media3-common:1.9.4")
-    implementation("androidx.media3:media3-session:1.9.4")
 }
 ```
-
-Core `kithara.aar` carries zero Media3 deps.
 
 ## Quick Start
 
@@ -75,8 +103,7 @@ val cached = KitharaPlayer(config = KitharaPlayer.Config(store = store))
 
 ## Demo App
 
-[`example`](example) runs with `just platform android run`. Contracts:
-[wiki](https://github.com/zvuk/kithara/wiki/kithara-android).
+Run [`example`](example) with `just platform android run`.
 
 ## License
 
