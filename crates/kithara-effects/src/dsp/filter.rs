@@ -68,7 +68,7 @@ pub(crate) struct Section<T: StatefulSample, const N: usize> {
     coefficients: [T::History; 3],
     mix: [T::History; 4],
     quiet: u8,
-    floor: f64,
+    pub(crate) floor: f64,
 }
 
 impl<T: StatefulSample, const N: usize> Section<T, N> {
@@ -100,7 +100,9 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         self.coefficients = [a, g * a, g * (g * a)].map(gain);
         let first = band.clamp(-8.0, 8.0);
         self.mix = [direct, first, low, band - first].map(gain);
-        self.floor = super::residual::<T>(1e-9, (2.0 / g).clamp(2.0, 4096.0));
+        // Rounded integrators can stall near DC or alternate near Nyquist.
+        let units = (1.0 + k.max(k.recip())) * (g + g.recip());
+        self.floor = super::residual::<T>(1e-9, units.min(16_384.0));
     }
 
     pub(crate) fn reset(&mut self) {
@@ -124,6 +126,7 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
             return Ok(samples);
         }
         let [a, b, c] = self.coefficients;
+        let previous = self.state;
         let (one, neg, two) = (T::coefficient(1.0)?, T::coefficient(-1.0)?, T::coefficient(2.0)?);
         for (x, state) in samples.iter_mut().zip(&mut self.state) {
             let [s1, s2] = *state;
@@ -136,7 +139,9 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
             ];
             *x = T::weighted(&[*x, band, low, band], &self.mix)?;
         }
-        if silent && samples.iter().all(|x| x.to_f64().is_some_and(|x| x.abs() <= self.floor)) {
+        let mut tail = self.state.iter().flatten().chain(&samples);
+        let quiet = |x: &T::History| x.to_f64().is_some_and(|x| x.abs() <= self.floor);
+        if silent && (previous == self.state || tail.all(quiet)) {
             self.quiet += 1;
             if self.is_reset() {
                 self.reset();

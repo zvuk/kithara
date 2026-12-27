@@ -120,10 +120,14 @@ where
                 *sample = T::lerp(old, *sample, step / length)?;
             }
         }
-        let [left, right] = self.filter.frame(wet)?;
-        let write = if T::coefficient_value(self.gains[1]) == 0.0 {
+        let filtered = self.filter.frame(wet);
+        let write = if self.gains[1] == T::ZERO {
+            if filtered.is_err() {
+                self.filter.reset();
+            }
             dry
         } else {
+            let [left, right] = filtered?;
             [
                 T::weighted(&[dry[0], left], &self.gains)?,
                 T::weighted(&[dry[1], right], &self.gains)?,
@@ -131,8 +135,9 @@ where
         };
         self.ring.write(write);
         self.advance(1);
+        let floor = self.floor.max(self.filter.floor);
         let loud = dry.iter().any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
-            || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > self.floor));
+            || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
         self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
         self.retire();
         Ok(wet)
