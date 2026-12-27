@@ -1337,7 +1337,10 @@ async fn stopped_raw_mark_stays_raw_while_pause_and_resume_publish_media_positio
                 None
             );
             assert_eq!(track.segment.id, sought, "Play preserves the admitted seek");
-            assert_eq!(track.mark, Some(old_mark));
+            let snapshot = track.snapshot();
+            assert_eq!(snapshot.segment, sought);
+            assert_eq!(snapshot.mark, None);
+            assert_eq!(snapshot.consumed_epoch, None);
             seek
         });
         inbox.drain();

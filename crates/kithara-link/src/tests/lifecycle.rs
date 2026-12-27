@@ -255,6 +255,28 @@ fn arming_an_absent_member_is_rejected() {
 }
 
 #[kithara::test]
+fn a_replacement_hides_the_old_start_before_its_stale_receipt() {
+    let (mut deck, _, mut rig, _) = silent();
+    let mut play = |frame| {
+        let at = When::At(SessionFrame::new(frame));
+        rig.run(|out| deck.apply(TrackCommand::Play { at }, out))
+            .expect("admitted play")
+            .expect("scheduled start")
+    };
+    let old = play(96_000);
+    let next = play(192_000);
+    assert_ne!(old, next);
+    assert_scheduled(&deck, SessionFrame::new(192_000));
+    assert!(matches!(
+        rig.settle(&mut deck, old, &Outcome::Rejected(Rejection::Stale)),
+        Settled::Rejected { seq, .. } if seq == old
+    ));
+    assert_scheduled(&deck, SessionFrame::new(192_000));
+    rig.apply(&mut deck, next, 192_000);
+    assert_scheduled(&deck, SessionFrame::new(192_000));
+}
+
+#[kithara::test]
 #[case::rejected(false)]
 #[case::applied(true)]
 fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied: bool) {
@@ -275,6 +297,23 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         })
         .expect("first entry")
         .expect("start");
+    assert_eq!(
+        control.commands(),
+        [(first, Command::Play(When::At(SessionFrame::new(96_000))))]
+    );
+    assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
+    assert!(
+        matches!(rig.apply(&mut deck, first, 96_000), Settled::Applied { seq, at } if seq == first && at == SessionFrame::new(96_000))
+    );
+    assert_eq!(
+        deck.snapshot().as_ref().status,
+        TrackStatus::Playing {
+            since: SessionFrame::new(96_000)
+        }
+    );
+    sound(&control, &mut rig, 96_000, 0);
+    let accepted = |deck: &Deck| deck.snapshot().as_ref().sync.expect("linked").accepted;
+    assert_eq!(accepted(&deck), Some(initial));
     rig.revision = Some(replacement);
     let second = rig
         .run(|out| {
@@ -290,23 +329,8 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
     assert_ne!(first, second);
     assert_eq!(
         control.commands(),
-        [
-            (first, Command::Play(When::At(SessionFrame::new(96_000)))),
-            (second, Command::Play(When::At(SessionFrame::new(192_000))))
-        ]
+        [(second, Command::Play(When::At(SessionFrame::new(192_000))))]
     );
-    assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
-    assert!(
-        matches!(rig.apply(&mut deck, first, 96_000), Settled::Applied { seq, at } if seq == first && at == SessionFrame::new(96_000))
-    );
-    assert_eq!(
-        deck.snapshot().as_ref().status,
-        TrackStatus::Playing {
-            since: SessionFrame::new(96_000)
-        }
-    );
-    sound(&control, &mut rig, 96_000, 0);
-    let accepted = |deck: &Deck| deck.snapshot().as_ref().sync.expect("linked").accepted;
     assert_eq!(accepted(&deck), Some(initial));
     if !applied {
         assert!(matches!(
@@ -1074,7 +1098,7 @@ fn an_armed_member_keeps_its_arm_across_a_grid_replacement() {
     );
     control.clear();
     assert_track_unchanged(deck.snapshot().as_ref(), armed_snapshot.as_ref());
-    assert_eq!(deck.snapshot().sync, armed_snapshot.sync);
+    assert_scheduled(&deck, start);
     let revised = grid(24_000, 12, Some((4, 0)), 960_000);
     answer(&mut deck, &mut rig, revised.clone());
     let replacement = control.commands();
@@ -1100,11 +1124,7 @@ fn an_armed_member_keeps_its_arm_across_a_grid_replacement() {
     let reached = 130.0 / 120.0 - (10.0 / 120.0) * (-1.0_f64).exp();
     assert!((law.rate_at(240.0).expect("5ms rate") - reached).abs() < 1e-12);
     assert_track_unchanged(deck.snapshot().as_ref(), applied.as_ref());
-    assert_eq!(
-        deck.snapshot().sync,
-        applied.sync,
-        "grid refinement remains pending"
-    );
+    assert_scheduled(&deck, start);
     let Some(Slew::Corrects {
         curve: expected_curve,
         frames: frame_count,
@@ -1126,11 +1146,7 @@ fn an_armed_member_keeps_its_arm_across_a_grid_replacement() {
     assert!(remaining.get() > 0);
     rig.apply(&mut deck, replacement[0].0, i64::from(start));
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(
-        deck.snapshot().sync,
-        applied.sync,
-        "future grid Applied remains pending"
-    );
+    assert_scheduled(&deck, start);
     consume(
         &control,
         u32::try_from(i64::from(start)).expect("correction start"),

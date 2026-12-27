@@ -5401,6 +5401,7 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start(
         .expect("live scope")
         .expect("resume admission")
         .expect("actual resumed Start");
+    assert!(track.fade_starts_playback(Some(resumed)));
     assert_eq!(track.snapshot().pending_playing, Some(true));
     let mut receipts = rig.block(frame(128), 3.0);
     let stop = receipts
@@ -5475,6 +5476,7 @@ async fn a_hard_rejected_native_stop_leaves_the_next_playing_fade_ordinary() {
         .expect("live scope")
         .expect("fade admission")
         .expect("native Fade");
+    assert!(!track.fade_starts_playback(Some(faded)));
     let mut receipts = rig.block(frame(128), 0.0);
     let fade = receipts
         .iter()

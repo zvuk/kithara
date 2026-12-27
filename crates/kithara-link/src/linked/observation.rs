@@ -29,9 +29,27 @@ impl<P: Track> Linked<P> {
             self.entries
                 .retain(|entry| !matches!(entry.admission, EntryAdmission::Staged(_)));
         }
+        let snapshot = self.inner.snapshot();
+        let track = snapshot.as_ref();
+        if matches!(admission, EntryAdmission::Play(..))
+            && !matches!(
+                track.status,
+                TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+            )
+        {
+            for entry in self.entries.iter_mut().rev() {
+                if entry.segment == track.segment
+                    && let (EntryAdmission::Play(seq, _) | EntryAdmission::Sent(seq, _)) =
+                        entry.admission
+                {
+                    entry.admission = EntryAdmission::Replaced(seq);
+                    break;
+                }
+            }
+        }
         self.entries.push(Entry {
             program: Program::sent(out),
-            segment: self.inner.snapshot().as_ref().segment,
+            segment: track.segment,
             admission,
         });
     }
@@ -54,8 +72,12 @@ impl<P: Track> Linked<P> {
             Settled::Pending => return,
         };
         let index = self.entries.iter().position(|entry| {
-            matches!(entry.admission,
-                EntryAdmission::Sent(sent, _) | EntryAdmission::Play(sent, _) if sent == seq)
+            matches!(
+                entry.admission,
+                EntryAdmission::Sent(sent, _)
+                    | EntryAdmission::Play(sent, _)
+                    | EntryAdmission::Replaced(sent) if sent == seq
+            )
         });
         let Some(index) = index else {
             return;

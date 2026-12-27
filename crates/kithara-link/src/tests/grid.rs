@@ -254,12 +254,8 @@ fn a_reload_takes_the_item_grid_again() {
     assert_eq!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))), None);
     answer(&mut deck, &mut rig, grid(30_000, 0, None, 480_000));
     assert_eq!(control.commands().len(), 2);
-    assert_eq!(
-        deck.snapshot().sync,
-        SyncStatus::WaitingForGrid {
-            required: position(30_000)
-        }
-    );
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
+    assert_eq!(deck.snapshot().as_ref().sync.expect("linked").accepted, None);
 }
 
 #[kithara::test]

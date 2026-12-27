@@ -25,7 +25,7 @@ use super::{
     core::PlayerImpl,
     geometry::{RestatedLaw, curve_area, curve_speed},
     seat::Seat,
-    state::{EndPlan, Lane, LaneOperation, PlannedChange, Position, TrackStatus},
+    state::{EndPlan, Lane, LaneOperation, PlannedChange, PlaybackAction, Position, TrackStatus},
 };
 use crate::{Bound, PlayError, Player};
 
@@ -46,6 +46,15 @@ impl Track for PlayerImpl {
 
     fn attached(&self) -> bool {
         Self::attached(self)
+    }
+
+    fn fade_starts_playback(&self, seq: Option<Seq>) -> bool {
+        self.playback_commands.iter().any(|operation| {
+            operation.seq == seq
+                && operation.segment == self.segment.id
+                && !operation.obsolete
+                && operation.action == Some(PlaybackAction::Start)
+        })
     }
 
     fn cue(

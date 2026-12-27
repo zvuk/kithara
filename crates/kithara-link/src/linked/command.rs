@@ -88,10 +88,7 @@ impl<P: Track> Linked<P> {
         }
         if dir == FadeDir::In
             && let When::At(frame) = at
-            && !matches!(
-                self.inner.snapshot().as_ref().status,
-                TrackStatus::Playing { .. }
-            )
+            && self.inner.fade_starts_playback(sent)
         {
             let admission = sent.map_or(EntryAdmission::Staged(frame), |seq| {
                 EntryAdmission::Sent(seq, Some(frame))

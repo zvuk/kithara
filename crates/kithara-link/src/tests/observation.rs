@@ -1,5 +1,5 @@
 use kithara_command::When;
-use kithara_play::{Player, SyncObservation, TrackCommand};
+use kithara_play::{CrossfadeSettings, FadeDir, Player, SyncObservation, TrackCommand};
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
@@ -163,6 +163,36 @@ fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) 
     consume(&control, 96_096);
     tick(&mut deck, &mut rig);
     assert_eq!(observation(&deck).accepted, Some(second));
+    assert_eq!(observation(&deck).status, SyncStatus::On);
+}
+
+#[kithara::test]
+fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision() {
+    let (mut deck, control, mut rig, _) = sounding();
+    let stop = rig
+        .run(|out| deck.apply(TrackCommand::Pause { at: When::Next }, out))
+        .expect("pause")
+        .expect("stop");
+    let revision = (SessionEpoch::new(1), Sequence::new().next());
+    rig.revision = Some(revision);
+    let at = SessionFrame::new(128);
+    let fade = TrackCommand::Fade {
+        at: When::At(at),
+        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+        dir: FadeDir::In,
+    };
+    let start = rig
+        .run(|out| deck.apply(fade, out))
+        .expect("fade")
+        .expect("resume");
+    assert_scheduled(&deck, at);
+    rig.revision = None;
+    rig.apply(&mut deck, stop, 0);
+    rig.apply(&mut deck, start, 128);
+    assert_scheduled(&deck, at);
+    consume(&control, 128);
+    tick(&mut deck, &mut rig);
+    assert_eq!(observation(&deck).accepted, Some(revision));
     assert_eq!(observation(&deck).status, SyncStatus::On);
 }
 

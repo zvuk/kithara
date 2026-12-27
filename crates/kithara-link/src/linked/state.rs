@@ -240,6 +240,7 @@ pub(super) struct Entry {
 pub(super) enum EntryAdmission {
     Staged(SessionFrame),
     Play(Seq, SessionFrame),
+    Replaced(Seq),
     Sent(Seq, Option<SessionFrame>),
     Applied(SessionFrame),
 }

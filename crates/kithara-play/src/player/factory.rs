@@ -7,7 +7,7 @@ use kithara_sync::SpeedCurve;
 
 use super::{
     Player, PlayerConfig, PlayerImpl, Position, SeekBatch, Settled, TrackCommand, TrackSettings,
-    TrackSettingsChange, TrackSnapshot,
+    TrackSettingsChange, TrackSnapshot, TrackStatus,
 };
 use crate::PlayError;
 
@@ -58,6 +58,13 @@ pub trait Track:
 
     /// Binds a staged attachment to its shared batch or restores returned parts.
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>);
+
+    /// Whether the admitted fade starts playback. A staged batch has no sequence yet.
+    fn fade_starts_playback(&self, _seq: Option<Seq>) -> bool {
+        let snapshot = self.snapshot();
+        let track = snapshot.as_ref();
+        !matches!(track.status, TrackStatus::Playing { .. }) || track.pending_playing == Some(true)
+    }
 
     /// Whether the host's tempo, rather than this track's settings, drives its speed.
     fn follows_host(&self) -> bool {

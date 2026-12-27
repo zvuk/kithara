@@ -269,6 +269,12 @@ impl Player for ScriptedTrack {
             TrackCommand::Load { position, .. } => Command::Load(position),
             TrackCommand::Play { at } => Command::Play(at),
             TrackCommand::Pause { at } => Command::Pause(at),
+            TrackCommand::Fade { at, dir, .. }
+                if dir == kithara_play::FadeDir::In
+                    && self.snapshot().pending_playing == Some(false) =>
+            {
+                Command::Play(at)
+            }
             TrackCommand::Fade { at, .. } => Command::Fade(at),
             TrackCommand::Seek { to } => Command::Seek(to),
             TrackCommand::Jump { to, at } => Command::Jump(to, at),
@@ -489,7 +495,20 @@ impl Player for ScriptedTrack {
     }
 
     fn snapshot(&self) -> Self::Snapshot {
-        self.control.edit(|script| script.snapshot.clone())
+        self.control.edit(|script| {
+            let mut snapshot = script.snapshot.clone();
+            snapshot.pending_playing = script
+                .pending
+                .iter()
+                .rev()
+                .filter(|(_, _, current, _)| *current)
+                .find_map(|(_, commands, _, _)| match commands.as_slice() {
+                    [Command::Play(_)] => Some(true),
+                    [Command::Pause(_)] => Some(false),
+                    _ => None,
+                });
+            snapshot
+        })
     }
 
     fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {}

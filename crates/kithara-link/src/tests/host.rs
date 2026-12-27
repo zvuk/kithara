@@ -340,11 +340,10 @@ fn tempo_retargets_a_waiting_start_and_obsolete_receipts_do_not_start_it() {
             observation.snapshot.as_ref().status,
             kithara_play::TrackStatus::Loaded
         );
+        assert_eq!(observation.snapshot.sync, SyncStatus::Preparing);
         assert_eq!(
-            observation.snapshot.sync,
-            SyncStatus::WaitingForGrid {
-                required: position(0)
-            }
+            observation.snapshot.as_ref().sync.expect("linked").accepted,
+            None
         );
     });
     settle_deck(&mut host, id, commands[0].0, 0);

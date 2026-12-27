@@ -578,6 +578,7 @@ impl<P: Track> Track for Linked<P> {
 
     delegate::delegate! {
         to self.inner {
+            fn fade_starts_playback(&self, seq: Option<Seq>) -> bool;
             fn wants_output(&self) -> bool;
             fn projected(&self) -> TrackSettings;
             fn source_request(&self) -> Option<Seq>;
