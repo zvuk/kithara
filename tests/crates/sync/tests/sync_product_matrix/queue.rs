@@ -22,7 +22,7 @@ use kithara::{
 };
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
-    cochlea::phase::{Attack, Deck, Percussion, measure_phase},
+    cochlea::phase::{Attack, Deck, Percussion, measure_with_twin},
     offline::{
         OfflineHostRender,
         linked::{
@@ -1144,25 +1144,13 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
             *frame = [(time * 75.0 * std::f32::consts::TAU).cos() * (-90.0 * time).exp(); 2];
         }
     }
-    let measure = |incoming: &[[f32; 2]]| {
-        measure_phase(
-            RATE,
-            range.clone(),
-            &beats,
-            &[pcm.as_slice(), incoming].map(|samples| Deck {
-                profile: Percussion::Kick,
-                pcm: samples,
-                attacks: &attacks,
-            }),
-        )
+    let deck = Deck {
+        profile: Percussion::Kick,
+        pcm: &pcm,
+        attacks: &attacks,
     };
-    let aligned = measure(&pcm);
+    let [aligned, negative] = measure_with_twin(RATE, range, &beats, [deck; 2]);
     assert!(aligned.complete, "{aligned:?}");
-    let mut shifted = pcm.clone();
-    let delay = RATE as usize / 50;
-    shifted.rotate_right(delay);
-    shifted[..delay].fill([0.0; 2]);
-    let negative = measure(&shifted);
     assert!(aligned.discriminates_20ms(&negative), "{negative:?}");
     serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
 }
@@ -1222,7 +1210,7 @@ fn queue_phase(
         let start = usize::try_from(range.start).expect("overlap start");
         let end = usize::try_from(range.end).expect("overlap end");
         let master = &data.pcm.as_chunks::<2>().0[start..end];
-        let mut stems = [0, 1].map(|i| {
+        let stems = [0, 1].map(|i| {
             let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
             master
                 .iter()
@@ -1230,24 +1218,16 @@ fn queue_phase(
                 .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
                 .collect::<Vec<_>>()
         });
-        let measure = |pcm: &[Vec<[f32; 2]>; 2]| {
-            measure_phase(
-                RATE,
-                range.clone(),
-                &beats,
-                &[0, 1].map(|i| Deck {
-                    profile: inputs[i].map_or(Percussion::Kick, |n| n.profile),
-                    pcm: &pcm[i],
-                    attacks: &mapped[i],
-                }),
-            )
-        };
-        let observed = measure(&stems);
-        let shift = RATE as usize / 50;
-        let len = stems[1].len();
-        stems[1].rotate_right(shift.min(len));
-        stems[1][..shift.min(len)].fill([0.0; 2]);
-        let shifted = measure(&stems);
+        let [observed, shifted] = measure_with_twin(
+            RATE,
+            range,
+            &beats,
+            [0, 1].map(|i| Deck {
+                profile: inputs[i].map_or(Percussion::Kick, |n| n.profile),
+                pcm: &stems[i],
+                attacks: &mapped[i],
+            }),
+        );
         let discriminated = observed.discriminates_20ms(&shifted);
         if !notes.is_empty() && !discriminated {
             failures.push(format!(

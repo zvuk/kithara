@@ -15,6 +15,7 @@ pub struct Attack {
     pub host: i64,
 }
 
+#[derive(Clone, Copy)]
 pub struct Deck<'a> {
     pub profile: Percussion,
     pub pcm: &'a [[f32; 2]],
@@ -261,14 +262,14 @@ fn low_pass(input: &[f64], width: usize) -> Vec<f64> {
     band
 }
 
-fn predictor(samples: &[f64]) -> Option<(f64, f64)> {
+fn predictor(samples: &[f64], lag: usize) -> Option<(f64, f64)> {
     let (mut aa, mut ab, mut bb, mut ax, mut bx) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for w in samples.windows(3) {
-        aa += w[1] * w[1];
-        ab += w[1] * w[2];
-        bb += w[2] * w[2];
-        ax += w[1] * w[0];
-        bx += w[2] * w[0];
+    for w in samples.windows(2 * lag + 1) {
+        aa += w[lag] * w[lag];
+        ab += w[lag] * w[2 * lag];
+        bb += w[2 * lag] * w[2 * lag];
+        ax += w[lag] * w[0];
+        bx += w[2 * lag] * w[0];
     }
     let det = aa * bb - ab * ab;
     if det <= f64::EPSILON * aa * bb {
@@ -280,7 +281,7 @@ fn predictor(samples: &[f64]) -> Option<(f64, f64)> {
 }
 
 fn bass_predictor(samples: &[f64], rate: u32) -> Option<(f64, f64)> {
-    let (a, b) = predictor(samples)?;
+    let (a, b) = predictor(samples, 1)?;
     let limit = (std::f64::consts::TAU * 250.0 / f64::from(rate)).cos();
     (limit..=1.0)
         .contains(&(a / (2.0 * (-b).sqrt())))
@@ -301,31 +302,48 @@ fn response_change(
     })
 }
 
-fn carrier_prefix(samples: &[f64], rate: u32, step: usize, kernel: &[f64]) -> usize {
-    let span = step / 2;
+fn carrier_prefix(samples: &[f64], rate: u32, cutoff: f64, kernel: &[f64]) -> usize {
+    let span = rate as usize / 2000;
     let Some(flank) = samples.get(..span) else {
         return 0;
     };
-    let Some((a, b)) = predictor(flank) else {
-        return 0;
-    };
-    let cutoff = (std::f64::consts::TAU * 250.0 / f64::from(rate)).cos();
-    if !(0.0..=1.0).contains(&(-1.0 / b)) || a / (2.0 * (-b).sqrt()) >= cutoff {
-        return 0;
-    }
     let tolerance = power(flank) * f64::from(f32::EPSILON);
-    let mismatch = |w: &[f64]| (w[0] - a * w[1] - b * w[2]).powi(2) > tolerance;
-    if flank.windows(3).any(mismatch) {
-        return 0;
-    }
-    let residual = |w: &[f64]| w[0] - a * w[1] - b * w[2];
-    for start in (span - 2..samples.len() - 2).step_by(kernel.len()) {
-        let errors = samples[start..].windows(3).map(residual);
-        if let Some(i) = response_change(errors, kernel, tolerance) {
-            return start + i + 2;
+    for lag in 1..=span / 6 {
+        let Some((mut a, mut b)) = predictor(flank, lag) else {
+            continue;
+        };
+        if b > -1.0 {
+            let mut cross = 0.0;
+            let mut energy = 0.0;
+            for w in flank.windows(2 * lag + 1) {
+                cross += w[lag] * (w[0] + w[2 * lag]);
+                energy += w[lag].powi(2);
+            }
+            a = cross / energy;
+            b = -1.0;
         }
+        let limit = (std::f64::consts::TAU * cutoff * lag as f64 / f64::from(rate)).cos();
+        let cosine = a / (2.0 * (-b).sqrt());
+        if !(-1.0..limit).contains(&cosine) {
+            continue;
+        }
+        let order = 2 * lag;
+        let residual = |w: &[f64]| w[0] - a * w[lag] - b * w[order];
+        if flank
+            .windows(order + 1)
+            .any(|w| residual(w).powi(2) > tolerance)
+        {
+            continue;
+        }
+        for start in (span - order..samples.len() - order).step_by(kernel.len()) {
+            let errors = samples[start..].windows(order + 1).map(residual);
+            if let Some(i) = response_change(errors, kernel, tolerance) {
+                return start + i + order;
+            }
+        }
+        return samples.len();
     }
-    samples.len()
+    0
 }
 
 fn power(samples: &[f64]) -> f64 {
@@ -333,7 +351,7 @@ fn power(samples: &[f64]) -> f64 {
 }
 
 fn bass_boundaries(samples: &[f64], rate: u32, step: usize, kernel: &[f64]) -> Vec<usize> {
-    let mut cuts = vec![carrier_prefix(samples, rate, step, kernel)];
+    let mut cuts = vec![carrier_prefix(samples, rate, 250.0, kernel)];
     let cell = step / 4;
     for q in (0..samples.len().saturating_sub(2 * cell)).step_by(cell) {
         let flank = &samples[q..q + 2 * cell];
@@ -414,7 +432,7 @@ fn kick_edges(pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
                 edges.push(at);
                 break;
             }
-            if signal.len() < 3 * step {
+            if signal.len() + 1 < 3 * step {
                 continue;
             }
             let band = low_pass(signal, width);
@@ -428,10 +446,14 @@ fn kick_edges(pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
             if let Some((a, b)) = bass_predictor(&signal[..step], rate)
                 && (a * signal[0] + b * signal[1]).abs() < bass.sqrt() * 0.001
                 && pair[0] == 0
+                && at > 0
+                && mono(pcm[at - 1]) == 0.0
             {
-                at = at.saturating_sub(1);
+                at -= 1;
             }
-            edges.push(at);
+            if start + pair[1] - at >= 3 * step {
+                edges.push(at);
+            }
         }
         samples.clear();
     }
@@ -525,7 +547,12 @@ fn backbeat_edges(deck: &Deck<'_>, rate: u32) -> Vec<usize> {
             else {
                 continue;
             };
-            if accepted.is_some_and(|(last, _)| at < last + 7 * step) {
+            let prefix: Vec<_> = deck.pcm[at..end.min(at + 7 * step)]
+                .iter()
+                .map(|&frame| f64::from(mono(frame)))
+                .collect();
+            let at = at + carrier_prefix(&prefix, rate, 4000.0, &[1.0]);
+            if at == end || accepted.is_some_and(|(last, _)| at < last + 7 * step) {
                 continue;
             }
 
@@ -722,15 +749,46 @@ pub fn measure_phase(
     decks: &[Deck<'_>; 2],
 ) -> PhaseReport {
     assert!(matches!(rate, 44_100 | 48_000));
+    let outgoing = analyze(&decks[0], rate, frames.start);
+    report(rate, frames, beats, decks, &outgoing)
+}
+
+#[must_use]
+pub fn measure_with_twin(
+    rate: u32,
+    frames: Range<i64>,
+    beats: &[i64],
+    decks: [Deck<'_>; 2],
+) -> [PhaseReport; 2] {
+    assert!(matches!(rate, 44_100 | 48_000));
+    let outgoing = analyze(&decks[0], rate, frames.start);
+    let incoming = decks[1].pcm;
+    let delay = (rate as usize / 50).min(incoming.len());
+    let mut shifted = vec![[0.0; 2]; incoming.len()];
+    shifted[delay..].copy_from_slice(&incoming[..incoming.len() - delay]);
+    [incoming, &shifted].map(|pcm| {
+        let pair = [decks[0], Deck { pcm, ..decks[1] }];
+        report(rate, frames.clone(), beats, &pair, &outgoing)
+    })
+}
+
+fn report(
+    rate: u32,
+    frames: Range<i64>,
+    beats: &[i64],
+    decks: &[Deck<'_>; 2],
+    outgoing: &Evidence,
+) -> PhaseReport {
     let context = decks.iter().all(|d| {
         d.pcm.len() as i64 == frames.end - frames.start
             && d.pcm.iter().all(|[l, r]| l.is_finite() && r.is_finite())
     }) && beats.windows(2).all(|pair| pair[0] < pair[1]);
-    let edges = decks.each_ref().map(|d| analyze(d, rate, frames.start));
+    let incoming = analyze(&decks[1], rate, frames.start);
+    let edges = [outgoing, &incoming];
     let mut windows = Vec::new();
     let coverage = coverage(&frames, beats);
     for (range, complete_bars) in coverage {
-        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate));
+        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, edges[i], rate));
         let mut mutual = Vec::new();
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
             if let Some((_, y)) = sides[1]
@@ -801,5 +859,78 @@ impl PhaseReport {
                             .zip(after)
                             .all(|(a, b)| (b - a).abs_diff(delay) <= tolerance)
                 })
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use std::f32::consts::TAU;
+
+    use kithara_test_utils::kithara;
+
+    use super::{Deck, Percussion, analyze};
+
+    fn observed(profile: Percussion, pcm: &[[f32; 2]]) -> Vec<i64> {
+        let deck = Deck {
+            profile,
+            pcm,
+            attacks: &[],
+        };
+        analyze(&deck, 48_000, 0)
+            .edges
+            .into_iter()
+            .map(|(_, at)| at)
+            .collect()
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_two_tone_kick() {
+        let mut pcm = vec![[0.0; 2]; 4096];
+        let carrier = [0.8, 0.0, -0.4, 0.0, -0.4, 0.0];
+        for (i, frame) in pcm[348..384 + 1920].iter_mut().enumerate() {
+            *frame = [carrier[i % carrier.len()]; 2];
+        }
+        for (i, frame) in pcm[384..384 + 1920].iter_mut().enumerate() {
+            let time = i as f32 / 48_000.0;
+            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
+        }
+        assert_eq!(observed(Percussion::Kick, &pcm), [384]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(Percussion::Kick, &pcm), [1344]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_contiguous_backbeat() {
+        let mut pcm = vec![[0.0; 2]; 2048];
+        for (i, frame) in pcm[348..372].iter_mut().enumerate() {
+            *frame = [0.32 * (TAU * i as f32 / 3.0).cos(); 2];
+        }
+        for (i, frame) in pcm[372..540].iter_mut().enumerate() {
+            let phase = TAU * i as f32 / 48.0;
+            *frame = [0.25 * (phase.cos() + (3.0 * phase).cos()); 2];
+        }
+        assert_eq!(observed(Percussion::Backbeat, &pcm), [372]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(Percussion::Backbeat, &pcm), [1332]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_minimum_sine_double_tempo() {
+        let mut pcm = vec![[0.0; 2]; 96_000];
+        for at in [24_000, 48_000, 72_000] {
+            for (i, frame) in pcm[at..at + 144].iter_mut().enumerate() {
+                let time = i as f32 / 48_000.0;
+                let phase = TAU * 75.0 * time;
+                let sample = if at == 48_000 {
+                    phase.sin()
+                } else {
+                    phase.cos()
+                };
+                *frame = [0.25 * sample * (-90.0 * time).exp(); 2];
+            }
+        }
+        assert_eq!(observed(Percussion::Kick, &pcm), [24_000, 48_000, 72_000]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(Percussion::Kick, &pcm), [24_960, 48_960, 72_960]);
     }
 }
