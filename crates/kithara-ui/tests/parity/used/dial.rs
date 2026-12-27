@@ -48,7 +48,6 @@ const TURN: Act = Travel(0.0, 14.0);
 const DIAL: &str = "demo/dial";
 pub(super) const MASTER: &str = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
 const TAB: &str = "demo/tab";
-
 pub(super) const MODULES: [&str; 2] = ["page", "app-bar"];
 const DOWN: Act = Act::Key(Key::ArrowDown, Named::ArrowDown, Code::ArrowDown);
 const KEYS: &[Act] = &[
@@ -827,14 +826,19 @@ fn resize_reveals_modal_content() {
 }
 
 #[kithara::test]
-#[case::popover(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: {entry})])"#)]
-#[case::placed(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Placed(id: "p", at: (8.0,12.0), child: {entry})])"#)]
-fn draws_numeric_draft(#[case] root: &str) {
+#[case::popover(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: {entry})])"#, f32::INFINITY)]
+#[case::placed(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Placed(id: "p", at: (8.0,12.0), child: {entry})])"#, f32::INFINITY)]
+#[case::scroll(&format!(r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Scroll(id: "list", size: (w: Fill, h: Fixed(20.0)), child: {}), {SHIELD}])"#, ENTRY.replacen("h: Fill", "h: Fixed(48.0)", 1)), 20.0)]
+fn draws_numeric_draft(#[case] root: &str, #[case] bottom: f32) {
     let entry = ENTRY.replace("w: Fill, h: Fill", "w: Fixed(80.0), h: Fixed(36.0)");
     let doc = documents("page", &root.replace("{entry}", &entry));
-    let at = retained(&doc, Desk::at(0.5), "demo/field", &[], |_, at| at);
+    let mut at = retained(&doc, Desk::at(0.5), "demo/field", &[], |_, at| at);
+    at.y = at.y.min(bottom / 2.0);
     let ink = |h: &mut Immediate<'_, Desk>| -> usize {
-        h.draw().layers().iter().map(|l| l.primitives.len()).sum()
+        let draw = h.draw();
+        let layers = draw.layers().iter();
+        let visible = layers.filter(|l| l.bounds.y + l.bounds.height <= bottom);
+        visible.map(|l| l.primitives.len()).sum()
     };
     let closed = immediate(&doc, Desk::at(0.5), at, &[], ink);
     immediate(&doc, Desk::at(0.5), at, &DRAFT, |host| {
@@ -870,6 +874,8 @@ fn nested_step(#[case] doc: MemResolver) {
 #[case::stage_scroll(documents("page", r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Spacer(id: "back", size: Some((w: Fill, h: Fill))), Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Pressable(id: "upper", press: Command(id: "fixture.show0"), child: Spacer(id: "top", size: Some((w: Fill, h: Fixed(80.0))))), Pressable(id: "lower", press: Command(id: "fixture.show1"), child: Spacer(id: "bottom", size: Some((w: Fill, h: Fixed(80.0)))))])]))])"#), "demo/top", &[Wheel, Travel(0.0, 0.5), Press, Release, Travel(0.0, -1.0), Press, Release], &[trigger("fixture.show0"), trigger("fixture.show1")])]
 #[case::disabled_scroll(documents("page", &format!(r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Column(gap: 0.0, pad: 0.0, children: [{FRONT}, {SHIELD}])]))])"#)), "demo/front", &[Wheel, Travel(0.0, 6.0), Press, Release], &[trigger("fixture.show1")])]
 #[case::captured_disabled(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: {FRONT})"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
+#[case::captured_background(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: Row(size: (w: Fixed(26.0), h: Fixed(26.0)), background: BgFooter, children: []))"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
+#[case::painted_group(stage(&format!(r#"{SMALL}, Column(size: (w: Fill, h: Fill), background: BgFooter, children: [])"#)), DIAL, &[Wheel, Press, TURN, Release, END], &[])]
 #[case::captured_pressable(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: {SHIELD})"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
 #[case::disabled_wheel(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Wheel], &[])]
 #[case::disabled_pointer(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Press, TURN, Release, END], &[])]

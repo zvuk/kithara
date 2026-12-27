@@ -518,7 +518,10 @@ impl ControlSpec {
     }
 
     pub(crate) const fn owns_gesture(&self) -> bool {
-        matches!(self, Self::PresetSelector | Self::Range)
+        matches!(
+            self,
+            Self::PresetSelector | Self::Range | Self::Custom { .. }
+        )
     }
 
     /// Whether the control needs a new frame without endpoint changes or input.

@@ -205,7 +205,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             tree,
             layout,
             renderer,
-            viewport,
+            &layout.bounds().intersection(viewport).unwrap_or_default(),
             translation,
         )
     }

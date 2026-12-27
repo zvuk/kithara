@@ -176,6 +176,7 @@ pub(super) enum HostedLayout {
     Group {
         sized: bool,
         surfaced: Option<String>,
+        painted: bool,
         framed: bool,
         children: Vec<Self>,
     },
@@ -216,6 +217,8 @@ impl HostedLayout {
             ExpandedNode::Row {
                 size,
                 surface,
+                background,
+                background_alpha,
                 frame,
                 children,
                 ..
@@ -223,12 +226,15 @@ impl HostedLayout {
             | ExpandedNode::Column {
                 size,
                 surface,
+                background,
+                background_alpha,
                 frame,
                 children,
                 ..
             } => Self::Group {
                 sized: size.is_some(),
                 surfaced: surface.as_ref().map(|s| ctx.ui.resolve(s.path).to_owned()),
+                painted: background.is_some() && background_alpha.unwrap_or(1.0) > 0.0,
                 framed: frame.is_some(),
                 children: children
                     .iter()
@@ -520,6 +526,7 @@ impl HostedLayout {
     ) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
         append_targets(self, layout, cursor, engine, &mut targets, &mut |_| {});
+        targets.retain(|t| !t.native || t.hit.over());
         if let Some(engine) = engine {
             self.append_open_picker_targets(engine, cursor, &mut targets);
         }
@@ -587,10 +594,12 @@ fn append_targets<'a>(
         HostedLayout::Group {
             sized,
             surfaced,
+            painted,
             framed,
             children,
         } => {
-            targets.extend(native(surfaced.as_deref(), layout.bounds(), cursor));
+            let path = surfaced.as_deref().or_else(|| painted.then_some(""));
+            targets.extend(native(path, layout.bounds(), cursor));
             let Some(layout) = group_children(layout, *sized, *framed) else {
                 return;
             };

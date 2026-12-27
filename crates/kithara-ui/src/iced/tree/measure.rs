@@ -458,11 +458,11 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         let state = tree.state.downcast_ref::<State>();
         if state.surface.as_ref().is_some_and(|(_, s)| s.editing()) {
             let surface = &mut tree.state.downcast_mut::<State>().surface.as_mut()?.1;
-            return Some(
-                self.wheel
-                    .as_ref()?
-                    .editor(surface, layout.bounds() + translation),
-            );
+            return Some(self.wheel.as_ref()?.editor(
+                surface,
+                layout.bounds() + translation,
+                *viewport + translation,
+            ));
         }
         let floating: Vec<_> = self
             .shown_mut(tree, layout)

@@ -807,11 +807,11 @@ fn a_cell_comes_back_when_the_room_grows_to_reach_it() {
     );
 }
 
-fn stashed_branches(width: u32) -> Vec<bool> {
-    const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
+const ADAPTIVE_BLOCK: &str = r#"Adaptive(id: "block", measure: Width, size: (w: Fill, h: Fill),
     base: Spacer(id: "narrow", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
     steps: [(from: 200.0, node: Spacer(id: "wide", size: Some((w: Fixed(40.0), h: Fixed(20.0)))))])"#;
 
+fn stashed_branches(width: u32) -> Vec<bool> {
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("adaptive-block", ADAPTIVE_BLOCK, &registry);
@@ -868,6 +868,11 @@ fn a_rebuilt_host_keeps_only_the_current_trees_paths() {
     }
 }
 
+const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
+    gap: 0.0, pad: 0.0, children: [
+        Reveal(from: 200.0, child: WindowControls(id: "controls")),
+    ])"#;
+
 fn composes_a_picture<Action>(root: &mut MasonryRoot<Action>) -> bool
 where
     Action: std::fmt::Debug + Send + 'static,
@@ -880,11 +885,6 @@ where
 }
 
 fn controls_draw(width: u32, resizes: &[u32]) -> Vec<bool> {
-    const REVEALING_CONTROLS: &str = r#"Row(id: "bar", measure: Width, size: (w: Fill, h: Fill),
-    gap: 0.0, pad: 0.0, children: [
-        Reveal(from: 200.0, child: WindowControls(id: "controls")),
-    ])"#;
-
     let registry = fixture_registry();
     let reads = FixtureReads;
     let ui = fixture_ui("revealing-controls", REVEALING_CONTROLS, &registry);
@@ -1021,15 +1021,13 @@ fn wheel_actions_round_trip_through_the_public_custom_contract() {
 }
 
 #[kithara::test]
-fn a_press_reaches_the_extension_the_document_named_by_kind() {
-    let registry = fixture_registry();
-    let ui = fixture_ui(
-        "custom-kind-fixture",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-            Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0)))),
-        ])"#,
-        &registry,
-    );
+#[case::row(r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, 50.0)]
+#[case::stage(r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [Button(id: "back", label: "Back", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1")), Custom(id: "custom", kind: "press-extension", size: Some((w: Fixed(40.0), h: Fixed(40.0))))])"#, 10.0)]
+fn a_press_reaches_the_extension_the_document_named_by_kind(#[case] root: &str, #[case] y: f64) {
+    let mut registry = fixture_registry();
+    let trigger = EndpointDesc::new(ValueKind::Trigger);
+    registry.insert(EndpointCategory::Command, "fixture.show1", trigger);
+    let ui = fixture_ui("page", root, &registry);
     let reads = FixtureReads;
     let kinds = press_kinds();
     let frame = ctx(&ui, &reads).with_kinds(&kinds);
@@ -1037,7 +1035,7 @@ fn a_press_reaches_the_extension_the_document_named_by_kind() {
     let output = document::render(&ui.root, frame, host);
     let mut root = masonry_root(output, 200, 120);
 
-    root.handle_pointer_event(pointer_down(10.0, 50.0))
+    root.handle_pointer_event(pointer_down(10.0, y))
         .unwrap_or_else(|error| {
             panic!("a press on a registered extension must remain typed: {error}")
         });

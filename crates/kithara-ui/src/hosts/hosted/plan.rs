@@ -374,6 +374,10 @@ impl<S: HostedState> HostedControlPlan<S> {
         }
     }
 
+    pub(crate) fn native(path: &str) -> Self {
+        Self::Native { path: path.into() }
+    }
+
     pub(crate) fn path(&self) -> &str {
         match self {
             Self::Native { path }
@@ -422,9 +426,6 @@ impl<S: HostedState> HostedControlPlan<S> {
         let Resolving { ctx, skin } = cx;
         let skin = skin.at(path);
         match (spec, value) {
-            (spec, _) if spec.owns_gesture() => Some(Self::Native {
-                path: path.to_owned(),
-            }),
             (ControlSpec::Search, value) => {
                 let query = match value {
                     Some(ReadValue::Text(query)) => query,
@@ -566,7 +567,8 @@ impl<S: HostedState> HostedControlPlan<S> {
             (ControlSpec::Wave { style, zoom, .. }, _) => {
                 Some(wave_plan(path, *style, zoom.as_ref(), scope, ctx))
             }
-            _ => None,
+            (ControlSpec::Spacer, _) => None,
+            _ => Some(Self::native(path)),
         }
     }
 

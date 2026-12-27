@@ -339,14 +339,10 @@ where
         )
         .rounded(group.round(), self.skin.chrome.frame.radius);
         if let Some(surface) = group.surface() {
-            output.add_engine_control(
-                HostedControlPlan::Native {
-                    path: self.ctx.ui.resolve(surface.path).to_owned(),
-                },
-                true,
-            );
+            let path = self.ctx.ui.resolve(surface.path);
+            output.add_engine_control(HostedControlPlan::native(path), true);
             output.set_detent(Detent::new(
-                self.ctx.ui.resolve(surface.path).to_owned(),
+                path.to_owned(),
                 Rc::clone(&self.map_event),
                 surface
                     .entry
@@ -356,6 +352,8 @@ where
             if let Some(entry) = &surface.entry {
                 output.watch(entry);
             }
+        } else if background.is_some() && alpha > 0.0 {
+            output.add_engine_control(HostedControlPlan::native(""), true);
         }
         if let Some((flag, lit)) = lit {
             let faces = Faces { idle, lit };
@@ -632,6 +630,7 @@ where
         }
         self.state.tag_path(path, output.widget_id());
         if custom_installed {
+            output.add_engine_control(HostedControlPlan::native(path), false);
             return output;
         }
         if matches!(
@@ -660,6 +659,9 @@ where
             }
         );
         if let Some(plan) = plan {
+            if matches!(plan, HostedControlPlan::Native { .. }) && activates(spec) {
+                output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
+            }
             output.add_engine_control(plan, false);
             if rail && let Some(binding) = read {
                 output.require_bool(binding, missing);
@@ -667,8 +669,6 @@ where
             if owner == InputOwner::Leaf {
                 output.host_engine(Rc::clone(&self.map_event), self.skin);
             }
-        } else if !rail && activates(spec) {
-            output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
         }
         output
     }

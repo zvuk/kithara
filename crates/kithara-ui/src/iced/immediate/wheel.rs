@@ -9,8 +9,8 @@ use iced::{
         renderer,
     },
     event::Status,
-    mouse::{self, Cursor},
-    widget::canvas::{Action, Frame, Geometry, Program},
+    mouse::Cursor,
+    widget::canvas::{Action, Frame},
     window,
 };
 use kithara_platform::time::Instant;
@@ -33,27 +33,44 @@ struct Editor<'editor, 'skin> {
     wheel: &'editor WheelSurface<'skin>,
     state: &'editor mut SteppingSurface,
     bounds: Rectangle,
+    clip: Rectangle,
 }
 
 impl overlay::Overlay<Published, Theme, Renderer> for Editor<'_, '_> {
     fn draw(
         &self,
         renderer: &mut Renderer,
-        theme: &Theme,
+        _: &Theme,
         _: &renderer::Style,
         layout: Layout<'_>,
-        cursor: Cursor,
+        _: Cursor,
     ) {
-        let bounds = layout.bounds();
-        renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
-            for geometry in Program::draw(self.wheel, self.state, renderer, theme, bounds, cursor) {
-                renderer.draw_geometry(geometry);
-            }
+        let Some((_, skin)) = self.wheel.entry.as_ref() else {
+            return;
+        };
+        let bounds = self.bounds;
+        let mut frame = Frame::new(renderer, bounds.size());
+        let mut list = DrawListBuilder::default();
+        self.state.paint(
+            &mut list,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: bounds.width,
+                h: bounds.height,
+            },
+            skin,
+        );
+        crate::backends::replay_ordered(&list.finish(), &mut frame, skin.text_resources.as_ref());
+        renderer.with_layer(layout.bounds(), |renderer| {
+            renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                renderer.draw_geometry(finish(frame.into_geometry()));
+            });
         });
     }
 
     fn layout(&mut self, _: &Renderer, _: Size) -> Node {
-        Node::new(self.bounds.size()).move_to(self.bounds.position())
+        Node::new(self.clip.size()).move_to(self.clip.position())
     }
 
     fn update(
@@ -82,7 +99,7 @@ impl WheelSurface<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         let editing = state.editing();
-        if let Some(action) = Program::update(self, state, event, bounds, cursor) {
+        if let Some(action) = self.update(state, event, bounds, cursor) {
             let (message, redraw, status) = action.into_inner();
             if let Some(message) = message {
                 shell.publish(message);
@@ -102,52 +119,14 @@ impl WheelSurface<'_> {
         &'a self,
         state: &'a mut SteppingSurface,
         bounds: Rectangle,
+        viewport: Rectangle,
     ) -> Element<'a, Published, Theme, Renderer> {
         Element::new(Box::new(Editor {
             state,
             bounds,
             wheel: self,
+            clip: bounds.intersection(&viewport).unwrap_or_default(),
         }))
-    }
-}
-
-impl Program<Published> for WheelSurface<'_> {
-    type State = SteppingSurface;
-
-    fn draw(
-        &self,
-        state: &SteppingSurface,
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let Some((_, skin)) = self.entry.as_ref().filter(|_| state.editing()) else {
-            return Vec::new();
-        };
-        let mut frame = Frame::new(renderer, bounds.size());
-        let mut list = DrawListBuilder::default();
-        state.paint(
-            &mut list,
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: bounds.width,
-                h: bounds.height,
-            },
-            skin,
-        );
-        crate::backends::replay_ordered(&list.finish(), &mut frame, skin.text_resources.as_ref());
-        vec![finish(frame.into_geometry())]
-    }
-
-    fn mouse_interaction(
-        &self,
-        state: &SteppingSurface,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> mouse::Interaction {
-        state.cursor(&iced_interact::hit(bounds, cursor)).into()
     }
 
     fn update(
@@ -181,7 +160,7 @@ impl Program<Published> for WheelSurface<'_> {
 
 #[cfg(test)]
 mod tests {
-    use iced::{Point, mouse::ScrollDelta};
+    use iced::{Point, mouse};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -196,7 +175,7 @@ mod tests {
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(80.0, 38.0));
         let cursor = Cursor::Available(Point::new(40.0, 19.0));
         let detent = Event::Mouse(mouse::Event::WheelScrolled {
-            delta: ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
         });
 
         let action = surface
