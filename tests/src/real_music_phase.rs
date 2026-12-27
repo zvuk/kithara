@@ -68,6 +68,43 @@ fn mono([left, right]: [f32; 2]) -> f32 {
     (left + right) * 0.5
 }
 
+impl Percussion {
+    fn filter(self, rate: u32, signal: &mut [f64]) {
+        let (low, high, order) = match self {
+            Self::Kick => (35.0, 160.0, 4),
+            Self::Backbeat => (800.0, 4500.0, 14),
+        };
+        for _ in 0..2 {
+            butterworth(signal, low / f64::from(rate), 4, true);
+            butterworth(signal, high / f64::from(rate), order, false);
+            signal.reverse();
+        }
+    }
+}
+
+fn butterworth(signal: &mut [f64], cutoff: f64, order: usize, high_pass: bool) {
+    use std::f64::consts::PI;
+
+    let k = (PI * cutoff).tan();
+    let square = k * k;
+    for i in 0..order / 2 {
+        let damping = 2.0 * k * (PI * (i as f64 + 0.5) / order as f64).sin();
+        let scale = (1.0 + damping + square).recip();
+        let gain = if high_pass { scale } else { square * scale };
+        let middle = if high_pass { -2.0 } else { 2.0 };
+        let a = 2.0 * (square - 1.0) * scale;
+        let b = (1.0 - damping + square) * scale;
+        let (mut first, mut second) = (0.0, 0.0);
+        for x in signal.iter_mut() {
+            let input = gain * *x;
+            let output = input + first;
+            first = middle * input - a * output + second;
+            second = input - b * output;
+            *x = output;
+        }
+    }
+}
+
 fn bandpass(rate: u32, center: f32) -> impl FnMut(f32) -> f32 {
     let (sin, cos) = (std::f32::consts::TAU * center / rate as f32).sin_cos();
     let alpha = sin * 0.5;
@@ -83,9 +120,6 @@ fn bandpass(rate: u32, center: f32) -> impl FnMut(f32) -> f32 {
     }
 }
 
-const RATIO: f64 = 0.1;
-const CONTRAST: f64 = 1.5;
-
 impl Percussion {
     fn bands(self) -> &'static [f32] {
         match self {
@@ -95,431 +129,244 @@ impl Percussion {
     }
 }
 
-fn backbeat_present(block: &[f32], basis: &[[f32; 4]]) -> bool {
-    let n = block.len() as f32;
-    let energy = block.iter().map(|x| x * x).sum::<f32>();
-    let mut bins = [0.0; 4];
-    for (&sample, weights) in block.iter().zip(basis) {
-        for (bin, weight) in bins.iter_mut().zip(weights) {
-            *bin += sample * weight;
-        }
-    }
-    let body = bins[0].hypot(bins[1]);
-    let crack = bins[2].hypot(bins[3]);
-    4.0 * body.min(crack).powi(2) > 0.1 * n * energy
-}
-
-fn transient_band(pcm: &[[f32; 2]]) -> Vec<f32> {
-    let limit = pcm.len() + 4;
-    let mut band = vec![0.0; limit + 8];
-    let tail = pcm.last().copied().unwrap_or_default();
-    for (i, &frame) in pcm.iter().chain(std::iter::repeat_n(&tail, 4)).enumerate() {
-        let sample = mono(frame) / 256.0;
-        if sample != 0.0 {
-            let [a, b, c, d, e, f, g, h, j] = band[i..]
-                .first_chunk_mut::<9>()
-                .expect("padded filter span");
-            *a += sample;
-            *b += 8.0 * sample;
-            *c += 28.0 * sample;
-            *d += 56.0 * sample;
-            *e += 70.0 * sample;
-            *f += 56.0 * sample;
-            *g += 28.0 * sample;
-            *h += 8.0 * sample;
-            *j += sample;
-        }
-    }
-
-    band
-}
-
-struct Segment {
-    frames: Range<usize>,
-    noise: f64,
-}
-
-fn segments(pcm: &[[f32; 2]], step: usize) -> Vec<Segment> {
-    let energy = |[l, r]: [f32; 2]| (f64::from(l).powi(2) + f64::from(r).powi(2)) * 0.5;
-    let mut result = Vec::new();
-    let mut start = 0;
-    let mut noise = 0.0;
-    let mut previous = 0.0;
-    let mut current = 0.0;
-    let mut zeros = 0;
-    for (i, &frame) in pcm.iter().enumerate() {
-        let power = energy(frame);
-        zeros = if power == 0.0 { zeros + 1 } else { 0 };
-        current += power;
-        if i >= step {
-            let passed = energy(pcm[i - step]);
-            current -= passed;
-            previous += passed;
-        }
-        if i >= 2 * step {
-            previous -= energy(pcm[i - 2 * step]);
-        }
-        if zeros >= step {
-            current = 0.0;
-            if zeros >= 2 * step {
-                previous = 0.0;
-            }
-        }
-        if i + 1 < step
-            || (zeros < step
-                && (previous <= 0.0
-                    || current > RATIO * RATIO * previous
-                    || pcm
-                        .get(i + 1)
-                        .is_some_and(|&next| energy(next) < energy(pcm[i + 1 - step]))))
-        {
-            continue;
-        }
-        let end = i + 1 - step;
-        if end > start {
-            result.push(Segment {
-                frames: start..end,
-                noise,
-            });
-        }
-        start = i + 1;
-        noise = (current.max(0.0) / step as f64).sqrt();
-    }
-    if start < pcm.len() {
-        result.push(Segment {
-            frames: start..pcm.len(),
-            noise,
-        });
-    }
-    result
-}
-
-fn rms(block: &[f32]) -> f64 {
-    (block.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / block.len() as f64).sqrt()
-}
-
-fn attack_frame(
-    pcm: &[[f32; 2]],
-    crest: Range<usize>,
-    peak: f64,
-    noise: f64,
-    step: usize,
-) -> Option<usize> {
-    let level = |i: usize| f64::from(mono(pcm[i]).abs());
-    let rise = RATIO * (peak - noise);
-    let quiet = noise + rise / (step as f64).sqrt();
-    let high = noise + 2.0 * rise;
-    let last = crest.rev().find(|&i| level(i) >= high)?;
-    let mut first = last.saturating_sub(7 * step);
-    let mut run = 0;
-    for i in (first..last).rev() {
-        run = if level(i) <= quiet { run + 1 } else { 0 };
-        if run == 4 {
-            first = i + 4;
-            break;
-        }
-    }
-    let a = (first..=last).find(|&i| level(i) >= noise + rise)?;
-    let b = (a..=last).find(|&i| level(i) >= high)?;
-    let at = if a == b {
-        a
-    } else {
-        let lead = ((b - a) as f64 * (level(a) - noise) / (level(b) - level(a))).round() as usize;
-        let baseline = (first.saturating_sub(4)..first)
-            .rev()
-            .find(|&i| level(i) <= noise)
-            .unwrap_or_else(|| first.saturating_sub(1));
-        a.saturating_sub(lead).max(baseline)
-    };
-    let mut run = 0;
-    for i in a..(at + step).min(pcm.len()) {
-        run = if level(i) <= quiet { run + 1 } else { 0 };
-        if run == 4 {
-            return None;
-        }
-    }
-    Some(at)
-}
-
-fn low_pass(input: &[f64], width: usize) -> Vec<f64> {
-    let delay = 3 * (width - 1);
-    let mut band = vec![0.0; input.len() + 2 * delay];
-    band[..input.len()].copy_from_slice(input);
-    let mut work = vec![0.0; band.len()];
-    for _ in 0..6 {
-        let mut sum = 0.0;
-        for (i, &sample) in band.iter().enumerate() {
-            sum += sample;
-            if i >= width {
-                sum -= band[i - width];
-            }
-            work[i] = sum / width as f64;
-        }
-        std::mem::swap(&mut band, &mut work);
-    }
-    band.copy_within(delay..delay + input.len(), 0);
-    band.truncate(input.len());
-    band
-}
-
-fn power(samples: &[f64]) -> f64 {
-    samples.iter().map(|x| x * x).sum::<f64>() / samples.len() as f64
-}
-
-#[derive(Clone, Copy)]
-struct Projection {
-    outer: f64,
-    inner: f64,
-}
-
-impl Projection {
-    fn apply(self, w: &[f64]) -> f64 {
-        w[2] + self.outer * (w[0] + w[4] - 2.0 * w[2]) + self.inner * (w[1] + w[3] - 2.0 * w[2])
-    }
-
-    fn fit(samples: &[f64], energy: f64) -> Self {
-        let mut xx = 0.0;
-        let mut xy = 0.0;
-        let mut yy = 0.0;
-        let mut xc = 0.0;
-        let mut yc = 0.0;
-        for w in samples.windows(7) {
-            let detail = |i: usize| w[i] - 2.0 * w[i + 1] + w[i + 2];
-            let c = detail(2);
-            let x = detail(0) + detail(4) - 2.0 * c;
-            let y = detail(1) + detail(3) - 2.0 * c;
-            xx += x * x;
-            xy += x * y;
-            yy += y * y;
-            xc -= x * c;
-            yc -= y * c;
-        }
-        let ridge = (xx + yy) * 1e-8 + energy * 1e-13;
-        xx += ridge;
-        yy += ridge;
-        let det = xx * yy - xy * xy;
-        if det <= 0.0 {
-            return Self {
-                outer: 0.0,
-                inner: 0.0,
-            };
-        }
-        Self {
-            outer: (xc * yy - yc * xy) / det,
-            inner: (yc * xx - xc * xy) / det,
-        }
-    }
-}
-
-struct Trend {
-    level: f64,
-    slope: f64,
-    bend: f64,
-    variance: f64,
-}
-
-impl Trend {
-    fn at(&self, x: f64) -> f64 {
-        self.level + x * (self.slope + x * self.bend)
-    }
-
-    fn fit(block: &[f64]) -> Self {
-        let n = block.len() as f64;
-        let center = (n - 1.0) / 2.0;
-        let moment = (n * n - 1.0) / 12.0;
-        let (mut mean, mut slope, mut bend) = (0.0, 0.0, 0.0);
-        for (i, &v) in block.iter().enumerate() {
-            let x = i as f64 - center;
-            mean += v;
-            slope += v * x;
-            bend += v * (x * x - moment);
-        }
-        mean /= n;
-        slope /= n * moment;
-        bend /= n * (n * n - 1.0) * (n * n - 4.0) / 180.0;
-        let level = mean - slope * center + bend * (center * center - moment);
-        let slope = slope - 2.0 * center * bend;
-        let mut trend = Self {
-            level,
-            slope,
-            bend,
-            variance: 0.0,
-        };
-        trend.variance = block
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (v - trend.at(i as f64)).powi(2))
-            .sum::<f64>()
-            / n;
-        trend
-    }
-}
-
-fn detail([a, b, c, d]: [f64; 4]) -> f64 {
-    a - 3.0 * b + 3.0 * c - d
-}
-
-fn bass_boundaries(samples: &[f64], step: usize) -> Vec<usize> {
-    let cell = step / 4;
-    let mut cuts: Vec<usize> = Vec::new();
-    let mut band = [0.0; 24];
-    for q in (0..samples.len().saturating_sub(2 * cell + 4)).step_by(cell) {
-        let flank = &samples[q..q + 2 * cell + 4];
-        let energy = power(flank);
-        let filter = Projection::fit(flank, energy);
-        let values = &mut band[..2 * cell];
-        for (v, w) in values.iter_mut().zip(flank.windows(5)) {
-            *v = filter.apply(w);
-        }
-        let level = power(values);
-        if level <= 1e-6 * energy {
-            continue;
-        }
-        let trend = Trend::fit(values);
-        if trend.variance > RATIO * RATIO * level || trend.bend.abs() > energy.sqrt() * 0.001 {
-            continue;
-        }
-        let noise = (trend.variance * 16.0).max(level * 1e-7);
-        let background = values
-            .windows(4)
-            .map(|w| detail([w[0], w[1], w[2], w[3]]).powi(2))
-            .fold(noise, f64::max);
-        let boundary = (q.saturating_sub(cell)..q).rev().find(|&i| {
-            let value = |k| filter.apply(&samples[k..]);
-            detail([i, i + 1, i + 2, i + 3].map(value)).powi(2) > background * 4.0
-        });
-        let Some(at) = boundary.map(|i| i + 1).or_else(|| (q == 0).then_some(0)) else {
-            continue;
-        };
-        let origin = at as f64 - q as f64 - 2.0;
-        let onset = trend.at(origin) - trend.bend * (8.0 * filter.outer + 2.0 * filter.inner);
-        let slope = trend.slope + 2.0 * trend.bend * origin;
-        let at = if slope.abs() > noise.sqrt() && (onset / slope - 1.0).abs() < 0.5 {
-            at.saturating_sub(1)
-        } else {
-            at
-        };
-        if let Some(&last) = cuts.last() {
-            if at <= last || at + step > samples.len() {
-                continue;
-            }
-            if at - last < 3 * step {
-                if at - last >= step && level <= power(&samples[at - step..at]) {
-                    continue;
-                }
-                cuts.pop();
-            } else {
-                let valley = power(&samples[at - step..at]);
-                let prior = samples[last.max(at.saturating_sub(24 * step))..at]
-                    .chunks_exact(step)
-                    .map(power)
-                    .fold(0.0, f64::max);
-                let next = power(&samples[at..at + step]);
-                if 4.0 * valley > prior.min(next) {
-                    continue;
-                }
-            }
-        }
-        cuts.push(at);
-    }
-    cuts
-}
-
-fn kick_edges(pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
-    let step = rate as usize / 1000;
-    let width = (rate as usize + 300) / 600;
-    let delay = 3 * (width - 1);
-    let mut edges = Vec::new();
-    let mut samples = Vec::new();
-    let mut zeros = 0;
-    for i in 0..pcm.len() + 4 {
-        let x = if i < pcm.len() {
-            f64::from(mono(pcm[i]))
-        } else {
-            0.0
-        };
-        if x == 0.0 && samples.is_empty() {
-            continue;
-        }
-        samples.push(x);
-        zeros = if x == 0.0 { zeros + 1 } else { 0 };
-        if zeros < 4 {
-            continue;
-        }
-        let start = i + 1 - samples.len();
-        samples.truncate(samples.len() - 4);
-        if start + 7 * step > pcm.len() {
-            edges.push(start);
-            break;
-        }
-        if samples.len() + 1 < 3 * step {
-            samples.clear();
-            continue;
-        }
-        let mut cuts = bass_boundaries(&samples, step);
-        cuts.push(samples.len());
-        for pair in cuts.windows(2) {
-            let signal = &samples[pair[0]..pair[1]];
-            if signal.is_empty() {
-                continue;
-            }
-            let mut at = start + pair[0];
-            if at + 7 * step > pcm.len() {
-                edges.push(at);
-                break;
-            }
-            if signal.len() + 1 < 3 * step {
-                continue;
-            }
-            let band = low_pass(signal, width);
-            let margin = delay.min(signal.len() / 3);
-            let core = margin..signal.len() - margin;
-            let bass = power(&band[core.clone()]);
-            let leakage = if margin == delay { 1e-6 } else { 0.001 };
-            if bass <= power(&signal[core]) * leakage {
-                continue;
-            }
-            if pair[0] == 0 && at > 0 {
-                let trend = Trend::fit(&signal[..step / 4]);
-                if trend.slope.abs() > trend.variance.sqrt()
-                    && (trend.level / trend.slope - 1.0).abs() < 0.5
-                {
-                    at -= 1;
-                }
-            }
-            if start + pair[1] - at >= 3 * step {
-                edges.push(at);
-            }
-        }
-        samples.clear();
-    }
-    edges
-}
-
-fn corroborated(attack: &[f32], basis: &[[f32; 4]], noise: f64) -> Option<f64> {
-    let mut blocks = attack.chunks_exact(basis.len());
-    let first = blocks.next()?;
-    let second = blocks.next()?;
-    let third = blocks.next()?;
-    let present = |block| backbeat_present(block, basis);
-    let mut sustain = rms(third);
-    let mut supported = present(third);
-    for block in blocks {
-        sustain = sustain.max(rms(block));
-        supported |= present(block);
-    }
-    let valid = present(first) && present(second) && supported;
-    let a = rms(first);
-    let b = rms(second);
-    let peak = a.max(b).max(sustain);
-    let threshold = noise + RATIO * (peak - noise);
-    (valid && peak * peak > CONTRAST * noise * noise && a.min(b).min(sustain) >= threshold)
-        .then_some(peak)
-}
-
 struct Evidence {
     edges: Vec<(Option<i64>, i64)>,
     inverted: Vec<i64>,
+}
+
+fn power(signal: &[f64]) -> f64 {
+    signal.iter().map(|x| x * x).sum::<f64>() / signal.len() as f64
+}
+
+fn flux_regions(band: &[f64], step: usize, guard: usize) -> Vec<Range<usize>> {
+    let levels: Vec<_> = band.chunks(step).map(|w| (1e-20 + power(w)).ln()).collect();
+    let envelope: Vec<_> = (0..levels.len())
+        .map(|i| {
+            levels[i.saturating_sub(guard - 1)..=i]
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .collect();
+    let mut regions: Vec<Range<usize>> = Vec::new();
+    for (i, &level) in levels.iter().enumerate() {
+        let end = i.saturating_sub(guard);
+        let past = &envelope[end.saturating_sub(9)..end];
+        let mut history = [1e-20_f64.ln(); 9];
+        history[..past.len()].copy_from_slice(past);
+        history.sort_unstable_by(f64::total_cmp);
+        let flux = (level - history[4]).max(0.0);
+        if flux < 2.0_f64.ln() || i > 0 && level <= envelope[i - 1] {
+            continue;
+        }
+        let start = i.saturating_sub(guard) * step;
+        let stop = ((i + guard + 7) * step).min(band.len());
+        if let Some(last) = regions.last_mut()
+            && last.end >= start
+        {
+            last.end = stop;
+        } else {
+            regions.push(start..stop);
+        }
+    }
+    regions
+}
+
+const ORDER: usize = 12;
+
+struct Predictor {
+    coefficients: [f64; ORDER],
+}
+
+impl Predictor {
+    fn error(&self, block: &[f64]) -> f64 {
+        let predicted: f64 = self
+            .coefficients
+            .iter()
+            .zip(&block[1..])
+            .map(|(a, x)| a * x)
+            .sum();
+        (block[0] - predicted).abs()
+    }
+
+    fn fit(signal: &[f64], center: bool) -> Self {
+        let count = signal.len() - ORDER;
+        let mut means = [0.0; ORDER + 1];
+        if center {
+            for (m, window) in means.iter_mut().zip(signal.windows(count)) {
+                *m = window.iter().sum::<f64>() / count as f64;
+            }
+        }
+        let mut normal = [[0.0; ORDER + 1]; ORDER];
+        let dc = means[0];
+        let energy = signal.iter().map(|x| (x - dc).powi(2)).sum::<f64>();
+        let means = means.map(|x| x - dc);
+        let sample = |i: usize| signal[i] - dc;
+        for lag in 0..=ORDER {
+            let mut product: f64 = (0..count).map(|i| sample(i) * sample(i + lag)).sum();
+            for i in 0..=ORDER - lag {
+                let j = i + lag;
+                let covariance = product - count as f64 * means[i] * means[j];
+                if j > 0 {
+                    normal[j - 1][i] = covariance;
+                }
+                if i > 0 {
+                    normal[i - 1][j] = covariance;
+                }
+                if j < ORDER {
+                    product += sample(i + count) * sample(j + count) - sample(i) * sample(j);
+                }
+            }
+        }
+        let ridge = 1e-12 * energy + 1e-25;
+        for (i, row) in normal.iter_mut().enumerate() {
+            row[i + 1] += ridge;
+        }
+        for i in 0..ORDER {
+            let divisor = normal[i][i + 1];
+            for v in &mut normal[i] {
+                *v /= divisor;
+            }
+            let pivot = normal[i];
+            for (j, row) in normal.iter_mut().enumerate() {
+                if j != i {
+                    let factor = row[i + 1];
+                    for (v, p) in row.iter_mut().zip(pivot) {
+                        *v -= factor * p;
+                    }
+                }
+            }
+        }
+        Self {
+            coefficients: normal.map(|row| row[0]),
+        }
+    }
+
+    fn inverse_spectrum(&self, rate: u32, hz: u32) -> f64 {
+        let phase = std::f64::consts::TAU * f64::from(hz) / f64::from(rate);
+        let (sin, cos) = phase.sin_cos();
+        let (mut re, mut im) = (0.0, 0.0);
+        for &a in self.coefficients.iter().rev() {
+            (re, im) = ((re + a) * cos - im * sin, (re + a) * sin + im * cos);
+        }
+        (1.0 - re).powi(2) + im * im
+    }
+
+    fn peak(&self, rate: u32, low: u32, high: u32, bin: u32) -> bool {
+        let value = |hz| self.inverse_spectrum(rate, hz);
+        let mut previous = value(low - bin);
+        let mut center = value(low);
+        for hz in (low..=high).step_by(bin as usize) {
+            let next = value(hz + bin);
+            if center < previous
+                && center < next
+                && 2.0 * center < value(hz.saturating_sub(8 * bin)).min(value(hz + 8 * bin))
+            {
+                return true;
+            }
+            previous = center;
+            center = next;
+        }
+        false
+    }
+
+    fn prediction_limit(&self, training: &[f64], profile: Percussion) -> f64 {
+        let errors = training
+            .windows(ORDER + 1)
+            .map(|w| self.error(w).powi(2))
+            .sum::<f64>();
+        let residual = errors / (training.len() - ORDER) as f64;
+        let floor = match profile {
+            Percussion::Kick => 1e-8,
+            Percussion::Backbeat => 1e-5,
+        };
+        (64.0 * residual + floor * power(training) + 1e-20).sqrt()
+    }
+}
+
+fn support(signal: &[f64], step: usize, profile: Percussion) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut end = signal.len();
+    let mut cursor = end;
+    while cursor > 0 {
+        if signal[cursor - 1] == 0.0 && cursor == end {
+            cursor -= 1;
+            end = cursor;
+            continue;
+        }
+        let width = if cursor == end && end != signal.len() {
+            step
+        } else {
+            step / 2
+        }
+        .min(cursor);
+        if width <= ORDER {
+            break;
+        }
+        let from = cursor - width;
+        let training = &signal[from..end.min(from + 2 * step)];
+        let model = Predictor::fit(training, false);
+        let limit = model.prediction_limit(training, profile);
+        let boundary = (from.saturating_sub(step / 2)..from)
+            .rev()
+            .find(|&i| model.error(&signal[i..i + ORDER + 1]) > limit);
+        if let Some(i) = boundary {
+            spans.push(i + 1..end);
+            end = i + 1;
+            cursor = end;
+        } else {
+            cursor = from;
+        }
+    }
+    if end > 0 {
+        spans.push(0..end);
+    }
+    spans.reverse();
+    spans
+}
+
+impl Percussion {
+    fn edges(self, pcm: &[[f32; 2]], rate: u32) -> Vec<usize> {
+        let step = rate as usize / 1000;
+        let guard = match self {
+            Self::Kick => 20,
+            Self::Backbeat => 7,
+        };
+        let signal: Vec<_> = pcm.iter().map(|&frame| f64::from(mono(frame))).collect();
+        let pad = 3 * guard * step;
+        let mut band = vec![0.0; signal.len() + 2 * pad];
+        band[pad..pad + signal.len()].copy_from_slice(&signal);
+        self.filter(rate, &mut band);
+        let mut edges = Vec::new();
+        for region in flux_regions(&band[pad..pad + signal.len()], step, guard) {
+            let context = region.start.saturating_sub(step);
+            for span in support(&signal[context..region.end], step, self) {
+                let at = context + span.start;
+                if at < region.start {
+                    continue;
+                }
+                let end = context + span.end;
+                if at + 7 * step > signal.len() || self.sustained(&signal[at..end], rate) {
+                    edges.push(at);
+                }
+            }
+        }
+        edges
+    }
+
+    fn sustained(self, signal: &[f64], rate: u32) -> bool {
+        let step = rate as usize / 1000;
+        if signal.len() < 3 * step {
+            return false;
+        }
+        let spectrum = Predictor::fit(&signal[..signal.len().min(12 * step)], true);
+        match self {
+            Self::Kick => spectrum.peak(rate, 35, 160, 5),
+            Self::Backbeat => {
+                spectrum.peak(rate, 800, 1800, 50) && spectrum.peak(rate, 2000, 4500, 50)
+            }
+        }
+    }
 }
 
 fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
@@ -546,91 +393,8 @@ fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
     inverted
 }
 
-fn backbeat_start(pcm: &[[f32; 2]], step: usize) -> usize {
-    let span = &pcm[..pcm.len().min(step * 7)];
-    let peak = span.iter().map(|&v| mono(v).abs()).fold(0.0, f32::max);
-    let cutoff = 2.0 * (std::f32::consts::PI * 4.0 / step as f32).sin();
-    let limit = f64::from(peak * cutoff.powi(3));
-    let mut start = 0;
-    for (i, w) in span.windows(4).enumerate() {
-        if i >= start + step {
-            break;
-        }
-        if detail([w[0], w[1], w[2], w[3]].map(|v| f64::from(mono(v)))).abs() > limit {
-            start = i + 1;
-        }
-    }
-    start
-}
-
-fn backbeat_edges(deck: &Deck<'_>, rate: u32) -> Vec<usize> {
-    let step = rate as usize / 1000;
-    let basis: Vec<_> = (0..step)
-        .map(|i| {
-            let phase = std::f32::consts::TAU * (i as f32 - (step - 1) as f32 * 0.5) / step as f32;
-            let (s, c) = phase.sin_cos();
-            let (s3, c3) = (3.0 * phase).sin_cos();
-            [s, c, s3, c3]
-        })
-        .collect();
-    let filtered = transient_band(deck.pcm);
-    let band = &filtered[4..4 + deck.pcm.len()];
-    let mut edges = Vec::new();
-    for segment in segments(deck.pcm, step) {
-        let end = segment.frames.end;
-        let levels: Vec<_> = band[segment.frames.clone()].chunks(step).map(rms).collect();
-        let mut accepted: Option<(usize, f64)> = None;
-        for (i, &peak) in levels.iter().enumerate() {
-            if peak <= 0.0
-                || (i > 0 && levels[i - 1] >= peak)
-                || levels.get(i + 1).is_some_and(|&next| next > peak)
-            {
-                continue;
-            }
-            let mut history = [segment.noise; 7];
-            let past = &levels[i.saturating_sub(7)..i];
-            history[..past.len()].copy_from_slice(past);
-            history.sort_unstable_by(f64::total_cmp);
-            let noise = history[3];
-            if peak * peak <= CONTRAST * noise * noise {
-                continue;
-            }
-            let from = segment.frames.start + i * step;
-            let Some(at) = attack_frame(deck.pcm, from..(from + step).min(end), peak, noise, step)
-            else {
-                continue;
-            };
-            let at = at + backbeat_start(&deck.pcm[at..end], step);
-            if at == end || accepted.is_some_and(|(last, _)| at < last + 7 * step) {
-                continue;
-            }
-
-            if at + 7 * step > band.len() {
-                edges.push(at);
-                break;
-            }
-            let Some(strength) = corroborated(&band[at..end.min(at + 7 * step)], &basis, noise)
-            else {
-                continue;
-            };
-            if let Some((last, prior)) = accepted
-                && strength
-                    < CONTRAST * prior * (-(at.abs_diff(last) as f64) / (12 * step) as f64).exp2()
-            {
-                continue;
-            }
-            accepted = Some((at, strength));
-            edges.push(at);
-        }
-    }
-    edges
-}
-
 fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
-    let positions = match deck.profile {
-        Percussion::Kick => kick_edges(deck.pcm, rate),
-        Percussion::Backbeat => backbeat_edges(deck, rate),
-    };
+    let positions = deck.profile.edges(deck.pcm, rate);
     let edges = positions
         .into_iter()
         .map(|at| {
@@ -933,6 +697,97 @@ mod regression {
     }
 
     #[kithara::test(native)]
+    fn real_music_phase_zero_phase_impulse() {
+        for rate in [44_100, 48_000] {
+            for profile in [Percussion::Kick, Percussion::Backbeat] {
+                let center = rate as usize / 4;
+                let mut signal = vec![0.0; center * 2 + 1];
+                signal[center] = 1.0;
+                profile.filter(rate, &mut signal);
+                for i in 1..=center {
+                    assert!((signal[center - i] - signal[center + i]).abs() < 1e-10);
+                }
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_stopband_bursts() {
+        for rate in [44_100, 48_000] {
+            for hz in [0.0, 6000.0, 16_000.0] {
+                let mut pcm = vec![[0.0; 2]; rate as usize / 5];
+                for (i, frame) in pcm[960..2880].iter_mut().enumerate() {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(rate);
+                    *frame = [0.8 * phase.cos() as f32; 2];
+                }
+                for profile in [Percussion::Kick, Percussion::Backbeat] {
+                    let hits = profile.edges(&pcm, rate);
+                    assert!(hits.is_empty(), "{profile:?} {rate} {hz} Hz, {hits:?}");
+                }
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_quiet_hits_over_stationary_carriers() {
+        for rate in [44_100, 48_000] {
+            for hz in [0.0, 6000.0, 16_000.0] {
+                for profile in [Percussion::Kick, Percussion::Backbeat] {
+                    for length in [144, 180, 1920] {
+                        let mut pcm = vec![[0.0; 2]; rate as usize / 5];
+                        let phase = std::f64::consts::TAU / f64::from(rate);
+                        for (i, frame) in pcm[..960 + length].iter_mut().enumerate() {
+                            *frame = [0.8 * (phase * hz * i as f64).cos() as f32; 2];
+                        }
+                        for (i, frame) in pcm[960..960 + length].iter_mut().enumerate() {
+                            let angle = phase * i as f64;
+                            let hit = match profile {
+                                Percussion::Kick => (75.0 * angle).sin(),
+                                Percussion::Backbeat => {
+                                    (1000.0 * angle).cos() + (3000.0 * angle).cos()
+                                }
+                            };
+                            let decay = (-90.0 * i as f64 / f64::from(rate)).exp();
+                            *frame = [frame[0] + (0.05 * hit * decay) as f32; 2];
+                        }
+                        let hits = profile.edges(&pcm, rate);
+                        assert_eq!(hits, [960], "{profile:?} {rate} {hz} Hz, {length} frames");
+                    }
+                }
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_filter_response() {
+        for rate in [44_100, 48_000] {
+            for (profile, pass) in [(Percussion::Kick, 75.0), (Percussion::Backbeat, 2000.0)] {
+                for hz in [0.0, 6000.0, 16_000.0, pass] {
+                    let wave =
+                        |i: usize| (std::f64::consts::TAU * hz * i as f64 / f64::from(rate)).cos();
+                    let n = rate as usize;
+                    let mut signal: Vec<_> = (0..n).map(wave).collect();
+                    profile.filter(rate, &mut signal);
+                    let middle = n / 4..3 * n / 4;
+                    let input = middle.clone().map(|i| wave(i).powi(2)).sum::<f64>();
+                    let error = middle
+                        .map(|i| {
+                            let expected = if hz == pass { wave(i) } else { 0.0 };
+                            (signal[i] - expected).powi(2)
+                        })
+                        .sum::<f64>();
+                    let limit = if hz == pass { 1e-4 } else { 1e-6 };
+                    assert!(
+                        error < input * limit,
+                        "{profile:?} {rate} {hz} Hz, error power {}",
+                        error / input
+                    );
+                }
+            }
+        }
+    }
+
+    #[kithara::test(native)]
     fn real_music_phase_two_tone_kick() {
         let mut pcm = vec![[0.0; 2]; 4096];
         let carrier = [0.8, 0.0, -0.4, 0.0, -0.4, 0.0];
@@ -975,6 +830,58 @@ mod regression {
         assert_eq!(observed(Percussion::Kick, &pcm), [at as i64]);
         pcm.rotate_right(960);
         assert_eq!(observed(Percussion::Kick, &pcm), [at as i64 + 960]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_dc_carrier_delayed_kick() {
+        let mut pcm = vec![[0.0; 2]; 4096];
+        let carrier = [0.8, -0.79, 0.0, 0.0, 0.0];
+        for (i, frame) in pcm[..2880].iter_mut().enumerate() {
+            *frame = [carrier[i % carrier.len()]; 2];
+        }
+        for (i, frame) in pcm[960..2880].iter_mut().enumerate() {
+            let time = i as f32 / 48_000.0;
+            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
+        }
+        assert_eq!(observed(Percussion::Kick, &pcm), [960]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(Percussion::Kick, &pcm), [1920]);
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_masked_double_tempo_kick() {
+        let carrier = [0.8, 0.0, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
+        check_masked(Percussion::Kick, 1920, |i| {
+            let time = i as f32 / 48_000.0;
+            (
+                0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(),
+                carrier[i % carrier.len()],
+            )
+        });
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_masked_double_tempo_backbeat() {
+        check_masked(Percussion::Backbeat, 180, |i| {
+            let phase = TAU * i as f32 / 48.0;
+            (
+                0.25 * (phase.cos() + (3.0 * phase).cos()),
+                0.1 * (16.0 * phase).cos(),
+            )
+        });
+    }
+
+    fn check_masked(profile: Percussion, length: usize, signal: impl Fn(usize) -> (f32, f32)) {
+        let mut pcm = vec![[0.0; 2]; 96_000];
+        for at in [24_000, 48_000, 72_000] {
+            for (i, frame) in pcm[at..at + length].iter_mut().enumerate() {
+                let (hit, carrier) = signal(i);
+                *frame = [if at == 48_000 { hit + carrier } else { hit }; 2];
+            }
+        }
+        assert_eq!(observed(profile, &pcm), [24_000, 48_000, 72_000]);
+        pcm.rotate_right(960);
+        assert_eq!(observed(profile, &pcm), [24_960, 48_960, 72_960]);
     }
 
     #[kithara::test(native)]
