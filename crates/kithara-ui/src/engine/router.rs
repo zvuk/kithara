@@ -79,10 +79,8 @@ impl Router {
             return;
         }
         self.keyed = false;
-        let focus = targets.iter().rev().find_map(|target| {
-            if !target.hit.over() {
-                return None;
-            }
+        let hit = targets.iter().rfind(|target| target.hit.over());
+        let focus = hit.and_then(|target| {
             components
                 .iter()
                 .find(|component| component.path() == target.path && component.focusable())

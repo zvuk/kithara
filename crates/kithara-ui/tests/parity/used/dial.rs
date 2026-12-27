@@ -602,6 +602,8 @@ fn resize_revokes_keyboard_input_to_the_hidden_branch() {
 }
 
 const WIDE_DIAL: &str = r#"Knob(id: "dial", disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#;
+const UNBOUND_DIAL: &str =
+    r#"Knob(id: "dial", read: Model(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#;
 const UNBOUND_TAB: &str =
     r#"TabLarge(id: "dial", side: Left, label: "Mix", read: Model(id: "fixture.front1"))"#;
 const UNBOUND_ROW: &str = r#"Row(id: "dial", write: Parameter(id: "fixture.dial"), children: [])"#;
@@ -609,14 +611,7 @@ const UNBOUND_MENU: &str = r#"Popover(id: "dial", open: Model(id: "fixture.front
 
 #[kithara::test]
 #[case::reset(adaptive("app-bar", RESET_KNOB, WIDE_DIAL), DIAL)]
-#[case::write(
-    adaptive(
-        "app-bar",
-        r#"Knob(id: "dial", read: Model(id: "fixture.dial"), reset: Command(id: "fixture.show1"))"#,
-        WIDE_DIAL
-    ),
-    DIAL
-)]
+#[case::write(adaptive("app-bar", UNBOUND_DIAL, WIDE_DIAL), DIAL)]
 #[case::header(with_chrome("page", r#"Knob(id: "header", disabled: Model(id: "fixture.front1"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#, "Full"), "demo/header")]
 #[case::tab(adaptive("page", UNBOUND_TAB, RESET_KNOB), DIAL)]
 #[case::bar_tab(adaptive("app-bar", UNBOUND_TAB, RESET_KNOB), DIAL)]
@@ -674,7 +669,6 @@ const POSITIONS: &str = r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), ch
 fn knob_cancels_the_previous_entry(#[case] module: &str, #[case] row: &str) {
     let knob = SMALL.replace("style:", r#"disabled: Model(id: "fixture.locked"), style:"#);
     let resolver = documents(module, &format!("{row} {knob}])"));
-    let start = [Press, Release, Press, Release, Commit("128")];
     let left = [Travel(44.0, 0.0), Press, Release, END, ENTER];
     let right = [Travel(44.0, 0.0), Act::Secondary, Act::RightUp, END, ENTER];
     let edits = [(&[ENTER][..], 128.0), (&[Press, Release, ENTER][..], 128.0)];
@@ -682,7 +676,7 @@ fn knob_cancels_the_previous_entry(#[case] module: &str, #[case] row: &str) {
         .into_iter()
         .chain([(&left[..], 1.0), (&right[..], 1.0)])
     {
-        let acts = [&start[..], tail].concat();
+        let acts = [&DRAFT[..], tail].concat();
         for (host, events) in published(&resolver, Desk::mid(), "demo/face", &acts) {
             assert_wrote(host, &events, &[expected]);
         }
@@ -858,6 +852,7 @@ const VOID_STAGE: &str = r#"Placed(id: "a", at: (8.0,12.0), child: Knob(id: "dia
 const HIDDEN_MENU: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [Reveal(from: 400.0, child: Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: Spacer(id: "face"))), {dial}])"#;
 const MODAL_ENTRY: &str = r#"Row(id: "tempo", size: (w: Fill, h: Fixed(48.0)), entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill))), Modal(id: "settings", open: Model(id: "fixture.disabled"), close: Command(id: "fixture.show1"), content: Spacer(id: "body", size: Some((w: Fixed(50.0), h: Fixed(40.0)))))])"#;
 
+const DRAFT: [Act; 5] = [Press, Release, Press, Release, Commit("128")];
 const ENTRY: &str = r#"Row(id: "tempo", size: (w: Fill, h: Fill), entry: Model(id: "fixture.title"), write: Parameter(id: "fixture.dial"), children: [Spacer(id: "field", size: Some((w: Fill, h: Fill)))])"#;
 
 fn modal(child: &str) -> MemResolver {
@@ -887,6 +882,29 @@ fn resize_reveals_modal_content() {
     });
 }
 
+#[kithara::test]
+fn popover_draws_numeric_draft() {
+    let entry = ENTRY.replace("w: Fill, h: Fill", "w: Fixed(80.0), h: Fixed(36.0)");
+    let menu = format!(
+        r#"Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: {entry})"#
+    );
+    let doc = row("page", 0.0, 0.0, &menu);
+    let at = retained(&doc, Desk::mid(), "demo/field", &[], |_, at| at);
+    let ink = |h: &mut Immediate<'_, Desk>| {
+        let layers = h.draw().layers();
+        layers
+            .iter()
+            .map(|layer| layer.primitives.len())
+            .sum::<usize>()
+    };
+    let closed = immediate(&doc, Desk::mid(), at, &[], ink);
+    immediate(&doc, Desk::mid(), at, &DRAFT, |host| {
+        assert!(ink(host) > closed);
+        host.key_at(at, NamedKey(Named::Enter), Code::Enter);
+        assert_wrote("popover", &host.app().published, &[128.0]);
+    });
+}
+
 const REVEALED_MODAL: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [{dial}, Reveal(from: 180.0, child: Modal(id: "settings", open: Model(id: "fixture.front0"), close: Command(id: "fixture.show1"), content: Spacer(id: "body", size: Some((w: Fixed(50.0), h: Fixed(40.0))))))])"#;
 const SWITCHES: &str = r#"Pressable(id: "a", press: Command(id: "fixture.show0"), double: Command(id: "fixture.reset"), child: Spacer(id: "first", size: Some((w: Fixed(26.0), h: Fixed(26.0))))), {shield}"#;
 
@@ -905,6 +923,8 @@ const SWITCHES: &str = r#"Pressable(id: "a", press: Command(id: "fixture.show0")
 #[case::nested_include_tab(nested_tab(r#"Include(id: "bar", source: "bar.kmodule.ron")"#), "demo/bar/tab", &CLICK, &[trigger("fixture.show1")])]
 #[case::stage_scroll(documents("page", r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Spacer(id: "back", size: Some((w: Fill, h: Fill))), Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Pressable(id: "upper", press: Command(id: "fixture.show0"), child: Spacer(id: "top", size: Some((w: Fill, h: Fixed(80.0))))), Pressable(id: "lower", press: Command(id: "fixture.show1"), child: Spacer(id: "bottom", size: Some((w: Fill, h: Fixed(80.0)))))])]))])"#), "demo/top", &[Wheel, Travel(0.0, 0.5), Press, Release, Travel(0.0, -1.0), Press, Release], &[trigger("fixture.show0"), trigger("fixture.show1")])]
 #[case::disabled_scroll(documents("page", &format!(r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Column(gap: 0.0, pad: 0.0, children: [{FRONT}, {SHIELD}])]))])"#)), "demo/front", &[Wheel, Travel(0.0, 6.0), Press, Release], &[trigger("fixture.show1")])]
+#[case::captured_disabled(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: {FRONT})"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
+#[case::captured_pressable(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: {SHIELD})"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
 #[case::disabled_wheel(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Wheel], &[])]
 #[case::disabled_pointer(stage(&format!("{SMALL}, {FRONT}")), DIAL, &[Press, TURN, Release, END], &[])]
 #[case::resize_draft(documents("page", &REVEALED_MODAL.replace("{dial}", ENTRY)), "demo/field", &[Press, Release, Press, Release, Commit("128"), WIDE, Resize(WINDOW), ENTER], &[])]

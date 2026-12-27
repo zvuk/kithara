@@ -5146,14 +5146,11 @@ impl Reads for LimiterReads {
             "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
             "limiter.on" => (!self.missing.get()).then_some(ReadValue::Bool(self.on.get())),
             "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
-            "limiter.title" => {
-                let text = if self.on.get() {
-                    "protected"
-                } else {
-                    "not protected"
-                };
-                Some(ReadValue::Text(text))
-            }
+            "limiter.title" => Some(ReadValue::Text(if self.on.get() {
+                "protected"
+            } else {
+                "not protected"
+            })),
             _ => None,
         }
     }
@@ -5236,11 +5233,8 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
     root.refresh(ctx(&ui, &reads));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .expect("access event");
-    assert!(
-        !spoken(&mut root)
-            .iter()
-            .any(|line| line.starts_with("Tab "))
-    );
+    let names = spoken(&mut root);
+    assert!(!names.iter().any(|line| line.starts_with("Tab ")));
     root.handle_pointer_event(pointer_down(10.0, 60.0))
         .expect("access event");
     assert!(root.take_actions().is_empty());
@@ -5260,13 +5254,9 @@ fn a_leaf_engine_has_no_active_descendant_of_its_own() {
         .unwrap_or_else(|error| panic!("{error}"));
     root.refresh(ctx(&ui, &FixtureReads));
     let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
-    assert!(
-        nodes.iter().any(|(_, node)| node.label() == Some("DRIVE")),
-        "{nodes:?}"
-    );
-    assert!(
-        nodes
-            .iter()
-            .all(|(id, node)| node.active_descendant() != Some(*id))
-    );
+    let named = nodes.iter().any(|(_, node)| node.label() == Some("DRIVE"));
+    assert!(named, "{nodes:?}");
+    for (id, node) in nodes {
+        assert_ne!(node.active_descendant(), Some(id));
+    }
 }

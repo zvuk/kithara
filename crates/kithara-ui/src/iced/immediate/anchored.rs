@@ -427,6 +427,18 @@ where
         });
     }
 
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        let child = layout.children().next()?;
+        let bounds = layout.bounds();
+        self.content
+            .as_widget_mut()
+            .overlay(self.tree, child, renderer, &bounds, Vector::ZERO)
+    }
+
     fn update(
         &mut self,
         event: &Event,

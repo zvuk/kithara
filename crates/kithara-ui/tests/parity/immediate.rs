@@ -147,7 +147,7 @@ impl<'a, A: App> Immediate<'a, A> {
         (published, captured)
     }
 
-    pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
+    pub(crate) fn draw(&mut self) -> &mut iced_tiny_skia::Renderer {
         let Self {
             app,
             cache,
@@ -193,6 +193,10 @@ impl<'a, A: App> Immediate<'a, A> {
             panic!("the parity harness draws through the software renderer");
         };
         software
+    }
+
+    pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
+        self.draw()
             .layers()
             .iter()
             .flat_map(|layer| {
@@ -213,37 +217,40 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     pub(crate) fn key_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
-        let pressed = self.key_down_at(at, key.clone(), code);
-        self.play(
-            Point::new(at.x, at.y),
-            &Event::Keyboard(keyboard::Event::KeyReleased {
-                modified_key: key.clone(),
-                key,
-                physical_key: Physical::Code(code),
-                location: Location::Standard,
-                modifiers: Modifiers::empty(),
-            }),
-        ) || pressed
+        self.key_events(at, key, code, true)
     }
 
     pub(crate) fn key_down_at(&mut self, at: Pt, key: keyboard::Key, code: Code) -> bool {
+        self.key_events(at, key, code, false)
+    }
+
+    fn key_events(&mut self, at: Pt, key: keyboard::Key, code: Code, release: bool) -> bool {
         let cursor = Point::new(at.x, at.y);
         let text = match &key {
             keyboard::Key::Character(character) => Some(character.clone()),
             keyboard::Key::Named(_) | keyboard::Key::Unidentified => None,
         };
-        self.play(
-            cursor,
-            &Event::Keyboard(keyboard::Event::KeyPressed {
+        [
+            Event::Keyboard(keyboard::Event::KeyPressed {
                 key: key.clone(),
-                modified_key: key,
+                modified_key: key.clone(),
                 physical_key: Physical::Code(code),
                 location: Location::Standard,
                 modifiers: Modifiers::empty(),
                 text,
                 repeat: false,
             }),
-        )
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                modified_key: key.clone(),
+                key,
+                physical_key: Physical::Code(code),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+            }),
+        ]
+        .into_iter()
+        .take(if release { 2 } else { 1 })
+        .fold(false, |took, event| self.play(cursor, &event) || took)
     }
 
     pub(crate) fn modifiers_at(&mut self, at: Pt, modifiers: Modifiers) -> bool {
