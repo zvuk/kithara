@@ -36,7 +36,8 @@ mod callback_tail_verdict_controls {
             },
             rtsan::{
                 Backend, EnabledRecords, dtrace_command, dtrace_word, executed_pass,
-                parse_lib_test_executable, staged_library_name, verify_enabled_records,
+                parse_lib_test_executable, read_event_log, recorder_error, staged_library_name,
+                verify_enabled_records,
             },
         },
         consts,
@@ -678,5 +679,57 @@ mod callback_tail_verdict_controls {
         let mut with_error = log.clone();
         with_error += &log_line(3_000, err, [7, 3, 0, 0, 0]);
         assert!(verify_enabled_records(&with_error, &expect).is_err());
+    }
+
+    #[test]
+    fn enabled_records_reject_a_complete_interval_from_another_stream() {
+        let (b, e) = (
+            consts::OP_OUTPUT_CALLBACK_BEGIN,
+            consts::OP_OUTPUT_CALLBACK_END,
+        );
+        let (shift, g) = (consts::CALLBACK_END_SUBCHUNKS_SHIFT, geom(2, 3));
+        let expect = EnabledRecords {
+            format_code: 3,
+            begin_frames: &[128, 500],
+            end_subchunks: &[1, 4],
+        };
+        let mut log = String::new();
+        log += &log_line(1_000, b, [7, 1, 128, 48_000, g]);
+        log += &log_line(1_100, e, [7, 1, 128, 1 << shift, 0]);
+        log += &log_line(2_000, b, [9, 2, 500, 48_000, g]);
+        log += &log_line(2_100, e, [9, 2, 500, 4 << shift, 0]);
+        assert!(verify_enabled_records(&log, &expect).is_err());
+    }
+
+    #[test]
+    fn an_empty_collection_with_recorder_drops_is_not_an_empty_observation() {
+        let drops = "dtrace: 4 drops on CPU 0\n";
+        assert!(verify_event_log("", "", 0).is_ok());
+        assert!(verify_event_log("", drops, 0).is_err());
+    }
+
+    #[test]
+    fn a_recorder_error_is_not_a_silent_collection() {
+        let error = "dtrace: error on enabled probe ID 4 (ID 4): invalid operation\n";
+        let benign =
+            "dtrace: system integrity protection is on, some features will not be available\n";
+        let drops = "dtrace: 4 drops on CPU 0\n";
+        let rtsan = "==1234==ERROR: RealtimeSanitizer: blocking call detected\n";
+        assert!(recorder_error(error));
+        assert!(recorder_error("dtrace: processing aborted\n"));
+        assert!(!recorder_error(benign));
+        assert!(!recorder_error(drops));
+        assert!(!recorder_error(rtsan));
+        assert!(!recorder_error(""));
+    }
+
+    #[test]
+    fn a_missing_event_log_is_not_an_empty_collection() {
+        let dir = tempdir().expect("dir");
+        let missing = dir.path().join("absent.events.log");
+        assert!(read_event_log(&missing).is_err());
+        let empty = dir.path().join("empty.events.log");
+        fs::write(&empty, "").expect("write");
+        assert!(read_event_log(&empty).expect("read").is_empty());
     }
 }

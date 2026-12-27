@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, BufReader},
+    io::BufReader,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     time::Duration,
@@ -102,7 +102,7 @@ const NEGATIVE_RECORDS: EnabledRecords = EnabledRecords {
 };
 
 const SILENT_TEST: &str = "a_registered_emitter_publishes_no_record_without_an_invocation";
-const UNREGISTERED_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
+const NO_REGISTRATION_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
 
 /// Runs the admission flow from `root`.
 ///
@@ -125,6 +125,7 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
         root,
         logs: logs.path(),
     };
+    preflight_recorder(&step)?;
     let binary = build_test_binary(&step, &backend, &target)?;
     check_inventory(&step, &backend, &target)?;
     run_positive(&step, &backend, &target, &rtsan_options)?;
@@ -136,6 +137,27 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
 
 fn qualified(test: &str) -> String {
     format!("{TEST_MODULE}{test}")
+}
+
+/// Requires a recorder that initializes in this execution context before the build.
+fn preflight_recorder(step: &Step<'_>) -> Result<()> {
+    let args = [
+        "-q".to_owned(),
+        "-n".to_owned(),
+        "BEGIN { exit(0); }".to_owned(),
+    ];
+    let status = step.status("preflight", "dtrace", &args, &[], PROBE_TIMEOUT)?;
+    let stdout = step.read("preflight", "stdout")?;
+    let stderr = step.read("preflight", "stderr")?;
+    ensure!(
+        status.success(),
+        "rtsan-callback-tail requires an authorized dtrace recorder: {status}\n{stdout}\n{stderr}"
+    );
+    ensure!(
+        !recorder_error(&stderr),
+        "the dtrace preflight reported a recorder error:\n{stdout}\n{stderr}"
+    );
+    Ok(())
 }
 
 fn admit_enabled_records(
@@ -150,7 +172,7 @@ fn admit_enabled_records(
     }
     run_enabled_negative(step, binary, &script, backend, rtsan_options)?;
     reject_zero_records(step, binary, &script, backend, rtsan_options)?;
-    reject_unregistered(step, binary, &script, backend, rtsan_options)?;
+    reject_no_registration(step, binary, &script, backend, rtsan_options)?;
     Ok(())
 }
 
@@ -255,7 +277,7 @@ fn check_inventory(step: &Step<'_>, backend: &Backend, target: &str) -> Result<(
             case.test
         );
     }
-    for test in [NEGATIVE_TEST, SILENT_TEST, UNREGISTERED_TEST] {
+    for test in [NEGATIVE_TEST, SILENT_TEST, NO_REGISTRATION_TEST] {
         ensure!(inventory.contains(&qualified(test)), "missing test: {test}");
     }
     Ok(())
@@ -350,6 +372,12 @@ fn run_enabled_negative(
         outcome.run_log,
         outcome.diag_log
     );
+    ensure!(
+        !outcome.run_log.contains("test result: ok"),
+        "the enabled negative control completed instead of aborting:\n{}\n{}",
+        outcome.run_log,
+        outcome.diag_log
+    );
     verify_event_log(
         &outcome.events,
         &outcome.diag_log,
@@ -389,60 +417,44 @@ fn reject_zero_records(
         "the zero-record control recorded {} callbacks",
         outcome.records.len()
     );
-    ensure!(
-        verify_event_log(&outcome.events, &outcome.diag_log, 1).is_err(),
-        "an emitter without enabled records was admitted"
-    );
+    verify_event_log(&outcome.events, &outcome.diag_log, 0)
+        .context("the zero-record control must collect an empty log without loss")?;
     println!("callback-tail rejected an emitter with zero enabled records");
     Ok(())
 }
 
-/// Rejects unregistered emitters; only `dtrace` probe refusal counts as rejection.
-fn reject_unregistered(
+/// Rejects a run without an explicit registration call; a recorder fault is not evidence.
+fn reject_no_registration(
     step: &Step<'_>,
     binary: &Path,
     script: &str,
     backend: &Backend,
     rtsan_options: &str,
 ) -> Result<()> {
-    let args = format!("--exact {} --nocapture", qualified(UNREGISTERED_TEST));
-    let run = run_dtrace(
+    let args = format!("--exact {} --nocapture", qualified(NO_REGISTRATION_TEST));
+    let run = attach(
         step,
         binary,
         script,
         &args,
-        UNREGISTERED_TEST,
+        NO_REGISTRATION_TEST,
         backend,
         rtsan_options,
     )?;
-    if !run.status.success() {
-        ensure!(
-            !run.run_log.contains("test result"),
-            "dtrace ran {UNREGISTERED_TEST} and still failed:\n{}\n{}",
-            run.run_log,
-            run.diag_log
-        );
-        println!(
-            "callback-tail rejected an emitter that never registers (dtrace could not attach)"
-        );
-        return Ok(());
-    }
     ensure!(
         run.run_log.contains("test result: ok. 1 passed"),
-        "unregistered control did not pass:\n{}\n{}",
+        "the no-registration control did not pass:\n{}\n{}",
         run.run_log,
         run.diag_log
     );
     ensure!(
         run.records.is_empty(),
-        "the unregistered control recorded {} callbacks",
+        "the no-registration control recorded {} callbacks",
         run.records.len()
     );
-    ensure!(
-        verify_event_log(&run.events, &run.diag_log, 1).is_err(),
-        "an unregistered emitter was admitted"
-    );
-    println!("callback-tail rejected an emitter that never registers");
+    verify_event_log(&run.events, &run.diag_log, 0)
+        .context("the no-registration control must collect an empty log without loss")?;
+    println!("callback-tail rejected a run without an explicit registration call");
     Ok(())
 }
 
@@ -519,15 +531,12 @@ fn run_dtrace(
     )?;
     let run_log = step.read(tag, "stdout")?;
     let diag_log = step.read(tag, "stderr")?;
-    let events = match fs::read_to_string(&events_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(
-                Error::new(error).context(format!("read event log {}", events_path.display()))
-            );
-        }
-    };
+    ensure!(
+        !recorder_error(&diag_log),
+        "dtrace reported an error while recording {tag}:\n{run_log}\n{diag_log}"
+    );
+    let events = read_event_log(&events_path)
+        .with_context(|| format!("after {tag}\n{run_log}\n{diag_log}"))?;
     let mut records = Vec::new();
     for line in events.lines() {
         if let Some(event) = parse_dtrace_line(line)? {
@@ -541,6 +550,28 @@ fn run_dtrace(
         diag_log,
         records,
     })
+}
+
+/// True when `dtrace` reported its own error; a zero exit status does not exclude one.
+pub(super) fn recorder_error(diagnostics: &str) -> bool {
+    const RECORDER_ERRORS: &[&str] = &[
+        "error on enabled probe ID",
+        "failed to establish drop handler",
+        "failed to initialize dtrace",
+        "invalid probe specifier",
+        "processing aborted",
+        "requires additional privileges",
+    ];
+    diagnostics.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        tokens.next() == Some("dtrace:")
+            && RECORDER_ERRORS.iter().any(|marker| line.contains(*marker))
+    })
+}
+
+/// Reads one recorded event log; a missing file is not an empty collection.
+pub(super) fn read_event_log(path: &Path) -> Result<String> {
+    fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))
 }
 
 /// Checks `KTH_CB` interval count, geometry, and ordering.
@@ -560,6 +591,13 @@ pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Resu
         begins.len(),
         ends.len()
     );
+    if let Some(first) = begins.first() {
+        let stream = first.args[0];
+        ensure!(
+            begins.iter().all(|event| event.args[0] == stream),
+            "foreign stream records in one fixture"
+        );
+    }
     let mut previous_end: Option<u64> = None;
     for (index, (begin, end)) in begins.iter().zip(ends.iter()).enumerate() {
         check_interval(index, begin, end, expect, previous_end)?;
