@@ -54,13 +54,15 @@ impl Player for PlayerImpl {
         {
             return Err(PlayError::Lane(failure));
         }
+        let jump = match &command {
+            TrackCommand::Jump { at, .. } | TrackCommand::Align { at, .. } => Some(*at),
+            _ => None,
+        };
         let retires_scratch = matches!(
             &command,
             TrackCommand::Load { .. }
                 | TrackCommand::Seek { .. }
                 | TrackCommand::SetHostRate { .. }
-                | TrackCommand::Jump { .. }
-                | TrackCommand::Align { .. }
                 | TrackCommand::Supersede
                 | TrackCommand::Release
         );
@@ -108,6 +110,9 @@ impl Player for PlayerImpl {
                 self.sync_clock(out)
             }
         };
+        if let (Some(at), Ok(Some(seq))) = (jump, &sent) {
+            self.schedule_scratch_exit(*seq, at);
+        }
         if retires_scratch && sent.is_ok() {
             self.supersede_scratch(out.is_grouped());
         }
@@ -173,6 +178,7 @@ impl Player for PlayerImpl {
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         self.observe(out);
         self.settle_lane();
+        self.advance_scratch(now);
         self.fail_preparation(now);
         self.publish_speed(out);
         self.adopt_newest_epoch(out);
@@ -492,12 +498,14 @@ impl PlayerImpl {
                 if let TrackStatus::Playing { since } = self.status
                     && at.frames_since(since).is_some()
                 {
+                    self.retire_scratch();
                     self.status = TrackStatus::Failed { at, fault };
                     self.fading_out = false;
                     self.cancel_speed();
                 }
             }
             DeckEvent::Ended { slot, at } if Some(slot) == self.seat.slot() && !self.repeat => {
+                self.retire_scratch();
                 self.status = TrackStatus::Ended { at };
                 self.fading_out = false;
                 self.cancel_speed();
@@ -511,6 +519,7 @@ impl PlayerImpl {
                     && !matches!(self.status, TrackStatus::Playing { since }
                         if at.frames_since(since).is_none()) =>
             {
+                self.retire_scratch();
                 self.status = TrackStatus::Faded { at };
                 self.fading_out = false;
                 self.cancel_speed();
@@ -537,6 +546,7 @@ impl PlayerImpl {
             && let Some(failure) = self.preparation_failure()
         {
             if !matches!(self.status, TrackStatus::Failed { .. }) {
+                self.retire_scratch();
                 self.status = TrackStatus::Failed {
                     at: now,
                     fault: PlaybackFault::Source(failure),

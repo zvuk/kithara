@@ -1,4 +1,5 @@
 use kithara_platform::CancelToken;
+use kithara_render::LaneCommand;
 
 use super::*;
 use crate::player::scratch::{
@@ -121,4 +122,105 @@ fn parent_cancellation_retires_scrub_and_refuses_new_motion() {
         player.apply_scratch(platter(0.5), frame(22), out)
     });
     assert!(matches!(result, Err(PlayError::Scratch(ScratchRefusal::Retired))));
+}
+
+#[kithara::test]
+fn wide_crosses_the_floor_without_an_intermediate_receipt() {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    for (at, speed) in [(12, 0.06), (14, 0.0), (16, 1.25)] {
+        send_scratch(
+            &mut player,
+            &mut rig,
+            ScratchCommand::Wide {
+                speed,
+                zero: ZeroSpeedBehavior::Silence,
+            },
+            at,
+        );
+    }
+    assert_eq!(player.scratch_snapshot().pending, 3);
+    inbox.drain();
+    for at in [12, 14, 16] {
+        let due = inbox.next_due(frame(at), 1).expect("scheduled WIDE edit");
+        assert_eq!(due.at(), frame(at));
+        due.apply(80.25);
+    }
+    assert_eq!(player.scratch_snapshot().pending, 0);
+    assert_eq!(player.projected_settings().speed(), 1.25);
+    assert_eq!(player.segment.speed, 1.25);
+    assert_eq!(player.snapshot().speed, 1.25);
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Seek { to: Position::from_secs(2) },
+    );
+    assert!(matches!(
+        lane_commands(&mut lane).as_slice(),
+        [LaneCommand::Segment { speed: SpeedCurve::Constant(speed), .. }] if *speed == 1.25
+    ));
+}
+
+#[kithara::test]
+fn terminal_events_retire_the_current_gesture() {
+    let at = frame(20);
+    for event in [
+        DeckEvent::Failed {
+            slot: A,
+            at,
+            fault: PlaybackFault::Source(kithara_audio::TrackFailureKind::SourceCancelled),
+        },
+        DeckEvent::Ended { slot: A, at },
+        DeckEvent::Faded { slot: A, at },
+    ] {
+        let mut player = playing();
+        let mut rig = rig();
+        let mut inbox = player.bind_scratch(&CancelToken::never());
+        send_scratch(&mut player, &mut rig, platter(-1.0), 12);
+        inbox.drain();
+        let due = inbox.next_due(frame(12), 1).expect("platter");
+        in_pass(&mut rig, at, |out| player.settle(TrackReceipt::Event(event), out));
+        assert!(due.commands().iter().all(|edit| edit.cancel.is_cancelled()));
+        due.apply(18.5);
+        assert_eq!(player.scratch_snapshot(), crate::ScratchSnapshot::default());
+    }
+}
+
+#[kithara::test]
+#[case::jump(false, true)]
+#[case::align(true, true)]
+#[case::refused_jump(false, false)]
+#[case::refused_align(true, false)]
+fn relocation_retires_only_on_confirmed_landing(#[case] align: bool, #[case] applied: bool) {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    send_scratch(&mut player, &mut rig, platter(-1.0), 12);
+    inbox.drain();
+    let due = inbox.next_due(frame(12), 1).expect("platter");
+    let token = due.commands().first().expect("request").cancel.clone();
+    due.apply(20.0);
+    let at = frame(96_000);
+    let to = Position::from_secs(1);
+    let command = if align {
+        TrackCommand::Align { to, speed: SpeedCurve::Constant(1.5), at }
+    } else {
+        TrackCommand::Jump { to, at }
+    };
+    command_at_zero(&mut player, &mut rig, command);
+    assert!(!token.is_cancelled());
+    lane.drain();
+    let start = LaneFrame { segment: player.segment.id, frame: 0 };
+    let due = lane.next_due(start, 96_001).expect("relocation");
+    if applied {
+        due.apply(lane_applied(None, None));
+    } else {
+        due.refuse(kithara_audio::TrackFailureKind::SourceCancelled);
+    }
+    player.settle_lane();
+    player.advance_scratch(frame(95_999));
+    assert!(!token.is_cancelled());
+    player.advance_scratch(at);
+    assert_eq!(token.is_cancelled(), applied);
 }

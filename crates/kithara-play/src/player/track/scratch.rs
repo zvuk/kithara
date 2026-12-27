@@ -2,12 +2,13 @@ use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, SendError, Sender, Seq, When, channel,
 };
 use kithara_platform::CancelToken;
+use kithara_render::LaneCommand;
 use kithara_signal::{SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
 
 use super::{PlayerImpl, TrackStatus};
 use crate::{
-    Outbox, PlayError,
+    Outbox, PlayError, TrackSettingsChange,
     player::scratch::{
         ScratchApplied, ScratchCommand, ScratchProtocol, ScratchRefusal, ScratchRequest,
         ScratchRoute, ScratchSnapshot,
@@ -21,6 +22,8 @@ pub(super) struct ScratchLane {
     segment: SegmentId,
     state: ScratchSnapshot,
     grouped_retirement: bool,
+    jumps: Vec<(Seq, SessionFrame)>,
+    retire_at: Option<SessionFrame>,
 }
 
 impl Drop for ScratchLane {
@@ -32,13 +35,16 @@ impl Drop for ScratchLane {
 impl ScratchLane {
     fn retire(&mut self, segment: SegmentId) {
         self.grouped_retirement = false;
+        self.jumps.clear();
+        self.retire_at = None;
         self.epoch.cancel();
         self.epoch = self.parent.child();
         self.segment = segment;
         self.state = ScratchSnapshot::default();
     }
 
-    fn settle(&mut self, segment: SegmentId) {
+    fn settle(&mut self, segment: SegmentId) -> Option<f32> {
+        let mut warp = None;
         if self.segment != segment {
             self.retire(segment);
         }
@@ -56,6 +62,9 @@ impl ScratchLane {
             self.state.pending = self.state.pending.saturating_sub(1);
             match receipt.outcome() {
                 Outcome::Applied { at, data } => {
+                    if let ScratchRoute::Warp { speed } = request.route {
+                        warp = Some(speed);
+                    }
                     self.state.applied = Some(ScratchApplied {
                         at: *at,
                         cursor_frames: *data,
@@ -66,6 +75,7 @@ impl ScratchLane {
                 Outcome::Rejected(reason) => self.state.rejected = Some(*reason),
             }
         }
+        warp
     }
 
     fn engaged(&self) -> bool {
@@ -87,6 +97,8 @@ impl PlayerImpl {
             segment: self.segment.id,
             state: ScratchSnapshot::default(),
             grouped_retirement: false,
+            jumps: Vec::new(),
+            retire_at: None,
         });
         inbox
     }
@@ -100,8 +112,47 @@ impl PlayerImpl {
     }
 
     pub(super) fn settle_scratch(&mut self) {
-        if let Some(lane) = &mut self.scratch {
-            lane.settle(self.segment.id);
+        let segment = self.segment.id;
+        let Some(speed) = self.scratch.as_mut().and_then(|lane| lane.settle(segment)) else {
+            return;
+        };
+        self.settings
+            .apply(TrackSettingsChange::Speed(speed))
+            .expect("Warp routes contain a finite speed above the floor");
+        self.segment.speed = speed;
+        self.lane_commands.retain(|operation| {
+            let replaced = match operation.command {
+                LaneCommand::SetSpeed(_) => operation.segment == segment,
+                LaneCommand::Segment { id, .. } => id == segment,
+                _ => false,
+            };
+            !operation.applied || !replaced
+        });
+    }
+
+    pub(super) fn schedule_scratch_exit(&mut self, seq: Seq, at: SessionFrame) {
+        if let Some(lane) = self.scratch.as_mut().filter(|lane| lane.engaged()) {
+            lane.jumps.push((seq, at));
+        }
+    }
+
+    pub(super) fn settle_scratch_exit(&mut self, seq: Seq, applied: bool) {
+        let Some(lane) = &mut self.scratch else {
+            return;
+        };
+        if let Some(index) = lane.jumps.iter().position(|&(queued, _)| queued == seq) {
+            let (_, at) = lane.jumps.swap_remove(index);
+            if applied {
+                lane.retire_at = Some(lane.retire_at.map_or(at, |prior| prior.min(at)));
+            }
+        }
+    }
+
+    pub(super) fn advance_scratch(&mut self, now: SessionFrame) {
+        if let Some(lane) = &mut self.scratch
+            && lane.retire_at.is_some_and(|at| at <= now)
+        {
+            lane.retire(self.segment.id);
         }
     }
 
@@ -154,7 +205,7 @@ impl PlayerImpl {
         }
         let when = When::At(at);
         if let ScratchRoute::Warp { speed } = route
-            && !self.scratching()
+            && self.scratch.is_none()
         {
             return self.set_speed(SpeedCurve::Constant(speed), when, out);
         }
@@ -168,6 +219,9 @@ impl PlayerImpl {
             return Err(PlayError::NotReady);
         }
         let lane = self.scratch.as_mut().ok_or(ScratchRefusal::Uncached)?;
+        if lane.retire_at.is_some() {
+            return Err(PlayError::NotReady);
+        }
         if lane.epoch.is_cancelled() {
             return Err(ScratchRefusal::Retired.into());
         }
