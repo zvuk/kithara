@@ -1,8 +1,12 @@
+#[cfg(feature = "sources")]
 use std::collections::VecDeque;
 
+#[cfg(feature = "sources")]
 use kithara_events::TrackId;
+#[cfg(feature = "sources")]
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 
+#[cfg(feature = "sources")]
 use crate::AdvanceReason;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
@@ -31,6 +35,7 @@ pub enum RepeatMode {
     All,
 }
 
+#[cfg(feature = "sources")]
 #[derive(Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub struct NavigationState {
@@ -45,6 +50,7 @@ pub struct NavigationState {
     history_limit: usize,
 }
 
+#[cfg(feature = "sources")]
 impl NavigationState {
     #[must_use]
     pub fn new(history_limit: usize) -> Self {

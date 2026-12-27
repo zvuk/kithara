@@ -10,8 +10,10 @@ pub(crate) use kithara_test_utils::bufpool as test_pools;
 use serde as _;
 
 pub mod api;
+#[cfg(feature = "sources")]
 pub mod offline;
 pub mod player;
+#[cfg(feature = "sources")]
 pub mod policy;
 pub mod resource;
 pub mod session;
@@ -32,6 +34,7 @@ pub use api::{
 };
 pub use error::PlayError;
 pub use failure::{SourceFailure, SourceFailureKind, find_net_cause};
+#[cfg(feature = "sources")]
 pub use kithara_assets::{
     AssetLayout, DefaultLayout, OfflinePinKey, OfflinePinRecord, OfflinePinState,
 };
@@ -41,6 +44,7 @@ pub use kithara_effects::{
     eq::EqBandConfig,
     filter::{Cutoff, FilterKnob, FilterSettings, Q},
 };
+#[cfg(feature = "sources")]
 pub use kithara_hls::RegisteredKeyAuth;
 pub use kithara_net::Headers;
 pub use kithara_render::{
@@ -64,12 +68,14 @@ pub use kithara_render::{
         StreamShape,
     },
 };
+#[cfg(feature = "sources")]
 pub use kithara_source::ResolveError;
 pub use kithara_sync::{MIN_SPEED, TempoTrajectory};
 pub use kithara_warp::{
     BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,
     WarpControlsChange,
 };
+#[cfg(feature = "sources")]
 pub use offline::{
     OfflineDownloadManager, OfflineDownloadStatus, OfflinePinEntry, OfflinePinRequest,
 };
@@ -79,11 +85,15 @@ pub use player::{
     TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSettingsPatch,
     TrackSettingsPatchError, TrackSnapshot, TrackStatus,
 };
+#[cfg(feature = "sources")]
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
-    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource,
-    ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourceOpenError, ResourcePrep,
-    ResourcePrepPatch, ResourceSrc, SourceProtocol, SourceType,
+    BeatGridSource, Cover, MAX_ARTIFACT_BYTES, ResourceConfig, ResourceSrc, SourceProtocol,
+    SourceType,
+};
+pub use resource::{
+    OpenedTrack, PlaybackResamplerBackend, Resource, ResourceLane, ResourceLoad, ResourceMetadata,
+    ResourceOpenError, ResourcePrep, ResourcePrepPatch,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 pub use signal_path::{

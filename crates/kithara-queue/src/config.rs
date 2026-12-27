@@ -1,22 +1,27 @@
+#[cfg(feature = "sources")]
 use std::num::NonZeroUsize;
 
+#[cfg(feature = "sources")]
 use kithara_assets::AssetStore;
+#[cfg(feature = "sources")]
 use kithara_bufpool::HasPool;
 use kithara_config::Config;
 use kithara_derive::Patch;
+#[cfg(feature = "sources")]
 use kithara_download::Downloader;
+#[cfg(feature = "sources")]
 use kithara_platform::{CancelToken, time::Duration, tokio::runtime::Handle as RuntimeHandle};
+use kithara_play::{CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError};
+#[cfg(feature = "sources")]
 use kithara_play::{
-    CrossfadeSettings, CrossfadeSettingsPatch, CrossfadeSettingsPatchError, DeckMixerConfig,
-    DeckMixerConfigPatch, DeckMixerConfigPatchError, PlayerFactory, ResourcePrep, TrackFactory,
-    TrackSettings, TrackSettingsPatch, TrackSettingsPatchError, WarpControls,
+    DeckMixerConfig, DeckMixerConfigPatch, DeckMixerConfigPatchError, PlayerFactory, ResourcePrep,
+    TrackFactory, TrackSettings, TrackSettingsPatch, TrackSettingsPatchError, WarpControls,
 };
 
+#[cfg(feature = "sources")]
 use crate::{ActionAtItemEnd, PlaybackOrder, consts};
 
-/// What a [`Queue`](crate::Queue) runs with that changes while it runs. The
-/// queue runs both fields itself; a change at a session frame is refused
-/// as untimed.
+/// Live queue settings. The queue applies changes without a session timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Config, Patch)]
 #[config(default, fields(value, get(copy)), patch(fallible))]
 pub struct QueueSettings {
@@ -26,6 +31,7 @@ pub struct QueueSettings {
     gapless: bool,
 }
 
+#[cfg(feature = "sources")]
 /// The one parameter a [`Queue`](crate::Queue) is built from.
 ///
 /// [`TrackSource::Uri`](crate::TrackSource::Uri) resources share this queue's
@@ -108,6 +114,7 @@ where
     pub(crate) action_at_item_end: ActionAtItemEnd,
 }
 
+#[cfg(feature = "sources")]
 impl<S, F> QueueConfig<S, F>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -119,6 +126,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 impl<S> QueueConfig<S, PlayerFactory>
 where
     S: HasPool<u8> + Send + Sync + 'static,

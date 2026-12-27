@@ -1,36 +1,42 @@
+#[cfg(feature = "sources")]
+use std::num::NonZeroUsize;
 use std::{
     fmt::{self, Debug, Formatter},
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroU32,
     pin::pin,
 };
 
 use delegate::delegate;
 use futures::future::{Either, select};
-use kithara_audio::{
-    Audio, AudioObserver, AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, ResamplerBackend,
-    SeekOutcome,
-};
+use kithara_audio::{AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, SeekOutcome};
+#[cfg(feature = "sources")]
+use kithara_audio::{Audio, AudioObserver, ResamplerBackend};
+#[cfg(feature = "sources")]
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Inbox, Sender};
 use kithara_config::bon::Builder;
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, EventSet};
+#[cfg(feature = "sources")]
 use kithara_hls::Hls;
-use kithara_platform::{
-    CancelToken, CancelWakerGuard, maybe_send::BoxFuture, sync::Arc, time::Duration,
-    tokio::sync::watch,
-};
-use kithara_render::{
-    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
-};
+use kithara_platform::{CancelToken, maybe_send::BoxFuture, sync::Arc, time::Duration};
+#[cfg(feature = "sources")]
+use kithara_platform::{CancelWakerGuard, tokio::sync::watch};
+use kithara_render::{LaneProtocol, LaneStart, LoadRefusal, Open, PcmReceiver};
+#[cfg(feature = "sources")]
+use kithara_render::{OpenedPcm, StreamWake, TrackConfig};
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
 
+use super::super::ResourceLane;
+#[cfg(feature = "sources")]
 use super::super::{
-    ResourceConfig, ResourceLane,
+    ResourceConfig,
     source::{ResolvedSource, SourceProtocol, resolve_source},
 };
-use crate::{PlayError, PlayWorker};
+use crate::PlayError;
+#[cfg(feature = "sources")]
+use crate::PlayWorker;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -55,8 +61,10 @@ pub struct ResourceMetadata {
     pub is_live: bool,
 }
 
+#[cfg(feature = "sources")]
 struct ProbeWake;
 
+#[cfg(feature = "sources")]
 impl kithara_stream::WorkerWake for ProbeWake {
     fn defer(&self) {}
 
@@ -89,6 +97,7 @@ impl Resource {
         }
     }
 
+    #[cfg(feature = "sources")]
     /// Opens a decoded source for direct pulls by the dispatcher owning `wake`.
     ///
     /// # Errors
@@ -131,6 +140,7 @@ impl Resource {
         })
     }
 
+    #[cfg(feature = "sources")]
     /// Opens a decoded source and prepares its first input under `cancel`.
     ///
     /// # Errors
@@ -164,6 +174,7 @@ impl Resource {
         self.reader.preload()
     }
 
+    #[cfg(feature = "sources")]
     /// Resolves duration and encryption metadata without attaching a lane or
     /// starting playback.
     ///
@@ -259,6 +270,7 @@ type LaneChannel = (Sender<LaneProtocol>, Inbox<LaneProtocol>);
 type ResourceOpener =
     dyn FnOnce(Duration, LaneStart, Inbox<LaneProtocol>) -> BoxFuture<'static, ResourceOpen> + Send;
 
+#[cfg(feature = "sources")]
 pub(super) fn geometry(
     warp: &kithara_warp::WarpConfig,
     audio_buffer_chunks: NonZeroUsize,
@@ -282,6 +294,7 @@ pub(crate) struct LaneGeometry {
 pub struct ResourceLoad {
     pub(super) opener: Box<ResourceOpener>,
     pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
+    #[cfg(feature = "sources")]
     pub(super) protocol: watch::Receiver<Option<SourceProtocol>>,
     pub(super) cancel: Option<CancelToken>,
     pub(super) geometry: Result<LaneGeometry, PlayError>,
@@ -296,6 +309,7 @@ impl Debug for ResourceLoad {
 }
 
 impl ResourceLoad {
+    #[cfg(feature = "sources")]
     fn config_geometry(
         track: &TrackConfig,
         rate: Option<NonZeroU32>,
@@ -314,6 +328,7 @@ impl ResourceLoad {
         (self.channel)()
     }
 
+    #[cfg(feature = "sources")]
     #[must_use]
     pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
         self.protocol.clone()
@@ -323,6 +338,7 @@ impl ResourceLoad {
         self.geometry.clone()
     }
 
+    #[cfg(feature = "sources")]
     #[must_use]
     pub(in crate::resource) fn prepared<S, B>(
         config: ResourceConfig<S, B>,
@@ -407,6 +423,7 @@ impl Debug for OpenedTrack {
     }
 }
 
+#[cfg(feature = "sources")]
 impl OpenedTrack {
     pub(super) fn new(opened: OpenedPcm, src: Arc<str>) -> Self {
         Self {

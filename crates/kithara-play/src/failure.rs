@@ -6,8 +6,11 @@ use std::{
 
 use kithara_audio::{DecodeErrorKind, TrackFailureKind};
 use kithara_decode::DecodeError;
+#[cfg(feature = "sources")]
 use kithara_drm::DrmError;
+#[cfg(feature = "sources")]
 use kithara_file::FileError;
+#[cfg(feature = "sources")]
 use kithara_hls::{HlsError, HlsFailure, RegisteredKeyAuth};
 use kithara_net::NetError;
 use kithara_render::{LoadRefusal, bridge::PlaybackFault};
@@ -58,6 +61,7 @@ pub enum SourceFailureKind {
 #[display("{detail}")]
 pub struct SourceFailure {
     /// Safe registered-key authentication facts, when the chain carries them.
+    #[cfg(feature = "sources")]
     pub drm_auth: Option<RegisteredKeyAuth>,
     pub kind: SourceFailureKind,
     pub detail: String,
@@ -89,14 +93,18 @@ impl SourceFailure {
         if let Some(classified) = classified_in_chain(error) {
             return classified.clone();
         }
-        let mut failure = Self::new(SourceFailureKind::classify(error), error.to_string());
-        failure.drm_auth = registered_key_auth_in_chain(error);
-        failure
+        Self {
+            #[cfg(feature = "sources")]
+            drm_auth: registered_key_auth_in_chain(error),
+            kind: SourceFailureKind::classify(error),
+            detail: error.to_string(),
+        }
     }
 
     #[must_use]
     pub fn new<D: Into<String>>(kind: SourceFailureKind, detail: D) -> Self {
         Self {
+            #[cfg(feature = "sources")]
             drm_auth: None,
             kind,
             detail: detail.into(),
@@ -134,6 +142,7 @@ fn classified_in_chain<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e So
     })
 }
 
+#[cfg(feature = "sources")]
 /// Registered-key authentication facts the chain already carries as a typed cause.
 fn registered_key_auth_in_chain(error: &(dyn StdError + 'static)) -> Option<RegisteredKeyAuth> {
     chain(error).find_map(|link| {
@@ -197,14 +206,18 @@ fn classify_report(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceF
     if let Some(failure) = link.downcast_ref::<TrackFailureKind>() {
         return classify_track_failure(failure);
     }
-    link.downcast_ref::<DrmError>()
-        .map(|_| (Priority::Drm, SourceFailureKind::DrmKeyRefused))
+    #[cfg(feature = "sources")]
+    if link.is::<DrmError>() {
+        return Some((Priority::Drm, SourceFailureKind::DrmKeyRefused));
+    }
+    None
 }
 
 fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFailureKind)> {
     if let Some(net) = link.downcast_ref::<NetError>() {
         return Some(classify_net(net));
     }
+    #[cfg(feature = "sources")]
     if let Some(hls) = link.downcast_ref::<HlsError>() {
         return classify_hls(hls);
     }
@@ -220,6 +233,7 @@ fn classify_cause(link: &(dyn StdError + 'static)) -> Option<(Priority, SourceFa
     None
 }
 
+#[cfg(feature = "sources")]
 fn classify_hls(hls: &HlsError) -> Option<(Priority, SourceFailureKind)> {
     match hls {
         HlsError::Cancelled => Some((Priority::Cancelled, SourceFailureKind::Cancelled)),
@@ -394,6 +408,7 @@ impl From<PlaybackFault> for SourceFailure {
     }
 }
 
+#[cfg(feature = "sources")]
 impl From<&FileError> for SourceFailure {
     fn from(error: &FileError) -> Self {
         let kind = match error {
@@ -407,6 +422,7 @@ impl From<&FileError> for SourceFailure {
     }
 }
 
+#[cfg(feature = "sources")]
 impl From<&HlsFailure> for SourceFailure {
     fn from(error: &HlsFailure) -> Self {
         let kind = match error {

@@ -19,6 +19,14 @@ The player. A `PlayerImpl` holds a playlist of items, controls transport
 is the shared worker that decodes, resamples, and time-stretches every loaded
 track. A player plays once it is inserted into a `kithara-host` Host.
 
+## Features
+
+The `sources` feature adds file and HLS opening, offline downloads, and DRM policy.
+The default and `stretch-*` profiles include `sources`.
+For native contracts only, disable defaults and select `render-identity`,
+`symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
+a decoder and an HTTP backend.
+
 ## Usage
 
 ```rust

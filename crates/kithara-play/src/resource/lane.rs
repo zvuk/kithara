@@ -11,6 +11,7 @@ pub struct ResourceLane {
     _cancel_link: Option<CancelWakerGuard>,
 }
 
+#[cfg(feature = "sources")]
 impl ResourceLane {
     pub(crate) fn new(
         lane: impl LaneTask,

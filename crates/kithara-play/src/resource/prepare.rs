@@ -1,20 +1,29 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+#[cfg(feature = "sources")]
+use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 
+#[cfg(feature = "sources")]
 use kithara_audio::{
     AudioDecoderConfig, AudioObserver, DecoderResamplerSettings, ResamplerBackend, ResamplerOptions,
 };
+#[cfg(feature = "sources")]
 use kithara_bufpool::HasPool;
 use kithara_config::bon::Builder;
 use kithara_decode::GaplessMode;
 use kithara_derive::Patch;
 use kithara_events::EventBus;
-use kithara_platform::{CancelScope, CancelToken, sync::Arc};
+#[cfg(feature = "sources")]
+use kithara_platform::CancelScope;
+use kithara_platform::{CancelToken, sync::Arc};
+#[cfg(feature = "sources")]
 use kithara_render::{TrackConfig, TrackConfigPatch, rt::BufferGeometryError};
-use kithara_warp::{WarpConfig, WarpConfigPatch};
+use kithara_warp::WarpConfig;
+#[cfg(feature = "sources")]
+use kithara_warp::WarpConfigPatch;
 
-use crate::{
-    EngineLoad, OutputSnapshot, PlayError, PlayWorker, ResourceLoad, resource::ResourceConfig,
-};
+use crate::{EngineLoad, PlayWorker};
+#[cfg(feature = "sources")]
+use crate::{OutputSnapshot, PlayError, ResourceConfig, ResourceLoad};
 
 /// What every track a deck loads opens with: the worker it renders on, the
 /// deck's own playback policy.
@@ -47,6 +56,7 @@ pub struct ResourcePrep<S> {
     pub engine_load: Arc<EngineLoad>,
 }
 
+#[cfg(feature = "sources")]
 impl<S> ResourcePrep<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -161,7 +171,11 @@ mod tests {
     use kithara_audio::AudioObserverSlot;
     use kithara_render::rt::{BufferGeometryError, StreamShape};
     use kithara_test_utils::{TestTempDir, kithara};
-    use kithara_warp::WarpConfig;
+    #[cfg(feature = "sources")]
+use kithara_render::{TrackConfig, TrackConfigPatch, rt::BufferGeometryError};
+use kithara_warp::WarpConfig;
+#[cfg(feature = "sources")]
+use kithara_warp::WarpConfigPatch;
 
     use super::*;
     use crate::{

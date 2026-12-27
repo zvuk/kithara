@@ -41,7 +41,7 @@ pub enum TrackStatus {
     /// Consumed by the engine after playback - needs a fresh load before
     /// it can be selected again.
     Consumed,
-    /// In-flight load was overridden by a later [`Queue::select`] of a
+    /// In-flight load was overridden by a later `Queue::select` of a
     /// different track. The slot is intentionally left unpopulated so
     /// auto-advance does not flip onto a track the user explicitly
     /// walked away from. An explicit `select(id)` from the user
@@ -77,7 +77,7 @@ pub enum QueueEvent {
     },
     /// A track's analysis read state changed.
     /// The read started, returned analysis, failed, or the new source requests none.
-    /// [`TrackEntry::analysis`](crate::TrackEntry::analysis) holds the state.
+    /// `TrackEntry::analysis` holds the state.
     TrackAnalysisChanged {
         id: TrackId,
     },
