@@ -67,6 +67,15 @@ fn observe_current_run(
     let mut snapshot = source_summary(statuses, url);
     if let Some(run) = run {
         snapshot.evidence = Some(Evidence::Github {
+            failed: current_runs.iter().filter(|item| {
+                matches_pull(item, pull) && item["event"] == "workflow_dispatch"
+                    && item["run_attempt"] == 1 && item["status"] == "completed"
+                    && matches!(item["conclusion"].as_str(), Some("failure" | "cancelled"
+                        | "timed_out" | "action_required" | "skipped" | "neutral" | "stale"
+                        | "startup_failure"))
+                    && runs.iter().any(|old| matches_pull(old, pull) && same_run(old, item)
+                        && old["event"] == "workflow_dispatch")
+            }).filter_map(|item| item["id"].as_u64()).collect(),
             run: run.clone(),
             jobs: checks
                 .into_iter()

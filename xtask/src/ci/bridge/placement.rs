@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use kithara_devtools::common::timestamp::unix_time_secs;
 use serde::{Deserialize, Serialize};
 
-use super::model::{PullRequest, Scope, validate_sha};
+use super::{model::{PullRequest, Scope, validate_sha}, reconcile::quarantine_ref};
 use crate::ci::{
     PipelineKind,
     environment::CacheTrust,
@@ -32,45 +32,28 @@ impl Placement {
     }
 
     pub(super) fn matches(&self, pull: &PullRequest) -> bool {
-        let identity = &self.plan.request.identity;
-        self.pull_number == pull.number
-            && self.branch == pull.head_branch
-            && self.scope() == pull.scope
-            && (pull.scope != Scope::Draft
-                || pull.tests.as_ref().is_ok_and(|tests| *tests == self.plan.request.draft_tests))
-            && identity.head == pull.head_sha
-            && pull.head_repository.as_ref() == Some(&identity.repository)
+        self.pull_number == pull.number && self.branch == pull.head_branch
+            && matches_request(&self.plan.request, pull)
     }
 
     pub(super) fn reference(&self, attempt: u64) -> String {
         let identity = &self.plan.request.identity;
-        let native = super::reconcile::quarantine_ref(
-            &identity.head,
-            &identity.base,
-            attempt,
-            self.scope(),
-        );
+        let native = quarantine_ref(&identity.head, &identity.base, attempt, self.scope());
         native.replacen("gh/", &format!("gh/plan-{}/", self.plan.generation), 1)
     }
 
     pub(super) fn variables(&self, attempt: u64) -> Result<BTreeMap<String, String>> {
         let mut variables = self.plan.gitlab.clone();
-        variables.insert(
-            "KITHARA_CACHE_TRUST".into(),
-            CacheTrust::Quarantine.as_str().into(),
-        );
-        if self.plan.request.kind == PipelineKind::MergeRequest {
-            variables.insert(
-                "KITHARA_MERGE_REQUEST_BASE_SHA".into(),
-                self.plan.request.identity.base.clone(),
-            );
+        let request = &self.plan.request;
+        variables.extend([
+            ("KITHARA_CACHE_TRUST".into(), CacheTrust::Quarantine.as_str().into()),
+            ("KITHARA_PLAN_ATTEMPT".into(), attempt.to_string()),
+            ("KITHARA_PLAN_POLICY".into(), self.plan.policy.clone()),
+            ("KITHARA_PLAN_REQUEST".into(), serde_json::to_string(request)?),
+        ]);
+        if request.kind == PipelineKind::MergeRequest {
+            variables.insert("KITHARA_MERGE_REQUEST_BASE_SHA".into(), request.identity.base.clone());
         }
-        variables.insert("KITHARA_PLAN_ATTEMPT".into(), attempt.to_string());
-        variables.insert("KITHARA_PLAN_POLICY".into(), self.plan.policy.clone());
-        variables.insert(
-            "KITHARA_PLAN_REQUEST".into(),
-            serde_json::to_string(&self.plan.request)?,
-        );
         Ok(variables)
     }
 }
@@ -118,6 +101,16 @@ impl Execution {
     }
 }
 
+fn matches_request(request: &PlanRequest, pull: &PullRequest) -> bool {
+    request.identity.head == pull.head_sha
+        && pull.head_repository.as_ref() == Some(&request.identity.repository)
+        && match pull.scope {
+            Scope::Full => request.kind == PipelineKind::MergeRequest && request.draft_tests.is_none(),
+            Scope::Draft => request.kind == PipelineKind::Branch
+                && pull.tests.as_ref().is_ok_and(|tests| *tests == request.draft_tests),
+        }
+}
+
 pub(super) fn check_request(
     request: &PlanRequest,
     pull: &PullRequest,
@@ -126,26 +119,10 @@ pub(super) fn check_request(
 ) -> Result<()> {
     let identity = &request.identity;
     ensure!(
-        identity.head == pull.head_sha
-            && pull.head_repository.as_ref() == Some(&identity.repository)
-            && identity.policy_revision == identity.base
+        identity.policy_revision == identity.base
             && validate_sha(&identity.head)
-            && validate_sha(&identity.base),
-        "placement does not match the authorized source and controller"
-    );
-    let (kind, tests) = match pull.scope {
-        Scope::Full => (PipelineKind::MergeRequest, None),
-        Scope::Draft => (
-            PipelineKind::Branch,
-            pull.tests
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error}"))?
-                .as_ref(),
-        ),
-    };
-    ensure!(
-        request.kind == kind
-            && request.draft_tests.as_ref() == tests
+            && validate_sha(&identity.base)
+            && matches_request(request, pull)
             && !request.full
             && request.only.is_empty()
             && request.narrow.is_none()

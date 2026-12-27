@@ -200,6 +200,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         (5, "success", "success"),
         (5, "skipped", "failure"),
         (4, "success", "pending"),
+        (6, "success", "failure"),
     ] {
         let controls = [(3, "CI authorization"), (4, "CI required")].map(|(job, name)| json!({
             "name": name, "id": job, "head_sha": "a".repeat(40), "app": {"id":15368},
@@ -210,6 +211,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             evidence: Some(Evidence::Github {
                 run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1}),
                 jobs: controls.into(),
+                failed: (id == 6).then_some(5).into_iter().collect(),
             }),
             statuses: vec![check("kithara/github-ci", "success", "passed", None)],
             complete: true,
@@ -281,7 +283,7 @@ fn an_explicit_base_switch_fences_writes_and_retry_on_the_previous_base() {
     assert_eq!(retry.attempt, current.attempt + 1);
     assert!(!retry.execution.as_ref().unwrap().queue_blocked);
     let cancelled = VerificationState::Cancelled;
-    ledger.finish_placement(&retry, cancelled, false, "invalidated".into()).unwrap();
+    ledger.retire_orphans(&[]).unwrap();
     assert_eq!(ledger.get(head, &next).unwrap().unwrap().state, cancelled);
     assert_eq!(ledger.latest_base(head).unwrap().unwrap().base, next);
 }
@@ -299,6 +301,7 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
     assert_eq!(active.attempt, 2);
     assert!(ledger.finish(head, base, 1, 7, VerificationState::Verified, None).is_err());
     ledger.attach(head, base, 2, 11).unwrap();
+    ledger.retire_orphans(&[]).unwrap();
     let current = ledger.get(head, base).unwrap().unwrap();
     ledger
         .finish_placement(&current, VerificationState::Verified, false, "accepted".into())
@@ -316,7 +319,6 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
             run.gitlab_requested = true;
             run.github_requested = true;
             run.github_run = Some(13);
-            Ok(())
         })
         .unwrap();
     ledger.attach(head, base, 3, 12).unwrap();

@@ -23,6 +23,7 @@ pub(super) struct Snapshot {
 
 pub(super) enum Evidence {
     Github {
+        failed: BTreeSet<u64>,
         run: Value,
         jobs: Vec<Value>,
     },

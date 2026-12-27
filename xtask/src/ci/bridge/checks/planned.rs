@@ -256,13 +256,7 @@ fn evaluate(
 impl Attempt<'_> {
     fn identity(&self) -> String {
         let plan = &self.run.placement.plan;
-        let short = |value: &str| value.chars().take(12).collect::<String>();
-        format!(
-            "{}#{} base {}",
-            short(&plan.generation),
-            self.number,
-            short(&plan.request.identity.base),
-        )
+        format!("{:.12}#{} base {:.12}", plan.generation, self.number, plan.request.identity.base)
     }
 }
 
@@ -296,10 +290,15 @@ impl<'a> EvidenceSet<'a> {
         evidence: Option<&'a Evidence>,
         blocked: &mut bool,
     ) -> Self {
-        let Some(Evidence::Github { run, jobs }) = evidence else {
+        let Some(Evidence::Github { run, jobs, failed }) = evidence else {
             return Self::missing(attempt);
         };
         if attempt.run.github_run.is_none() || run["id"].as_u64() != attempt.run.github_run {
+            if attempt.run.github_run.is_some_and(|id| failed.contains(&id)) {
+                let mut set = Self::bound(attempt, &[], true);
+                set.control = check("", "failure", "Recorded hosted run failed", None);
+                return set;
+            }
             return Self::missing(attempt);
         }
         let mut set = Self::bound(attempt, jobs, run["status"] == "completed");
@@ -360,11 +359,9 @@ impl<'a> EvidenceSet<'a> {
 
     fn missing(attempt: &'a Attempt<'a>) -> Self {
         Self {
-            attempt,
             bound: false,
-            complete: false,
-            jobs: &[],
             control: check("", "pending", "Waiting for current native execution", None),
+            ..Self::bound(attempt, &[], false)
         }
     }
 

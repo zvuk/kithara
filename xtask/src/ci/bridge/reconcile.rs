@@ -97,6 +97,7 @@ struct JudgeInput<'a> {
     base_sha: &'a str,
     trusted: &'a TrustedAuthors,
     owners: Option<&'a BTreeSet<u64>>,
+    uncertain: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -530,6 +531,10 @@ fn run_with_log_rotation(
     Ok(())
 }
 
+fn shared_head(pulls: &[PullRequest], pull: &PullRequest) -> bool {
+    pulls.iter().any(|other| other.number != pull.number && other.head_sha == pull.head_sha)
+}
+
 fn is_trusted_pull(pull: &PullRequest, trusted: &TrustedAuthors, target_repo: &str) -> bool {
     trusted.contains(pull.author_id) && is_trusted_head_repository(pull, target_repo)
 }
@@ -571,6 +576,7 @@ fn verify_open_pulls_with<B: PullBridge>(
         bridge.resolve_trusted_authors()?
     };
     let target_repo = &bridge.config().github_repo;
+    ledger.retire_orphans(&pulls)?;
     let mut owners = BTreeMap::<&str, BTreeSet<u64>>::new();
     for pull in &pulls {
         if is_trusted_pull(pull, &trusted, target_repo) {
@@ -597,6 +603,7 @@ fn verify_open_pulls_with<B: PullBridge>(
                     base_sha,
                     trusted: &trusted,
                     owners: owners.get(pull.head_sha.as_str()),
+                    uncertain: trusted.is_incomplete() && shared_head(&pulls, pull),
                 },
             )
         },
@@ -4363,12 +4370,7 @@ mod tests {
     impl PullBridge for FakeBridge {
         type Source = ();
 
-        fn judge_placement(
-            &self,
-            _: &Ledger,
-            _: &JudgeInput<'_>,
-            _: &LedgerEntry,
-        ) -> Result<()> {
+        fn judge_placement(&self, _: &Ledger, _: &JudgeInput<'_>, _: &LedgerEntry) -> Result<()> {
             bail!("native fixture cannot dispatch a placement")
         }
 

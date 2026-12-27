@@ -35,6 +35,10 @@ impl Bridge {
         });
         let pull = matching.next().context("no trusted open pull for this head")?;
         ensure!(matching.next().is_none(), "ambiguous pull request head");
+        ensure!(
+            !trusted.is_incomplete() || !super::shared_head(&pulls, pull),
+            "unresolved pull request ownership"
+        );
         self.repo.fetch(&self.github, &self.gitlab)?;
         let current = self.github.head()?;
         ensure!(current == self.gitlab.head()?, "default branches differ");
@@ -92,6 +96,9 @@ impl Bridge {
         let pull = input.pull;
         let base = input.verified_base.as_deref().context("missing placement base")?;
         let head = &pull.head_sha;
+        if input.uncertain {
+            return checks::retire_plan(&self.github, head);
+        }
         let run = entry.execution.as_ref().context("missing execution")?;
         let placement = &run.placement;
         let now = unix_time_secs()?;
@@ -131,10 +138,7 @@ impl Bridge {
             &latest,
             valid && read_error.is_none() && input.owners.is_some_and(|ids| ids.len() == 1),
         );
-        if !valid && !run.gitlab_requested && current.state == VerificationState::Testing {
-            let state = VerificationState::Cancelled;
-            ledger.finish_placement(&current, state, false, "Invalidated".into())?;
-        } else if valid && projection.state != VerificationState::Testing
+        if valid && projection.state != VerificationState::Testing
             && (current.state == VerificationState::Testing || projection.queue_blocked)
         {
             let summary = projection.statuses.iter().find(|status| status.context == "kithara/ci")
@@ -186,10 +190,7 @@ impl Bridge {
                 id
             } else {
                 ensure!(previous.is_empty(), "unexpected pipeline before dispatch");
-                ledger.update_execution(head, base, attempt, |run| {
-                    run.gitlab_requested = true;
-                    Ok(())
-                })?;
+                ledger.update_execution(head, base, attempt, |run| run.gitlab_requested = true)?;
                 self.gitlab.create_placement(placement, attempt)?
             };
             ledger.attach(head, base, attempt, id)?;
@@ -199,7 +200,6 @@ impl Bridge {
                 ledger.update_execution(head, base, attempt, |run| {
                     run.github_requested = true;
                     run.github_run = id;
-                    Ok(())
                 })
             })?;
         }

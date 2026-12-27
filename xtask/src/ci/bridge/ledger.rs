@@ -14,7 +14,7 @@ use kithara_devtools::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    model::{Scope, VerificationState},
+    model::{PullRequest, Scope, VerificationState},
     placement::{Cancellation, Execution, Placement, StopReport},
 };
 use crate::affected::DisjointCheck;
@@ -281,17 +281,34 @@ impl Ledger {
         Ok(next)
     }
 
+    pub(super) fn retire_orphans(&self, pulls: &[PullRequest]) -> Result<()> {
+        self.with_locked_data(|data| {
+            let mut changed = false;
+            for entry in data.verifications.values_mut() {
+                if let Some(run) = &entry.execution
+                    && !pulls.iter().any(|pull| run.placement.matches(pull))
+                {
+                    changed |= cancel_unstarted(entry);
+                }
+            }
+            if changed {
+                self.write(data)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn update_execution(
         &self,
         head: &str,
         base: &str,
         attempt: u64,
-        change: impl FnOnce(&mut Execution) -> Result<()>,
+        change: impl FnOnce(&mut Execution),
     ) -> Result<()> {
         self.update(head, base, |data, key| {
             let entry = testing_attempt(data, key, attempt)?;
             let run = entry.execution.as_mut().context("missing placement")?;
-            change(run)?;
+            change(run);
             Ok(true)
         })
     }
@@ -315,16 +332,11 @@ impl Ledger {
                 return Ok(!run.queue_blocked);
             }
             ensure!(entry.state == VerificationState::Testing, "terminal placement");
-            if state == VerificationState::Cancelled {
-                cancel_unstarted(entry);
-                ensure!(entry.state == state, "dispatch requires observed termination");
-            } else {
-                let verified = state == VerificationState::Verified && entry.pipeline_id.is_some();
-                ensure!(state == VerificationState::Rejected || (verified && !blocked),
-                    "invalid terminal placement state");
-                execution.queue_blocked = blocked;
-                entry.state = state;
-            }
+            let verified = state == VerificationState::Verified && entry.pipeline_id.is_some();
+            ensure!(state == VerificationState::Rejected || (verified && !blocked),
+                "invalid terminal placement state");
+            execution.queue_blocked = blocked;
+            entry.state = state;
             entry.detail = Some(detail);
             Ok(true)
         })
@@ -923,12 +935,14 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     Ok(())
 }
 
-fn cancel_unstarted(entry: &mut LedgerEntry) {
+fn cancel_unstarted(entry: &mut LedgerEntry) -> bool {
     if entry.state == VerificationState::Testing && entry.pipeline_id.is_none()
         && entry.execution.as_ref().is_some_and(|run| !run.gitlab_requested)
     {
         entry.state = VerificationState::Cancelled;
+        return true;
     }
+    false
 }
 
 fn latest_verification<'a>(data: &'a LedgerData, head: &str) -> Option<(&'a str, &'a LedgerEntry)> {
