@@ -95,31 +95,32 @@ where
         }
         .min(u64::from(*frames));
         let trim_frames = u32::try_from(trim_frames_u64).unwrap_or(*frames);
-        if trim_frames >= *frames {
-            return Ok(true);
-        }
-        if trim_frames > 0 {
-            *frames = frames.saturating_sub(trim_frames);
-            let origin = live_spec.frame_at(*chunk_pts)?;
-            let position =
-                origin
-                    .checked_add(u64::from(trim_frames))
+        match trim_frames {
+            n if n >= *frames => return Ok(true),
+            0 => {}
+            trim_frames => {
+                *frames = frames.saturating_sub(trim_frames);
+                let origin = live_spec.frame_at(*chunk_pts)?;
+                let position =
+                    origin
+                        .checked_add(u64::from(trim_frames))
+                        .ok_or(DecodeError::InvalidData {
+                            detail: "trimmed PCM position overflow",
+                        })?;
+                let elapsed = live_spec
+                    .duration_for(position)?
+                    .checked_sub(live_spec.duration_for(origin)?)
                     .ok_or(DecodeError::InvalidData {
-                        detail: "trimmed PCM position overflow",
+                        detail: "trimmed PCM clock moved backward",
                     })?;
-            let elapsed = live_spec
-                .duration_for(position)?
-                .checked_sub(live_spec.duration_for(origin)?)
-                .ok_or(DecodeError::InvalidData {
-                    detail: "trimmed PCM clock moved backward",
-                })?;
-            *chunk_pts = chunk_pts
-                .checked_add(elapsed)
-                .ok_or(DecodeError::InvalidData {
-                    detail: "trimmed PCM timestamp overflow",
-                })?;
-            self.frame_offset = position;
-            self.timeline = Some((*chunk_pts, position));
+                *chunk_pts = chunk_pts
+                    .checked_add(elapsed)
+                    .ok_or(DecodeError::InvalidData {
+                        detail: "trimmed PCM timestamp overflow",
+                    })?;
+                self.frame_offset = position;
+                self.timeline = Some((*chunk_pts, position));
+            }
         }
 
         Ok(false)

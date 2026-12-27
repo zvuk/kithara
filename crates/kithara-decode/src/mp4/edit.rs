@@ -79,16 +79,21 @@ impl TrackEdit {
     }
 
     #[cfg(feature = "symphonia")]
-    pub(crate) fn presented_end(
+    pub(crate) fn untrimmed_end(
         self,
         media: Mp4MediaTiming,
         movie_timescale: Option<u32>,
+        gapless: Option<crate::gapless::DeclaredGapless>,
     ) -> Option<Duration> {
         match self {
             Self::Identity => {
                 duration(media.duration, media.timescale).filter(|end| !end.is_zero())
             }
-            Self::Offset { segment, .. } => duration(segment?.get(), movie_timescale?),
+            Self::Offset { segment, .. } => {
+                let end = duration(segment?.get(), movie_timescale?)?;
+                let Some(trim) = gapless else { return Some(end) };
+                end.checked_add(duration(trim.info.trailing_frames, trim.rate.get())?)
+            }
             Self::Unsupported => None,
         }
     }

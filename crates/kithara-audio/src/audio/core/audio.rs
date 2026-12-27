@@ -201,24 +201,18 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     fn discard_stale(&mut self) {
-        #[cfg(feature = "symphonia")]
-        if self.native.is_some() && self.cancel.is_cancelled() {
+        if self.cancel.is_cancelled() {
             self.failure.get_or_insert(crate::TrackFailureKind::SourceCancelled);
-            self.release_seek_lock();
-            self.current_chunk = None;
-            self.cursor.clear();
-            return;
-        }
-        let Some(chunk) = &self.current_chunk else {
-            return;
-        };
-        match chunk.stale(self.source.as_ref()) {
-            Ok(false) => return,
-            Ok(true) => {}
-            Err(failure) => {
-                self.failure = Some(failure);
-                self.release_seek_lock();
+        } else if self.failure.is_none() {
+            let Some(chunk) = &self.current_chunk else { return };
+            match C::stale(chunk.info(), self.source.as_ref()) {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(failure) => self.failure = Some(failure),
             }
+        }
+        if self.failure.is_some() {
+            self.release_seek_lock();
         }
         if let Some(chunk) = self.current_chunk.take() {
             self.source.retire_chunk(chunk);
@@ -339,7 +333,11 @@ impl<S, C: ReadChunk> Audio<S, C> {
     fn step_current(&mut self) -> TrackStep<C> {
         let step = self.source.step_track();
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            let stale = data.stale(self.source.as_ref());
+            let stale = if self.cancel.is_cancelled() {
+                Err(crate::TrackFailureKind::SourceCancelled)
+            } else {
+                C::stale(data.info(), self.source.as_ref())
+            };
             if matches!(stale, Ok(false)) {
                 return TrackStep::Produced(Fetch::Data { data, source_end });
             }
@@ -622,7 +620,8 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
     fn decoded_frontier(&self) -> Duration {
         self.current_chunk
             .as_ref()
-            .filter(|chunk| matches!(chunk.stale(self.source.as_ref()), Ok(false)))
+            .filter(|chunk| !self.cancel.is_cancelled() && self.failure.is_none()
+                && matches!(C::stale(chunk.info(), self.source.as_ref()), Ok(false)))
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
@@ -674,6 +673,10 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
     type Chunk = C;
 
     fn commit_source_end(&mut self, end: SourceEnd, meta: AudioChunkInfo) {
+        self.discard_stale();
+        if self.failure.is_some() || !matches!(C::stale(meta, self.source.as_ref()), Ok(false)) {
+            return;
+        }
         self.source.commit_source_end(end, meta);
         if meta.frames == 0 {
             return;

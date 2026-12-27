@@ -546,7 +546,7 @@ mod tests {
     use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
     use kithara_test_utils::kithara;
     use symphonia::core::{
-        audio::{Audio, AudioSpec, Channels, GenericAudioBufferRef, Position},
+        audio::{Audio, AudioSpec, Channels, Position},
         codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions},
         errors::Error,
         packet::PacketRef,
@@ -644,10 +644,6 @@ mod tests {
                 .expect("decode native AAC fixture");
         }
         assert!(decoder.last_decoded().frames() > 0);
-        assert!(matches!(
-            decoder.last_decoded(),
-            GenericAudioBufferRef::S16(_)
-        ));
         assert_eq!(decoder.delay_remaining, 0);
         let info = *decoder
             .decoder

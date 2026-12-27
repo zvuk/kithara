@@ -29,10 +29,11 @@ where
     Chunk<T>: Send,
 {
     /// Open a file-like input at its native rate. The lane owns variant selection.
+    /// Resumable inputs must notify the supplied control when bytes become available.
     /// # Errors
     /// Returns an input, codec or precision failure.
-    pub fn open_typed<S>(
-        input: impl DecoderInput + 'static,
+    pub fn open_typed<S, I: DecoderInput + 'static>(
+        input: impl FnOnce(ReaderControl) -> I,
         pools: PoolRegion<S>,
         admission: Admission,
         abr: Option<kithara_abr::AbrHandle>,
@@ -42,6 +43,7 @@ where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
     {
         let control = ReaderControl::new(Some(cancel.clone()));
+        let input = input(control.clone());
         let stream = TypedStream::<T, S>::open(input, pools, admission, None, 0, control)?;
         let spec = stream.spec();
         let format = stream.format();
@@ -53,11 +55,12 @@ where
     }
 
     /// Replace the encoded input under the original admission policy.
+    /// The new input must use its own supplied control for readiness notifications.
     /// # Errors
     /// An incompatible variant ends delivery before any new PCM can advance the cursor.
-    pub fn switch_variant<S>(
+    pub fn switch_variant<S, I: DecoderInput + 'static>(
         &mut self,
-        input: impl DecoderInput + 'static,
+        input: impl FnOnce(ReaderControl) -> I,
         pools: PoolRegion<S>,
         index: usize,
         target: Duration,
@@ -71,6 +74,7 @@ where
         };
         let revision = self.source.discontinuity().map_or(0, |d| d.revision());
         let control = ReaderControl::new(Some(self.cancel.clone()));
+        let input = input(control.clone());
         self.current_chunk = None;
         self.cursor.clear();
         let stream = TypedStream::<T, S>::open(input, pools, admission, Some(index), revision, control)

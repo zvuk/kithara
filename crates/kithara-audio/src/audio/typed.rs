@@ -17,7 +17,7 @@ pub trait ReadChunk: Sized + Send + 'static {
 
     /// # Errors
     /// Rejects a format change within the current source revision.
-    fn stale(&self, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
+    fn stale(_meta: AudioChunkInfo, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
         Ok(false)
     }
 
@@ -68,11 +68,7 @@ impl ReadChunk for AudioChunk {
         planes: &mut [&mut [f32]],
         offset: usize,
     ) -> Result<(), SignalError> {
-        let view = InterleavedView::new(
-            &self.samples,
-            self.spec(),
-            FrameCount::new(self.frames()),
-        )?;
+        let view = InterleavedView::new(&self.samples, self.spec(), FrameCount::new(self.frames()))?;
         deinterleave_channels_into_at(view.range(frames)?, planes, offset)
     }
 }
@@ -87,14 +83,12 @@ where
         self.meta()
     }
 
-    fn stale(&self, source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
-        let Some(epoch) = source.discontinuity() else {
-            return Ok(false);
-        };
-        if epoch.revision() != self.meta().source_revision {
+    fn stale(meta: AudioChunkInfo, source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
+        let Some(epoch) = source.discontinuity() else { return Ok(false) };
+        if epoch.revision() != meta.source_revision {
             return Ok(true);
         }
-        if epoch.spec() != self.spec() {
+        if epoch.spec() != meta.spec {
             return Err(TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData });
         }
         Ok(false)

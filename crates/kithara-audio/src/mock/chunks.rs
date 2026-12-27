@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, num::NonZeroU32};
 
-use kithara_platform::{CancelScope, sync::Arc, time::Duration};
+use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_signal::AudioSpec;
 use kithara_stream::{PlayheadState, PlayheadWrite};
 
@@ -18,6 +18,7 @@ struct ScriptedChunks<C> {
 /// Replay prepared chunks. Each seek and state change starts the next revision.
 #[must_use]
 pub fn scripted_chunks<C: ReadChunk>(
+    cancel: CancelToken,
     spec: AudioSpec,
     steps: impl IntoIterator<Item = TrackStep<C>>,
 ) -> Audio<(), C> {
@@ -28,7 +29,7 @@ pub fn scripted_chunks<C: ReadChunk>(
         spec,
         revision: 0,
     };
-    Audio::from_source(source, spec, playhead, None, CancelScope::new(None).token())
+    Audio::from_source(source, spec, playhead, None, cancel)
 }
 
 impl<C: ReadChunk> AudioSource for ScriptedChunks<C> {
@@ -45,10 +46,7 @@ impl<C: ReadChunk> AudioSource for ScriptedChunks<C> {
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.revision += 1;
         self.playhead.set_position(target);
-        Ok(SeekOutcome::Landed {
-            target,
-            landed_at: target,
-        })
+        Ok(SeekOutcome::Landed { target, landed_at: target })
     }
 
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {

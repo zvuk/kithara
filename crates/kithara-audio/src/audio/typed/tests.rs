@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::HasPool;
 use kithara_decode::mock::{Key, TypedPools, typed_pools as pools};
-use kithara_platform::time::Duration;
+use kithara_platform::{CancelScope, time::Duration};
 use kithara_signal::{AudioChunkInfo, AudioSpec, Chunk, FrameCount, I24, Sample, SampleRepr, SourceSpan, U24};
 use kithara_test_utils::kithara;
 
@@ -52,7 +52,8 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
             crate::test_pools::sample_buffer(&pools, data),
         ))
     };
-    let mut reader = scripted_chunks(spec(), [pcm(spec(), &[0.5, -0.5]), pcm(mono, &[0.25])]);
+    let steps = [pcm(spec(), &[0.5, -0.5]), pcm(mono, &[0.25])];
+    let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), steps);
     let mut out = [0.0; 4];
     assert!(matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2));
     assert_eq!(reader.spec(), spec());
@@ -66,10 +67,22 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
 fn wrong_format_in_the_live_revision_is_terminal_across_interfaces() {
     let mono = AudioSpec::mono(spec().sample_rate);
     let bad = chunk::<i16>(meta(mono, 1), &[7]);
-    let mut reader = scripted_chunks(spec(), [produced(bad)]);
+    let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(bad)]);
     assert!(matches!(crate::AudioSource::step_track(&mut reader), TrackStep::Failed(_)));
     assert!(reader.next_chunk().is_err());
     assert_eq!(reader.position(), Duration::ZERO);
+}
+
+#[kithara::test]
+fn direct_cancellation_retires_the_unread_tail() {
+    let scope = CancelScope::new(None);
+    let packet = chunk::<i64>(meta(spec(), 2), &[1, -1, 2, -2]);
+    let mut reader = scripted_chunks(scope.token(), spec(), [produced(packet)]);
+    reader.read(&mut fill::<i64>(2)).unwrap();
+    assert!(reader.decoded_frontier() > reader.position());
+    scope.cancel();
+    assert_eq!(reader.decoded_frontier(), reader.position());
+    assert!(reader.next_chunk().is_err());
 }
 
 #[kithara::test]
@@ -82,7 +95,7 @@ fn seek_and_variant_discard_partial_and_in_flight_pcm() {
     };
     let old = || produced(chunk::<i16>(mapped, &[1, -1, 2, -2, 3, -3, 4, -4]));
     let live = AudioChunkInfo { source_revision: 2, variant_index: Some(1), ..meta(spec(), 1) };
-    let mut audio = scripted_chunks(spec(), [
+    let mut audio = scripted_chunks(CancelScope::new(None).token(), spec(), [
         old(), old(), old(), TrackStep::StateChanged, old(),
         produced(chunk::<i16>(live, &[7, -7])), TrackStep::Failed(TrackFailureKind::Render),
     ]);
@@ -96,6 +109,8 @@ fn seek_and_variant_discard_partial_and_in_flight_pcm() {
     reader.read(&mut out).unwrap();
     assert_eq!(reader.decoded_frontier(), mapped.end_timestamp);
     reader.seek(Duration::ZERO).unwrap();
+    crate::AudioSource::commit_source_end(&mut audio, crate::SourceEnd::new(14, spec().sample_rate), mapped);
+    let reader: &mut dyn AudioReader<Chunk<i16>> = &mut audio;
     assert_eq!(reader.decoded_frontier(), Duration::ZERO);
     for _ in 0..3 {
         assert!(matches!(reader.read(&mut out), Ok(ReadOutcome::Pending { .. })));
@@ -113,7 +128,7 @@ where
     T::Raw: PartialEq,
     Chunk<T>: Send,
 {
-    let mut audio = scripted_chunks(spec(), [produced(input)]);
+    let mut audio = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(input)]);
     let reader: &mut dyn AudioRead<Chunk<T>> = &mut audio;
     let mut interleaved = fill::<T>(2);
     reader.read(&mut interleaved).unwrap();
@@ -161,7 +176,7 @@ mod packets {
     use std::io::Cursor;
 
     use kithara_decode::{Admission, mock::reversed_stereo};
-    use kithara_platform::{CancelScope, thread::yield_runnable};
+    use kithara_platform::thread::yield_runnable;
 
     use super::*;
     use crate::SeekOutcome;
@@ -190,15 +205,31 @@ mod packets {
         Cursor::new(data)
     }
 
+    #[kithara::test(native, cfg(feature = "fdk-aac"))]
+    fn mp4_edit_trims_the_tail_once() {
+        let mut bytes = kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch().bytes().to_vec();
+        let edit = bytes.windows(4).position(|b| b == b"elst").unwrap();
+        let start = edit + 12 + 4 * usize::from(bytes[edit + 4]);
+        let ticks = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap());
+        bytes[start..start + 4].copy_from_slice(&(ticks / 2).to_be_bytes());
+        let mut reader = Audio::<(), Chunk<i16>>::open_typed(
+            |_| Cursor::new(bytes), pools(), Admission::Exact, None, CancelScope::new(None).token(),
+        ).unwrap();
+        assert_eq!(reader.duration(), Some(Duration::from_secs(3)));
+        assert!(!matches!(reader.seek(Duration::from_millis(2990)).unwrap(), SeekOutcome::PastEof { .. }));
+    }
+
     #[kithara::test(native)]
     #[kithara::hang_watchdog]
     fn cancellation_and_seek_supersession_retire_partial_pcm() {
         let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
         for partial in [false, true] {
             let scope = CancelScope::new(None);
+            let mut control = None;
             let mut reader = Audio::<(), Chunk<f32>>::open_typed(
-                wave(32, 2, &data), pools(), Admission::Exact, None, scope.token(),
+                |c| { control = Some(c); wave(32, 2, &data) }, pools(), Admission::Exact, None, scope.token(),
             ).unwrap();
+            assert!(control.unwrap().is_blocking());
             let mut out = fill::<f32>(2);
             if partial {
                 let end = reader.duration().unwrap();
@@ -228,7 +259,7 @@ mod packets {
         let next = [0.25_f32, -0.25].map(f32::to_le_bytes).concat();
         for policy in [Admission::Exact, Admission::WidenFloat] {
             let mut reader = Audio::<(), Chunk<f64>>::open_typed(
-                wave(64, 2, &original), pools.clone(), policy, None, CancelScope::new(None).token(),
+                |_| wave(64, 2, &original), pools.clone(), policy, None, CancelScope::new(None).token(),
             ).unwrap();
             let mut out = fill::<f64>(2);
             while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
@@ -241,7 +272,7 @@ mod packets {
             reader.seek(Duration::ZERO).unwrap();
             let position = reader.position();
             assert_eq!(reader.decoded_frontier(), position);
-            let switch = reader.switch_variant(wave(32, 1, &next), pools.clone(), 3, Duration::ZERO);
+            let switch = reader.switch_variant(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO);
             if policy == Admission::Exact {
                 assert!(matches!(
                     switch,
