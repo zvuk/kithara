@@ -672,9 +672,51 @@ fn settled_takeover_rejoins_manual_gain_before_the_next_program(
 }
 
 #[kithara::test]
-fn small_volume_preserves_the_crossfader_ramp_after_takeover() {
-    let volume = 1.0 / 16.0;
-    let amplitude = volume * volume;
+#[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
+#[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
+fn pending_takeover_preserves_the_other_manual_ramp_in_both_orders(
+    #[case] taken: DeckParameter,
+    #[case] moving: DeckParameter,
+) {
+    let mut reference = kithara_dsp::param::SmoothedParam::new(
+        1.0,
+        crate::consts::GAIN_SPAN,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    reference.set_value(0.0);
+    let expected = [(); 8].map(|()| reference.next_smoothed().to_bits());
+    for taken_first in [true, false] {
+        let (mut mixer, mut ends) =
+            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
+        start_dc(&mut mixer, &mut ends, &[A]);
+        let command = part(&mut ends, program(taken, BLOCK, BLOCK + 32, 1.0, 1.0));
+        send(&mut ends, at(BLOCK), vec![command]);
+        let mut writes = vec![channel_mix(taken, 1.0), channel_mix(moving, 0.0)];
+        if !taken_first {
+            writes.reverse();
+        }
+        send(&mut ends, at(BLOCK), writes);
+        let pcm = render_frames(&mut mixer, BLOCK, 8);
+        assert_eq!(
+            pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[kithara::test]
+#[case::volume(DeckParameter::Volume, DeckParameter::Crossfader, 1.0 / 16.0, false)]
+#[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume, 1.0 / 128.0, false)]
+#[case::volume_retarget(DeckParameter::Volume, DeckParameter::Crossfader, 1.0 / 16.0, true)]
+#[case::cross_retarget(DeckParameter::Crossfader, DeckParameter::Volume, 1.0 / 128.0, true)]
+fn small_manual_gain_preserves_the_other_ramp_after_takeover(
+    #[case] taken: DeckParameter,
+    #[case] moving: DeckParameter,
+    #[case] target: f32,
+    #[case] retarget: bool,
+) {
+    let amplitude = channel_gain(taken, target);
     let smoother = |value| {
         kithara_dsp::param::SmoothedParam::new(
             value,
@@ -687,32 +729,45 @@ fn small_volume_preserves_the_crossfader_ramp_after_takeover() {
     glide.set_value(amplitude);
     let first = glide.next_smoothed();
     assert!(glide.settle());
-    let mut cross = smoother(1.0);
-    cross.set_value(0.0);
+    let second = if retarget {
+        glide.set_value(0.0);
+        let value = glide.next_smoothed();
+        assert!(glide.settle());
+        value
+    } else {
+        amplitude
+    };
+    let mut remainder = smoother(1.0);
+    remainder.set_value(0.0);
     let expected: [u32; 8] = std::array::from_fn(|frame| {
-        let gain = if frame == 0 { first } else { amplitude };
-        (cross.next_smoothed() * gain).to_bits()
+        let gain = match frame {
+            0 => first,
+            1 => second,
+            _ => glide.target_value(),
+        };
+        (remainder.next_smoothed() * gain).to_bits()
     });
-    for block in [1, 2, 8] {
+    for blocks in [&[1; 8][..], &[1, 2, 5], &[2; 4], &[8]] {
         let (mut mixer, mut ends) =
             mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
         start_dc(&mut mixer, &mut ends, &[A]);
-        let muted = program(DeckParameter::Volume, BLOCK, BLOCK + 32, 0.0, 0.0);
+        let muted = program(taken, BLOCK, BLOCK + 32, 0.0, 0.0);
         let command = part(&mut ends, muted);
         send(&mut ends, at(BLOCK), vec![command]);
         let start = BLOCK + 8;
         send(
             &mut ends,
             at(start),
-            vec![
-                channel_mix(DeckParameter::Volume, volume),
-                channel_mix(DeckParameter::Crossfader, 0.0),
-            ],
+            vec![channel_mix(taken, target), channel_mix(moving, 0.0)],
         );
+        if retarget {
+            send(&mut ends, at(start + 1), vec![channel_mix(taken, 0.0)]);
+        }
         render_frames(&mut mixer, BLOCK, 8);
         let mut pcm = Vec::new();
-        for offset in (0..8).step_by(block) {
-            pcm.extend(render_frames(&mut mixer, start + offset, block));
+        for &frames in blocks {
+            let offset = pcm.len();
+            pcm.extend(render_frames(&mut mixer, start + offset, frames));
         }
         assert_eq!(
             pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>(),

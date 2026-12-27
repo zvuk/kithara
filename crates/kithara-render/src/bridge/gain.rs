@@ -32,7 +32,7 @@ impl SlotGainProgram {
         })
     }
 
-    /// Schedule a manual amplitude through the slot program admission path.
+    /// Schedule a manual gain under the same rules as a slot program.
     /// # Errors
     /// Refuses nonfinite, negative or unrepresentable amplitudes.
     pub fn manual(at: SessionFrame, gain: f64) -> Result<Self, ParameterCurveError> {
