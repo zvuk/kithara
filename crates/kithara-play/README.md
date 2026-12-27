@@ -25,7 +25,9 @@ The `sources` feature adds file and HLS opening, offline downloads, and DRM poli
 The default and `stretch-*` profiles include `sources`.
 For native contracts only, disable defaults and select `render-identity`,
 `symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
-a decoder and an HTTP backend.
+a decoder and an HTTP backend. Use `ResourceLoad::from_opener` to submit
+a caller-owned stream. The dispatcher supplies the worker, track settings,
+position, lane start, and inbox to the opener.
 
 ## Usage
 

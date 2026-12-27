@@ -171,11 +171,7 @@ mod tests {
     use kithara_audio::AudioObserverSlot;
     use kithara_render::rt::{BufferGeometryError, StreamShape};
     use kithara_test_utils::{TestTempDir, kithara};
-    #[cfg(feature = "sources")]
-use kithara_render::{TrackConfig, TrackConfigPatch, rt::BufferGeometryError};
-use kithara_warp::WarpConfig;
-#[cfg(feature = "sources")]
-use kithara_warp::WarpConfigPatch;
+    use kithara_warp::WarpConfig;
 
     use super::*;
     use crate::{

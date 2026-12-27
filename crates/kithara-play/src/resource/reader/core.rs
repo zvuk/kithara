@@ -1,8 +1,6 @@
-#[cfg(feature = "sources")]
-use std::num::NonZeroUsize;
 use std::{
     fmt::{self, Debug, Formatter},
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     pin::pin,
 };
 
@@ -11,8 +9,9 @@ use futures::future::{Either, select};
 use kithara_audio::{AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, SeekOutcome};
 #[cfg(feature = "sources")]
 use kithara_audio::{Audio, AudioObserver, ResamplerBackend};
+use kithara_bufpool::HasPool;
 #[cfg(feature = "sources")]
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_bufpool::PoolRegion;
 use kithara_command::{Inbox, Sender};
 use kithara_config::bon::Builder;
 use kithara_decode::{DecodeError, TrackMetadata};
@@ -22,9 +21,9 @@ use kithara_hls::Hls;
 use kithara_platform::{CancelToken, maybe_send::BoxFuture, sync::Arc, time::Duration};
 #[cfg(feature = "sources")]
 use kithara_platform::{CancelWakerGuard, tokio::sync::watch};
-use kithara_render::{LaneProtocol, LaneStart, LoadRefusal, Open, PcmReceiver};
 #[cfg(feature = "sources")]
-use kithara_render::{OpenedPcm, StreamWake, TrackConfig};
+use kithara_render::StreamWake;
+use kithara_render::{LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, TrackConfig};
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
 
@@ -34,9 +33,7 @@ use super::super::{
     ResourceConfig,
     source::{ResolvedSource, SourceProtocol, resolve_source},
 };
-use crate::PlayError;
-#[cfg(feature = "sources")]
-use crate::PlayWorker;
+use crate::{PlayError, PlayWorker};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -270,8 +267,7 @@ type LaneChannel = (Sender<LaneProtocol>, Inbox<LaneProtocol>);
 type ResourceOpener =
     dyn FnOnce(Duration, LaneStart, Inbox<LaneProtocol>) -> BoxFuture<'static, ResourceOpen> + Send;
 
-#[cfg(feature = "sources")]
-pub(super) fn geometry(
+fn geometry(
     warp: &kithara_warp::WarpConfig,
     audio_buffer_chunks: NonZeroUsize,
 ) -> Result<FrameCount, PlayError> {
@@ -292,12 +288,12 @@ pub(crate) struct LaneGeometry {
 }
 
 pub struct ResourceLoad {
-    pub(super) opener: Box<ResourceOpener>,
-    pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
+    opener: Box<ResourceOpener>,
+    channel: Box<dyn Fn() -> LaneChannel + Send>,
     #[cfg(feature = "sources")]
-    pub(super) protocol: watch::Receiver<Option<SourceProtocol>>,
-    pub(super) cancel: Option<CancelToken>,
-    pub(super) geometry: Result<LaneGeometry, PlayError>,
+    protocol: Option<watch::Receiver<Option<SourceProtocol>>>,
+    cancel: Option<CancelToken>,
+    geometry: Result<LaneGeometry, PlayError>,
 }
 
 impl Debug for ResourceLoad {
@@ -309,7 +305,42 @@ impl Debug for ResourceLoad {
 }
 
 impl ResourceLoad {
-    #[cfg(feature = "sources")]
+    /// Bind an opener to the worker that owns its lane channel and buffer geometry.
+    /// The opener receives the same worker and track settings at dispatch time.
+    #[must_use]
+    pub fn from_opener<S, F>(
+        worker: PlayWorker<S>,
+        track: TrackConfig,
+        rate: Option<NonZeroU32>,
+        cancel: Option<CancelToken>,
+        open: F,
+    ) -> Self
+    where
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+        F: FnOnce(
+                PlayWorker<S>,
+                TrackConfig,
+                Duration,
+                LaneStart,
+                Inbox<LaneProtocol>,
+            ) -> BoxFuture<'static, ResourceOpen>
+            + Send
+            + 'static,
+    {
+        let geometry = Self::config_geometry(&track, rate);
+        let channel_worker = worker.clone();
+        Self {
+            opener: Box::new(move |position, start, inbox| {
+                open(worker, track, position, start, inbox)
+            }),
+            channel: Box::new(move || channel_worker.lane_channel()),
+            #[cfg(feature = "sources")]
+            protocol: None,
+            cancel,
+            geometry,
+        }
+    }
+
     fn config_geometry(
         track: &TrackConfig,
         rate: Option<NonZeroU32>,
@@ -331,7 +362,9 @@ impl ResourceLoad {
     #[cfg(feature = "sources")]
     #[must_use]
     pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
-        self.protocol.clone()
+        self.protocol
+            .clone()
+            .unwrap_or_else(|| watch::channel(None).1)
     }
 
     pub(crate) fn lane_geometry(&self) -> Result<LaneGeometry, PlayError> {
@@ -351,12 +384,13 @@ impl ResourceLoad {
         B: Default + ResamplerBackend,
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
-        let geometry = Self::config_geometry(&track, config.host_sample_rate);
-        let channel_worker = worker.clone();
-        let cancel = config.cancel.clone();
         let (protocol_tx, protocol) = watch::channel(SourceProtocol::initial(&config.src));
-        Self {
-            opener: Box::new(move |position, start, inbox| {
+        let mut load = Self::from_opener(
+            worker,
+            track,
+            config.host_sample_rate,
+            config.cancel.clone(),
+            move |worker, track, position, start, inbox| {
                 Box::pin(async move {
                     let src: Arc<str> = Arc::from(config.src.to_string());
                     let mut config = config;
@@ -397,12 +431,10 @@ impl ResourceLoad {
                     };
                     Ok((OpenedTrack::new(opened, src), lane, latency))
                 })
-            }),
-            channel: Box::new(move || channel_worker.lane_channel()),
-            protocol,
-            cancel,
-            geometry,
-        }
+            },
+        );
+        load.protocol = Some(protocol);
+        load
     }
 }
 
@@ -423,9 +455,10 @@ impl Debug for OpenedTrack {
     }
 }
 
-#[cfg(feature = "sources")]
 impl OpenedTrack {
-    pub(super) fn new(opened: OpenedPcm, src: Arc<str>) -> Self {
+    /// Associate the opened PCM and its source identity.
+    #[must_use]
+    pub fn new(opened: OpenedPcm, src: Arc<str>) -> Self {
         Self {
             pcm: Box::new(opened.receiver),
             src,
@@ -576,6 +609,31 @@ mod tests {
         );
         assert_eq!(pcm.spec(), spec);
         assert_eq!(pcm.next_chunk_info().expect("admitted packet").frames, 8);
+    }
+
+    #[kithara::test(tokio)]
+    async fn caller_opener_receives_the_dispatched_position_without_source_resolution() {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let position = Duration::from_secs(3);
+        let load = ResourceLoad::from_opener(
+            worker,
+            TrackConfig::default(),
+            Some(crate::mock::SAMPLE_RATE),
+            None,
+            move |_, _, requested, _, _| {
+                Box::pin(async move {
+                    assert_eq!(requested, position);
+                    Err(LoadRefusal::NoRuntime)
+                })
+            },
+        );
+        assert!(load.lane_geometry().is_ok());
+        let (_sender, inbox) = load.lane_channel();
+        let start = crate::TrackSettings::default().lane_start();
+        assert!(matches!(
+            load.open(position, start, inbox).await,
+            Err(LoadRefusal::NoRuntime)
+        ));
     }
 
     #[kithara::test]

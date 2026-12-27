@@ -11,9 +11,9 @@ pub struct ResourceLane {
     _cancel_link: Option<CancelWakerGuard>,
 }
 
-#[cfg(feature = "sources")]
 impl ResourceLane {
-    pub(crate) fn new(
+    /// Retain the lane and its cancellation link until dispatcher release.
+    pub fn new(
         lane: impl LaneTask,
         cancel: Option<CancelToken>,
         cancel_link: Option<CancelWakerGuard>,
