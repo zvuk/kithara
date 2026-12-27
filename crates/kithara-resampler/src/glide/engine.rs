@@ -49,7 +49,6 @@ pub(in crate::glide) struct GlideEngine<T: GlideSample = f32> {
     seeded: bool,
     interpolation: Interpolation,
     sample_rate: f64,
-    max_input_frames: usize,
     #[field(get(copy, name = position_capacity, vis = "pub(in crate::glide)"))]
     max_output_frames: usize,
 }
@@ -75,9 +74,8 @@ impl<T: GlideSample> GlideEngine<T> {
             T::Positions::prepare(pools, max_output_frames.saturating_mul(T::POSITION_WIDTH))?;
         let mut windows = SmallVec::new();
         let mut output = SmallVec::new();
-        let window_len = max_input_frames
-            .saturating_add(2)
-            .saturating_add(usize::from(interpolation.padding().1));
+        let padding = 2 + usize::from(interpolation.padding().1);
+        let window_len = max_input_frames.saturating_add(padding);
         for _ in 0..channels.get() {
             windows.push(T::Pool::prepare(pools, window_len)?);
             output.push(T::output_buffer(pools, max_output_frames)?);
@@ -95,7 +93,6 @@ impl<T: GlideSample> GlideEngine<T> {
             seeded: false,
             interpolation,
             sample_rate: sample_rate(settings.mode),
-            max_input_frames,
             max_output_frames,
         })
     }
@@ -116,7 +113,7 @@ impl<T: GlideSample> GlideEngine<T> {
             start = pending.min(consumed).saturating_add(1);
             self.candidate.retune(previous)?;
             self.candidate.process(&mut self.windows[..], 1..start)?;
-            if pending > consumed {
+            if pending >= end - 1 {
                 return Ok(previous);
             }
         }
@@ -136,17 +133,11 @@ impl<T: GlideSample> GlideEngine<T> {
         Ok(low_pass)
     }
 
-    pub(in crate::glide) fn pass(
-        &mut self,
-        input: &[&[T]],
-        produced: usize,
-    ) -> Result<(), ResamplerError> {
-        if let Some(last) = produced.checked_sub(1) {
-            for (level, input) in self.levels.iter_mut().zip(input) {
-                *level = input[last].read()?;
-            }
-            self.history.copy_from_slice(&self.levels);
+    pub(super) fn pass(&mut self, input: &[&[T]], end: usize) -> Result<(), ResamplerError> {
+        for (level, input) in self.levels.iter_mut().zip(input) {
+            *level = input[end - 1].read()?;
         }
+        self.history.copy_from_slice(&self.levels);
         self.tuned = None;
         self.seeded = true;
         Ok(())
@@ -172,25 +163,14 @@ impl<T: GlideSample> GlideEngine<T> {
             produced,
             consumed,
         } = request;
-        let frames = input.first().map_or(0, |channel| channel.deref().len());
-        if frames > self.max_input_frames {
-            return Err(ResamplerError::InvalidBuffer {
-                detail: "input frame count exceeds preallocated source buffer",
-            });
-        }
-        let end = frames.saturating_add(1);
-        for ((window, source), &history) in
-            self.windows.iter_mut().zip(input).zip(self.history.iter())
-        {
-            window[0] = history;
-            if !self.seeded
-                && let Some(&first) = source.first()
-            {
-                window[0] = first.read()?;
-            }
+        let frames = input[0].len();
+        let end = frames + 1;
+        let planes = self.windows.iter_mut().zip(input);
+        for ((window, source), &history) in planes.zip(self.history.iter()) {
             for (slot, &sample) in window[1..end].iter_mut().zip(source.deref()) {
                 *slot = sample.read()?;
             }
+            window[0] = if self.seeded { history } else { window[1] };
         }
         let tuned = filter_ratio
             .map(|rate| self.filter_window(rate, pending, consumed, end))
@@ -204,14 +184,10 @@ impl<T: GlideSample> GlideEngine<T> {
                 *dst = T::render(self.interpolation, &window[..=tail], pos)?;
             }
         }
-        for (((window, target), rendered), history) in self
-            .windows
-            .iter()
-            .zip(output.iter_mut())
-            .zip(&self.output)
-            .zip(self.history.iter_mut())
-        {
+        for (target, rendered) in output.iter_mut().zip(&self.output) {
             target[..produced].copy_from_slice(&rendered[..produced]);
+        }
+        for (history, window) in self.history.iter_mut().zip(&self.windows) {
             *history = window[consumed];
         }
         if tuned.is_some() {

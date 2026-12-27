@@ -144,10 +144,10 @@ impl<T: GlideSample> GlideResampler<T> {
                 detail: "Glide source exceeds prepared frame limit",
             });
         }
-        let (consumed, produced) = if let Some(skip) = self.passthrough_skip() {
-            let skip = skip.min(input_frames);
-            let frames = input_frames.saturating_sub(skip).min(output_capacity);
-            let end = skip.saturating_add(frames);
+        let pass = self.passthrough_skip();
+        let (consumed, produced) = if let Some(skip) = pass.filter(|&n| n < input_frames) {
+            let frames = (input_frames - skip).min(output_capacity);
+            let end = skip + frames;
             self.engine.pass(input, end)?;
             let channels = self.channels.get();
             for (dst, src) in output[..channels].iter_mut().zip(&input[..channels]) {
@@ -156,7 +156,8 @@ impl<T: GlideSample> GlideResampler<T> {
             self.cursor.consumed += skip.to_u64().unwrap_or(0);
             (end, frames)
         } else {
-            self.render_interpolated(input, output, input_frames, output_capacity, final_input)?
+            let retain = !final_input && pass.is_none();
+            self.render_interpolated(input, output, input_frames, output_capacity, retain)?
         };
         self.finished = final_input && consumed == input_frames;
         Ok(ResamplerProcess::new(consumed, produced))
@@ -226,25 +227,23 @@ impl<T: GlideSample> GlideResampler<T> {
         output: &mut [&mut [T]],
         input_frames: usize,
         output_capacity: usize,
-        final_input: bool,
+        retain: bool,
     ) -> Result<(usize, usize), ResamplerError> {
         let ramp = self.cursor.active();
         let peak = self.cursor.ramp.current().max(ramp.target());
         let peak = ramp.held().unwrap_or(peak);
         let mut position_capacity = self.engine.position_capacity().min(output_capacity);
         let retune = self.config.anti_alias && peak.max(1.0) > ramp.target().max(1.0);
-        if retune || T::passthrough(ramp.target(), self.options.passthrough_tolerance) {
-            let remaining = usize::try_from(ramp.remaining()).unwrap_or(usize::MAX);
-            if remaining > 0 {
-                position_capacity = position_capacity.min(remaining);
-            }
+        let bypass = T::passthrough(ramp.target(), self.options.passthrough_tolerance);
+        if ramp.remaining() > 0 && (retune || bypass) {
+            position_capacity =
+                position_capacity.min(ramp.remaining().to_usize().unwrap_or(usize::MAX));
         }
         let positions = self.engine.positions_mut(position_capacity);
         let padding = usize::from(self.config.interpolation.padding().1);
-        let after = if final_input { 0 } else { padding };
-        let span = input_frames.saturating_sub(after);
+        let span = input_frames.saturating_sub(if retain { padding } else { 0 });
         let produced = self.cursor.positions::<T>(span, positions);
-        let limit = input_frames.saturating_sub(usize::from(!final_input));
+        let limit = input_frames.saturating_sub(usize::from(retain));
         let consumed = self.cursor.at(produced).0.min(limit);
         if produced == 0 && consumed == 0 {
             return Ok((0, 0));

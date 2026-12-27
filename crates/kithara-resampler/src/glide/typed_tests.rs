@@ -601,3 +601,20 @@ fn fractional_hold_preserves_f32_flush_partitions(#[case] frames: usize, #[case]
         assert_eq!(render(cap), whole, "split {cap}");
     }
 }
+
+#[kithara::test(native)]
+fn pending_only_unity_block_preserves_filter_history() {
+    let input = [0., 0., 1., 0.].map(|x| Sample::<f64>::new(x).expect("finite"));
+    let render = |end: usize| {
+        let mut r = glide(processor(3.0, true), 1, 1.0);
+        let mut out = [input[0]];
+        assert_eq!(process(&mut r, &input[..end], &mut out), (end - 1, 1));
+        if end == 2 {
+            assert_eq!(process(&mut r, &input[1..3], &mut out), (2, 0));
+        }
+        set_ratio(&mut r, 2.0);
+        assert_eq!(flush(&mut r, &input[3..], &mut out), (1, 1));
+        out
+    };
+    assert_eq!(render(4), render(2));
+}
