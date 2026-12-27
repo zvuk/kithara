@@ -78,3 +78,16 @@ GUI, lib tests, and `flash` bins (`just test ui` and lane `harness`).
 
 - WASM connect error: port 3444 busy or host `test_server` missing.
 - Encode timeout: cold fixture cache; rerun to warm.
+
+## Music phase
+
+```sh
+just test run -p kithara-integration-tests --lib -E 'test(real_music_phase)'
+```
+
+Check Kick/Backbeat at 44.1/48 kHz with +20 ms twins.
+KITHARA_QUEUE_PHASE_NOTES JSON maps names to provenance, profile and
+attacks [source frame, Host beat]. Require 4 shared hits per 4 bars.
+
+Absolute p95 limits are 7.5 ms per side and 15 ms mutual.
+Short fades are indeterminate. Listening (licensed/Pop) not run.

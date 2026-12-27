@@ -1,0 +1,186 @@
+use kithara_test_utils::kithara;
+
+use super::phase::{Attack, Deck, Percussion, PhaseReport, Verdict, measure_phase};
+
+struct Control {
+    rate: u32,
+    beats: Vec<i64>,
+    pcm: Vec<[f32; 2]>,
+    attacks: Vec<Attack>,
+    profile: Percussion,
+}
+
+impl Control {
+    fn new(rate: u32, profile: Percussion, count: usize) -> Self {
+        let period = i64::from(rate) / 2;
+        let beats: Vec<_> = (0..=count).map(|i| i as i64 * period).collect();
+        let attacks = beats[..count]
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|&host| Attack {
+                host,
+                consumed: host,
+                source: host as u64,
+            })
+            .collect();
+        Self {
+            rate,
+            beats,
+            pcm: vec![[0.0; 2]; count * period as usize],
+            attacks,
+            profile,
+        }
+    }
+
+    fn check(&self, other: &Self) -> PhaseReport {
+        measure_phase(
+            self.rate,
+            0..self.pcm.len() as i64,
+            &self.beats,
+            [self, other].map(|c| Deck {
+                profile: c.profile,
+                pcm: &c.pcm,
+                attacks: &c.attacks,
+            }),
+        )
+    }
+
+    fn hats(&mut self) {
+        for beat in self.beats.clone() {
+            self.strike(beat as usize + self.rate as usize / 4, 16_000.0, 0.9);
+        }
+    }
+
+    fn render(&mut self, delay: usize) {
+        for attack in self.attacks.clone() {
+            let at = attack.consumed as usize + delay;
+            match self.profile {
+                Percussion::Kick => self.strike(at, 75.0, 0.3),
+                Percussion::Backbeat => {
+                    for hz in [780.0, 1510.0, 2190.0, 3010.0] {
+                        self.strike(at, hz, 0.12);
+                    }
+                }
+            }
+        }
+    }
+
+    fn strike(&mut self, start: usize, frequency: f32, gain: f32) {
+        let rate = self.rate as f32;
+        for (i, frame) in self
+            .pcm
+            .iter_mut()
+            .skip(start)
+            .take(self.rate as usize / 25)
+            .enumerate()
+        {
+            let time = i as f32 / rate;
+            let sample =
+                gain * (time * frequency * std::f32::consts::TAU).cos() * (-90.0 * time).exp();
+            for channel in frame {
+                *channel += sample;
+            }
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_shift_against_host() {
+    for rate in [44_100, 48_000] {
+        for profile in [Percussion::Kick, Percussion::Backbeat] {
+            let mut reference = Control::new(rate, profile, 16);
+            reference.render(0);
+            reference.hats();
+            let aligned = reference.check(&reference);
+            assert!(aligned.complete, "{aligned:?}");
+            for delay in [rate / 50, rate / 4, rate / 2, rate] {
+                let mut twin = Control::new(rate, profile, 16);
+                twin.render(delay as usize);
+                let report = reference.check(&twin);
+                assert!(!report.complete, "{report:?}");
+                if delay == rate / 50 {
+                    let window = &report.windows[0];
+                    assert_eq!(window.verdict, Verdict::Failed, "{report:?}");
+                    assert_eq!(window.sides[1].offsets.len(), 8);
+                    for &offset in &window.sides[1].offsets {
+                        assert!(offset.abs_diff(i64::from(delay)) <= u64::from(rate) / 500);
+                    }
+                    assert!(
+                        window
+                            .mutual_p95
+                            .is_some_and(|p| p > u64::from(rate) * 15 / 1000)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_ambiguous_material() {
+    for profile in [Percussion::Kick, Percussion::Backbeat] {
+        let mut reference = Control::new(48_000, profile, 16);
+        reference.render(0);
+        let mut twin = Control::new(48_000, profile, 16);
+        assert!(!reference.check(&twin).complete);
+        twin.hats();
+        assert!(!reference.check(&twin).complete);
+        twin.render(0);
+        for frame in &mut twin.pcm {
+            frame[1] = -frame[0];
+        }
+        assert!(!reference.check(&twin).complete);
+        for period in [24_000, 96_000] {
+            let mut octave = Control::new(48_000, profile, 16);
+            for at in (24_000..octave.pcm.len()).step_by(period) {
+                octave.strike(at, 75.0, 0.3);
+            }
+            assert!(!reference.check(&octave).complete);
+        }
+        let mut sparse = Control::new(48_000, profile, 16);
+        sparse.attacks.truncate(3);
+        sparse.render(0);
+        assert!(matches!(
+            reference.check(&sparse).windows[0].verdict,
+            Verdict::Indeterminate(_)
+        ));
+        reference.beats.truncate(16);
+        assert!(!reference.check(&reference).complete);
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_local_backbeat_drift() {
+    let mut reference = Control::new(48_000, Percussion::Backbeat, 48);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Backbeat, 48);
+    for a in &mut twin.attacks[8..16] {
+        a.consumed += 576;
+    }
+    twin.render(0);
+    let report = reference.check(&twin);
+    assert_eq!(report.windows.len(), 33);
+    assert_eq!(report.windows[0].verdict, Verdict::Passed);
+    assert_eq!(report.windows[16].verdict, Verdict::Failed);
+    assert_eq!(report.windows[32].verdict, Verdict::Passed);
+    assert_eq!(
+        report.windows[report.worst.expect("qualified windows")].verdict,
+        Verdict::Failed
+    );
+    assert!(!report.complete);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_marker_one_frame() {
+    let beats = [12000, 36000, 60000, 84000];
+    let failures = |shift: usize| {
+        let mut pcm = vec![0.0; 96000];
+        for beat in beats {
+            pcm[beat + shift] = 1.0;
+        }
+        super::host_beat_alignment_failures("score", &pcm, 1, 48000, &beats)
+    };
+    assert!(failures(0).is_empty());
+    assert!(!failures(1).is_empty());
+}

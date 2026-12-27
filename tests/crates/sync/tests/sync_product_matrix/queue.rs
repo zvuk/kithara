@@ -22,6 +22,7 @@ use kithara::{
 };
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
+    cochlea::phase::{Attack, Deck, Percussion, Verdict, measure_phase},
     offline::{
         OfflineHostRender,
         linked::{
@@ -1014,6 +1015,202 @@ fn render_all_voices_parallel(
             .into_iter()
             .map(|handle| handle.join().expect("voice reference worker completed"))
             .collect()
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct PhaseNotes {
+    provenance: String,
+    profile: Percussion,
+    attacks: Vec<(u64, i64)>,
+}
+
+fn phase_notes() -> BTreeMap<String, PhaseNotes> {
+    let Some(path) = std::env::var_os("KITHARA_QUEUE_PHASE_NOTES") else {
+        return BTreeMap::new();
+    };
+    let bytes = std::fs::read(path).expect("read local queue annotations");
+    serde_json::from_slice(&bytes).expect("source frames and planned Host beats")
+}
+
+fn mapped_attacks(
+    notes: &PhaseNotes,
+    spans: &Capture,
+    grid: &BeatGridSnapshot,
+    range: Range<i64>,
+) -> Vec<Attack> {
+    assert!(!notes.provenance.trim().is_empty());
+    let slices = spans.covered(range.clone()).expect("consumed overlap");
+    notes
+        .attacks
+        .iter()
+        .filter_map(|&(source, beat)| {
+            let host = beat_frame(grid, beat as f64);
+            if !range.contains(&host) {
+                return None;
+            }
+            let target = Duration::from_secs_f64(source as f64 / f64::from(RATE));
+            let consumed = slices
+                .iter()
+                .find_map(|(&start, slice)| {
+                    let at = target.checked_add(slice.identity.media_origin?)?;
+                    let span = slice.source;
+                    let mut end = span.output_frames();
+                    if at < span.position_at(0)? || at >= span.position_at(end)? {
+                        return None;
+                    }
+                    let mut first = 0;
+                    while first < end {
+                        let mid = first + (end - first) / 2;
+                        if span.position_at(mid)? < at {
+                            first = mid + 1;
+                        } else {
+                            end = mid;
+                        }
+                    }
+                    Some(start + i64::try_from(first).expect("captured offset"))
+                })
+                .expect("planned attack must map into the consumed source");
+            Some(Attack {
+                source,
+                consumed,
+                host,
+            })
+        })
+        .collect()
+}
+
+fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value {
+    let beats: Vec<_> = (first..=first + 16)
+        .map(|beat| beat_frame(grid, beat as f64))
+        .collect();
+    let range = beats[0]..beats[16];
+    let mut pcm = vec![[0.0; 2]; usize::try_from(range.end - range.start).expect("four bars")];
+    let mut attacks = Vec::new();
+    for &host in beats[1..16].iter().step_by(2) {
+        let start = usize::try_from(host - range.start).expect("beat offset");
+        attacks.push(Attack {
+            source: start as u64,
+            consumed: host,
+            host,
+        });
+        for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
+            let time = i as f32 / RATE as f32;
+            *frame = [(time * 75.0 * std::f32::consts::TAU).cos() * (-90.0 * time).exp(); 2];
+        }
+    }
+    let measure = |incoming: &[[f32; 2]]| {
+        measure_phase(
+            RATE,
+            range.clone(),
+            &beats,
+            [pcm.as_slice(), incoming].map(|samples| Deck {
+                profile: Percussion::Kick,
+                pcm: samples,
+                attacks: &attacks,
+            }),
+        )
+    };
+    let aligned = measure(&pcm);
+    assert!(aligned.complete, "{aligned:?}");
+    let mut shifted = pcm.clone();
+    let delay = RATE as usize / 50;
+    shifted.rotate_right(delay);
+    shifted[..delay].fill([0.0; 2]);
+    let negative = measure(&shifted);
+    assert_eq!(negative.windows[0].verdict, Verdict::Failed, "{negative:?}");
+    serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
+}
+
+fn queue_phase(
+    spec: &ReferenceSpec<'_>,
+    refs: &[Option<VoiceReference>],
+    data: &CapturedMusic,
+    consumed: &BTreeMap<TrackId, Capture>,
+    grid: &BeatGridSnapshot,
+    failures: &mut Vec<String>,
+) -> serde_json::Value {
+    let notes = phase_notes();
+    let references: Vec<_> = refs.iter().map(Option::as_ref).collect();
+    let mut transitions = Vec::new();
+    for (index, pair) in spec.voices.windows(2).enumerate() {
+        let start = spec
+            .capture
+            .starts
+            .iter()
+            .find(|(id, ..)| *id == pair[1].item)
+            .expect("incoming start")
+            .2;
+        let range = frame(start)..native_end(spec.capture, pair[0].item, data.bounded_end);
+        assert!(!range.is_empty());
+        let first = host_beat(grid, range.start).ceil() as i64;
+        let last = host_beat(grid, range.end).floor() as i64;
+        let beats: Vec<_> = (first..=last)
+            .map(|beat| beat_frame(grid, beat as f64))
+            .collect();
+        let sources = [0, 1].map(|i| pair[i].asset.entry().name);
+        let inputs = sources.map(|name| notes.get(name));
+        let mapped = [0, 1].map(|i| {
+            inputs[i].map_or_else(Vec::new, |n| {
+                mapped_attacks(n, &consumed[&pair[i].item], grid, range.clone())
+            })
+        });
+        let coordinates = [0,1].map(|i| {
+            let slices = consumed[&pair[i].item].covered(range.clone()).expect("physical overlap");
+            let (&at, slice) = slices.first_key_value().expect("first overlap slice");
+            let offset = u64::try_from(range.start - at).expect("slice offset");
+            serde_json::json!({
+                "fixture": sources[i], "item": u64::from(pair[i].item),
+                "planned_entry_seconds": entry_boundary(&pair[i]).as_secs_f64(),
+                "consumed_at_overlap_seconds": slice.source.position_at(offset).expect("source time").as_secs_f64(),
+                "annotation_source": inputs[i].map(|n| &n.provenance),
+            })
+        });
+        let master = &data.pcm[range.start as usize * 2..range.end as usize * 2];
+        let mut stems = [0, 1].map(|i| {
+            let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
+            master
+                .chunks_exact(2)
+                .zip(others.chunks_exact(2))
+                .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
+                .collect::<Vec<_>>()
+        });
+        let measure = |pcm: &[Vec<[f32; 2]>; 2]| {
+            measure_phase(
+                RATE,
+                range.clone(),
+                &beats,
+                [0, 1].map(|i| Deck {
+                    profile: inputs[i].map_or(Percussion::Kick, |n| n.profile),
+                    pcm: &pcm[i],
+                    attacks: &mapped[i],
+                }),
+            )
+        };
+        let observed = measure(&stems);
+        let shift = RATE as usize / 50;
+        let len = stems[1].len();
+        stems[1].rotate_right(shift.min(len));
+        stems[1][..shift.min(len)].fill([0.0; 2]);
+        let shifted = measure(&stems);
+        if shifted.complete || (!notes.is_empty() && !observed.complete) {
+            failures.push(format!(
+                "transition {index} lacks qualified phase or accepts the shifted twin"
+            ));
+        }
+        transitions.push(serde_json::json!({
+            "request": frame(data.next_requests[index].1), "coordinates": coordinates,
+            "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
+            "host_controls": host_phase_controls(grid, first - 16),
+            "shift_discriminated": observed.complete && !shifted.complete,
+        }));
+    }
+    assert_eq!(transitions.len(), 4);
+    serde_json::json!({
+        "method": "captured Master minus other native references at consumed spans",
+        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE,
+        "annotations_present": !notes.is_empty(), "transitions": transitions,
+        "listening": "not run", "validation-pop-mixing-matrix": "not run",
     })
 }
 
@@ -4231,7 +4428,11 @@ async fn capture_music(
             let boundary_controls = boundary_negative_controls(&data, &consumed, &mut failures);
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_complete",
                 wall_s = wall.elapsed().as_secs_f64());
+            let phase = (kind == MusicCase::RealNext).then(|| {
+                queue_phase(&spec, &voice_refs, &data, &consumed, &final_grid, &mut failures)
+            });
             let final_checks = serde_json::json!({
+                "percussion_phase": phase,
                 "frames": data.pcm.len() / 2,
                 "intervals": intervals.len(),
                 "required_host_beat_voice_checks": required_beats,
@@ -4452,6 +4653,10 @@ async fn check_keylock_music(case: &mut QueueMusic, data: CapturedMusic) {
         serde_json::json!({
             "scenario": "five-real-tracks-four-next-keylock-100-to-120",
             "requested_backend": "Signalsmith", "keylock": true,
+            "percussion_phase": {
+                "verdict": "indeterminate", "reason": "no isolated keylock PCM",
+                "listening": "not run", "validation-pop-mixing-matrix": "not run",
+            },
             "entry_cues": entry_checks,
             "actual_backend": "not exposed by TrackSnapshot or existing probes",
             "sources": REAL_SOURCES,
