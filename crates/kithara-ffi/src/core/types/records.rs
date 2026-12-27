@@ -253,6 +253,7 @@ pub enum FfiTimeControlStatus {
     Playing,
 }
 
+/// Loading and playback status of a track in the queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
@@ -841,6 +842,7 @@ pub enum FfiKeySource {
     Unknown,
 }
 
+/// Playback, buffering, and decoder events for one player item.
 #[derive(Debug, Clone)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
