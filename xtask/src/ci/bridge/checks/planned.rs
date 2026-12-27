@@ -52,12 +52,8 @@ pub(in crate::ci::bridge) fn project_plan(
         if let Some(id) = attempt.pipeline {
             if !gitlab.check_placement(placement, attempt.number, id)? {
                 let status = check("GitLab / pipeline", "failure", "Invalid plan receipt", None);
-                return Ok(Snapshot {
-                    statuses: vec![status],
-                    complete: false,
-                    evidence: None,
-                    target_url: None,
-                });
+                let statuses = vec![status];
+                return Ok(Snapshot { statuses, complete: false, evidence: None, target_url: None });
             }
             return gitlab::placement(gitlab, id, placement.scope());
         }
@@ -148,15 +144,13 @@ fn evaluate(
         if plan.github.is_none() && !assigned {
             *summary = check("kithara/github-ci", "pending", "GitHub execution not assigned", None);
         } else if !github.bound && summary.state != "error" {
-            let state = if expired { "error" } else { "pending" };
-            *summary = check("kithara/github-ci", state, "Awaiting current hosted control", None);
+            summary.state = if expired { "error" } else { "pending" };
+            summary.description = "Awaiting current hosted control".into();
         } else {
             constrain(summary, &github.control);
             if !assigned {
-                summary.description = format!(
-                    "GitHub execution not assigned, hosted control {}",
-                    summary.state
-                );
+                let state = summary.state;
+                summary.description = format!("GitHub execution not assigned, hosted control {state}");
             }
         }
     }
@@ -198,12 +192,15 @@ fn evaluate(
         }
         logical.push(status);
     }
-    if let Some(Evidence::Github { run, .. }) = &source_jobs
-        && attempt.run.github_run.is_some_and(|id| run["id"].as_u64() > Some(id))
-        && run["status"] != "completed"
-        && let Some(summary) = statuses.iter_mut().find(|s| s.context == "kithara/github-ci")
-    {
-        *summary = check("kithara/github-ci", "pending", "Hosted run active", run["html_url"].as_str());
+    let changing = match &source_jobs {
+        Some(Evidence::Changing) => plan.github.is_some(),
+        Some(Evidence::Github { run, .. }) => run["status"] != "completed"
+            && attempt.run.github_run.is_some_and(|id| run["id"].as_u64() > Some(id)),
+        _ => false,
+    };
+    if changing && let Some(summary) = statuses.iter_mut().find(|s| s.context == "kithara/github-ci") {
+        summary.state = "pending";
+        summary.description = "Waiting for current hosted run".into();
     }
     if !authorized || attempt.run.cancellation.is_some() {
         for status in &mut statuses {

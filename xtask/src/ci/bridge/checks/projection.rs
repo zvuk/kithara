@@ -22,6 +22,7 @@ pub(super) struct Snapshot {
 }
 
 pub(super) enum Evidence {
+    Changing,
     Github {
         run: Value,
         jobs: Vec<Value>,
@@ -106,6 +107,10 @@ pub(in crate::ci::bridge) fn report_pull(
         ),
     ];
     let mut statuses = Vec::new();
+    let verdict = crate::consts::STATUS_CONTEXT;
+    if gitlab_target == GitlabTarget::Untrusted && latest.get(verdict).is_some_and(|s| s["state"] == "success") {
+        statuses.push(check(verdict, "pending", "No trusted owner", None));
+    }
     for (prefix, summary, observed) in sources {
         statuses.extend(project_source(prefix, summary, observed, &latest));
     }

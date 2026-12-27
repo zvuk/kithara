@@ -198,6 +198,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         (6, "success", "failure"),
         (6, "failure", "failure"),
         (6, "running", "pending"),
+        (6, "changing", "pending"),
     ] {
         let controls = [(3, "CI authorization"), (4, "CI required")].map(|(job, name)| json!({
             "name": name, "id": job, "head_sha": "a".repeat(40), "app": {"id":15368},
@@ -205,7 +206,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             "html_url":format!("https://github.com/source/project/actions/runs/5/job/{job}")
         }));
         let state = if conclusion == "running" { "in_progress" } else { "completed" };
-        let source = Snapshot {
+        let mut source = Snapshot {
             evidence: Some(Evidence::Github {
                 run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1, "status":state}),
                 jobs: controls.into(),
@@ -215,9 +216,10 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             target_url: None,
         };
         let jobs = Ok(pipeline(&run, vec![job("linux:lint", "success")]));
-        let mut current = attempt(&run);
-        if state == "in_progress" {
-            current.now = run.deadline;
+        let now = if id == 6 { run.deadline } else { run.deadline - 1 };
+        let current = Attempt { now, ..attempt(&run) };
+        if conclusion == "changing" {
+            source.evidence = Some(Evidence::Changing);
         }
         let observed = evaluate(&current, Ok(source), jobs, &BTreeMap::new(), true, proof);
         assert_eq!(status(&observed, "kithara/ci").state, expected);

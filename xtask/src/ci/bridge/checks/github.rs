@@ -339,7 +339,7 @@ fn same_run(previous: &Value, current: &Value) -> bool {
 fn pending(run: Option<&Value>, detail: &str) -> Snapshot {
     let url = run.and_then(|run| run["html_url"].as_str());
     Snapshot {
-        evidence: None,
+        evidence: Some(Evidence::Changing),
         statuses: vec![check("kithara/github-ci", "pending", detail, url)],
         complete: false,
         target_url: url.map(str::to_owned),

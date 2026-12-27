@@ -156,7 +156,7 @@ impl Github {
                 );
                 if let Err(error) = &response
                     && let Some(status) = error.downcast_ref::<reqwest::StatusCode>()
-                    && matches!(status.as_u16(), 400 | 401 | 403 | 404 | 409 | 422 | 429)
+                    && status.is_client_error() && *status != reqwest::StatusCode::REQUEST_TIMEOUT
                 {
                     record(Err(status.as_u16()))?;
                 }
