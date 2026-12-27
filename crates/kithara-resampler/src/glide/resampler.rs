@@ -46,13 +46,11 @@ impl Cursor {
         let rate = self.ramp.target();
         let steps = total.min(u64::from(count));
         let held = total - steps;
-        let offset = if steps == u64::from(count) {
-            let n = f64::from(count);
-            ((n + 1.0) * self.ramp.current() + (n - 1.0) * rate) * 0.5
-        } else {
-            self.ramp.offset(steps.to_usize().unwrap_or(usize::MAX))
-        };
-        let start = self.origin.1 + offset;
+        let n = f64::from(count);
+        let k = steps.to_f64().unwrap_or(0.0);
+        let pairs = k * (k - 1.0) * 0.5;
+        let weighted = (k * n - pairs) * self.ramp.current() + pairs * rate;
+        let start = self.origin.1 + weighted / n.max(1.0);
         let (position, advance) = if rate == 1.0 {
             (start, held)
         } else {

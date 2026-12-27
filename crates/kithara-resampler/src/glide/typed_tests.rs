@@ -13,8 +13,9 @@ use kithara_test_utils::kithara;
 
 use super::{GlideBackend, GlideConfig, GlideResampler, GlideSample};
 use crate::{
-    RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerConfig, ResamplerError,
-    ResamplerMode, ResamplerOptions, ResamplerSettings, create_resampler,
+    RatioGlide, Resampler, ResamplerBackend, ResamplerBuildError, ResamplerConfig,
+    ResamplerControl, ResamplerError, ResamplerMode, ResamplerOptions, ResamplerSettings,
+    create_resampler,
 };
 
 macro_rules! typed_pools {
@@ -54,6 +55,7 @@ typed_pools!(
     signed_64: i64 = i64::MAX - 16, unsigned_64: u64 = u64::MAX - 16,
 );
 
+#[kithara::allow_block]
 fn processor<T: GlideSample>(ratio: f64, anti_alias: bool) -> GlideResampler<T>
 where
     TypedPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
@@ -92,15 +94,10 @@ fn settings(ratio: f64, channels: usize, chunk: usize, bytes: usize) -> Settings
 
 fn glide<T: GlideSample>(mut r: GlideResampler<T>, frames: u32, target: f64) -> GlideResampler<T> {
     let frames = NonZeroU32::new(frames).expect("ramp");
-    let control = r.control_mut().expect("control");
     let command = RatioGlide::new(frames, target);
+    let control = r.control_mut().expect("control");
     control.glide_ratio(command).expect("glide");
     r
-}
-
-fn set_ratio<T: GlideSample>(r: &mut GlideResampler<T>, ratio: f64) {
-    let control = r.control_mut().expect("control");
-    control.set_ratio(ratio).expect("ratio");
 }
 
 fn process<T>(r: &mut impl Resampler<T>, src: &[T], dst: &mut [T]) -> (usize, usize) {
@@ -198,8 +195,7 @@ fn typed_unity_preserves_signed_zero_and_subnormal_bits() {
     let input = [-0.0, f64::from_bits(1), 1.0 + 2.0_f64.powi(-40)]
         .map(|x| Sample::<f64>::new(x).expect("finite"));
     let mut out = [Sample::<f64>::new(42.0).expect("sentinel"); 3];
-    let mut r = processor(1.0, true);
-    assert_eq!(process(&mut r, &input, &mut out), (3, 3));
+    assert_eq!(process(&mut processor(1.0, true), &input, &mut out), (3, 3));
     let bits = |s: Sample<f64>| s.get().to_bits();
     assert_eq!(input.map(bits), out.map(bits));
 }
@@ -238,7 +234,7 @@ fn unity_after_held_frames_preserves_the_impulse() {
             taken += used;
         }
         assert_eq!(taken, 5);
-        set_ratio(&mut stream, 1.0);
+        stream.set_ratio(1.0).expect("ratio");
         assert_eq!(process(&mut stream, &input[taken..], &mut out[..3]), (3, 3));
         assert_eq!(out[..3], input[taken..]);
     }
@@ -258,7 +254,7 @@ fn unity_after_rounded_product_preserves_the_impulse() {
             let mut r = configured(config, true, Interpolation::Linear);
             let mut out = vec![zero; len];
             assert_eq!(process(&mut r, &input, &mut out[..warm]), (skip, warm));
-            set_ratio(&mut r, 1.0);
+            r.set_ratio(1.0).expect("ratio");
             for (i, dst) in out.chunks_mut(capacity).enumerate() {
                 let src = &input[skip + i * capacity..];
                 let step = if streaming { process } else { flush };
@@ -340,7 +336,6 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
     let render = |cap| drain(&mut glide(processor(0.75, false), 9, 1.25), &input, cap);
     let whole = render(32);
     assert_eq!(render(1), whole);
-    let actual: Vec<_> = whole.1.into_iter().map(Sample::get).collect();
     let (mut reference, mut position) = (Vec::new(), 0.0_f64);
     for frame in 0..64_u32 {
         if position >= 30.0 {
@@ -350,7 +345,7 @@ fn typed_ramp_capacity_and_reset_preserve_phase() {
         reference.push((1_i64 << 60) + delta);
         position += 0.75 + f64::from(frame.min(9)) * (0.5 / 9.0);
     }
-    assert_eq!(actual, reference);
+    assert!(whole.1.into_iter().map(Sample::get).eq(reference));
     let [mut live, mut fresh] = std::array::from_fn(|_| processor::<Sample<i64>>(1.25, true));
     let mut scratch = vec![input[0]; 32];
     process(&mut live, &input, &mut scratch);
@@ -445,20 +440,14 @@ fn release<T>(value: T) {
 async fn typed_filter_retuning_uses_only_prepared_storage() {
     type Pcm = Sample<i64>;
 
-    #[kithara::allow_block]
-    fn prepare() -> GlideResampler<Pcm> {
-        processor(1.0, true)
-    }
-
     #[kithara::no_block(budget_ms = 1_000)]
     async fn process(r: &mut GlideResampler<Pcm>, input: &[Pcm], output: &mut [Pcm]) {
         r.process_exact_span(&[input], &mut [output])
             .expect("prepared filter and interpolation storage");
     }
-    let mut resampler = prepare();
-    let sample = Pcm::new((1_i64 << 60) + 1).expect("native fixture");
-    let input = [sample; 16];
-    let mut output = [sample; 16];
+    let mut resampler = processor(1.0, true);
+    let input = [Pcm::new((1_i64 << 60) + 1).expect("native fixture"); 16];
+    let mut output = input;
     for frames in [8, 4, 16, 8] {
         process(&mut resampler, &input, &mut output[..frames]).await;
     }
@@ -495,30 +484,27 @@ async fn typed_rejection_preserves_all_planes_and_stream_state() {
         };
         assert!(failure.is_err(), "extreme input must fail");
         assert_eq!(output, [[sentinel; 10]; 2]);
-        let retry = |processor: &mut GlideResampler<Sample<f64>>| {
+        let retry = |r: &mut GlideResampler<Sample<f64>>| {
             let mut result = output;
             let mut planes = result.each_mut().map(<[_; 10]>::as_mut_slice);
-            let counts = processor
+            let counts = r
                 .process_into_buffer(&[&good, &good], &mut planes)
                 .expect("retry");
             (counts, result.map(|plane| plane.map(|s| s.get().to_bits())))
         };
         assert_eq!(retry(live), retry(fresh));
     }
-    for anti_alias in [false, true] {
-        for exact in [false, true] {
-            let mut processors = [build(anti_alias), build(anti_alias)];
-            check(&mut processors, exact).await;
-            release(processors);
-        }
+    for (filter, exact) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut processors = [build(filter), build(filter)];
+        check(&mut processors, exact).await;
+        release(processors);
     }
 }
 
 #[kithara::test(native)]
 fn anti_alias_glide_partitions_match_independent_recurrence() {
-    let input: Vec<_> = (0..31)
-        .map(|i| Sample::<f64>::new(if i % 3 == 0 { 0.75 } else { -0.5 }).expect("sample"))
-        .collect();
+    let wave = [0.75, -0.5, -0.5].map(|x| Sample::<f64>::new(x).expect("sample"));
+    let input = std::array::from_fn::<_, 31, _>(|i| wave[i % 3]);
     let design = |ratio: f64| {
         let rate = Hertz::from_hz(48_000.0).expect("rate");
         let cutoff = Hertz::from_hz(0.9 * 48_000.0 / (2.0 * ratio.max(1.0))).expect("cutoff");
@@ -569,7 +555,7 @@ fn anti_alias_glide_partitions_match_independent_recurrence() {
     let mut unity = processor::<Sample<f64>>(2.0, true);
     let mut out = [Sample::<f64>::new(0.0).expect("zero"); 8];
     process(&mut unity, &input[..8], &mut out[..3]);
-    set_ratio(&mut unity, 1.0);
+    unity.set_ratio(1.0).expect("ratio");
     assert_eq!(process(&mut unity, &input[..8], &mut out), (8, 8));
     assert_eq!(out, input[..8]);
 }
@@ -587,7 +573,7 @@ fn fractional_hold_preserves_f32_flush_partitions(#[case] frames: usize, #[case]
         let mut r = configured(s, false, Interpolation::Linear);
         let mut out = vec![0.0; frames];
         assert_eq!(process(&mut r, &input, &mut out[..1]), (2, 1));
-        set_ratio(&mut r, 1.0 - delta);
+        r.set_ratio(1.0 - delta).expect("ratio");
         let (first, rest) = out.split_at_mut(cap);
         let mut taken = 2;
         for dst in [first, rest].into_iter().filter(|dst| !dst.is_empty()) {
@@ -614,9 +600,26 @@ fn pending_only_unity_block_preserves_filter_history() {
         if end == 2 {
             assert_eq!(process(&mut r, &input[1..3], &mut out), (2, 0));
         }
-        set_ratio(&mut r, 2.0);
+        r.set_ratio(2.0).expect("ratio");
         assert_eq!(flush(&mut r, &input[3..], &mut out), (1, 1));
         out
     };
     assert_eq!(render(4), render(2));
+}
+
+#[kithara::test(native)]
+fn intermediate_ramp_retains_unity_phase() {
+    let cases = [(175, 714, 714, true, 1.0), (150, 677, 678, false, 0.625)];
+    for (frames, end, impulse, filter, first) in cases {
+        let s = settings(7.125, 1, 1024, 1 << 20);
+        let mut r = glide(configured(s, filter, Interpolation::Linear), 200, 0.125);
+        let mut input = [Sample::<f64>::new(0.0).expect("zero"); 716];
+        input[impulse] = Sample::<f64>::new(1.0).expect("impulse");
+        let mut out = [input[0]; 175];
+        assert_eq!(process(&mut r, &input, &mut out[..frames]), (end, frames));
+        r.set_ratio(1.0).expect("ratio");
+        let left = input.len() - end;
+        assert_eq!(flush(&mut r, &input[end..], &mut out), (left, left));
+        assert_eq!([out[0].get(), out[1].get()], [first, 1.0 - first]);
+    }
 }
