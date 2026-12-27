@@ -86,32 +86,32 @@ impl Control {
 }
 
 #[kithara::test(native)]
-fn real_music_phase_shift_against_host() {
-    for rate in [44_100, 48_000] {
-        for profile in [Percussion::Kick, Percussion::Backbeat] {
-            let mut reference = Control::new(rate, profile, 16);
-            reference.render(0);
-            reference.hats();
-            let aligned = reference.check(&reference);
-            assert!(aligned.complete, "{aligned:?}");
-            for delay in [rate / 50, rate / 4, rate / 2, rate] {
-                let mut twin = Control::new(rate, profile, 16);
-                twin.render(delay as usize);
-                let report = reference.check(&twin);
-                assert!(!report.complete, "{report:?}");
-                if delay == rate / 50 {
-                    let window = &report.windows[0];
-                    assert_eq!(window.verdict, Verdict::Failed, "{report:?}");
-                    assert_eq!(window.sides[1].offsets.len(), 8);
-                    for &offset in &window.sides[1].offsets {
-                        assert!(offset.abs_diff(i64::from(delay)) <= u64::from(rate) / 500);
-                    }
-                    assert!(
-                        window
-                            .mutual_p95
-                            .is_some_and(|p| p > u64::from(rate) * 15 / 1000)
-                    );
+#[case::cd_rate(44_100)]
+#[case::render_rate(48_000)]
+fn real_music_phase_shift_against_host(#[case] rate: u32) {
+    for profile in [Percussion::Kick, Percussion::Backbeat] {
+        let mut reference = Control::new(rate, profile, 16);
+        reference.render(0);
+        reference.hats();
+        let aligned = reference.check(&reference);
+        assert!(aligned.complete, "{aligned:?}");
+        for delay in [rate / 50, rate / 4, rate / 2, rate] {
+            let mut twin = Control::new(rate, profile, 16);
+            twin.render(delay as usize);
+            let report = reference.check(&twin);
+            assert!(!report.complete, "{report:?}");
+            if delay == rate / 50 {
+                let window = &report.windows[0];
+                assert_eq!(window.verdict, Verdict::Failed, "{report:?}");
+                assert_eq!(window.sides[1].offsets.len(), 8);
+                for &offset in &window.sides[1].offsets {
+                    assert!(offset.abs_diff(i64::from(delay)) <= u64::from(rate) / 500);
                 }
+                assert!(
+                    window
+                        .mutual_p95
+                        .is_some_and(|p| p > u64::from(rate) * 15 / 1000)
+                );
             }
         }
     }
@@ -280,31 +280,31 @@ fn real_music_phase_discrimination_requires_measured_delay() {
 }
 
 #[kithara::test(native)]
-fn real_music_phase_late_kick_with_quiet_lead_in() {
-    for rate in [48_000, 44_100] {
-        let mut reference = Control::new(rate, Percussion::Kick, 16);
-        reference.render(0);
-        let late = (rate * 15 / 2000 + 1) as usize;
-        for (width, gain) in [
-            (3, 0.16),
-            (12, 0.23),
-            (24, 0.25),
-            (3, 0.03),
-            (12, 0.03),
-            (24, 0.03),
-        ] {
-            let mut twin = Control::new(rate, Percussion::Kick, 16);
-            twin.render(late);
-            for attack in &twin.attacks {
-                let start = attack.host as usize + late - 28;
-                twin.pcm[start..start + width].fill([gain; 2]);
-            }
-            let report = reference.check(&twin);
-            assert_eq!(report.windows[0].sides[1].offsets, vec![late as i64; 8]);
-            assert_eq!(report.windows[0].verdict, Verdict::Failed);
-            twin.pcm.rotate_right(rate as usize / 50);
-            assert!(!report.discriminates_20ms(&reference.check(&twin)));
+#[case::cd_rate(44_100)]
+#[case::render_rate(48_000)]
+fn real_music_phase_late_kick_with_quiet_lead_in(#[case] rate: u32) {
+    let mut reference = Control::new(rate, Percussion::Kick, 16);
+    reference.render(0);
+    let late = (rate * 15 / 2000 + 1) as usize;
+    for (width, gain) in [
+        (3, 0.16),
+        (12, 0.23),
+        (24, 0.25),
+        (3, 0.03),
+        (12, 0.03),
+        (24, 0.03),
+    ] {
+        let mut twin = Control::new(rate, Percussion::Kick, 16);
+        twin.render(late);
+        for attack in &twin.attacks {
+            let start = attack.host as usize + late - 28;
+            twin.pcm[start..start + width].fill([gain; 2]);
         }
+        let report = reference.check(&twin);
+        assert_eq!(report.windows[0].sides[1].offsets, vec![late as i64; 8]);
+        assert_eq!(report.windows[0].verdict, Verdict::Failed);
+        twin.pcm.rotate_right(rate as usize / 50);
+        assert!(!report.discriminates_20ms(&reference.check(&twin)));
     }
 }
 
@@ -395,4 +395,85 @@ fn real_music_phase_partial_final_beat_requires_evidence() {
     track.pcm[host as usize..].fill([0.0; 2]);
     track.strike(host as usize, 75.0, 0.3);
     assert!(track.check(&track).complete);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_hat_burst_cannot_timestamp_kick() {
+    for rate in [48_000, 44_100] {
+        let mut reference = Control::new(rate, Percussion::Kick, 16);
+        reference.render(0);
+        let limit = (rate * 15 / 2000) as usize;
+        for delay in [limit + 1, limit] {
+            let mut twin = Control::new(rate, Percussion::Kick, 16);
+            twin.render(delay);
+            for attack in &twin.attacks {
+                let at = attack.host as usize + rate as usize * 7 / 1000;
+                for (i, frame) in twin.pcm[at..at + 6].iter_mut().enumerate() {
+                    *frame = [0.32
+                        * (std::f32::consts::TAU * 16_000.0 * i as f32 / rate as f32).cos();
+                        2];
+                }
+            }
+            let report = reference.check(&twin);
+            assert_eq!(report.windows[0].sides[1].offsets, vec![delay as i64; 8]);
+            assert_eq!(report.complete, delay == limit);
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_hat_cannot_mask_inverted_kick() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    twin.render(0);
+    twin.pcm.rotate_left(960);
+    for [left, right] in &mut twin.pcm {
+        *right = -*left;
+    }
+    for attack in twin.attacks.clone() {
+        twin.strike(attack.host as usize - 960, 16_000.0, 0.9);
+    }
+    twin.render(0);
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    assert!(!report.windows[0].sides[1].inverted.is_empty());
+}
+
+#[kithara::test(native)]
+fn real_music_phase_partial_prefix_retains_competing_attack() {
+    let mut track = Control::new(48_000, Percussion::Kick, 17);
+    track.render(0);
+    let measure = |c: &Control| {
+        measure_phase(
+            48_000,
+            12_000..408_000,
+            &c.beats,
+            &[0, 1].map(|_| Deck {
+                profile: c.profile,
+                pcm: &c.pcm[12_000..],
+                attacks: &c.attacks,
+            }),
+        )
+    };
+    let clean = measure(&track);
+    assert!(clean.complete);
+    track.strike(18_000, 75.0, 0.3);
+    let conflict = measure(&track);
+    assert!(!conflict.complete);
+    assert_eq!(clean.windows[0].frames, 12_000..396_000);
+    assert_eq!(clean.windows[1].frames, 24_000..408_000);
+    assert!(conflict.windows[0].sides[0].candidates.contains(&18_000));
+}
+
+#[kithara::test(native)]
+fn real_music_phase_equal_counts_require_unique_matches() {
+    let mut track = Control::new(48_000, Percussion::Kick, 16);
+    track.render(0);
+    track.pcm[24_000..26_000].fill([0.0; 2]);
+    track.strike(36_000, 75.0, 0.3);
+    let report = track.check(&track);
+    let side = &report.windows[0].sides[0];
+    assert_eq!(side.candidates.len(), side.annotations.len());
+    assert!(!report.complete);
 }

@@ -67,173 +67,166 @@ fn mono([left, right]: [f32; 2]) -> f32 {
     (left + right) * 0.5
 }
 
-fn band_power(pcm: &[[f32; 2]], rate: u32, center: f32, skip: usize) -> f32 {
+fn bandpass(rate: u32, center: f32) -> impl FnMut(f32) -> f32 {
     let (sin, cos) = (std::f32::consts::TAU * center / rate as f32).sin_cos();
     let alpha = sin * 0.5;
     let scale = (1.0 + alpha).recip();
     let mut first = 0.0;
     let mut second = 0.0;
-    let mut power = 0.0;
-    for (i, &frame) in pcm.iter().enumerate() {
-        let input = mono(frame) * alpha * scale;
+    move |sample| {
+        let input = sample * alpha * scale;
         let output = input + first;
         first = second + 2.0 * cos * scale * output;
         second = -input - (1.0 - alpha) * scale * output;
-        if i >= skip {
-            power += output * output;
+        output
+    }
+}
+
+impl Percussion {
+    fn bands(self) -> &'static [f32] {
+        match self {
+            Self::Kick => &[85.0],
+            Self::Backbeat => &[850.0, 2700.0],
         }
     }
-    power
-}
 
-fn corroborated(profile: Percussion, pcm: &[[f32; 2]], rate: u32, step: usize) -> bool {
-    let Some(attack) = pcm.get(..step * 7) else {
-        return false;
-    };
-    let cross: f32 = attack.iter().map(|[left, right]| left * right).sum();
-    let onset: f32 = attack[..step].iter().map(|&x| mono(x).powi(2)).sum();
-    let power: f32 = attack[step..].iter().map(|&x| mono(x).powi(2)).sum();
-    if cross < 0.0 || power <= 0.1 * onset {
-        return false;
-    }
-    match profile {
-        Percussion::Kick => band_power(attack, rate, 85.0, step) > 0.1 * power,
-        Percussion::Backbeat => {
-            band_power(attack, rate, 850.0, step) > 0.1 * power
-                && band_power(attack, rate, 2700.0, step) > 0.1 * power
-        }
+    fn corroborated(self, pcm: &[[f32; 2]], rate: u32, step: usize) -> bool {
+        let Some(attack) = pcm.get(..step * 7) else {
+            return false;
+        };
+        let (onset, body) = attack.split_at(step);
+        let power = |part: &[[f32; 2]]| part.iter().map(|&x| mono(x).powi(2)).sum::<f32>();
+        let energy = power(body);
+        energy > 0.1 * power(onset)
+            && self.bands().iter().all(|&center| {
+                let mut filter = bandpass(rate, center);
+                body.iter().map(|&x| filter(mono(x)).powi(2)).sum::<f32>() > 0.1 * energy
+            })
     }
 }
 
-fn leading_edge(pcm: &[[f32; 2]], end: usize, step: usize) -> Option<usize> {
-    let begin = end.saturating_sub(2 * step);
-    let region = &pcm[begin..(end + 6 * step).min(pcm.len())];
-    let peak = region.iter().map(|&x| mono(x).abs()).fold(0.0, f32::max);
-    let crest = region.iter().position(|&x| mono(x).abs() == peak)?;
-    let edge = region[..crest]
-        .iter()
-        .rposition(|&x| mono(x).abs() < peak * 0.6)
-        .map_or(0, |i| i + 1);
-    let sustain = step / 4;
-    let run = region.get(edge..edge + sustain)?;
-    let active = run
-        .iter()
-        .filter(|&&x| mono(x).abs() >= peak * 0.25)
-        .count();
-    (begin + edge < end && active * 2 >= sustain).then_some(begin + edge)
+struct Evidence {
+    edges: Vec<(Option<i64>, i64)>,
+    inverted: Vec<i64>,
 }
 
-fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> Vec<i64> {
-    let mut slow = 0.0_f32;
-    let mut fast = 0.0_f32;
-    let mut power = 0.0_f32;
-    let mut previous = 0.0_f32;
-    let mut result = Vec::new();
+fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
+    if deck.pcm.iter().all(|[left, right]| left == right) {
+        return Vec::new();
+    }
     let step = rate as usize / 1000;
-    let alpha = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / rate as f32).exp();
-    let low = alpha(160.0);
-    let mid = alpha(3200.0);
-    let mut total = 0.0_f32;
-    let ratio = match profile {
-        Percussion::Kick => 0.035,
-        Percussion::Backbeat => 0.15,
-    };
-    for (index, block) in pcm.chunks_exact(step).enumerate() {
-        let mut energy = 0.0;
-        let mut raw = 0.0;
-        for &frame in block {
-            let mono = mono(frame);
-            slow += low * (mono - slow);
-            fast += mid * (mono - fast);
-            let band = match profile {
-                Percussion::Kick => slow,
-                Percussion::Backbeat => fast - slow,
-            };
-            energy += band * band;
-            raw += mono * mono;
-        }
-        let edge = energy > 0.0001 * step as f32 && energy > 4.0 * previous;
-        if edge
-            && energy > ratio * raw
-            && power < 0.4 * energy
-            && total < 0.5 * raw
-            && let Some(at) = leading_edge(pcm, (index + 1) * step, step)
-            && corroborated(profile, &pcm[at..], rate, step)
-        {
-            let frame = start + at as i64;
-            if result
-                .last()
-                .is_none_or(|last| frame - last > 2 * step as i64)
-            {
-                result.push(frame);
+    let mut inverted = Vec::new();
+    for &center in deck.profile.bands() {
+        let mut mid = bandpass(rate, center);
+        let mut side = bandpass(rate, center);
+        for (i, block) in deck.pcm.chunks(step).enumerate() {
+            let difference: f32 = block
+                .iter()
+                .map(|&[left, right]| {
+                    side((left - right) * 0.5).powi(2) - mid((left + right) * 0.5).powi(2)
+                })
+                .sum();
+            if difference > 0.0001 * block.len() as f32 {
+                inverted.push(start + (i * step) as i64);
             }
         }
-        previous = energy;
-        power = (power * 0.8).max(energy);
-        total = (total * 0.8_f32).max(raw);
     }
-    result
+    inverted
 }
 
-fn assigned_edges(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<(i64, i64)> {
-    candidates(deck.profile, deck.pcm, rate, start)
-        .into_iter()
-        .map(|edge| {
-            let owner = deck
-                .attacks
-                .iter()
-                .filter_map(|a| {
-                    let distance = a.consumed?.abs_diff(edge);
-                    (distance <= u64::from(rate) / 12).then_some((distance, a.host))
-                })
-                .min();
-            (owner.map_or(edge, |(_, host)| host), edge)
-        })
-        .collect()
-}
-
-fn inverted_attack(deck: &Deck<'_>, at: i64, start: i64, rate: u32) -> bool {
-    let radius = i64::from(rate) / 12;
+fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
     let step = rate as usize / 1000;
-    let index = |frame: i64| (frame - start).clamp(0, deck.pcm.len() as i64) as usize;
-    deck.pcm[index(at - radius)..index(at + radius + 1)]
-        .chunks(step)
-        .any(|block| {
-            let cross: f32 = block.iter().map(|[left, right]| left * right).sum();
-            cross < -0.0001 * block.len() as f32
-        })
+    let tau = |hz: f32| rate as f32 / (std::f32::consts::TAU * hz);
+    let alpha = |hz| 1.0 - (-tau(hz).recip()).exp();
+    let low = alpha(160.0);
+    let high = alpha(3200.0);
+    let rise = match deck.profile {
+        Percussion::Kick => tau(160.0).round() as usize,
+        Percussion::Backbeat => tau(3200.0).round() as usize,
+    };
+    let mut slow = 0.0;
+    let mut fast = 0.0;
+    let mut previous = 0.0;
+    let mut history = 0.0_f32;
+    let mut before = 0.0;
+    let mut length = 0;
+    let mut edges = Vec::new();
+    let decay = 0.8_f32.powf(1.0 / step as f32);
+    for (index, &frame) in deck.pcm.iter().enumerate() {
+        let sample = mono(frame);
+        slow += low * (sample - slow);
+        fast += high * (sample - fast);
+        let energy = match deck.profile {
+            Percussion::Kick => slow,
+            Percussion::Backbeat => fast - slow,
+        }
+        .powi(2);
+        if energy > previous {
+            if length == 0 {
+                before = history;
+            }
+            length += 1;
+        } else {
+            length = 0;
+        }
+        previous = energy;
+        history = (history * decay).max(energy);
+        if length != rise || energy <= 0.0001 || energy <= 2.5 * before {
+            continue;
+        }
+        let at = index + 1 - rise;
+        if !deck.profile.corroborated(&deck.pcm[at..], rate, step) {
+            continue;
+        }
+        let edge = start + at as i64;
+        let mut owners = deck.attacks.iter().filter(|a| {
+            a.consumed
+                .is_some_and(|x| x.abs_diff(edge) <= u64::from(rate) / 12)
+        });
+        let owner = owners
+            .next()
+            .filter(|_| owners.next().is_none())
+            .map(|a| a.host);
+        edges.push((owner, edge));
+    }
+    Evidence {
+        edges,
+        inverted: inverted_blocks(deck, rate, start),
+    }
 }
 
-fn measure_side(
-    deck: &Deck<'_>,
-    frames: &Range<i64>,
-    edges: &[(i64, i64)],
-    rate: u32,
-    start: i64,
-) -> Side {
+fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, evidence: &Evidence, rate: u32) -> Side {
     let annotations: Vec<_> = deck
         .attacks
         .iter()
         .copied()
         .filter(|a| frames.contains(&a.host))
         .collect();
-    let candidates: Vec<_> = edges
+    let mut candidates = Vec::new();
+    let mut offsets = Vec::new();
+    for &(owner, edge) in &evidence.edges {
+        if frames.contains(&owner.unwrap_or(edge)) {
+            candidates.push(edge);
+            if let Some(host) = owner
+                && annotations
+                    .get(offsets.len())
+                    .is_some_and(|a| a.host == host)
+            {
+                offsets.push(edge - host);
+            }
+        }
+    }
+    let inverted = evidence
+        .inverted
         .iter()
-        .filter_map(|&(host, edge)| frames.contains(&host).then_some(edge))
-        .collect();
-    let offsets: Vec<_> = annotations
-        .iter()
-        .zip(&candidates)
-        .take_while(|(a, x)| {
-            a.consumed
-                .is_some_and(|at| at.abs_diff(**x) <= u64::from(rate) / 12)
+        .copied()
+        .filter(|at| {
+            frames.contains(at)
+                || annotations.iter().any(|a| {
+                    a.consumed
+                        .is_some_and(|x| x.abs_diff(*at) <= u64::from(rate) / 12)
+                })
         })
-        .map(|(a, x)| x - a.host)
-        .collect();
-    let inverted = annotations
-        .iter()
-        .filter_map(|a| a.consumed)
-        .filter(|&at| inverted_attack(deck, at, start, rate))
         .collect();
     Side {
         profile: deck.profile,
@@ -295,6 +288,46 @@ impl Window {
     }
 }
 
+fn coverage(frames: &Range<i64>, beats: &[i64]) -> Vec<(Range<i64>, bool)> {
+    let project = |at: i64, from: &[i64], to: &[i64]| {
+        to[0] + 1 + ((at - from[0]) * (to[1] - to[0]) - 1) / (from[1] - from[0])
+    };
+    let ranges: Vec<_> = beats
+        .windows(17)
+        .filter(|b| b[0] >= frames.start && b[16] <= frames.end)
+        .map(|b| b[0]..b[16])
+        .collect();
+    let first = ranges.first().map_or(frames.end, |r| r.start);
+    let last = ranges.last().map_or(frames.end, |r| r.end);
+    let mut coverage: Vec<_> = ranges.into_iter().map(|r| (r, true)).collect();
+    if first > frames.start {
+        if let Some(b) = beats
+            .windows(18)
+            .find(|b| b[0] <= frames.start && b[1] == first && b[17] <= frames.end)
+        {
+            let end = project(frames.start, b, &b[16..]);
+            coverage.insert(0, (frames.start..end, true));
+        } else {
+            coverage.insert(0, (frames.start..first, false));
+        }
+    }
+    if last < frames.end {
+        if let Some(b) = beats
+            .windows(18)
+            .find(|b| b[16] == last && b[17] >= frames.end)
+        {
+            let start = project(frames.end, &b[16..], b);
+            coverage.push((start..frames.end, true));
+        } else {
+            coverage.push((last..frames.end, false));
+        }
+    }
+    if coverage.is_empty() {
+        coverage.push((frames.clone(), false));
+    }
+    coverage
+}
+
 #[must_use]
 pub fn measure_phase(
     rate: u32,
@@ -307,45 +340,11 @@ pub fn measure_phase(
         d.pcm.len() as i64 == frames.end - frames.start
             && d.pcm.iter().flatten().all(|v| v.is_finite())
     }) && beats.windows(2).all(|pair| pair[0] < pair[1]);
-    let edges = decks
-        .each_ref()
-        .map(|d| assigned_edges(d, rate, frames.start));
+    let edges = decks.each_ref().map(|d| analyze(d, rate, frames.start));
     let mut windows = Vec::new();
-    let start = frames.start;
-    let ranges: Vec<_> = beats
-        .windows(17)
-        .filter(|b| b[0] >= frames.start && b[16] <= frames.end)
-        .map(|b| b[0]..b[16])
-        .collect();
-    let first = ranges.first().map_or(frames.end, |r| r.start);
-    let last = ranges.last().map_or(frames.end, |r| r.end);
-    let mut coverage: Vec<_> = ranges.into_iter().map(|r| (r, true)).collect();
-    if first > frames.start
-        && (beats.first().is_none_or(|&b| b > frames.start)
-            || decks.iter().any(|d| {
-                d.attacks
-                    .iter()
-                    .any(|a| (frames.start..first).contains(&a.host))
-            }))
-    {
-        coverage.insert(0, (frames.start..first, false));
-    }
-    if last < frames.end {
-        if let Some(b) = beats
-            .windows(18)
-            .find(|b| b[16] == last && b[17] >= frames.end)
-        {
-            let offset = 1 + ((frames.end - last) * (b[1] - b[0]) - 1) / (b[17] - last);
-            coverage.push((b[0] + offset..frames.end, true));
-        } else {
-            coverage.push((last..frames.end, false));
-        }
-    }
-    if coverage.is_empty() {
-        coverage.push((frames, false));
-    }
+    let coverage = coverage(&frames, beats);
     for (range, complete_bars) in coverage {
-        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate, start));
+        let sides = [0, 1].map(|i| measure_side(&decks[i], &range, &edges[i], rate));
         let mut mutual = Vec::new();
         for (a, x) in sides[0].annotations.iter().zip(&sides[0].offsets) {
             if let Some((_, y)) = sides[1]
