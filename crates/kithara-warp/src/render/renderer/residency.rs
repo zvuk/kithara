@@ -12,6 +12,12 @@ use num_traits::ToPrimitive;
 
 use super::core::WarpRenderer;
 
+#[derive(Default)]
+struct UnityFade {
+    original: usize,
+    remaining: usize,
+}
+
 /// A bounded decoded-source window, shared by activation and backend replacement.
 /// It contains history and lookahead, never independently scheduled output.
 pub(in crate::render) struct SourceResidency {
@@ -28,6 +34,7 @@ pub(in crate::render) struct SourceResidency {
     pub(in crate::render) offset: usize,
     pub(in crate::render) replacement_offset: usize,
     retained_frames: u64,
+    unity_fade: UnityFade,
 }
 
 impl SourceResidency {
@@ -102,6 +109,20 @@ impl SourceResidency {
         output: &mut [f32],
         channels: usize,
     ) -> Result<(), ElasticError> {
+        let played = self.mix_replacement(output, channels)?;
+        self.unity_fade.remaining = self.unity_fade.remaining.saturating_sub(played);
+        if self.replacement.is_empty() || self.unity_fade.remaining == 0 {
+            self.unity_fade = UnityFade::default();
+        }
+        Ok(())
+    }
+
+    /// A fold mixes future samples. Only playback consumes the unity fade.
+    fn mix_replacement(
+        &mut self,
+        output: &mut [f32],
+        channels: usize,
+    ) -> Result<usize, ElasticError> {
         let channels = NonZeroUsize::new(channels).ok_or(ElasticError::SampleCountOverflow)?;
         let outgoing = self
             .replacement
@@ -119,11 +140,28 @@ impl SourceResidency {
             self.replacement.clear();
             self.replacement_offset = 0;
         }
-        Ok(())
+        Ok(processed)
+    }
+
+    pub(super) fn record_unity_fade(&mut self, channels: usize) {
+        let frames = self.next_replacement.len() / channels;
+        self.unity_fade.original = self.unity_fade.original.max(frames);
+        self.unity_fade.remaining = self.unity_fade.remaining.max(frames);
+    }
+
+    /// Bound the full interval from unity, including phase accumulated before
+    /// the retarget. A prior fold can contain both dry and wet samples.
+    pub(super) fn limit_unity_fade(&mut self, limit: usize) {
+        if self.unity_fade.original > limit {
+            self.replacement.clear();
+            self.replacement_offset = 0;
+            self.unity_fade = UnityFade::default();
+        }
     }
 
     pub(in crate::render) fn clear(&mut self) {
         self.samples.clear();
+        self.unity_fade = UnityFade::default();
         self.replacement.clear();
         self.next_replacement.clear();
         self.replacement_offset = 0;
@@ -157,7 +195,7 @@ impl SourceResidency {
         if self.next_replacement.len() + supply.len() > self.next_replacement.capacity() {
             return Err(ElasticError::PoolCapacity);
         }
-        self.blend_replacement(supply, channels)?;
+        self.mix_replacement(supply, channels)?;
         self.next_replacement
             .try_extend_from_slice(supply)
             .map_err(|_| ElasticError::PoolCapacity)?;
@@ -224,6 +262,7 @@ impl SourceResidency {
                 offset: 0,
                 replacement_offset: 0,
                 retained_frames: 0,
+                unity_fade: UnityFade::default(),
             }
         };
         let mapping_capacity = history_frames

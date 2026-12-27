@@ -354,6 +354,52 @@ fn minimum_rate_step_drops_the_unity_copy_before_the_attack(#[case] backend: Str
 #[kithara::test]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn interrupted_fade_drops_the_old_unity_attack(#[case] backend: StretchKind) {
+    const LEAD: u64 = 512;
+    const ATTACK: u64 = LEAD + 232;
+    const DRY_FRAME: usize = 8;
+
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let render = |wet_only: bool| {
+        let signal = |frame| if frame == ATTACK { 1.0 } else { 0.0 };
+        let mut fx = renderer(&config);
+        let mut source = 0;
+        let lead = mapped_signal(&mut fx, &mut source, 512, signal);
+        assert_eq!(lead.frames(), 512);
+        fx.set_speed(SpeedCurve::Constant(0.75), 1).expect("step");
+        let first = mapped_signal(&mut fx, &mut source, 224, signal);
+        assert_eq!(first.frames(), 224);
+        assert!((position(&first, 224) - 680.0).abs() < 1e-6);
+        let resident = fx.residency.as_mut().expect("unity fade");
+        let attack = resident.replacement_offset + DRY_FRAME * 2;
+        assert!(resident.replacement[attack].abs() > 0.9);
+        if wet_only {
+            resident.replacement.clear();
+            resident.replacement_offset = 0;
+        }
+        fx.set_speed(SpeedCurve::Constant(0.05), 2).expect("step");
+        let output = mapped_signal(&mut fx, &mut source, 4096, signal);
+        assert_eq!(output.frames(), 4096);
+        assert!((position(&output, 1280) - 744.0).abs() < 1e-5);
+        output
+    };
+    let actual = render(false);
+    let wet = render(true);
+    for channel in 0..2 {
+        let index = DRY_FRAME * 2 + channel;
+        assert!(
+            (actual.samples[index] - wet.samples[index]).abs() < 0.06,
+            "{backend:?}: retained unity attack on channel {channel}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 fn admitted_extrema_bound_terminal_output_and_drain(#[case] backend: StretchKind) {
     const SOURCE_FRAMES: usize = 73;

@@ -833,6 +833,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
     /// now and runs over that prefix.
     #[kithara::hang_watchdog]
     fn retain_replacement(&mut self) -> Result<(), ElasticError> {
+        self.revalidate_unity_fade();
         let channels = usize::from(self.spec.channels().max(1));
         let supported_frames = self.supported_tail_frames()?;
         let supported_samples = supported_frames
