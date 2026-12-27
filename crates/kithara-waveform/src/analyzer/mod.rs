@@ -1,3 +1,4 @@
+mod checkpoint;
 mod envelope;
 mod ops;
 mod power;

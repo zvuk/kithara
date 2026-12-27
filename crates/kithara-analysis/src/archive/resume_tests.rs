@@ -340,31 +340,40 @@ fn unsupported_rate_resume_preserves_observed_extent_across_earlier_gaps() {
 }
 
 #[kithara::test(native, timeout(Long))]
-fn spectrogram_archive_resumes_at_eighty_seconds() {
+#[case::contiguous(48_000, 1, 1, 1)]
+#[case::sparse(7_680, 2, 999, 12)]
+#[case::overlapping(1_920, 2, 2_500, 15)]
+fn spectrogram_archive_resumes_at_eighty_seconds(
+    #[case] frames: u32,
+    #[case] stride: u64,
+    #[case] partials: u64,
+    #[case] limit_mib: usize,
+) {
     use kithara_waveform::AnalysisParams;
 
     let region = pools();
     let sr = NonZeroU32::new(48_000).unwrap();
-    let chunk = NonZeroU64::from(sr);
-    let extent = 160 * chunk.get();
+    let chunk = NonZeroU64::new(u64::from(frames)).unwrap();
+    let extent = 160 * u64::from(sr.get());
+    let half = extent / chunk.get() / 2;
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(region.clone())
         .with_waveform(NonZeroU32::MIN)
         .with_analysis_params(AnalysisParams::builder().spectrogram(true).build());
     let mut pass = builder
         .build(sr, "spectrogram".into(), 0, AnalysisDemand::ALL)
         .unwrap();
-    let mut pcm = vec![0.0; 48_000];
+    let mut pcm = vec![0.0; usize::try_from(frames).unwrap()];
     for sample in pcm.iter_mut().step_by(97) {
         *sample = 0.75;
     }
-    let push = |pass: &mut TrackAnalyzers<NoResamplerBackend, TestPools>, second: u64| {
+    let push = |pass: &mut TrackAnalyzers<NoResamplerBackend, TestPools>, index: u64| {
         let info = AudioChunkInfo {
             spec: AudioSpec {
                 layout: ChannelLayout::MONO,
                 sample_rate: sr,
             },
-            frames: sr.get(),
-            frame_offset: second * chunk.get(),
+            frames,
+            frame_offset: index * chunk.get(),
             media_origin: Some(Duration::ZERO),
             visible_origin: Some(Duration::ZERO),
             ..Default::default()
@@ -375,8 +384,8 @@ fn spectrogram_archive_resumes_at_eighty_seconds() {
             Ingest::Accepted
         );
     };
-    for second in 0..80 {
-        push(&mut pass, second);
+    for index in 0..half {
+        push(&mut pass, index * stride);
     }
     let fp = builder.fingerprint();
     let spec = AnalysisFileSpec::new(sr, extent, chunk, fp.clone()).unwrap();
@@ -394,11 +403,26 @@ fn spectrogram_archive_resumes_at_eighty_seconds() {
         progress.resume().unwrap().write_to(&mut frame).unwrap();
         crate::blob::frame::read_frame(&frame, *b"KAR\0").unwrap()
     };
-    assert!(body(file.latest()).len() < 1024 * 1024);
+    let saved = body(file.latest());
+    assert!(saved.len() < limit_mib * 1024 * 1024, "{}", saved.len());
+    let mut reader = crate::blob::Reader::new(&saved);
+    assert_eq!(reader.read_u64().unwrap(), chunk.get());
+    let mut waveform = crate::blob::Reader::new(reader.read_section().unwrap());
+    for _ in 0..waveform.read_u64().unwrap() {
+        waveform.read_u64().unwrap();
+        assert!(waveform.read_bool().unwrap());
+        waveform.read_slice(48 * 8).unwrap();
+    }
+    assert_eq!(waveform.read_u64().unwrap(), partials);
     let mut resumed = builder.restore(file.latest(), chunk).unwrap();
-    for second in 80..160 {
-        push(&mut pass, second);
-        push(&mut resumed, second);
+    for index in 0..half {
+        let next = if stride == 1 {
+            half + index
+        } else {
+            index * stride + 1
+        };
+        push(&mut pass, next);
+        push(&mut resumed, next);
     }
     let expected = checkpoint(&mut pass);
     let actual = checkpoint(&mut resumed);

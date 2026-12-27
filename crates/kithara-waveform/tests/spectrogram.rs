@@ -315,3 +315,52 @@ fn spectrogram_clipped_windows_require_live_samples(spectrogram_octave: [Vec<f32
     }
     assert_eq!(view(&mut restored, tone.len()), whole(&tone));
 }
+
+#[kithara::test]
+fn spectrogram_checkpoint_preserves_shared_stereo_frames(spectrogram_octave: [Vec<f32>; 2]) {
+    let region = pools();
+    let mut pass = analyzer(&region);
+    let [left, right] = spectrogram_octave;
+    let pcm: Vec<_> = left
+        .into_iter()
+        .zip(right)
+        .flat_map(|(l, r)| [l, r])
+        .collect();
+    let mut coverage = RangeSet::new();
+    for span in [3100..3600, 2112..2200, 150..400] {
+        pass.push(
+            &region,
+            &pcm[2 * span.start..2 * span.end],
+            2,
+            span.start as u64,
+        )
+        .unwrap();
+        coverage.insert(span.start as u64..span.end as u64);
+    }
+    let mut bytes = Vec::new();
+    pass.write_resume(&mut bytes);
+    let mut restored = analyzer(&region);
+    let record = WaveformResume::decode(&mut Reader::new(&bytes)).unwrap();
+    let extent = pcm.len() as u64 / 2;
+    restored
+        .restore(&region, record, &coverage, Some(extent))
+        .unwrap();
+    for span in coverage.gaps(&(0..extent)) {
+        let start = usize::try_from(span.start).unwrap();
+        let end = usize::try_from(span.end).unwrap();
+        restored
+            .push(&region, &pcm[2 * start..2 * end], 2, span.start)
+            .unwrap();
+    }
+    let mut uninterrupted = analyzer(&region);
+    uninterrupted.push(&region, &pcm, 2, 0).unwrap();
+    let fold = std::num::NonZeroU32::MIN;
+    assert_eq!(
+        restored.snapshot(fold, Some(extent)).unwrap(),
+        uninterrupted.snapshot(fold, Some(extent)).unwrap()
+    );
+    assert_eq!(
+        view(&mut restored, pcm.len() / 2),
+        view(&mut uninterrupted, pcm.len() / 2)
+    );
+}

@@ -9,7 +9,7 @@ pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 /// the source ranges it already reduced. This is a checkpoint of the algorithm,
 /// not a waveform result: a served waveform never carries one.
 pub struct WaveformResume {
-    pub(crate) rows: Option<Vec<Levels>>,
+    pub(crate) rows: Option<(usize, Vec<Levels>)>,
     pub(crate) columns: Vec<ReducedWindow>,
     pub(crate) partials: Vec<WaveformPartialResume>,
     pub(crate) opened: u64,
@@ -50,12 +50,16 @@ impl WaveformResume {
             });
         }
         let rows = if reader.read_header(crate::consts::RESUME_MAGIC, 1)? != 0 {
+            let size = reader.read_len()?;
             let bytes = reader.read_slice(
                 count
                     .checked_mul(crate::Spectrogram::ROWS)
                     .ok_or(BlobError::Corrupt)?,
             )?;
-            Some(bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec())
+            Some((
+                size,
+                bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec(),
+            ))
         } else {
             None
         };
@@ -97,7 +101,7 @@ impl WaveformResume {
         if self
             .rows
             .as_ref()
-            .is_some_and(|rows| rows.len() != self.columns.len())
+            .is_some_and(|(size, rows)| !size.is_power_of_two() || rows.len() != self.columns.len())
         {
             return Err(BlobError::Corrupt);
         }
@@ -112,7 +116,7 @@ impl WaveformResume {
             }
         }
         if self.partials.iter().any(|held| {
-            held.samples.is_empty()
+            (self.rows.is_none() && held.samples.is_empty())
                 || held.written.iter().next().is_none()
                 || held.seq >= self.opened
         }) {

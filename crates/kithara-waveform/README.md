@@ -79,8 +79,11 @@ Enable `AnalysisParams::builder().spectrogram(true).build()` for mono Hann
 analysis of the first two channels. At 44.1 kHz each 4096-frame window
 advances 3072 frames. The live pass keeps mono samples for shorter extents.
 
-A checkpoint stores 108 level bytes per complete window and samples for
-partial windows. If a shorter extent cuts a restored complete window,
+A checkpoint stores 108 level bytes per complete window. Partial windows
+store each covered frame once. Equal channels share one sample. Distinct
+channels keep both samples.
+
+If a shorter extent cuts a restored complete window,
 `spectrogram` returns `AnalyzerError::ClippedResume`. Use the original
 source extent or analyse the shorter source again. Restart analysis on a
 resume version error.

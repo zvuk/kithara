@@ -177,7 +177,8 @@ impl WaveformAnalyzer {
     where
         S: HasPool<f32>,
     {
-        if resume.rows.is_some() != self.rows.is_some()
+        if resume.rows.as_ref().map(|(size, _)| *size)
+            != self.rows.as_ref().map(|_| self.window_size())
             || (self.rows.is_none() && resume.partials.len() > consts::MAX_PARTIAL)
         {
             return Err(BlobError::Corrupt);
@@ -185,31 +186,19 @@ impl WaveformAnalyzer {
         let columns = self.restore_columns(resume.columns, coverage, extent)?;
         let mut partial = BTreeMap::new();
         for held in resume.partials {
-            if held.samples.len() != self.window_size() * 2
-                || held.samples.iter().any(|x| !x.is_finite())
-                || held.seq >= resume.opened
+            if held.seq >= resume.opened
                 || columns.contains_key(&held.index)
                 || !self.partial_covered(held.index, &held.written, coverage, extent)
             {
                 return Err(BlobError::Corrupt);
             }
-            let mut samples = pools.get_with_len::<f32>(held.samples.len())?;
-            samples.copy_from_slice(&held.samples);
-            if partial
-                .insert(
-                    held.index,
-                    Partial {
-                        samples,
-                        written: held.written,
-                        seq: held.seq,
-                    },
-                )
-                .is_some()
-            {
+            let index = held.index;
+            let window = held.restore_window(self, pools, partial.last_key_value())?;
+            if partial.insert(index, window).is_some() {
                 return Err(BlobError::Corrupt);
             }
         }
-        if let (Some(rows), Some(levels)) = (&mut self.rows, resume.rows) {
+        if let (Some(rows), Some((_, levels))) = (&mut self.rows, resume.rows) {
             rows.restore(levels, columns.keys().copied());
         }
         self.columns = columns;
@@ -329,15 +318,22 @@ impl WaveformAnalyzer {
             }
         }
         writer.write_len(self.partial.len());
+        let mut previous = None;
         for (index, partial) in &self.partial {
             writer.write_u64(*index);
-            writer.write_samples(&partial.samples);
+            if self.rows.is_some() {
+                partial.write_packed(&mut writer, index.saturating_mul(self.hop()), previous);
+                previous = Some(partial);
+            } else {
+                writer.write_samples(&partial.samples);
+            }
             writer.write_coverage(&partial.written);
             writer.write_u64(partial.seq);
         }
         writer.write_u64(self.opened);
         writer.write_header(consts::RESUME_MAGIC, u16::from(self.rows.is_some()));
         if let Some(rows) = &self.rows {
+            writer.write_len(self.window_size());
             rows.write_resume(&mut writer);
         }
     }
