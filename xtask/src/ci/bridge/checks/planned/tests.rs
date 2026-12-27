@@ -201,6 +201,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         (5, "skipped", "failure"),
         (4, "success", "pending"),
         (6, "success", "failure"),
+        (6, "failure", "failure"),
     ] {
         let controls = [(3, "CI authorization"), (4, "CI required")].map(|(job, name)| json!({
             "name": name, "id": job, "head_sha": "a".repeat(40), "app": {"id":15368},
@@ -211,7 +212,6 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             evidence: Some(Evidence::Github {
                 run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1}),
                 jobs: controls.into(),
-                failed: (id == 6).then_some(5).into_iter().collect(),
             }),
             statuses: vec![check("kithara/github-ci", "success", "passed", None)],
             complete: true,
@@ -226,6 +226,9 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             proof,
         );
         assert_eq!(status(&observed, "kithara/ci").state, expected);
+        if id == 6 {
+            assert_eq!(observed.state, VerificationState::Rejected);
+        }
     }
 }
 

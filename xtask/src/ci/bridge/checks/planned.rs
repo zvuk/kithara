@@ -97,15 +97,18 @@ fn qualify(
 }
 
 pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<()> {
-    let latest = github.latest_statuses(head)?;
+    let read = github.latest_statuses(head);
+    let empty = BTreeMap::new();
+    let latest = read.as_ref().unwrap_or(&empty);
     let mut statuses = vec![
         check("kithara/ci", "pending", "Awaiting current placement evidence", None),
         check(consts::STATUS_CONTEXT, "pending", "Verification placement changed", None),
         check("kithara/github-ci", "pending", "Verification placement changed", None),
         check("GitLab / pipeline", "pending", "Verification placement changed", None),
     ];
-    retire_missing(&mut statuses, &latest);
-    github.report_checks(head, &statuses, &latest)
+    retire_missing(&mut statuses, latest);
+    github.report_checks(head, &statuses, latest)?;
+    read.map(drop)
 }
 
 pub(super) fn retire_missing(statuses: &mut Vec<CheckStatus>, latest: &BTreeMap<String, Value>) {
@@ -290,16 +293,19 @@ impl<'a> EvidenceSet<'a> {
         evidence: Option<&'a Evidence>,
         blocked: &mut bool,
     ) -> Self {
-        let Some(Evidence::Github { run, jobs, failed }) = evidence else {
+        let Some(Evidence::Github { run, jobs }) = evidence else {
             return Self::missing(attempt);
         };
-        if attempt.run.github_run.is_none() || run["id"].as_u64() != attempt.run.github_run {
-            if attempt.run.github_run.is_some_and(|id| failed.contains(&id)) {
-                let mut set = Self::bound(attempt, &[], true);
-                set.control = check("", "failure", "Recorded hosted run failed", None);
-                return set;
-            }
+        let (Some(recorded), Some(latest)) = (attempt.run.github_run, run["id"].as_u64()) else {
             return Self::missing(attempt);
+        };
+        if latest < recorded {
+            return Self::missing(attempt);
+        }
+        if latest > recorded {
+            let mut set = Self::bound(attempt, &[], true);
+            set.control = check("", "failure", "Recorded hosted run superseded", None);
+            return set;
         }
         let mut set = Self::bound(attempt, jobs, run["status"] == "completed");
         if run["event"] != "workflow_dispatch" || run["run_attempt"] != 1 || !distinct(jobs.iter())
