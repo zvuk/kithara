@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, num::NonZeroU32};
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::LiveOutput;
+use kithara_output::{LiveProducer, LiveSender};
 use kithara_pcm_intake::{
     LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
     stereo_sample_capacities,
@@ -69,69 +69,56 @@ pub(crate) struct Counters {
     pub(crate) segments: AtomicU64,
 }
 
-pub struct BroadcastOutput {
+/// Real-time broadcast endpoint. Pressure drops the unwritten stereo tail.
+pub type BroadcastOutput = LiveSender<BroadcastFeed>;
+
+/// Count missing samples without stopping the broadcast.
+#[non_exhaustive]
+pub struct BroadcastFeed {
     control: Arc<Control>,
-    spec: AudioSpec,
-    formats: HeapProd<FormatChange>,
-    pcm: RingProd<SampleBuffer>,
     wake: Wake,
-    written_frames: u64,
 }
 
-impl BroadcastOutput {
-    fn report_drop(&self, dropped: usize) {
-        let dropped = u64::try_from(dropped).unwrap_or(u64::MAX);
-        let mut total = self.control.dropped.load(Ordering::Relaxed);
-        while let Err(current) = self.control.dropped.compare_exchange_weak(
-            total,
-            total.saturating_add(dropped),
-            Ordering::Release,
-            Ordering::Relaxed,
-        ) {
-            total = current;
-        }
-    }
-}
+impl LiveProducer for BroadcastFeed {
+    type Formats = HeapProd<FormatChange>;
+    type Pcm = RingProd<SampleBuffer>;
 
-impl LiveOutput for BroadcastOutput {
-    fn reconfigure(&mut self, spec: AudioSpec) {
-        let Some(spec) = self.control.intake.format_boundary(self.spec, spec) else {
-            return;
-        };
-        let change = FormatChange {
-            spec,
-            frame: self.written_frames,
-        };
-        if self
-            .control
-            .intake
-            .reconfigure(&mut self.formats, change, ReconfigurePolicy::Finish)
-        {
-            self.spec = spec;
-        }
-        self.wake.defer();
+    fn try_enter(&self) -> Option<impl Drop + '_> {
+        self.control.intake.try_enter_write()
     }
 
-    fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let Some(guard) = self.control.intake.try_begin_write(frames) else {
-            return;
-        };
-        let (pushed, dropped) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
+    fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
+        self.control.intake.reconfigure(
+            formats,
+            FormatChange { spec, frame },
+            ReconfigurePolicy::Finish,
+        )
+    }
+
+    fn send(
+        &self,
+        pcm: &mut Self::Pcm,
+        _frame: u64,
+        frames: usize,
+        left: &[f32],
+        right: &[f32],
+    ) -> usize {
+        let (pushed, dropped) = push_stereo_interleaved(pcm, frames, left, right);
         if dropped > 0 {
-            self.report_drop(dropped);
+            let count = u64::try_from(dropped).unwrap_or(u64::MAX);
+            let total = self.control.dropped.load(Ordering::Relaxed);
+            self.control
+                .dropped
+                .store(total.saturating_add(count), Ordering::Release);
         }
-        let pushed_frames = pushed / STEREO_CHANNELS;
-        self.written_frames = self
-            .written_frames
-            .saturating_add(u64::try_from(pushed_frames).unwrap_or(u64::MAX));
-        drop(guard);
-        self.wake.defer();
+        pushed / STEREO_CHANNELS
     }
-}
 
-impl Drop for BroadcastOutput {
-    fn drop(&mut self) {
+    fn finish(&self) {
         self.control.intake.finish();
+    }
+
+    fn defer(&self) {
         self.wake.defer();
     }
 }
@@ -161,10 +148,7 @@ impl Broadcast {
         let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
         let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
         let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
-        let control = Arc::new(Control {
-            intake: LiveIntakeControl::new(),
-            ..Control::default()
-        });
+        let control = Arc::new(Control::default());
         let (completed_tx, completed_rx) = mpsc::channel();
         let scope = CancelScope::new(config.cancel.clone());
         let bind = config.bind;
@@ -229,19 +213,20 @@ impl Broadcast {
                 return Err(error.into());
             }
         };
-        let output = BroadcastOutput {
-            control: Arc::clone(&control),
-            spec: AudioSpec::new(
+        let output = BroadcastOutput::new(
+            BroadcastFeed {
+                control: Arc::clone(&control),
+                wake: wake.clone(),
+            },
+            AudioSpec::new(
                 ChannelLayout::unspecified(channels),
                 NonZeroU32::new(sample_rate).ok_or(BroadcastError::InvalidConfig {
                     field: "sample_rate",
                 })?,
             ),
-            formats: format_tx,
-            pcm: pcm_tx,
-            wake: wake.clone(),
-            written_frames: 0,
-        };
+            pcm_tx,
+            format_tx,
+        );
         let handle = BroadcastHandle {
             control,
             counters,
@@ -360,6 +345,7 @@ mod tests {
     };
 
     use kithara_output::LiveOutput;
+    use kithara_pcm_intake::{FormatQueue, pop_stereo_scratch};
     use kithara_stream::{AudioCodec, ContainerFormat};
     use kithara_test_utils::{
         TestBudget,
@@ -425,6 +411,60 @@ mod tests {
         static RIGHT: [f32; consts::BROADCAST_SAMPLE_RATE] =
             [-consts::AMPLITUDE; consts::BROADCAST_SAMPLE_RATE];
         output.write_stereo(LEFT.len(), &LEFT, &RIGHT);
+    }
+
+    #[kithara::test(native)]
+    fn full_ring_counts_missing_samples_and_places_formats_after_accepted_frames() {
+        let control = Arc::new(Control::default());
+        let (pcm, mut samples) = pools().ring::<f32>(4).expect("PCM ring");
+        let (formats, changes) = HeapRb::new(1).split();
+        let first = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
+        let second = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
+        let mut output = BroadcastOutput::new(
+            BroadcastFeed {
+                control: Arc::clone(&control),
+                wake: Wake::default(),
+            },
+            first,
+            pcm,
+            formats,
+        );
+        output.write_stereo(3, &[1.0, 2.0, 3.0], &[-1.0, -2.0, -3.0]);
+        output.write_stereo(1, &[4.0], &[-4.0]);
+        output.reconfigure(second);
+        output.reconfigure(second);
+        assert_eq!(control.dropped(), 4);
+        assert!(!control.intake.is_generation_overflowed());
+        output.reconfigure(first);
+        assert!(control.intake.is_generation_overflowed());
+        assert!(!control.intake.is_accepting());
+
+        let mut scratch = [0.0; 4];
+        assert_eq!(pop_stereo_scratch(&mut samples, &mut scratch), 4);
+        assert_eq!(scratch, [1.0, -1.0, 2.0, -2.0]);
+        let mut queue = FormatQueue::new(changes);
+        assert_eq!(queue.due_format(1), None);
+        let change = FormatChange {
+            spec: second,
+            frame: 2,
+        };
+        assert_eq!(queue.due_format(2), Some(change));
+        output.write_stereo(1, &[5.0], &[-5.0]);
+        assert_eq!(pop_stereo_scratch(&mut samples, &mut scratch), 0);
+    }
+
+    #[kithara::test(native)]
+    fn a_final_gap_is_counted_before_the_tail_finishes() {
+        let (mut output, handle) = start();
+        write_second(&mut output);
+        output.write_stereo(3, &[], &[]);
+        handle.stop();
+
+        let status = handle.status();
+        assert_eq!(status.dropped_samples, 6);
+        assert!(!status.is_live);
+        assert!(status.last_error.is_none());
+        assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 
     #[kithara::test(native)]

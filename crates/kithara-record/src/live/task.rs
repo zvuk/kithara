@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
+use kithara_output::{Drain, LiveConsumer};
 use kithara_pcm_intake::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
@@ -15,17 +16,18 @@ use crate::{
     consts,
 };
 
-pub(super) struct RecordingTask<F>
-where
-    F: PartSinkFactory,
-{
+pub(super) struct RecordingTask<F: PartSinkFactory> {
+    scratch: SampleBuffer,
+    recording: Recording<F>,
+}
+
+struct Recording<F: PartSinkFactory> {
     control: Arc<Control>,
     factory: F,
     formats: FormatQueue<HeapCons<FormatChange>>,
     pcm: RingCons<SampleBuffer>,
     core: Option<RecordingCore<F::Sink>>,
     rotation_frames: Option<NonZeroU64>,
-    scratch: Option<SampleBuffer>,
     config: RecordingConfig,
     frames: u64,
     part_frames: u64,
@@ -45,33 +47,29 @@ where
         pcm: RingCons<SampleBuffer>,
         formats: HeapCons<FormatChange>,
         control: Arc<Control>,
-        buffer_frames: usize,
         scratch: SampleBuffer,
     ) -> Self {
-        let generation_capacity = config.generation_capacity.get();
-        let rotation_frames = config.rotation_frames;
-        let recording = config.recording;
-        let factory = config.factory;
-        let on_part_committed = config.on_part_committed;
-        Self {
-            buffer_frames,
+        let recording = Recording {
             control,
-            factory,
+            factory: config.factory,
             formats: FormatQueue::new(formats),
-            generation_capacity,
             pcm,
-            rotation_frames,
-            config: recording,
             core: None,
+            rotation_frames: config.rotation_frames,
+            config: config.recording,
             frames: 0,
             part_frames: 0,
             parts: 0,
             committed_bytes: 0,
-            on_part_committed,
-            scratch: Some(scratch),
-        }
+            on_part_committed: config.on_part_committed,
+            buffer_frames: config.buffer_frames.get(),
+            generation_capacity: config.generation_capacity.get(),
+        };
+        Self { scratch, recording }
     }
+}
 
+impl<F: PartSinkFactory> Recording<F> {
     fn apply_format(&mut self, change: FormatChange) -> Result<(), LiveRecordingError> {
         if !is_stereo_channels(change.spec.channels()) {
             return Err(LiveRecordingError::ChannelCount(change.spec.channels()));
@@ -100,14 +98,17 @@ where
         TickResult::Done
     }
 
+    fn next_part(&self) -> Result<u64, LiveRecordingError> {
+        self.parts
+            .checked_add(1)
+            .ok_or(LiveRecordingError::FrameCountOverflow)
+    }
+
     fn finish_part(&mut self) -> Result<(), LiveRecordingError> {
         if self.part_frames == 0 {
             return Ok(());
         }
-        let part = self
-            .parts
-            .checked_add(1)
-            .ok_or(LiveRecordingError::FrameCountOverflow)?;
+        let part = self.next_part()?;
         let Some(core) = self.core.take() else {
             return Err(LiveRecordingError::FrameCountOverflow);
         };
@@ -136,27 +137,10 @@ where
         Ok(())
     }
 
-    fn next_take(&mut self, pcm: &[f32], cut_at: u64) -> usize {
-        let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
-        let rotation_bound = self
-            .rotation_frames
-            .map(|rotation| rotation.get() - self.part_frames);
-        let bound = cut_bound
-            .into_iter()
-            .chain(rotation_bound)
-            .min()
-            .and_then(NonZeroU64::new);
-        self.formats.next_span(pcm, self.frames, bound).len()
-    }
-
-    fn open_part(&mut self) -> Result<(), LiveRecordingError> {
+    fn open_part(&mut self, part: u64) -> Result<(), LiveRecordingError> {
         if self.core.is_some() {
             return Ok(());
         }
-        let part = self
-            .parts
-            .checked_add(1)
-            .ok_or(LiveRecordingError::FrameCountOverflow)?;
         let sink = self
             .factory
             .open(part)
@@ -174,55 +158,78 @@ where
         Ok(())
     }
 
-    fn process(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
-        let mut sample = 0;
-        loop {
-            if let Some(change) = self.formats.due_format(self.frames) {
-                self.apply_format(change)?;
-                continue;
-            }
-            let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at != consts::NO_CUT && cut_at <= self.frames {
-                self.clear_cut(cut_at);
-                self.finish_part()?;
-                continue;
-            }
-            if sample >= samples.len() {
-                break;
-            }
-            let take = self.next_take(&samples[sample..], cut_at);
-            self.push(&samples[sample..sample + take])?;
-            sample += take;
-
-            let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at != consts::NO_CUT && cut_at == self.frames {
-                self.clear_cut(cut_at);
-                self.finish_part()?;
-            } else if self
-                .rotation_frames
-                .is_some_and(|rotation| self.part_frames == rotation.get())
-            {
-                self.finish_part()?;
-            }
-        }
-        Ok(())
-    }
-
     fn publish(&self, result: Result<LiveRecordingReport, LiveRecordingError>) {
         let mut slot = self.control.result.lock();
         if slot.is_none() {
             *slot = Some(result);
         }
     }
+}
 
-    fn push(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
+impl<F: PartSinkFactory> LiveConsumer for Recording<F> {
+    type Error = LiveRecordingError;
+
+    fn check(&self) -> Result<(), Self::Error> {
+        if self.control.intake.is_generation_overflowed() {
+            return Err(LiveRecordingError::GenerationQueueOverflow {
+                capacity: self.generation_capacity,
+            });
+        }
+        if self.control.overflowed.load(Ordering::Acquire) {
+            return Err(LiveRecordingError::BufferOverflow {
+                buffer_frames: self.buffer_frames,
+            });
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self, scratch: &mut [f32]) -> usize {
+        pop_stereo_scratch(&mut self.pcm, scratch)
+    }
+
+    fn is_finished(&self) -> bool {
+        self.control.intake.is_finished(|| self.pcm.is_empty())
+    }
+
+    fn apply_boundary(&mut self) -> Result<bool, Self::Error> {
+        let cut = self.control.cut_at.load(Ordering::Acquire);
+        let cut_due = cut != consts::NO_CUT && cut <= self.frames;
+        let rotate = self
+            .rotation_frames
+            .is_some_and(|rotation| self.part_frames == rotation.get());
+        if cut_due || rotate {
+            if cut_due {
+                self.clear_cut(cut);
+            }
+            self.finish_part()?;
+            return Ok(true);
+        }
+        let Some(change) = self.formats.due_format(self.frames) else {
+            return Ok(false);
+        };
+        self.apply_format(change)?;
+        Ok(true)
+    }
+
+    fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32] {
+        let cut = self.control.cut_at.load(Ordering::Acquire);
+        let cut_bound = (cut != consts::NO_CUT).then(|| cut.saturating_sub(self.frames));
+        let rotation_bound = self
+            .rotation_frames
+            .map(|rotation| rotation.get() - self.part_frames);
+        let bound = cut_bound.into_iter().chain(rotation_bound).min();
+        if bound == Some(0) {
+            return &[];
+        }
+        self.formats
+            .next_span(samples, self.frames, bound.and_then(NonZeroU64::new))
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error> {
         let frames = u64::try_from(samples.len() / consts::STEREO)
             .map_err(|_| LiveRecordingError::FrameCountOverflow)?;
-        self.open_part()?;
-        let part = self
-            .parts
-            .checked_add(1)
-            .ok_or(LiveRecordingError::FrameCountOverflow)?;
+        let part = self.next_part()?;
+        self.open_part(part)?;
         let core = self
             .core
             .as_mut()
@@ -248,56 +255,29 @@ where
     }
 }
 
-impl<F> Task for RecordingTask<F>
-where
-    F: PartSinkFactory,
-{
+impl<F: PartSinkFactory> Task for RecordingTask<F> {
     fn on_cancel(&mut self) {
-        self.core.take();
-        self.publish(Err(LiveRecordingError::Cancelled));
+        self.recording.control.intake.stop_accepting();
+        self.recording.core.take();
+        self.recording.publish(Err(LiveRecordingError::Cancelled));
     }
 
     fn tick(&mut self) -> TickResult {
-        if self.control.intake.is_generation_overflowed() {
-            return self.fail(LiveRecordingError::GenerationQueueOverflow {
-                capacity: self.generation_capacity,
-            });
-        }
-        if self.control.overflowed.load(Ordering::Acquire) {
-            return self.fail(LiveRecordingError::BufferOverflow {
-                buffer_frames: self.buffer_frames,
-            });
-        }
-
-        let Some(mut scratch) = self.scratch.take() else {
-            return self.fail(LiveRecordingError::Cancelled);
-        };
-        let taken = pop_stereo_scratch(&mut self.pcm, &mut scratch);
-        let processed = self.process(&scratch[..taken]);
-        self.scratch = Some(scratch);
-        if let Err(error) = processed {
-            return self.fail(error);
-        }
-
-        if self.control.intake.is_finished(|| self.pcm.is_empty()) {
-            if self.control.overflowed.load(Ordering::Acquire) {
-                return self.fail(LiveRecordingError::BufferOverflow {
-                    buffer_frames: self.buffer_frames,
-                });
+        let recording = &mut self.recording;
+        match recording.drain(&mut self.scratch) {
+            Err(error) => recording.fail(error),
+            Ok(Drain::Progress) => TickResult::Progress,
+            Ok(Drain::Waiting) => TickResult::Waiting,
+            Ok(Drain::Finished) => {
+                if let Err(error) = recording.finish_part() {
+                    return recording.fail(error);
+                }
+                recording.publish(Ok(LiveRecordingReport {
+                    frames: recording.frames,
+                    parts: recording.parts,
+                }));
+                TickResult::Done
             }
-            if let Err(error) = self.finish_part() {
-                return self.fail(error);
-            }
-            self.publish(Ok(LiveRecordingReport {
-                frames: self.frames,
-                parts: self.parts,
-            }));
-            return TickResult::Done;
-        }
-        if taken > 0 {
-            TickResult::Progress
-        } else {
-            TickResult::Waiting
         }
     }
 }

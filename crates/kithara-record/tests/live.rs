@@ -361,6 +361,55 @@ fn live_config(
 }
 
 #[kithara::test(native)]
+fn finish_drains_a_cut_and_format_at_the_rotation_boundary(record_labels: Vec<f32>) {
+    let parts = Parts::default();
+    let config = LiveRecordingConfig::builder(
+        Worker::new(WorkerConfig::new()),
+        pools(),
+        TestFactory {
+            parts: parts.clone(),
+        },
+    )
+    .rotation_frames(NonZeroU64::new(3).expect("rotation"))
+    .tick_frames(NonZeroUsize::new(2).expect("tick"))
+    .buffer_frames(NonZeroUsize::new(6).expect("buffer"))
+    .build();
+    let (mut output, handle) = LiveRecorder::start(config).expect("start");
+    write(&mut output, &record_labels[..6]);
+    handle.cut();
+    output.reconfigure(AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate")));
+    write(&mut output, &record_labels[6..12]);
+    drop(output);
+
+    let report = wait_result(&handle).expect("drain both parts");
+    assert_eq!((report.frames, report.parts), (6, 2));
+    assert!(handle.finish().is_none());
+    let parts = parts.0.lock();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(wav_sample_rate(&parts[0]), 48_000);
+    assert_eq!(wav_sample_rate(&parts[1]), 44_100);
+    assert_eq!(wav_samples(&parts[0]), &record_labels[..6]);
+    assert_eq!(wav_samples(&parts[1]), &record_labels[6..12]);
+}
+
+#[kithara::test(native)]
+fn short_channel_rejects_the_whole_block_before_finish() {
+    let parts = Parts::default();
+    let (mut output, handle) = LiveRecorder::start(live_config(&parts, None)).expect("start");
+    output.write_stereo(2, &[0.2, 0.3], &[0.4]);
+    assert!(matches!(
+        wait_result(&handle),
+        Err(LiveRecordingError::BufferOverflow { buffer_frames: 32 })
+    ));
+    let status = handle.status();
+    assert!(status.overflowed);
+    assert!(!status.is_recording);
+    assert_eq!(status.frames, 0);
+    assert!(parts.0.lock().is_empty());
+    assert!(handle.take_result().is_none());
+}
+
+#[kithara::test(native)]
 fn pre_gain_overload_latches_clip_until_cleared() {
     let parts = Parts::default();
     let (mut output, handle) = LiveRecorder::start(live_config(&parts, None)).expect("start");
