@@ -6,7 +6,7 @@ use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope, util::ensure_clean_tree};
 use kithara_devtools_ratchet::{
-    Namespace, execution, report,
+    Namespace, SharedIndexes, execution, report,
     scan::Scan,
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
@@ -56,7 +56,7 @@ pub fn run(
     redundant_accessors: RedundantAccessorsLookup,
 ) -> Result<()> {
     let scan = Scan::new(&workspace.root);
-    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let indexes = SharedIndexes::default();
     run_with_checks(args, workspace, redundant_accessors, &[], &scan, &indexes)
 }
 
@@ -69,7 +69,7 @@ pub fn run_with_checks(
     redundant_accessors: RedundantAccessorsLookup,
     plugins: &[&dyn Check],
     scan: &Scan,
-    indexes: &kithara_devtools_ratchet::SharedIndexes,
+    indexes: &SharedIndexes,
 ) -> Result<()> {
     validate(args)?;
 
@@ -91,7 +91,7 @@ pub fn run_with_checks(
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
     let fix_scan = Scan::new(&workspace_root);
-    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let fix_indexes = SharedIndexes::default();
     let ctx = Context {
         indexes: if args.fix { &fix_indexes } else { indexes },
         metadata,
@@ -111,7 +111,7 @@ pub fn run_with_checks(
     let project = &workspace.config;
 
     let refreshed_scan = Scan::new(&workspace_root);
-    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let refreshed_indexes = SharedIndexes::default();
     let ctx = Context {
         scan: if args.fix { &refreshed_scan } else { scan },
         indexes: if args.fix {
@@ -311,7 +311,7 @@ mod tests {
         let scope = Scope::default();
         let scan = Scan::new(dir.path());
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
@@ -370,7 +370,7 @@ mod tests {
         let scope = Scope::default().with_metadata(&metadata);
         let scan = Scan::new(workspace_root);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             workspace_root,
             config: &config,
             metadata: &metadata,
@@ -533,7 +533,7 @@ mod tests {
         let scan = Scan::new(dir.path());
         assert_eq!(scan.source(&src).unwrap().as_str(), manual);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
@@ -587,7 +587,7 @@ mod tests {
         let scan = Scan::new(dir.path());
         assert_eq!(scan.source(&src).unwrap().as_str(), manual);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
             workspace_root: dir.path(),
@@ -620,6 +620,62 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].key, snapshot[0].key);
         assert_eq!(restored[0].message, snapshot[0].message);
+    }
+
+    #[test]
+    fn getter_fix_preserves_must_use_and_is_idempotent() -> Result<()> {
+        use checks::derivable_getter::DerivableGetter;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        let package = root.join("crates/one");
+        let manifest = package.join("Cargo.toml");
+        let src = package.join("src/lib.rs");
+        fs::create_dir_all(package.join("src"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/one\"]\nresolver = \"2\"\n[workspace.dependencies]\nfieldwork = \"0.5\"\n",
+        )?;
+        fs::write(
+            &manifest,
+            "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\n",
+        )?;
+        let manual = "    #[must_use]\n    pub fn value(&self) -> u32 { self.value }";
+        fs::write(
+            &src,
+            format!(
+                "pub struct Item {{\n    value: u32,\n}}\nimpl Item {{\n{manual}\n    #[inline]\n    pub fn value_mut(&mut self) -> &mut u32 {{ &mut self.value }}\n    pub fn set_value(&mut self, value: u32) {{ self.value = value; }}\n}}\n"
+            ),
+        )?;
+        let metadata = MetadataCommand::new()
+            .manifest_path(root.join("Cargo.toml"))
+            .no_deps()
+            .exec()?;
+        let apply = || {
+            let ctx = Context {
+                indexes: &SharedIndexes::default(),
+                workspace_root: &root,
+                config: &IdiomsConfig::default(),
+                metadata: &metadata,
+                scan: &Scan::new(&root),
+                scope: &Scope::default().with_metadata(&metadata),
+                redundant_accessors: Some(fake_redundant_accessors),
+            };
+            run_fix(&[&DerivableGetter], &ctx, true)
+        };
+        apply()?;
+        let fixed = fs::read_to_string(&src)?;
+        let dependencies = fs::read_to_string(&manifest)?;
+        assert!(fixed.contains(manual));
+        assert!(fixed.contains("get_mut"));
+        assert!(fixed.contains("set(chain = false)"));
+        assert!(!fixed.contains("fn value_mut"));
+        assert!(!fixed.contains("fn set_value"));
+        assert!(dependencies.contains("fieldwork = { workspace = true }"));
+        apply()?;
+        assert_eq!(fs::read_to_string(src)?, fixed);
+        assert_eq!(fs::read_to_string(manifest)?, dependencies);
+        Ok(())
     }
 
     #[test]
