@@ -16,17 +16,22 @@ use kithara::{
     command::{Outcome, When},
     dsp::{self, filter::Type},
     file::{File, FileConfig, FileSrc},
+    hls::{AbrMode, Hls, HlsConfig},
     platform::{
         sync::Arc,
         time::{Duration, sleep},
     },
     render::{self, Loaded, PcmPacket, PlayWorker, PlayWorkerConfig, TrackConfig},
     signal::{self, OutputContext, SessionFrame},
+    stream::{AudioCodec, ContainerFormat, MediaInfo},
+};
+use kithara_integration_tests::{
+    HlsFixtureBuilder, TestServerHelper, hls_fixture::create_test_downloader,
 };
 use kithara_sampler::{
-    Clip, Command, Control, DfdDispatcher, DfdSlice, DfdTail, Direction, Lfo, LfoWave, ModRoute,
-    ModSource, ModTarget, SampleBacking, Sampler, SamplerConfig, SlotId, Start, VoiceFilter,
-    ZeroRateMode, sampler,
+    Clip, Command, DfdDispatcher, DfdSlice, DfdTail, Direction, Lfo, LfoWave, ModRoute, ModSource,
+    ModTarget, SampleBacking, Sampler, SamplerConfig, SamplerControl, SamplerRender, Seq, SlotId,
+    Start, VoiceFilter, VoiceId, ZeroRateMode,
 };
 use kithara_test_fixtures::signal::wav_from_fn;
 use kithara_test_utils::bufpool::{TestPools, pools};
@@ -85,17 +90,19 @@ fn realtime<T, F: FnOnce() -> T>(f: F) -> T {
 }
 
 struct Probe {
-    control: Control,
+    control: SamplerControl,
     applied: OutputContext,
-    sampler: Sampler,
+    sampler: SamplerRender,
 }
 
 impl Probe {
     fn new() -> Self {
         let region = pools();
-        let b = SamplerConfig::builder().max_drone_voices(1);
+        let b = SamplerConfig::builder();
         let cfg = b.dfd_streams(1).build();
-        let (control, sampler) = sampler(cfg, &region).expect("sampler setup");
+        let (control, sampler) = Sampler::with_drones(cfg, 1, &region)
+            .expect("sampler setup")
+            .split();
         Self {
             control,
             applied: output(SessionFrame::new(0), 0),
@@ -127,13 +134,55 @@ impl Probe {
         active: usize,
         underruns: usize,
     ) -> Vec<f32> {
-        let block = output(self.applied.output_frames().end, frames);
         let unbind = matches!(commands.first(), Some(Command::Bind { backing: None, .. }));
         let seq = (!commands.is_empty()).then(|| {
-            self.control
-                .submit(&self.applied, when, commands)
-                .expect("submit")
+            match when {
+                When::Next => self.control.submit_next(commands),
+                When::At(at) => self.control.submit_at(&self.applied, at, commands),
+                When::Deferred => panic!("unsupported fixture timing"),
+            }
+            .expect("submit")
         });
+        self.process(frames, when, seq, unbind, active, underruns)
+    }
+
+    fn started(&mut self, seq: Seq, active: usize) -> Vec<f32> {
+        self.process(HOP, When::Next, Some(seq), false, active, 0)
+    }
+
+    fn start_tail(
+        &mut self,
+        backing: SampleBacking,
+        start: Start,
+        tail: Option<DfdTail>,
+    ) -> (VoiceId, Vec<f32>) {
+        let mut batch = self.control.batch();
+        batch
+            .push(Command::Bind {
+                slot: SlotId(0),
+                backing: Some(backing.into()),
+            })
+            .expect("bind");
+        let voice = batch.start(start).expect("start");
+        if tail.is_some() {
+            batch
+                .push(Command::AttachTail { voice, tail })
+                .expect("attach");
+        }
+        let seq = batch.submit_next().expect("submit");
+        (voice, self.started(seq, 1))
+    }
+
+    fn process(
+        &mut self,
+        frames: usize,
+        when: When<SessionFrame>,
+        seq: Option<Seq>,
+        unbind: bool,
+        active: usize,
+        underruns: usize,
+    ) -> Vec<f32> {
+        let block = output(self.applied.output_frames().end, frames);
         let mut left = vec![0.0; frames];
         let mut right = vec![0.0; frames];
         let out = &mut [left.as_mut_slice(), right.as_mut_slice()];
@@ -155,7 +204,7 @@ impl Probe {
                 other => panic!("receipt {other:?}"),
             }
             if unbind {
-                for cmd in &receipt.batch().commands {
+                for cmd in receipt.commands() {
                     assert!(matches!(cmd, Command::Bind { backing, .. } if backing.is_some()));
                 }
             }
@@ -177,21 +226,22 @@ fn resident_sampler_callback_starts_mixes_stops_ends_and_retires_without_allocat
     drop(clip);
     let binds = vec![bind(0, Some(whole.into())), bind(1, Some(short.into()))];
     assert_eq!(p.step(binds, 0, 0), [0.0; 128]);
-    let mut next = |slot| Start::new(p.control.voice().expect("generation"), SlotId(slot));
-    let (dry, env, drone) = (next(0), next(0), next(0));
-    let (voice, release, pad) = (dry.voice(), env.voice(), drone.voice());
-    let starts = [
-        dry,
-        modulated(env),
-        drone.with_zero_rate(ZeroRateMode::DronePad).with_rate(0.0),
+    let next = |slot| Start::new(SlotId(slot));
+    let mut batch = p.control.batch();
+    let voice = batch.start(next(0)).expect("dry");
+    let release = batch.start(modulated(next(0))).expect("envelope");
+    let pad = batch.start(pad(next(0))).expect("drone");
+    for start in [
         next(0).with_direction(Direction::Reverse),
-        next(0).with_span(0..64),
+        next(0).with_loop(0..64),
         next(0).with_rate(1.5),
         next(1),
         next(0).with_filter(VoiceFilter::biquad(Type::HighPass, 600.0, 0.707)),
-    ];
-    let starts = starts.into_iter().map(Command::Start).collect();
-    assert_ne!(p.step(starts, 7, 0), [0.0; 128]);
+    ] {
+        batch.start(start).expect("start");
+    }
+    let seq = batch.submit_next().expect("submit starts");
+    assert_ne!(p.started(seq, 7), [0.0; 128]);
     let changes = vec![
         Command::Gain { voice, gain: 0.5 },
         Command::Stop(voice),
@@ -217,9 +267,9 @@ fn resident_sampler_spectral_drone_commands_fade_and_reacquire_without_allocatio
         backing: Some(whole.into()),
     };
     assert_eq!(p.step(vec![bind], 0, 0), [0.0; HOP]);
-    let voice = p.control.voice().expect("generation");
-    let start = modulated(pad(Start::new(voice, SlotId(0))));
-    let mut held = p.step(vec![Command::Start(start)], 1, 0).to_vec();
+    let start = modulated(pad(Start::new(SlotId(0))));
+    let (voice, seq) = p.control.trigger_next(start).expect("pad");
+    let mut held = p.started(seq, 1);
     for _ in 0..7 {
         held.extend(p.step(Vec::new(), 1, 0));
     }
@@ -267,9 +317,9 @@ fn resident_sampler_spectral_drone_commands_fade_and_reacquire_without_allocatio
     assert!(modulated_out.iter().any(|&s| s != 0.0));
     let fade_at = p.end();
     p.control
-        .submit(
+        .submit_at(
             &p.applied,
-            When::At(SessionFrame::new(fade_at)),
+            SessionFrame::new(fade_at),
             vec![Command::Rate { voice, rate: 1.0 }],
         )
         .expect("fade");
@@ -282,9 +332,9 @@ fn resident_sampler_spectral_drone_commands_fade_and_reacquire_without_allocatio
     ));
     let reacq_at = p.end();
     p.control
-        .submit(
+        .submit_at(
             &p.applied,
-            When::At(SessionFrame::new(reacq_at)),
+            SessionFrame::new(reacq_at),
             vec![
                 Command::Rate { voice, rate: 0.0 },
                 Command::Scrub {
@@ -312,7 +362,7 @@ fn resident_sampler_spectral_drone_commands_fade_and_reacquire_without_allocatio
     assert_eq!(tail[64..], [0.0; HOP / 2]);
 }
 
-type Dispatcher = DfdDispatcher<TestPools, File<TestPools>>;
+type Dispatcher = DfdDispatcher<TestPools>;
 
 async fn ready(
     dispatcher: &mut Dispatcher,
@@ -327,8 +377,12 @@ async fn ready(
     let file = FileConfig::for_src(FileSrc::Local(path));
     let file = file.store(store).build();
     let audio = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file).build();
-    let request = dispatcher.request(audio, TrackConfig::default(), Duration::ZERO, 0);
-    let seq = request.expect("open");
+    let slice = DfdSlice::try_new(clip(HEAD), 0, FRAMES, None).expect("head");
+    let request = dispatcher.request(audio, TrackConfig::default(), &slice);
+    wait_for_tail(dispatcher, request.expect("open")).await
+}
+
+async fn wait_for_tail(dispatcher: &mut Dispatcher, seq: Seq) -> Loaded<DfdTail> {
     loop {
         if let Some(result) = dispatcher.poll().next() {
             let (received, loaded) = result.expect("preloaded receiver");
@@ -342,22 +396,8 @@ async fn ready(
 
 fn play_ready(backing: SampleBacking, tail: Option<DfdTail>, blocks: usize) -> (Probe, Vec<f32>) {
     let mut p = Probe::new();
-    let voice = p.control.voice().expect("generation");
-    let start = modulated(Start::new(voice, SlotId(0)));
-    let mut cmds = vec![
-        Command::Bind {
-            slot: SlotId(0),
-            backing: Some(backing),
-        },
-        Command::Start(start),
-    ];
-    if let Some(tail) = tail {
-        cmds.push(Command::AttachTail {
-            voice,
-            tail: Some(tail),
-        });
-    }
-    let mut out = p.step(cmds, 1, 0).to_vec();
+    let start = modulated(Start::new(SlotId(0)));
+    let (_, mut out) = p.start_tail(backing, start, tail);
     for _ in 1..blocks {
         out.extend(p.step(Vec::new(), 1, 0));
     }
@@ -373,16 +413,9 @@ async fn resident_sampler_recycles_starves_replaces_and_retires_tails() {
     assert_ne!(first.lane, second.lane);
     let (mut ring, tail) = receiver(&[0.75; HEAD * 2]);
     let mut p = Probe::new();
-    let voice = p.control.voice().expect("generation");
-    let attach = |tail| Command::AttachTail { voice, tail };
-    let slot = SlotId(0);
     let dfd = DfdSlice::try_new(clip(HEAD), 0, FRAMES, None).expect("head");
-    let bind = Command::Bind {
-        slot,
-        backing: Some(dfd.into()),
-    };
-    let start = Command::Start(Start::new(voice, slot));
-    let pcm = p.step(vec![bind, start, attach(Some(tail))], 1, 0);
+    let (voice, pcm) = p.start_tail(dfd.into(), Start::new(SlotId(0)), Some(tail));
+    let attach = |tail| Command::AttachTail { voice, tail };
     assert_eq!(pcm[..HEAD], [0.25; HEAD]);
     assert_eq!(pcm[HEAD..], [0.75; HEAD]);
     assert_eq!(p.step(Vec::new(), 1, 128), [0.0; 128]);
@@ -431,22 +464,7 @@ async fn resident_sampler_modulated_dfd_matches_resident_and_reclaims_once() {
     let natural = ready(&mut dispatcher, &worker, tone).await;
     let dfd = DfdSlice::try_new(tone_clip(HEAD), 0, FRAMES, None).expect("head");
     let mut p = Probe::new();
-    let voice = p.control.voice().expect("generation");
-    p.step(
-        vec![
-            Command::Bind {
-                slot: SlotId(0),
-                backing: Some(dfd.into()),
-            },
-            Command::Start(Start::new(voice, SlotId(0))),
-            Command::AttachTail {
-                voice,
-                tail: Some(natural.opened),
-            },
-        ],
-        1,
-        0,
-    );
+    p.start_tail(dfd.into(), Start::new(SlotId(0)), Some(natural.opened));
     for n in 1..FRAMES / HOP {
         p.step(Vec::new(), usize::from(n + 1 < FRAMES / HOP), 0);
     }
@@ -459,23 +477,8 @@ async fn resident_sampler_modulated_dfd_matches_resident_and_reclaims_once() {
     let dfd = DfdSlice::try_new(tone_clip(HEAD), 0, FRAMES, None).expect("head");
     let voice_probe = {
         let mut p = Probe::new();
-        let voice = p.control.voice().expect("generation");
-        let start = modulated(Start::new(voice, SlotId(0)));
-        p.step(
-            vec![
-                Command::Bind {
-                    slot: SlotId(0),
-                    backing: Some(dfd.into()),
-                },
-                Command::Start(start),
-                Command::AttachTail {
-                    voice,
-                    tail: Some(released.opened),
-                },
-            ],
-            1,
-            0,
-        );
+        let start = modulated(Start::new(SlotId(0)));
+        let (voice, _) = p.start_tail(dfd.into(), start, Some(released.opened));
         p.step(Vec::new(), 1, 0);
         p.due(p.end(), vec![Command::Release(voice)], 1);
         let tail = p.step(Vec::new(), 0, 0);
@@ -489,6 +492,26 @@ async fn resident_sampler_modulated_dfd_matches_resident_and_reclaims_once() {
         .release(released.lane)
         .expect("release tail lane");
     drop(voice_probe);
+    let rejected = ready(&mut dispatcher, &worker, tone).await;
+    let mut p = Probe::new();
+    let mut batch = p.control.batch();
+    let voice = batch.start(Start::new(SlotId(0))).expect("mint");
+    batch
+        .push(Command::AttachTail {
+            voice,
+            tail: Some(rejected.opened),
+        })
+        .expect("attach");
+    let seq = batch.submit_next().expect("submit unbound");
+    p.step(Vec::new(), 0, 0);
+    assert_eq!(p.control.reclaim_dfd(), [rejected.lane]);
+    assert!(p.control.reclaim_dfd().is_empty());
+    let receipt = p.control.receipts().next().expect("retained refusal");
+    assert_eq!(receipt.seq(), seq);
+    assert!(matches!(receipt.outcome(), Outcome::Rejected(_)));
+    dispatcher
+        .release(rejected.lane)
+        .expect("release rejected lane");
     drop(dispatcher);
     let stopped =
         kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join());
@@ -528,4 +551,63 @@ fn resident_sampler_negative_controls_abort() {
         let failed = !out.status.success() && err.contains(reason);
         assert!(failed, "{case}: {err}");
     }
+}
+
+#[kithara::test(tokio, native, flash(false))]
+async fn file_and_hls_share_one_sampler_dispatcher() {
+    let wav = wav_from_fn(48_000, 2, 48_000, tone);
+    let server = TestServerHelper::new()
+        .await
+        .create_hls(
+            HlsFixtureBuilder::new()
+                .segments_per_variant(1)
+                .segment_size(wav.len())
+                .segment_duration_secs(1.0)
+                .codecs("wav".to_owned())
+                .custom_data(Arc::new(wav)),
+        )
+        .await
+        .expect("HLS fixture");
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+    let mut dispatcher = Dispatcher::try_new(worker.clone()).expect("dispatcher");
+    let file = ready(&mut dispatcher, &worker, tone).await;
+    let store = AssetStore::builder(worker.pools().clone())
+        .backend(StorageBackend::Memory)
+        .build();
+    let config = HlsConfig::for_url(server.master_url())
+        .downloader(create_test_downloader())
+        .store(store)
+        .pools(worker.pools().clone())
+        .initial_abr_mode(AbrMode::manual(0))
+        .build();
+    let info = MediaInfo::builder()
+        .maybe_codec(Some(AudioCodec::Pcm))
+        .maybe_container(Some(ContainerFormat::Wav))
+        .build();
+    let audio = AudioConfig::<Hls<TestPools>, NoResamplerBackend>::for_stream(config)
+        .media_info(info)
+        .build();
+    let slice = DfdSlice::try_new(tone_clip(HEAD), 0, FRAMES, None).expect("head");
+    let seq = dispatcher
+        .request(audio, TrackConfig::default(), &slice)
+        .expect("HLS request");
+    let hls = wait_for_tail(&mut dispatcher, seq).await;
+    assert_ne!(file.lane, hls.lane);
+    for loaded in [file, hls] {
+        let mut probe = Probe::new();
+        let (voice, out) = probe.start_tail(
+            slice.clone().into(),
+            Start::new(SlotId(0)),
+            Some(loaded.opened),
+        );
+        assert_eq!(out, (0..HOP).map(level).collect::<Vec<_>>());
+        probe.step(vec![Command::Stop(voice)], 0, 0);
+        assert_eq!(probe.control.reclaim_dfd(), [loaded.lane]);
+        dispatcher.release(loaded.lane).expect("release");
+    }
+    drop(dispatcher);
+    kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
+        .await
+        .expect("join task")
+        .expect("worker shutdown");
 }

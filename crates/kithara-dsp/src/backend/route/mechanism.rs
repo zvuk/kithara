@@ -1,3 +1,5 @@
+use fearless_simd::Level;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Route {
     Platform,
@@ -228,6 +230,25 @@ macro_rules! routes {
         $crate::backend::route::dispatch::if_apple_expr!(Some($form), None)
     };
     (@platform) => { None };
+}
+
+#[must_use]
+pub(crate) fn simd_target() -> &'static str {
+    match Level::new() {
+        #[cfg(target_arch = "aarch64")]
+        Level::Neon(_) => "neon",
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Level::Avx512(_) => "avx512",
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Level::Avx2(_) => "avx2",
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Level::Sse4_2(_) => "sse4.2",
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Level::Sse2(_) => "sse2",
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        Level::WasmSimd128(_) => "wasm-simd128",
+        _ => "none",
+    }
 }
 
 pub(crate) use dispatch_simd;

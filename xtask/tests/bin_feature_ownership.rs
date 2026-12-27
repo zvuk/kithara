@@ -125,7 +125,14 @@ fn bootstrap_does_not_require_the_cli_dependency_closure() {
     for (name, dependency) in dependencies {
         if matches!(
             name.as_str(),
-            "hex" | "sha2" | "serde_json" | "tempfile" | "socket2" | "nix"
+            "hex"
+                | "sha2"
+                | "serde_json"
+                | "tempfile"
+                | "socket2"
+                | "nix"
+                | "kithara-devtools-lease"
+                | "tracing-subscriber"
         ) {
             assert!(dependency.get("optional").is_none(), "{name}");
         } else {

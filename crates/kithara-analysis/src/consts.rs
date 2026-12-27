@@ -16,6 +16,24 @@ pub(crate) const RESUME_TESTS_EXTENT: u64 = 4 * RESUME_TESTS_CHUNK_FRAMES;
 
 pub(crate) const VERSION: u32 = 1;
 
+/// Reconstruction geometry for local power and true peak.
+pub(crate) const LOCAL_OVERSAMPLE: u32 = 4;
+pub(crate) const LOCAL_TAPS: usize = 64;
+pub(crate) const LOCAL_CENTER: usize = 31;
+pub(crate) const LOCAL_LOOKAHEAD: usize = LOCAL_TAPS - LOCAL_CENTER - 1;
+/// The local method identifies the artifact in the pass fingerprint.
+pub(crate) const LOCAL_METHOD: &str = "local:unweighted:kaiser64:tp4:500ms:reflect:v1";
+pub(crate) const LOCAL_PROFILE: &str = "sinc-kaiser-64:factor1:beta9:reflect:tp4:v1";
+/// Largest consecutive integer that `f64` can represent exactly.
+pub(crate) const LOCAL_MAX_EXACT: u64 = 1 << 53;
+/// Largest native source frame count whose 4x clock stays exact in `f64`.
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+pub(crate) const LOCAL_MAX_SOURCE_FRAMES: u64 = 1 << 51;
+/// Relative error permitted at the peak and power bounds.
+pub(crate) const LOCAL_POWER_SLACK: f64 = 1e-12;
+/// Two one-byte bounds and two `f64` values.
+pub(crate) const LOCAL_BLOCK_WIRE_MIN: usize = 18;
+
 /// Broadband level a frame must exceed to count as active sound.
 #[cfg(any(feature = "analysis-energy", feature = "analysis-loudness"))]
 pub(crate) const ACTIVE_THRESHOLD_DBFS: f32 = -48.0;

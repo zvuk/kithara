@@ -4,8 +4,8 @@ use kithara_dsp::{
 };
 use kithara_platform::time::Duration;
 use kithara_sampler::{
-    Adsr, Command, Lfo, LfoWave, ModRoute, ModSource, ModTarget, Refusal, SamplerConfig,
-    SamplerError, SlotId, Start, VoiceFilter, ZeroRateMode, sampler,
+    Adsr, Command, Lfo, LfoWave, ModRoute, ModSource, ModTarget, Refusal, Sampler, SamplerConfig,
+    SamplerError, SlotId, Start, VoiceFilter, ZeroRateMode,
 };
 use kithara_test_utils::{
     bufpool::{pools, pools_with_budget},
@@ -23,17 +23,14 @@ const OUTPUT: usize = 1024;
 #[kithara::test]
 fn spectral_setup_uses_the_caller_budget_and_zero_capacity_needs_no_pcm() {
     let region = pools_with_budget(0);
-    assert!(sampler(SamplerConfig::builder().build(), &region).is_ok());
-    let configured = SamplerConfig::builder().max_drone_voices(1).build();
+    assert!(Sampler::new(SamplerConfig::builder().build()).is_ok());
+    let configured = SamplerConfig::builder().build();
     assert!(matches!(
-        sampler(configured, &region),
+        Sampler::with_drones(configured, 1, &region),
         Err(SamplerError::Pool(_))
     ));
-    let configured = SamplerConfig::builder()
-        .voices(count(1))
-        .max_drone_voices(usize::MAX)
-        .build();
-    assert!(sampler(configured, &pools()).is_ok());
+    let configured = SamplerConfig::builder().voices(count(1)).build();
+    assert!(Sampler::with_drones(configured, usize::MAX, &pools()).is_ok());
 }
 
 fn pad(start: Start) -> Start {
@@ -48,8 +45,8 @@ fn same_frame_rate_override_frees_an_unstarted_drone() {
         assert_eq!(r.render(1), [0.25]);
         let enter = Command::Rate { voice, rate: 0.0 };
         let resume = Command::Rate { voice, rate: 1.0 };
-        let next = r.control.voice().expect("generation");
-        let start = Command::Start(pad(Start::new(next, SlotId(0))));
+
+        let start = Command::Start(pad(Start::new(SlotId(0))));
         let seq = if separate {
             r.at(1, vec![enter]);
             r.at(1, vec![resume]);
@@ -77,11 +74,8 @@ fn source() -> Vec<f32> {
 }
 
 fn rig(samples: &[f32], drones: usize) -> Rig {
-    let cfg = SamplerConfig::builder()
-        .voices(count(4))
-        .max_drone_voices(drones)
-        .build();
-    Rig::with_clip(cfg, mono_clip(samples, hz(RATE)))
+    let cfg = SamplerConfig::builder().voices(count(4)).build();
+    Rig::with_drones(cfg, mono_clip(samples, hz(RATE)), drones)
 }
 
 #[kithara::test]
@@ -164,8 +158,7 @@ fn drone_capacity_covers_fade_and_rejected_batch_keeps_history() {
         let mut r = rig(&source(), 1);
         let (voice, _) = play(&mut r, 0, 0, pad);
         if reject {
-            let next = r.control.voice().expect("generation");
-            let start = Command::Start(pad(Start::new(next, SlotId(0))));
+            let start = Command::Start(pad(Start::new(SlotId(0))));
             r.at(128, vec![Command::Stop(voice), start, Command::Stop(voice)]);
         }
         r.render(OUTPUT)

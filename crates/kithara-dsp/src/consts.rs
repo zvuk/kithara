@@ -58,3 +58,7 @@ pub(crate) const FAST_MAX_LEN: usize = MAX_FAST_CHUNKS * FAST_LANE_LEN;
 pub(crate) const FAST_MAX_PAST: usize = 32;
 /// Capacity of the FIR fast input stream, including past frames.
 pub(crate) const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
+pub(crate) const MAX_FRACTIONAL_BITS: u32 = 126;
+pub(crate) const COEFFICIENT_BITS: u32 = 56;
+pub(crate) const GUARD_BITS: u32 = 16;
+pub(crate) const STATE_LIMIT: i128 = 1_i128 << 88;

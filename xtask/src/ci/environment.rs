@@ -31,6 +31,14 @@ pub(crate) enum CacheTrust {
 impl CacheTrust {
     pub(super) const ALL: [Self; 3] = [Self::Quarantine, Self::Review, Self::Trusted];
 
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarantine => "quarantine",
+            Self::Review => "review",
+            Self::Trusted => "trusted",
+        }
+    }
+
     pub(super) fn from_environment() -> Result<Self> {
         Self::read(&process_var)
     }
@@ -48,14 +56,6 @@ impl CacheTrust {
                 "unsupported KITHARA_CACHE_TRUST value: {}",
                 value.to_string_lossy()
             ),
-        }
-    }
-
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Quarantine => "quarantine",
-            Self::Review => "review",
-            Self::Trusted => "trusted",
         }
     }
 }
@@ -138,6 +138,21 @@ pub(crate) struct CiEnvironment {
 }
 
 impl CiEnvironment {
+    /// Restores the target before its checkout claim starts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if restoration or the source claim fails.
+    pub(crate) fn claim_after<T>(
+        &mut self,
+        checkout: &FsPath,
+        restore: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let checkout =
+            env::var_os("CI_PROJECT_DIR").map_or_else(|| checkout.to_path_buf(), PathBuf::from);
+        self.target.claim_after(&checkout, restore)
+    }
+
     pub(crate) fn prepare(
         ctx: &Ctx,
         config: &CiConfig,
@@ -162,7 +177,6 @@ impl CiEnvironment {
         tracing::info!(trust = trust.as_str(), "resolved compiler-cache trust");
         let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
         let cache_root = shared_root.join(trust.as_str()).join(&platform);
-        // Lease the build directory before any reclaim runs.
         let target = Target::enter(&project_root, lane, &process_var)?;
         if is_ci() {
             let volume = match &target {
@@ -212,8 +226,6 @@ impl CiEnvironment {
         {
             super::native_build::configure(&mut vars, build.path(), alias, &process_var)?;
         }
-        // Use Cargo's anonymous git client; Linux containers lack credentials
-        // for system git.
         insert(
             &mut vars,
             "CARGO_NET_GIT_FETCH_WITH_CLI",
@@ -223,15 +235,12 @@ impl CiEnvironment {
                 "false"
             },
         );
-        // Use `lld` on Linux to match the GitHub fleet container.
         if cfg!(target_os = "linux") {
             for (name, value) in consts::LINUX_LINKER_ENV {
                 insert(&mut vars, name, value);
             }
         }
         insert(&mut vars, "GRADLE_USER_HOME", gradle_home);
-        // Keep beat models beside fixtures so fetched models do not trigger
-        // Cargo rebuilds as newer than embedded inputs.
         insert(
             &mut vars,
             "KITHARA_BEAT_MODEL_CACHE",
@@ -302,21 +311,6 @@ impl CiEnvironment {
             _pipeline_checkout: pipeline_checkout,
             vars,
         })
-    }
-
-    /// Restores the target before its checkout claim starts.
-    ///
-    /// # Errors
-    ///
-    /// Fails if restoration or the source claim fails.
-    pub(crate) fn claim_after<T>(
-        &mut self,
-        checkout: &FsPath,
-        restore: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let checkout =
-            env::var_os("CI_PROJECT_DIR").map_or_else(|| checkout.to_path_buf(), PathBuf::from);
-        self.target.claim_after(&checkout, restore)
     }
 
     pub(super) fn report_target(&self, checkout: &FsPath) -> Result<PathBuf> {
@@ -507,7 +501,6 @@ mod tests {
 
     #[cfg(unix)]
     use kithara_devtools::common::project::ProjectConfig;
-    use kithara_devtools::lease;
 
     use super::*;
 
@@ -621,7 +614,6 @@ mod tests {
             PathBuf::from(env::var_os("CARGO_TARGET_DIR").unwrap()).join(consts::BUILD_ALIAS);
         let ctx = Ctx::new(project.clone(), ProjectConfig::default());
         let mut config = super::super::config::fixture();
-        // Require one byte less than quota on the test volume.
         config.host.reject_bytes = config.host.quota_bytes - 1;
 
         let environment = CiEnvironment::prepare(
@@ -659,7 +651,7 @@ mod tests {
             "artifact paths name the checkout's target"
         );
         assert!(
-            lease::evict(&build).unwrap().is_none(),
+            xtask::lease::PROTOCOL.evict(&build).unwrap().is_none(),
             "the job holds the directory it builds in"
         );
         for name in [
@@ -689,7 +681,6 @@ mod tests {
                 .map(OsString::as_os_str),
             Some(OsStr::new(consts::SCCACHE_IDLE_TIMEOUT))
         );
-        // Missing prefix in host config still receives the default prefix.
         assert_eq!(
             vars.get(OsStr::new("SCCACHE_S3_KEY_PREFIX"))
                 .map(OsString::as_os_str),
@@ -723,7 +714,7 @@ mod tests {
         assert!(!lease.exists());
         assert!(!fixture_lease.exists());
         assert!(
-            lease::evict(&build).unwrap().is_some(),
+            xtask::lease::PROTOCOL.evict(&build).unwrap().is_some(),
             "a finished job leaves its build to the budget"
         );
     }
@@ -744,7 +735,8 @@ mod tests {
                 .path()
                 .join("workspaces/gitlab/runner/0/disrupt/kithara");
             fs::create_dir_all(&project).unwrap();
-            let init = Command::new("git")
+            let init = kithara_devtools::common::git::workspace_command()
+                .unwrap()
                 .args(["init", "--quiet"])
                 .current_dir(&project)
                 .env_remove("GIT_DIR")
@@ -777,7 +769,6 @@ mod tests {
                 .env("CI_JOB_URL", "https://gitlab.example/-/jobs/29")
                 .env("HOME", directory.path().join("home"))
                 .env_remove("CARGO_HOME")
-                // GitLab executors omit BUILD_SLOTS_DIR; local Linux runners set it.
                 .env_remove(consts::BUILD_SLOTS_ENV)
                 .env_remove("SCCACHE_SERVER_UDS")
                 .env_remove("GIT_DIR")
@@ -938,7 +929,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let build = build_beside_a_checkout(root.path(), "lint");
 
-        let held = lease::hold(&build).expect("the running job claims its build");
+        let held = xtask::lease::PROTOCOL
+            .hold(&build)
+            .expect("the running job claims its build");
 
         reclaim(root.path());
 

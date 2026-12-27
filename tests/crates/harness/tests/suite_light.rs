@@ -6,6 +6,8 @@ use kithara_test_dylib as _;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod audio_artifact;
+#[cfg(not(target_arch = "wasm32"))]
+mod audio_cache;
 mod browser_runner_smoke;
 mod cochlea_continuity_oracle;
 #[cfg(not(target_arch = "wasm32"))]

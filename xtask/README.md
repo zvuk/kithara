@@ -35,11 +35,11 @@ Keep `[test]`, `[ext.ci]`, and `[ext.xtask.cache]` in the root document.
 
 ## Bootstrap
 
-`ci-bootstrap` (`bin/`) builds with `--no-default-features` (`serde_json`,
-`tempfile`, Unix `socket2`/`nix`). Default `cli` enables full xtask. Cache and
-lease owners live in `src/ci/bootstrap/`. It checks an isolated writable RustFS
-daemon and holds the CI target lease before compiling xtask; Unix reads policy
-and counters from daemon IPC.
+Build `ci-bootstrap` with `--no-default-features`. The default `cli` feature
+enables full xtask. `src/ci/bootstrap/` checks an isolated writable RustFS
+daemon and holds the CI target lease before compilation. Unix reads policy
+and counters from daemon IPC. `src/lease.rs` sets the `.kithara-job` prefix
+for both binaries. `kithara-devtools-lease` owns locks and heartbeats.
 
 ## Common Commands
 

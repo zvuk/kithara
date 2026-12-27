@@ -10,8 +10,8 @@ keywords = ["audio", "sampler", "voices", "dsp", "realtime"]
 categories = ["multimedia::audio"]
 
 [features]
-default = ["dfd"]
-stream = ["dep:kithara-audio", "kithara-audio/symphonia", "kithara-audio/client-reqwest", "kithara-audio/tls-rustls"]
+default = []
+stream = ["dep:kithara-audio"]
 dfd = ["stream", "dep:kithara-events", "dep:kithara-render", "dep:kithara-stream", "dep:kithara-worker", "dep:ringbuf", "kithara-render/stretch-identity"]
 flash = ["kithara-platform/flash", "kithara-render?/flash", "kithara-stream?/flash"]
 no-block = ["kithara-platform/no-block", "kithara-render?/no-block", "kithara-stream?/no-block"]
@@ -30,6 +30,7 @@ kithara-signal = { workspace = true }
 kithara-stream = { workspace = true, default-features = false, optional = true }
 kithara-worker = { workspace = true, optional = true }
 
+delegate = { workspace = true }
 fieldwork = { workspace = true }
 num-traits = { workspace = true }
 ringbuf = { workspace = true, optional = true }
@@ -43,6 +44,7 @@ kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
 kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
+kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
 kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "mock"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -62,4 +64,3 @@ path = "external-sampler-consumer/main.rs"
 
 [[test]]
 name = "suite"
-required-features = ["dfd"]

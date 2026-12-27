@@ -5,3 +5,5 @@ pub mod ci {
     pub mod cache_report;
     pub mod github;
 }
+
+pub mod lease;

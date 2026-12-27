@@ -11,7 +11,8 @@ use tempfile::TempDir;
 /// Runs git in `dir` against that repository alone: ambient `GIT_*`
 /// variables of a hook would point it at the repository running the test.
 pub(crate) fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+    let status = kithara_devtools::common::git::workspace_command()
+        .unwrap()
         .current_dir(dir)
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_analysis::{TrackAnalysis, WeightedPower};
+use kithara_analysis::{LocalPeakRms, TrackAnalysis, WeightedPower};
 
 fn main() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
@@ -35,6 +35,9 @@ fn range(start: &OsStr, end: &OsStr) -> Result<Range<f64>> {
 
 fn report(analysis: &TrackAnalysis, seconds: Range<f64>) -> io::Result<()> {
     let mut out = io::stdout().lock();
+    if let Some(local) = analysis.local_peak_rms() {
+        report_local(&mut out, local)?;
+    }
     if let Some(weighted) = analysis.weighted_loudness() {
         for prepared in weighted.bars() {
             writeln!(
@@ -69,6 +72,28 @@ fn report(analysis: &TrackAnalysis, seconds: Range<f64>) -> io::Result<()> {
             out,
             "bar profiles unavailable: document has no media origin"
         )?,
+    }
+    Ok(())
+}
+
+fn report_local<W: Write>(out: &mut W, local: &LocalPeakRms) -> io::Result<()> {
+    writeln!(
+        out,
+        "local profile={} rate={} measured_processed_frames={}/{}",
+        local.profile(),
+        local.processed_sample_rate(),
+        local.measured_frames(),
+        local.processed_frames()
+    )?;
+    for block in local.blocks() {
+        writeln!(
+            out,
+            "local processed={:?} source={:?} peak_dbfs={:?} rms_dbfs={:?}",
+            block.range(),
+            local.source_range(block.range()),
+            block.peak_dbfs(),
+            block.rms_dbfs()
+        )?;
     }
     Ok(())
 }

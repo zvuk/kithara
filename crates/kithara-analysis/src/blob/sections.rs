@@ -7,7 +7,7 @@ use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
     EnergyMap, LoudnessSummary, PercussionEvent, PercussionObservations, PeriodWitness,
     TrackAnalysis, Waveform, WeightedLoudness,
-    artifact::{BeatEvidence, InferredSeam},
+    artifact::{BeatEvidence, InferredSeam, LocalPeakRms},
     blob::{BlobError, Reader, Writer},
     consts,
 };
@@ -24,6 +24,7 @@ pub(super) struct Sections {
     pub(super) loudness: Option<LoudnessSummary>,
     pub(super) bounds: Option<ActiveBounds>,
     pub(super) weighted: Option<WeightedLoudness>,
+    pub(super) local: Option<LocalPeakRms>,
 }
 
 impl Sections {
@@ -37,14 +38,15 @@ impl Sections {
             mut loudness_tag,
             mut bounds_tag,
             mut weighted_tag,
-        ) = (None, None, None, None, None, None, None);
+            mut local_tag,
+        ) = (None, None, None, None, None, None, None, None);
         let mut beat_evidence: Option<(BeatEvidence, Option<PercussionObservations>)> = None;
         let mut seen = 0u16;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
             if !matches!(
                 id,
-                1..=7 | WeightedLoudness::TLV | consts::BEAT_EVIDENCE_TLV
+                1..=7 | WeightedLoudness::TLV | consts::BEAT_EVIDENCE_TLV | LocalPeakRms::TLV
             ) {
                 return Err(BlobError::Corrupt);
             }
@@ -54,10 +56,7 @@ impl Sections {
                 return Err(BlobError::Corrupt);
             }
             seen |= bit;
-            let tag = reader.read_str()?;
-            let tag = (!tag.is_empty()).then_some(tag);
-            let len = reader.read_u32()? as usize;
-            let bytes = reader.read_slice(len)?;
+            let (tag, bytes) = read_tagged(reader)?;
             match id {
                 1 | 7 | consts::BEAT_EVIDENCE_TLV => {
                     merge_beat_tag(&mut beat_tag, tag, seen_before)?;
@@ -68,6 +67,7 @@ impl Sections {
                 5 => bounds_tag = tag,
                 6 => wave_tag = tag,
                 WeightedLoudness::TLV => weighted_tag = tag,
+                LocalPeakRms::TLV => local_tag = tag,
                 _ => return Err(BlobError::Corrupt),
             }
             if id == consts::BEAT_EVIDENCE_TLV {
@@ -87,6 +87,7 @@ impl Sections {
             .maybe_loudness(loudness_tag)
             .maybe_bounds(bounds_tag)
             .maybe_weighted_loudness(weighted_tag)
+            .maybe_local_peak_rms(local_tag)
             .build();
         Ok(sections)
     }
@@ -111,21 +112,24 @@ impl Sections {
     }
 
     fn read_payload(&mut self, id: u8, bytes: &[u8], rate: NonZeroU32) -> Result<(), BlobError> {
+        if bytes.is_empty() && matches!(id, 1..=6 | WeightedLoudness::TLV | LocalPeakRms::TLV) {
+            return Ok(());
+        }
         match id {
             1 => self.read_grid(bytes)?,
-            2 if !bytes.is_empty() => self.key = Some(read_key(bytes)?),
-            6 if !bytes.is_empty() => {
+            2 => self.key = Some(read_key(bytes)?),
+            6 => {
                 self.waveform = Some(Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt)?);
             }
-            3 if !bytes.is_empty() => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
-            4 if !bytes.is_empty() => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
-            5 if !bytes.is_empty() => self.bounds = Some(ActiveBounds::read_section(bytes)?),
+            3 => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
+            4 => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
+            5 => self.bounds = Some(ActiveBounds::read_section(bytes)?),
             WeightedLoudness::TLV => {
-                self.weighted = (!bytes.is_empty())
-                    .then(|| WeightedLoudness::read_section(bytes, rate))
-                    .transpose()?;
+                self.weighted = Some(WeightedLoudness::read_section(bytes, rate)?);
             }
-            2..=6 => {}
+            LocalPeakRms::TLV => {
+                self.local = Some(LocalPeakRms::read_section(bytes, rate)?);
+            }
             7 => self.beat = Some(read_beat(bytes)?),
             _ => return Err(BlobError::Corrupt),
         }
@@ -216,8 +220,26 @@ impl Sections {
             analysis.weighted_loudness(),
             WeightedLoudness::write_section,
         )?;
+        write_tagged(
+            out,
+            LocalPeakRms::TLV,
+            tags.local_peak_rms(),
+            analysis.local_peak_rms(),
+            LocalPeakRms::write_section,
+        )?;
         Ok(())
     }
+}
+
+fn read_tagged<'a>(reader: &mut Reader<'a>) -> Result<(Option<String>, &'a [u8]), BlobError> {
+    let tag = reader.read_str()?;
+    let tag = (!tag.is_empty()).then_some(tag);
+    let len = reader.read_u32()? as usize;
+    let bytes = reader.read_slice(len)?;
+    if tag.is_none() && bytes.is_empty() {
+        return Err(BlobError::Corrupt);
+    }
+    Ok((tag, bytes))
 }
 
 fn merge_beat_tag(
@@ -273,6 +295,7 @@ impl TrackAnalysis {
     pub(super) fn validate_archive(&self) -> Result<(), BlobError> {
         self.validate_metrics()?;
         self.validate_weighted()?;
+        self.validate_local_peak_rms()?;
         self.validate_observed_extent()?;
         self.validate_beat_evidence()?;
         self.validate_period_witness()

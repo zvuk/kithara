@@ -6,15 +6,19 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_dsp::{
     curve::CurveShape,
+    delay::TypedDelay,
     fade::{self, FadeCurve},
     filter::{
         Biquad, Coefficients, Crossover, FilterError, Hertz, Response, StateVariableFilter, Type,
+        TypedFilter,
     },
     interp::{
         InterpError, Interpolation, RateRamp, interpolate, interpolate_frame, weighted_frames,
     },
+    pcm::Store,
     window,
 };
+use kithara_sample::Sample;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, PlanarBuffer};
 use kithara_test_utils::{bufpool::pools, kithara};
 
@@ -705,4 +709,42 @@ mod pcm16_routes {
         assert_eq!(&decoded[65..], &[7.0; 2]);
         assert_eq!(&encoded[65..], &[123; 2]);
     }
+}
+
+#[kithara::test(native)]
+fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
+    let channels = NonZeroUsize::new(2).unwrap();
+    let block = NonZeroUsize::new(17).unwrap();
+    let c = Coefficients {
+        b0: 2.0,
+        b1: 0.0,
+        b2: 0.0,
+        a1: -0.5,
+        a2: 0.0,
+    };
+    let mut filter = TypedFilter::<i16>::new(channels, block, c).unwrap();
+    let mut delay = TypedDelay::<i16>::new(channels, NonZeroUsize::new(3).unwrap(), block).unwrap();
+    let mut planes: [_; 2] = std::array::from_fn(|_| vec![Sample::new(0_i16).unwrap(); 17]);
+    assert_no_alloc(|| {
+        filter.process(&mut planes, 0..17, Store::Checked).unwrap();
+        delay
+            .process(&mut planes, 0..17, 1.5, 0.5, Store::Checked)
+            .unwrap();
+        planes[1][16] = Sample::new(i16::MAX).unwrap();
+        assert!(filter.process(&mut planes, 0..17, Store::Checked).is_err());
+        planes[1][14] = Sample::new(i16::MAX).unwrap();
+        planes[1][15] = Sample::new(i16::MAX).unwrap();
+        assert!(
+            delay
+                .process(&mut planes, 0..17, 1.0, 0.9, Store::Checked)
+                .is_err()
+        );
+        planes[1].fill(Sample::new(0).unwrap());
+        filter.process(&mut planes, 0..17, Store::Checked).unwrap();
+        delay
+            .process(&mut planes, 0..17, 1.5, 0.0, Store::Checked)
+            .unwrap();
+        filter.reset();
+        delay.reset();
+    });
 }

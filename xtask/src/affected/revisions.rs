@@ -1,10 +1,11 @@
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools::common::git::workspace_command;
 
 /// The tree of a clean three-way merge, without checking out or running the head.
 pub(crate) fn merge_tree(root: &Path, base: &str, head: &str) -> Result<Option<String>> {
-    let output = Command::new("git")
+    let output = workspace_command()?
         .current_dir(root)
         .args(["merge-tree", "--write-tree", base, head])
         .output()
@@ -150,7 +151,7 @@ pub(super) fn required_git(root: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git(root: &Path, args: &[&str], absent: Option<i32>) -> Result<Option<String>> {
-    let output = Command::new("git")
+    let output = workspace_command()?
         .current_dir(root)
         .args(args)
         .output()

@@ -4771,6 +4771,7 @@ dependencies = [
  "kithara-render",
  "kithara-resampler",
  "kithara-ring",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-storage",
  "kithara-stream",
@@ -5139,6 +5140,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "kithara-audio-cache"
+version = "0.0.1-alpha5"
+dependencies = [
+ "delegate",
+ "fieldwork",
+ "kithara-assets",
+ "kithara-bufpool",
+ "kithara-platform",
+ "kithara-sample",
+ "kithara-signal",
+ "kithara-test-utils",
+ "kithara-workspace-hack",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "kithara-audio-tests"
 version = "0.0.1-alpha5"
 dependencies = [
@@ -5491,13 +5511,18 @@ dependencies = [
  "clap",
  "derive-where",
  "derive_more",
+ "fieldwork",
  "fs4",
  "glob",
+ "kithara-devtools-lease",
+ "nix 0.32.0",
  "regex",
  "roxmltree 0.21.3",
  "rustc-stable-hash",
  "same-file",
  "serde",
+ "serde_json",
+ "signal-hook",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -5525,6 +5550,19 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-lease"
+version = "0.0.1-alpha5"
+dependencies = [
+ "fs4",
+ "libc",
+ "same-file",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -6112,6 +6150,7 @@ dependencies = [
  "delegate",
  "js-sys",
  "kithara",
+ "kithara-audio-cache",
  "kithara-integration-tests",
  "kithara-sampler",
  "kithara-test-dylib",
@@ -6851,6 +6890,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-config",
  "kithara-dsp",
+ "kithara-sample",
  "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6890,6 +6930,7 @@ name = "kithara-sampler"
 version = "0.0.1-alpha5"
 dependencies = [
  "criterion",
+ "delegate",
  "fieldwork",
  "kithara-assets",
  "kithara-audio",
@@ -6902,6 +6943,7 @@ dependencies = [
  "kithara-file",
  "kithara-platform",
  "kithara-render",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-stream",
  "kithara-test-utils",
@@ -14630,6 +14672,7 @@ dependencies = [
  "guppy",
  "hex",
  "kithara-devtools",
+ "kithara-devtools-lease",
  "kithara-test-args",
  "kithara-test-utils",
  "nix 0.32.0",
@@ -14639,7 +14682,6 @@ dependencies = [
  "quote",
  "regex",
  "reqwest",
- "roxmltree 0.21.3",
  "rustdoc-types",
  "serde",
  "serde_json",

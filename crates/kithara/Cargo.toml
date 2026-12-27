@@ -77,6 +77,7 @@ all = [
     "resample-rubato",
     "resampler",
     "ring",
+    "sampler",
     "signal",
     "storage",
     "stream",
@@ -122,6 +123,7 @@ link = ["dep:kithara-link"]
 render = ["dep:kithara-render"]
 resampler = ["dep:kithara-resampler"]
 ring = ["dep:kithara-ring"]
+sampler = ["dep:kithara-sampler"]
 signal = ["platform", "dep:kithara-signal", "kithara-platform/signal"]
 storage = ["dep:kithara-storage"]
 stream = ["dep:kithara-stream"]
@@ -484,6 +486,7 @@ kithara-record = { workspace = true, optional = true }
 kithara-render = { workspace = true, optional = true, default-features = false }
 kithara-resampler = { workspace = true, optional = true, default-features = false }
 kithara-ring = { workspace = true, optional = true }
+kithara-sampler = { workspace = true, optional = true, default-features = false }
 kithara-signal = { workspace = true, optional = true }
 kithara-storage = { workspace = true, optional = true }
 kithara-stream = { workspace = true, optional = true, default-features = false }

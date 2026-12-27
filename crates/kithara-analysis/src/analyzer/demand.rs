@@ -18,6 +18,8 @@ bitflags! {
         const ENERGY = 1 << 3;
         /// A gated loudness summary is asked for.
         const LOUDNESS = 1 << 4;
+        /// Unweighted local peak and RMS blocks are asked for.
+        const LOCAL_PEAK_RMS = 1 << 5;
     }
 }
 
@@ -47,6 +49,12 @@ impl AnalysisDemand {
     #[must_use]
     pub const fn loudness(self) -> bool {
         self.contains(Self::LOUDNESS)
+    }
+
+    /// Whether local peak and RMS blocks are asked for.
+    #[must_use]
+    pub const fn local_peak_rms(self) -> bool {
+        self.contains(Self::LOCAL_PEAK_RMS)
     }
 
     /// Whether a waveform is asked for.

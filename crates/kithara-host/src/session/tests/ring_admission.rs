@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{convert::Infallible, num::NonZeroU32};
+use std::{convert::Infallible, num::NonZeroU32, panic::resume_unwind};
 
 use firewheel::{
     channel_config::{ChannelConfig, ChannelCount},
@@ -24,7 +24,6 @@ use kithara_signal::{FrameCount, SessionFrame};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
-    hang::with_expected_panic_dump_suppressed,
     kithara,
     off_thread::OffThread,
 };
@@ -433,9 +432,7 @@ impl AudioNodeProcessor for PanickingProcessor {
         _buffers: ProcBuffers,
         _extra: &mut ProcExtra,
     ) -> ProcessStatus {
-        with_expected_panic_dump_suppressed(&["ring fixture panic"], || {
-            panic!("ring fixture panic")
-        })
+        resume_unwind(Box::new("ring fixture panic"))
     }
 }
 
