@@ -260,6 +260,11 @@ mod tests {
     use crate::ci::build_dir::fixture::git_checkout;
 
     #[test]
+    fn ios_build_retention_covers_one_day() {
+        assert_eq!(CACHE.ios_build_retention, Duration::from_secs(24 * 60 * 60));
+    }
+
+    #[test]
     fn lane_admission_retains_missing_configuration_errors() {
         let root = tempfile::tempdir().unwrap();
         let slots = root.path().join("slots");

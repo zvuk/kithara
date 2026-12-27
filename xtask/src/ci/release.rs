@@ -181,20 +181,25 @@ pub(crate) fn build_android(process: &Process, ctx: &Ctx, ext: &KitharaExt) -> R
     package_docs(process, ctx, ext, "android")
 }
 
-pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &str) -> Result<()> {
-    let profile = ext.release.channel(channel)?;
+fn require_publish_tools(process: &Process, ctx: &Ctx, steps: &[PublishStep]) -> Result<()> {
     let tools = &ctx.config.tools;
+    let git = kithara_devtools::common::git::program(&ctx.root, tools);
     let mut required = vec![
         "cargo",
         "gh",
-        kithara_devtools::common::git::program(tools),
+        crate::ci::process::path_text(&git)?,
         "curl",
         tools.program("unzip"),
     ];
-    if profile.steps.contains(&PublishStep::Tag) {
+    if steps.contains(&PublishStep::Tag) {
         required.push(tools.program("git-cliff"));
     }
-    process.require_tools(&required)?;
+    process.require_tools(&required)
+}
+
+pub(crate) fn publish(process: &Process, ctx: &Ctx, ext: &KitharaExt, channel: &str) -> Result<()> {
+    let profile = ext.release.channel(channel)?;
+    require_publish_tools(process, ctx, &profile.steps)?;
     for variable in &profile.tokens {
         required_env(variable)?;
     }

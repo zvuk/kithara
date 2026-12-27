@@ -465,7 +465,7 @@ fn field(selection: &Selection, field: Option<Field>) -> Result<String> {
 }
 
 fn changed_paths(root: &Path, tools: &ToolsConfig, base: &str) -> Option<Vec<String>> {
-    let paths = kithara_devtools::common::git::command(tools)
+    let paths = kithara_devtools::common::git::command(root, tools)
         .current_dir(root)
         .args([
             "diff",

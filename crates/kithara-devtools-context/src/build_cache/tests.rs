@@ -409,8 +409,7 @@ fn a_malformed_retention_marker_does_not_block_unrelated_roots() {
 
 #[test]
 fn ios_retention_expires_at_the_queue_deadline_by_marker_mtime() {
-    let window = Duration::from_secs(24 * 60 * 60);
-    assert_eq!(CACHE.ios_build_retention, window);
+    let window = CACHE.ios_build_retention;
     let root = tempfile::tempdir().unwrap();
     let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
     let derived = CACHE.apple_derived_data_beside(&slot).unwrap();

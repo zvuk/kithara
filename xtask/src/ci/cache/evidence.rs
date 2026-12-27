@@ -72,7 +72,10 @@ pub(in crate::ci) fn retain(
     );
     let revision = process
         .capture_bounded(
-            kithara_devtools::common::git::program(tools),
+            crate::ci::process::path_text(&kithara_devtools::common::git::program(
+                process.root(),
+                tools,
+            ))?,
             &["rev-parse", "HEAD"],
             "cache evidence revision",
             64,
