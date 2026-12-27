@@ -94,7 +94,7 @@ pub struct FxParamChange {
 ///
 /// It arrives prepared off the audio thread with all the memory it uses when
 /// its owner is built, and stays there for the owner's lifetime.
-pub trait DeckEffect: Send {
+pub trait DeckEffect<W = f32>: Send {
     /// Domains prepared outside RT. They MUST remain unchanged for the deck's lifetime,
     /// across every supported sample-rate retune; storage MUST cover that domain.
     fn parameters(&self) -> &[FxParamDescriptor];
@@ -102,7 +102,7 @@ pub trait DeckEffect: Send {
     /// Processes planar stereo `input` into `wet` of equal length.
     /// Deck units and sends emit wet only; master processors emit the full
     /// signal.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]);
+    fn process(&mut self, input: [&[W]; 2], wet: [&mut [W]; 2]);
 
     /// Starts afresh with the present parameter values. No history, glide or
     /// fade remains. Neither allocates nor frees.
@@ -125,7 +125,7 @@ pub trait DeckEffect: Send {
     fn update_sample_rate(&mut self, sample_rate: NonZeroU32);
 }
 
-impl fmt::Debug for dyn DeckEffect {
+impl<W> fmt::Debug for dyn DeckEffect<W> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("DeckEffect")
     }
@@ -199,7 +199,7 @@ pub(crate) fn checked_domains<const N: usize>(
 }
 
 #[inline]
-pub(crate) fn stereo_frame_count(input: [&[f32]; 2], wet: &[&mut [f32]; 2]) -> Option<usize> {
+pub(crate) fn stereo_frame_count<W>(input: [&[W]; 2], wet: &[&mut [W]; 2]) -> Option<usize> {
     let [first, second] = input;
     let frames = first.len();
     (second.len() == frames && wet.iter().all(|plane| plane.len() == frames)).then_some(frames)

@@ -42,7 +42,7 @@ pub use limiter::{
     LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
 };
 pub use master::{FxChoices, MasterFx, MasterSlot};
-pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
+pub use slot::{FxPrepareError, FxSlot, FxSlotParam, TypedSlot};
 pub use switch::Switch;
 mod consts;
 #[cfg(test)]

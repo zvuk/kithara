@@ -37,6 +37,16 @@ impl Dynamics {
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
     pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
+        self.working_gain(peak, amount).map(|gain| {
+            gain.map(|value| value.to_f32().expect("gain for -6..=6 dB fits f32"))
+        })
+    }
+
+    pub(super) fn working_gain(
+        &mut self,
+        peak: f64,
+        amount: f64,
+    ) -> Result<Option<f64>, FilterError> {
         let requested = reduction_db(peak, amount);
         let mut request = [requested];
         self.reduction.process(&mut request);
@@ -137,11 +147,8 @@ fn reduction_db(peak: f64, amount: f64) -> f64 {
     (slope * knee).clamp(0.0, consts::GLUE_MAX_REDUCTION_DB)
 }
 
-fn db_gain(db: f64) -> f32 {
-    (db * std::f64::consts::LN_10 / 20.0)
-        .exp()
-        .to_f32()
-        .expect("gain for -6..=6 dB fits f32")
+fn db_gain(db: f64) -> f64 {
+    (db * std::f64::consts::LN_10 / 20.0).exp()
 }
 
 #[cfg(test)]

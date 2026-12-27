@@ -1,3 +1,5 @@
+mod typed;
+
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
@@ -252,8 +254,8 @@ pub struct Reverb {
     is_decay_epoch_pending: bool,
 }
 
-impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
-    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+impl ReverbConfig {
+    fn declarations(&self) -> Vec<crate::FxSlotParam> {
         let domains = parameter_domains().expect("reverb parameter domains");
         let vals = [
             f64::from(self.decay()),
@@ -261,6 +263,12 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
             f64::from(self.width()),
         ];
         crate::FxSlotParam::from_domains(domains, vals)
+    }
+}
+
+impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        self.declarations()
     }
 
     fn prepare(
@@ -520,10 +528,13 @@ fn damping_coefficient(damping: Damping) -> Option<f32> {
     (consts::REVERB_DAMPING_SCALE * f64::from(damping)).to_f32()
 }
 
-fn comb_gains(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<(f32, f32), ReverbError> {
+fn feedback_ratio(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<f64, ReverbError> {
     let frames = frames.to_f64().ok_or(ReverbError::Geometry(rate))?;
-    let feedback = 10.0_f64
-        .powf(-3.0 * frames / (f64::from(rate.get()) * f64::from(decay)))
+    Ok(10.0_f64.powf(-3.0 * frames / (f64::from(rate.get()) * f64::from(decay))))
+}
+
+fn comb_gains(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<(f32, f32), ReverbError> {
+    let feedback = feedback_ratio(rate, frames, decay)?
         .to_f32()
         .ok_or(ReverbError::Geometry(rate))?;
     if !(0.0..1.0).contains(&feedback) {
@@ -538,13 +549,21 @@ fn comb_gains(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<(f32, f32
 
 fn tail_frames(rate: NonZeroU32, decay: Decay, banks: &[Bank; 2]) -> Result<u64, ReverbError> {
     let [left, right] = banks;
-    let longest = left
-        .longest_comb
-        .max(right.longest_comb)
-        .get()
-        .to_u64()
-        .ok_or(ReverbError::Geometry(rate))?;
-    let diffusion = left.diffuser_tail.max(right.diffuser_tail);
+    ring_out(
+        rate,
+        decay,
+        left.longest_comb.max(right.longest_comb),
+        left.diffuser_tail.max(right.diffuser_tail),
+    )
+}
+
+fn ring_out(
+    rate: NonZeroU32,
+    decay: Decay,
+    longest: NonZeroUsize,
+    diffusion: u64,
+) -> Result<u64, ReverbError> {
+    let longest = longest.get().to_u64().ok_or(ReverbError::Geometry(rate))?;
     (consts::REVERB_TAIL_RT60_MULTIPLIER * f64::from(decay) * f64::from(rate.get()))
         .ceil()
         .to_u64()

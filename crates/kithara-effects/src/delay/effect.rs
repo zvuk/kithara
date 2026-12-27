@@ -30,14 +30,20 @@ pub struct FeedbackDelay {
     sample_rate: NonZeroU32,
 }
 
-impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
-    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+impl FeedbackDelayConfig {
+    pub(super) fn declarations(&self) -> Vec<crate::FxSlotParam> {
         let vals = [
             f64::from(self.time()),
             f64::from(f32::from(self.feedback())),
             f64::from(f32::from(self.high_pass())),
         ];
         crate::FxSlotParam::from_domains(parameter_domains(self.capacity()), vals)
+    }
+}
+
+impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        self.declarations()
     }
 
     fn prepare(
@@ -50,7 +56,7 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
     }
 }
 
-fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
+pub(super) fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
     let capacity: f64 = capacity.get().as_();
     checked_domains([
         (

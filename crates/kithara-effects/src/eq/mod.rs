@@ -5,6 +5,7 @@ mod error;
 mod glide;
 mod isolator;
 mod stereo;
+mod typed;
 
 pub use band::{
     EqBandConfig, EqBandConfigChange, EqBandConfigControl, FilterKind, generate_log_spaced_bands,
@@ -15,6 +16,7 @@ pub use error::EqError;
 pub(crate) use glide::Glide;
 pub use isolator::IsolatorEq;
 pub use stereo::{EqLayout, GainShapeError, StereoEq};
+pub(crate) use typed::TypedCascade;
 
 #[cfg(test)]
 mod tests;

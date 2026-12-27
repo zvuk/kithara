@@ -1,6 +1,9 @@
-use std::num::NonZeroUsize;
+use std::{
+    f64::consts::FRAC_1_SQRT_2,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
-use kithara_dsp::filter::{Crossover, FilterError, Hertz};
+use kithara_dsp::filter::{Coefficients, Crossover, FilterError, Hertz, StatefulError, Type};
 
 pub(crate) fn build_crossover(
     channels: NonZeroUsize,
@@ -53,4 +56,17 @@ pub(crate) fn hertz(value: f64) -> Hertz<f64> {
 
 fn hertz_checked(value: f64) -> Result<Hertz<f64>, FilterError> {
     Hertz::from_hz(value).map_err(|_| FilterError::Parameters)
+}
+
+pub(crate) fn butterworth_high_pass(
+    rate: NonZeroU32,
+    cutoff: f64,
+) -> Result<Coefficients<f64>, StatefulError> {
+    Coefficients::from_params(
+        Type::HighPass,
+        Hertz::from_hz(f64::from(rate.get())).map_err(|_| StatefulError::Parameters)?,
+        Hertz::from_hz(cutoff).map_err(|_| StatefulError::Parameters)?,
+        FRAC_1_SQRT_2,
+    )
+    .map_err(|_| StatefulError::Parameters)
 }

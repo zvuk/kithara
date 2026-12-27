@@ -2,9 +2,11 @@ use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_bufpool::PoolRegion;
 use kithara_dsp::{
-    filter::{AllPassCascade, FilterError, SVF_CHUNK_FRAMES},
+    StatefulSample,
+    filter::{AllPassCascade, FilterError, SVF_CHUNK_FRAMES, StatefulError},
     last_loud, sine_f64,
 };
+use num_traits::ToPrimitive;
 
 use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate, parameters::PhaserParam};
 use crate::{
@@ -37,8 +39,8 @@ pub enum PhaserError {
 /// tail starts exhausted and arms on nonzero input. It retires on the first
 /// silent frame with residual energy <= -120 dBFS per channel.
 #[derive(Debug)]
-pub struct Phaser {
-    cascade: AllPassCascade<{ consts::STEREO.get() }, { consts::PHASER_STAGES }>,
+pub struct Phaser<C = AllPassCascade<2, { consts::PHASER_STAGES }>> {
+    cascade: C,
     sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
     lfo_rate: Rate,
@@ -81,12 +83,23 @@ impl Phaser {
         max_rate: NonZeroU32,
         config: PhaserConfig,
     ) -> Result<Self, PhaserError> {
+        Self::prepare(rate, max_rate, config, AllPassCascade::new())
+    }
+}
+
+impl<C> Phaser<C> {
+    fn prepare(
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        config: PhaserConfig,
+        cascade: C,
+    ) -> Result<Self, PhaserError> {
         if max_rate < rate {
             return Err(PhaserError::SampleRate(max_rate));
         }
         let lfo_rate = config.rate();
         Ok(Self {
-            cascade: AllPassCascade::new(),
+            cascade,
             sample_rate: rate,
             max_rate,
             lfo_rate,
@@ -104,7 +117,9 @@ impl Phaser {
     pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
+}
 
+impl Phaser {
     /// Writes the stereo wet phaser signal across arbitrary block partitions.
     /// # Errors
     /// [`PhaserError::Shape`] when frame counts differ; no signal or state is
@@ -153,7 +168,9 @@ impl Phaser {
         )?;
         Ok(())
     }
+}
 
+impl<C> Phaser<C> {
     fn sweep(&mut self, left: &mut [f64], right: &mut [f64]) -> Result<(), PhaserError> {
         let mut angles = [0.0; SVF_CHUNK_FRAMES];
         let angles = angles.get_mut(..left.len()).ok_or(PhaserError::Shape)?;
@@ -185,12 +202,6 @@ impl Phaser {
             *cutoff = (center * (swing * *cutoff).exp2()).min(ceiling);
         }
         Ok(())
-    }
-
-    /// Clears the cascade history and restarts the LFO.
-    pub fn reset(&mut self) {
-        self.cascade.reset();
-        self.phase = 0.0;
     }
 
     /// Moves the running phaser to `sample_rate`, keeping its history and center.
@@ -231,6 +242,14 @@ impl Phaser {
         }
         Ok(())
     }
+}
+
+impl Phaser {
+    /// Clears the cascade history and restarts the LFO.
+    pub fn reset(&mut self) {
+        self.cascade.reset();
+        self.phase = 0.0;
+    }
 
     /// Whether the cascade holds no history since its residual retired.
     #[must_use]
@@ -265,4 +284,149 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
         ),
     ])
     .ok_or(PhaserError::ParameterDomain)
+}
+
+struct Cascade<T: StatefulSample> {
+    stages: [[T::History; 2]; consts::PHASER_STAGES],
+    previous: [T::History; 2],
+    floor: f64,
+    silent: bool,
+}
+
+impl<T: StatefulSample> Cascade<T>
+where
+    T::History: ToPrimitive + PartialEq,
+{
+    fn clear(&mut self) {
+        self.stages.fill([T::ZERO; 2]);
+        self.previous = [T::ZERO; 2];
+        self.silent = true;
+    }
+
+    fn frame(
+        &mut self,
+        input: [T::History; 2],
+        cutoffs: [f64; 2],
+        rate: f64,
+        feedback: f64,
+    ) -> Result<[T::History; 2], StatefulError> {
+        let silent = input == [T::ZERO; 2];
+        if silent && self.silent {
+            return Ok(input);
+        }
+        let gains = [T::coefficient(1.0)?, T::coefficient(feedback)?];
+        self.silent = silent;
+        for (channel, cutoff) in cutoffs.into_iter().enumerate() {
+            let g = (std::f64::consts::PI * cutoff / rate).tan();
+            let a = (1.0 - g) / (1.0 + g);
+            let b = T::coefficient(2.0 * g.sqrt() / (1.0 + g))?;
+            let output = [T::coefficient(-a)?, b];
+            let memory = [b, T::coefficient(a)?];
+            let mut x = T::weighted(&[input[channel], self.previous[channel]], &gains)?;
+            let mut energy = 0.0;
+            for stage in &mut self.stages {
+                let pair = [x, stage[channel]];
+                x = T::weighted(&pair, &output)?;
+                stage[channel] = T::weighted(&pair, &memory)?;
+                if silent {
+                    energy += stage[channel].to_f64().ok_or(StatefulError::Shape)?.powi(2);
+                }
+            }
+            self.previous[channel] = x;
+            if silent {
+                energy += x.to_f64().ok_or(StatefulError::Shape)?.powi(2);
+                self.silent &= energy <= self.floor;
+            }
+        }
+        let result = self.previous;
+        if self.silent {
+            self.clear();
+        }
+        Ok(result)
+    }
+}
+
+impl<S, T> crate::FxSlot<S, T::History> for crate::TypedSlot<T, PhaserConfig>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + ToPrimitive,
+{
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        crate::FxSlot::<S>::parameters(&self.config)
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<T::History>>, crate::FxPrepareError> {
+        let cascade = Cascade::<T> {
+            stages: [[T::ZERO; 2]; consts::PHASER_STAGES],
+            previous: [T::ZERO; 2],
+            floor: crate::dsp::full_scale::<T>().powi(2) * 1e-12,
+            silent: true,
+        };
+        Ok(Box::new(Phaser::prepare(rate, max_rate, self.config, cascade)?))
+    }
+}
+
+impl<T> DeckEffect<T::History> for Phaser<Cascade<T>>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + ToPrimitive,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        let Some(frames) = crate::deck_effect::stereo_frame_count(input, &wet) else {
+            for plane in wet {
+                plane.fill(T::ZERO);
+            }
+            return;
+        };
+        let rate = f64::from(self.sample_rate.get());
+        let feedback = f64::from(self.feedback);
+        let [left, right] = wet;
+        for start in (0..frames).step_by(SVF_CHUNK_FRAMES) {
+            let count = (frames - start).min(SVF_CHUNK_FRAMES);
+            let [mut a, mut b] = [[0.0; SVF_CHUNK_FRAMES]; 2];
+            if self.sweep(&mut a[..count], &mut b[..count]).is_err() {
+                left.fill(T::ZERO);
+                right.fill(T::ZERO);
+                return;
+            }
+            for i in 0..count {
+                let frame = start + i;
+                let dry = input.map(|plane| plane[frame]);
+                let Ok([l, r]) = self.cascade.frame(dry, [a[i], b[i]], rate, feedback) else {
+                    self.cascade.clear();
+                    left.fill(T::ZERO);
+                    right.fill(T::ZERO);
+                    return;
+                };
+                left[frame] = l;
+                right[frame] = r;
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.cascade.clear();
+        self.phase = 0.0;
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let _ = Self::set(self, change);
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.cascade.silent
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        let _ = self.retune(rate);
+    }
 }

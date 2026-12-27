@@ -674,3 +674,91 @@ fn master_slot_choices_edits_and_retunes_never_allocate() {
             .all(|sample| sample.to_bits() == 0)
     );
 }
+
+#[kithara::test(native)]
+fn working_phaser_and_glue_keep_prepared_storage() {
+    use kithara_effects::{TypedSlot, glue_compressor::Amount};
+
+    let rate = NonZeroU32::new(48_000).unwrap();
+    let max = NonZeroU32::new(96_000).unwrap();
+    let mut phaser = TypedSlot::<i64, _>::new(PhaserConfig::default())
+        .prepare(rate, max, &pools())
+        .unwrap();
+    let config = GlueCompressorConfig::builder().amount(Amount::MAX).build();
+    let mut glue = TypedSlot::<i64, _>::new(config)
+        .prepare(rate, max, &pools())
+        .unwrap();
+    let input = [1_i128 << 78; 513];
+    let [mut left, mut right, mut a, mut b] = [[0_i128; 513]; 4];
+    assert_no_alloc(|| {
+        phaser.update_sample_rate(max);
+        phaser.process([&input, &input], [&mut left, &mut right]);
+        glue.set_half_beat(0.5);
+        glue.process([&left, &right], [&mut a, &mut b]);
+        glue.set(FxParamChange { index: 0, value: 0.0 });
+        glue.reset();
+        phaser.reset();
+    });
+    assert_ne!(left, input);
+    assert_ne!(left, [0; 513]);
+    assert_ne!(a, left);
+    assert_ne!(a, [0; 513]);
+    glue.process([&left, &right], [&mut a, &mut b]);
+    assert_eq!([a, b], [left, right]);
+}
+
+#[kithara::test(native)]
+fn working_chorus_preserves_integer_taps_and_sub_mono_filters_side() {
+    use kithara_effects::TypedSlot;
+
+    let rate = NonZeroU32::new(48_000).unwrap();
+    let config = ChorusConfig::builder()
+        .base_delay(BaseDelay::MIN)
+        .depth(Depth::MIN)
+        .build();
+    let mut chorus = TypedSlot::<i64, _>::new(config)
+        .prepare(rate, rate, &pools())
+        .unwrap();
+    let mut sub = TypedSlot::<i64, _>::new(SubMonoConfig::default())
+        .prepare(rate, rate, &pools())
+        .unwrap();
+    let mut input = [0_i128; 512];
+    input[0] = i128::from(i64::MAX) << 16;
+    input[1] = input[0] - (1 << 16);
+    let [mut left, mut right, mut a, mut b] = [[0_i128; 512]; 4];
+    assert_no_alloc(|| {
+        chorus.process([&input, &[0; 512]], [&mut left, &mut right]);
+        sub.process([&left, &right], [&mut a, &mut b]);
+    });
+    assert_eq!(&left[240..242], &input[..2]);
+    assert_eq!(right, [0; 512]);
+    assert!(chorus.tail_exhausted());
+    assert_ne!(a, left);
+    assert_ne!(b, right);
+    assert!(!sub.tail_exhausted());
+}
+
+#[kithara::test(native)]
+fn working_reverb_retains_the_impulse_when_retuned() {
+    use kithara_effects::TypedSlot;
+
+    let rate = NonZeroU32::new(44_100).unwrap();
+    let max = NonZeroU32::new(48_000).unwrap();
+    let mut effect = TypedSlot::<f64, _>::new(ReverbConfig::default())
+        .prepare(rate, max, &pools())
+        .unwrap();
+    let mut left = [0.0; 2048];
+    let mut right = left;
+    assert_no_alloc(|| {
+        effect.process([&[1.0], &[0.0]], [&mut [0.0], &mut [0.0]]);
+        effect.update_sample_rate(max);
+        effect.set(FxParamChange { index: 2, value: 0.0 });
+        effect.process([&[0.0; 2048]; 2], [&mut left, &mut right]);
+    });
+    assert_eq!(left, right);
+    assert!(left.iter().all(|v| v.is_finite()));
+    assert!(left.iter().any(|v| v.abs() > 0.0));
+    assert!(!effect.tail_exhausted());
+    effect.reset();
+    assert!(effect.tail_exhausted());
+}

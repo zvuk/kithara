@@ -2,8 +2,11 @@ use std::{f64::consts::FRAC_1_SQRT_2, fmt, num::NonZeroU32};
 
 use kithara_bufpool::PoolRegion;
 use kithara_dsp::{
-    add,
-    filter::{FilterError, Response, SVF_CHUNK_FRAMES, StateVariableFilter, SvfDesign},
+    StatefulSample, add,
+    filter::{
+        Coefficients, FilterError, Response, SVF_CHUNK_FRAMES, StateVariableFilter,
+        StatefulError, SvfDesign, TypedFilter,
+    },
     last_loud,
     param::SmoothedParam64,
     scale_in_place, sub,
@@ -307,4 +310,165 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 1], SubMonoError> {
         return Err(SubMonoError::ParameterDomain);
     };
     Ok([frequency])
+}
+
+struct WorkingSub<T: StatefulSample> {
+    low: TypedFilter<T>,
+    side: TypedFilter<T>,
+    frequency: SmoothedParam64,
+    rate: NonZeroU32,
+    max_rate: NonZeroU32,
+    parameters: [FxParamDescriptor; 1],
+    quiet: usize,
+    window: usize,
+}
+
+fn coefficients(rate: NonZeroU32, cutoff: f64) -> Result<Coefficients<f64>, StatefulError> {
+    crate::dsp::filter::butterworth_high_pass(rate, cutoff.min(cutoff_ceiling(rate)))
+}
+
+fn tail_window(rate: NonZeroU32) -> Result<usize, SubMonoError> {
+    let low = high_pass_design(rate, consts::SUB_MONO_LOW_CUT_HZ)?;
+    let side = high_pass_design(rate, f64::from(Frequency::MIN))?;
+    Ok([low, side].into_iter().fold(0_usize, |frames, design| {
+        frames.saturating_add(kithara_dsp::filter::decay_frames(design, 1e-6))
+    }))
+}
+
+impl<S, T> FxSlot<S, T::History> for crate::TypedSlot<T, SubMonoConfig>
+where
+    T: StatefulSample + Send,
+    T::History: Send + PartialEq,
+    T::Storage: Send,
+    T::DefaultPolicy: Send,
+{
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        FxSlot::<S>::parameters(&self.config)
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<T::History>>, FxPrepareError> {
+        let controls = SubMono::new(rate, max_rate, self.config)?;
+        let low = coefficients(rate, consts::SUB_MONO_LOW_CUT_HZ)?;
+        let side = coefficients(rate, controls.frequency.current_value())?;
+        let one = std::num::NonZeroUsize::MIN;
+        Ok(Box::new(WorkingSub::<T> {
+            low: TypedFilter::new(consts::STEREO, one, low)?,
+            side: TypedFilter::new(one, one, side)?,
+            frequency: controls.frequency,
+            rate,
+            max_rate,
+            parameters: controls.parameters,
+            quiet: usize::MAX,
+            window: tail_window(rate)?,
+        }))
+    }
+}
+
+impl<T: StatefulSample> WorkingSub<T>
+where
+    T::History: PartialEq,
+{
+    fn frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
+        if !self.frequency.has_settled() {
+            advance_frequency(&mut self.frequency, 1);
+            self.side.retune(coefficients(self.rate, self.frequency.current_value())?)?;
+        }
+        if input == [T::ZERO; 2] {
+            if self.quiet >= self.window {
+                return Ok(input);
+            }
+            self.quiet += 1;
+        } else {
+            self.quiet = 0;
+        }
+        let [mut left, mut right] = input;
+        self.low.process_working(
+            &mut [std::slice::from_mut(&mut left), std::slice::from_mut(&mut right)],
+            0..1,
+        )?;
+        let pair = [left, right];
+        let mid = T::lerp(left, right, 0.5)?;
+        let mut side = T::weighted(&pair, &[T::coefficient(0.5)?, T::coefficient(-0.5)?])?;
+        self.side.process_working(&mut [std::slice::from_mut(&mut side)], 0..1)?;
+        if self.quiet >= self.window {
+            self.low.reset();
+            self.side.reset();
+        }
+        let unity = T::coefficient(1.0)?;
+        Ok([
+            T::weighted(&[mid, side], &[unity, unity])?,
+            T::weighted(&[mid, side], &[unity, T::coefficient(-1.0)?])?,
+        ])
+    }
+}
+
+impl<T> DeckEffect<T::History> for WorkingSub<T>
+where
+    T: StatefulSample + Send,
+    T::History: Send + PartialEq,
+    T::Storage: Send,
+    T::DefaultPolicy: Send,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        let Some(frames) = crate::deck_effect::stereo_frame_count(input, &wet) else {
+            for plane in wet {
+                plane.fill(T::ZERO);
+            }
+            return;
+        };
+        let [left, right] = wet;
+        for i in 0..frames {
+            let Ok([l, r]) = self.frame(input.map(|plane| plane[i])) else {
+                self.reset();
+                left.fill(T::ZERO);
+                right.fill(T::ZERO);
+                return;
+            };
+            left[i] = l;
+            right[i] = r;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.low.reset();
+        self.side.reset();
+        self.frequency.reset_to_target();
+        if let Ok(side) = coefficients(self.rate, self.frequency.current_value()) {
+            let _ = self.side.retune(side);
+        }
+        self.quiet = usize::MAX;
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        if change.index == 0 && self.parameters[0].contains(change.value) {
+            self.frequency.set_value(change.value);
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.frequency.has_settled() && self.quiet >= self.window
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        if rate <= self.max_rate
+            && let Ok(low) = coefficients(rate, consts::SUB_MONO_LOW_CUT_HZ)
+            && let Ok(side) = coefficients(rate, self.frequency.current_value())
+            && let Ok(window) = tail_window(rate)
+            && self.low.retune(low).is_ok()
+            && self.side.retune(side).is_ok()
+        {
+            self.rate = rate;
+            self.window = window;
+            self.frequency.update_sample_rate(rate);
+        }
+    }
 }
