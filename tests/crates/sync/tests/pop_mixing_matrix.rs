@@ -412,12 +412,16 @@ async fn transition(a: &Row<'_>, b: &Row<'_>, manual: bool, root: &Path) -> Valu
         "host": observed,
         "fixed_120_target_ratios": [120.0 / a.track.reference.bpm, 120.0 / b.track.reference.bpm],
         "auto_native_ride": "not run",
-        "pcm": windows::score(&[]),
-        "listening_id": null,
-        "vocal_clashes": null,
     });
     pair["capture_sha256"] = json!(capture_id(&pair));
+    clear_evidence(&mut pair);
     pair
+}
+
+fn clear_evidence(pair: &mut Value) {
+    pair["pcm"] = windows::score(&[]);
+    pair["listening_id"] = Value::Null;
+    pair["vocal_clashes"] = Value::Null;
 }
 
 fn capture_id(pair: &Value) -> String {
@@ -449,6 +453,7 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
         let Some(index) = receipts.iter().position(|r| {
             pair["from"] == r.from && pair["to"] == r.to && pair["mode"] == r.mode
         }) else {
+            clear_evidence(pair);
             continue;
         };
         let receipt = receipts.swap_remove(index);
@@ -510,6 +515,9 @@ fn independent_evidence_binds_to_the_recorded_master() {
         "host":{"status":"captured", "sample_rate":48000, "pcm_sha256":hash,
             "frames":480000, "channels":2, "target_bpm":120.0,
             "start_frames":[0,96000], "outgoing_end_frame":480000}
+    }, {
+        "from":"a", "to":"b", "mode":"natural",
+        "pcm":{"status":"passed"}, "listening_id":"prior", "vocal_clashes":0
     }]});
     let key = capture_id(&baseline["pairs"][0]);
     baseline["pairs"][0]["capture_sha256"] = json!(key);
@@ -532,6 +540,10 @@ fn independent_evidence_binds_to_the_recorded_master() {
     assert_eq!(pair["pcm"]["aggregate"]["mutual_abs_p95_ms"], 0.0);
     assert_eq!(pair["listening_id"], "audit");
     assert_eq!(pair["vocal_clashes"], 0);
+    let omitted = &baseline["pairs"][1];
+    assert_eq!(omitted["pcm"], windows::score(&[]));
+    assert!(omitted["listening_id"].is_null());
+    assert!(omitted["vocal_clashes"].is_null());
     let rejects = |mut changed: Value| {
         let evidence = receipt();
         let root = dir.path();

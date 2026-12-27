@@ -65,8 +65,19 @@ fn boundary(slot: &SlotSnapshot) -> Option<Boundary> {
     let mark = slot.mark?;
     let source = slot.source?;
     let origin = source.media_origin?;
-    if slot.state != SlotState::Playing || slot.gain <= 0.0 || mark.lane.frame == 0
-        || mark.lane.segment != source.segment || mark.lane.frame != source.lane_frame
+    if slot.state != SlotState::Playing
+        || slot.gain <= 0.0
+        || mark.lane.frame == 0
+        || mark.lane.segment != source.segment
+    {
+        return None;
+    }
+    let span = source.source_span?;
+    let offset = mark.lane.frame.checked_sub(source.lane_frame)?;
+    if offset > span.output_frames()
+        || span.position_at(offset) != Some(mark.position)
+        || span.render_revision() != source.render_revision
+        || span.mapping_revision() != source.mapping_revision
     {
         return None;
     }
@@ -162,6 +173,7 @@ pub(super) async fn capture(
         .prep(
             ResourcePrep::builder()
                 .worker(worker.clone())
+                .gapless_mode(GaplessMode::Disabled)
                 .block_on_underrun(true)
                 .warp(warp)
                 .build(),
@@ -183,7 +195,6 @@ async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value>
         .decoder(
             AudioDecoderConfig::builder()
                 .backend(DecoderBackend::Symphonia)
-                .gapless_mode(GaplessMode::Disabled)
                 .build(),
         )
         .store(memory_asset_store())
@@ -389,16 +400,30 @@ async fn drive(
 
 #[kithara::test]
 fn consumed_mark_uses_the_matching_source_clock() {
+    use std::num::NonZeroU64;
+
     use kithara::{
         render::{LaneFrame, bridge::SlotMark},
-        signal::{AudioChunkInfo, SegmentId, SessionFrame},
+        signal::{AudioChunkInfo, SegmentId, SessionFrame, SourceSpan},
     };
 
     let lane = LaneFrame {
         segment: SegmentId::FIRST,
         frame: 48_000,
     };
-    let mut slot = SlotSnapshot {
+    let offset = 137;
+    let start = 49_200 - 2 * offset;
+    let mut source = AudioChunkInfo {
+        segment: lane.segment,
+        lane_frame: lane.frame - offset,
+        frames: 512,
+        media_origin: Some(Duration::from_millis(25)),
+        ..AudioChunkInfo::default()
+    };
+    let span = SourceSpan::new(start, start + 1_024, source.spec.sample_rate, 512)
+        .expect("two source frames per lane frame");
+    source.source_span = Some(span);
+    let slot = SlotSnapshot {
         state: SlotState::Playing,
         gain: 1.0,
         mark: Some(SlotMark {
@@ -406,17 +431,51 @@ fn consumed_mark_uses_the_matching_source_clock() {
             lane,
             position: Duration::from_millis(1_025),
         }),
-        source: Some(AudioChunkInfo {
-            segment: lane.segment,
-            lane_frame: lane.frame,
-            media_origin: Some(Duration::from_millis(25)),
-            ..AudioChunkInfo::default()
-        }),
+        source: Some(source),
         ..SlotSnapshot::default()
     };
     let consumed = boundary(&slot).expect("matched mark");
     assert_eq!(consumed.session_frame, 72_000);
     assert_eq!(consumed.media_s, 1.0);
-    slot.source.as_mut().expect("source").segment = SegmentId::FIRST.next();
-    assert!(boundary(&slot).is_none());
+    let mut end = slot;
+    let mark = end.mark.as_mut().expect("mark");
+    mark.lane.frame = source.lane_frame + 512;
+    mark.position = span.position_at(512).expect("chunk end");
+    assert!(boundary(&end).is_some());
+    for invalid in [
+        AudioChunkInfo {
+            lane_frame: source.lane_frame + 1,
+            ..source
+        },
+        AudioChunkInfo {
+            lane_frame: lane.frame + 1,
+            ..source
+        },
+        AudioChunkInfo {
+            lane_frame: lane.frame - 513,
+            ..source
+        },
+        AudioChunkInfo {
+            segment: SegmentId::FIRST.next(),
+            ..source
+        },
+        AudioChunkInfo {
+            render_revision: 1,
+            ..source
+        },
+        AudioChunkInfo {
+            mapping_revision: NonZeroU64::new(1),
+            ..source
+        },
+        AudioChunkInfo {
+            source_span: None,
+            ..source
+        },
+    ] {
+        let mismatched = SlotSnapshot {
+            source: Some(invalid),
+            ..slot
+        };
+        assert!(boundary(&mismatched).is_none());
+    }
 }

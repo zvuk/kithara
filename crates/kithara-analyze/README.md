@@ -105,7 +105,7 @@ test without private inputs gives no commercial acceptance evidence.
 Run the registered analyzer target with the pinned model and decoder.
 
 ```sh
-just test run --flash=off --net-backend=none -p kithara-analyze --no-default-features --features beat-nn-full,symphonia --test pop_mixing_matrix --success-output immediate
+just test run --flash=off --net-backend=none --no-default-features --features beat-nn-full,symphonia --narrow='binary_id(=kithara-analyze::pop_mixing_matrix)' --success-output immediate
 ```
 
 For private runs, add `--profile stress -E 'test(=private_baseline)'`.
@@ -138,16 +138,18 @@ downbeat absolute p95 is absent or at least half a reference beat. Phase errors
 use nearest published markers without a fitted offset. Half and double
 tempo tags use a relative tolerance of two percent around each ratio.
 
-Both passes select Symphonia. The Host uses 120 BPM and a ten-second crossfade.
+Both passes select Symphonia with gapless trimming disabled. The Host uses
+120 BPM and a ten-second crossfade.
 The report records the queue advance reason and the consumed source marks
 relative to the media origin. It samples speed and overlap every 512 frames.
-Captured Master PCM
-uses 48 kHz stereo interleaved little-endian floats in `<pcm_sha256>.f32le`
-beside the report. Keep these files private.
+Captured Master PCM uses 48 kHz stereo interleaved little-endian floats in
+`<pcm_sha256>.f32le` beside the report. Keep these files private.
 
 Run `independent_receipts` with `KITHARA_POP_BASELINE` set to the baseline
 path and `KITHARA_POP_RECEIPTS` set to the path of a private JSON array.
 This writes a separate `.scored.json` report without a second render.
+Each scoring pass uses only the supplied receipts. For each omitted pair,
+it resets PCM to indeterminate and clears the listening ID and clash count.
 Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
 `capture_sha256` from the measured pair. Each element
 of `windows` contains `start_bar` and two signed PCM residual arrays
