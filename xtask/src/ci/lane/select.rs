@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    process::Command,
 };
 
 use anyhow::{Result, bail};
 use clap::{Args, ValueEnum};
-use kithara_devtools::Ctx;
+use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -212,9 +211,6 @@ fn is_asked_for(lane: &CiLaneConfig, name: &str, kind: &str, args: &LanesArgs) -
         return Ok(true);
     }
     args.changed_paths.as_deref().map_or(Ok(true), |changed| {
-        // A change confined to CI's own executor source is checked by the
-        // lanes that own it, so a lane reading none of it has nothing to
-        // say about it.
         Ok(
             !(lane.reads_no_orchestration
                 && orchestration_only(changed.iter().map(String::as_str)))
@@ -273,14 +269,6 @@ pub(crate) fn render(
 
     let (dependent, dependent_final) = dependent_waves(lanes, args, kind, &matrix)?;
 
-    // `--only` is a promise that every name this role owns lands somewhere. A
-    // name whose kind or operating system does not match falls out of the
-    // waves silently otherwise, and an empty selection would still exit 0 for
-    // a caller that asked for something specific.
-    //
-    // A name another role owns is that role's business, not an error here: the
-    // dispatcher hands one `--only` to every role it starts, and the three that
-    // do not own the lane have nothing to run rather than something to refuse.
     let landed: BTreeSet<&str> = matrix
         .iter()
         .map(|entry| entry.lane.as_str())
@@ -322,32 +310,6 @@ fn dependent_waves(
     kind: &str,
     matrix: &[Entry],
 ) -> Result<(Vec<Dependent>, Vec<Dependent>)> {
-    // A lane with `needs` never earns its own place through `--role`/`--kind`
-    // or `--only`: it rides in only once a lane it reads from already made the
-    // matrix above. So asking for one producer brings its consumer with
-    // it, and asking for an unrelated lane does not. That need-presence test is
-    // necessary but not enough: by kind (empty `--only`), the consumer
-    // still has to answer for this fleet's kind the same way a matrix lane
-    // would, or a producer this fleet never runs would drag in a consumer it
-    // never asked for either. By name (`--only` naming the producer), the
-    // consumer's own membership does not gate it, because that is the whole
-    // point of asking for one lane by name. An empty membership still
-    // excludes the consumer from that fleet.
-    // A consumer that reads another consumer lands in the second wave: the
-    // producer's artifact does not exist until that lane has run, and two jobs
-    // of one matrix run side by side. The fan-out orders exactly two dependent
-    // stages (`run.yml`), so a lane whose needs chain reaches a third wave is
-    // refused here rather than rendered into a job that races its producer.
-    // `download` names the artifacts of every producer in the selection the
-    // lane reads, whichever wave that producer landed in.
-    //
-    // Which lane reads which is settled first - the fixed point of consumers
-    // reachable from the matrix - and only then is each reachable consumer
-    // landed, once every producer it reads has landed. Landing a lane the
-    // moment any one of its needs is present would hand the waves to the
-    // order the names sort in: a reader that sorts before one of its
-    // producers would land early, run beside that producer, and download a
-    // report that does not exist yet.
     let mut landed: BTreeMap<&str, usize> = matrix
         .iter()
         .map(|entry| (entry.lane.as_str(), 0_usize))
@@ -502,8 +464,8 @@ fn field(selection: &Selection, field: Option<Field>) -> Result<String> {
     })
 }
 
-fn changed_paths(root: &Path, base: &str) -> Option<Vec<String>> {
-    let paths = Command::new("git")
+fn changed_paths(root: &Path, tools: &ToolsConfig, base: &str) -> Option<Vec<String>> {
+    let paths = kithara_devtools::common::git::command(root, tools)
         .current_dir(root)
         .args([
             "diff",
@@ -542,7 +504,7 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
     args.changed_paths = args
         .base
         .as_deref()
-        .and_then(|base| changed_paths(&ctx.root, base));
+        .and_then(|base| changed_paths(&ctx.root, &ctx.config.tools, base));
     if !args.only.is_empty() && args.profile != Profile::Split {
         args.only = super::gitlab::manual_lanes(&ext.ci, args.fleet, &args.only.join(" "))?
             .into_iter()
@@ -651,8 +613,6 @@ mod tests {
                 "xtask/src/ci/build_cache.rs",
                 "crates/kithara-broadcast/src/lib.rs",
             ][..],
-            // xtask source outside the executor is shared with the commands
-            // that produce a product verdict.
             &["xtask/src/consts.rs"][..],
             &["xtask/src/affected/attribution.rs"][..],
             &[][..],
@@ -664,8 +624,6 @@ mod tests {
             );
         }
 
-        // A full kind, a name and an unreadable diff all answer before the
-        // narrowing, so none of them can lose the lane.
         let orchestration = vec!["xtask/src/ci/build_cache.rs".to_owned()];
         let mut full = args("gate", PipelineKind::Main, &[]);
         full.changed_paths = Some(orchestration.clone());
@@ -893,7 +851,6 @@ mod tests {
         );
     }
 
-    // Asking for one lane must bring what reads its artifact, and nothing else.
     #[test]
     fn selecting_one_lane_brings_only_its_own_dependents() {
         let mut catalog = catalog();
@@ -949,10 +906,6 @@ mod tests {
         assert!(selection.dependent_final.is_empty());
     }
 
-    // A consumer that reads another consumer's artifact must run after it:
-    // the two would otherwise start side by side and the reader would find
-    // nothing to download. The second wave also reads every landed producer
-    // it names, whichever wave each landed in.
     #[test]
     fn a_consumer_that_reads_a_consumer_runs_in_the_second_wave() {
         let mut lanes = BTreeMap::from([
@@ -1038,9 +991,6 @@ mod tests {
         );
     }
 
-    // The waves follow the reads, not the order the names sort in. A reader
-    // that sorts before one of its producers still lands after it, and still
-    // downloads that producer's artifact.
     #[test]
     fn a_reader_that_sorts_before_its_producer_still_lands_after_it() {
         let mut lanes = BTreeMap::from([
@@ -1091,9 +1041,6 @@ mod tests {
         );
     }
 
-    // The depth refusal follows the reads too: a lane that reaches a third
-    // wave is refused even when it sorts before its wave-2 producer and also
-    // reads a lane the matrix runs.
     #[test]
     fn a_third_wave_lane_sorting_before_its_producers_is_still_refused() {
         let lanes = BTreeMap::from([
@@ -1186,9 +1133,6 @@ mod tests {
 
     #[test]
     fn an_only_this_role_owns_that_this_fleet_cannot_reach_is_refused_rather_than_empty() {
-        // A name bypasses its lane's kinds, so what is left to refuse is the
-        // machine: asking this fleet for a macOS lane must fail rather than
-        // return an empty selection a caller reads as success.
         let mut lanes = catalog();
         let mut elsewhere = lane("deep", &["nightly"], &[]);
         elsewhere.os = vec!["macos".to_owned()];
@@ -1207,9 +1151,6 @@ mod tests {
 
     #[test]
     fn an_only_another_role_owns_renders_empty_instead_of_refusing() {
-        // The dispatcher hands one `--only` to every role it starts. Refusing
-        // here would turn every request for one lane into three red jobs beside
-        // the one that ran it.
         let selection = render(
             &catalog(),
             &args("gate", PipelineKind::Nightly, &["deep-miri"]),
@@ -1243,10 +1184,6 @@ mod tests {
 
     #[test]
     fn a_dependent_whose_own_kind_excludes_the_request_does_not_ride_in_on_its_need_alone() {
-        // `deep-weekly-report` reads `deep-stress`, which nightly selects, but
-        // its own kinds only name `weekly`. The need-presence test alone
-        // would wave it through; membership must still gate it because
-        // `--only` was not used to name it directly.
         let lanes = BTreeMap::from([
             ("deep-stress".to_owned(), lane("deep", &["nightly"], &[])),
             (
@@ -1280,8 +1217,6 @@ mod tests {
         );
     }
 
-    // The two fleets buy different amounts of CI. Where a lane says so, the
-    // fleet asking is the one answered.
     #[test]
     fn the_github_fleet_reads_its_own_membership_where_a_lane_declares_one() {
         let mut lanes = catalog();
@@ -1649,8 +1584,11 @@ mod tests {
     #[test]
     fn an_unknown_comparison_selects_path_gated_lanes() -> Result<()> {
         let root = crate::testing::workspace::root();
-        assert!(changed_paths(&root, "HEAD").is_some());
-        assert_eq!(changed_paths(&root, "refs/kithara/missing"), None);
+        assert!(changed_paths(&root, &ToolsConfig::default(), "HEAD").is_some());
+        assert_eq!(
+            changed_paths(&root, &ToolsConfig::default(), "refs/kithara/missing"),
+            None
+        );
 
         let lanes = path_gated_catalog();
         for (fleet, kind) in [

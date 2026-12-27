@@ -30,14 +30,14 @@ use crate::{
 struct Snapshot;
 
 impl Snapshot {
-    const SCHEMA: &str = "kithara-target-snapshot-v7";
-    const PREFIX: &str = "target-snapshots";
     /// Local provenance, established only by restore or successful publication.
     const MARKER: &str = ".kithara-target-snapshot";
+    const PREFIX: &str = "target-snapshots";
     /// Archive stamps stay pending until extraction succeeds.
     const PROVENANCE: &str = "snapshot-sources.pending.tsv";
     /// A target stays untrusted until restore clears this marker.
     const RESTORING: &str = ".kithara-target-snapshot.restoring";
+    const SCHEMA: &str = "kithara-target-snapshot-v7";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -51,15 +51,15 @@ impl Snapshot {
 struct Sources;
 
 impl Sources {
-    const SCHEMA: &str = "kithara-source-snapshot-v3";
-    const PREFIX: &str = "source-snapshots";
+    const GIT_PATHS: [&str; 2] = ["git/db", "git/checkouts"];
+    /// Cargo download and garbage-collection operations take this lock exclusively.
+    const LOCK: &str = ".package-cache";
     /// Records which layer a `CARGO_HOME` already carries, so a job that
     /// already has it neither downloads it again nor unpacks over a live one.
     const MARKER: &str = ".kithara-source-snapshot";
-    /// Cargo download and garbage-collection operations take this lock exclusively.
-    const LOCK: &str = ".package-cache";
+    const PREFIX: &str = "source-snapshots";
     const REGISTRY_PATHS: [&str; 3] = ["registry/cache", "registry/index", "registry/src"];
-    const GIT_PATHS: [&str; 2] = ["git/db", "git/checkouts"];
+    const SCHEMA: &str = "kithara-source-snapshot-v3";
 
     fn object(fingerprint: &str, checksum: &str) -> String {
         format!("{}/{fingerprint}/{checksum}.tar", Self::PREFIX)
@@ -916,9 +916,7 @@ struct ListedObject {
 }
 
 struct Client {
-    // Cargo fingerprints retain registry source paths under CARGO_HOME. The
-    // so snapshot has to follow the same trust-scoped bucket as that
-    // home or every restored dependency is immediately stale.
+    /// The bucket must match the trust scope of `CARGO_HOME`.
     bucket: String,
     endpoint: String,
     environment: BTreeMap<String, String>,
@@ -929,25 +927,6 @@ struct Client {
 impl Client {
     /// The exit status `rc` gives an object that does not exist.
     const NOT_FOUND: i32 = 5;
-
-    fn load(program: &Path) -> Result<Self> {
-        let environment = current_client_environment()?;
-        let endpoint = environment
-            .get("SCCACHE_ENDPOINT")
-            .cloned()
-            .context("cache environment has no endpoint")?;
-        let bucket = environment
-            .get("SCCACHE_BUCKET")
-            .cloned()
-            .context("cache environment has no bucket")?;
-        Ok(Self {
-            bucket,
-            endpoint,
-            environment,
-            program: program.to_owned(),
-            configuration: tempfile::tempdir().context("create snapshot client configuration")?,
-        })
-    }
 
     fn command(&self) -> Result<Command> {
         let key = self
@@ -974,6 +953,22 @@ impl Client {
             .context("configure snapshot storage client")?;
         require_success(&output, "configure snapshot storage client")?;
         Ok(command())
+    }
+
+    fn copy(&self, source: &Path, object: &str) -> Result<()> {
+        let mut command = self.command()?;
+        run_command(
+            command.arg("put").arg(source).arg(self.remote(object)),
+            "upload snapshot",
+        )
+    }
+
+    fn copy_from(&self, object: &str, destination: &Path) -> Result<()> {
+        let mut command = self.command()?;
+        run_command(
+            command.arg("get").arg(self.remote(object)).arg(destination),
+            "download snapshot",
+        )
     }
 
     /// Only an object that is not there reads as absent. A lookup the store
@@ -1012,20 +1007,23 @@ impl Client {
         Ok(objects.pop())
     }
 
-    fn copy(&self, source: &Path, object: &str) -> Result<()> {
-        let mut command = self.command()?;
-        run_command(
-            command.arg("put").arg(source).arg(self.remote(object)),
-            "upload snapshot",
-        )
-    }
-
-    fn copy_from(&self, object: &str, destination: &Path) -> Result<()> {
-        let mut command = self.command()?;
-        run_command(
-            command.arg("get").arg(self.remote(object)).arg(destination),
-            "download snapshot",
-        )
+    fn load(program: &Path) -> Result<Self> {
+        let environment = current_client_environment()?;
+        let endpoint = environment
+            .get("SCCACHE_ENDPOINT")
+            .cloned()
+            .context("cache environment has no endpoint")?;
+        let bucket = environment
+            .get("SCCACHE_BUCKET")
+            .cloned()
+            .context("cache environment has no bucket")?;
+        Ok(Self {
+            bucket,
+            endpoint,
+            environment,
+            program: program.to_owned(),
+            configuration: tempfile::tempdir().context("create snapshot client configuration")?,
+        })
     }
 
     /// Addresses an object in this job's own bucket, the only one its
@@ -1589,7 +1587,7 @@ esac
             ][..],
         ] {
             run_command(
-                Command::new("git")
+                kithara_devtools::common::git::workspace_command()?
                     .arg("-C")
                     .arg(&dependency)
                     .args(arguments),

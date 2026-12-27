@@ -4,6 +4,10 @@ mod git;
 mod process;
 
 pub use git::{GitHome, isolated_git_home};
-pub use process::{ExecutableLayout, executable_layout, library_path, profile_dir, rustc};
+pub use process::{
+    CargoLayout, ExecutableLayout, executable_layout, library_path, profile_dir, rustc,
+};
 
 pub mod sysroot;
+
+pub use crate::{build_cache, build_dir};

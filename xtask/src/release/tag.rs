@@ -79,10 +79,7 @@ pub(super) fn ensure(
                 }
             }
             let parents = git(root, &["rev-list", "--parents", "-n", "1", &commit])?;
-            let manifest = output(
-                command(root).args(["show", &format!("{commit}:{}", cfg.manifest)]),
-                None,
-            )?;
+            let manifest = read_manifest(root, &commit, &cfg.manifest)?;
             let matched = stamp_matches(&parents, &manifest, source, version, &checksum);
             match existing_tag(&tag, matched, registered)? {
                 Existing::Reuse => {
@@ -164,6 +161,13 @@ fn retract(
     git(root, &["update-ref", "-d", &format!("refs/tags/{tag}")]).map(drop)
 }
 
+fn read_manifest(root: &Path, revision: &str, path: &str) -> Result<String> {
+    output(
+        command(root)?.args(["show", &format!("{revision}:{path}")]),
+        None,
+    )
+}
+
 /// Builds the tagged commit from git objects so the shared checkout stays intact.
 fn stamp(
     cfg: &ReleaseConfig,
@@ -173,18 +177,18 @@ fn stamp(
     version: &str,
     checksum: &str,
 ) -> Result<String> {
-    let manifest = output(
-        command(root).args(["show", &format!("{source}:{}", cfg.manifest)]),
-        None,
-    )?;
+    let manifest = read_manifest(root, source, &cfg.manifest)?;
     let manifest = stamp_manifest(&manifest, version, checksum)?;
     let changelog = changelog::render(root, &cfg.changelog, tools, source, Some(version))?;
 
     let index = tempfile::tempdir().context("creating a scratch index directory")?;
     let index = index.path().join("index");
     let indexed = |args: &[&str]| {
-        output(command(root).env("GIT_INDEX_FILE", &index).args(args), None)
-            .map(|text| text.trim().to_string())
+        output(
+            command(root)?.env("GIT_INDEX_FILE", &index).args(args),
+            None,
+        )
+        .map(|text| text.trim().to_string())
     };
     indexed(&["read-tree", source])?;
     for (path, text) in [
@@ -192,7 +196,7 @@ fn stamp(
         (&cfg.changelog.output, &changelog),
     ] {
         let blob = output(
-            command(root).args(["hash-object", "-w", "--stdin"]),
+            command(root)?.args(["hash-object", "-w", "--stdin"]),
             Some(text.as_bytes()),
         )?;
         indexed(&[
@@ -204,7 +208,7 @@ fn stamp(
     }
     let tree = indexed(&["write-tree"])?;
     let commit = output(
-        committer(root).args([
+        committer(root)?.args([
             "commit-tree",
             &tree,
             "-p",

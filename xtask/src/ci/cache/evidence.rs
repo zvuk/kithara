@@ -32,13 +32,13 @@ pub(super) fn record(phase: &str) -> Result<()> {
     let tools = ToolsConfig::load(&root)?;
     let process = Process::new(&root, std::collections::BTreeMap::new());
     let primary = crate::ci::kache::statistics(&process, &tools);
-    let fallback = process.capture_bounded(
+    let sccache_stats = process.capture_bounded(
         tools.program("sccache"),
         &["--show-stats"],
         "sccache statistics",
         cache_report::INPUT_LIMIT,
     );
-    retain(&process, &tools, &primary, &fallback, None, phase)
+    retain(&process, &tools, &primary, &sccache_stats, None, phase)
 }
 
 /// Retain only typed observations before the caller stops its cache daemon.
@@ -46,7 +46,7 @@ pub(in crate::ci) fn retain(
     process: &Process,
     tools: &ToolsConfig,
     primary: &Result<String>,
-    fallback: &Result<String>,
+    sccache_stats: &Result<String>,
     summary_markdown: Option<&str>,
     lane: &str,
 ) -> Result<()> {
@@ -68,11 +68,14 @@ pub(in crate::ci) fn retain(
         parsed(primary),
         parsed(&full),
         parsed(&explain),
-        fallback.as_ref().ok().map(String::as_str),
+        sccache_stats.as_ref().ok().map(String::as_str),
     );
     let revision = process
         .capture_bounded(
-            tools.program("git"),
+            crate::ci::process::path_text(&kithara_devtools::common::git::program(
+                process.root(),
+                tools,
+            ))?,
             &["rev-parse", "HEAD"],
             "cache evidence revision",
             64,
