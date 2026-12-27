@@ -135,8 +135,12 @@ impl Consumer {
 
     fn hold(&self) -> Result<[lease::Lease; 2]> {
         let held = [
-            lease::hold(&self.slot).context("lease consumer Cargo slot")?,
-            lease::hold(&self.derived).context("lease consumer DerivedData")?,
+            xtask::lease::PROTOCOL
+                .hold(&self.slot)
+                .context("lease consumer Cargo slot")?,
+            xtask::lease::PROTOCOL
+                .hold(&self.derived)
+                .context("lease consumer DerivedData")?,
         ];
         ensure!(
             self.slot.join("ios-measured/rust.tar.zst").is_file(),
@@ -507,8 +511,18 @@ mod tests {
         fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
         assert!(holder.0.wait().unwrap().success());
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
-        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.derived)
+                .unwrap()
+                .is_none()
+        );
         drop((lane, slot));
         build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
         assert!(!consumer.slot.exists());
@@ -540,46 +554,43 @@ mod tests {
         }
     }
 
-    fn recording(root: &Path) -> Recording {
-        Recording::default()
-            .with_env("KITHARA_CI_PHASE", "consume")
-            .with_env(
-                "CI_BUILDS_DIR",
-                &root.join("workspaces/gitlab").display().to_string(),
-            )
-            .with_env("CI_PROJECT_PATH", "group/project")
-            .with_env("CI_PIPELINE_ID", "99")
-            .with_env("CI_JOB_ID", "29")
-            .with_env(
-                "GIT_CLONE_PATH",
-                &root
-                    .join("workspaces/gitlab/group/project/99/apple-ios-test/28")
-                    .display()
-                    .to_string(),
-            )
-            .with_env(
-                "CARGO_TARGET_DIR",
-                &root
-                    .join("workspaces/gitlab/group/project/99/apple-ios-test/28/../.project.target")
-                    .display()
-                    .to_string(),
-            )
-            .with_env("CI_JOB_STARTED_AT", "2026-12-13T00:00:00Z")
-            .with_env("CI_JOB_TIMEOUT", "999999999")
+    fn recording(root: &Path) -> Process {
+        let builds = root.join("workspaces/gitlab");
+        let checkout = builds.join("group/project/99/apple-ios-test/28");
+        let target = checkout.join("../.project.target");
+        let mut process = Process::recording(root, Recording::default());
+        process.envs([
+            ("KITHARA_CI_PHASE".into(), "consume".into()),
+            ("CI_BUILDS_DIR".into(), builds.display().to_string().into()),
+            ("CI_PROJECT_PATH".into(), "group/project".into()),
+            ("CI_PIPELINE_ID".into(), "99".into()),
+            ("CI_JOB_ID".into(), "29".into()),
+            (
+                "GIT_CLONE_PATH".into(),
+                checkout.display().to_string().into(),
+            ),
+            (
+                "CARGO_TARGET_DIR".into(),
+                target.display().to_string().into(),
+            ),
+            ("CI_JOB_STARTED_AT".into(), "2026-12-13T00:00:00Z".into()),
+            ("CI_JOB_TIMEOUT".into(), "999999999".into()),
+        ]);
+        process
     }
 
     #[test]
     fn a_published_handoff_resolves_after_peer_reclaim_in_the_queue_gap() {
         let root = tempfile::tempdir().unwrap();
         let consumer = fixture_consumer(root.path()).unwrap();
-        let producer = lease::hold(&consumer.slot).unwrap();
+        let producer = xtask::lease::PROTOCOL.hold(&consumer.slot).unwrap();
         build_cache::retain_ios_build(&consumer.slot).unwrap();
         drop(producer);
 
         build_cache::reclaim_at_least(&[consumer.slot.parent().unwrap().to_path_buf()], u64::MAX)
             .unwrap();
 
-        let process = Process::recording(root.path(), recording(root.path()));
+        let process = recording(root.path());
         let admitted = Consumer::read(&fixture(), &process).unwrap().unwrap();
         assert_eq!(admitted.slot, consumer.slot);
         let _holds = admitted.hold().unwrap();
@@ -590,20 +601,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let consumer = fixture_consumer(root.path()).unwrap();
         let config = fixture();
-        let process = Process::recording(root.path(), recording(root.path()));
+        let process = recording(root.path());
         assert_eq!(
             Consumer::read(&config, &process).unwrap().unwrap().slot,
             consumer.slot
         );
-        let producer = Process::recording(
-            root.path(),
-            recording(root.path()).with_env("KITHARA_CI_PHASE", "produce"),
-        );
+        let mut producer = recording(root.path());
+        producer.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
         assert!(Consumer::read(&config, &producer).unwrap().is_none());
-        let outside = Process::recording(
-            root.path(),
-            recording(root.path()).with_env("CARGO_TARGET_DIR", "/unrelated"),
-        );
+        let mut outside = recording(root.path());
+        outside.envs([("CARGO_TARGET_DIR".into(), "/unrelated".into())]);
         assert!(Consumer::read(&config, &outside).is_err());
         let local = Process::recording(root.path(), Recording::default());
         assert!(Consumer::read(&config, &local).unwrap().is_none());
@@ -612,10 +619,8 @@ mod tests {
                 .path()
                 .join(format!("workspaces/gitlab/group/project/99/{suite}/28"));
             fs::create_dir_all(&checkout).unwrap();
-            let native = Process::recording(
-                root.path(),
-                recording(root.path()).with_env("GIT_CLONE_PATH", checkout.to_str().unwrap()),
-            );
+            let mut native = recording(root.path());
+            native.envs([("GIT_CLONE_PATH".into(), checkout.to_str().unwrap().into())]);
             assert!(
                 Consumer::read(&config, &native).unwrap().is_none(),
                 "a native consume job must not take the iOS DerivedData handoff"
@@ -634,8 +639,8 @@ mod tests {
         let consumer = fixture_consumer(root.path()).unwrap();
         fs::remove_dir_all(&consumer.derived).unwrap();
         assert!(consumer.hold().is_err());
-        assert!(!consumer.slot.join(lease::HEARTBEAT).exists());
-        assert!(!consumer.derived.join(lease::HEARTBEAT).exists());
+        assert!(!consumer.slot.join(xtask::lease::HEARTBEAT).exists());
+        assert!(!consumer.derived.join(xtask::lease::HEARTBEAT).exists());
     }
 
     #[test]
@@ -653,8 +658,18 @@ mod tests {
         });
         let mut holder = start_holder(root.path(), &api).unwrap();
         answer.join().unwrap();
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
-        assert!(lease::evict(&consumer.derived).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.derived)
+                .unwrap()
+                .is_none()
+        );
         fs::create_dir_all(consumer.admitted.parent().unwrap()).unwrap();
         fs::write(&consumer.admitted, b"pid=lane\n").unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
@@ -665,12 +680,14 @@ mod tests {
     fn revoked_job_tokens_release_ownership_and_the_request_sends_the_job_token() {
         for status in [401, 403] {
             let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let process = Process::recording(
-                Path::new("/tmp"),
-                Recording::default()
-                    .with_env("CI_API_V4_URL", &format!("http://{}", server.server_addr()))
-                    .with_env("CI_JOB_TOKEN", "test-token"),
-            );
+            let mut process = Process::recording(Path::new("/tmp"), Recording::default());
+            process.envs([
+                (
+                    "CI_API_V4_URL".into(),
+                    format!("http://{}", server.server_addr()).into(),
+                ),
+                ("CI_JOB_TOKEN".into(), "test-token".into()),
+            ]);
             let owner = JobOwner::new(&process, 29).unwrap();
             let answer = thread::spawn(move || {
                 let request = server.recv().unwrap();
@@ -712,8 +729,8 @@ mod tests {
         .unwrap();
         wait_for(|| holder.0.try_wait().unwrap().is_some());
         for directory in [&consumer.slot, &consumer.derived] {
-            assert!(lease::evict(directory).unwrap().is_some());
-            assert!(!directory.join(lease::HEARTBEAT).exists());
+            assert!(xtask::lease::PROTOCOL.evict(directory).unwrap().is_some());
+            assert!(!directory.join(xtask::lease::HEARTBEAT).exists());
         }
     }
 
@@ -729,10 +746,8 @@ mod tests {
         fs::create_dir(&other).unwrap();
         std::os::unix::fs::symlink(other, &consumer.alias).unwrap();
         assert!(!consumer.transferred().unwrap());
-        let process = Process::recording(
-            root.path(),
-            recording(root.path()).with_env("CI_JOB_TIMEOUT", "1"),
-        );
+        let mut process = recording(root.path());
+        process.envs([("CI_JOB_TIMEOUT".into(), "1".into())]);
         assert!(deadline(&process).is_err());
     }
 
@@ -742,12 +757,17 @@ mod tests {
         let consumer = fixture_consumer(root.path()).unwrap();
         let mut config = fixture();
         config.host.host_root = root.path().to_path_buf();
-        let process = Process::recording(root.path(), recording(root.path()));
+        let process = recording(root.path());
         let mut command = Command::new("sh");
         command.args(["-c", "printf 1; exec sleep 30"]);
         let owner = protect(&config, &process, &mut command).unwrap().unwrap();
         let pid = owner.child.as_ref().unwrap().id();
-        assert!(lease::evict(&consumer.slot).unwrap().is_none());
+        assert!(
+            xtask::lease::PROTOCOL
+                .evict(&consumer.slot)
+                .unwrap()
+                .is_none()
+        );
         drop(owner);
         assert_eq!(
             nix::sys::wait::waitpid(
@@ -757,8 +777,8 @@ mod tests {
             Err(nix::errno::Errno::ECHILD)
         );
         for directory in [&consumer.slot, &consumer.derived] {
-            assert!(lease::evict(directory).unwrap().is_some());
-            assert!(!directory.join(lease::HEARTBEAT).exists());
+            assert!(xtask::lease::PROTOCOL.evict(directory).unwrap().is_some());
+            assert!(!directory.join(xtask::lease::HEARTBEAT).exists());
         }
     }
 }

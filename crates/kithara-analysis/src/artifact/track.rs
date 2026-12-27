@@ -8,7 +8,7 @@ use kithara_signal::FrameCoverage;
 use rangemap::RangeSet;
 use tracing::debug;
 
-use super::{fingerprint::AnalysisFingerprint, snapshot::BeatSnapshot};
+use super::{fingerprint::AnalysisFingerprint, local::LocalPeakRms, snapshot::BeatSnapshot};
 use crate::{ActiveBounds, EnergyMap, LoudnessSummary, Waveform, WeightedLoudness};
 
 /// Opaque identity the caller opens a pass with, echoed on every snapshot and
@@ -58,6 +58,7 @@ pub struct TrackAnalysis {
     energy: Option<EnergyMap>,
     loudness: Option<LoudnessSummary>,
     weighted_loudness: Option<WeightedLoudness>,
+    local_peak_rms: Option<LocalPeakRms>,
     active_bounds: Option<ActiveBounds>,
     #[builder(default)]
     coverage: RangeSet<u64>,
@@ -115,8 +116,13 @@ impl TrackAnalysis {
     /// Whether the whole known extent sits in one covered run.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.extent
-            .is_some_and(|extent| self.coverage.covers(&(0..extent)))
+        self.extent.is_some_and(|extent| {
+            self.coverage.covers(&(0..extent))
+                && self
+                    .weighted_loudness
+                    .as_ref()
+                    .is_none_or(|weighted| weighted.covered_frames() >= extent)
+        })
     }
 
     /// Whether the pass ran out of positions the source can deliver. A gap
@@ -133,6 +139,12 @@ impl TrackAnalysis {
     #[must_use]
     pub const fn key(&self) -> Option<KeyEstimate> {
         self.key
+    }
+
+    /// Unweighted local peak and RMS blocks on the processed clock.
+    #[must_use]
+    pub const fn local_peak_rms(&self) -> Option<&LocalPeakRms> {
+        self.local_peak_rms.as_ref()
     }
 
     #[must_use]

@@ -56,6 +56,6 @@ pub(super) fn receiver(samples: &[f32]) -> (PacketRing, DfdTail) {
     let frame = u64::try_from(HEAD).expect("head offset");
     let packet = chunk(spec, SegmentId::FIRST, 0, frame, samples);
     ring.push(PcmPacket::Chunk(Box::new(packet)));
-    let tail = DfdTail::new(ring.receiver.take().expect("ready receiver"), HEAD);
+    let tail = DfdTail::new(ring.receiver.take().expect("ready receiver"));
     (ring, tail)
 }

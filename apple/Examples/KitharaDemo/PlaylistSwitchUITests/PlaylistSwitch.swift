@@ -2,19 +2,25 @@ import XCTest
 
 @MainActor
 final class PlaylistSwitch: XCTestCase {
+    private static let secondTitle = "Underground Techno & Electro"
     private static let launchTimeout: TimeInterval = 10
     private static let uiTimeout: TimeInterval = 5
 
     func testSwitchingCatalogWithoutEditsAsksNothing() {
         let app = launchPlayer()
-        chooseSecondMix(in: app)
+        choose("second", title: Self.secondTitle, in: app)
         assertSecondMix(in: app)
+
+        choose("first", title: "First Mix", in: app)
+        waitUntilTitle(selector(in: app), equals: "First Mix")
+        assertQueue(in: app, contains: "First Track", excludes: "Second Track")
+        XCTAssertFalse(app.buttons["Discard edits"].exists)
     }
 
     func testSwitchingCatalogDiscardsManualEdits() {
         let app = launchPlayer()
         removeSharedTrack(in: app)
-        chooseSecondMix(in: app)
+        choose("second", title: Self.secondTitle, in: app)
         let discard = app.buttons["Discard edits"]
         XCTAssertTrue(discard.waitForExistence(timeout: Self.uiTimeout))
         discard.tap()
@@ -25,7 +31,7 @@ final class PlaylistSwitch: XCTestCase {
     func testCancellingSwitchKeepsManualEdits() {
         let app = launchPlayer()
         removeSharedTrack(in: app)
-        chooseSecondMix(in: app)
+        choose("second", title: Self.secondTitle, in: app)
         let discard = app.buttons["Discard edits"]
         XCTAssertTrue(discard.waitForExistence(timeout: Self.uiTimeout))
         let cancel = app.buttons["Cancel"]
@@ -55,10 +61,10 @@ final class PlaylistSwitch: XCTestCase {
         app.descendants(matching: .any).matching(identifier: "playlistSelector").firstMatch
     }
 
-    private func chooseSecondMix(in app: XCUIApplication) {
+    private func choose(_ id: String, title: String, in app: XCUIApplication) {
         selector(in: app).tap()
         let option = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier == %@ OR label == %@", "playlistOption_second", "Second Mix")
+            NSPredicate(format: "identifier == %@ OR label == %@", "playlistOption_\(id)", title)
         ).firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: Self.uiTimeout))
         option.tap()
@@ -74,15 +80,19 @@ final class PlaylistSwitch: XCTestCase {
     }
 
     private func assertSecondMix(in app: XCUIApplication) {
-        waitUntilTitle(selector(in: app), equals: "Second Mix")
+        waitUntilTitle(selector(in: app), equals: Self.secondTitle)
         waitUntilTitle(app.staticTexts["currentTrackName"], equals: "Shared Track")
         XCTAssertFalse(app.buttons["Discard edits"].exists)
         XCTAssertTrue(app.buttons["Remove Shared Track"].waitForExistence(timeout: Self.uiTimeout))
         XCTAssertTrue(app.buttons["nextTrackButton"].isEnabled)
-        let second = app.buttons["Remove Second Track"]
-        if !second.exists { app.scrollViews.firstMatch.swipeUp() }
-        XCTAssertTrue(second.waitForExistence(timeout: Self.uiTimeout))
-        XCTAssertFalse(app.buttons["Remove First Track"].exists)
+        assertQueue(in: app, contains: "Second Track", excludes: "First Track")
+    }
+
+    private func assertQueue(in app: XCUIApplication, contains expected: String, excludes previous: String) {
+        let row = app.buttons["Remove \(expected)"]
+        if !row.exists { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: Self.uiTimeout))
+        XCTAssertFalse(app.buttons["Remove \(previous)"].exists)
     }
 
     private func waitUntilGone(_ element: XCUIElement) {

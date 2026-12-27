@@ -4,13 +4,21 @@ use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{
-    filter::{Biquad, Coefficients, Hertz, Type},
+    PreparedStorage,
+    filter::{Biquad, Coefficients, Hertz, Type, TypedFilter},
+    pcm::Store,
     routes::biquad_window,
 };
+use kithara_sample::Sample;
 use num_traits::ToPrimitive;
 
-const PLANES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
-const SECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+use self::consts::{PLANES, SECTIONS};
+
+mod consts {
+    use std::num::NonZeroUsize;
+    pub(super) const PLANES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
+    pub(super) const SECTIONS: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
+}
 
 fn design(plane: usize) -> Coefficients<f64> {
     let (kind, cutoff) = [
@@ -247,9 +255,73 @@ fn bench_windows(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_typed(c: &mut Criterion) {
+    let mut group = c.benchmark_group("biquad_planes_typed");
+    for frames in [128, 512, 4096] {
+        let block = NonZeroUsize::new(frames).expect("nonzero block");
+        let coefficients = design(0);
+        let build = || TypedFilter::<f32>::new(PLANES, block, coefficients).expect("stable filter");
+        let (mut typed, mut partitioned) = (build(), build());
+        let mut raw = Biquad::new(PLANES, NonZeroUsize::MIN).expect("single section");
+        raw.retune(0, coefficients).expect("valid design");
+        let tone = plane_tone(frames);
+        let samples: Vec<_> = tone
+            .iter()
+            .map(|&x| Sample::<f32>::new(x).expect("finite tone"))
+            .collect();
+        let template = vec![samples; PLANES.get()];
+        let raw_template = vec![tone; PLANES.get()];
+        let (mut actual, mut expected) = (template.clone(), template.clone());
+        let run = |filter: &mut TypedFilter<f32>, planes: &mut [Vec<Sample<f32>>], range| {
+            filter
+                .process(planes, range, Store::Checked)
+                .expect("prepared planes");
+        };
+        run(&mut typed, &mut actual, 0..frames);
+        for start in (0..frames).step_by(31) {
+            let end = (start + 31).min(frames);
+            run(&mut partitioned, &mut expected, start..end);
+        }
+        assert_eq!(actual, expected);
+        let mut raw_output = raw_template.clone();
+        raw.process(&mut raw_output, 0..frames)
+            .expect("prepared planes");
+        for (sample, reference) in actual.iter().flatten().zip(raw_output.iter().flatten()) {
+            assert!((sample.get() - reference).abs() < 0.003);
+        }
+        let bytes = typed.storage_bytes();
+        let elements = u64::try_from(frames * PLANES.get()).expect("bounded block");
+        group.throughput(Throughput::Elements(elements));
+        let id = BenchmarkId::new(format!("checked_bytes_{bytes}"), frames);
+        group.bench_function(id, |b| {
+            b.iter_batched_ref(
+                || template.clone(),
+                |planes| {
+                    typed.reset();
+                    run(&mut typed, std::hint::black_box(planes), 0..frames);
+                },
+                BatchSize::SmallInput,
+            );
+        });
+        group.bench_function(BenchmarkId::new("raw_float", frames), |b| {
+            b.iter_batched_ref(
+                || raw_template.clone(),
+                |planes| {
+                    raw.reset();
+                    raw.process(std::hint::black_box(planes), 0..frames)
+                        .expect("prepared planes");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     bench_planes(c);
     bench_windows(c);
+    bench_typed(c);
 }
 
 metabench::main!(

@@ -1,6 +1,7 @@
 use num_traits::AsPrimitive;
 
-use super::InterpError;
+use super::{InterpError, Interpolation};
+use crate::stateful::{StatefulError, StatefulSample, channel_window_len, validate_fraction};
 
 /// Interpolates the common channel prefix of two frames into `output` and
 /// returns its length, leaving the output tail untouched.
@@ -18,7 +19,7 @@ pub fn interpolate_frame(
 ) -> usize {
     let channels = current.len().min(next.len()).min(output.len());
     if fraction == 0.0 {
-        for (sample, &current) in output.iter_mut().zip(current).take(channels) {
+        for (sample, &current) in output.iter_mut().take(channels).zip(current) {
             *sample = current;
         }
     } else {
@@ -57,15 +58,11 @@ pub fn weighted_frames(
     let output = output
         .get_mut(..channels)
         .ok_or(InterpError::InvalidShape)?;
-    let window_len = samples
-        .len()
-        .checked_sub(channels)
-        .and_then(|last_start| last_start.checked_add(1))
-        .ok_or(InterpError::InvalidShape)?;
+    let width = channel_window_len(samples.len(), channels).ok_or(InterpError::InvalidShape)?;
     if offsets.is_empty() || offsets.len() != weights.len() {
         return Err(InterpError::InvalidShape);
     }
-    for (samples, total) in samples.windows(window_len).zip(output) {
+    for (samples, total) in samples.windows(width).zip(output) {
         let mut sum = 0.0;
         for (&offset, &weight) in offsets.iter().zip(weights) {
             let sample = samples.get(offset).ok_or(InterpError::InvalidShape)?;
@@ -133,4 +130,44 @@ fn weighted_run_sums<const CHANNELS: usize>(frames: &[f32], weights: &[f64], out
         }
     }
     output.copy_from_slice(&sums);
+}
+
+/// Interpolate unpacked typed taps without an intermediate PCM store.
+/// Integer coefficients use 56 fractional bits and retain 16 sample guard bits.
+/// Exact coordinates return the current tap without arithmetic.
+/// # Errors
+/// Rejects invalid fractions or arithmetic outside the working domain.
+pub fn interpolate_working<T: StatefulSample>(
+    method: Interpolation,
+    taps: [T::History; 4],
+    fraction: f64,
+) -> Result<T::History, StatefulError> {
+    validate_fraction(fraction)?;
+    let [_, current, next, _] = taps;
+    if fraction == 0.0 {
+        return Ok(current);
+    }
+    let x = fraction;
+    let x2 = x * x;
+    let weights = match method {
+        Interpolation::Linear => return T::lerp(current, next, x).map_err(StatefulError::from),
+        Interpolation::Quadratic => [0.5 * (x2 - x), 1.0 - x2, 0.5 * (x2 + x), 0.0],
+        Interpolation::Hermite => {
+            let x3 = x2 * x;
+            [
+                -0.5 * x + x2 - 0.5 * x3,
+                1.0 - 2.5 * x2 + 1.5 * x3,
+                0.5 * x + 2.0 * x2 - 1.5 * x3,
+                -0.5 * x2 + 0.5 * x3,
+            ]
+        }
+        Interpolation::Watte => [
+            -0.5 * x + 0.5 * x2,
+            1.0 - 0.5 * x - 0.5 * x2,
+            1.5 * x - 0.5 * x2,
+            -0.5 * x + 0.5 * x2,
+        ],
+    };
+    let [g0, g1, g2, g3] = weights.map(T::coefficient);
+    T::weighted_from(current, &taps, &[g0?, g1?, g2?, g3?]).map_err(StatefulError::from)
 }

@@ -17,6 +17,8 @@ pub struct AnalysisFingerprint {
     #[builder(into)]
     loudness: Option<Arc<str>>,
     #[builder(into)]
+    local_peak_rms: Option<Arc<str>>,
+    #[builder(into)]
     bounds: Option<Arc<str>>,
     #[builder(into)]
     weighted_loudness: Option<Arc<str>>,
@@ -45,6 +47,12 @@ impl AnalysisFingerprint {
     #[must_use]
     pub fn key(&self) -> Option<&str> {
         self.key.as_deref()
+    }
+
+    /// Local unweighted peak and RMS method, profile, and delay identity.
+    #[must_use]
+    pub fn local_peak_rms(&self) -> Option<&str> {
+        self.local_peak_rms.as_deref()
     }
 
     /// Loudness weighting, gating and true-peak measurement law.

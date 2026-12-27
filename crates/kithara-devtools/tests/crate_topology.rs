@@ -1,5 +1,4 @@
 #![cfg(feature = "commands")]
-
 //! Workspace topology contracts for the split devtools crate graph.
 
 use std::{
@@ -73,8 +72,12 @@ fn load_metadata_with(all_features: bool) -> Result<Metadata, cargo_metadata::Er
 const MINIMAL_FORBIDDEN: [&str; 2] = ["syn", "kithara-devtools-arch"];
 
 fn minimal_metadata(extra_dev_dependencies: &[&str]) -> Metadata {
+    isolated_metadata("kithara-devtools", extra_dev_dependencies)
+}
+
+fn isolated_metadata(package: &str, extra_dev_dependencies: &[&str]) -> Metadata {
     let root = workspace_root().canonicalize().expect("workspace root");
-    let facade = root.join("crates/kithara-devtools");
+    let facade = root.join("crates").join(package);
     let mut manifest: toml::Value =
         toml::from_str(&fs::read_to_string(facade.join("Cargo.toml")).expect("facade manifest"))
             .expect("valid facade manifest");
@@ -328,6 +331,7 @@ fn non_ast_devtools_crates_do_not_depend_on_syn_proc_macro2_or_quote() {
     let metadata = load_metadata();
     let forbidden = BTreeSet::from(["syn", "proc-macro2", "quote"]);
     let non_ast_crates = [
+        "kithara-devtools-lease",
         "kithara-devtools-context",
         "kithara-devtools-trace-format",
         "kithara-devtools-test",
@@ -345,6 +349,37 @@ fn non_ast_devtools_crates_do_not_depend_on_syn_proc_macro2_or_quote() {
         assert!(
             hits.is_empty(),
             "non-AST crate `{crate_name}` has non-proc-macro dependencies on {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn isolated_lease_has_no_syntax_dependencies_including_proc_macros() {
+    let metadata = isolated_metadata("kithara-devtools-lease", &[]);
+    let dependencies = transitive_deps(
+        "kithara-devtools-lease",
+        &metadata,
+        DepScope::RootAllThenNormalAndBuild,
+        false,
+    )
+    .expect("complete lease dependency graph");
+    for forbidden in ["syn", "quote", "proc-macro2"] {
+        assert!(
+            !dependencies.contains(forbidden),
+            "lease depends on {forbidden}"
+        );
+    }
+}
+
+#[test]
+fn lease_stays_below_workspace_context_and_runtime_dependencies() {
+    let metadata = load_metadata();
+    let dependencies = normal_transitive_deps("kithara-devtools-lease", &metadata, true);
+    for dependency in dependencies {
+        assert!(
+            !dependency.starts_with("kithara-")
+                && !["cargo_metadata", "toml", "reqwest", "tokio"].contains(&dependency.as_str()),
+            "lease has a heavy dependency: {dependency}"
         );
     }
 }

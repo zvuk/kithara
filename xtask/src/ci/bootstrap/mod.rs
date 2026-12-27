@@ -3,7 +3,6 @@
 mod cache;
 mod command;
 mod consts;
-mod lease;
 mod stats;
 
 pub use cache::{CompilerCache, record_evidence, require_remote};

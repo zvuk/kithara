@@ -62,4 +62,11 @@ where
         validate_path(&path)?;
         Ok(ResourceKey::relative(Arc::clone(&self.asset_root), path))
     }
+
+    /// Refresh source recency without changing its byte charge.
+    /// # Errors
+    /// Returns an error if the recency index cannot be persisted.
+    pub fn refresh_recency(&self) -> AssetsResult<()> {
+        self.store.refresh_recency(&self.asset_root)
+    }
 }

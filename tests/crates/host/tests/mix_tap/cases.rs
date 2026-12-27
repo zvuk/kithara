@@ -1398,7 +1398,7 @@ async fn sample_loaded_rack(
     )
 }
 
-fn assert_callback_within_budget(
+async fn assert_callback_within_budget(
     rate: std::num::NonZeroU32,
     phase_medians: (
         kithara::platform::time::Duration,
@@ -1423,6 +1423,19 @@ fn assert_callback_within_budget(
         ?budget,
         "production rack callback phase medians"
     );
+    if cfg!(target_os = "android")
+        && kithara::platform::tokio::task::spawn_sync(|| {
+            std::process::Command::new("/system/bin/getprop")
+                .arg("ro.boot.qemu")
+                .output()
+                .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"1")
+        })
+        .await
+        .expect("read Android boot properties")
+    {
+        tracing::info!("Android emulator timings cannot qualify a realtime deadline");
+        return;
+    }
     // RTSan and llvm-cov instrumentation multiply the callback's CPU cost, so an
     // instrumented build cannot qualify a realtime deadline.
     for (phase, median_callback) in [("loaded", loaded_median), ("muted", muted_median)] {
@@ -1496,7 +1509,7 @@ async fn run_production_group_fx_rack_stress(
     tick_decks(&h, &controls).await;
     let phase_medians = sample_loaded_rack(&h, &controls, &counters, frames).await;
     if enforce_deadline {
-        assert_callback_within_budget(rate, phase_medians, rate_hz, block_frames);
+        assert_callback_within_budget(rate, phase_medians, rate_hz, block_frames).await;
     }
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);

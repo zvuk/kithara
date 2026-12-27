@@ -1,11 +1,11 @@
 use std::{
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
+use kithara_devtools::cargo::build_dir::expose_build_target;
 
 use super::BuildDir;
 use crate::{
@@ -21,7 +21,6 @@ pub(crate) struct LaneTarget<'a> {
 
 #[derive(Debug)]
 pub(crate) enum Target {
-    /// CI job slot behind the executor's build alias.
     Alias {
         alias: PathBuf,
         build: Box<BuildDir>,
@@ -30,35 +29,13 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    /// Enters a CI build slot and links checkout `target` to it.
-    pub(crate) fn enter(
-        checkout: &Path,
-        lane: LaneTarget<'_>,
-        var: &dyn Fn(&str) -> Option<OsString>,
-    ) -> Result<Self> {
-        Self::enter_with(checkout, lane, var, &|_| Ok(()))
+    pub(crate) fn cargo_dir(&self) -> Option<&Path> {
+        match self {
+            Self::Alias { alias, .. } => Some(alias),
+            Self::Named(dir) => dir.as_deref(),
+        }
     }
 
-    /// Admits a declared lane on its slots volume before taking a slot.
-    ///
-    /// # Errors
-    ///
-    /// Fails if admission refuses the lane or its target cannot be entered.
-    pub(crate) fn enter_admitted(
-        checkout: &Path,
-        lane: LaneTarget<'_>,
-        var: &dyn Fn(&str) -> Option<OsString>,
-    ) -> Result<Self> {
-        Self::enter_with(checkout, lane, var, &|slots| {
-            build_cache::admit_lane(slots, var)
-        })
-    }
-
-    /// Restores artifacts before the held build claims source stamps.
-    ///
-    /// # Errors
-    ///
-    /// Fails if restoration or the source claim fails.
     pub(crate) fn claim_after<T>(
         &mut self,
         checkout: &Path,
@@ -68,6 +45,24 @@ impl Target {
             Self::Alias { build, .. } => build.claim_after(checkout, restore),
             Self::Named(_) => restore(),
         }
+    }
+
+    pub(crate) fn enter(
+        checkout: &Path,
+        lane: LaneTarget<'_>,
+        var: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self> {
+        Self::enter_with(checkout, lane, var, &|_| Ok(()))
+    }
+
+    pub(crate) fn enter_admitted(
+        checkout: &Path,
+        lane: LaneTarget<'_>,
+        var: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self> {
+        Self::enter_with(checkout, lane, var, &|slots| {
+            build_cache::admit_lane(slots, var)
+        })
     }
 
     fn enter_with(
@@ -82,9 +77,8 @@ impl Target {
                 let alias = root.join(consts::BUILD_ALIAS);
                 let slots = var(consts::BUILD_SLOTS_ENV).map_or(root, PathBuf::from);
                 admit(&slots)?;
-                let build = BuildDir::acquire(&alias, &slots, lane.name, lane.window)?;
-                // Artifact paths name the checkout's `target`; Cargo is told
-                // the alias, the one path every lane's compilations share.
+                let build =
+                    BuildDir::acquire(&super::TREE, &alias, &slots, lane.name, lane.window)?;
                 if let Some(slot) = exposed_slot(&build) {
                     expose_build_target(checkout, slot)?;
                 }
@@ -97,14 +91,6 @@ impl Target {
         }
     }
 
-    pub(crate) fn cargo_dir(&self) -> Option<&Path> {
-        match self {
-            Self::Alias { alias, .. } => Some(alias),
-            Self::Named(dir) => dir.as_deref(),
-        }
-    }
-
-    /// Held slot dir, or checkout `target`; reports live there regardless of `CARGO_TARGET_DIR`.
     pub(crate) fn report_root(&self, checkout: &Path, ci: bool) -> Result<PathBuf> {
         match self {
             Self::Alias { build, .. } => {
@@ -117,61 +103,13 @@ impl Target {
 }
 
 fn exposed_slot(build: &BuildDir) -> Option<&Path> {
-    (!cfg!(windows)).then(|| build.path().as_path())
-}
-
-/// Links checkout `target` to `build` (Windows keeps `target` in the checkout).
-fn expose_build_target(checkout: &Path, build: &Path) -> Result<()> {
-    let target = checkout.join("target");
-    match fs::symlink_metadata(&target) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            fs::remove_file(&target)
-                .with_context(|| format!("replacing stale CI target link {}", target.display()))?;
-        }
-        Ok(metadata) if metadata.is_dir() => {
-            fs::remove_dir_all(&target)
-                .with_context(|| format!("removing legacy checkout target {}", target.display()))?;
-        }
-        Ok(_) => bail!("CI target path is not a directory: {}", target.display()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("reading CI target link {}", target.display()));
-        }
-    }
-    target_link::create(build, &target)
-}
-
-#[cfg(unix)]
-mod target_link {
-    use std::path::Path;
-
-    use anyhow::{Context, Result};
-
-    pub(super) fn create(backing: &Path, target: &Path) -> Result<()> {
-        std::os::unix::fs::symlink(backing, target).with_context(|| {
-            format!(
-                "linking stable CI target {} to {}",
-                target.display(),
-                backing.display()
-            )
-        })
-    }
-}
-
-#[cfg(not(unix))]
-mod target_link {
-    use std::path::Path;
-
-    use anyhow::Result;
-
-    pub(super) fn create(_backing: &Path, _target: &Path) -> Result<()> {
-        unreachable!("Windows keeps its build target in the checkout")
-    }
+    (!cfg!(windows)).then(|| build.path())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::ci::build_dir::fixture::git_checkout;
 
@@ -272,7 +210,7 @@ mod tests {
             let Target::Alias { build, .. } = &initial else {
                 panic!("a CI slot")
             };
-            let path = build.path().clone();
+            let path = build.path().to_owned();
             fs::create_dir_all(path.join("debug")).unwrap();
             fs::write(path.join("debug/artifact"), "reusable").unwrap();
             drop(initial);
@@ -319,8 +257,6 @@ mod tests {
         }
     }
 
-    /// A CI job is told its build root, the path both layouts a host serves
-    /// are told, and builds behind the alias inside it. Anywhere else the
     #[cfg(unix)]
     #[test]
     fn only_a_ci_job_builds_behind_the_alias_in_the_root_cargo_was_told() {
@@ -387,7 +323,7 @@ mod tests {
         };
         assert_eq!(alias, builds.path().join(consts::BUILD_ALIAS));
         assert_eq!(build.path().parent(), Some(slots.path()));
-        assert_eq!(fs::read_link(&alias).unwrap(), *build.path());
+        assert_eq!(fs::read_link(&alias).unwrap(), build.path());
     }
 
     #[cfg(unix)]

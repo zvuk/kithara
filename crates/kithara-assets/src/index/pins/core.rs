@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use dashmap::{DashMap, mapref::entry::Entry};
-use kithara_platform::sync::Arc;
+use kithara_platform::sync::{Arc, Mutex};
 
 use crate::{
     error::AssetsResult,
@@ -70,6 +70,7 @@ impl PinCounts {
 /// their 0->1 / 1->0 transitions.
 #[derive(Clone)]
 pub struct PinsIndex {
+    pub(super) eviction: Arc<Mutex<()>>,
     pub(super) inner: Arc<IndexCell<DashMap<String, PinCounts>>>,
 }
 
@@ -82,7 +83,7 @@ impl std::fmt::Debug for PinsIndex {
         let mut dbg = f.debug_struct("PinsIndex");
         dbg.field("len", &Some(self.inner.state.len()));
         dbg.field("persist", &self.inner.is_persisted());
-        dbg.finish()
+        dbg.finish_non_exhaustive()
     }
 }
 
@@ -100,6 +101,7 @@ impl PinsIndex {
     /// Propagates the underlying [`AssetsError`](crate::error::AssetsError)
     /// when the on-disk flush fails (mmap open, atomic swap, rkyv serialise).
     pub fn add(&self, asset_root: &str, durability: PinDurability) -> AssetsResult<bool> {
+        let eviction = self.eviction.lock();
         let _publication =
             (durability == PinDurability::Durable).then(|| self.inner.publication_guard());
         let (newly_pinned, persisted_set_changed) =
@@ -112,6 +114,7 @@ impl PinsIndex {
                     (true, changed)
                 }
             };
+        drop(eviction);
         if persisted_set_changed && let Err(error) = flush_sync_locked(&self.inner) {
             if let Entry::Occupied(mut entry) = self.inner.state.entry(asset_root.to_string()) {
                 entry.get_mut().unpin(durability);
@@ -130,8 +133,23 @@ impl PinsIndex {
 
     pub(crate) fn ephemeral() -> Self {
         Self {
+            eviction: Arc::default(),
             inner: Arc::new(IndexCell::new(DashMap::new())),
         }
+    }
+
+    /// Exclude new leases from the last pin check through root removal.
+    pub(crate) fn evict_unpinned(
+        &self,
+        root: &str,
+        delete: impl FnOnce() -> AssetsResult<()>,
+    ) -> AssetsResult<bool> {
+        let _eviction = self.eviction.lock();
+        if self.inner.state.contains_key(root) {
+            return Ok(false);
+        }
+        delete()?;
+        Ok(true)
     }
 
     /// Force a synchronous flush. Routes through [`FlushHub::flush_now`]

@@ -165,7 +165,7 @@ targets:
           {"v":1,"playlists":[
             {"v":1,"id":"first","title":"First Mix","tracks":[$shared,
               {"id":"12","title":"First Track","url":"https://playlist.invalid/12.mp3","grid":"https://playlist.invalid/12.json"}]},
-            {"v":1,"id":"second","title":"Second Mix","tracks":[$shared,
+            {"v":1,"id":"second","title":"Underground Techno & Electro","tracks":[$shared,
               {"id":"13","title":"Second Track","url":"https://playlist.invalid/13.mp3","grid":"https://playlist.invalid/13.json"}]}
           ]}
           EOF

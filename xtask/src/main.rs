@@ -6,12 +6,12 @@ mod agent_hook;
 mod android;
 mod apple;
 mod apple_docgen;
-mod child;
+use kithara_devtools::process as child;
 mod ci;
 mod config;
 mod digest;
 mod fuzz;
-mod job;
+use kithara_devtools::job;
 #[cfg(unix)]
 mod measure_child;
 mod miri;
@@ -21,7 +21,7 @@ mod platform_targets;
 mod publish;
 mod release;
 mod self_cache;
-mod sysroot;
+use kithara_devtools::cargo::sysroot;
 mod test_server;
 mod test_utils;
 #[cfg(test)]

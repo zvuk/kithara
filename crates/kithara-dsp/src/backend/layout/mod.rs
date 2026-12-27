@@ -8,6 +8,8 @@ pub(super) mod simd;
 pub(super) mod strided;
 #[cfg(test)]
 mod tests;
+pub(crate) mod typed;
 
 pub(crate) use api::{downmix, interleave, major, split};
 use job::Split;
+pub(crate) use typed::{interleave as interleave_typed, unpack};

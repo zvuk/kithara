@@ -7,6 +7,8 @@
 
 mod backend;
 mod buffer;
+#[cfg(test)]
+mod buffer_tests;
 mod consts;
 mod conversion;
 /// Clock-free parameter progression in f64.
@@ -29,10 +31,13 @@ mod layout;
 /// workspace path. A re-export can become a local type later without caller
 /// changes.
 pub mod param;
+/// Typed PCM gain, add, scale-add and downmix without float staging.
+pub mod pcm;
 /// Real FFT lengths supported by every backend. With `spectrum`, also adds
 /// Hann-windowed real FFT, complex spectral difference, and frame
 /// autocorrelation.
 pub mod spectrum;
+mod stateful;
 mod vector;
 /// Centred window sums and maxima over caller-owned slices.
 pub mod window;
@@ -40,9 +45,13 @@ pub mod window;
 #[cfg(feature = "routes")]
 pub use backend::route::table::measured as routes;
 pub use backend::sanitize;
-pub use buffer::{append_interleaved, deinterleave_channels_into_at, interleave_into};
+pub use buffer::{
+    append_interleaved, append_interleaved_typed, deinterleave_channels_into_at,
+    deinterleave_typed_into_at, interleave_into, interleave_typed_into, permute_typed_channels,
+};
 pub use conversion::{f32_to_pcm16, f32_to_pcm16_dithered, pcm16le_to_f32};
 pub use layout::{deinterleave_channel_major, deinterleave_variable, downmix};
+pub use stateful::{PreparedStorage, StatefulSample};
 pub use vector::{
     add, affine, crossfade_linear, div, last_loud, mul_add, multiply_in_place,
     multiply_squared_in_place, narrow_f64, ramp, ratio_ramp, scale_add, scale_in_place, sine_f64,

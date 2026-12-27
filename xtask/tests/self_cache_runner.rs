@@ -771,14 +771,14 @@ fn ci_public_just_runner_announces_a_wait_for_the_build_target_lease() -> Result
     let mut child = command.spawn()?;
     let lines = stream_lines(&mut child)?;
 
-    let (stream, waiting) = lines_until(&lines, "waiting for the CI build target lease")?;
+    let (stream, waiting) = lines_until(&lines, "waiting for the build directory lease")?;
     assert_eq!(stream, Stream::Stderr, "{waiting}");
     assert!(
         !ready.exists(),
         "the command ran before the lease was taken"
     );
     drop(cleanup);
-    let (stream, took) = lines_until(&lines, "took the CI build target lease")?;
+    let (stream, took) = lines_until(&lines, "took the build directory lease")?;
     assert_eq!(stream, Stream::Stderr, "{took}");
     wait_for_file(&ready, &mut child)?;
     fs::write(&release, [])?;
@@ -810,7 +810,7 @@ fn ci_public_just_runner_holds_the_xtask_build_an_eviction_moved_away() -> Resul
         .stderr(Stdio::piped());
     let mut child = command.spawn()?;
     let lines = stream_lines(&mut child)?;
-    lines_until(&lines, "waiting for the CI build target lease")?;
+    lines_until(&lines, "waiting for the build directory lease")?;
 
     fs::rename(&xtask, builds.join(".evicting-xtask"))?;
     drop(eviction);

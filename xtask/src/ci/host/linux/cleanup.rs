@@ -1358,7 +1358,7 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         fs::write(checkout.join("Cargo.toml"), "[workspace]\n").unwrap();
         fs::write(target.join(".rustc_info.json"), "{}").unwrap();
-        fs::write(target.join(kithara_devtools::lease::FILE), "").unwrap();
+        fs::write(target.join(xtask::lease::FILE), "").unwrap();
         expected.insert(target);
 
         let budgeted: BTreeSet<PathBuf> = target_dirs(&host)

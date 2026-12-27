@@ -1,7 +1,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use criterion::{BenchmarkId, Criterion, Throughput, measurement::Measurement};
-use kithara_bufpool::{OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, measurement::Measurement};
+use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_resampler::apple::AppleAudioConverterBackend;
 #[cfg(feature = "resample-rubato")]
@@ -13,8 +13,9 @@ use kithara_resampler::{
 };
 use kithara_resampler::{
     Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
-    ResamplerSettings, create_resampler,
+    ResamplerSettings, create_resampler, glide::GlideSample,
 };
+use kithara_sample::Sample;
 use num_traits::cast::ToPrimitive;
 
 #[derive(Pool)]
@@ -304,6 +305,7 @@ fn process_once<R: Resampler + ?Sized>(
 fn criterion_benchmarks(c: &mut Criterion) {
     resampler_backends(c);
     resampler_glide_paths(c);
+    native_precision_controls(c);
 }
 
 struct NativePrepared {
@@ -600,3 +602,133 @@ metabench::main!(
     ],
     allocator = std::alloc::System,
 );
+
+#[derive(Pool)]
+struct TypedBenchPools {
+    integer: PoolSlot<VecKey<i128, 8>>,
+    positions: PoolSlot<VecKey<(usize, f64), 8>>,
+    double: PoolSlot<VecKey<f64, 8>>,
+    integer_output: PoolSlot<VecKey<Sample<i64>, 8>>,
+    double_output: PoolSlot<VecKey<Sample<f64>, 8>>,
+}
+
+fn typed_config<B>(backend: B, mode: ResamplerMode) -> ResamplerConfig<B, TypedBenchPools> {
+    let pool = PoolConfig::builder().max_buffers(64).build();
+    let pools = TypedBenchPools::builder(OverallBudget(16 * 1024 * 1024))
+        .integer(pool)
+        .double(pool)
+        .positions(pool)
+        .integer_output(pool)
+        .double_output(pool)
+        .build()
+        .expect("typed bench pools");
+    let settings = ResamplerSettings::builder()
+        .channels(NonZeroUsize::MIN)
+        .mode(mode)
+        .options(ResamplerOptions::builder().chunk_size(1_024).build())
+        .pools(pools)
+        .build();
+    ResamplerConfig::builder()
+        .backend(backend)
+        .settings(settings)
+        .build()
+}
+
+fn process_mono<T>(
+    resampler: &mut impl Resampler<T>,
+    input: &[T],
+    output: &mut [T],
+) -> kithara_resampler::ResamplerProcess {
+    resampler
+        .process_into_buffer(&[input], &mut [output])
+        .expect("mono block")
+}
+
+fn drain_mono<T>(resampler: &mut impl Resampler<T>, output: &mut [T]) -> usize {
+    resampler.drain_into_buffer(&mut [output]).expect("drain")
+}
+
+fn bench_typed_glide<T>(c: &mut Criterion, name: &str, sample: T)
+where
+    T: GlideSample,
+    TypedBenchPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
+{
+    let build = || {
+        let mode = ResamplerMode::VariableRatio {
+            sample_rate: non_zero_u32(48_000),
+            initial_ratio: 1.25,
+            glide: None,
+        };
+        let config = typed_config(GlideBackend::new().for_sample::<T>(), mode);
+        create_resampler(&config).expect("typed Glide")
+    };
+    let input = vec![sample; 1_024];
+    let mut resampler = build();
+    let mut output = vec![sample; resampler.output_frames_max()];
+    let mut group = c.benchmark_group(format!("resampler_native/glide_quadratic_rbj/{name}"));
+    group.throughput(Throughput::Elements(1_024));
+    group.bench_function("startup", |b| b.iter(build));
+    group.bench_function("steady", |b| {
+        b.iter(|| process_mono(&mut resampler, &input, &mut output));
+    });
+    group.bench_function("glide", |b| {
+        b.iter(|| {
+            resampler
+                .control_mut()
+                .expect("control")
+                .glide_ratio(RatioGlide::new(non_zero_u32(1_024), 0.8))
+                .expect("glide");
+            std::hint::black_box(process_mono(&mut resampler, &input, &mut output));
+            resampler.reset();
+        });
+    });
+    group.bench_function("drain_no_tail", |b| {
+        b.iter(|| drain_mono(&mut resampler, &mut output));
+    });
+    group.finish();
+}
+
+fn native_precision_controls(c: &mut Criterion) {
+    let integer = Sample::<i64>::new((1_i64 << 60) + 1).expect("integer");
+    let double = Sample::<f64>::new(0.25 + 2.0_f64.powi(-40)).expect("double");
+    bench_typed_glide(c, "i64", integer);
+    bench_typed_glide(c, "f64", double);
+    let mode = ResamplerMode::FixedRatio {
+        source_sample_rate: non_zero_u32(48_000),
+        target_sample_rate: non_zero_u32(44_100),
+    };
+    let config = typed_config(RubatoBackend::new().for_sample::<f64>(), mode);
+    let build = || create_resampler(&config).expect("double Rubato");
+    let mut resampler = build();
+    let input = vec![double.get(); 1_024];
+    let mut output = vec![0.0; resampler.output_frames_max()];
+    let mut adapted = vec![0.0_f32; input.len()];
+    c.bench_function("resampler_adaptation/f64_to_f32", |b| {
+        b.iter(|| {
+            for (slot, &sample) in adapted.iter_mut().zip(&input) {
+                *slot = sample.to_f32().expect("finite fixture");
+            }
+            std::hint::black_box(&adapted);
+        });
+    });
+    let mut group = c.benchmark_group("resampler_native/rubato_high_blackman_harris2/f64");
+    group.bench_function("startup", |b| b.iter(build));
+    group.bench_function("steady", |b| {
+        b.iter(|| process_mono(&mut resampler, &input, &mut output));
+    });
+    group.bench_function("drain", |b| {
+        b.iter_batched(
+            || {
+                let mut resampler = build();
+                let mut scratch = vec![0.0; resampler.output_frames_max()];
+                resampler
+                    .flush_into_buffer(&[&input[..13]], &mut [&mut scratch])
+                    .expect("final input");
+                (resampler, scratch)
+            },
+            |(mut resampler, mut scratch)| drain_mono(&mut resampler, &mut scratch),
+            BatchSize::SmallInput,
+        );
+    });
+    group.finish();
+}

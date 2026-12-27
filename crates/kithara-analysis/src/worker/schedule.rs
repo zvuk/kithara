@@ -14,9 +14,12 @@ impl Schedule {
     }
 
     pub(crate) fn extend(&self, coverage: &RangeSet<u64>, extent: Option<u64>) -> Option<u64> {
-        let extent = extent?;
+        self.extend_from(coverage, 0..extent?)
+    }
+
+    pub(super) fn extend_from(&self, coverage: &RangeSet<u64>, range: Range<u64>) -> Option<u64> {
         let mut widest: Option<Range<u64>> = None;
-        for gap in coverage.gaps(&(0..extent)) {
+        for gap in coverage.gaps(&range) {
             if self.barren.contains(&gap.start) {
                 continue;
             }

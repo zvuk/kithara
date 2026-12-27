@@ -193,20 +193,22 @@ pub(crate) fn resolve_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn cmd_trimmed(root: &Path, prog: &str, args: &[&str]) -> Result<String> {
-    Ok(cmd_out(Some(root), Path::new(prog), args, false)?
+fn cmd_trimmed(root: &Path, prog: impl AsRef<Path>, args: &[&str]) -> Result<String> {
+    Ok(cmd_out(Some(root), prog.as_ref(), args, false)?
         .trim()
         .to_owned())
 }
 
 fn source_identity(root: &Path, target: &Target) -> Result<SourceIdentity> {
+    let tools = kithara_devtools::common::tools::ToolsConfig::load(root)?;
+    let git = kithara_devtools::common::git::program(root, &tools);
     Ok(SourceIdentity {
         manifest: consts::FUZZ_MANIFEST.to_owned(),
         manifest_sha256: crate::digest::file_sha256(&root.join(consts::FUZZ_MANIFEST))?,
         target_path: target.source_path.clone(),
         target_sha256: crate::digest::file_sha256(&root.join(&target.source_path))?,
-        git_commit: cmd_trimmed(root, "git", &["rev-parse", "HEAD"])?,
-        git_dirty: !cmd_trimmed(root, "git", &["status", "--porcelain"])?.is_empty(),
+        git_commit: cmd_trimmed(root, &git, &["rev-parse", "HEAD"])?,
+        git_dirty: !cmd_trimmed(root, &git, &["status", "--porcelain"])?.is_empty(),
     })
 }
 

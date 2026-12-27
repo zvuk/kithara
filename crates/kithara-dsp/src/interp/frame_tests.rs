@@ -1,13 +1,24 @@
+use kithara_sample::{FullScale, Sample, SampleError, SamplePolicy};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
-use super::{InterpError, interpolate_frame, weighted_frames, weighted_run};
+use super::{
+    InterpError,
+    Interpolation::{Hermite, Linear, Quadratic, Watte},
+    interpolate_frame, interpolate_working, weighted_frames, weighted_run,
+};
+use crate::{
+    pcm::Store,
+    stateful::{StatefulError, StatefulSample},
+};
 
 #[kithara::test]
 fn frame_interpolation_preserves_f64_phase_and_common_prefix() {
     let current = [-0.0, -1.0, 0.75, f32::from_bits(1), f32::MAX, -0.5];
     let next = [1.0, 0.999_969_5, -0.75, -f32::from_bits(1), -f32::MAX, 0.25];
     for channels in [1, 2, 4, 6] {
+        let current = current.get(..channels).expect("current prefix");
+        let next = next.get(..channels).expect("next prefix");
         for fraction in [
             0.0,
             -0.0,
@@ -17,22 +28,10 @@ fn frame_interpolation_preserves_f64_phase_and_common_prefix() {
             1.0_f64.next_down(),
         ] {
             let mut output = [7.0; 7];
-            assert_eq!(
-                interpolate_frame(
-                    current.get(..channels).expect("fixture channel prefix"),
-                    next.get(..channels).expect("fixture channel prefix"),
-                    fraction,
-                    &mut output
-                ),
-                channels
-            );
-            for (channel, ((&current, &next), &actual)) in current
-                .iter()
-                .zip(&next)
-                .zip(&output)
-                .take(channels)
-                .enumerate()
-            {
+            let count = interpolate_frame(current, next, fraction, &mut output);
+            assert_eq!(count, channels);
+            let pairs = current.iter().zip(next).zip(&output);
+            for (channel, ((&current, &next), &actual)) in pairs.enumerate() {
                 let expected = if fraction == 0.0 {
                     current
                 } else {
@@ -262,4 +261,85 @@ fn a_consecutive_run_sums_like_its_offsets() {
         weighted_run(&[0.0; 3], &weights, 1, 1, &mut [0.0; 1]),
         Err(InterpError::InvalidShape)
     );
+}
+
+#[kithara::test]
+fn typed_interpolation_keeps_wide_low_bits_and_zero_coordinates() {
+    let a = Sample::<i64>::new(i64::MAX - 2).expect("fixture");
+    let b = Sample::<i64>::new(i64::MAX).expect("fixture");
+    let mut output = [a];
+    i64::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("linear");
+    assert_eq!(output.map(Sample::get), [i64::MAX - 1]);
+    let taps = [a, b, a, b].map(|s| i64::input(s).expect("unpacked"));
+    for method in [Linear, Quadratic, Hermite, Watte] {
+        let value = interpolate_working::<i64>(method, taps, 0.0).expect("zero phase");
+        assert_eq!(i64::output::<FullScale>(value, Store::Checked), Ok(b));
+    }
+    let min = Sample::<i64>::new(i64::MIN).expect("min");
+    i64::interpolate_typed_frame(&[min], &[b], 0.5, &mut output).expect("opposite extremes");
+    assert_eq!(output.map(Sample::get), [-1]);
+    let mut sums = [0_i128];
+    i64::weighted_typed_frames(&[a, b], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
+    let stored = i64::output::<FullScale>(sums[0], Store::Checked).expect("store");
+    assert_eq!(stored.get(), i64::MAX - 1);
+    let saved = sums;
+    assert!(i64::weighted_typed_frames(&[a], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
+    assert_eq!(sums, saved);
+    let value = 1.0 + 2.0_f64.powi(-40);
+    let sample = Sample::<f64>::new(value).expect("double");
+    let next = Sample::<f64>::new(value + 2.0_f64.powi(-42)).expect("double");
+    let mut result = [sample];
+    f64::interpolate_typed_frame(&[sample], &[next], 0.5, &mut result).expect("double phase");
+    assert_eq!(result.map(Sample::get), [value + 2.0_f64.powi(-43)]);
+}
+
+#[kithara::test]
+fn typed_double_linear_midpoint_does_not_overflow_the_difference() {
+    let a = Sample::<f64>::new(-f64::MAX).expect("finite");
+    let b = Sample::<f64>::new(f64::MAX).expect("finite");
+    let mut output = [a];
+    f64::interpolate_typed_frame(&[a], &[b], 0.5, &mut output).expect("finite midpoint");
+    assert_eq!(output.map(Sample::get), [0.0]);
+}
+
+#[kithara::test]
+fn typed_frames_reject_invalid_phase_and_late_overflow() {
+    let b = Sample::<f64>::new(f64::MAX).expect("finite");
+    for fraction in [-0.5, 1.0, f64::NAN] {
+        let result = f64::interpolate_typed_frame(&[], &[b], fraction, &mut [b]);
+        assert_eq!(result, Err(StatefulError::Parameters));
+    }
+    let mut sums = [7.0; 3];
+    let samples = [Sample::<f64>::silence().expect("zero"), b];
+    let result = f64::weighted_typed_frames(&samples, &[0], &[2.0], 2, &mut sums);
+    assert_eq!(result, Err(SampleError::ArithmeticOverflow.into()));
+    assert_eq!(sums, [7.0; 3]);
+}
+
+#[derive(Clone, Copy)]
+struct RejectMidpoint;
+
+impl SamplePolicy<i16> for RejectMidpoint {
+    const IS_FULL_SCALE_COMPATIBLE: bool = false;
+
+    fn check(value: i16) -> Result<(), SampleError> {
+        (value != 1).then_some(()).ok_or(SampleError::OutOfRange)
+    }
+
+    fn clip(value: i16) -> Result<i16, SampleError> {
+        Self::check(value).map(|()| value)
+    }
+
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
+    }
+}
+
+#[kithara::test]
+fn typed_frame_preserves_output_on_late_policy_error() {
+    let [a, b] = [0, 2].map(|v| Sample::<i16, RejectMidpoint>::new(v).expect("endpoint"));
+    let mut output = [b; 3];
+    let result = i16::interpolate_typed_frame(&[a, a], &[a, b], 0.5, &mut output);
+    assert_eq!(result, Err(SampleError::OutOfRange.into()));
+    assert_eq!(output.map(Sample::get), [2; 3]);
 }
