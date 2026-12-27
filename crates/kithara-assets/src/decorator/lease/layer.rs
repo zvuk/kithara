@@ -3,8 +3,9 @@
 use std::{num::NonZeroUsize, path::Path};
 
 use dashmap::{DashMap, mapref::entry::Entry};
+use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::sync::Arc;
 use kithara_storage::ResourceStatus;
 
 use super::{
@@ -14,7 +15,9 @@ use super::{
 };
 use crate::{
     AssetEvent,
-    decorator::{Assets, ByteRecorder, CachePolicy, CachedAssets, Capabilities, ProcessCtx},
+    decorator::{
+        Assets, ByteRecorder, CachePolicy, CachedAssets, Capabilities, EvictAssets, ProcessCtx,
+    },
     error::AssetsResult,
     index::{AvailabilityIndex, PinDurability, PinsIndex},
     layout::ResourceKey,
@@ -87,8 +90,6 @@ pub struct LeaseAssets<A> {
     #[debug(skip)]
     availability: AvailabilityIndex,
     #[debug(skip)]
-    cancel: CancelToken,
-    #[debug(skip)]
     event_bus: LeaseEvents,
     #[debug(skip)]
     byte_recorder: Option<Arc<dyn ByteRecorder>>,
@@ -98,16 +99,27 @@ pub struct LeaseAssets<A> {
     pins: PinsIndex,
 }
 
-impl<A, C> LeaseAssets<CachedAssets<A, C>>
+impl<A, C, S> LeaseAssets<EvictAssets<CachedAssets<A, C>, S>>
 where
     A: Assets<Context = ProcessCtx>,
     C: CachePolicy,
+    S: HasPool<u8> + Send + Sync + 'static,
 {
-    delegate::delegate! {
-        to self.inner {
-            pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool>;
-            pub(crate) fn cache_capacity(&self) -> NonZeroUsize;
+    pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
+        self.inner.inner.cache_capacity()
+    }
+
+    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        let removed = self.inner.inner.invalidate_unopenable(key)?;
+        if removed {
+            self.live.remove(key);
+            if let Some(recorder) = &self.byte_recorder
+                && let Some(root) = key.asset_root()
+            {
+                recorder.record_bytes(root, self.availability.charged_bytes(root));
+            }
         }
+        Ok(removed)
     }
 }
 
@@ -159,12 +171,8 @@ where
 
         let pins = self.pins.clone();
         let ar = asset_root.to_string();
-        let cancel = self.cancel.clone();
 
         Ok(LeaseGuard::new(move || {
-            if cancel.is_cancelled() {
-                return;
-            }
             tracing::trace!(asset_root = %ar, "LeaseGuard::drop - removing pin");
             if let Err(e) = pins.remove(&ar, durability) {
                 tracing::warn!(
@@ -179,7 +187,6 @@ where
     /// Create with byte recorder for asset-size tracking.
     pub(crate) fn with_byte_recorder(
         inner: Arc<A>,
-        cancel: CancelToken,
         availability: AvailabilityIndex,
         byte_recorder: Option<Arc<dyn ByteRecorder>>,
         event_bus: LeaseEvents,
@@ -187,7 +194,6 @@ where
     ) -> Self {
         Self {
             byte_recorder,
-            cancel,
             availability,
             event_bus,
             inner,
@@ -211,14 +217,24 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<Self::ActiveRes, Self::ReadyRes>> {
+        let (lease, mut binding) = self.lease_for(key)?;
         match self.inner.acquire_resource_with_ctx(key, identity, ctx)? {
             AcquisitionResult::Pending(w) => {
-                Ok(AcquisitionResult::Pending(self.wrap_writer(key, w)?))
+                let durable = match key.asset_root() {
+                    Some(root) if lease.is_active() => self.pin(root, PinDurability::Durable)?,
+                    _ => LeaseGuard::inactive(),
+                };
+                binding.live = Some(self.open_live_resource(key, ResourceStatus::Active));
+                Ok(AcquisitionResult::Pending(LeaseWriter::new(
+                    w, durable, binding,
+                )))
             }
-            AcquisitionResult::Ready(r) => Ok(AcquisitionResult::Ready(self.wrap_reader(key, r)?)),
-            AcquisitionResult::Joined(r) => {
-                Ok(AcquisitionResult::Joined(self.wrap_reader(key, r)?))
-            }
+            AcquisitionResult::Ready(r) => Ok(AcquisitionResult::Ready(
+                self.wrap_reader(key, r, lease, binding),
+            )),
+            AcquisitionResult::Joined(r) => Ok(AcquisitionResult::Joined(
+                self.wrap_reader(key, r, lease, binding),
+            )),
         }
     }
 
@@ -228,13 +244,20 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<Self::ReadyRes> {
+        let (lease, binding) = self.lease_for(key)?;
         let inner = self.inner.open_resource_with_ctx(key, identity, ctx)?;
-        self.wrap_reader(key, inner)
+        Ok(self.wrap_reader(key, inner, lease, binding))
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
         self.live.remove(key);
-        self.inner.remove_resource(key)
+        self.inner.remove_resource(key)?;
+        if let Some(recorder) = &self.byte_recorder
+            && let Some(root) = key.asset_root()
+        {
+            recorder.record_bytes(root, self.availability.charged_bytes(root));
+        }
+        Ok(())
     }
 
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
@@ -258,20 +281,13 @@ impl<A> LeaseAssets<A>
 where
     A: Assets,
 {
-    /// Resolve the pin guard and lease wiring for `key`. Absolute keys (and
-    /// the bypass capability) yield a no-op lease that neither removes the
-    /// resource nor records its bytes.
-    fn lease_for(
-        &self,
-        key: &ResourceKey,
-        durability: PinDurability,
-        live: Option<Arc<LiveResource>>,
-    ) -> AssetsResult<(LeaseGuard, LeaseBinding)> {
+    /// Pin before lookup. A pending writer takes its durable pin before this lease drops.
+    fn lease_for(&self, key: &ResourceKey) -> AssetsResult<(LeaseGuard, LeaseBinding)> {
         let mut binding = LeaseBinding {
             availability: self.availability.clone(),
             byte_recorder: None,
             events: self.event_bus.clone(),
-            live,
+            live: None,
             remove: None,
             resource_key: Some(key.clone()),
         };
@@ -281,7 +297,7 @@ where
         let Some(asset_root) = pin else {
             return Ok((LeaseGuard::inactive(), binding));
         };
-        let lease = self.pin(asset_root, durability)?;
+        let lease = self.pin(asset_root, PinDurability::Local)?;
         let inner = Arc::clone(&self.inner);
         binding.byte_recorder = self.byte_recorder.clone();
         binding.remove = Some(Arc::new(move |key: &ResourceKey| {
@@ -294,20 +310,11 @@ where
         &self,
         key: &ResourceKey,
         inner: A::ReadyRes,
-    ) -> AssetsResult<LeaseReader<A::ReadyRes, LeaseGuard>> {
-        let live = self.open_live_resource(key, inner.status());
-        let (lease, binding) = self.lease_for(key, PinDurability::Local, Some(live))?;
-        Ok(LeaseReader::new(inner, lease, binding))
-    }
-
-    fn wrap_writer(
-        &self,
-        key: &ResourceKey,
-        inner: A::ActiveRes,
-    ) -> AssetsResult<LeaseWriter<A::ActiveRes, LeaseGuard>> {
-        let live = self.open_live_resource(key, ResourceStatus::Active);
-        let (lease, binding) = self.lease_for(key, PinDurability::Durable, Some(live))?;
-        Ok(LeaseWriter::new(inner, lease, binding))
+        lease: LeaseGuard,
+        mut binding: LeaseBinding,
+    ) -> LeaseReader<A::ReadyRes, LeaseGuard> {
+        binding.live = Some(self.open_live_resource(key, inner.status()));
+        LeaseReader::new(inner, lease, binding)
     }
 }
 
@@ -315,6 +322,7 @@ where
 mod tests {
     use std::{collections::HashSet, fs};
 
+    use kithara_platform::CancelToken;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -339,7 +347,6 @@ mod tests {
         let pins = make_pins_disk(dir);
         LeaseAssets::with_byte_recorder(
             disk,
-            CancelToken::never(),
             AvailabilityIndex::new(),
             None,
             LeaseEvents::new(None),

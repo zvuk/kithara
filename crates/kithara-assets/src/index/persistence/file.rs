@@ -37,12 +37,6 @@ impl IndexFile {
         Self { path }
     }
 
-    /// Read the whole snapshot into `buf`, which ends up holding exactly the
-    /// bytes read. A file that does not exist yet reads as empty.
-    pub(crate) fn read_into(&self, buf: &mut ByteBuffer) -> AssetsResult<()> {
-        self.read_existing_into(buf).map(|_| ())
-    }
-
     /// Read an existing snapshot, returning false only when its path is absent.
     pub(crate) fn read_existing_into(&self, buf: &mut ByteBuffer) -> AssetsResult<bool> {
         buf.clear();
@@ -73,6 +67,12 @@ impl IndexFile {
         }
         buf.truncate(read);
         Ok(true)
+    }
+
+    /// Read the whole snapshot into `buf`, which ends up holding exactly the
+    /// bytes read. A file that does not exist yet reads as empty.
+    pub(crate) fn read_into(&self, buf: &mut ByteBuffer) -> AssetsResult<()> {
+        self.read_existing_into(buf).map(|_| ())
     }
 
     fn report_io_error(&self, operation: &'static str, error: &Error) {
@@ -121,18 +121,18 @@ impl<S> IndexTarget<S> {
 }
 
 impl<S> IndexCell<S> {
-    pub(crate) fn persisted_path(&self) -> Option<&std::path::Path> {
-        self.target.get().map(|target| target.file.path.as_path())
-    }
-
     /// Points the index at its file; the first target stays.
     pub(crate) fn persist_to(&self, file: IndexFile, write: WriteIndex<S>) {
         let _ = self.target.set(IndexTarget { file, write });
     }
+
+    pub(crate) fn persisted_path(&self) -> Option<&std::path::Path> {
+        self.target.get().map(|target| target.file.path.as_path())
+    }
 }
 
 /// Hydrate a persisted [`IndexCell`] at `path`, falling back to [`Default`]
-/// when `hydrate` fails, then attach `write` for later flushes.
+/// without a write target when the existing file cannot be read.
 pub(crate) fn hydrate_index_cell<S>(
     path: PathBuf,
     hydrate: impl FnOnce(&IndexFile) -> AssetsResult<S>,
@@ -142,10 +142,13 @@ where
     S: Default,
 {
     let file = IndexFile::new(path);
-    let initial = hydrate(&file).unwrap_or_else(|e| {
-        tracing::debug!("read existing index failed: {e}");
-        S::default()
-    });
+    let initial = match hydrate(&file) {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(%error, "index snapshot unavailable");
+            return Arc::new(IndexCell::new(S::default()));
+        }
+    };
     let cell = IndexCell::new(initial);
     cell.persist_to(file, write);
     Arc::new(cell)

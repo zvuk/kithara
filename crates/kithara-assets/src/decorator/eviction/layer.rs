@@ -6,10 +6,10 @@ use dashmap::DashSet;
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_platform::{CancelToken, sync::Arc};
+use kithara_storage::StorageError;
 
 use crate::{
     AssetEvent, EvictReason,
-    backend::AssetDeleter,
     decorator::{Assets, Capabilities},
     error::AssetsResult,
     index::{EvictConfig, LruIndex, OfflinePinIndex, PinsIndex},
@@ -73,9 +73,7 @@ where
     A: Assets,
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Single canonical removal channel - see [`crate::backend::AssetDeleter`].
-    deleter: Arc<dyn AssetDeleter>,
-    inner: Arc<A>,
+    pub(in crate::decorator) inner: Arc<A>,
     seen: Arc<DashSet<String>>,
     cancel: CancelToken,
     config: Arc<AssetStoreConfig<S>>,
@@ -94,12 +92,11 @@ where
 
 /// Eviction wiring for [`EvictAssets::new`], separate from the wrapped
 /// `inner` store: the retained config, the `cancel` token, the shared `lru` / `pins`
-/// indices, and the canonical `deleter`.
+/// indices.
 pub(crate) struct EvictDeps<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) deleter: Arc<dyn AssetDeleter>,
     pub(crate) cancel: CancelToken,
     pub(crate) config: Arc<AssetStoreConfig<S>>,
     pub(crate) events: EvictionEvents,
@@ -124,7 +121,6 @@ where
             lru,
             offline,
             pins,
-            deleter,
         } = deps;
         Self {
             inner,
@@ -134,7 +130,6 @@ where
             lru,
             offline,
             pins,
-            deleter,
             seen: Arc::new(DashSet::new()),
         }
     }
@@ -182,11 +177,14 @@ where
             tracing::debug!(asset_root = %cand, "Skipping pinned asset");
             return;
         }
-        let result = self.deleter.delete_asset(cand);
+        let result = self
+            .pins
+            .evict_unpinned(cand, || self.inner.delete_asset(cand));
         if self.offline.pins_root(cand) {
             return;
         }
-        self.events.publish_evicted_bytes(result.is_ok(), cand);
+        self.events
+            .publish_evicted_bytes(matches!(result, Ok(true)), cand);
         log_eviction_outcome(cand, result);
     }
 
@@ -219,11 +217,14 @@ where
             if pinned.contains(&cand) || offline.contains(&cand) {
                 continue;
             }
-            let result = self.deleter.delete_asset(&cand);
+            let result = self
+                .pins
+                .evict_unpinned(&cand, || self.inner.delete_asset(&cand));
             if self.offline.pins_root(&cand) {
                 continue;
             }
-            self.events.publish_evicted_assets(result.is_ok(), &cand);
+            self.events
+                .publish_evicted_assets(matches!(result, Ok(true)), &cand);
         }
     }
 
@@ -242,7 +243,7 @@ where
             return;
         }
 
-        if !self.mark_seen(asset_root) {
+        if !self.mark_seen(asset_root) && self.lru.contains(asset_root) {
             return;
         }
 
@@ -265,26 +266,30 @@ where
     type Context = A::Context;
     type ReadyRes = A::ReadyRes;
 
-    #[kithara::probe]
     fn acquire_resource_with_ctx(
         &self,
         key: &ResourceKey,
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<AcquisitionResult<Self::ActiveRes, Self::ReadyRes>> {
+        if self.cancel.is_cancelled() {
+            return Err(StorageError::Cancelled.into());
+        }
         if let Some(asset_root) = key.asset_root() {
             self.touch_and_maybe_evict(asset_root, None);
         }
         self.inner.acquire_resource_with_ctx(key, identity, ctx)
     }
 
-    #[kithara::probe]
     fn open_resource_with_ctx(
         &self,
         key: &ResourceKey,
         identity: Option<&RequestIdentity>,
         ctx: Option<Self::Context>,
     ) -> AssetsResult<Self::ReadyRes> {
+        if self.cancel.is_cancelled() {
+            return Err(StorageError::Cancelled.into());
+        }
         if let Some(asset_root) = key.asset_root() {
             self.touch_and_maybe_evict(asset_root, None);
         }
@@ -317,9 +322,10 @@ where
 ///
 /// Extracted so the call site stays one line. Keeps `evict_one` focused on
 /// policy (pin check, dispatch) instead of tracing branches.
-fn log_eviction_outcome(asset_root: &str, result: AssetsResult<()>) {
+fn log_eviction_outcome(asset_root: &str, result: AssetsResult<bool>) {
     match result {
-        Ok(()) => tracing::debug!(%asset_root, "Asset deleted successfully"),
+        Ok(true) => tracing::debug!(%asset_root, "Asset deleted successfully"),
+        Ok(false) => {}
         Err(error) => tracing::debug!(%asset_root, %error, "Failed to delete asset"),
     }
 }

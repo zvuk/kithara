@@ -9,7 +9,7 @@ use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 use super::{AssetStore, builder::AssetStoreConfig, chain::StoreChain, handle::StoreBackendInner};
 use crate::{
     backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore},
-    decorator::{EvictDeps, EvictionEvents},
+    decorator::{Assets, EvictDeps, EvictionEvents},
     index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, OfflinePinIndex, PinsIndex},
 };
 
@@ -34,8 +34,7 @@ where
     pub(super) pools: PoolRegion<S>,
 }
 
-/// Assemble the disk decorator chain: evict over the disk store, processing
-/// over that, the memory cache over that, leases on top.
+/// Evict through the handle cache so deletion invalidates every cached reader.
 ///
 /// Disk bytes survive LRU displacement, so the disk store needs no invalidation hook, unlike memory
 /// bytes.
@@ -65,14 +64,27 @@ where
     lru.attach_to(&hub);
     offline_index.attach_to(&hub);
 
-    availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
-    availability.reconcile_files(&root_dir);
-    availability.attach_to(&hub);
-    if offline_index.corruption().is_none()
-        && let Err(error) = offline_index.reconcile(&availability)
+    let manifest = index_dir.join("availability.bin");
+    let require_snapshot = (config.max_bytes.is_some() || config.max_assets.is_some())
+        && (manifest.try_exists().unwrap_or(true) || lru.total_bytes_best_effort() > 0);
+    if pins.is_persisted()
+        && lru.is_persisted()
+        && availability.enable_persistence(manifest, pools.get::<u8>(), require_snapshot)
+        && availability.reconcile_files(&root_dir, config.max_bytes.map(|_| lru.roots()))
     {
-        tracing::error!(%error, "offline pin reconciliation was not persisted");
-        offline_index.recovery_failed(&availability, error.to_string());
+        lru.reconcile(&availability);
+        availability.attach_to(&hub);
+        if offline_index.corruption().is_none()
+            && let Err(error) = offline_index.reconcile(&availability)
+        {
+            tracing::error!(%error, "offline pin reconciliation was not persisted");
+            offline_index.recovery_failed(&availability, error.to_string());
+        }
+    } else {
+        cancel.cancel();
+        if offline_index.corruption().is_none() {
+            offline_index.recovery_failed(&availability, "asset index recovery failed".into());
+        }
     }
 
     let deleter: Arc<dyn AssetDeleter> = Arc::new(DiskAssetDeleter::with_offline(
@@ -87,7 +99,7 @@ where
         root_dir,
         cancel.clone(),
         availability.clone(),
-        Arc::clone(&deleter),
+        deleter,
         Arc::clone(&config),
         offline_index.clone(),
         throwaway_root,
@@ -97,9 +109,8 @@ where
         disk,
         EvictDeps {
             lru: lru.clone(),
-            deleter: Arc::clone(&deleter),
             config,
-            cancel,
+            cancel: cancel.clone(),
             events: EvictionEvents::new(event_bus),
             offline: offline_index.clone(),
             pins: pins.clone(),
@@ -112,7 +123,7 @@ where
     StoreBackendInner::Disk {
         store,
         offline: OfflineRuntime {
-            deleter,
+            cancel,
             index: offline_index,
             lru,
             pins,
@@ -123,10 +134,67 @@ where
 
 /// Shared offline-pin handles the disk store and its deleter both use.
 pub(super) struct OfflineRuntime {
-    pub(super) deleter: Arc<dyn AssetDeleter>,
+    cancel: CancelToken,
     pub(super) index: OfflinePinIndex,
     pub(super) lru: LruIndex,
     pub(super) pins: PinsIndex,
+}
+
+impl OfflineRuntime {
+    pub(super) fn make_room<S>(
+        &self,
+        config: &AssetStoreConfig<S>,
+        store: &DiskStore<S>,
+        root: Option<&str>,
+        bytes: u64,
+    ) -> crate::AssetsResult<bool>
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        if self.cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let mut pinned = self.pins.snapshot();
+        let excluded = self.index.pinned_roots();
+        let mut assets = 0;
+        if let Some(root) = root {
+            if excluded.contains(root) {
+                return Ok(true);
+            }
+            pinned.insert(root.to_owned());
+            assets = usize::from(!self.lru.contains(root));
+        }
+        let mut limits = crate::index::EvictConfig {
+            max_assets: config.max_assets,
+            max_bytes: config.max_bytes,
+        };
+        if let Some(limit) = limits.max_bytes {
+            let Some(remaining) = limit.checked_sub(bytes) else {
+                return Ok(false);
+            };
+            limits.max_bytes = Some(remaining);
+        }
+        if let Some(limit) = limits.max_assets {
+            let Some(remaining) = limit.checked_sub(assets) else {
+                return Ok(false);
+            };
+            limits.max_assets = Some(remaining);
+        }
+        let candidates = self.lru.eviction_candidates(&limits, &pinned, &excluded);
+        if candidates.is_empty() {
+            return Ok(self.lru.fits(&limits, &excluded));
+        }
+        let mut removed = excluded.clone();
+        removed.extend(candidates.iter().cloned());
+        if !self.lru.fits(&limits, &removed) {
+            return Ok(false);
+        }
+        for candidate in candidates {
+            self.pins
+                .evict_unpinned(&candidate, || store.delete_asset(&candidate))?;
+        }
+        Ok(self.lru.fits(&limits, &excluded))
+    }
 }
 
 /// Unique throwaway disk root used when the builder gets no backend. The

@@ -19,17 +19,15 @@ use crate::{
 /// records bytes + updates the live mirror on `commit`, and removes the partial
 /// resource if dropped without committing.
 pub struct LeaseWriter<W, L> {
-    _lease: L,
     inner: W,
-    cleanup: WriterCleanup,
+    cleanup: WriterCleanup<L>,
 }
 
 impl<W: WriteSide, L> LeaseWriter<W, L> {
     pub(super) fn new(inner: W, lease: L, binding: LeaseBinding) -> Self {
         Self {
             inner,
-            _lease: lease,
-            cleanup: WriterCleanup::new(binding),
+            cleanup: WriterCleanup::new(lease, binding),
         }
     }
 
@@ -137,7 +135,7 @@ where
             && let Ok(metadata) = fs::metadata(path)
             && metadata.is_file()
         {
-            recorder.record_bytes(asset_root, metadata.len());
+            recorder.record_bytes(asset_root, binding.availability.charged_bytes(asset_root));
         }
         binding
             .events
@@ -145,7 +143,7 @@ where
         self.cleanup.disarm();
         Ok(LeaseReader::new(
             reader_inner,
-            self._lease.clone(),
+            self.cleanup.lease.clone(),
             self.cleanup.binding.clone(),
         ))
     }
@@ -177,7 +175,7 @@ where
     fn reader(&self) -> LeaseReader<W::Reader, L> {
         LeaseReader::new(
             self.inner.reader(),
-            self._lease.clone(),
+            self.cleanup.lease.clone(),
             self.cleanup.binding.clone(),
         )
     }

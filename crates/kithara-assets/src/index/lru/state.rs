@@ -24,15 +24,7 @@ impl LruState {
             return Vec::new();
         }
 
-        let mut total_assets = 0usize;
-        let mut total_bytes = 0u64;
-        for (root, entry) in &self.by_root {
-            if offline_excluded.contains(root) {
-                continue;
-            }
-            total_assets += 1;
-            total_bytes = total_bytes.saturating_add(entry.bytes.unwrap_or(0));
-        }
+        let (total_assets, total_bytes) = self.streaming_usage(offline_excluded);
 
         if max_assets.is_none_or(|max| total_assets <= max)
             && max_bytes.is_none_or(|max| total_bytes <= max)
@@ -63,6 +55,24 @@ impl LruState {
                 },
             )
             .collect()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn roots(&self) -> Vec<String> {
+        self.by_root.keys().cloned().collect()
+    }
+
+    pub(super) fn streaming_usage(&self, offline_excluded: &HashSet<String>) -> (usize, u64) {
+        let mut total_assets = 0usize;
+        let mut total_bytes = 0u64;
+        for (root, entry) in &self.by_root {
+            if offline_excluded.contains(root) {
+                continue;
+            }
+            total_assets += 1;
+            total_bytes = total_bytes.saturating_add(entry.bytes.unwrap_or(0));
+        }
+        (total_assets, total_bytes)
     }
 
     pub(super) fn total_bytes(&self) -> u64 {
@@ -105,6 +115,7 @@ impl LruState {
 
     delegate::delegate! {
         to self.by_root {
+            pub(super) fn contains_key(&self, key: &str) -> bool;
             pub(super) fn len(&self) -> usize;
             #[expr($.is_some())]
             pub(super) fn remove(&mut self, asset_root: &str) -> bool;
@@ -172,7 +183,7 @@ mod tests {
 
     use kithara_test_utils::kithara;
 
-    use super::{super::core::EvictConfig, *};
+    use super::{EvictConfig, LruState};
 
     #[kithara::test(timeout(Quick))]
     fn update_bytes_keeps_clock_unchanged() {

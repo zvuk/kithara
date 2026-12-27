@@ -171,22 +171,18 @@ where
     {
         let records_bytes = inner.capabilities().contains(Capabilities::EVICT);
         let config = Arc::clone(&deps.config);
-        let cancel = deps.cancel.clone();
         let pins = deps.pins.clone();
         let events = LeaseEvents::new(config.event_bus.clone());
-        let evict = Arc::new(EvictAssets::new(inner, deps));
-        let byte_recorder = records_bytes.then(|| Arc::clone(&evict) as Arc<dyn ByteRecorder>);
-        let processing = Arc::new(ProcessingAssets::new(
-            Arc::clone(&evict),
-            Arc::clone(&config),
-        ));
+        let processing = Arc::new(ProcessingAssets::new(inner, Arc::clone(&config)));
         let cached = Arc::new(CachedAssets::with_policy(
             processing,
             config,
             on_invalidated,
             volatile,
         ));
-        LeaseAssets::with_byte_recorder(cached, cancel, availability, byte_recorder, events, pins)
+        let evict = Arc::new(EvictAssets::new(cached, deps));
+        let byte_recorder = records_bytes.then(|| Arc::clone(&evict) as Arc<dyn ByteRecorder>);
+        LeaseAssets::with_byte_recorder(evict, availability, byte_recorder, events, pins)
     }
 
     /// Open a ready-to-use asset store.
@@ -242,7 +238,7 @@ where
                 config: Arc::clone(config),
                 cancel: cancel.clone(),
                 availability: availability.clone(),
-                deleter: Arc::clone(&deleter),
+                deleter,
             },
         ));
         let availability_for_hook = availability.clone();
@@ -255,7 +251,6 @@ where
             mem,
             EvictDeps {
                 lru,
-                deleter,
                 config: Arc::clone(config),
                 cancel,
                 events: EvictionEvents::new(config.event_bus.clone()),
