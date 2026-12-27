@@ -86,7 +86,45 @@ targetTemplates:
     sources:
       - UITests
 
+  ConfiguredPlaylistTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - ConfiguredPlaylistUITests
+    settings:
+      groups:
+        - DemoIOSTest
+    preBuildScripts:
+      - name: Copy expected catalog and track titles
+        script: |
+          set -eu
+          mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+        inputFiles:
+          - $(KITHARA_PLAYLIST_EXPECTATIONS)
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ExpectedPlaylists.json
+        basedOnDependencyAnalysis: false
+
 targets:
+  ConfiguredPlaylistTests_iOS:
+    templates:
+      - ConfiguredPlaylistTests
+    dependencies:
+      - target: KitharaDemo_iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.catalog-tests
+        TEST_TARGET_NAME: KitharaDemo_iOS
+  ConfiguredPlaylistRxTests_iOS:
+    templates:
+      - ConfiguredPlaylistTests
+    dependencies:
+      - target: KitharaDemoRx_iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.rx.catalog-tests
+        TEST_TARGET_NAME: KitharaDemoRx_iOS
   KitharaDemo_iOS:
     templates:
       - DemoSources
@@ -218,6 +256,24 @@ targets:
         TEST_TARGET_NAME: KitharaDemo_macOS
 
 schemes:
+  ConfiguredPlaylists_iOS:
+    build:
+      targets:
+        KitharaDemo_iOS: [test]
+        ConfiguredPlaylistTests_iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - ConfiguredPlaylistTests_iOS
+  ConfiguredPlaylistsRx_iOS:
+    build:
+      targets:
+        KitharaDemoRx_iOS: [test]
+        ConfiguredPlaylistRxTests_iOS: [test]
+    test:
+      config: Debug
+      targets:
+        - ConfiguredPlaylistRxTests_iOS
   KitharaDemo_iOS:
     build:
       targets:
