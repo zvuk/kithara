@@ -12,7 +12,7 @@ use kithara_test_utils::{
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Limits, PackLoader, PackPin, Writer};
+use crate::{Decoder, Error, Limits, PackLoader, PackPin, Writer};
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
@@ -68,16 +68,9 @@ async fn each_chunk_reaches_the_store_before_the_next_body_poll() {
         discriminator: None,
     };
     let key = loader.key(&source, pin).expect("pack key");
-    let transport = Chunks {
-        bytes,
-        key,
-        store,
-    };
-    let client = HttpClient::new_with_transport(
-        NetOptions::builder().build(),
-        transport,
-        cancel_token(),
-    );
+    let transport = Chunks { bytes, key, store };
+    let client =
+        HttpClient::new_with_transport(NetOptions::builder().build(), transport, cancel_token());
     let config = DownloaderConfig::for_client(client);
     #[cfg(not(target_arch = "wasm32"))]
     let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
@@ -97,8 +90,6 @@ async fn each_chunk_reaches_the_store_before_the_next_body_poll() {
 
 #[kithara::test]
 fn a_stricter_cache_limit_does_not_hide_corruption() {
-    use crate::{Decoder, Error};
-
     let mut limits = Limits {
         entries: 1,
         entry_bytes: 512,

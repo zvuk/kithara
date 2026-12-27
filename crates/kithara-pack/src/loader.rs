@@ -1,10 +1,12 @@
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::atomic::AtomicU64;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs::OpenOptions,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-use std::sync::atomic::AtomicU64;
 
 use futures::{
     FutureExt,
@@ -34,7 +36,7 @@ pub enum LoadError {
     /// Archive framing, limits or pin validation failed.
     #[error(transparent)]
     Format(#[from] Error),
-    /// The store could not acquire or publish a resource.
+    /// The store could not open or publish a resource.
     #[error(transparent)]
     Assets(#[from] AssetsError),
     /// Backing storage failed.
@@ -67,10 +69,11 @@ pub enum LoadError {
 }
 
 type Completion = BoxFuture<'static, Result<Arc<Directory>, Arc<LoadError>>>;
-// Waiters own the writer lease. The store context must not keep that lease alive.
+/// Waiters own the writer lease. The store context must not keep that lease alive.
 type Session = OnceLock<WeakShared<Completion>>;
 
 /// A store and its application pool. Each open supplies its own cancellation child.
+#[non_exhaustive]
 pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     pools: PoolRegion<S>,
@@ -82,11 +85,12 @@ enum Source {
     Local(PathBuf),
 }
 
+/// Keep the transfer alive until concurrent callers finish attachment.
 struct Waiter<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
-    key: ResourceKey,
     runtime: tokio::runtime::Handle,
     transfer: Option<Shared<Completion>>,
+    key: ResourceKey,
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
@@ -94,7 +98,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
         let Some(transfer) = self.transfer.take() else {
             return;
         };
-        // Keep one unpolled reference until every concurrent attachment has taken its own.
         let store = self.store.clone();
         let key = self.key.clone();
         let mut release = Box::pin(async move {
@@ -115,135 +118,9 @@ enum Admission<S: HasPool<u8> + Send + Sync + 'static> {
 
 impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     /// Bind the application's store and byte pool.
+    #[must_use]
     pub const fn new(store: AssetStore<S>, pools: PoolRegion<S>) -> Self {
         Self { store, pools }
-    }
-
-    /// Open a pinned URL. Supply a discriminator for distinct security namespaces.
-    ///
-    /// # Errors
-    /// Returns acquisition or verification errors without a second fetch.
-    pub async fn remote(
-        &self,
-        downloader: &Downloader,
-        url: Url,
-        discriminator: Option<String>,
-        pin: PackPin,
-        limits: Limits,
-        cancel: CancelToken,
-    ) -> Result<ReadyPack<S>, LoadError> {
-        let identity = AssetSource::Remote {
-            url: url.clone(),
-            discriminator,
-        };
-        self.open(
-            identity,
-            Source::Remote(downloader.clone(), url),
-            pin,
-            limits,
-            cancel,
-        )
-        .await
-    }
-
-    /// Copy an absolute local file into a pinned store snapshot on a miss.
-    ///
-    /// # Errors
-    /// Returns source, acquisition or verification errors.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn local(
-        &self,
-        path: &Path,
-        pin: PackPin,
-        limits: Limits,
-        cancel: CancelToken,
-    ) -> Result<ReadyPack<S>, LoadError> {
-        let identity = AssetSource::Local { path: path.into() };
-        self.open(
-            identity,
-            Source::Local(path.into()),
-            pin,
-            limits,
-            cancel,
-        )
-        .await
-    }
-
-    fn key(&self, identity: &AssetSource, pin: PackPin) -> Result<ResourceKey, LoadError> {
-        self.store
-            .scope::<Self>(identity)?
-            .key(&AssetResource::Named {
-                namespace: "pack".into(),
-                name: format!("{}-{}", hex::encode(pin.sha256), pin.byte_length),
-            })
-            .map_err(LoadError::from)
-    }
-
-    async fn open(
-        &self,
-        identity: AssetSource,
-        source: Source,
-        pin: PackPin,
-        limits: Limits,
-        cancel: CancelToken,
-    ) -> Result<ReadyPack<S>, LoadError> {
-        let decoder = Decoder::new(pin, limits)?;
-        let key = self.key(&identity, pin)?;
-        let acquire = async {
-            let (reader, admission) = self
-                .store
-                .with_resource_transaction(&key, || self.attach(&key, source, pin, decoder, &cancel))
-                .await?;
-            let directory = match admission {
-                Admission::Cached(directory) => directory,
-                Admission::Pending(waiter) => {
-                    let transfer = waiter.transfer.clone().ok_or(LoadError::Unavailable)?;
-                    let directory = transfer.await.map_err(LoadError::Transfer)?;
-                    drop(waiter);
-                    if directory.pin() != pin {
-                        return Err(Error::Integrity.into());
-                    }
-                    let mut payload = 0;
-                    for (count, (_, range)) in directory.entries().enumerate() {
-                        payload = limits.admit(count, payload, range.end - range.start)?;
-                    }
-                    directory
-                }
-            };
-            if cancel.is_cancelled() {
-                return Err(LoadError::Cancelled);
-            }
-            Ok(ReadyPack { reader, directory })
-        };
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => Err(LoadError::Cancelled),
-            result = acquire => result,
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn check_disk_hit(&self, key: &ResourceKey) -> Result<(), LoadError> {
-        if self.store.ephemeral_cache_capacity().is_some() {
-            return Ok(());
-        }
-        // Reconciliation clears the committed length of a damaged file on restart.
-        if self.store.final_len(key).is_none() {
-            let path = self
-                .store
-                .root_dir()
-                .join(key.asset_root().ok_or(AssetsError::InvalidKey)?)
-                .join(key.rel_path().ok_or(AssetsError::InvalidKey)?);
-            match path.symlink_metadata() {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(StorageError::from(error).into()),
-                Ok(_) => {}
-            }
-        }
-        if self.store.invalidate_unopenable(key)? {
-            return Err(Error::Integrity.into());
-        }
-        Ok(())
     }
 
     async fn attach(
@@ -308,11 +185,199 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         let waiter = Waiter {
             store: self.store.clone(),
-            key: key.clone(),
             runtime,
             transfer: Some(transfer),
+            key: key.clone(),
         };
         Ok((reader, Admission::Pending(waiter)))
+    }
+
+    /// A damaged file can lose its committed length when the store restarts.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_disk_hit(&self, key: &ResourceKey) -> Result<(), LoadError> {
+        if self.store.ephemeral_cache_capacity().is_some() {
+            return Ok(());
+        }
+        if self.store.final_len(key).is_none() {
+            let path = self
+                .store
+                .root_dir()
+                .join(key.asset_root().ok_or(AssetsError::InvalidKey)?)
+                .join(key.rel_path().ok_or(AssetsError::InvalidKey)?);
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(StorageError::from(error).into()),
+                Ok(_) => {}
+            }
+        }
+        if self.store.invalidate_unopenable(key)? {
+            return Err(Error::Integrity.into());
+        }
+        Ok(())
+    }
+
+    fn key(&self, identity: &AssetSource, pin: PackPin) -> Result<ResourceKey, LoadError> {
+        self.store
+            .scope::<Self>(identity)?
+            .key(&AssetResource::Named {
+                namespace: "pack".into(),
+                name: format!("{}-{}", hex::encode(pin.sha256), pin.byte_length),
+            })
+            .map_err(LoadError::from)
+    }
+
+    /// Copy an absolute local file into a pinned store snapshot on a miss.
+    ///
+    /// # Errors
+    /// Returns source, acquisition or verification errors.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn local(
+        &self,
+        path: &Path,
+        pin: PackPin,
+        limits: Limits,
+        cancel: CancelToken,
+    ) -> Result<ReadyPack<S>, LoadError> {
+        let identity = AssetSource::Local { path: path.into() };
+        self.open(identity, Source::Local(path.into()), pin, limits, cancel)
+            .await
+    }
+
+    async fn open(
+        &self,
+        identity: AssetSource,
+        source: Source,
+        pin: PackPin,
+        limits: Limits,
+        cancel: CancelToken,
+    ) -> Result<ReadyPack<S>, LoadError> {
+        let decoder = Decoder::new(pin, limits)?;
+        let key = self.key(&identity, pin)?;
+        let acquire = async {
+            let (reader, admission) = self
+                .store
+                .with_resource_transaction(&key, || {
+                    self.attach(&key, source, pin, decoder, &cancel)
+                })
+                .await?;
+            let directory = match admission {
+                Admission::Cached(directory) => directory,
+                Admission::Pending(waiter) => {
+                    let transfer = waiter.transfer.clone().ok_or(LoadError::Unavailable)?;
+                    let directory = transfer.await.map_err(LoadError::Transfer)?;
+                    drop(waiter);
+                    if directory.pin() != pin {
+                        return Err(Error::Integrity.into());
+                    }
+                    let mut payload = 0;
+                    for (count, (_, range)) in directory.entries().enumerate() {
+                        payload = limits.admit(count, payload, range.end - range.start)?;
+                    }
+                    directory
+                }
+            };
+            if cancel.is_cancelled() {
+                return Err(LoadError::Cancelled);
+            }
+            Ok(ReadyPack { directory, reader })
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(LoadError::Cancelled),
+            result = acquire => result,
+        }
+    }
+
+    fn read_chunks(
+        pools: &PoolRegion<S>,
+        pin: PackPin,
+        cancel: &CancelToken,
+        mut stage: Stage<S>,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, StorageError>,
+    ) -> Result<Directory, LoadError> {
+        let chunk_size = usize::try_from(pin.byte_length)
+            .unwrap_or(usize::MAX)
+            .min(16 * 1024);
+        let mut buffer = pools.get_with_len::<u8>(chunk_size)?;
+        let mut offset = 0;
+        while offset < pin.byte_length {
+            if cancel.is_cancelled() {
+                return Err(LoadError::Cancelled);
+            }
+            let remaining = usize::try_from(pin.byte_length - offset).unwrap_or(usize::MAX);
+            let count = read(offset, &mut buffer[..remaining.min(chunk_size)])?;
+            if count == 0 {
+                return Err(Error::Integrity.into());
+            }
+            stage.push(&buffer[..count])?;
+            offset += count as u64;
+        }
+        stage.finish()
+    }
+
+    /// Open a pinned URL. Supply a discriminator for distinct security namespaces.
+    ///
+    /// # Errors
+    /// Returns acquisition or verification errors without a second fetch.
+    pub async fn remote(
+        &self,
+        downloader: &Downloader,
+        url: Url,
+        discriminator: Option<String>,
+        pin: PackPin,
+        limits: Limits,
+        cancel: CancelToken,
+    ) -> Result<ReadyPack<S>, LoadError> {
+        let identity = AssetSource::Remote {
+            url: url.clone(),
+            discriminator,
+        };
+        self.open(
+            identity,
+            Source::Remote(downloader.clone(), url),
+            pin,
+            limits,
+            cancel,
+        )
+        .await
+    }
+
+    async fn scan(
+        &self,
+        reader: AssetReader<S>,
+        pin: PackPin,
+        cancel: CancelToken,
+        stage: Stage<S>,
+    ) -> Result<Directory, LoadError> {
+        let pools = self.pools.clone();
+        let verify = move || {
+            if reader.len() != Some(pin.byte_length) {
+                return Err(Error::Integrity.into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = reader.path() {
+                match path.symlink_metadata() {
+                    Ok(meta) if meta.is_file() && meta.len() == pin.byte_length => {}
+                    Err(error) if error.kind() != ErrorKind::NotFound => {
+                        return Err(StorageError::from(error).into());
+                    }
+                    _ => return Err(Error::Integrity.into()),
+                }
+            }
+            Self::read_chunks(&pools, pin, &cancel, stage, |offset, buffer| {
+                reader.read_at(offset, buffer)
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            tokio::task::spawn_sync(verify)
+                .await
+                .map_err(|_| LoadError::Interrupted)?
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            verify()
+        }
     }
 
     async fn transfer(
@@ -337,17 +402,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
                     let mut options = OpenOptions::new();
                     options.read(true);
                     #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::OpenOptionsExt;
-
-                        options.custom_flags(libc::O_NONBLOCK);
-                    }
+                    options.custom_flags(libc::O_NONBLOCK);
                     let mut file = options.open(path).map_err(StorageError::from)?;
                     let metadata = file.metadata().map_err(StorageError::from)?;
                     if !metadata.is_file() || metadata.len() != pin.byte_length {
                         return Err(Error::Integrity.into());
                     }
-                    let directory = Self::read_chunks(pools, pin, cancel, stage, |_, buffer| {
+                    let directory = Self::read_chunks(&pools, pin, &cancel, stage, |_, buffer| {
                         file.read(buffer).map_err(StorageError::from)
                     })?;
                     if file.read(&mut [0]).map_err(StorageError::from)? != 0
@@ -382,75 +443,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             }
         }
     }
-
-    async fn scan(
-        &self,
-        reader: AssetReader<S>,
-        pin: PackPin,
-        cancel: CancelToken,
-        stage: Stage<S>,
-    ) -> Result<Directory, LoadError> {
-        let pools = self.pools.clone();
-        let verify = move || {
-            if reader.len() != Some(pin.byte_length) {
-                return Err(Error::Integrity.into());
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(path) = reader.path() {
-                match path.symlink_metadata() {
-                    Ok(meta) if meta.is_file() && meta.len() == pin.byte_length => {}
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(StorageError::from(error).into());
-                    }
-                    _ => return Err(Error::Integrity.into()),
-                }
-            }
-            Self::read_chunks(pools, pin, cancel, stage, |offset, buffer| {
-                reader.read_at(offset, buffer)
-            })
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            tokio::task::spawn_sync(verify)
-                .await
-                .map_err(|_| LoadError::Interrupted)?
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            verify()
-        }
-    }
-
-    fn read_chunks(
-        pools: PoolRegion<S>,
-        pin: PackPin,
-        cancel: CancelToken,
-        mut stage: Stage<S>,
-        mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, StorageError>,
-    ) -> Result<Directory, LoadError> {
-        let chunk_size = usize::try_from(pin.byte_length)
-            .unwrap_or(usize::MAX)
-            .min(16 * 1024);
-        let mut buffer = pools.get_with_len::<u8>(chunk_size)?;
-        let mut offset = 0;
-        while offset < pin.byte_length {
-            if cancel.is_cancelled() {
-                return Err(LoadError::Cancelled);
-            }
-            let remaining = usize::try_from(pin.byte_length - offset).unwrap_or(usize::MAX);
-            let count = read(offset, &mut buffer[..remaining.min(chunk_size)])?;
-            if count == 0 {
-                return Err(Error::Integrity.into());
-            }
-            stage.push(&buffer[..count])?;
-            offset += count as u64;
-        }
-        stage.finish()
-    }
 }
 
 #[cfg(test)]
+#[path = "tests/mod.rs"]
 mod tests;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod native;

@@ -1,9 +1,15 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    fs::File,
+    io::Read,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
-use axum::{Router, routing::get};
+use axum::{Router, http::StatusCode, routing::get};
 use bytes::Bytes;
-use futures::{join, poll};
-use kithara_assets::{AcquisitionResult, AssetSource, AssetStore, StorageBackend, WriteSide};
+use futures::{FutureExt, join, poll};
+use kithara_assets::{
+    AcquisitionResult, AssetSource, AssetStore, ReadSide, StorageBackend, WriteSide,
+};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{HttpClient, NetOptions, RetryPolicy};
 use kithara_platform::{
@@ -18,7 +24,11 @@ use kithara_test_utils::{
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-use crate::{Limits, LoadError, PackLoader, PackPin, Writer};
+use crate::{
+    Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer,
+    loader::{Completion, Waiter},
+    transfer::Stage,
+};
 
 const LIMITS: Limits = Limits {
     entries: 2,
@@ -66,21 +76,36 @@ async fn local_versions_are_immutable_and_reads_are_exact() {
     let (b, second) = archive(b"other");
     let loader = loader(StorageBackend::Memory);
     std::fs::write(&path, a).expect("first version");
-    let old = loader.local(&path, first, LIMITS, cancel_token()).await.expect("snapshot");
+    let old = loader
+        .local(&path, first, LIMITS, cancel_token())
+        .await
+        .expect("snapshot");
     std::fs::write(&path, b).expect("second version");
-    let new = loader.local(&path, second, LIMITS, cancel_token()).await.expect("update");
+    let new = loader
+        .local(&path, second, LIMITS, cancel_token())
+        .await
+        .expect("update");
     let mut bytes = [0; 5];
     let entry = old.entry("asset").expect("old entry");
     entry.read_at(0, &mut bytes).expect("old bytes");
     assert_eq!(&bytes, b"first");
-    assert!(matches!(entry.read_at(1, &mut bytes), Err(LoadError::Bounds)));
-    assert!(matches!(entry.read_at(u64::MAX, &mut bytes), Err(LoadError::Bounds)));
+    assert!(matches!(
+        entry.read_at(1, &mut bytes),
+        Err(LoadError::Bounds)
+    ));
+    assert!(matches!(
+        entry.read_at(u64::MAX, &mut bytes),
+        Err(LoadError::Bounds)
+    ));
     assert_eq!(&bytes, b"first");
     entry.read_at(5, &mut []).expect("end");
     assert!(entry.read_at(6, &mut []).is_err());
     assert!(old.entry("empty").expect("empty").is_empty());
     assert!(old.entry("../asset").is_none());
-    new.entry("asset").expect("new entry").read_at(0, &mut bytes).expect("new bytes");
+    new.entry("asset")
+        .expect("new entry")
+        .read_at(0, &mut bytes)
+        .expect("new bytes");
     assert_eq!(&bytes, b"other");
 }
 
@@ -90,15 +115,27 @@ async fn disk_snapshot_survives_reopen_without_the_source() {
     let path = dir.path().join("input.tar");
     let (bytes, pin) = archive(b"disk");
     std::fs::write(&path, bytes).expect("input");
-    let disk = || StorageBackend::Disk { root: dir.path().join("store") };
+    let disk = || StorageBackend::Disk {
+        root: dir.path().join("store"),
+    };
     {
         let loader = loader(disk());
-        loader.local(&path, pin, LIMITS, cancel_token()).await.expect("cold");
+        loader
+            .local(&path, pin, LIMITS, cancel_token())
+            .await
+            .expect("cold");
     }
     std::fs::remove_file(&path).expect("remove source");
-    let ready = loader(disk()).local(&path, pin, LIMITS, cancel_token()).await.expect("warm");
+    let ready = loader(disk())
+        .local(&path, pin, LIMITS, cancel_token())
+        .await
+        .expect("warm");
     let mut bytes = [0; 4];
-    ready.entry("asset").expect("entry").read_at(0, &mut bytes).expect("snapshot");
+    ready
+        .entry("asset")
+        .expect("entry")
+        .read_at(0, &mut bytes)
+        .expect("snapshot");
     assert_eq!(&bytes, b"disk");
 }
 
@@ -109,10 +146,19 @@ async fn failed_budget_does_not_publish_a_snapshot() {
     let (bytes, pin) = archive(&[0; 8192]);
     std::fs::write(&path, bytes).expect("input");
     let pools = pools_with_budget(4096);
-    let store = AssetStore::builder(pools.clone()).backend(StorageBackend::Memory).build();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Memory)
+        .build();
     let loader = PackLoader::new(store, pools.clone());
-    let key = loader.key(&AssetSource::Local { path: path.clone() }, pin).expect("key");
-    assert!(loader.local(&path, pin, LIMITS, cancel_token()).await.is_err());
+    let key = loader
+        .key(&AssetSource::Local { path: path.clone() }, pin)
+        .expect("key");
+    assert!(
+        loader
+            .local(&path, pin, LIMITS, cancel_token())
+            .await
+            .is_err()
+    );
     assert_eq!(loader.store.final_len(&key), None);
     assert!(pools.stats().peak_allocated_bytes <= 4096);
 }
@@ -160,7 +206,10 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
     release.notify_one();
     let ready = second.await.expect("remaining waiter");
     let (warm, again) = join!(open(cancel_token()), open(cancel_token()));
-    assert_eq!(warm.expect("warm").directory().pin(), ready.directory().pin());
+    assert_eq!(
+        warm.expect("warm").directory().pin(),
+        ready.directory().pin()
+    );
     assert_eq!(again.expect("again").directory().pin(), pin);
     assert_eq!(calls.load(Ordering::SeqCst), if shared { 1 } else { 2 });
 }
@@ -181,9 +230,13 @@ async fn a_corrupt_hit_is_retired_without_a_request() {
     let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
     let url = server.url("/pack");
     let loader = loader(StorageBackend::Memory);
-    let source = AssetSource::Remote { url: url.clone(), discriminator: None };
+    let source = AssetSource::Remote {
+        url: url.clone(),
+        discriminator: None,
+    };
     let key = loader.key(&source, pin).expect("key");
-    let AcquisitionResult::Pending(writer) = loader.store.acquire_resource(&key, None).expect("miss")
+    let AcquisitionResult::Pending(writer) =
+        loader.store.acquire_resource(&key, None).expect("miss")
     else {
         panic!("fresh key");
     };
@@ -211,19 +264,22 @@ async fn rejects_changed_truncated_and_oversized_responses() {
             async move { body }
         });
         let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
-        let result = loader.remote(
-            &downloader, server.url("/pack"), None, pin, LIMITS, cancel_token(),
-        ).await;
+        let result = loader
+            .remote(
+                &downloader,
+                server.url("/pack"),
+                None,
+                pin,
+                LIMITS,
+                cancel_token(),
+            )
+            .await;
         assert!(result.is_err());
     }
 }
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
 async fn an_attachment_keeps_the_transfer_across_owner_release() {
-    use futures::FutureExt;
-
-    use super::{Completion, Waiter};
-
     let loader = loader(StorageBackend::Memory);
     let source = AssetSource::Local {
         path: tempdir().expect("directory").path().join("input.tar"),
@@ -235,24 +291,25 @@ async fn an_attachment_keeps_the_transfer_across_owner_release() {
     let weak = transfer.downgrade().expect("active");
     let waiter = Waiter {
         store: loader.store.clone(),
-        key: key.clone(),
         runtime: Handle::current(),
         transfer: Some(transfer.clone()),
+        key: key.clone(),
     };
-    let joined = loader.store.with_resource_transaction(&key, || async move {
-        assert!(transfer.await.is_err());
-        kithara_platform::thread::spawn(move || drop(waiter))
-            .join()
-            .expect("release outside the runtime");
-        weak.upgrade().expect("attached before owner release")
-    }).await;
-    assert!(matches!(joined.await, Err(error) if matches!(*error, LoadError::Cancelled)));
+    let joined = loader
+        .store
+        .with_resource_transaction(&key, || async move {
+            assert!(transfer.await.is_err());
+            kithara_platform::thread::spawn(move || drop(waiter))
+                .join()
+                .expect("release outside the runtime");
+            weak.upgrade().expect("attached before owner release").await
+        })
+        .await;
+    assert!(matches!(joined, Err(error) if matches!(*error, LoadError::Cancelled)));
 }
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
 async fn a_truncated_disk_hit_cannot_reload_the_local_source() {
-    use kithara_assets::ReadSide;
-
     let dir = tempdir().expect("directory");
     let path = dir.path().join("input.tar");
     let (bytes, pin) = archive(b"intact");
@@ -285,7 +342,7 @@ async fn a_truncated_disk_hit_cannot_reload_the_local_source() {
         .expect("truncate");
     assert!(matches!(
         loader.local(&path, pin, LIMITS, cancel_token()).await,
-        Err(LoadError::Format(crate::Error::Integrity))
+        Err(LoadError::Format(Error::Integrity))
     ));
     loader
         .local(&path, pin, LIMITS, cancel_token())
@@ -295,10 +352,6 @@ async fn a_truncated_disk_hit_cannot_reload_the_local_source() {
 
 #[kithara::test]
 fn truncation_between_source_reads_returns_integrity_failure() {
-    use std::{fs::File, io::Read};
-
-    use crate::{Decoder, Error, transfer::Stage};
-
     let dir = tempdir().expect("directory");
     let path = dir.path().join("input.tar");
     let (bytes, pin) = archive(&[42; 1024]);
@@ -306,9 +359,9 @@ fn truncation_between_source_reads_returns_integrity_failure() {
     let mut file = File::open(&path).expect("read source");
     let stage = Stage::new(Decoder::new(pin, LIMITS).expect("pin"), None);
     let result = PackLoader::<TestPools>::read_chunks(
-        pools(),
+        &pools(),
         pin,
-        cancel_token(),
+        &cancel_token(),
         stage,
         |offset, buffer| {
             if offset != 0 {
@@ -322,8 +375,6 @@ fn truncation_between_source_reads_returns_integrity_failure() {
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
 async fn a_truncated_snapshot_after_restart_fails_before_network_access() {
-    use kithara_assets::ReadSide;
-
     let dir = tempdir().expect("store root");
     let disk = || StorageBackend::Disk {
         root: dir.path().into(),
@@ -359,7 +410,7 @@ async fn a_truncated_snapshot_after_restart_fails_before_network_access() {
     let open = || reopened.remote(&downloader, url.clone(), None, pin, LIMITS, cancel_token());
     assert!(matches!(
         open().await,
-        Err(LoadError::Format(crate::Error::Integrity))
+        Err(LoadError::Format(Error::Integrity))
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(!path.try_exists().expect("snapshot retired"));
@@ -369,8 +420,6 @@ async fn a_truncated_snapshot_after_restart_fails_before_network_access() {
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
 async fn shared_status_errors_omit_the_signed_url_and_response_body() {
-    use axum::http::StatusCode;
-
     let route = get(|| async { (StatusCode::FORBIDDEN, "private-response") });
     let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
     let (_, pin) = archive(b"content");
@@ -402,6 +451,6 @@ async fn directories_cannot_supply_a_local_snapshot() {
         .await;
     assert!(matches!(
         result,
-        Err(LoadError::Transfer(error)) if matches!(&*error, LoadError::Format(crate::Error::Invalid(_)))
+        Err(LoadError::Transfer(error)) if matches!(&*error, LoadError::Format(Error::Invalid(_)))
     ));
 }

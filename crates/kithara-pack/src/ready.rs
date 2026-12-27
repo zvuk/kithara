@@ -6,10 +6,11 @@ use kithara_platform::sync::Arc;
 
 use crate::{Directory, Error, LoadError};
 
-/// A verified pack and its committed asset reader.
+/// A checked pack and its committed asset reader.
+#[non_exhaustive]
 pub struct ReadyPack<S> {
-    pub(crate) reader: AssetReader<S>,
     pub(crate) directory: Arc<Directory>,
+    pub(crate) reader: AssetReader<S>,
 }
 
 impl<S> ReadyPack<S> {
@@ -35,22 +36,23 @@ where
 }
 
 /// A borrowed payload view within a [`ReadyPack`].
+#[non_exhaustive]
 pub struct PackEntry<'a, S> {
     reader: &'a AssetReader<S>,
     range: Range<u64>,
 }
 
 impl<S> PackEntry<'_, S> {
-    /// Return the payload length in bytes, excluding framing and padding.
-    #[must_use]
-    pub const fn len(&self) -> u64 {
-        self.range.end - self.range.start
-    }
-
     /// Return whether this payload contains no bytes.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.range.start == self.range.end
+    }
+
+    /// Return the payload length in bytes, excluding framing and padding.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.range.end - self.range.start
     }
 }
 

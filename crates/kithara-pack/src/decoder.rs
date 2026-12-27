@@ -68,6 +68,22 @@ impl Decoder {
         })
     }
 
+    /// A caller limit can stop parsing a valid cache entry. Finish its digest before eviction.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn cached_chunk(&mut self, mut input: &[u8]) -> Result<(), Error> {
+        while !self.failed && !input.is_empty() {
+            match self.next(&mut input) {
+                Ok(_) | Err(Error::Limit) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let count = input.len();
+        if count != 0 {
+            self.consume(&mut input, count)?;
+        }
+        Ok(())
+    }
+
     fn consume<'a>(&mut self, input: &mut &'a [u8], count: usize) -> Result<&'a [u8], Error> {
         let (bytes, rest) = input.split_at(count);
         let received = self
@@ -132,31 +148,6 @@ impl Decoder {
         }
         Self::verify(self.hash, self.received, self.pin)?;
         Ok(Directory::new(self.index.into(), self.pin))
-    }
-
-    fn verify(hash: Sha256, received: u64, pin: PackPin) -> Result<(), Error> {
-        if received != pin.byte_length
-            || <[u8; 32]>::from(hash.finalize()) != pin.sha256
-        {
-            return Err(Error::Integrity);
-        }
-        Ok(())
-    }
-
-    // A caller limit can stop parsing a valid cache entry. Finish its digest before eviction.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn cached_chunk(&mut self, mut input: &[u8]) -> Result<(), Error> {
-        while !self.failed && !input.is_empty() {
-            match self.next(&mut input) {
-                Ok(_) | Err(Error::Limit) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let count = input.len();
-        if count != 0 {
-            self.consume(&mut input, count)?;
-        }
-        Ok(())
     }
 
     #[cfg(feature = "runtime")]
@@ -229,5 +220,12 @@ impl Decoder {
             return Err(Error::Invalid("entry after end marker"));
         }
         self.entry().map(Some)
+    }
+
+    fn verify(hash: Sha256, received: u64, pin: PackPin) -> Result<(), Error> {
+        if received != pin.byte_length || <[u8; 32]>::from(hash.finalize()) != pin.sha256 {
+            return Err(Error::Integrity);
+        }
+        Ok(())
     }
 }

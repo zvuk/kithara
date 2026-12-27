@@ -1,5 +1,5 @@
 use std::{
-    io,
+    io::Error as IoError,
     task::{Context, Poll},
 };
 
@@ -32,27 +32,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
         }
     }
 
-    pub(crate) fn finish(self) -> Result<Directory, LoadError> {
-        if self.writer.is_none() {
-            return Ok(self.decoder.finish_cached()?);
-        }
-        Ok(self.decoder.finish()?)
-    }
-
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), LoadError> {
-        let Some(writer) = &self.writer else {
-            return Ok(self.decoder.cached_chunk(bytes)?);
-        };
-        let mut input = bytes;
-        while self.decoder.next(&mut input)?.is_some() {}
-        writer
-            .write_at(self.offset, bytes, None)
-            .current()
-            .ok_or(LoadError::Cancelled)??;
-        self.offset += bytes.len() as u64;
-        Ok(())
-    }
-
     pub(crate) async fn fetch(
         self,
         downloader: &Downloader,
@@ -71,7 +50,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
                     return Ok(());
                 }
                 let Some((mut stage, sender)) = pending.take() else {
-                    return Err(io::Error::other("excess pack data"));
+                    return Err(IoError::other("excess pack data"));
                 };
                 match stage.push(bytes) {
                     Ok(()) if stage.offset < pin.byte_length => {
@@ -84,7 +63,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
                     }
                     Err(error) => {
                         let _ = sender.send(Err(error));
-                        Err(io::Error::other("pack write failed"))
+                        Err(IoError::other("pack write failed"))
                     }
                 }
             }))
@@ -105,9 +84,30 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
             None => directory.ok_or_else(|| Error::Integrity.into()),
         }
     }
+
+    pub(crate) fn finish(self) -> Result<Directory, LoadError> {
+        if self.writer.is_none() {
+            return Ok(self.decoder.finish_cached()?);
+        }
+        Ok(self.decoder.finish()?)
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), LoadError> {
+        let Some(writer) = &self.writer else {
+            return Ok(self.decoder.cached_chunk(bytes)?);
+        };
+        let mut input = bytes;
+        while self.decoder.next(&mut input)?.is_some() {}
+        writer
+            .write_at(self.offset, bytes, None)
+            .current()
+            .ok_or(LoadError::Cancelled)??;
+        self.offset += bytes.len() as u64;
+        Ok(())
+    }
 }
 
-// A follower can use another signed URL in the same security namespace.
+/// A follower can use another signed URL in the same security namespace.
 fn shared_error(error: &NetError) -> NetError {
     match error {
         NetError::Status {
@@ -120,13 +120,17 @@ fn shared_error(error: &NetError) -> NetError {
             url: None,
             body: None,
         },
-        NetError::RetryExhausted { max_retries, source } => NetError::RetryExhausted {
+        NetError::RetryExhausted {
+            max_retries,
+            source,
+        } => NetError::RetryExhausted {
             max_retries: *max_retries,
             source: Box::new(shared_error(source)),
         },
-        NetError::TooLarge { .. } | NetError::Cancelled | NetError::Timeout | NetError::NoTransport => {
-            error.clone()
-        }
+        NetError::TooLarge { .. }
+        | NetError::Cancelled
+        | NetError::Timeout
+        | NetError::NoTransport => error.clone(),
         _ => NetError::Network(RedactedNetError::new(error).to_string()),
     }
 }
