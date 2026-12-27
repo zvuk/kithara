@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs, io,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -9,7 +10,8 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use crate::consts;
+use super::BuildTree;
+use crate::cargo::CargoLayout;
 
 #[derive(Deserialize)]
 struct Fingerprint {
@@ -17,20 +19,11 @@ struct Fingerprint {
     deps: Vec<(u64, String, bool, u64)>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum UnitLayout {
-    Legacy,
-    /// Cargo 1.100+ unit-dir layout (`<profile>/build/<pkg>/<hash>/{fingerprint,out}`).
-    UnitDir,
-}
-
 struct UnitDir {
-    profile: PathBuf,
     package: String,
     hash: String,
-    layout: UnitLayout,
+    layout: CargoLayout<PathBuf>,
     fingerprint_dir: PathBuf,
-    unit_root: Option<PathBuf>,
 }
 
 struct Build {
@@ -40,116 +33,6 @@ struct Build {
     fingerprint: String,
     deps: Vec<String>,
     built: SystemTime,
-}
-
-/// Removes unreferenced units and test scratch from `dir` while unlocked.
-pub(crate) fn collect(dir: &Path, window: Duration) -> Result<()> {
-    let Some(_cargo) = crate::ci::build_cache::hold_cargo_locks(dir)? else {
-        info!(path = %dir.display(), "keeping build units while Cargo holds a profile");
-        return Ok(());
-    };
-    let started = Instant::now();
-    let mut units = Vec::new();
-    let mut builds = Vec::new();
-    for profile in profiles(dir)? {
-        read_profile(&profile, &mut units, &mut builds)?;
-    }
-    let live = live_units(&units, &builds, window);
-    let mut bytes = scratch(dir)?;
-    let mut dead: BTreeMap<&Path, BTreeSet<&str>> = BTreeMap::new();
-    for (index, unit) in units.iter().enumerate() {
-        if !live.contains(&index) {
-            bytes = bytes.saturating_add(remove(&unit.fingerprint_dir));
-            match unit.layout {
-                UnitLayout::Legacy => {
-                    dead.entry(unit.profile.as_path())
-                        .or_default()
-                        .insert(unit.hash.as_str());
-                }
-                UnitLayout::UnitDir => {
-                    if let Some(root) = &unit.unit_root {
-                        bytes = bytes.saturating_add(remove(root));
-                    }
-                }
-            }
-        }
-    }
-    for (profile, hashes) in &dead {
-        for (hash, path) in unit_paths(profile)? {
-            if hashes.contains(hash.as_str()) {
-                bytes = bytes.saturating_add(remove(&path));
-            }
-        }
-    }
-    info!(
-        "build directory {}: {} of {} units no build asks for removed, {bytes} bytes freed, {:.1} s",
-        dir.display(),
-        units.len().saturating_sub(live.len()),
-        units.len(),
-        started.elapsed().as_secs_f64()
-    );
-    Ok(())
-}
-
-pub(super) fn built_after(dir: &Path, time: SystemTime) -> Result<bool> {
-    for profile in profiles(dir)? {
-        for unit in fingerprint_dirs(&profile)? {
-            for file in entries(&unit)? {
-                let written = match fs::symlink_metadata(&file) {
-                    Ok(metadata) => metadata
-                        .modified()
-                        .with_context(|| format!("reading {}", file.display()))?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => {
-                        return Err(error).with_context(|| format!("reading {}", file.display()));
-                    }
-                };
-                if written > time {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-fn read_profile(profile: &Path, units: &mut Vec<UnitDir>, builds: &mut Vec<Build>) -> Result<()> {
-    for directory in entries(&profile.join(".fingerprint"))? {
-        let name = file_name(&directory)?;
-        let Some((package, hash)) = name
-            .rsplit_once('-')
-            .filter(|(_, hash)| is_hash(hash, consts::UNIT_HASH_LEN))
-        else {
-            bail!(unknown(
-                &directory,
-                "a unit directory named <package>-<16 hex digits>"
-            ));
-        };
-        let unit = units.len();
-        units.push(UnitDir {
-            profile: profile.to_path_buf(),
-            package: package.to_owned(),
-            hash: hash.to_owned(),
-            layout: UnitLayout::Legacy,
-            fingerprint_dir: directory.clone(),
-            unit_root: None,
-        });
-        read_unit_builds(unit, &directory, builds)?;
-    }
-
-    for unit_dir in unit_build_dirs(profile)? {
-        let unit = units.len();
-        units.push(UnitDir {
-            profile: profile.to_path_buf(),
-            package: unit_dir.package,
-            hash: unit_dir.hash,
-            layout: UnitLayout::UnitDir,
-            fingerprint_dir: unit_dir.fingerprint_dir.clone(),
-            unit_root: Some(unit_dir.unit_root),
-        });
-        read_unit_builds(unit, &unit_dir.fingerprint_dir, builds)?;
-    }
-    Ok(())
 }
 
 struct UnitBuildDir {
@@ -171,46 +54,10 @@ fn read_unit_builds(unit: usize, fingerprint_dir: &Path, builds: &mut Vec<Build>
     Ok(())
 }
 
-fn fingerprint_dirs(profile: &Path) -> Result<Vec<PathBuf>> {
-    let mut dirs = entries(&profile.join(".fingerprint"))?;
-    for unit_dir in unit_build_dirs(profile)? {
-        dirs.push(unit_dir.fingerprint_dir);
-    }
-    Ok(dirs)
-}
-
-fn unit_build_dirs(profile: &Path) -> Result<Vec<UnitBuildDir>> {
-    let mut found = Vec::new();
-    for package_dir in subdirectories(&profile.join("build"))? {
-        let package = file_name(&package_dir)?.to_owned();
-        for unit_root in subdirectories(&package_dir)? {
-            let hash = file_name(&unit_root)?;
-            if !is_hash(hash, consts::UNIT_HASH_LEN) {
-                continue;
-            }
-            let fingerprint_dir = unit_root.join("fingerprint");
-            if fingerprint_dir.is_dir() {
-                found.push(UnitBuildDir {
-                    package: package.clone(),
-                    hash: hash.to_owned(),
-                    unit_root,
-                    fingerprint_dir,
-                });
-            }
-        }
-    }
-    Ok(found)
-}
-
-fn has_unit_build_dirs(profile: &Path) -> Result<bool> {
-    Ok(!unit_build_dirs(profile)?.is_empty())
-}
-
 fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Option<Build>> {
     let Some(fingerprint) = read_optional_string(file)? else {
         return Ok(None);
     };
-    // Cargo clears the hash before rebuilding, leaving the previous JSON until success.
     if fingerprint.is_empty() {
         return Ok(None);
     }
@@ -227,7 +74,7 @@ fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Opt
         Ok(metadata) => metadata
             .modified()
             .with_context(|| format!("reading when {} was built", file.display()))?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error)
                 .with_context(|| format!("reading when {} was built", file.display()));
@@ -250,7 +97,7 @@ fn read_build(unit: usize, kind: &str, file: &Path, record: &Path) -> Result<Opt
 fn read_optional_string(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
     }
 }
@@ -311,7 +158,7 @@ type Identity<'a> = (&'a Path, &'a str, &'a str, &'a str);
 fn identity<'a>(units: &'a [UnitDir], build: &'a Build) -> Identity<'a> {
     let unit = &units[build.unit];
     (
-        unit.profile.as_path(),
+        unit.layout.profile().as_path(),
         unit.package.as_str(),
         build.kind.as_str(),
         build.features.as_str(),
@@ -344,76 +191,6 @@ fn file_name(path: &Path) -> Result<&str> {
         .with_context(|| format!("{} has no UTF-8 name", path.display()))
 }
 
-/// Finds Cargo profile dirs, skipping `EVICTING_PREFIX` dirs being deleted.
-fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut candidates = vec![dir.to_path_buf()];
-    for top in root_subdirectories(dir)? {
-        if path_evicting(&top) {
-            continue;
-        }
-        for nested in subdirectories(&top)? {
-            if !path_evicting(&nested) {
-                candidates.push(nested);
-            }
-        }
-        candidates.push(top);
-    }
-    let mut found = Vec::new();
-    for candidate in candidates {
-        if candidate.join(".fingerprint").is_dir() || has_unit_build_dirs(&candidate)? {
-            found.push(candidate);
-        }
-    }
-    Ok(found)
-}
-
-pub(super) fn targets(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
-        .into_iter()
-        .filter(|path| !path_evicting(path))
-        .collect();
-    targets.push(dir.to_path_buf());
-    Ok(targets)
-}
-
-pub(crate) fn path_evicting(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.as_encoded_bytes()
-            .starts_with(consts::EVICTING_PREFIX.as_bytes())
-    })
-}
-
-fn unit_paths(profile: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut paths = Vec::new();
-    for kind in ["build", "deps", "examples"] {
-        for path in entries(&profile.join(kind))? {
-            let hash = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.split('.').next())
-                .and_then(|stem| stem.rsplit_once('-'))
-                .map(|(_, hash)| hash)
-                .filter(|hash| is_hash(hash, consts::UNIT_HASH_LEN))
-                .map(str::to_owned);
-            if let Some(hash) = hash {
-                paths.push((hash, path));
-            }
-        }
-    }
-    Ok(paths)
-}
-
-fn scratch(dir: &Path) -> Result<u64> {
-    let mut bytes = 0_u64;
-    for target in targets(dir)? {
-        let tmp = target.join(consts::BUILD_SCRATCH);
-        if tmp.is_dir() {
-            bytes = bytes.saturating_add(remove(&tmp));
-        }
-    }
-    Ok(bytes)
-}
-
 fn remove(path: &Path) -> u64 {
     removed(path).unwrap_or_else(|error| {
         warn!("{error:#}; it stays in the build directory");
@@ -438,7 +215,7 @@ fn size(dir: &Path) -> Result<u64> {
     for path in entries(dir)? {
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
         };
         let held = if metadata.is_dir() {
@@ -465,7 +242,7 @@ fn filter_directories(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_dir() => found.push(path),
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
         }
     }
@@ -480,7 +257,7 @@ fn root_entries(dir: &Path) -> Result<Vec<PathBuf>> {
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let listing = match fs::read_dir(dir) {
         Ok(listing) => listing,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(|| format!("listing {}", dir.display())),
     };
     collect_entries(dir, listing)
@@ -491,11 +268,226 @@ fn collect_entries(dir: &Path, listing: fs::ReadDir) -> Result<Vec<PathBuf>> {
     for entry in listing {
         match entry {
             Ok(entry) => paths.push(entry.path()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).with_context(|| format!("listing {}", dir.display())),
         }
     }
     Ok(paths)
+}
+
+impl BuildTree {
+    pub(super) fn built_after(&self, dir: &Path, time: SystemTime) -> Result<bool> {
+        for profile in self.profiles(dir)? {
+            for unit in self.fingerprint_dirs(&profile)? {
+                for file in entries(&unit)? {
+                    let written = match fs::symlink_metadata(&file) {
+                        Ok(metadata) => metadata
+                            .modified()
+                            .with_context(|| format!("reading {}", file.display()))?,
+                        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("reading {}", file.display()));
+                        }
+                    };
+                    if written > time {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// # Errors
+    /// Returns an error for an unreadable or unknown Cargo layout.
+    pub fn collect(&self, dir: &Path, window: Duration) -> Result<()> {
+        let Some(_cargo) = self.cache.locks.hold_cargo_locks(dir)? else {
+            info!(path = %dir.display(), "keeping build units while Cargo holds a profile");
+            return Ok(());
+        };
+        let started = Instant::now();
+        let mut units = Vec::new();
+        let mut builds = Vec::new();
+        for profile in self.profiles(dir)? {
+            self.read_profile(&profile, &mut units, &mut builds)?;
+        }
+        let live = live_units(&units, &builds, window);
+        let mut bytes = self.scratch(dir)?;
+        let mut dead: BTreeMap<&Path, BTreeSet<&str>> = BTreeMap::new();
+        for (index, unit) in units.iter().enumerate() {
+            if !live.contains(&index) {
+                bytes = bytes.saturating_add(remove(&unit.fingerprint_dir));
+                match &unit.layout {
+                    CargoLayout::Legacy { profile_dir } => {
+                        dead.entry(profile_dir.as_path())
+                            .or_default()
+                            .insert(unit.hash.as_str());
+                    }
+                    CargoLayout::UnitDir { unit_dir, .. } => {
+                        bytes = bytes.saturating_add(remove(unit_dir));
+                    }
+                }
+            }
+        }
+        for (profile, hashes) in &dead {
+            for (hash, path) in self.unit_paths(profile)? {
+                if hashes.contains(hash.as_str()) {
+                    bytes = bytes.saturating_add(remove(&path));
+                }
+            }
+        }
+        info!(
+            "build directory {}: {} of {} units no build asks for removed, {bytes} bytes freed, {:.1} s",
+            dir.display(),
+            units.len().saturating_sub(live.len()),
+            units.len(),
+            started.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    fn fingerprint_dirs(&self, profile: &Path) -> Result<Vec<PathBuf>> {
+        let mut dirs = entries(&profile.join(".fingerprint"))?;
+        for unit_dir in self.unit_build_dirs(profile)? {
+            dirs.push(unit_dir.fingerprint_dir);
+        }
+        Ok(dirs)
+    }
+
+    fn has_unit_build_dirs(&self, profile: &Path) -> Result<bool> {
+        Ok(!self.unit_build_dirs(profile)?.is_empty())
+    }
+
+    fn profiles(&self, dir: &Path) -> Result<Vec<PathBuf>> {
+        let mut candidates = vec![dir.to_path_buf()];
+        for top in root_subdirectories(dir)? {
+            if self.cache.path_evicting(&top) {
+                continue;
+            }
+            for nested in subdirectories(&top)? {
+                if !self.cache.path_evicting(&nested) {
+                    candidates.push(nested);
+                }
+            }
+            candidates.push(top);
+        }
+        let mut found = Vec::new();
+        for candidate in candidates {
+            if candidate.join(".fingerprint").is_dir() || self.has_unit_build_dirs(&candidate)? {
+                found.push(candidate);
+            }
+        }
+        Ok(found)
+    }
+
+    fn read_profile(
+        &self,
+        profile: &Path,
+        units: &mut Vec<UnitDir>,
+        builds: &mut Vec<Build>,
+    ) -> Result<()> {
+        for directory in entries(&profile.join(".fingerprint"))? {
+            let name = file_name(&directory)?;
+            let Some((package, hash)) = name
+                .rsplit_once('-')
+                .filter(|(_, hash)| is_hash(hash, self.hash_len))
+            else {
+                bail!(unknown(
+                    &directory,
+                    "a unit directory named <package>-<16 hex digits>"
+                ));
+            };
+            let unit = units.len();
+            units.push(UnitDir {
+                package: package.to_owned(),
+                hash: hash.to_owned(),
+                layout: CargoLayout::Legacy {
+                    profile_dir: profile.to_owned(),
+                },
+                fingerprint_dir: directory.clone(),
+            });
+            read_unit_builds(unit, &directory, builds)?;
+        }
+
+        for unit_dir in self.unit_build_dirs(profile)? {
+            let unit = units.len();
+            units.push(UnitDir {
+                package: unit_dir.package,
+                hash: unit_dir.hash,
+                layout: CargoLayout::UnitDir {
+                    profile_dir: profile.to_owned(),
+                    unit_dir: unit_dir.unit_root,
+                },
+                fingerprint_dir: unit_dir.fingerprint_dir.clone(),
+            });
+            read_unit_builds(unit, &unit_dir.fingerprint_dir, builds)?;
+        }
+        Ok(())
+    }
+
+    fn scratch(&self, dir: &Path) -> Result<u64> {
+        let mut bytes = 0_u64;
+        for target in self.targets(dir)? {
+            let tmp = target.join(self.scratch_dir);
+            if tmp.is_dir() {
+                bytes = bytes.saturating_add(remove(&tmp));
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub(super) fn targets(&self, dir: &Path) -> Result<Vec<PathBuf>> {
+        let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
+            .into_iter()
+            .filter(|path| !self.cache.path_evicting(path))
+            .collect();
+        targets.push(dir.to_path_buf());
+        Ok(targets)
+    }
+
+    fn unit_build_dirs(&self, profile: &Path) -> Result<Vec<UnitBuildDir>> {
+        let mut found = Vec::new();
+        for package_dir in subdirectories(&profile.join("build"))? {
+            let package = file_name(&package_dir)?.to_owned();
+            for unit_root in subdirectories(&package_dir)? {
+                let hash = file_name(&unit_root)?;
+                if !is_hash(hash, self.hash_len) {
+                    continue;
+                }
+                let fingerprint_dir = unit_root.join("fingerprint");
+                if fingerprint_dir.is_dir() {
+                    found.push(UnitBuildDir {
+                        package: package.clone(),
+                        hash: hash.to_owned(),
+                        unit_root,
+                        fingerprint_dir,
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn unit_paths(&self, profile: &Path) -> Result<Vec<(String, PathBuf)>> {
+        let mut paths = Vec::new();
+        for kind in ["build", "deps", "examples"] {
+            for path in entries(&profile.join(kind))? {
+                let hash = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.split('.').next())
+                    .and_then(|stem| stem.rsplit_once('-'))
+                    .map(|(_, hash)| hash)
+                    .filter(|hash| is_hash(hash, self.hash_len))
+                    .map(str::to_owned);
+                if let Some(hash) = hash {
+                    paths.push((hash, path));
+                }
+            }
+        }
+        Ok(paths)
+    }
 }
 
 #[cfg(test)]
@@ -506,8 +498,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use super::{built_after, collect, filter_directories, profiles, read_build};
-    use crate::consts;
+    use super::{super::tree::tests::TREE, filter_directories, read_build};
 
     struct Unit<'a> {
         package: &'a str,
@@ -573,12 +564,12 @@ mod tests {
 
     #[test]
     fn collection_keeps_units_while_cargo_holds_the_profile() {
-        use kithara_devtools::lock::FileLock;
+        use crate::lock::FileLock;
 
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("debug");
         fs::create_dir_all(&profile).unwrap();
-        let lock = fs::File::create(profile.join(consts::CARGO_LOCK)).unwrap();
+        let lock = fs::File::create(profile.join(TREE.cache.locks.name)).unwrap();
         let _cargo = FileLock::try_exclusive(lock).unwrap();
         let old = Unit {
             package: "xtask",
@@ -599,7 +590,8 @@ mod tests {
         }
         .write(&profile);
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(exist(&old));
     }
@@ -653,7 +645,8 @@ mod tests {
         }
         .write(&profile);
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(gone(&old_member), "the outbuilt member goes");
         assert!(gone(&old_dep), "a dependency only it reached goes");
@@ -683,7 +676,8 @@ mod tests {
         }
         .write(&profile);
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(exist(&earlier) && exist(&newest));
     }
@@ -720,7 +714,8 @@ mod tests {
         }
         .write(&profile);
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(exist(&older_version));
     }
@@ -748,7 +743,8 @@ mod tests {
         }
         .write(&profile);
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(exist(&flash_off) && exist(&flash));
     }
@@ -777,7 +773,8 @@ mod tests {
         .write(&profile);
         fs::write(invalidated[0].join("lib-kithara_stream"), "").unwrap();
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(exist(&completed));
         assert!(gone(&invalidated));
@@ -800,7 +797,9 @@ mod tests {
             fs::write(paths[0].join("lib-kithara_stream"), fingerprint).unwrap();
             fs::create_dir_all(dir.path().join("tmp/run")).unwrap();
 
-            let error = collect(dir.path(), consts::GARBAGE_WINDOW).unwrap_err();
+            let error = TREE
+                .collect(dir.path(), Duration::from_secs(86400))
+                .unwrap_err();
 
             assert!(format!("{error:#}").contains("a fingerprint of 16 hex digits"));
             assert!(exist(&paths));
@@ -836,7 +835,9 @@ mod tests {
         )
         .unwrap();
 
-        let error = collect(dir.path(), consts::GARBAGE_WINDOW).unwrap_err();
+        let error = TREE
+            .collect(dir.path(), Duration::from_secs(86400))
+            .unwrap_err();
 
         assert!(
             format!("{error:#}").contains("lib-kithara_stream.json"),
@@ -877,8 +878,9 @@ mod tests {
         let (old_root, old_artifact) = write_unit("target_gc", "00000000000000c1", 11, at(0));
         let (new_root, new_artifact) = write_unit("target_gc", "00000000000000c2", 22, at(48));
 
-        assert!(built_after(dir.path(), at(24)).unwrap());
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        assert!(TREE.built_after(dir.path(), at(24)).unwrap());
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(!old_root.exists() && !old_artifact.exists());
         assert!(new_root.is_dir() && new_artifact.is_file());
@@ -889,7 +891,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("tmp/run")).unwrap();
 
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
 
         assert!(!dir.path().join("tmp").exists());
     }
@@ -910,17 +913,18 @@ mod tests {
 
         let evicting_fp = dir
             .path()
-            .join(format!("{}x", consts::EVICTING_PREFIX))
+            .join(format!("{}x", TREE.cache.evicting_prefix))
             .join("debug/build/icu_collections/c6de22f6cb7ea110/fingerprint");
         fs::create_dir_all(&evicting_fp).unwrap();
         let evicting_json = evicting_fp.join("a.json");
         fs::write(&evicting_json, "not-valid-json").unwrap();
         fs::write(evicting_fp.join("a"), "not-a-hash").unwrap();
 
-        assert_eq!(profiles(dir.path()).unwrap(), vec![profile]);
-        collect(dir.path(), consts::GARBAGE_WINDOW).unwrap();
+        assert_eq!(TREE.profiles(dir.path()).unwrap(), vec![profile]);
+        TREE.collect(dir.path(), Duration::from_secs(86400))
+            .unwrap();
         assert!(evicting_json.is_file());
-        assert!(profiles(&dir.path().join("missing-root")).is_err());
+        assert!(TREE.profiles(&dir.path().join("missing-root")).is_err());
     }
 
     #[test]
@@ -933,7 +937,6 @@ mod tests {
         fs::write(&hash_file, hex(12)).unwrap();
         fs::write(&record, r#"{"features":"[]","deps":[]}"#).unwrap();
 
-        // Record removed between readdir/is_file check and read_to_string.
         fs::remove_file(&record).unwrap();
         assert!(
             read_build(0, "lib-kithara_stream", &hash_file, &record)
@@ -941,7 +944,6 @@ mod tests {
                 .is_none()
         );
 
-        // Hash file removed between readdir and read_to_string.
         fs::remove_file(&hash_file).unwrap();
         assert!(
             read_build(0, "lib-kithara_stream", &hash_file, &record)
@@ -949,7 +951,6 @@ mod tests {
                 .is_none()
         );
 
-        // Child directory removed between readdir and symlink_metadata.
         let kept = dir.path().join("kept");
         let vanished = dir.path().join("vanished");
         fs::create_dir_all(&kept).unwrap();

@@ -20,33 +20,6 @@ pub(super) struct Remote {
 }
 
 impl Remote {
-    /// GitHub reads a public repository without a token; pushing needs one.
-    pub(super) fn github(repo: &str, token: Option<&str>) -> Result<Self> {
-        Ok(Self {
-            name: "github",
-            url: github_remote(repo)?,
-            header: token.map(|token| basic("x-access-token", token)),
-        })
-    }
-
-    pub(super) fn gitlab(host: &str, project: &str, token: &str) -> Self {
-        Self {
-            name: "gitlab",
-            url: format!("https://{host}/{project}.git"),
-            header: Some(basic("oauth2", token)),
-        }
-    }
-
-    /// `git` in `root`, authenticated against this remote.
-    pub(super) fn git(&self, root: &Path) -> Result<Command> {
-        let mut command = command(root);
-        if let Some(header) = &self.header {
-            let count = env::var("GIT_CONFIG_COUNT").ok();
-            command.envs(config_entry(count.as_deref(), "http.extraHeader", header)?);
-        }
-        Ok(command)
-    }
-
     /// Bring every release tag the remote carries into `root`. A tag sits on
     /// the stamp commit the tag step makes beside the branch, so no branch
     /// fetch ever brings it along.
@@ -62,6 +35,33 @@ impl Remote {
             None,
         )
         .map(drop)
+    }
+
+    /// `git` in `root`, authenticated against this remote.
+    pub(super) fn git(&self, root: &Path) -> Result<Command> {
+        let mut command = command(root)?;
+        if let Some(header) = &self.header {
+            let count = env::var("GIT_CONFIG_COUNT").ok();
+            command.envs(config_entry(count.as_deref(), "http.extraHeader", header)?);
+        }
+        Ok(command)
+    }
+
+    /// GitHub reads a public repository without a token; pushing needs one.
+    pub(super) fn github(repo: &str, token: Option<&str>) -> Result<Self> {
+        Ok(Self {
+            name: "github",
+            url: github_remote(repo)?,
+            header: token.map(|token| basic("x-access-token", token)),
+        })
+    }
+
+    pub(super) fn gitlab(host: &str, project: &str, token: &str) -> Self {
+        Self {
+            name: "gitlab",
+            url: format!("https://{host}/{project}.git"),
+            header: Some(basic("oauth2", token)),
+        }
     }
 }
 
@@ -107,26 +107,26 @@ pub(super) fn token(variable: &str) -> Result<String> {
 
 /// `git` in `root`, whatever repository the caller's environment points at:
 /// a hook or a job can export one, and the release addresses `root` alone.
-pub(super) fn command(root: &Path) -> Command {
-    let mut command = Command::new("git");
+pub(super) fn command(root: &Path) -> Result<Command> {
+    let mut command = kithara_devtools::common::git::workspace_command()?;
     command
         .current_dir(root)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
-    command
+    Ok(command)
 }
 
 /// `git` in `root`, recording commits as the release.
-pub(super) fn committer(root: &Path) -> Command {
-    let mut command = command(root);
+pub(super) fn committer(root: &Path) -> Result<Command> {
+    let mut command = command(root)?;
     command.envs(consts::IDENTITY);
-    command
+    Ok(command)
 }
 
 /// `git args` in `root`, answering with its trimmed output.
 pub(super) fn git(root: &Path, args: &[&str]) -> Result<String> {
-    output(command(root).args(args), None).map(|text| text.trim().to_string())
+    output(command(root)?.args(args), None).map(|text| text.trim().to_string())
 }
 
 /// Run `command`, feeding it `input`, and answer with its output. The command

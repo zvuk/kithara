@@ -1,3 +1,4 @@
+pub mod instrumentation;
 mod merge;
 mod parse;
 pub mod xcresult;

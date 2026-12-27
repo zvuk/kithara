@@ -36,7 +36,8 @@ pub(super) fn run(output: &Path, ctx: &Ctx) -> Result<()> {
     )?)?;
     let retained = match env::var_os("GITHUB_WORKSPACE").map(PathBuf::from) {
         Some(root) if root.join(".git").exists() => {
-            let mut git = process.command(ctx.config.tools.program("git"));
+            let mut git = process
+                .configured_command(kithara_devtools::common::git::command(&ctx.config.tools));
             git.current_dir(root)
                 .args(["rev-parse", "--verify", "HEAD"])
                 .env_remove("GIT_DIR")

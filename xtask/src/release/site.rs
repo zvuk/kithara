@@ -66,8 +66,6 @@ pub(super) fn assemble(
         if !status.success() {
             bail!("unzip {asset} failed ({status})");
         }
-        // The release jobs zip a directory by its name, so the archive holds
-        // that one directory.
         let top = Path::new(source)
             .file_name()
             .with_context(|| format!("{source} names no directory"))?;
@@ -125,10 +123,10 @@ fn insert_before(page: &str, tag: &str, content: &str) -> Result<String> {
 pub(super) fn deploy(cfg: &ReleaseConfig, out: &Path, version: &str) -> Result<()> {
     let remote = Remote::github(&cfg.github_repo, Some(&token("GH_TOKEN")?))?;
     let branch = &cfg.pages_branch;
-    output(committer(out).args(["init", "-q", "-b", branch]), None)?;
-    output(committer(out).args(["add", "--all"]), None)?;
+    output(committer(out)?.args(["init", "-q", "-b", branch]), None)?;
+    output(committer(out)?.args(["add", "--all"]), None)?;
     output(
-        committer(out).args([
+        committer(out)?.args([
             "commit",
             "-q",
             "--no-gpg-sign",

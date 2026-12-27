@@ -14,7 +14,10 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, ValueEnum};
 use kithara_devtools::{
     Ctx,
-    common::project::{ProjectConfig, TestRunner},
+    common::{
+        git::workspace_command,
+        project::{ProjectConfig, TestRunner},
+    },
     test::{GraphTarget, UnitGraph, pinned_cargo},
     verdict::ChildFailure,
 };
@@ -382,10 +385,6 @@ pub(super) fn plan_changes(
         }
         Attribution::Changes(inputs) => inputs,
     };
-    // A change confined to CI's own executor source is checked by the
-    // configurations that build it. The executor starts every product suite
-    // without being part of what they compile, so forcing them full would
-    // rebuild the whole workspace for a change none of them reads.
     let runner_source_changed = graphs::runner_source(&runner, &inputs)
         .filter(|_| !orchestration_only(paths.iter().map(String::as_str)));
     if let Some(path) = &runner_source_changed
@@ -815,7 +814,7 @@ fn render_changed(
 fn extract(root: &Path, base: &str) -> Result<TempDir> {
     let directory = tempfile::tempdir().context("create base source snapshot")?;
     let archive = tempfile::tempfile().context("create base archive")?;
-    let output = Command::new("git")
+    let output = workspace_command()?
         .args(["archive", "--format=tar", base])
         .current_dir(root)
         .stdout(archive.try_clone()?)
