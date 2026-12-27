@@ -177,9 +177,9 @@ macro_rules! with_overlay_child {
 pub(crate) use with_overlay_child;
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     pointer: Option<Point>,
-    press: Option<Point>,
+    pub(super) press: Option<Point>,
     opened: bool,
     open: bool,
 }
@@ -238,6 +238,8 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, layout.bounds(), state);
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
             self.anchor

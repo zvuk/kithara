@@ -342,6 +342,8 @@ impl Operation for Pressed {
             self.at = self.at.filter(|at| bounds.contains(*at));
             held.focused = self.at.is_some();
             held.window.let_go();
+        } else if let Some(anchor) = state.downcast_mut::<super::anchored::State>() {
+            anchor.press = self.at.filter(|at| bounds.contains(*at));
         }
     }
 }

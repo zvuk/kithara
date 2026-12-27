@@ -5144,19 +5144,17 @@ fn shrink_live_text_grows_and_shrinks_between_nonempty_values() {
 
 #[derive(Default)]
 struct LimiterReads {
-    missing: Cell<bool>,
-    ceiling: Cell<f64>,
-    on: Cell<bool>,
-    inert: Cell<bool>,
+    protected: bool,
+    missing: bool,
 }
 
 impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
-            "limiter.ceiling" => Some(ReadValue::Scalar(self.ceiling.get())),
-            "limiter.on" => (!self.missing.get()).then_some(ReadValue::Bool(self.on.get())),
-            "limiter.inert" => Some(ReadValue::Bool(self.inert.get())),
-            "limiter.title" if self.on.get() => Some(ReadValue::Text("protected")),
+            "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
+            "limiter.on" if self.missing => None,
+            "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
+            "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
             "limiter.title" => Some(ReadValue::Text("not protected")),
             _ => None,
         }
@@ -5202,8 +5200,7 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
         r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "limiter.on"), write: Command(id: "limiter.turn")), Knob(id: "ceiling", style: Small, hint: "Ceiling", read: Model(id: "limiter.ceiling"), disabled: Model(id: "limiter.inert")), Knob(id: "drive", label: "DRIVE", hint: Model(id: "limiter.title"), read: Model(id: "limiter.ceiling")), Pressable(id: "switch", press: Command(id: "limiter.turn"), button: (name: "Limiter on", active: Model(id: "limiter.on")), hint: Model(id: "limiter.title"), child: Spacer(id: "face", size: Some((w: Fixed(20.0), h: Fixed(18.0))))), ])"#,
         &registry,
     );
-    let reads = LimiterReads::default();
-    reads.ceiling.set(0.975);
+    let mut reads = LimiterReads::default();
     let mut root = fixture_root(&ui, &reads, (240, 120));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .unwrap_or_else(|error| panic!("the accessibility tree must start: {error}"));
@@ -5219,10 +5216,8 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
     );
 
     root.handle_pointer_event(pointer_down(60.0, 60.0))
-        .unwrap_or_else(|error| panic!("the knob must hear the press: {error}"));
-    reads.on.set(true);
-    reads.inert.set(true);
-    reads.ceiling.set(0.5);
+        .expect("knob");
+    reads.protected = true;
     root.refresh(ctx(&ui, &reads));
 
     assert_eq!(
@@ -5234,14 +5229,14 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
             "Button Limiter on: pressed True (protected)",
         ]
     );
-    reads.missing.set(true);
+    reads.missing = true;
     root.refresh(ctx(&ui, &reads));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .expect("access event");
     let names = spoken(&mut root);
     assert!(!names.iter().any(|line| line.starts_with("Tab ")));
     root.handle_pointer_event(pointer_down(10.0, 60.0))
-        .expect("access event");
+        .expect("tab");
     assert!(root.take_actions().is_empty());
 }
 
@@ -5249,16 +5244,21 @@ fn a_reader_hears_the_name_the_value_and_the_state_of_a_control() {
 fn a_leaf_engine_has_no_active_descendant_of_its_own() {
     let ui = fixture_ui(
         "page",
-        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume")), ])"#,
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [ Knob(id: "volume", label: "DRIVE", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume")), Text(id: "caption", style: MicroLabel, label: "Gain", hint: "Caption"), ])"#,
         &fixture_registry(),
     );
     let mut root = fixture_root(&ui, &FixtureReads, (200, 120));
     root.handle_window_event(WindowEvent::EnableAccessTree)
         .unwrap_or_else(|error| panic!("{error}"));
     root.handle_pointer_event(pointer_down(15.0, 60.0))
-        .unwrap_or_else(|error| panic!("{error}"));
+        .expect("knob");
     root.refresh(ctx(&ui, &FixtureReads));
     let nodes = root.redraw().expect("frame").1.expect("access tree").nodes;
+    let caption = nodes
+        .iter()
+        .find(|(_, n)| n.tooltip() == Some("Caption"))
+        .expect("caption");
+    assert!(!caption.1.supports_action(masonry::accesskit::Action::Focus));
     let named = nodes.iter().any(|(_, node)| node.label() == Some("DRIVE"));
     assert!(named, "{nodes:?}");
     for (id, node) in nodes {

@@ -307,34 +307,15 @@ mod tests {
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {
-        const BOUNDS: Rect = Rect {
-            h: 39.0,
-            w: 28.0,
-            x: 0.0,
-            y: 0.0,
-        };
-
         let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, skin);
-        painted(
-            &knob,
-            &KnobData {
-                label: label.map(str::to_owned),
-                ..at(0.25)
-            },
-            BOUNDS,
-        )
+        let mut data = at(0.25);
+        data.label = label.map(str::to_owned);
+        painted(&knob, &data, 28.0, 39.0)
     }
 
-    fn bounds(w: f32, h: f32) -> Rect {
-        Rect {
-            h,
-            w,
-            x: 0.0,
-            y: 0.0,
-        }
-    }
-
-    fn painted(knob: &Knob, data: &KnobData, bounds: Rect) -> DrawList {
+    fn painted(knob: &Knob, data: &KnobData, w: f32, h: f32) -> DrawList {
+        let (x, y) = (0.0, 0.0);
+        let bounds = Rect { x, y, w, h };
         let mut list = DrawListBuilder::default();
         knob.paint(&mut list, &mut TextContext::new().unwrap(), data, bounds);
         list.finish()
@@ -358,24 +339,24 @@ mod tests {
             DrawCmd::Stroke { geom, color, pen } => (geom, *color, pen.width),
             other => panic!("expected stroke at {index}, got {other:?}"),
         };
-        let arc = |i| {
-            let (geom, color, width) = stroke(i);
-            let Geom::Arc {
-                center,
-                radius,
-                start,
-                end,
-            } = geom
-            else {
-                panic!("expected arc at {i}")
-            };
+        let arc = |i| match stroke(i) {
             (
+                Geom::Arc {
+                    center,
+                    radius,
+                    start,
+                    end,
+                },
+                color,
+                width,
+            ) => (
                 *center,
                 (round(*radius), degrees(*start), degrees(*end), width, color),
-            )
+            ),
+            _ => panic!("expected arc at {i}"),
         };
         let (center, track) = arc(0);
-        let (_, (_, from, to, _, value)) = arc(1);
+        let (_, (_, start, end, _, value)) = arc(1);
         let DrawCmd::Fill {
             geom: Geom::Circle { radius: body, .. },
             paint: Paint::Solid(fill),
@@ -386,21 +367,16 @@ mod tests {
         let (Geom::Circle { radius: rim, .. }, border, edge) = stroke(3) else {
             panic!("rim")
         };
-        let (line, pointer, weight) = stroke(4);
-        let Geom::Line {
-            from: inner,
-            to: outer,
-        } = line
-        else {
+        let (Geom::Line { from, to }, pointer, weight) = stroke(4) else {
             panic!("pointer")
         };
         let distance = |p| round(center.distance(p));
         Dial {
             track,
-            value: (from, to, value),
+            value: (start, end, value),
             body: (round(*body), *fill),
             rim: (round(*rim), edge, border),
-            pointer: (distance(*inner), distance(*outer), weight, pointer),
+            pointer: (distance(*from), distance(*to), weight, pointer),
         }
     }
 
@@ -421,7 +397,7 @@ mod tests {
         let palette = &skin.palette;
         for (origin, from) in [(KnobOrigin::Start, 135.0), (KnobOrigin::Center, 270.0)] {
             let knob = Knob::new(KnobStyle::Small, origin, skin);
-            let drawn = dial(&painted(&knob, &at(value), bounds(26.0, 26.0)));
+            let drawn = dial(&painted(&knob, &at(value), 26.0, 26.0));
             assert_eq!(drawn.track, (10.0, 135.0, 405.0, 2.0, palette.line));
             assert_eq!(drawn.value, (from, angle, palette.accent));
             assert_eq!(drawn.body, (6.8, palette.bg_select));
@@ -439,7 +415,7 @@ mod tests {
             (KnobStyle::Large, 38.0),
         ] {
             let knob = Knob::new(style, KnobOrigin::Center, skin);
-            let drawn = dial(&painted(&knob, &at(0.5), bounds(side, side + 11.0)));
+            let drawn = dial(&painted(&knob, &at(0.5), side, side + 11.0));
             let radius = side / 2.0 - 3.0;
 
             assert_eq!(drawn.track.0, radius);
@@ -451,22 +427,17 @@ mod tests {
     fn an_inert_dial_draws_the_same_shapes_at_the_skin_opacity() {
         let skin = builtin::skin();
         let knob = Knob::new(KnobStyle::Small, KnobOrigin::Start, skin);
-        let inert = KnobData {
-            disabled: true,
-            ..at(0.5)
+        let mut data = at(0.5);
+        let live = dial(&painted(&knob, &data, 26.0, 26.0));
+        data.disabled = true;
+        let faded = dial(&painted(&knob, &data, 26.0, 26.0));
+        let fade = |mut color: Rgba| {
+            color.a *= 0.3;
+            color
         };
-        let live = dial(&painted(&knob, &at(0.5), bounds(26.0, 26.0)));
-        let faded = dial(&painted(&knob, &inert, bounds(26.0, 26.0)));
-        let fade = |color: Rgba| Rgba {
-            a: color.a * 0.3,
-            ..color
-        };
-
+        let (from, to, value) = live.value;
         assert_eq!(faded.track.4, fade(live.track.4));
-        assert_eq!(
-            faded.value,
-            (live.value.0, live.value.1, fade(live.value.2))
-        );
+        assert_eq!(faded.value, (from, to, fade(value)));
         assert_eq!(faded.body, (live.body.0, fade(live.body.1)));
         assert_eq!(faded.rim.2, fade(live.rim.2));
         assert_eq!(faded.pointer.3, fade(live.pointer.3));

@@ -219,13 +219,7 @@ pub(crate) struct PopoverRegistration {
     pub(crate) flag: Binding,
     pub(crate) dismiss: Rc<dyn Fn() -> HostAction>,
     pub(crate) state: Rc<PopoverState>,
-    /// The engine-driven controls the open surface answers for: the anchor it
-    /// opens from, and everything the surface itself holds.
-    ///
-    /// Engines hit-test their own box without seeing overlapping surfaces
-    /// laid over siblings. The surface lists the controls it covers. That
-    /// includes its anchor, because a wide surface can cover the control
-    /// that closes it.
+    /// Only engines in the surface content receive hits inside its bounds.
     pub(crate) controls: Vec<WidgetId>,
     pub(crate) anchor: WidgetId,
     pub(crate) layer: WidgetId,
@@ -471,7 +465,7 @@ impl<Action> MasonryNode<Action> {
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
     ) -> &mut Enclosing {
-        self.widget.widget.engine_target |= !matches!(
+        self.widget.widget.pointer_target |= !matches!(
             plan,
             HostedControlPlan::Native { .. } | HostedControlPlan::Crossing { .. }
         );
@@ -498,15 +492,8 @@ impl<Action> MasonryNode<Action> {
         flag: &Binding,
         state: Rc<PopoverState>,
         dismiss: Rc<dyn Fn() -> HostAction>,
-        held: Vec<WidgetId>,
+        controls: Vec<WidgetId>,
     ) {
-        let mut controls: Vec<WidgetId> = self
-            .registrations
-            .engines
-            .iter()
-            .map(|engine| engine.item.owner())
-            .collect();
-        controls.extend(held);
         self.registrations.popovers.push(
             PopoverRegistration {
                 layer,
@@ -593,6 +580,7 @@ impl<Action> MasonryNode<Action> {
         button: Option<&ButtonSpec>,
     ) {
         let node = &mut self.widget.widget;
+        node.pointer_target |= hint.is_some();
         node.set_hint(ctx.hint(hint).map(str::to_owned));
         let pressed = button.and_then(|button| button.active.as_ref());
         if let Some(button) = button {

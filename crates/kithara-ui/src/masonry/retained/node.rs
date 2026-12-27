@@ -94,7 +94,7 @@ pub(crate) struct Node {
     transform: Transform,
     children: Vec<WidgetPod<Self>>,
     double_click: bool,
-    pub(crate) engine_target: bool,
+    pub(crate) pointer_target: bool,
     leaf_holds: bool,
     radius: f32,
 }
@@ -125,7 +125,7 @@ impl Node {
             radius: 0.0,
             double_click: false,
             pointer: None,
-            engine_target: false,
+            pointer_target: false,
             leaf_holds: false,
             engine: None,
             detent: None,
@@ -677,14 +677,13 @@ impl Widget for Node {
     /// owns its gesture. Hover edges only reach widgets that Masonry marks
     /// as taking the pointer.
     fn accepts_pointer_interaction(&self) -> bool {
-        self.engine_target
+        self.pointer_target
             || self.primary.is_some()
             || self
                 .engine
                 .as_ref()
                 .is_some_and(|engine| engine.bubbles_press())
             || self.detent.is_some()
-            || self.hint.is_some()
             || self.spot.as_ref().is_some_and(Spot::grips)
             || self.layout.accepts_input()
             || self.layout.reads_pointer()

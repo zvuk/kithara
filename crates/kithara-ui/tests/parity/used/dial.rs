@@ -513,6 +513,19 @@ fn a_ring_that_comes_or_goes_asks_for_a_repaint() {
 }
 
 #[kithara::test]
+fn text_hint_appears_after_mount() {
+    let row_text =
+        format!(r#"{KNOB}, Text(id: "label", style: MicroLabel, label: "Gain", {TITLE})"#);
+    let doc = row("page", 0.0, 0.0, &row_text);
+    let acts = [Press, Release, HOME];
+    retained(&doc, Desk::at(0.7), DIAL, &acts, |ui, mut at| {
+        let travel = toward(at, centre(ui.rect_of("demo/label").expect("label")));
+        play(ui, &mut at, travel);
+        assert_eq!(ui.hovered_hint().map(|h| h.0).as_deref(), Some("at rest"));
+    });
+}
+
+#[kithara::test]
 fn a_hint_reads_the_live_value() {
     let pill = builtin::skin().palette[builtin::skin().pop.background];
     let shown = |host: &mut Immediate<'_, Desk>| {
@@ -590,34 +603,32 @@ const UNBOUND_MENU: &str = r#"Popover(id: "dial", open: Model(id: "fixture.front
 #[case::bar_row(adaptive("app-bar", UNBOUND_ROW, RESET_KNOB), DIAL)]
 #[case::menu(adaptive("page", UNBOUND_MENU, RESET_KNOB), DIAL)]
 #[case::bar_menu(adaptive("app-bar", UNBOUND_MENU, RESET_KNOB), DIAL)]
-fn conflicting_writes(#[case] doc: MemResolver, #[case] path: &str) {
-    assert_conflicting_write(&doc, path);
+#[case::min(unbound_child(RANGE, "min"), "demo/r/min")]
+#[case::max(unbound_child(RANGE, "max"), "demo/r/max")]
+#[case::start(unbound_child(WAVE, "loop_start"), "demo/r/loop_start")]
+#[case::end(unbound_child(WAVE, "loop_end"), "demo/r/loop_end")]
+#[case::zoom(unbound_child(WAVE, "zoom"), "demo/r/zoom")]
+fn conflicting_writes(#[case] doc: MemResolver, #[case] expected: &str) {
+    let endpoints = endpoints();
+    let retained = Ui::new(Desk::at(0.5), config(&endpoints, &doc), WINDOW, 1.0);
+    let immediate = compile_page(&doc, &endpoints);
+    assert!(
+        matches!(retained, Err(RunError::Document(UiDocError::ConflictingWrite {path,..})) if path == expected)
+    );
+    assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == expected));
 }
 
-#[kithara::test]
-#[case(r#"Range(id: "r", read: Model(id: "fixture.range"))"#, "min")]
-#[case(r#"Range(id: "r", read: Model(id: "fixture.range"))"#, "max")]
-#[case(r#"Wave(id: "r", style: Hero)"#, "loop_start")]
-#[case(r#"Wave(id: "r", style: Hero)"#, "loop_end")]
-#[case(r#"Wave(id: "r", style: Hero)"#, "zoom")]
-fn unbound_child_conflicts_with_knob(#[case] base: &str, #[case] child: &str) {
+const RANGE: &str = r#"Range(id: "r", read: Model(id: "fixture.range"))"#;
+const WAVE: &str = r#"Wave(id: "r", style: Hero)"#;
+
+fn unbound_child(base: &str, child: &str) -> MemResolver {
     let wide = r#"Include(id: "r", source: "child.kmodule.ron")"#;
     let mut resolver = adaptive("page", base, wide);
     resolver.insert(
         "child.kmodule.ron",
         &format!(r#"(schema: "kithara.module", version: 1, id: "child", chrome: Plain, root: Knob(id: "{child}", disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")))"#),
     );
-    assert_conflicting_write(&resolver, &format!("demo/r/{child}"));
-}
-
-fn assert_conflicting_write(resolver: &MemResolver, expected: &str) {
-    let endpoints = endpoints();
-    let retained = Ui::new(Desk::at(0.5), config(&endpoints, resolver), WINDOW, 1.0);
-    let immediate = compile_page(resolver, &endpoints);
-    assert!(
-        matches!(retained, Err(RunError::Document(UiDocError::ConflictingWrite {path,..})) if path == expected)
-    );
-    assert!(matches!(immediate, Err(UiDocError::ConflictingWrite {path,..}) if path == expected));
+    resolver
 }
 
 const POSITIONS: &str = r#"Stage(id: "stage", size: Some((w: Fill, h: Fill)), children: [ Placed(id: "a", at: (8.0,12.0), child: Knob(id: "off", style: Small, disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), ])"#;
@@ -800,6 +811,7 @@ fn absent_tab_cannot_activate(#[case] absent: bool) {
 const HALF: Act = Travel(0.0, 7.0);
 const OFF: &str = r#"Knob(id: "dial", disabled: Model(id: "fixture.front0"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#;
 const VOID_STAGE: &str = r#"Placed(id: "a", at: (8.0,12.0), child: Knob(id: "dial", style: Small, read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))), Placed(id: "b", at: (64.0,12.0), child: Knob(id: "other", style: Small, read: Model(id: "fixture.gain"), write: Parameter(id: "fixture.gain"))), Spacer(id: "void", size: Some((w: Fixed(0.0), h: Fixed(26.0))))"#;
+const OPEN_MENU: &str = r#"Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: {dial}, content: Spacer(id: "body", size: Some((w: Fill, h: Fill))))"#;
 const HIDDEN_MENU: &str = r#"Row(measure: Width, size: (w: Fill, h: Fill), children: [Reveal(from: 400.0, child: Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start, anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))), content: Spacer(id: "face"))), {dial}])"#;
 const FACE: &str = r#"Spacer(id: "face", size: Some((w: Fixed(60.0), h: Fill)))"#;
 const DRAFT: [Act; 5] = [Press, Release, Press, Release, Commit("128")];
@@ -875,6 +887,9 @@ fn nested_step(#[case] doc: MemResolver) {
 #[case::disabled_scroll(documents("page", &format!(r#"Column(size: (w: Fill, h: Fill), children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)), child: Stage(id: "stage", size: Some((w: Fill, h: Fixed(240.0))), children: [Column(gap: 0.0, pad: 0.0, children: [{FRONT}, {SHIELD}])]))])"#)), "demo/front", &[Wheel, Travel(0.0, 6.0), Press, Release], &[trigger("fixture.show1")])]
 #[case::captured_disabled(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: {FRONT})"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
 #[case::captured_background(stage(&format!(r#"{VOID_STAGE}, Placed(id: "cover", at: (64.0,12.0), child: Row(size: (w: Fixed(26.0), h: Fixed(26.0)), background: BgFooter, children: []))"#)), DIAL, &[Press, Travel(56.0, 0.0), Act::Secondary, Act::RightUp, Release, END], &[])]
+#[case::pointer_menu(stage(r#"Popover(id: "menu", open: Model(id: "fixture.front1"), at: Pointer, align: Start, anchor: Pressable(id: "open", press: Command(id: "fixture.show1"), child: Spacer(id: "face", size: Some((w: Fixed(80.0), h: Fixed(24.0))))), content: Pressable(id: "item", press: Command(id: "fixture.show2"), child: Spacer(id: "pick", size: Some((w: Fixed(30.0), h: Fixed(30.0))))))"#), "demo/face", &[Press, Release, Travel(15.0, -16.0), Press, Release], &[trigger("fixture.show1"), trigger("fixture.show2")])]
+#[case::covered_anchor_drag(row("page", 0.0, 10.0, &OPEN_MENU.replace("{dial}", KNOB)), DIAL, &[Press, TURN, Release], &[])]
+#[case::covered_anchor_wheel(row("page", 0.0, 10.0, &OPEN_MENU.replace("{dial}", KNOB)), DIAL, &[Wheel], &[])]
 #[case::unread_tab(stage(r#"TabLarge(id: "tab", label: "Tab", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1"))"#), TAB, &CLICK, &[])]
 #[case::unread_chip(stage(r#"Chip(id: "chip", label: "Chip", size: Some((w: Fixed(40.0), h: Fixed(40.0))), write: Command(id: "fixture.show1"))"#), "demo/chip", &CLICK, &[trigger("fixture.show1")])]
 #[case::lit_row(stage(&format!(r#"{SMALL}, Row(size: (w: Fill, h: Fill), active: Model(id: "fixture.disabled"), active_background: BgFooter, children: [])"#)), DIAL, &[Disable, Press, Release, END], &[])]

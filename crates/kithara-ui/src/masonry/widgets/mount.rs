@@ -477,6 +477,7 @@ const fn leaf_paints(spec: &ControlSpec) -> bool {
     matches!(
         spec,
         ControlSpec::Button { .. }
+            | ControlSpec::Text { .. }
             | ControlSpec::Chip { .. }
             | ControlSpec::NavItem { .. }
             | ControlSpec::SettingsButton
