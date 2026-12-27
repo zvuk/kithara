@@ -599,20 +599,20 @@ mod tests {
     fn declared_case_of_a_dual_target_test_keeps_only_its_native_entry() -> syn::Result<()> {
         let source = "#[case::portable(1)]\n#[case::native(platform = apple, 2)]\n\
                       async fn contract(value: u8) {}";
-        let tests = emitted_tests("tokio, browser", source)?;
-        assert!(
-            tests
-                .iter()
-                .filter(|(name, _)| name.starts_with("platform_apple_"))
-                .all(|(_, apple)| *apple),
-            "{tests:?}"
-        );
-        assert!(
-            tests
-                .iter()
-                .any(|(name, apple)| name == "contract_portable" && !apple),
-            "{tests:?}"
-        );
+        let file = syn::parse2::<syn::File>(generate(
+            syn::parse_str("tokio, browser")?,
+            syn::parse_str(source)?,
+        )?)?;
+        for os in ["macos", "ios"] {
+            assert_eq!(
+                selected_tests(&file, os, &[])?,
+                ["contract_portable", "platform_apple_contract_native"],
+                "{os}"
+            );
+        }
+        for os in ["linux", "windows", "android", "wasm32"] {
+            assert_eq!(selected_tests(&file, os, &[])?, ["contract_portable"], "{os}");
+        }
         Ok(())
     }
 
@@ -703,23 +703,7 @@ mod tests {
             for os in [
                 "macos", "ios", "linux", "windows", "android", "freebsd", "wasm32",
             ] {
-                let mut selected = Vec::<String>::new();
-                for item in &file.items {
-                    let syn::Item::Fn(function) = item else {
-                        continue;
-                    };
-                    let mut enabled = true;
-                    for attr in function
-                        .attrs
-                        .iter()
-                        .filter(|attr| attr.path().is_ident("cfg"))
-                    {
-                        enabled &= test_cfg_matches(&attr.parse_args()?, os, &[])?;
-                    }
-                    if enabled {
-                        selected.push(function.sig.ident.to_string());
-                    }
-                }
+                let selected = selected_tests(&file, os, &[])?;
                 let expected = match os {
                     "android" => vec![
                         "platform_android_contract_short",
@@ -732,6 +716,27 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn selected_tests(file: &syn::File, os: &str, features: &[&str]) -> syn::Result<Vec<String>> {
+        let mut selected = Vec::<String>::new();
+        for item in &file.items {
+            let syn::Item::Fn(function) = item else {
+                continue;
+            };
+            let mut enabled = true;
+            for attr in function
+                .attrs
+                .iter()
+                .filter(|attr| attr.path().is_ident("cfg"))
+            {
+                enabled &= test_cfg_matches(&attr.parse_args()?, os, features)?;
+            }
+            if enabled {
+                selected.push(function.sig.ident.to_string());
+            }
+        }
+        Ok(selected)
     }
 
     fn test_cfg_matches(meta: &Meta, os: &str, features: &[&str]) -> syn::Result<bool> {
@@ -796,23 +801,7 @@ mod tests {
                 } else {
                     &[][..]
                 };
-                let mut selected = Vec::<String>::new();
-                for item in &file.items {
-                    let syn::Item::Fn(function) = item else {
-                        continue;
-                    };
-                    let mut enabled = true;
-                    for attr in function
-                        .attrs
-                        .iter()
-                        .filter(|attr| attr.path().is_ident("cfg"))
-                    {
-                        enabled &= test_cfg_matches(&attr.parse_args()?, os, features)?;
-                    }
-                    if enabled {
-                        selected.push(function.sig.ident.to_string());
-                    }
-                }
+                let selected = selected_tests(&file, os, features)?;
                 let prefix = if os == "android" && enabled_feature {
                     "platform_android_"
                 } else {
