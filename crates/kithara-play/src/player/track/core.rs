@@ -24,6 +24,7 @@ use crate::{PlayError, resource::LaneGeometry};
 
 /// The sole segment issuer and command producer for one track.
 pub struct PlayerImpl {
+    pub(super) scratch: Option<super::scratch::ScratchLane>,
     pub(super) item: TrackId,
     pub(super) seat: Seat,
     pub(super) class: ServiceClass,
@@ -62,6 +63,7 @@ impl PlayerImpl {
     pub fn new(config: PlayerConfig) -> Result<Self, PlayError> {
         Ok(Self {
             item: config.item,
+            scratch: None,
             seat: config.slot.map_or(Seat::Unseated, Seat::Named),
             class: ServiceClass::default(),
             lane: Lane::None,
@@ -113,6 +115,7 @@ impl PlayerImpl {
     }
 
     pub(super) fn close_lane_admission(&mut self) {
+        self.retire_scratch();
         if self.lane.sender().is_none() {
             return;
         }
@@ -288,6 +291,7 @@ impl PlayerImpl {
             self.cancel_speed();
         }
         self.segment = segment;
+        self.settle_scratch();
         self.lane_commands.select(self.segment.id);
     }
 

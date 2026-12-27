@@ -20,6 +20,8 @@ use crate::{
 #[non_exhaustive]
 pub enum PlayError {
     #[error(transparent)]
+    Scratch(#[from] crate::ScratchRefusal),
+    #[error(transparent)]
     Fx(#[from] kithara_effects::FxPrepareError),
     #[error(transparent)]
     FxSlot(#[from] FxSlotRefusal),

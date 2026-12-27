@@ -128,7 +128,9 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         out: &Outbox<'_>,
     ) -> Result<(Configuring, Option<usize>), PlayError> {
-        if configuration_blocked(self) {
+        if configuration_blocked(self)
+            || (self.scratching() && matches!(change, TrackSettingsChange::Speed(_)))
+        {
             return Err(PlayError::NotReady);
         }
         if self.lane.sender().is_none() {
@@ -346,6 +348,7 @@ impl PlayerImpl {
     }
 
     pub(super) fn settle_lane(&mut self) {
+        self.settle_scratch();
         self.accept_published_speed();
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
@@ -598,7 +601,7 @@ fn speed_admission(
     at: When<SessionFrame>,
     out: &Outbox<'_>,
 ) -> Result<Option<usize>, PlayError> {
-    if track.lane.sender().is_none() {
+    if track.scratching() || track.lane.sender().is_none() {
         return Err(PlayError::NotReady);
     }
     if !matches!(track.status, TrackStatus::Playing { .. }) {

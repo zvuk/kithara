@@ -12,6 +12,7 @@ mod media_time;
 mod publication;
 mod publication_retention;
 mod seating;
+mod vinyl_scratch;
 
 use std::num::NonZeroU32;
 

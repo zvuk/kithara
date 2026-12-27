@@ -62,6 +62,7 @@ impl Track for PlayerImpl {
     }
 
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
+        self.finish_scratch_group(result.is_ok());
         match &result {
             Ok(seq) => {
                 for operation in &mut self.playback_commands {

@@ -54,6 +54,16 @@ impl Player for PlayerImpl {
         {
             return Err(PlayError::Lane(failure));
         }
+        let retires_scratch = matches!(
+            &command,
+            TrackCommand::Load { .. }
+                | TrackCommand::Seek { .. }
+                | TrackCommand::SetHostRate { .. }
+                | TrackCommand::Jump { .. }
+                | TrackCommand::Align { .. }
+                | TrackCommand::Supersede
+                | TrackCommand::Release
+        );
         let conflicts = matches!(
             &command,
             TrackCommand::Play { .. }
@@ -98,6 +108,9 @@ impl Player for PlayerImpl {
                 self.sync_clock(out)
             }
         };
+        if retires_scratch && sent.is_ok() {
+            self.supersede_scratch(out.is_grouped());
+        }
         if conflicts && sent.is_ok() {
             self.cancel_speed();
         }
