@@ -199,15 +199,14 @@ pub(crate) fn execute_admitted(
         pcm: capture.map(|_| Vec::new()),
     };
     let mut created = Vec::new();
-    let session = sdk.map(Yuby::session).transpose()?;
-    let local = session
-        .as_ref()
+    let local = sdk
         .map(|_| CString::new(path.as_os_str().as_encoded_bytes()))
         .transpose()?;
-    let mut stereo = session.as_ref().map(|_| vec![0_u32; 8192]);
+    let mut stereo = sdk.map(|_| vec![0_u32; 8192]);
     let before = cpu()?;
     let start = Instant::now();
-    let (open, owner) = if let Some(session) = session {
+    let (open, owner) = if let Some(sdk) = sdk {
+        let session = sdk.session()?;
         let expected = expected.context("Yuby frame extent")?;
         let local = local.as_ref().context("Yuby local input")?;
         let decoder = session.decoder.as_ptr();
@@ -219,7 +218,7 @@ pub(crate) fn execute_admitted(
         let stereo = stereo.as_mut().context("Yuby stereo buffer")?;
         loop {
             output.calls += 1;
-            // SAFETY: The v1 adapter requires 8192 aligned stereo s16 frames.
+            // SAFETY: The v2 adapter requires 8192 aligned stereo s16 frames.
             let frames = unsafe { (session.api.process)(decoder, stereo.as_mut_ptr().cast()) };
             created.push(frames);
             if frames == -1 {
@@ -365,6 +364,7 @@ enum Owner<'a> {
 
 #[repr(C)]
 struct DecoderApi {
+    linked: unsafe extern "C" fn() -> bool,
     create: unsafe extern "C" fn() -> *mut c_void,
     open: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
     process: unsafe extern "C" fn(*mut c_void, *mut i16) -> i32,
@@ -412,11 +412,12 @@ impl Yuby {
         let handle = unsafe { libc::dlopen(descriptor.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         let library = Library(NonNull::new(handle).context("cannot load Yuby SDK")?);
         // SAFETY: The handle is live and the versioned symbol is NUL-terminated.
-        let symbol = unsafe { libc::dlsym(handle, c"kithara_yuby_v1".as_ptr()) };
-        let api = NonNull::new(symbol.cast()).context("missing Yuby adapter v1")?;
+        let symbol = unsafe { libc::dlsym(handle, c"kithara_yuby_v2".as_ptr()) };
+        let api = NonNull::new(symbol.cast::<DecoderApi>()).context("missing Yuby adapter v2")?;
         let mut info = MaybeUninit::uninit();
         // SAFETY: The symbol is live and dladdr initializes info on success.
-        ensure!(unsafe { libc::dladdr(symbol, info.as_mut_ptr()) } != 0, "unknown Yuby image");
+        let found = unsafe { libc::dladdr(symbol, info.as_mut_ptr()) };
+        ensure!(found != 0, "unknown Yuby image");
         // SAFETY: dladdr succeeded and the image remains loaded.
         let name = unsafe { info.assume_init() }.dli_fname;
         ensure!(!name.is_null(), "missing Yuby image path");
@@ -428,6 +429,9 @@ impl Yuby {
             (loaded.dev(), loaded.ino()) == (pinned.dev(), pinned.ino()),
             "Yuby adapter resolved outside the admitted image"
         );
+        // SAFETY: The pinned v2 table is live and linked takes no arguments.
+        let linked = unsafe { (api.as_ref().linked)() };
+        ensure!(linked, "Yuby SDK must be statically linked into the adapter");
         Ok(Self {
             _library: library,
             api,
@@ -436,7 +440,7 @@ impl Yuby {
     }
 
     fn session(&self) -> Result<Session<'_>> {
-        // SAFETY: The pinned v1 adapter exports a DecoderApi for the library lifetime.
+        // SAFETY: The pinned v2 adapter exports a DecoderApi for the library lifetime.
         let api = unsafe { self.api.as_ref() };
         // SAFETY: Create takes no arguments and returns a decoder or null.
         let decoder = unsafe { (api.create)() };
