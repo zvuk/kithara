@@ -278,3 +278,75 @@ fn real_music_phase_discrimination_requires_measured_delay() {
     twin.pcm[384_000..].fill([0.0; 2]);
     assert!(!aligned.discriminates_20ms(&reference.check(&twin)));
 }
+
+#[kithara::test(native)]
+fn real_music_phase_late_kick_with_quiet_lead_in() {
+    for rate in [48_000, 44_100] {
+        let mut reference = Control::new(rate, Percussion::Kick, 16);
+        reference.render(0);
+        let late = (rate * 15 / 2000 + 1) as usize;
+        for width in [3, 12, 24] {
+            let mut twin = Control::new(rate, Percussion::Kick, 16);
+            twin.render(late);
+            for attack in &twin.attacks {
+                let start = attack.host as usize + late - 28;
+                twin.pcm[start..start + width].fill([0.03; 2]);
+            }
+            let report = reference.check(&twin);
+            assert_eq!(report.windows[0].sides[1].offsets, vec![late as i64; 8]);
+            assert_eq!(report.windows[0].verdict, Verdict::Failed);
+            twin.pcm.rotate_right(rate as usize / 50);
+            assert!(!report.discriminates_20ms(&reference.check(&twin)));
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_hat_and_kick_lack_snare_body() {
+    for rate in [48_000, 44_100] {
+        let mut reference = Control::new(rate, Percussion::Backbeat, 16);
+        reference.render(0);
+        for gain in [0.03, 0.1, 0.3] {
+            let mut twin = Control::new(rate, Percussion::Kick, 16);
+            twin.render(0);
+            for attack in twin.attacks.clone() {
+                twin.strike(attack.host as usize, 16_000.0, gain);
+            }
+            twin.profile = Percussion::Backbeat;
+            assert!(!reference.check(&twin).complete);
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_unequal_inverted_channels_are_ambiguous() {
+    for profile in [Percussion::Kick, Percussion::Backbeat] {
+        let mut reference = Control::new(48_000, profile, 16);
+        reference.render(0);
+        let mut twin = Control::new(48_000, profile, 16);
+        twin.render(0);
+        for [left, right] in &mut twin.pcm {
+            *left *= 3.0;
+            *right = -*right;
+        }
+        assert!(!reference.check(&twin).complete);
+        for frame in &mut twin.pcm {
+            frame[1] = -frame[1];
+        }
+        assert!(reference.check(&twin).complete);
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_filter_decay_is_not_percussion() {
+    for profile in [Percussion::Kick, Percussion::Backbeat] {
+        let mut reference = Control::new(48_000, profile, 16);
+        reference.render(0);
+        let mut clicks = Control::new(48_000, profile, 16);
+        for attack in &clicks.attacks {
+            let at = attack.host as usize;
+            clicks.pcm[at..at + 24].fill([0.3; 2]);
+        }
+        assert!(!reference.check(&clicks).complete, "{profile:?}");
+    }
+}

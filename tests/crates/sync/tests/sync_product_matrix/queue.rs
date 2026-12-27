@@ -1038,14 +1038,20 @@ struct PhaseNotes {
 fn retain_queue_checks(
     taps: [&mut Option<AudioArtifactTap>; 2],
     checks: &serde_json::Value,
-) -> Result<(), &'static str> {
-    if checks["percussion_phase"]["annotations_present"] == true
-        && taps.iter().all(|tap| tap.is_none())
-    {
-        return Err("annotated phase capture requires KITHARA_AUDIO_ARTIFACT_DIR");
+) -> io::Result<()> {
+    let annotated = checks["percussion_phase"]["annotations_present"] == true;
+    if annotated && taps.iter().all(|tap| tap.is_none()) {
+        return Err(io::Error::other(
+            "annotated phase capture requires KITHARA_AUDIO_ARTIFACT_DIR",
+        ));
     }
-    for tap in taps.into_iter().flatten() {
-        tap.evidence("queue321_final_checks", checks.clone());
+    for slot in taps {
+        if let Some(tap) = slot {
+            tap.evidence("queue321_final_checks", checks.clone());
+        }
+        if annotated && let Some(tap) = slot.take() {
+            tap.finish()?;
+        }
     }
     Ok(())
 }
@@ -2526,14 +2532,14 @@ impl QueueMusic {
         }
     }
 
-    fn publish(
+    fn record_acceptance(
         &mut self,
         data: &CapturedMusic,
         capture: &LinkCapture,
         interval_count: usize,
         required_beats: usize,
         opens: usize,
-    ) {
+    ) -> serde_json::Value {
         let (issued, _) = data.retarget.expect("actual Host retarget");
         let events = usdt_trace::events();
         let consumed_slices = events
@@ -2586,11 +2592,11 @@ impl QueueMusic {
         {
             tap.evidence("queue321", evidence.clone());
         }
-        eprintln!(
-            "QUEUE321_ACCEPTANCE {}",
-            serde_json::json!({"sources": self.voices.len(), "crossfades": capture.faded.len(),
-        "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count, "pcm": "exact-f32", "negative_controls": negative_count})
-        );
+        serde_json::json!({
+            "sources": self.voices.len(), "crossfades": capture.faded.len(),
+            "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count,
+            "pcm": "exact-f32", "negative_controls": negative_count
+        })
     }
 
     async fn render_block(
@@ -4516,10 +4522,15 @@ async fn capture_music(
         .await
         .expect("complete Queue PCM reference analysis must join");
     case.voices = voices;
+    let acceptance = failures
+        .is_empty()
+        .then(|| case.record_acceptance(&data, &capture, interval_count, required_beats, opens));
     retain_queue_checks([&mut case.output_wav, &mut case.master_wav], &final_checks)
-        .expect("queue phase evidence");
-    assert!(failures.is_empty(), "queue321 final checks: {failures:#?}");
-    case.publish(&data, &capture, interval_count, required_beats, opens);
+        .expect("publish queue phase evidence");
+    let Some(acceptance) = acceptance else {
+        panic!("queue321 final checks: {failures:#?}");
+    };
+    eprintln!("QUEUE321_ACCEPTANCE {acceptance}");
     hang_reset!();
 }
 

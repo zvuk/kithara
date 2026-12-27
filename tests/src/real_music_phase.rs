@@ -62,20 +62,62 @@ fn p95(offsets: &[i64]) -> Option<u64> {
         .copied()
 }
 
-fn backbeat_body(pcm: &[[f32; 2]], step: usize) -> bool {
-    let Some(body) = pcm.get(step..step * 7) else {
+fn mono([left, right]: [f32; 2]) -> f32 {
+    (left + right) * 0.5
+}
+
+fn band_power(pcm: &[[f32; 2]], rate: u32, center: f32, skip: usize) -> f32 {
+    let (sin, cos) = (std::f32::consts::TAU * center / rate as f32).sin_cos();
+    let alpha = sin * 0.5;
+    let scale = (1.0 + alpha).recip();
+    let mut first = 0.0;
+    let mut second = 0.0;
+    let mut power = 0.0;
+    for (i, &frame) in pcm.iter().enumerate() {
+        let input = mono(frame) * alpha * scale;
+        let output = input + first;
+        first = second + 2.0 * cos * scale * output;
+        second = -input - (1.0 - alpha) * scale * output;
+        if i >= skip {
+            power += output * output;
+        }
+    }
+    power
+}
+
+fn corroborated(profile: Percussion, pcm: &[[f32; 2]], rate: u32, step: usize) -> bool {
+    let Some(attack) = pcm.get(..step * 7) else {
         return false;
     };
-    let mut power = 0.0;
-    let mut change = 0.0;
-    for pair in body.windows(2) {
-        let [left, right] = pair[0];
-        let [next_left, next_right] = pair[1];
-        let mono = left + right;
-        power += mono * mono;
-        change += (next_left + next_right - mono).powi(2);
+    let cross: f32 = attack.iter().map(|[left, right]| left * right).sum();
+    let onset: f32 = attack[..step].iter().map(|&x| mono(x).powi(2)).sum();
+    let power: f32 = attack[step..].iter().map(|&x| mono(x).powi(2)).sum();
+    if cross < 0.0 || power <= 0.1 * onset {
+        return false;
     }
-    change > 0.005 * power && change < power
+    match profile {
+        Percussion::Kick => band_power(attack, rate, 85.0, step) > 0.1 * power,
+        Percussion::Backbeat => {
+            band_power(attack, rate, 850.0, step) > 0.1 * power
+                && band_power(attack, rate, 2700.0, step) > 0.1 * power
+        }
+    }
+}
+
+fn leading_edge(pcm: &[[f32; 2]], end: usize, step: usize) -> Option<usize> {
+    let begin = end.saturating_sub(2 * step);
+    let region = &pcm[begin..(end + 6 * step).min(pcm.len())];
+    let peak = region.iter().map(|&x| mono(x).abs()).fold(0.0, f32::max);
+    let sustain = step / 4;
+    region
+        .windows(sustain)
+        .take(end - begin)
+        .position(|run| {
+            mono(run[0]).abs() >= peak * 0.25
+                && run.iter().map(|&x| mono(x).powi(2)).sum::<f32>()
+                    >= sustain as f32 * (peak * 0.25).powi(2)
+        })
+        .map(|i| begin + i)
 }
 
 fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> Vec<i64> {
@@ -96,8 +138,8 @@ fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> V
     for (index, block) in pcm.chunks_exact(step).enumerate() {
         let mut energy = 0.0;
         let mut raw = 0.0;
-        for &[left, right] in block {
-            let mono = (left + right) * 0.5;
+        for &frame in block {
+            let mono = mono(frame);
             slow += low * (mono - slow);
             fast += mid * (mono - fast);
             let band = match profile {
@@ -108,26 +150,19 @@ fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> V
             raw += mono * mono;
         }
         let edge = energy > 0.0001 * step as f32 && energy > 4.0 * previous;
-        if edge && energy > ratio * raw && power < 0.4 * energy && total < 0.5 * raw {
-            let end = (index + 1) * step;
-            let begin = end.saturating_sub(2 * step);
-            let floor = (raw / step as f32).sqrt() * 0.1;
-            if let Some(offset) = pcm[begin..(end + 2).min(pcm.len())]
-                .windows(3)
-                .position(|run| {
-                    run.iter()
-                        .all(|[left, right]| ((left + right) * 0.5).abs() >= floor)
-                })
+        if edge
+            && energy > ratio * raw
+            && power < 0.4 * energy
+            && total < 0.5 * raw
+            && let Some(at) = leading_edge(pcm, (index + 1) * step, step)
+            && corroborated(profile, &pcm[at..], rate, step)
+        {
+            let frame = start + at as i64;
+            if result
+                .last()
+                .is_none_or(|last| frame - last > 2 * step as i64)
             {
-                let frame = start + (begin + offset) as i64;
-                if (!matches!(profile, Percussion::Backbeat)
-                    || backbeat_body(&pcm[begin + offset..], step))
-                    && result
-                        .last()
-                        .is_none_or(|last| frame - last > 2 * step as i64)
-                {
-                    result.push(frame);
-                }
+                result.push(frame);
             }
         }
         previous = energy;
