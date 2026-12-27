@@ -22,7 +22,7 @@ use kithara::{
 };
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
-    cochlea::phase::{Attack, Deck, Percussion, Verdict, measure_phase},
+    cochlea::phase::{Attack, Deck, Percussion, measure_phase},
     offline::{
         OfflineHostRender,
         linked::{
@@ -1035,12 +1035,38 @@ struct PhaseNotes {
     attacks: Vec<(u64, i64)>,
 }
 
+fn retain_queue_checks(
+    taps: [&mut Option<AudioArtifactTap>; 2],
+    checks: &serde_json::Value,
+) -> Result<(), &'static str> {
+    if checks["percussion_phase"]["annotations_present"] == true
+        && taps.iter().all(|tap| tap.is_none())
+    {
+        return Err("annotated phase capture requires KITHARA_AUDIO_ARTIFACT_DIR");
+    }
+    for tap in taps.into_iter().flatten() {
+        tap.evidence("queue321_final_checks", checks.clone());
+    }
+    Ok(())
+}
+
+#[kithara::test(native)]
+fn real_music_phase_annotated_capture_requires_artifact() {
+    let checks = serde_json::json!({"percussion_phase": {"annotations_present": true}});
+    assert!(retain_queue_checks([&mut None, &mut None], &checks).is_err());
+    let control = serde_json::json!({"percussion_phase": {"annotations_present": false}});
+    assert!(retain_queue_checks([&mut None, &mut None], &control).is_ok());
+}
+
 fn phase_notes() -> BTreeMap<String, PhaseNotes> {
     let Some(path) = std::env::var_os("KITHARA_QUEUE_PHASE_NOTES") else {
         return BTreeMap::new();
     };
     let bytes = std::fs::read(path).expect("read local queue annotations");
-    serde_json::from_slice(&bytes).expect("source frames and planned Host beats")
+    let notes: BTreeMap<String, PhaseNotes> =
+        serde_json::from_slice(&bytes).expect("source frames and planned Host beats");
+    assert!(!notes.is_empty(), "phase annotation file is empty");
+    notes
 }
 
 fn mapped_attacks(
@@ -1131,7 +1157,7 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
     shifted.rotate_right(delay);
     shifted[..delay].fill([0.0; 2]);
     let negative = measure(&shifted);
-    assert_eq!(negative.windows[0].verdict, Verdict::Failed, "{negative:?}");
+    assert!(aligned.discriminates_20ms(&negative), "{negative:?}");
     serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
 }
 
@@ -1216,16 +1242,17 @@ fn queue_phase(
         stems[1].rotate_right(shift.min(len));
         stems[1][..shift.min(len)].fill([0.0; 2]);
         let shifted = measure(&stems);
-        if shifted.complete || (!notes.is_empty() && !observed.complete) {
+        let discriminated = observed.discriminates_20ms(&shifted);
+        if !notes.is_empty() && !discriminated {
             failures.push(format!(
-                "transition {index} lacks qualified phase or accepts the shifted twin"
+                "transition {index} lacks qualified phase or a measured +20 ms displacement"
             ));
         }
         transitions.push(serde_json::json!({
             "request": frame(data.next_requests[index].1), "coordinates": coordinates,
             "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
             "host_controls": host_phase_controls(grid, first - 16),
-            "shift_discriminated": observed.complete && !shifted.complete,
+            "shift_discriminated": discriminated,
         }));
     }
     assert_eq!(transitions.len(), 4);
@@ -4489,12 +4516,8 @@ async fn capture_music(
         .await
         .expect("complete Queue PCM reference analysis must join");
     case.voices = voices;
-    for tap in [&mut case.output_wav, &mut case.master_wav]
-        .into_iter()
-        .flatten()
-    {
-        tap.evidence("queue321_final_checks", final_checks.clone());
-    }
+    retain_queue_checks([&mut case.output_wav, &mut case.master_wav], &final_checks)
+        .expect("queue phase evidence");
     assert!(failures.is_empty(), "queue321 final checks: {failures:#?}");
     case.publish(&data, &capture, interval_count, required_beats, opens);
     hang_reset!();

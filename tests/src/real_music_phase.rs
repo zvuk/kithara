@@ -62,6 +62,22 @@ fn p95(offsets: &[i64]) -> Option<u64> {
         .copied()
 }
 
+fn backbeat_body(pcm: &[[f32; 2]], step: usize) -> bool {
+    let Some(body) = pcm.get(step..step * 7) else {
+        return false;
+    };
+    let mut power = 0.0;
+    let mut change = 0.0;
+    for pair in body.windows(2) {
+        let [left, right] = pair[0];
+        let [next_left, next_right] = pair[1];
+        let mono = left + right;
+        power += mono * mono;
+        change += (next_left + next_right - mono).powi(2);
+    }
+    change > 0.005 * power && change < power
+}
+
 fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> Vec<i64> {
     let mut slow = 0.0_f32;
     let mut fast = 0.0_f32;
@@ -96,14 +112,19 @@ fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> V
             let end = (index + 1) * step;
             let begin = end.saturating_sub(2 * step);
             let floor = (raw / step as f32).sqrt() * 0.1;
-            if let Some(offset) = pcm[begin..end]
-                .iter()
-                .position(|[left, right]| ((left + right) * 0.5).abs() >= floor)
+            if let Some(offset) = pcm[begin..(end + 2).min(pcm.len())]
+                .windows(3)
+                .position(|run| {
+                    run.iter()
+                        .all(|[left, right]| ((left + right) * 0.5).abs() >= floor)
+                })
             {
                 let frame = start + (begin + offset) as i64;
-                if result
-                    .last()
-                    .is_none_or(|last| frame - last > 2 * step as i64)
+                if (!matches!(profile, Percussion::Backbeat)
+                    || backbeat_body(&pcm[begin + offset..], step))
+                    && result
+                        .last()
+                        .is_none_or(|last| frame - last > 2 * step as i64)
                 {
                     result.push(frame);
                 }
@@ -116,7 +137,24 @@ fn candidates(profile: Percussion, pcm: &[[f32; 2]], rate: u32, start: i64) -> V
     result
 }
 
-fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[i64], rate: u32) -> Side {
+fn assigned_edges(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<(i64, i64)> {
+    candidates(deck.profile, deck.pcm, rate, start)
+        .into_iter()
+        .map(|edge| {
+            let owner = deck
+                .attacks
+                .iter()
+                .filter_map(|a| {
+                    let distance = a.consumed?.abs_diff(edge);
+                    (distance <= u64::from(rate) / 12).then_some((distance, a.host))
+                })
+                .min();
+            (owner.map_or(edge, |(_, host)| host), edge)
+        })
+        .collect()
+}
+
+fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[(i64, i64)], rate: u32) -> Side {
     let annotations: Vec<_> = deck
         .attacks
         .iter()
@@ -125,8 +163,7 @@ fn measure_side(deck: &Deck<'_>, frames: &Range<i64>, edges: &[i64], rate: u32) 
         .collect();
     let candidates: Vec<_> = edges
         .iter()
-        .copied()
-        .filter(|x| frames.contains(x))
+        .filter_map(|&(host, edge)| frames.contains(&host).then_some(edge))
         .collect();
     let offsets: Vec<_> = annotations
         .iter()
@@ -207,7 +244,7 @@ pub fn measure_phase(
     }) && beats.windows(2).all(|pair| pair[0] < pair[1]);
     let edges = decks
         .each_ref()
-        .map(|d| candidates(d.profile, d.pcm, rate, frames.start));
+        .map(|d| assigned_edges(d, rate, frames.start));
     let mut windows = Vec::new();
     let ranges: Vec<_> = beats
         .windows(17)
@@ -269,5 +306,34 @@ pub fn measure_phase(
         windows,
         worst,
         complete,
+    }
+}
+
+impl PhaseReport {
+    #[must_use]
+    pub fn discriminates_20ms(&self, shifted: &Self) -> bool {
+        let delay = i64::from(self.rate) / 50;
+        let tolerance = u64::from(self.rate) / 1000;
+        self.complete
+            && self.rate == shifted.rate
+            && !self.windows.is_empty()
+            && self.windows.len() == shifted.windows.len()
+            && self
+                .windows
+                .iter()
+                .zip(&shifted.windows)
+                .all(|(original, twin)| {
+                    let before = &original.sides[1].offsets;
+                    let after = &twin.sides[1].offsets;
+                    original.frames == twin.frames
+                        && twin.verdict == Verdict::Failed
+                        && original.sides[0].offsets == twin.sides[0].offsets
+                        && !before.is_empty()
+                        && before.len() == after.len()
+                        && before
+                            .iter()
+                            .zip(after)
+                            .all(|(a, b)| (b - a).abs_diff(delay) <= tolerance)
+                })
     }
 }

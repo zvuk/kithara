@@ -220,3 +220,61 @@ fn real_music_phase_retains_missing_evidence() {
         Verdict::Indeterminate(_)
     ));
 }
+
+#[kithara::test(native)]
+fn real_music_phase_ignores_isolated_prefire() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut late = Control::new(48_000, Percussion::Kick, 16);
+    late.render(361);
+    for a in &late.attacks {
+        late.pcm[a.host as usize + 335] = [0.03; 2];
+    }
+    let report = reference.check(&late);
+    assert_eq!(report.windows[0].sides[1].offsets, vec![361; 8]);
+    assert_eq!(report.windows[0].verdict, Verdict::Failed);
+}
+
+#[kithara::test(native)]
+fn real_music_phase_early_attack_belongs_to_annotated_window() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 32);
+    reference.render(0);
+    let mut early = Control::new(48_000, Percussion::Kick, 32);
+    early.render(0);
+    early.pcm.rotate_left(96);
+    let report = reference.check(&early);
+    assert_eq!(report.windows.len(), 17);
+    for window in report.windows {
+        assert_eq!(window.sides[1].offsets, vec![-96; 8]);
+        assert_eq!(window.verdict, Verdict::Passed);
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_kick_cannot_supply_backbeat() {
+    for rate in [48_000, 44_100] {
+        let mut reference = Control::new(rate, Percussion::Backbeat, 16);
+        reference.render(0);
+        let mut kick = Control::new(rate, Percussion::Kick, 16);
+        kick.render(0);
+        kick.profile = Percussion::Backbeat;
+        let report = reference.check(&kick);
+        assert!(report.windows[0].sides[1].candidates.is_empty());
+        assert!(!report.complete);
+    }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_discrimination_requires_measured_delay() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 32);
+    reference.render(0);
+    let aligned = reference.check(&reference);
+    let mut twin = Control::new(48_000, Percussion::Kick, 32);
+    assert!(!aligned.discriminates_20ms(&reference.check(&twin)));
+    twin.render(480);
+    assert!(!aligned.discriminates_20ms(&reference.check(&twin)));
+    twin.pcm.rotate_right(480);
+    assert!(aligned.discriminates_20ms(&reference.check(&twin)));
+    twin.pcm[384_000..].fill([0.0; 2]);
+    assert!(!aligned.discriminates_20ms(&reference.check(&twin)));
+}
