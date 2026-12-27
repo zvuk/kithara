@@ -96,21 +96,21 @@ impl Percussion {
     fn present(self, block: &[f32], basis: &[[f32; 4]]) -> bool {
         let n = block.len() as f32;
         let energy = block.iter().map(|x| x * x).sum::<f32>();
-        let amplitude = match self {
-            Self::Kick => block.iter().sum::<f32>().abs() / n,
-            Self::Backbeat => {
-                let mut bins = [0.0; 4];
-                for (&sample, weights) in block.iter().zip(basis) {
-                    for (bin, weight) in bins.iter_mut().zip(weights) {
-                        *bin += sample * weight;
-                    }
-                }
-                let body = bins[0].hypot(bins[1]);
-                let crack = bins[2].hypot(bins[3]);
-                2.0 * body.min(crack) / n
+        let mut bins = [0.0; 4];
+        for (&sample, weights) in block.iter().zip(basis) {
+            for (bin, weight) in bins.iter_mut().zip(weights) {
+                *bin += sample * weight;
             }
-        };
-        amplitude * amplitude * n > 0.1 * energy
+        }
+        let body = bins[0].hypot(bins[1]);
+        let crack = bins[2].hypot(bins[3]);
+        match self {
+            Self::Kick => {
+                let residual = energy - 2.0 * (body * body + crack * crack) / n;
+                block.iter().sum::<f32>().powi(2) > 0.1 * n * residual.max(0.0)
+            }
+            Self::Backbeat => 4.0 * body.min(crack).powi(2) > 0.1 * n * energy,
+        }
     }
 }
 
@@ -172,7 +172,11 @@ fn segments(pcm: &[[f32; 2]], step: usize) -> Vec<Segment> {
         }
         if i + 1 < step
             || (zeros < step
-                && (previous <= 0.0 || current * step as f64 > RATIO * RATIO * previous))
+                && (previous <= 0.0
+                    || current > RATIO * RATIO * previous
+                    || pcm
+                        .get(i + 1)
+                        .is_some_and(|&next| energy(next) < energy(pcm[i + 1 - step]))))
         {
             continue;
         }
@@ -240,6 +244,19 @@ fn attack_frame(
         }
     }
     Some(at)
+}
+
+fn tonal_start(pcm: &[[f32; 2]], at: usize, end: usize) -> usize {
+    let span = &pcm[at..end];
+    let smooth = |block: &[[f32; 2]]| {
+        let energy = block.iter().map(|&frame| mono(frame).powi(2)).sum::<f32>();
+        let curvature = block
+            .windows(3)
+            .map(|w| (mono(w[0]) - 2.0 * mono(w[1]) + mono(w[2])).powi(2))
+            .sum::<f32>();
+        curvature < (RATIO * RATIO) as f32 * energy
+    };
+    span.windows(8).position(smooth).map_or(at, |i| at + i)
 }
 
 fn corroborated(
@@ -342,6 +359,10 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
             let Some(at) = attack_frame(deck.pcm, from..(from + step).min(end), peak, noise, step)
             else {
                 continue;
+            };
+            let at = match deck.profile {
+                Percussion::Kick => tonal_start(deck.pcm, at, end.min(at + 7 * step)),
+                Percussion::Backbeat => at,
             };
             if accepted.is_some_and(|(last, _)| at < last + 7 * step) {
                 continue;

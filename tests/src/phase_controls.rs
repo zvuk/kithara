@@ -692,14 +692,16 @@ fn real_music_phase_quiet_gap_across_blocks(#[case] stride: usize, #[case] backg
 }
 
 #[kithara::test(native)]
-fn real_music_phase_mixed_carrier_double_tempo() {
+#[case::balanced(0.12)]
+#[case::dominant(0.8)]
+fn real_music_phase_mixed_carrier_double_tempo(#[case] gain: f32) {
     let mut reference = Control::new(48_000, Percussion::Kick, 16);
     reference.render(0);
     let mut twin = Control::new(48_000, Percussion::Kick, 16);
     twin.render(0);
     for at in (48_000..twin.pcm.len()).step_by(48_000) {
         twin.strike(at, 75.0, 0.1);
-        twin.strike(at, 1000.0, 0.12);
+        twin.strike(at, 1000.0, gain);
     }
     let report = reference.check(&twin);
     assert!(!report.complete);
@@ -754,4 +756,46 @@ fn real_music_phase_raw_silence_rearms(#[case] phase: usize) {
         assert_eq!(report.windows[0].sides[1].candidates.len(), 16);
         assert!(report.windows[0].sides[1].offsets.is_empty());
     }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_quiet_pedestal_between_kicks() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    for (i, attack) in twin.attacks.clone().iter().enumerate() {
+        let first = attack.host as usize + 300;
+        let second = first + 192;
+        twin.percussion(first);
+        twin.pcm[first + 144..second].fill([0.005; 2]);
+        twin.pcm[second..first + 1920].fill([0.0; 2]);
+        twin.percussion(second);
+        twin.pcm[second + 144..second + 1920].fill([0.0; 2]);
+        twin.attacks[i].consumed = Some(second as i64);
+    }
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    assert_eq!(report.windows[0].sides[1].candidates.len(), 16);
+    assert!(report.windows[0].sides[1].offsets.is_empty());
+}
+
+#[kithara::test(native)]
+fn real_music_phase_contiguous_hat_cannot_timestamp_late_kick() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    for attack in twin.attacks.clone() {
+        let at = attack.host as usize + 384;
+        twin.strike(at - 36, 16_000.0, 0.32);
+        twin.pcm[at..at + 1920].fill([0.0; 2]);
+        twin.percussion(at);
+        twin.pcm[at + 288..at + 1920].fill([0.0; 2]);
+    }
+    let report = reference.check(&twin);
+    assert_eq!(report.windows[0].sides[1].offsets, vec![384; 8]);
+    assert_eq!(report.windows[0].verdict, Verdict::Failed);
+    twin.pcm.rotate_right(960);
+    let shifted = reference.check(&twin);
+    assert_eq!(shifted.windows[0].sides[1].offsets, vec![1344; 8]);
+    assert!(!report.discriminates_20ms(&shifted));
 }
