@@ -1,5 +1,3 @@
-//! Floating-point PCM sanitation, range policies, and checked/saturating arithmetic.
-
 use ordered_float::NotNan;
 
 use crate::{
@@ -11,35 +9,35 @@ use crate::{
 
 /// Floating-point PCM representation (`f32` or `f64`).
 pub trait FloatSample: SampleRepr<Raw = Self, Storage = NotNan<Self>> {
-    /// Losslessly promote `self` to `f64` for range comparisons.
-    #[must_use]
-    fn to_f64(self) -> f64;
-
     /// Clamp a finite `self` into `[-limit, +limit]`.
     #[must_use]
     fn clamp_sym(self, limit: Self) -> Self;
 
-    /// Map signed `±inf` to `±Self::MAX`; returns `Err(NonFinite)` on `NaN`.
-    /// # Errors
-    /// Returns [`SampleError::NonFinite`] if `self` is `NaN`.
-    fn saturate_to_finite(self) -> Result<Self, SampleError>;
-
-    /// Evaluate `self * gain` in raw `Self`, preserving IEEE 754 signed zero.
+    /// Construct `num / den` (or `NaN` when `den == 0`).
     #[must_use]
-    fn mul_raw(self, gain: Self) -> Self;
+    fn from_ratio(num: u16, den: u16) -> Self;
 
     /// Evaluate `self.mul_add(gain, addend)` in raw `Self`.
     #[must_use]
     fn mul_add_raw(self, gain: Self, addend: Self) -> Self;
+
+    /// Evaluate `self * gain` in raw `Self`, preserving IEEE 754 signed zero.
+    #[must_use]
+    fn mul_raw(self, gain: Self) -> Self;
 
     /// Evaluate `self / divisor` in raw `Self`.
     /// # Errors
     /// Returns [`SampleError::NonFinite`] or [`SampleError::DivideByZero`].
     fn raw_div(self, divisor: Self) -> Result<Self, SampleError>;
 
-    /// Construct `num / den` (or `NaN` when `den == 0`).
+    /// Map signed `±inf` to `±Self::MAX`; returns `Err(NonFinite)` on `NaN`.
+    /// # Errors
+    /// Returns [`SampleError::NonFinite`] if `self` is `NaN`.
+    fn saturate_to_finite(self) -> Result<Self, SampleError>;
+
+    /// Losslessly promote `self` to `f64` for range comparisons.
     #[must_use]
-    fn from_ratio(num: u16, den: u16) -> Self;
+    fn to_f64(self) -> f64;
 }
 
 macro_rules! fmath {
@@ -118,11 +116,6 @@ impl_float_sample!(f64);
 
 impl<T: FloatSample, const NUM: u16, const DEN: u16> BoundSpec<T> for RatioBound<NUM, DEN> {
     #[inline]
-    fn validate() -> Result<(), SampleError> {
-        validate_float_bound(T::from_ratio(NUM, DEN))
-    }
-
-    #[inline]
     fn check(s: NotNan<T>) -> Result<(), SampleError> {
         check_float_bound(s, T::from_ratio(NUM, DEN))
     }
@@ -131,15 +124,15 @@ impl<T: FloatSample, const NUM: u16, const DEN: u16> BoundSpec<T> for RatioBound
     fn clip(s: NotNan<T>) -> Result<NotNan<T>, SampleError> {
         clip_float_bound(s, T::from_ratio(NUM, DEN))
     }
+
+    #[inline]
+    fn validate() -> Result<(), SampleError> {
+        validate_float_bound(T::from_ratio(NUM, DEN))
+    }
 }
 
 impl<T: FloatSample> SamplePolicy<T> for Finite {
     const IS_FULL_SCALE_COMPATIBLE: bool = false;
-
-    #[inline]
-    fn validate() -> Result<(), SampleError> {
-        Ok(())
-    }
 
     #[inline]
     fn check(storage: NotNan<T>) -> Result<(), SampleError> {
@@ -150,6 +143,11 @@ impl<T: FloatSample> SamplePolicy<T> for Finite {
     fn clip(storage: NotNan<T>) -> Result<NotNan<T>, SampleError> {
         <Self as SamplePolicy<T>>::check(storage)?;
         Ok(storage)
+    }
+
+    #[inline]
+    fn validate() -> Result<(), SampleError> {
+        Ok(())
     }
 }
 
@@ -186,24 +184,6 @@ fn clip_float_bound<T: FloatSample>(
 }
 
 impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
-    /// Reject non-finite `raw` and clip finite values into policy `P`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
-    #[inline]
-    pub fn clipped(raw: T) -> Result<Self, SampleError> {
-        P::validate()?;
-        P::clip(T::try_from_raw(raw)?).map(Self::from_validated)
-    }
-
-    /// Checked float scaling `self * gain` evaluated in raw `T`.
-    /// # Errors
-    /// Returns [`SampleError`] on invalid policy, non-finite gain, overflow, or out-of-range.
-    #[inline]
-    pub fn checked_scale(self, gain: T) -> Result<Self, SampleError> {
-        let g = T::to_raw(T::try_from_raw(gain)?);
-        finish_float::<T, P, true>(self.get().mul_raw(g)).map(Self::from_validated)
-    }
-
     /// Checked float division `self / divisor` evaluated in raw `T`.
     /// # Errors
     /// Returns [`SampleError`] on invalid policy, zero/non-finite divisor, overflow, or out-of-range.
@@ -222,13 +202,22 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
             .map(Self::from_validated)
     }
 
-    /// Saturating float scaling `self * gain` mapping signed overflow to `P`'s bound.
+    /// Checked float scaling `self * gain` evaluated in raw `T`.
+    /// # Errors
+    /// Returns [`SampleError`] on invalid policy, non-finite gain, overflow, or out-of-range.
+    #[inline]
+    pub fn checked_scale(self, gain: T) -> Result<Self, SampleError> {
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, true>(self.get().mul_raw(g)).map(Self::from_validated)
+    }
+
+    /// Reject non-finite `raw` and clip finite values into policy `P`.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
     #[inline]
-    pub fn saturating_scale(self, gain: T) -> Result<Self, SampleError> {
-        let g = T::to_raw(T::try_from_raw(gain)?);
-        finish_float::<T, P, false>(self.get().mul_raw(g)).map(Self::from_validated)
+    pub fn clipped(raw: T) -> Result<Self, SampleError> {
+        P::validate()?;
+        P::clip(T::try_from_raw(raw)?).map(Self::from_validated)
     }
 
     /// Saturating fused multiply-add `self.mul_add(gain, addend)` with one final clip.
@@ -242,17 +231,26 @@ impl<T: FloatSample, P: SamplePolicy<T>> Sample<T, P> {
     }
 
     #[inline]
-    pub(crate) fn saturating_scale_validated(self, gain: T) -> Result<Self, SampleError> {
-        finish_saturating_validated::<T, P>(self.get().mul_raw(gain))
-    }
-
-    #[inline]
     pub(crate) fn saturating_mul_add_validated(
         self,
         gain: T,
         addend: Self,
     ) -> Result<Self, SampleError> {
         finish_saturating_validated::<T, P>(self.get().mul_add_raw(gain, addend.get()))
+    }
+
+    /// Saturating float scaling `self * gain` mapping signed overflow to `P`'s bound.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
+    #[inline]
+    pub fn saturating_scale(self, gain: T) -> Result<Self, SampleError> {
+        let g = T::to_raw(T::try_from_raw(gain)?);
+        finish_float::<T, P, false>(self.get().mul_raw(g)).map(Self::from_validated)
+    }
+
+    #[inline]
+    pub(crate) fn saturating_scale_validated(self, gain: T) -> Result<Self, SampleError> {
+        finish_saturating_validated::<T, P>(self.get().mul_raw(gain))
     }
 }
 

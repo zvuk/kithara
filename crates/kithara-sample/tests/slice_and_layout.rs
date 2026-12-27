@@ -102,10 +102,6 @@ struct NonZeroU8;
 impl SamplePolicy<u8> for NonZeroU8 {
     const IS_FULL_SCALE_COMPATIBLE: bool = false;
 
-    fn validate() -> Result<(), E> {
-        Ok(())
-    }
-
     fn check(v: u8) -> Result<(), E> {
         if v == u8::EQUILIBRIUM {
             Err(E::OutOfRange)
@@ -116,6 +112,10 @@ impl SamplePolicy<u8> for NonZeroU8 {
 
     fn clip(v: u8) -> Result<u8, E> {
         Ok(if v == u8::EQUILIBRIUM { v + 1 } else { v })
+    }
+
+    fn validate() -> Result<(), E> {
+        Ok(())
     }
 }
 
