@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    io::{self, BufReader},
+    io::BufReader,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     time::Duration,
@@ -102,7 +102,7 @@ const NEGATIVE_RECORDS: EnabledRecords = EnabledRecords {
 };
 
 const SILENT_TEST: &str = "a_registered_emitter_publishes_no_record_without_an_invocation";
-const UNREGISTERED_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
+const NO_REGISTRATION_TEST: &str = "an_unsupported_pause_disables_pausing_for_the_stream";
 
 /// Runs the admission flow from `root`.
 ///
@@ -125,10 +125,12 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
         root,
         logs: logs.path(),
     };
+    preflight_recorder(&step)?;
     let binary = build_test_binary(&step, &backend, &target)?;
     check_inventory(&step, &backend, &target)?;
     run_positive(&step, &backend, &target, &rtsan_options)?;
     run_negative(&step, &backend, &target, &rtsan_options)?;
+    run_supervised_negative(&step, &binary, &backend, &rtsan_options)?;
     admit_enabled_records(&step, &binary, &backend, &rtsan_options)?;
     println!("rtsan-callback-tail admitted the enabled raw emitter");
     Ok(())
@@ -136,6 +138,27 @@ pub(super) fn run_admission(root: &Path) -> Result<()> {
 
 fn qualified(test: &str) -> String {
     format!("{TEST_MODULE}{test}")
+}
+
+/// Requires a recorder that initializes in this execution context before the build.
+fn preflight_recorder(step: &Step<'_>) -> Result<()> {
+    let args = [
+        "-q".to_owned(),
+        "-n".to_owned(),
+        "BEGIN { exit(0); }".to_owned(),
+    ];
+    let status = step.status("preflight", "dtrace", &args, &[], PROBE_TIMEOUT)?;
+    let stdout = step.read("preflight", "stdout")?;
+    let stderr = step.read("preflight", "stderr")?;
+    ensure!(
+        status.success(),
+        "rtsan-callback-tail requires an authorized dtrace recorder: {status}\n{stdout}\n{stderr}"
+    );
+    ensure!(
+        !recorder_error(&stderr),
+        "the dtrace preflight reported a recorder error:\n{stdout}\n{stderr}"
+    );
+    Ok(())
 }
 
 fn admit_enabled_records(
@@ -150,7 +173,7 @@ fn admit_enabled_records(
     }
     run_enabled_negative(step, binary, &script, backend, rtsan_options)?;
     reject_zero_records(step, binary, &script, backend, rtsan_options)?;
-    reject_unregistered(step, binary, &script, backend, rtsan_options)?;
+    reject_no_registration(step, binary, &script, backend, rtsan_options)?;
     Ok(())
 }
 
@@ -255,7 +278,7 @@ fn check_inventory(step: &Step<'_>, backend: &Backend, target: &str) -> Result<(
             case.test
         );
     }
-    for test in [NEGATIVE_TEST, SILENT_TEST, UNREGISTERED_TEST] {
+    for test in [NEGATIVE_TEST, SILENT_TEST, NO_REGISTRATION_TEST] {
         ensure!(inventory.contains(&qualified(test)), "missing test: {test}");
     }
     Ok(())
@@ -321,9 +344,44 @@ fn run_negative(
         "negative RTSan control did not execute"
     );
     ensure!(
-        stdout.contains("ERROR: RealtimeSanitizer") || stderr.contains("ERROR: RealtimeSanitizer"),
-        "negative RTSan control did not abort under RealtimeSanitizer"
+        aborted_on_allocation(&stdout, &stderr),
+        "negative RTSan control did not abort on the allocation fixture"
     );
+    Ok(())
+}
+
+/// Requires the built binary itself to abort on the fixture under a supervised run.
+fn run_supervised_negative(
+    step: &Step<'_>,
+    binary: &Path,
+    backend: &Backend,
+    rtsan_options: &str,
+) -> Result<()> {
+    let program = binary.to_string_lossy().into_owned();
+    let args = [
+        "--exact".to_owned(),
+        qualified(NEGATIVE_TEST),
+        "--nocapture".to_owned(),
+        "--ignored".to_owned(),
+    ];
+    let status = step.status(
+        "supervised-negative",
+        &program,
+        &args,
+        &backend.run_env(rtsan_options),
+        RUN_TIMEOUT,
+    )?;
+    let stdout = step.read("supervised-negative", "stdout")?;
+    let stderr = step.read("supervised-negative", "stderr")?;
+    ensure!(
+        !status.success(),
+        "the supervised negative control completed instead of aborting:\n{stdout}\n{stderr}"
+    );
+    ensure!(
+        aborted_on_allocation(&stdout, &stderr),
+        "the supervised negative control did not abort on the allocation fixture:\n{stdout}\n{stderr}"
+    );
+    println!("callback-tail supervised negative control aborted on the allocation fixture");
     Ok(())
 }
 
@@ -344,9 +402,8 @@ fn run_enabled_negative(
         rtsan_options,
     )?;
     ensure!(
-        outcome.run_log.contains("ERROR: RealtimeSanitizer")
-            || outcome.diag_log.contains("ERROR: RealtimeSanitizer"),
-        "the enabled negative control did not abort under RealtimeSanitizer:\n{}\n{}",
+        aborted_on_allocation(&outcome.run_log, &outcome.diag_log),
+        "the enabled negative control did not report an attributed allocation violation:\n{}\n{}",
         outcome.run_log,
         outcome.diag_log
     );
@@ -358,7 +415,9 @@ fn run_enabled_negative(
     .context("enabled records of the negative control")?;
     verify_enabled_records(&outcome.events, &NEGATIVE_RECORDS)
         .context("enabled-record geometry of the negative control")?;
-    println!("callback-tail enabled negative control aborted with its interval recorded");
+    println!(
+        "callback-tail enabled negative control recorded its interval and the fixture violation"
+    );
     Ok(())
 }
 
@@ -389,60 +448,44 @@ fn reject_zero_records(
         "the zero-record control recorded {} callbacks",
         outcome.records.len()
     );
-    ensure!(
-        verify_event_log(&outcome.events, &outcome.diag_log, 1).is_err(),
-        "an emitter without enabled records was admitted"
-    );
+    verify_event_log(&outcome.events, &outcome.diag_log, 0)
+        .context("the zero-record control must collect an empty log without loss")?;
     println!("callback-tail rejected an emitter with zero enabled records");
     Ok(())
 }
 
-/// Rejects unregistered emitters; only `dtrace` probe refusal counts as rejection.
-fn reject_unregistered(
+/// Rejects a run without an explicit registration call; a recorder fault is not evidence.
+fn reject_no_registration(
     step: &Step<'_>,
     binary: &Path,
     script: &str,
     backend: &Backend,
     rtsan_options: &str,
 ) -> Result<()> {
-    let args = format!("--exact {} --nocapture", qualified(UNREGISTERED_TEST));
-    let run = run_dtrace(
+    let args = format!("--exact {} --nocapture", qualified(NO_REGISTRATION_TEST));
+    let run = attach(
         step,
         binary,
         script,
         &args,
-        UNREGISTERED_TEST,
+        NO_REGISTRATION_TEST,
         backend,
         rtsan_options,
     )?;
-    if !run.status.success() {
-        ensure!(
-            !run.run_log.contains("test result"),
-            "dtrace ran {UNREGISTERED_TEST} and still failed:\n{}\n{}",
-            run.run_log,
-            run.diag_log
-        );
-        println!(
-            "callback-tail rejected an emitter that never registers (dtrace could not attach)"
-        );
-        return Ok(());
-    }
     ensure!(
         run.run_log.contains("test result: ok. 1 passed"),
-        "unregistered control did not pass:\n{}\n{}",
+        "the no-registration control did not pass:\n{}\n{}",
         run.run_log,
         run.diag_log
     );
     ensure!(
         run.records.is_empty(),
-        "the unregistered control recorded {} callbacks",
+        "the no-registration control recorded {} callbacks",
         run.records.len()
     );
-    ensure!(
-        verify_event_log(&run.events, &run.diag_log, 1).is_err(),
-        "an unregistered emitter was admitted"
-    );
-    println!("callback-tail rejected an emitter that never registers");
+    verify_event_log(&run.events, &run.diag_log, 0)
+        .context("the no-registration control must collect an empty log without loss")?;
+    println!("callback-tail rejected a run without an explicit registration call");
     Ok(())
 }
 
@@ -519,15 +562,12 @@ fn run_dtrace(
     )?;
     let run_log = step.read(tag, "stdout")?;
     let diag_log = step.read(tag, "stderr")?;
-    let events = match fs::read_to_string(&events_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(
-                Error::new(error).context(format!("read event log {}", events_path.display()))
-            );
-        }
-    };
+    ensure!(
+        !recorder_error(&diag_log),
+        "dtrace reported an error while recording {tag}:\n{run_log}\n{diag_log}"
+    );
+    let events = read_event_log(&events_path)
+        .with_context(|| format!("after {tag}\n{run_log}\n{diag_log}"))?;
     let mut records = Vec::new();
     for line in events.lines() {
         if let Some(event) = parse_dtrace_line(line)? {
@@ -541,6 +581,185 @@ fn run_dtrace(
         diag_log,
         records,
     })
+}
+
+/// True when `dtrace` reported its own error; a zero exit status does not exclude one.
+pub(super) fn recorder_error(diagnostics: &str) -> bool {
+    const RECORDER_ERRORS: &[&str] = &[
+        "error on enabled probe ID",
+        "failed to establish drop handler",
+        "failed to initialize dtrace",
+        "invalid probe specifier",
+        "processing aborted",
+        "requires additional privileges",
+    ];
+    diagnostics.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        tokens.next() == Some("dtrace:")
+            && RECORDER_ERRORS.iter().any(|marker| line.contains(*marker))
+    })
+}
+
+/// One RealtimeSanitizer report: its header, intercepted call and consecutive frames.
+struct SanitizerReport {
+    header: String,
+    intercepted: String,
+    frames: Vec<Option<String>>,
+}
+
+/// Reads the intercepted function from a RealtimeSanitizer call line.
+fn intercepted_function(line: &str) -> Option<String> {
+    if !line.contains("in real-time context") {
+        return None;
+    }
+    let after = line.split_once("function `")?.1;
+    let name = after.split('`').next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// True when a symbolized frame's final function identifier names the allocation fixture.
+fn names_fixture(symbol: &str) -> bool {
+    const FIXTURE: &str = "forbidden_allocation_fixture";
+    const HASH_LEN: usize = 16;
+    let mut segments: Vec<&str> = symbol.split("::").collect();
+    if segments.len() > 1 {
+        if let Some(hash) = segments
+            .last()
+            .copied()
+            .and_then(|last| last.strip_prefix('h'))
+        {
+            if hash.len() == HASH_LEN && hash.chars().all(|digit| digit.is_ascii_hexdigit()) {
+                segments.pop();
+            }
+        }
+    }
+    segments.last().is_some_and(|name| *name == FIXTURE)
+}
+
+/// True when a frame address token is `0x` followed by hexadecimal digits.
+fn is_address(token: &str) -> bool {
+    token.strip_prefix("0x").is_some_and(|digits| {
+        !digits.is_empty() && digits.chars().all(|digit| digit.is_ascii_hexdigit())
+    })
+}
+
+/// Closes the report under construction.
+fn push_report(
+    reports: &mut Vec<SanitizerReport>,
+    header: &mut String,
+    intercepted: &mut Option<String>,
+    frames: &mut Vec<Option<String>>,
+) {
+    reports.push(SanitizerReport {
+        header: std::mem::take(header),
+        intercepted: intercepted.take().unwrap_or_default(),
+        frames: std::mem::take(frames),
+    });
+}
+
+/// Parses a log into single reports; only a continuing frame extends a stack.
+fn sanitizer_reports(diagnostics: &str) -> Vec<SanitizerReport> {
+    let mut reports = Vec::new();
+    let mut header = String::new();
+    let mut intercepted: Option<String> = None;
+    let mut frames: Vec<Option<String>> = Vec::new();
+    let mut next_index = 0_u32;
+    let mut open = false;
+    for line in diagnostics.lines() {
+        if line.contains("ERROR: RealtimeSanitizer") {
+            if open {
+                push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+            }
+            header = line.to_owned();
+            open = true;
+            next_index = 0;
+            continue;
+        }
+        if !open {
+            continue;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix('#') {
+            let mut tokens = rest.split_whitespace();
+            let index = tokens.next().and_then(|token| token.parse::<u32>().ok());
+            let address = tokens.next().filter(|token| is_address(token));
+            let symbol = match (address, tokens.next()) {
+                (Some(_address), Some("in")) => tokens.next().map(str::to_owned),
+                _ => None,
+            };
+            if intercepted.is_some() && address.is_some() && index == Some(next_index) {
+                next_index += 1;
+                frames.push(symbol);
+            } else {
+                push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+                open = false;
+            }
+            continue;
+        }
+        if line.trim().is_empty() {
+            push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+            open = false;
+            continue;
+        }
+        if let Some(name) = intercepted_function(line) {
+            if intercepted.is_some() || !frames.is_empty() {
+                push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+                open = false;
+            } else {
+                intercepted = Some(name);
+            }
+            continue;
+        }
+        push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+        open = false;
+    }
+    if open {
+        push_report(&mut reports, &mut header, &mut intercepted, &mut frames);
+    }
+    reports
+}
+
+/// Reads the violation classification from a RealtimeSanitizer report header.
+fn violation_kind(header: &str) -> Option<&str> {
+    let (_, tail) = header.split_once("RealtimeSanitizer: ")?;
+    let kind = tail.trim();
+    (!kind.is_empty()).then_some(kind)
+}
+
+/// Requires one unsafe-library-call report that intercepts an allocation and has a fixture frame.
+pub(super) fn allocation_violation(diagnostics: &str) -> bool {
+    const CALL_KIND: &str = "unsafe-library-call";
+    const ALLOCATIONS: &[&str] = &[
+        "malloc",
+        "calloc",
+        "realloc",
+        "aligned_alloc",
+        "posix_memalign",
+        "operator new",
+        "operator new[]",
+        "__rust_alloc",
+        "__rust_realloc",
+    ];
+    sanitizer_reports(diagnostics).iter().any(|report| {
+        violation_kind(&report.header) == Some(CALL_KIND)
+            && ALLOCATIONS.contains(&report.intercepted.as_str())
+            && report
+                .frames
+                .iter()
+                .flatten()
+                .any(|symbol| names_fixture(symbol))
+    })
+}
+
+/// Requires an attributed allocation report and no completed libtest summary.
+pub(super) fn aborted_on_allocation(primary: &str, secondary: &str) -> bool {
+    (allocation_violation(primary) || allocation_violation(secondary))
+        && !primary.contains("test result:")
+        && !secondary.contains("test result:")
+}
+
+/// Reads one recorded event log; a missing file is not an empty collection.
+pub(super) fn read_event_log(path: &Path) -> Result<String> {
+    fs::read_to_string(path).with_context(|| format!("read event log {}", path.display()))
 }
 
 /// Checks `KTH_CB` interval count, geometry, and ordering.
@@ -560,6 +779,13 @@ pub(super) fn verify_enabled_records(log: &str, expect: &EnabledRecords) -> Resu
         begins.len(),
         ends.len()
     );
+    if let Some(first) = begins.first() {
+        let stream = first.args[0];
+        ensure!(
+            begins.iter().all(|event| event.args[0] == stream),
+            "foreign stream records in one fixture"
+        );
+    }
     let mut previous_end: Option<u64> = None;
     for (index, (begin, end)) in begins.iter().zip(ends.iter()).enumerate() {
         check_interval(index, begin, end, expect, previous_end)?;
