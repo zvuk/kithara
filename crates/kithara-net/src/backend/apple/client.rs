@@ -11,7 +11,7 @@ use super::{
     stream::AppleStreamResponse,
 };
 use crate::{
-    ByteStream, HttpBody, HttpTransport, NetError, NetOptions,
+    HttpBody, HttpTransport, NetError, NetOptions,
     client::FreshSession,
     metrics::ConnectionMetrics,
     transport::external_body,
@@ -57,7 +57,7 @@ impl Transport {
         for (name, value) in response.headers.iter() {
             head = head.header(name, value);
         }
-        head.body(external_body(ByteStream::from(response).into_inner()))
+        head.body(external_body(response.into_body()))
             .map_err(|error| NetError::Network(error.to_string()))
     }
 

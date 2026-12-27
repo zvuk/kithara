@@ -329,7 +329,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        ByteStream, NetError,
+        NetError,
         backend::apple::{request::Method, response::copy_data},
     };
 
@@ -559,7 +559,7 @@ mod tests {
                 .expect("started stream must open across rotation");
             assert_eq!(response.status, Some(200));
             let mut body = Vec::new();
-            let mut stream = ByteStream::from(response);
+            let mut stream = response.into_body();
             while let Some(chunk) = stream.next().await {
                 body.extend_from_slice(chunk.expect("body chunk").as_ref());
             }

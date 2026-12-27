@@ -1,5 +1,5 @@
 use kithara_download::{FetchCmd, OnCompleteFn, WriterFn};
-use kithara_net::{Headers, RangeSpec};
+use kithara_net::{ContentRange, Headers, RangeSpec};
 use kithara_platform::CancelToken;
 use url::Url;
 
@@ -41,14 +41,11 @@ impl SegmentPeer {
     }
 }
 
-/// Resolve a byte length from a probe response: the `Content-Range` total
-/// (`bytes a-b/total`) when present, else `Content-Length`, else `0`.
+/// Use the representation total when known. Otherwise use the body length.
 pub(crate) fn parse_size_headers(headers: &Headers) -> u64 {
-    if let Some(total) = headers
-        .get("content-range")
-        .and_then(|h| h.split('/').nth(1))
-        .filter(|s| *s != "*")
-        .and_then(|s| s.parse::<u64>().ok())
+    if let Some(raw) = headers.get("content-range")
+        && let Ok(range) = raw.parse::<ContentRange>()
+        && let Some(total) = range.total()
     {
         return total;
     }

@@ -8,95 +8,80 @@ use kithara_platform::{
 use num_traits::{AsPrimitive, ToPrimitive};
 use url::Url;
 
-pub(crate) use crate::platform::Refetch;
 use crate::{
-    ByteStream, HttpBody,
+    ByteStream, HttpBody, RangeSpec,
     error::{NetError, Retryability},
     observe::Observer,
-    range_response::{representation_total, response_body_len},
+    platform::Refetch,
+    range_response::ResponseRange,
     types::RetryPolicy,
 };
 
-/// Outcome of a resume re-fetch: a fresh body plus how many leading bytes to
-/// DROP before yielding. `skip = 0` when the server honored `Range` (`206`,
-/// starting at the resume point). `skip = base_start + consumed` when it
-/// ignored `Range` (`200`), keeping one continuous byte stream (see
-/// [`resumable_body`]).
-pub(crate) struct Resumed {
-    pub(crate) stream: ByteStream,
-    pub(crate) skip: u64,
-}
-
 struct State {
-    inner: Option<ByteStream>,
+    inner: Option<HttpBody>,
     cancel: CancelToken,
     stall: Duration,
-    expected_len: Option<u64>,
+    first: ResponseRange,
     observer: Option<Observer>,
-    representation_total: Option<u64>,
     refetch: Refetch,
     policy: RetryPolicy,
     resource: Url,
-    partial: bool,
     resumes: u32,
     consumed: u64,
     to_skip: u64,
+    span_remaining: Option<u64>,
 }
 
 impl State {
-    fn accept_resumed(&mut self, resumed: Resumed) -> Result<(), NetError> {
-        let resumed_partial = resumed.stream.is_partial();
-        let resumed_total = representation_total(resumed_partial, &resumed.stream.headers);
-        if resumed_total.is_some_and(|total| total < resumed.skip) {
-            return Err(NetError::Decode(format!(
-                "resumed response for {} declared a representation shorter than the consumed prefix {}",
-                self.resource, resumed.skip
-            )));
-        }
-        if let Some(expected) = self.representation_total {
-            match resumed_total {
-                Some(actual) if expected == actual => {}
-                Some(actual) => {
-                    return Err(NetError::Decode(format!(
-                        "resumed response for {} changed representation total from {expected} to {actual}",
-                        self.resource
-                    )));
-                }
-                None => {
-                    return Err(NetError::Decode(format!(
-                        "resumed response for {} dropped the known representation total {expected}",
-                        self.resource
-                    )));
-                }
+    fn accept_resumed(&mut self, resumed: ByteStream) -> Result<(), NetError> {
+        let total = resumed.response.total;
+        if let Some(expected) = self.first.total {
+            if total != Some(expected) {
+                return Err(NetError::Decode(format!(
+                    "resumed response for {} changed total from {expected} to {total:?}",
+                    self.resource
+                )));
             }
-        }
-        if self.representation_total.is_none() {
-            self.representation_total = resumed_total;
-            if self.expected_len.is_none() {
-                self.expected_len = resumed_total;
+        } else if let Some(size) = total {
+            if self
+                .first
+                .span
+                .is_some_and(|span| size.saturating_sub(self.first.resume.start) < span)
+            {
+                return Err(NetError::Decode(format!(
+                    "resumed response for {} ends before the first interval",
+                    self.resource
+                )));
             }
+            self.first.total = Some(size);
         }
         if let Some(observer) = self.observer.as_ref() {
             observer
                 .0
-                .body_resumed(self.resumes, self.consumed, resumed.skip == 0);
+                .body_resumed(self.resumes, self.consumed, resumed.is_partial());
         }
-        self.partial = resumed_partial;
-        self.inner = Some(resumed.stream);
-        self.to_skip = resumed.skip;
+        self.to_skip = resumed.prefix_len();
+        self.span_remaining = resumed.response.span;
+        self.inner = Some(resumed.into_inner());
         Ok(())
     }
 
     fn body_complete(&self) -> bool {
-        self.expected_len
+        self.first
+            .expected_len()
             .is_some_and(|expected| self.consumed >= expected)
     }
 
-    fn body_incomplete_at_eof(&self) -> bool {
-        self.to_skip > 0
-            || self
-                .expected_len
-                .map_or(self.partial, |_| !self.body_complete())
+    fn needs_more_at_eof(&self) -> bool {
+        self.to_skip > 0 || self.span_remaining.is_some() || self.first.expected_len().is_some()
+    }
+
+    fn next_range(&self) -> Result<RangeSpec, NetError> {
+        let range = &self.first.resume;
+        let start = range.start.checked_add(self.consumed).ok_or_else(|| {
+            NetError::Decode(format!("resume offset overflow for {}", self.resource))
+        })?;
+        Ok(RangeSpec::new(start, range.end))
     }
 
     async fn resume(&mut self, mut cause: NetError) -> Result<(), NetError> {
@@ -118,7 +103,7 @@ impl State {
             {
                 observer
                     .0
-                    .body_stalled(self.consumed, self.expected_len, self.stall);
+                    .body_stalled(self.consumed, self.first.expected_len(), self.stall);
             }
             let delay = self.policy.delay_for_attempt(self.resumes);
             self.resumes += 1;
@@ -127,10 +112,11 @@ impl State {
                 () = self.cancel.cancelled() => return Err(NetError::Cancelled),
                 () = sleep(delay) => {}
             }
+            let range = self.next_range()?;
             let resumed = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(NetError::Cancelled),
-                resumed = (self.refetch)(self.consumed) => resumed,
+                resumed = (self.refetch)(range) => resumed,
             };
             match resumed {
                 Ok(resumed) => return self.accept_resumed(resumed),
@@ -139,23 +125,19 @@ impl State {
         }
     }
 
-    /// Accounts one received chunk. Drops the consumed prefix re-sent by a
-    /// non-range (`200`) resume, advances `consumed`, and returns remaining
-    /// bytes. Returns `None` for prefix-only chunks (progress still re-arms
-    /// the stall timer).
-    ///
-    /// `usize -> u64` widens losslessly. `u64 -> usize` narrows with checked
-    /// conversion, and `min` caps the skip at chunk length so the fallback
-    /// split point stays valid.
     fn take(&mut self, mut bytes: Bytes) -> Option<Bytes> {
         let received: u64 = bytes.len().as_();
         let skip = self.to_skip.min(received);
         self.to_skip -= skip;
         let mut rest = bytes.split_off(skip.to_usize().unwrap_or(bytes.len()));
         let available: u64 = rest.len().as_();
-        let accepted = self.expected_len.map_or(available, |expected| {
+        let mut accepted = self.first.expected_len().map_or(available, |expected| {
             expected.saturating_sub(self.consumed).min(available)
         });
+        if let Some(remaining) = &mut self.span_remaining {
+            accepted = accepted.min(*remaining);
+            *remaining -= accepted;
+        }
         rest.truncate(accepted.to_usize().unwrap_or(rest.len()));
         self.consumed = self.consumed.saturating_add(accepted);
         (!rest.is_empty()).then_some(rest)
@@ -166,67 +148,55 @@ async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
     if st.body_complete() {
         return None;
     }
-    tokio::select! {
-        biased;
-        res = timeout(st.stall, st.inner.as_mut()
-            .expect("the poll loop installs each response before reading it")
-            .next()) => {
-            match res {
-                Ok(None) if st.body_incomplete_at_eof() => {
-                    Some(Err(NetError::Network(
-                        "HTTP body ended before representation completion".to_string(),
-                    )))
-                }
+    let item = if st.span_remaining == Some(0) {
+        None
+    } else {
+        let body = st
+            .inner
+            .as_mut()
+            .expect("the poll loop installs each response before reading it");
+        tokio::select! {
+            biased;
+            result = timeout(st.stall, body.next()) => match result {
                 Ok(item) => item,
                 Err(_) => Some(Err(NetError::Timeout)),
-            }
-        },
-        () = st.cancel.cancelled() => {
-            if st.body_complete() {
-                None
-            } else {
-                Some(Err(NetError::Cancelled))
-            }
-        },
+            },
+            () = st.cancel.cancelled() => Some(Err(NetError::Cancelled)),
+        }
+    };
+    if item.is_none() && st.needs_more_at_eof() {
+        return Some(Err(NetError::Network(
+            "HTTP body ended before representation completion".to_owned(),
+        )));
     }
+    item
 }
 
-/// Wrap a freshly-established body in the self-healing stream. On a stall
-/// (no chunk within `stall`) or transient error, it re-fetches from the
-/// consumed offset up to `policy.max_retries` times with backoff. Exhausting
-/// retries yields [`NetError::RetryExhausted`]. A clean EOF, a non-transient
-/// error, or cancellation end the stream immediately.
-///
-/// `Option<State>` doubles as the unfold's alive/finished switch: a terminal error is yielded
-/// together with `None`, so the next poll ends the stream.
 pub(crate) fn resumable_body(
-    first: ByteStream,
+    mut first: ByteStream,
     refetch: Refetch,
     resource: Url,
     stall: Duration,
     policy: RetryPolicy,
     cancel: CancelToken,
     observer: Option<Observer>,
-) -> HttpBody {
-    let partial = first.is_partial();
-    let expected_len = response_body_len(partial, &first.headers);
-    let response_total = representation_total(partial, &first.headers);
+) -> ByteStream {
+    let to_skip = first.prefix_len();
     let state = State {
-        refetch,
-        stall,
-        policy,
+        inner: Some(first.inner),
         cancel,
-        expected_len,
+        stall,
+        first: first.response.clone(),
         observer,
-        partial,
+        refetch,
+        policy,
         resource,
-        inner: Some(first),
-        representation_total: response_total,
-        consumed: 0,
-        to_skip: 0,
         resumes: 0,
+        consumed: 0,
+        to_skip,
+        span_remaining: first.response.span,
     };
-    Box::pin(stream::unfold(Some(state), |st| async move {
+    first.inner = Box::pin(stream::unfold(Some(state), |st| async move {
         let mut st = st?;
         loop {
             let cause = match next_chunk(&mut st).await {
@@ -241,7 +211,8 @@ pub(crate) fn resumable_body(
                 return Some((Err(terminal), None));
             }
         }
-    }))
+    }));
+    first
 }
 
 /// Terminal error after the retry budget is exhausted, wrapping the cause
@@ -337,17 +308,12 @@ mod tests {
         ByteStream::new(Headers::default(), Box::pin(stream::pending()))
     }
 
-    async fn collect(body: HttpBody) -> Result<Vec<u8>, NetError> {
+    async fn collect(mut body: ByteStream) -> Result<Vec<u8>, NetError> {
         let mut out = Vec::new();
-        let mut body = body;
         while let Some(item) = body.next().await {
             out.extend_from_slice(item?.as_ref());
         }
         Ok(out)
-    }
-
-    fn resumed(stream: ByteStream, skip: u64) -> Resumed {
-        Resumed { stream, skip }
     }
 
     #[kithara::test(tokio)]
@@ -364,12 +330,7 @@ mod tests {
                 outstanding.upgrade().is_none(),
                 "failed response is still alive at refetch"
             );
-            Box::pin(async {
-                Ok(resumed(
-                    byte_stream(vec![Ok(Bytes::from_static(b"done"))]),
-                    0,
-                ))
-            })
+            Box::pin(async { Ok(byte_stream(vec![Ok(Bytes::from_static(b"done"))])) })
         });
         let body = resumable_body(
             first,
@@ -385,7 +346,7 @@ mod tests {
 
     #[kithara::test(tokio, timeout(Long))]
     async fn withheld_body_exhausts_bounded() {
-        let refetch: Refetch = Box::new(|_off| Box::pin(async { Ok(resumed(withheld(), 0)) }));
+        let refetch: Refetch = Box::new(|_| Box::pin(async { Ok(withheld()) }));
         let started = Instant::now();
         let result = collect(resumable_body(
             withheld(),
@@ -410,8 +371,7 @@ mod tests {
 
     #[kithara::test(tokio, timeout(Long))]
     async fn live_body_passes_through() {
-        let refetch: Refetch =
-            Box::new(|_off| Box::pin(async { Ok(resumed(byte_stream(vec![]), 0)) }));
+        let refetch: Refetch = Box::new(|_| Box::pin(async { Ok(byte_stream(vec![])) }));
         let body = byte_stream(vec![
             Ok(Bytes::from_static(b"abc")),
             Ok(Bytes::from_static(b"def")),
@@ -434,13 +394,13 @@ mod tests {
     async fn cancellation_interrupts_an_inflight_refetch() {
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let entered = Arc::new(Mutex::new(Some(entered_tx)));
-        let refetch: Refetch = Box::new(move |_off| {
+        let refetch: Refetch = Box::new(move |_| {
             let entered = Arc::clone(&entered);
             Box::pin(async move {
                 if let Some(sender) = entered.lock().take() {
                     sender.send(()).ok();
                 }
-                futures::future::pending::<Result<Resumed, NetError>>().await
+                pending::<Result<ByteStream, NetError>>().await
             })
         });
         let cancel = CancelToken::root();
@@ -482,7 +442,7 @@ mod tests {
             trigger.cancel();
         });
         let refetches = Arc::new(AtomicU64::new(0));
-        let refetch: Refetch = Box::new(move |_off| {
+        let refetch: Refetch = Box::new(move |_| {
             // Counted on POLL, not on call: `tokio::select!` builds every
             // branch's future before it polls the biased cancel arm, so the
             // closure runs even for a re-fetch that is never awaited.
@@ -493,7 +453,7 @@ mod tests {
                     0,
                     "cancelled backoff must not re-fetch"
                 );
-                Ok(resumed(withheld(), 0))
+                Ok(withheld())
             })
         });
         let long_backoff = RetryPolicy::builder()
@@ -552,8 +512,8 @@ mod tests {
         let refetches = Arc::new(AtomicU64::new(0));
         let seen_refetches = Arc::clone(&refetches);
         let returned = cause.clone();
-        let refetch: Refetch = Box::new(move |off| {
-            assert_eq!(off, consts::RESUME_OFFSET);
+        let refetch: Refetch = Box::new(move |range| {
+            assert_eq!(range.start, consts::RESUME_OFFSET);
             seen_refetches.fetch_add(1, Ordering::SeqCst);
             let error = returned.clone();
             Box::pin(async move { Err(error) })

@@ -202,14 +202,10 @@ impl PeerHandle {
         &self.inner.abr
     }
 
-    /// Submit a batch of fetch commands and await all responses.
-    ///
-    /// Commands run in parallel. Results are returned **in array
-    /// order**, not completion order.
+    /// Submit parallel commands and return the results in request order.
     ///
     /// # Errors
-    /// Individual commands can fail independently. Each slot in the
-    /// returned `Vec` contains its own `Result`.
+    /// Each result follows the same rules as [`Self::execute`].
     pub async fn batch(&self, cmds: Vec<FetchCmd>) -> Vec<Result<FetchResponse, NetError>> {
         let mut receivers: Vec<Option<oneshot::Receiver<Result<CollectedResponse, NetError>>>> =
             Vec::with_capacity(cmds.len());
@@ -253,14 +249,12 @@ impl PeerHandle {
         self.inner.cancel.token()
     }
 
-    /// Submit a single fetch command and await the response.
-    ///
-    /// Always runs at `High` priority - imperative requests are
-    /// latency-sensitive.
+    /// Collect one response at high priority.
     ///
     /// # Errors
-    /// Returns [`NetError::Cancelled`] when the peer cancel fires,
-    /// the downloader shuts down, or the HTTP request itself fails.
+    /// Returns request and cancellation errors.
+    /// If the server ignores a range past zero, returns [`NetError::Decode`].
+    /// The original headers cannot describe the collected suffix.
     pub async fn execute(&self, cmd: FetchCmd) -> Result<FetchResponse, NetError> {
         let (internal, resp_rx) = self.make_imperative(cmd, self.bus(), self.inner.abr.peer_id());
         self.inner
