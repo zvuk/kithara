@@ -118,36 +118,36 @@ fn real_music_phase_shift_against_host(#[case] rate: u32) {
 }
 
 #[kithara::test(native)]
-fn real_music_phase_ambiguous_material() {
-    for profile in [Percussion::Kick, Percussion::Backbeat] {
-        let mut reference = Control::new(48_000, profile, 16);
-        reference.render(0);
-        let mut twin = Control::new(48_000, profile, 16);
-        assert!(!reference.check(&twin).complete);
-        twin.hats();
-        assert!(!reference.check(&twin).complete);
-        twin.render(0);
-        for frame in &mut twin.pcm {
-            frame[1] = -frame[0];
-        }
-        assert!(!reference.check(&twin).complete);
-        for period in [24_000, 96_000] {
-            let mut octave = Control::new(48_000, profile, 16);
-            for at in (24_000..octave.pcm.len()).step_by(period) {
-                octave.strike(at, 75.0, 0.3);
-            }
-            assert!(!reference.check(&octave).complete);
-        }
-        let mut sparse = Control::new(48_000, profile, 16);
-        sparse.attacks.truncate(3);
-        sparse.render(0);
-        assert!(matches!(
-            reference.check(&sparse).windows[0].verdict,
-            Verdict::Indeterminate(_)
-        ));
-        reference.beats.truncate(16);
-        assert!(!reference.check(&reference).complete);
+#[case::kick(Percussion::Kick)]
+#[case::backbeat(Percussion::Backbeat)]
+fn real_music_phase_ambiguous_material(#[case] profile: Percussion) {
+    let mut reference = Control::new(48_000, profile, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, profile, 16);
+    assert!(!reference.check(&twin).complete);
+    twin.hats();
+    assert!(!reference.check(&twin).complete);
+    twin.render(0);
+    for frame in &mut twin.pcm {
+        frame[1] = -frame[0];
     }
+    assert!(!reference.check(&twin).complete);
+    for period in [24_000, 96_000] {
+        let mut octave = Control::new(48_000, profile, 16);
+        for at in (24_000..octave.pcm.len()).step_by(period) {
+            octave.strike(at, 75.0, 0.3);
+        }
+        assert!(!reference.check(&octave).complete);
+    }
+    let mut sparse = Control::new(48_000, profile, 16);
+    sparse.attacks.truncate(3);
+    sparse.render(0);
+    assert!(matches!(
+        reference.check(&sparse).windows[0].verdict,
+        Verdict::Indeterminate(_)
+    ));
+    reference.beats.truncate(16);
+    assert!(!reference.check(&reference).complete);
 }
 
 #[kithara::test(native)]
@@ -510,6 +510,54 @@ fn real_music_phase_truncated_extra_kick_is_indeterminate() {
         let window = &report.windows[0];
         assert!(!report.complete);
         assert!(matches!(window.verdict, Verdict::Indeterminate(_)));
-        assert!(window.sides[1].candidates.contains(&(at as i64)));
+        assert_eq!(window.sides[1].candidates.last(), Some(&(at as i64)));
     }
+}
+
+#[kithara::test(native)]
+fn real_music_phase_hat_cannot_hide_double_tempo() {
+    let mut reference = Control::new(48_000, Percussion::Kick, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Kick, 16);
+    twin.render(0);
+    for at in (48_000..twin.pcm.len()).step_by(48_000) {
+        twin.strike(at, 75.0, 0.3);
+        twin.strike(at, 16_000.0, 0.7);
+    }
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
+    let mut aligned = Control::new(48_000, Percussion::Kick, 16);
+    aligned.render(0);
+    for attack in aligned.attacks.clone() {
+        aligned.strike(attack.host as usize, 16_000.0, 0.7);
+    }
+    let observed = reference.check(&aligned);
+    assert!(observed.complete);
+    aligned.pcm.rotate_right(960);
+    assert!(observed.discriminates_20ms(&reference.check(&aligned)));
+}
+
+#[kithara::test(native)]
+fn real_music_phase_burst_cannot_claim_late_backbeat() {
+    let mut reference = Control::new(48_000, Percussion::Backbeat, 16);
+    reference.render(0);
+    let mut twin = Control::new(48_000, Percussion::Backbeat, 16);
+    for attack in &twin.attacks {
+        let start = attack.host as usize;
+        twin.pcm[start + 352..start + 355].copy_from_slice(&[[0.45; 2], [0.45; 2], [-0.9; 2]]);
+        for (i, frame) in twin.pcm[start + 496..start + 688].iter_mut().enumerate() {
+            let phase = std::f32::consts::TAU * i as f32 / 48.0;
+            *frame = [0.04 * (phase.cos() + (3.0 * phase).cos()); 2];
+        }
+    }
+    let report = reference.check(&twin);
+    assert!(!report.complete);
+    assert_eq!(report.windows[0].verdict, Verdict::Failed);
+    assert!(
+        report.windows[0].sides[1]
+            .offsets
+            .iter()
+            .all(|&x| x.abs_diff(496) <= 48)
+    );
 }
