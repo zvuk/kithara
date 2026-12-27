@@ -84,11 +84,15 @@ impl<F: PartSinkFactory> Recording<F> {
         Ok(())
     }
 
-    fn clear_cut(&self, at: u64) {
-        self.control
-            .cut_at
-            .compare_exchange(at, consts::NO_CUT, Ordering::AcqRel, Ordering::Relaxed)
-            .ok();
+    fn take_cut(&self) -> bool {
+        let at = self.control.cut_at.load(Ordering::Acquire);
+        at != consts::NO_CUT
+            && at <= self.frames
+            && self
+                .control
+                .cut_at
+                .compare_exchange(at, consts::NO_CUT, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
     }
 
     fn fail(&mut self, error: LiveRecordingError) -> TickResult {
@@ -192,23 +196,15 @@ impl<F: PartSinkFactory> LiveConsumer for Recording<F> {
     }
 
     fn apply_boundary(&mut self) -> Result<bool, Self::Error> {
-        let cut = self.control.cut_at.load(Ordering::Acquire);
-        let cut_due = cut != consts::NO_CUT && cut <= self.frames;
-        let rotate = self
-            .rotation_frames
-            .is_some_and(|rotation| self.part_frames == rotation.get());
-        if cut_due || rotate {
-            if cut_due {
-                self.clear_cut(cut);
-            }
+        if let Some(change) = self.formats.due_format(self.frames) {
+            self.apply_format(change)?;
+            return Ok(true);
+        }
+        if self.take_cut() {
             self.finish_part()?;
             return Ok(true);
         }
-        let Some(change) = self.formats.due_format(self.frames) else {
-            return Ok(false);
-        };
-        self.apply_format(change)?;
-        Ok(true)
+        Ok(false)
     }
 
     fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32] {
@@ -251,6 +247,13 @@ impl<F: PartSinkFactory> LiveConsumer for Recording<F> {
             .part_frames
             .checked_add(frames)
             .ok_or(LiveRecordingError::FrameCountOverflow)?;
+        if self.take_cut()
+            || self
+                .rotation_frames
+                .is_some_and(|rotation| self.part_frames == rotation.get())
+        {
+            self.finish_part()?;
+        }
         Ok(())
     }
 }
