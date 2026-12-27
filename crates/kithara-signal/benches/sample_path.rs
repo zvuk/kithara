@@ -153,16 +153,30 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
                 .expect("duration"),
             ..AudioChunkInfo::default()
         };
+        let make_chunk = |input: &[Sample<T>]| {
+            let mut samples = pools.get::<VecKey<Sample<T>, 8>>();
+            samples.try_reserve(input.len()).expect("capacity");
+            samples.try_extend(input.iter().copied()).expect("samples");
+            Chunk::<T>::new(meta, samples).expect("chunk")
+        };
+        let compact_trim = |mut samples: Vec<T::Raw>| {
+            samples.copy_within(2.., 0);
+            samples.truncate(samples.len() - 2);
+            samples
+        };
+        {
+            let mut control = raw.clone();
+            control.swap(0, 1);
+            let view = Interleaved::<T>::try_from_raw(&control, spec, count).expect("control");
+            let mut chunk = make_chunk(&view.samples());
+            chunk.trim_start(FrameCount::new(1)).expect("trim");
+            let compact = compact_trim(control);
+            assert_eq!(compact, retained);
+            assert_eq!(chunk.samples().expect("trimmed").as_raw(), compact);
+        }
         group.bench_function(BenchmarkId::new("active_trim", frames), |b| {
             b.iter_batched(
-                || {
-                    let mut samples = pools.get::<VecKey<Sample<T>, 8>>();
-                    samples.try_reserve(raw.len()).expect("capacity");
-                    samples
-                        .try_extend(admitted.samples().iter().copied())
-                        .expect("samples");
-                    Chunk::<T>::new(meta, samples).expect("chunk")
-                },
+                || make_chunk(&admitted.samples()),
                 |mut chunk| {
                     chunk.trim_start(FrameCount::new(1)).expect("trim");
                     black_box(chunk)
@@ -173,11 +187,7 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
         group.bench_function(BenchmarkId::new("raw_compact_trim", frames), |b| {
             b.iter_batched(
                 || raw.clone(),
-                |mut samples| {
-                    samples.copy_within(2.., 0);
-                    samples.truncate(samples.len() - 2);
-                    black_box(samples)
-                },
+                |samples| black_box(compact_trim(samples)),
                 BatchSize::PerIteration,
             );
         });

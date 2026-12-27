@@ -1,15 +1,15 @@
+mod support;
+
 use std::{
     fmt::Debug,
     mem::size_of,
     num::{NonZeroU32, NonZeroU64},
 };
 
-use kithara_bufpool::{
-    HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, PooledVec, VecKey,
-};
+use kithara_bufpool::{PoolRegion, PooledVec, VecKey};
 use kithara_platform::time::Duration;
 use kithara_sample::{
-    Bounded, I24, RatioBound, RawLayoutRepr, Sample, SamplePolicy, SampleRepr, SampleSlice, U24,
+    Bounded, I24, RatioBound, RawLayoutRepr, Sample, SampleRepr, SampleSlice, U24,
 };
 use kithara_signal::{
     AudioChunkInfo, AudioSpec, ChannelLayout, Chunk, FrameCount, Interleaved, Planar, SignalError,
@@ -17,45 +17,13 @@ use kithara_signal::{
 };
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
+use support::pools::{TypedPools, typed_pools};
 
 const RATE: NonZeroU32 = match NonZeroU32::new(48_000) {
     Some(rate) => rate,
     None => unreachable!(),
 };
 const BUDGET: usize = 64 * 1024;
-
-struct TypedPools<T: SampleRepr, P: 'static, const N: usize>
-where
-    Sample<T, P>: Send,
-{
-    pcm: PoolSlot<VecKey<Sample<T, P>, N>>,
-}
-
-impl<T, P, const N: usize> HasPool<VecKey<Sample<T, P>, N>> for TypedPools<T, P, N>
-where
-    T: SampleRepr,
-    P: SamplePolicy<T>,
-    Sample<T, P>: Send + 'static,
-{
-    fn __slot(&self) -> &PoolSlot<VecKey<Sample<T, P>, N>> {
-        &self.pcm
-    }
-}
-
-fn typed_pools<T, P, const N: usize>(budget: usize) -> PoolRegion<TypedPools<T, P, N>>
-where
-    T: SampleRepr,
-    P: SamplePolicy<T>,
-    Sample<T, P>: Send + 'static,
-{
-    let config = PoolConfig::builder().max_buffers(32).build();
-    PoolRegion::__build(OverallBudget(budget), |context| {
-        Ok(TypedPools {
-            pcm: context.slot(config)?,
-        })
-    })
-    .expect("typed pool region")
-}
 
 fn stereo() -> AudioSpec {
     AudioSpec::stereo(RATE)
