@@ -28,7 +28,7 @@ use crate::{
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
-    size::{SizeSpec, Snapshot, branch, is_hidden},
+    size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
 };
 
@@ -274,8 +274,13 @@ impl HostedLayout {
                     .collect(),
             },
             ExpandedNode::Stage { children, .. } => Self::Stage {
-                children: children
-                    .iter()
+                children: [false, true]
+                    .into_iter()
+                    .flat_map(|floating| {
+                        children
+                            .iter()
+                            .filter(move |child| floats(child) == floating)
+                    })
                     .filter(|child| !is_hidden(*child, snapshot))
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
@@ -624,7 +629,9 @@ fn append_targets<'a>(
             }
         }
         HostedLayout::Measured { children } | HostedLayout::Stage { children } => {
-            for (child, layout) in children.iter().zip(layout.children()) {
+            let layers = layout.children();
+            let spacer = layers.len().saturating_sub(children.len());
+            for (child, layout) in children.iter().zip(layers.skip(spacer)) {
                 append_targets(child, layout, cursor, engine, targets, visit);
             }
         }

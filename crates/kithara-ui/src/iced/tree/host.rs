@@ -23,6 +23,7 @@ use crate::{
     consts,
     engine::{Engine, Presses, Target},
     expand::ExpandedNode,
+    hosts::surface::SteppingSurface,
     iced::{
         controls::{snapped, sync_tree_scroll},
         immediate::{Pressed, clipped},
@@ -96,6 +97,18 @@ pub(super) fn deactivate(tree: &mut Tree) {
     }
     for child in &mut tree.children {
         deactivate(child);
+    }
+}
+
+fn close_entries(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+    if let widget::tree::State::Some(state) = &mut tree.state
+        && let Some(surface) = state.downcast_mut::<SteppingSurface>()
+        && surface.close()
+    {
+        shell.request_redraw();
+    }
+    for child in &mut tree.children {
+        close_entries(child, shell);
     }
 }
 
@@ -585,6 +598,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 renderer,
                 &mut unfocus,
             );
+        }
+        if captured.event
+            && matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
+        {
+            close_entries(&mut tree.children[0], shell);
         }
         if captured.event
             && let Some(mut pressed) = Pressed::of(input, cursor)

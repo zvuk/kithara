@@ -271,7 +271,21 @@ fn expanded<H>(
 where
     H: Host,
 {
-    if branch.input_owner == InputOwner::Leaf && hosts_engine(ctx.ui, branch.owner, address) {
+    let layered = matches!(
+        node,
+        ExpandedNode::Stage { .. }
+            | ExpandedNode::Row {
+                surface: Some(_),
+                ..
+            }
+            | ExpandedNode::Column {
+                surface: Some(_),
+                ..
+            }
+    );
+    if branch.input_owner == InputOwner::Leaf
+        && (layered || hosts_engine(ctx.ui, branch.owner, address))
+    {
         let child = expanded(
             node,
             address,

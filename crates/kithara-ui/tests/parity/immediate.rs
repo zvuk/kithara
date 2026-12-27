@@ -227,7 +227,7 @@ impl<'a, A: App> Immediate<'a, A> {
         }
     }
 
-    fn play(&mut self, cursor: Point, event: &Event) -> bool {
+    pub(super) fn play(&mut self, cursor: Point, event: &Event) -> bool {
         let (published, captured) = self.dispatch(cursor, event);
         for event in published {
             self.settle(event);
