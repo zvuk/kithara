@@ -21,6 +21,7 @@ final class ConfiguredPlaylist: XCTestCase {
         let catalogs = [expected.techno, expected.pop, expected.open]
         XCTAssertEqual(expected.open.title, "Underground Techno & Electro")
         XCTAssertEqual(Set(catalogs.map(\.title)).count, catalogs.count)
+        XCTAssertEqual(Set(catalogs.map(\.firstTrackId)).count, catalogs.count)
         for catalog in catalogs {
             XCTAssertFalse(catalog.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             XCTAssertFalse(catalog.firstTrack.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
