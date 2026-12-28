@@ -17,7 +17,10 @@ pub(crate) struct ParserCursor {
 
 impl ParserCursor {
     pub(super) fn new(position: u64) -> Self {
-        Self { position: AtomicU64::new(position), ..Self::default() }
+        Self {
+            position: AtomicU64::new(position),
+            ..Self::default()
+        }
     }
 }
 
@@ -424,7 +427,10 @@ mod tests {
             assert_eq!(rx.recv().unwrap(), Err(ErrorKind::WouldBlock));
             cursor.pending_seek.store(1, Ordering::Release);
             control.notify();
-            assert_eq!(read.join().unwrap().unwrap_err().kind(), ErrorKind::WouldBlock);
+            assert_eq!(
+                read.join().unwrap().unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
         });
         cursor.pending_seek.store(0, Ordering::Release);
         adapter.seek(SeekFrom::Start(0)).unwrap();

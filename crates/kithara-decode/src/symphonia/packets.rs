@@ -622,10 +622,9 @@ impl Packets {
         to: SeekTo,
         wait: PrepareWait,
     ) -> Result<Option<SeekedTo>> {
-        if matches!(
-            self.operation,
-            Operation::Retiring | Operation::Retired
-        ) || (self.operation == Operation::Seeking && wait == PrepareWait::Wait) {
+        if matches!(self.operation, Operation::Retiring | Operation::Retired)
+            || (self.operation == Operation::Seeking && wait == PrepareWait::Wait)
+        {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         drop(drain_replies(self, false));
@@ -634,7 +633,9 @@ impl Packets {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         if matches!(self.operation, Operation::Reading | Operation::Stopping) {
-            if self.control.is_cancelled() || (wait == PrepareWait::Wait && self.control.pending_reason().is_some()) {
+            if self.control.is_cancelled()
+                || (wait == PrepareWait::Wait && self.control.pending_reason().is_some())
+            {
                 retire(self);
                 return Err(interrupted(PendingReason::SessionRetired));
             }
@@ -644,7 +645,9 @@ impl Packets {
         }
         finish_op(self, Operation::Seeking);
         if let Some(cursor) = &self.cursor {
-            cursor.pending_seek.store(self.generation, Ordering::Release);
+            cursor
+                .pending_seek
+                .store(self.generation, Ordering::Release);
             self.control.notify();
         }
         submit(
@@ -824,12 +827,17 @@ impl Worker<'_> {
     }
 
     fn superseded(&self) -> bool {
-        self.byte_pos_handle.as_ref().is_some_and(|c| c.pending_seek.load(Ordering::Acquire) != 0)
+        self.byte_pos_handle
+            .as_ref()
+            .is_some_and(|c| c.pending_seek.load(Ordering::Acquire) != 0)
     }
 
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
         if let Some(cursor) = &self.byte_pos_handle
-            && cursor.pending_seek.compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire).is_err()
+            && cursor
+                .pending_seek
+                .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
         {
             return BatchStop::Continue;
         }
@@ -1557,9 +1565,19 @@ mod tests {
         };
         assert!(!control.is_cancelled());
         control.set_pending(PendingReason::Retry);
-        let to = SeekTo::Timestamp { ts: Timestamp::new(50), track_id: 0 };
-        assert!(packets.seek(SeekMode::Accurate, to, PrepareWait::Poll).unwrap().is_none());
-        let Ok(Request::Seek { generation, .. }) = requested.try_recv() else { panic!() };
+        let to = SeekTo::Timestamp {
+            ts: Timestamp::new(50),
+            track_id: 0,
+        };
+        assert!(
+            packets
+                .seek(SeekMode::Accurate, to, PrepareWait::Poll)
+                .unwrap()
+                .is_none()
+        );
+        let Ok(Request::Seek { generation, .. }) = requested.try_recv() else {
+            panic!()
+        };
         assert_ne!(generation, seek_gen);
         let seek_gen = generation;
         control.notify();

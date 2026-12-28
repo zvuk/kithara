@@ -11,5 +11,5 @@ mod typed;
 pub(crate) use config::SymphoniaConfig;
 pub(crate) use core::SymphoniaCodec;
 pub(super) use registry::{get_probe, get_probe_without_wave};
-pub use typed::{Admission, PcmFormat};
 pub(crate) use typed::TypedDecoder;
+pub use typed::{Admission, PcmFormat};

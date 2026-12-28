@@ -501,11 +501,18 @@ impl AndroidPcm16Decoder {
     /// Rejects unsupported codecs or non-PCM16 output.
     pub fn new(codec: AudioCodec, input: AudioSpec, extra_data: Vec<u8>) -> DecodeResult<Self> {
         let inner = AndroidCodec::open_with_config(&TrackInfo {
-            codec, packet_tick: Duration::ZERO, duration: None, gapless: None, extra_data,
-            channels: input.channels(), sample_rate: input.sample_rate.get(),
+            codec,
+            packet_tick: Duration::ZERO,
+            duration: None,
+            gapless: None,
+            extra_data,
+            channels: input.channels(),
+            sample_rate: input.sample_rate.get(),
         })?;
         if inner.pcm_encoding != AndroidPcmEncoding::Pcm16 {
-            return Err(DecodeError::InvalidData { detail: "MediaCodec cannot prepare PCM16" });
+            return Err(DecodeError::InvalidData {
+                detail: "MediaCodec cannot prepare PCM16",
+            });
         }
         Ok(Self(inner))
     }
@@ -514,15 +521,29 @@ impl AndroidPcm16Decoder {
     /// # Errors
     /// Returns device, encoding, framing or pool failures.
     pub fn decode(
-        &mut self, data: &[u8], pts: Duration, out: &mut PooledVec<Sample<i16>, 8>,
+        &mut self,
+        data: &[u8],
+        pts: Duration,
+        out: &mut PooledVec<Sample<i16>, 8>,
     ) -> DecodeResult<u32> {
         let frame = crate::demuxer::Frame {
-            data, packet_desc: &[], pts, duration: Duration::ZERO,
+            data,
+            packet_desc: &[],
+            pts,
+            duration: Duration::ZERO,
         };
-        let packet = self.0.decode_into(frame, Default::default(), out).inspect_err(|_| out.clear())?;
-        if !out.len().is_multiple_of(usize::from(self.0.spec.channels())) {
+        let packet = self
+            .0
+            .decode_into(frame, Default::default(), out)
+            .inspect_err(|_| out.clear())?;
+        if !out
+            .len()
+            .is_multiple_of(usize::from(self.0.spec.channels()))
+        {
             out.clear();
-            return Err(DecodeError::InvalidData { detail: "incomplete MediaCodec PCM16 frame" });
+            return Err(DecodeError::InvalidData {
+                detail: "incomplete MediaCodec PCM16 frame",
+            });
         }
         Ok(packet.frames)
     }
@@ -566,11 +587,15 @@ impl AndroidOutput for PooledVec<Sample<i16>, 8> {
 
     fn append_encoded(&mut self, encoding: AndroidPcmEncoding, bytes: &[u8]) -> DecodeResult<()> {
         if !matches!(encoding, AndroidPcmEncoding::Pcm16) {
-            return Err(DecodeError::InvalidData { detail: "MediaCodec did not deliver native PCM16" });
+            return Err(DecodeError::InvalidData {
+                detail: "MediaCodec did not deliver native PCM16",
+            });
         }
         let (chunks, rest) = bytes.as_chunks::<2>();
         if !rest.is_empty() {
-            return Err(DecodeError::InvalidData { detail: "odd PCM16 byte count" });
+            return Err(DecodeError::InvalidData {
+                detail: "odd PCM16 byte count",
+            });
         }
         self.try_reserve(chunks.len())?;
         for &pair in chunks {

@@ -90,14 +90,22 @@ impl SymphoniaCodec {
                     return Err(DecodeError::backend(SymphoniaError::DecodeError(err)));
                 }
                 tracing::debug!(error = %err, "SymphoniaCodec: skipping undecodable frame");
-                Ok(Block { order: None, range: 0..0, metadata })
+                Ok(Block {
+                    order: None,
+                    range: 0..0,
+                    metadata,
+                })
             }
             SymphoniaError::ResetRequired => {
                 if self.aac_timing.is_some() {
                     return Err(DecodeError::backend(SymphoniaError::ResetRequired));
                 }
                 self.decoder.reset();
-                Ok(Block { order: None, range: 0..0, metadata })
+                Ok(Block {
+                    order: None,
+                    range: 0..0,
+                    metadata,
+                })
             }
             error => Err(DecodeError::backend(error)),
         }
@@ -258,11 +266,19 @@ impl SymphoniaCodec {
                     let frames = usize::try_from(frames)?;
                     let start = self.decoded_offset;
                     self.decoded_offset += frames;
-                    return Ok(Block { order, range: start..self.decoded_offset, metadata });
+                    return Ok(Block {
+                        order,
+                        range: start..self.decoded_offset,
+                        metadata,
+                    });
                 }
             }
         }
-        Ok(Block { order, range: 0..0, metadata: PacketMetadata::default() })
+        Ok(Block {
+            order,
+            range: 0..0,
+            metadata: PacketMetadata::default(),
+        })
     }
 
     pub(super) fn buffered(&mut self) -> DecodeResult<Block> {
@@ -283,7 +299,10 @@ impl SymphoniaCodec {
                 out.truncate(block.range.len() * channels);
             }
         }
-        Ok(DecodedPacket::new(u32::try_from(block.range.len())?, block.metadata))
+        Ok(DecodedPacket::new(
+            u32::try_from(block.range.len())?,
+            block.metadata,
+        ))
     }
 }
 
@@ -425,7 +444,11 @@ impl SymphoniaCodec {
             }
             return self.take_aac_output(order);
         }
-        Ok(Block { order, range: 0..decoded_frames, metadata })
+        Ok(Block {
+            order,
+            range: 0..decoded_frames,
+            metadata,
+        })
     }
 }
 

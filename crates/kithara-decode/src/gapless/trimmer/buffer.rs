@@ -16,7 +16,10 @@ pub(crate) struct BufferedChunks<C = AudioChunk> {
 
 impl<C> Default for BufferedChunks<C> {
     fn default() -> Self {
-        Self { chunks: SmallVec::new(), frames: 0 }
+        Self {
+            chunks: SmallVec::new(),
+            frames: 0,
+        }
     }
 }
 

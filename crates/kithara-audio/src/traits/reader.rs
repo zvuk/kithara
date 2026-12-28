@@ -158,4 +158,5 @@ pub trait AudioReader<C: ReadChunk = AudioChunk>:
 {
 }
 
-impl<T, C: ReadChunk> AudioReader<C> for T where T: AudioRead<C> + AudioSession + AudioControl + Send {}
+impl<T, C: ReadChunk> AudioReader<C> for T where T: AudioRead<C> + AudioSession + AudioControl + Send
+{}

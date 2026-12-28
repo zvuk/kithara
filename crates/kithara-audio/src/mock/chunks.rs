@@ -24,7 +24,10 @@ pub fn scripted_chunks<C: ReadChunk>(
 ) -> Audio<(), C> {
     let playhead = Arc::new(PlayheadState::new());
     let source = ScriptedChunks {
-        steps: steps.into_iter().collect(), playhead: Arc::clone(&playhead), spec, revision: 0,
+        steps: steps.into_iter().collect(),
+        playhead: Arc::clone(&playhead),
+        spec,
+        revision: 0,
     };
     Audio::from_source(source, spec, playhead, None, cancel)
 }
@@ -43,7 +46,10 @@ impl<C: ReadChunk> AudioSource for ScriptedChunks<C> {
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.revision += 1;
         self.playhead.set_position(target);
-        Ok(SeekOutcome::Landed { target, landed_at: target })
+        Ok(SeekOutcome::Landed {
+            target,
+            landed_at: target,
+        })
     }
 
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {

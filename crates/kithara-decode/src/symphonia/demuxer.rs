@@ -700,7 +700,8 @@ mod tests {
             publication.store(publishing, super::Ordering::Release);
             let mut demuxer = SymphoniaDemuxer::from_reader_with_layout(
                 Box::new(reader()),
-                position.map(|pos| super::Arc::new(crate::symphonia::adapter::ParserCursor::new(pos))),
+                position
+                    .map(|pos| super::Arc::new(crate::symphonia::adapter::ParserCursor::new(pos))),
                 Some(super::Arc::new(aac_one.1)),
                 None,
                 kithara_stream::ReaderControl::new(None),

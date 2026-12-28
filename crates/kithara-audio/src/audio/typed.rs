@@ -17,9 +17,16 @@ pub trait ReadChunk: Sized + Send + 'static {
 
     /// # Errors
     /// Rejects a format change within the current source revision.
-    fn stale(meta: AudioChunkInfo, _source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
-        meta.spec.channel_count().map(|_| false)
-            .map_err(|_| TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData })
+    fn stale(
+        meta: AudioChunkInfo,
+        _source: &dyn AudioSource<Chunk = Self>,
+    ) -> Result<bool, TrackFailureKind> {
+        meta.spec
+            .channel_count()
+            .map(|_| false)
+            .map_err(|_| TrackFailureKind::Decode {
+                kind: DecodeErrorKind::InvalidData,
+            })
     }
 
     /// # Errors
@@ -37,7 +44,10 @@ pub trait ReadChunk: Sized + Send + 'static {
     /// # Errors
     /// Returns an error for an invalid range or destination.
     fn planar(
-        &self, frames: Range<usize>, planes: &mut [&mut [Self::Element]], offset: usize,
+        &self,
+        frames: Range<usize>,
+        planes: &mut [&mut [Self::Element]],
+        offset: usize,
     ) -> Result<(), SignalError>;
 }
 
@@ -61,9 +71,13 @@ impl ReadChunk for AudioChunk {
     }
 
     fn planar(
-        &self, frames: Range<usize>, planes: &mut [&mut [f32]], offset: usize,
+        &self,
+        frames: Range<usize>,
+        planes: &mut [&mut [f32]],
+        offset: usize,
     ) -> Result<(), SignalError> {
-        let view = InterleavedView::new(&self.samples, self.spec(), FrameCount::new(self.frames()))?;
+        let view =
+            InterleavedView::new(&self.samples, self.spec(), FrameCount::new(self.frames()))?;
         deinterleave_channels_into_at(view.range(frames)?, planes, offset)
     }
 }
@@ -78,11 +92,16 @@ where
         self.meta()
     }
 
-    fn stale(meta: AudioChunkInfo, source: &dyn AudioSource<Chunk = Self>) -> Result<bool, TrackFailureKind> {
+    fn stale(
+        meta: AudioChunkInfo,
+        source: &dyn AudioSource<Chunk = Self>,
+    ) -> Result<bool, TrackFailureKind> {
         match source.discontinuity() {
             Some(epoch) if epoch.revision() != meta.source_revision => Ok(true),
             Some(epoch) if *epoch.spec() == meta.spec => Ok(false),
-            _ => Err(TrackFailureKind::Decode { kind: DecodeErrorKind::InvalidData }),
+            _ => Err(TrackFailureKind::Decode {
+                kind: DecodeErrorKind::InvalidData,
+            }),
         }
     }
 
@@ -105,7 +124,10 @@ where
     }
 
     fn planar(
-        &self, frames: Range<usize>, planes: &mut [&mut [Self::Element]], offset: usize,
+        &self,
+        frames: Range<usize>,
+        planes: &mut [&mut [Self::Element]],
+        offset: usize,
     ) -> Result<(), SignalError> {
         deinterleave_typed_into_at(self.view()?.range(frames)?, planes, offset)
     }

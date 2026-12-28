@@ -44,7 +44,12 @@ impl PacketBuffer for SampleBuffer {
     type Key = f32;
     type Chunk = AudioChunk;
 
-    fn finish(mut self, meta: AudioChunkInfo, frames: u32, _: Duration) -> DecodeResult<AudioChunk> {
+    fn finish(
+        mut self,
+        meta: AudioChunkInfo,
+        frames: u32,
+        _: Duration,
+    ) -> DecodeResult<AudioChunk> {
         if frames > meta.frames {
             let samples = |n| meta.spec.sample_count(FrameCount::new(n));
             let start = samples(usize::try_from(frames - meta.frames)?)?.get();

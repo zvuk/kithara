@@ -7,12 +7,20 @@ use crate::mock::{Key, TypedPools, typed_pools};
 
 fn params(codec: AudioCodecId) -> AudioCodecParameters {
     let mut params = AudioCodecParameters::new();
-    params.for_codec(codec).with_sample_rate(48_000).with_channels(layouts::CHANNEL_LAYOUT_STEREO);
+    params
+        .for_codec(codec)
+        .with_sample_rate(48_000)
+        .with_channels(layouts::CHANNEL_LAYOUT_STEREO);
     params
 }
 
 fn packet(data: &[u8]) -> Frame<'_> {
-    Frame { data, packet_desc: &[], pts: Duration::ZERO, duration: Duration::ZERO }
+    Frame {
+        data,
+        packet_desc: &[],
+        pts: Duration::ZERO,
+        duration: Duration::ZERO,
+    }
 }
 
 #[kithara::test]
@@ -23,11 +31,23 @@ fn native_pcm16_checks_framing_and_preserves_codes() {
     let bytes = codes.map(i16::to_le_bytes).concat();
     let frame = packet(&bytes);
     let mut out = typed_pools().get::<Key<i16>>();
-    let packet = decoder.decode_frame(frame, PacketMetadata::default(), &mut out).unwrap();
+    let packet = decoder
+        .decode_frame(frame, PacketMetadata::default(), &mut out)
+        .unwrap();
     assert_eq!(packet.frames, 2);
-    assert_eq!(out.iter().copied().map(Sample::get).collect::<Vec<_>>(), codes);
-    let partial = Frame { data: &bytes[..7], ..frame };
-    assert!(decoder.decode_frame(partial, PacketMetadata::default(), &mut out).is_err());
+    assert_eq!(
+        out.iter().copied().map(Sample::get).collect::<Vec<_>>(),
+        codes
+    );
+    let partial = Frame {
+        data: &bytes[..7],
+        ..frame
+    };
+    assert!(
+        decoder
+            .decode_frame(partial, PacketMetadata::default(), &mut out)
+            .is_err()
+    );
 }
 
 #[kithara::test(native)]
@@ -46,13 +66,18 @@ fn precision_and_geometry_come_from_the_decoder() {
 #[kithara::test]
 fn integer_and_float_entries_require_matching_native_types() {
     fn check<T: SampleRepr>(id: AudioCodecId)
-    where Sample<T>: Send, TypedPools: HasPool<Key<T>> {
+    where
+        Sample<T>: Send,
+        TypedPools: HasPool<Key<T>>,
+    {
         let input = params(id);
         let mut decoder = TypedDecoder::<T>::new(&input, Admission::Exact, None).unwrap();
         let data = [1; 16];
         let frame = packet(&data[..usize::from(T::BIT_DEPTH / 4)]);
         let mut out = typed_pools().get::<Key<T>>();
-        let decoded = decoder.decode_frame(frame, PacketMetadata::default(), &mut out).unwrap();
+        let decoded = decoder
+            .decode_frame(frame, PacketMetadata::default(), &mut out)
+            .unwrap();
         assert_eq!((decoded.frames, out.len()), (1, 2));
         assert_eq!(decoder.format.native_domain, T::DOMAIN);
         assert_eq!(decoder.format.significant_bits, Some(T::BIT_DEPTH));
@@ -69,12 +94,17 @@ fn integer_and_float_entries_require_matching_native_types() {
     check::<f32>(ids::CODEC_ID_PCM_F32LE);
     check::<f64>(ids::CODEC_ID_PCM_F64LE);
     let mut padded = params(ids::CODEC_ID_PCM_S32LE);
-    padded.with_bits_per_sample(32).with_bits_per_coded_sample(20);
+    padded
+        .with_bits_per_sample(32)
+        .with_bits_per_coded_sample(20);
     let decoder = TypedDecoder::<i32>::new(&padded, Admission::Exact, None).unwrap();
     assert_eq!(decoder.format.significant_bits, Some(20));
 }
 
-#[kithara::test(cfg(all(not(target_arch = "wasm32"), any(feature = "fdk-aac", feature = "opus"))))]
+#[kithara::test(cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "fdk-aac", feature = "opus")
+)))]
 #[kithara::hang_watchdog]
 fn native_lossy_packets_follow_the_container_clock_through_drain() {
     use kithara_stream::ReaderControl;
@@ -84,13 +114,27 @@ fn native_lossy_packets_follow_the_container_clock_through_drain() {
 
     for (bytes, head, codec) in [
         #[cfg(feature = "fdk-aac")]
-        (assets::signal_profile_m4a_aac_44100_2ch().bytes(), 1024, ids::CODEC_ID_AAC),
+        (
+            assets::signal_profile_m4a_aac_44100_2ch().bytes(),
+            1024,
+            ids::CODEC_ID_AAC,
+        ),
         #[cfg(feature = "opus")]
-        (assets::signal_profile_opus_libopus_48000_2ch().bytes(), 312, ids::CODEC_ID_OPUS),
+        (
+            assets::signal_profile_opus_libopus_48000_2ch().bytes(),
+            312,
+            ids::CODEC_ID_OPUS,
+        ),
     ] {
         let mut stream = TypedStream::<i16, _>::open(
-            std::io::Cursor::new(bytes), typed_pools(), Admission::Exact, None, 0, ReaderControl::new(None),
-        ).unwrap();
+            std::io::Cursor::new(bytes),
+            typed_pools(),
+            Admission::Exact,
+            None,
+            0,
+            ReaderControl::new(None),
+        )
+        .unwrap();
         let spec = stream.spec();
         let visible = spec.duration_for(head).unwrap();
         assert_eq!(stream.profile().gapless().unwrap().leading_frames, head);
@@ -101,7 +145,10 @@ fn native_lossy_packets_follow_the_container_clock_through_drain() {
         loop {
             hang_tick!();
             stream.prepare();
-            match stream.next_chunk(Some(visible), Some(Duration::from_secs(6))).unwrap() {
+            match stream
+                .next_chunk(Some(visible), Some(Duration::from_secs(6)))
+                .unwrap()
+            {
                 Output::Chunk(chunk) => {
                     hang_reset!();
                     assert_eq!(spec.frame_at(chunk.meta().timestamp).unwrap(), frame);
@@ -117,8 +164,11 @@ fn native_lossy_packets_follow_the_container_clock_through_drain() {
 
 #[kithara::test]
 fn copy_typed_checks_packed_24_bit_carriers() {
-    use symphonia_core::audio::{AudioBuffer, AudioMut, AudioSpec, Channels, sample::{i24, u24}};
     use crate::symphonia::layout::{copy_typed, output_order};
+    use symphonia_core::audio::{
+        AudioBuffer, AudioMut, AudioSpec, Channels,
+        sample::{i24, u24},
+    };
 
     let pools = typed_pools();
     let spec = AudioSpec::new(48_000, Channels::Discrete(1));
@@ -127,7 +177,9 @@ fn copy_typed_checks_packed_24_bit_carriers() {
         ($raw:ident, $ty:ident, $valid:expr) => {{
             let mut buf = AudioBuffer::<$raw>::new(spec.clone(), 2);
             buf.render_uninit(Some(2));
-            buf.plane_mut(0).unwrap().copy_from_slice(&[$raw($valid), $raw($ty::MAX + 1)]);
+            buf.plane_mut(0)
+                .unwrap()
+                .copy_from_slice(&[$raw($valid), $raw($ty::MAX + 1)]);
             let mut out = pools.get::<Key<$ty>>();
             copy_typed(&(&buf).into(), &order, &mut out, false, 0..1).unwrap();
             assert_eq!(out[0].get(), $valid);

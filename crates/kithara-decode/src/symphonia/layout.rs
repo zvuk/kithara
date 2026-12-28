@@ -104,8 +104,11 @@ where
 
 #[cfg(feature = "symphonia")]
 pub(crate) fn copy_typed<T: SampleRepr>(
-    decoded: &GenericAudioBufferRef<'_>, order: &ChannelOrder,
-    out: &mut PooledVec<Pcm<T>, 8>, widen: bool, frames: Range<usize>,
+    decoded: &GenericAudioBufferRef<'_>,
+    order: &ChannelOrder,
+    out: &mut PooledVec<Pcm<T>, 8>,
+    widen: bool,
+    frames: Range<usize>,
 ) -> DecodeResult<()> {
     use GenericAudioBufferRef as Buffer;
 
@@ -134,17 +137,24 @@ pub(crate) fn copy_typed<T: SampleRepr>(
 
 #[cfg(feature = "symphonia")]
 fn copy_native<S: Sample, T: SampleRepr>(
-    buffer: &AudioBuffer<S>, order: &ChannelOrder, out: &mut dyn Any,
-    frames: Range<usize>, raw: impl Fn(S) -> T::Raw,
+    buffer: &AudioBuffer<S>,
+    order: &ChannelOrder,
+    out: &mut dyn Any,
+    frames: Range<usize>,
+    raw: impl Fn(S) -> T::Raw,
 ) -> DecodeResult<()> {
-    let out = out.downcast_mut::<PooledVec<Pcm<T>, 8>>()
-        .ok_or(DecodeError::InvalidData { detail: "decoded PCM representation changed" })?;
+    let out = out
+        .downcast_mut::<PooledVec<Pcm<T>, 8>>()
+        .ok_or(DecodeError::InvalidData {
+            detail: "decoded PCM representation changed",
+        })?;
     out.clear();
     let channels = buffer.num_planes();
     out.try_reserve(frames.len() * channels)?;
     let mut append = |sample| -> DecodeResult<()> {
-        let sample = Pcm::<T>::new(raw(sample))
-            .map_err(|_| DecodeError::InvalidData { detail: "invalid native PCM code" })?;
+        let sample = Pcm::<T>::new(raw(sample)).map_err(|_| DecodeError::InvalidData {
+            detail: "invalid native PCM code",
+        })?;
         out.try_push(sample)?;
         Ok(())
     };
@@ -157,9 +167,13 @@ fn copy_native<S: Sample, T: SampleRepr>(
     }
     let mut planes = SmallVec::<[&[S]; 8]>::new();
     for native in order.indices() {
-        planes.push(buffer.plane(native).ok_or(DecodeError::InvalidChannelLayout {
-            detail: "native channel plane is absent",
-        })?);
+        planes.push(
+            buffer
+                .plane(native)
+                .ok_or(DecodeError::InvalidChannelLayout {
+                    detail: "native channel plane is absent",
+                })?,
+        );
     }
     for frame in frames {
         for plane in &planes {
@@ -168,7 +182,6 @@ fn copy_native<S: Sample, T: SampleRepr>(
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

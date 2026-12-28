@@ -91,7 +91,9 @@ impl TrackEdit {
             }
             Self::Offset { segment, .. } => {
                 let end = duration(segment?.get(), movie_timescale?)?;
-                let Some(trim) = gapless else { return Some(end) };
+                let Some(trim) = gapless else {
+                    return Some(end);
+                };
                 end.checked_add(duration(trim.info.trailing_frames, trim.rate.get())?)
             }
             Self::Unsupported => None,

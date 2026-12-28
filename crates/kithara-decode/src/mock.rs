@@ -41,15 +41,20 @@ pub fn reversed_stereo(
     use crate::{Admission, codec::FrameCodec, demuxer::Frame, symphonia::TypedDecoder};
 
     let mut params = AudioCodecParameters::new();
-    params.for_codec(CODEC_ID_PCM_S32LE).with_sample_rate(meta.spec.sample_rate.get())
+    params
+        .for_codec(CODEC_ID_PCM_S32LE)
+        .with_sample_rate(meta.spec.sample_rate.get())
         .with_channels(Channels::Custom(Box::new([
-            Positioned(Position::FRONT_RIGHT), Positioned(Position::FRONT_LEFT),
+            Positioned(Position::FRONT_RIGHT),
+            Positioned(Position::FRONT_LEFT),
         ])));
     let mut codec = TypedDecoder::<i32>::new(&params, Admission::Exact, None)?;
     let mut samples = typed_pools().get::<Key<i32>>();
     let frame = Frame {
-        data: &codes.map(i32::to_le_bytes).concat(), packet_desc: &[],
-        pts: meta.timestamp, duration: meta.end_timestamp - meta.timestamp,
+        data: &codes.map(i32::to_le_bytes).concat(),
+        packet_desc: &[],
+        pts: meta.timestamp,
+        duration: meta.end_timestamp - meta.timestamp,
     };
     codec.decode_frame(frame, Default::default(), &mut samples)?;
     meta.spec = codec.spec();

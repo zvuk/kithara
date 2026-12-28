@@ -32,8 +32,16 @@ fn pcm16_native_append_preserves_codes_and_rejects_format_changes() {
     output
         .append_encoded(AndroidPcmEncoding::Pcm16, &bytes)
         .expect("PCM16");
-    assert!(output.append_encoded(AndroidPcmEncoding::Float, &[0; 4]).is_err());
-    assert!(output.append_encoded(AndroidPcmEncoding::Pcm16, &[0; 3]).is_err());
+    assert!(
+        output
+            .append_encoded(AndroidPcmEncoding::Float, &[0; 4])
+            .is_err()
+    );
+    assert!(
+        output
+            .append_encoded(AndroidPcmEncoding::Pcm16, &[0; 3])
+            .is_err()
+    );
     assert_eq!(
         output.iter().copied().map(Sample::get).collect::<Vec<_>>(),
         [0x1234, -0x1234, i16::MIN, i16::MAX, 0]

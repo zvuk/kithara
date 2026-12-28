@@ -63,10 +63,16 @@ impl<C: ReadChunk> Audio<(), C> {
     ) -> Self {
         let activity = ActivityWriter::new();
         let context = AudioContext {
-            playhead, abr, cancel: cancel.child(),
-            emit: Arc::new(DeferredBus::new(EventBus::default(), crate::consts::AUDIO_EVENT_CAPACITY)),
+            playhead,
+            abr,
+            cancel: cancel.child(),
+            emit: Arc::new(DeferredBus::new(
+                EventBus::default(),
+                crate::consts::AUDIO_EVENT_CAPACITY,
+            )),
             metadata: TrackMetadata::default(),
-            activity: activity.reader(), activity_writer: Some(activity),
+            activity: activity.reader(),
+            activity_writer: Some(activity),
         };
         Self::new(Box::new(source), context, spec)
     }
@@ -197,7 +203,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
             self.source.cancel_source();
             self.failure = Some(crate::TrackFailureKind::SourceCancelled);
         } else if self.failure.is_none() {
-            let Some(chunk) = &self.current_chunk else { return };
+            let Some(chunk) = &self.current_chunk else {
+                return;
+            };
             match C::stale(chunk.info(), self.source.as_ref()) {
                 Ok(false) => return,
                 Ok(true) => {}
@@ -326,7 +334,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
     fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
         self.discard_stale();
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            let stale = self.failure.map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err);
+            let stale = self
+                .failure
+                .map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err);
             if matches!(stale, Ok(false)) {
                 return TrackStep::Produced(Fetch::Data { data, source_end });
             }
@@ -410,13 +420,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
             let span = Some(chunk.geometry()?);
             let meta = chunk.info();
             if written > 0
-                && !read_geometry_coalesces(
-                    source_meta,
-                    &meta,
-                    source_span,
-                    output_frames,
-                    span,
-                )
+                && !read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
             {
                 break;
             }
@@ -615,8 +619,11 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
     fn decoded_frontier(&self) -> Duration {
         self.current_chunk
             .as_ref()
-            .filter(|chunk| !self.cancel.is_cancelled() && self.failure.is_none()
-                && matches!(C::stale(chunk.info(), self.source.as_ref()), Ok(false)))
+            .filter(|chunk| {
+                !self.cancel.is_cancelled()
+                    && self.failure.is_none()
+                    && matches!(C::stale(chunk.info(), self.source.as_ref()), Ok(false))
+            })
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
@@ -716,8 +723,7 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
                     chunk
                         .map(|chunk| {
                             let meta = chunk.info();
-                            source_end(&meta, u64::from(meta.frames))
-                                .map(|end| (chunk, end))
+                            source_end(&meta, u64::from(meta.frames)).map(|end| (chunk, end))
                         })
                         .transpose()
                 });
