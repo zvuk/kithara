@@ -4,7 +4,7 @@ use bon::Builder;
 use kithara_derive::Patch;
 
 #[cfg(any(feature = "render", feature = "vello"))]
-use crate::draw::DrawBuffers;
+use crate::{draw::DrawBuffers, render::ArtBackend};
 
 #[derive(Builder, Clone, Debug, PartialEq, Patch)]
 #[builder(state_mod(vis = "pub"))]
@@ -71,6 +71,11 @@ pub struct UiConfig {
     #[builder(default)]
     #[patch(skip)]
     pub draw_buffers: DrawBuffers,
+    /// Backend that admits control images before mount.
+    #[cfg(feature = "render")]
+    #[builder(default)]
+    #[patch(skip)]
+    pub art_backend: ArtBackend,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

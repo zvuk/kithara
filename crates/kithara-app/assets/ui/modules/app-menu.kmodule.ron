@@ -271,7 +271,7 @@
                         Pressable(id: "record", press: Command(id: "recording.toggle"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                             Glyph(id: "record-icon", icon: Circle, style: Menu, color: Line, active_color: Accent, active: Telemetry(id: "recording.active")),
                             Text(id: "record-caption", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record"),
-                            Text(id: "record-elapsed", style: MicroLabel, read: Telemetry(id: "recording.elapsed")),
+                            Text(id: "record-elapsed", size: (w: Fixed(64.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "recording.elapsed")),
                         ])),
                         Pressable(id: "record-cut", press: Command(id: "recording.cut"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                             Glyph(id: "record-cut-icon", icon: SkipForward, style: Menu, color: Muted),
@@ -280,7 +280,7 @@
                         Pressable(id: "record-clip", press: Command(id: "recording.clear_clip"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                             Glyph(id: "record-clip-icon", icon: Activity, style: Menu, color: Line, active_color: Accent, active: Telemetry(id: "recording.clipped")),
                             Text(id: "record-clip-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_clip"),
-                            Text(id: "record-bytes", style: MicroLabel, read: Telemetry(id: "recording.bytes")),
+                            Text(id: "record-bytes", size: (w: Fixed(96.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "recording.bytes")),
                         ])),
                         Row(id: "record-gain", size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                             Text(id: "record-gain-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.record_gain"),
@@ -356,12 +356,12 @@
                             Pressable(id: "cast-copy", press: Command(id: "broadcast.copy_url"), child: Row(size: (w: Fill, h: Fixed(26.0)), pad_x: 10.0, gap: 8.0, children: [
                                 Glyph(id: "cast-copy-icon", icon: Save, style: Menu, color: Muted),
                                 Text(id: "cast-copy-label", size: (w: Fill, h: Fill), style: Mono, label: "@menu.broadcast_copy"),
-                                Text(id: "cast-copy-url", style: MicroLabel, read: Telemetry(id: "broadcast.url")),
+                                Text(id: "cast-copy-url", size: (w: Fixed(160.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "broadcast.url")),
                             ])),
                             Row(id: "cast-stats", size: (w: Fill, h: Fixed(22.0)), pad_x: 10.0, gap: 8.0, children: [
-                                Text(id: "cast-listeners", style: MicroLabel, read: Telemetry(id: "broadcast.active_listeners")),
-                                Text(id: "cast-segments", style: MicroLabel, read: Telemetry(id: "broadcast.segments")),
-                                Text(id: "cast-drops", style: MicroLabel, read: Telemetry(id: "broadcast.dropped_samples")),
+                                Text(id: "cast-listeners", size: (w: Fill, h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "broadcast.active_listeners")),
+                                Text(id: "cast-segments", size: (w: Fill, h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "broadcast.segments")),
+                                Text(id: "cast-drops", size: (w: Fill, h: Fill), align: End, elide: End, style: MicroLabel, read: Telemetry(id: "broadcast.dropped_samples")),
                             ]),
                             Row(id: "cast-error-row", size: (w: Fill, h: Shrink), pad_x: 10.0, gap: 0.0, children: [
                                 Text(id: "cast-error", size: (w: Fill, h: Shrink), style: MicroLabel, read: Telemetry(id: "broadcast.last_error")),

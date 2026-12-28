@@ -1,9 +1,144 @@
+use masonry::{
+    core::{Handled, TextEvent, WidgetId},
+    ui_events::keyboard::{Key, NamedKey},
+};
+
+use super::retained::{MasonryRoot, MasonryRootError, node::Node};
 use crate::{
     engine::EngineEvent,
-    hosts::event::{carry_event, control_event},
-    interact::recognizers::DragEvent,
+    hosts::{
+        drag::DragSession,
+        event::{carry_event, control_event},
+    },
+    interact::{
+        Input, Modifiers, PointerInput,
+        masonry::{changes_modifiers, portable_modifiers, portable_text_input},
+        recognizers::DragEvent,
+    },
     render::{Carry, ControlAction, Published},
 };
+
+impl<Action> MasonryRoot<Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn dismiss_top_surface(&mut self) -> Result<bool, MasonryRootError> {
+        let Some(surface) = self
+            .popovers
+            .iter()
+            .rev()
+            .find(|popover| popover.item.state.standing().is_some())
+        else {
+            return Ok(false);
+        };
+        let action = (surface.item.dismiss)();
+        self.push_action(Box::new(action))?;
+        Ok(true)
+    }
+
+    fn dispatch_text(&mut self, event: TextEvent, kept: bool) -> Result<Handled, MasonryRootError> {
+        let rack = self
+            .racks
+            .holder()
+            .filter(|_| matches!(event, TextEvent::Keyboard(_)))
+            .map(|id| (id, event.clone()));
+        let handled = if kept {
+            Handled::No
+        } else {
+            self.root.handle_text_event(event)
+        };
+        if handled == Handled::No
+            && let Some((id, event)) = rack
+            && self.viewport_key(id, &event)?
+        {
+            return Ok(Handled::Yes);
+        }
+        Ok(handled)
+    }
+
+    /// Dispatches one keyboard or input-method event.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
+    pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
+        self.track_keyboard(&event)?;
+        if self.suspended() {
+            return Ok(Handled::No);
+        }
+        let dismiss = matches!(
+            &event,
+            TextEvent::Keyboard(event)
+                if event.state.is_down() && event.key == Key::Named(NamedKey::Escape)
+        );
+        let kept = !matches!(event, TextEvent::WindowFocusChange(_))
+            && !changes_modifiers(&event)
+            && self.surface_shuts_out(self.root.focused_widget(), true);
+        let handled = self.dispatch_text(event, kept)?;
+        self.sync_popovers();
+        self.sync()?;
+        if handled == Handled::No && dismiss && self.dismiss_top_surface()? {
+            return Ok(Handled::Yes);
+        }
+        Ok(if kept { Handled::Yes } else { handled })
+    }
+
+    /// Send modifiers to all engines, including those without focus.
+    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
+        if std::mem::replace(&mut self.modifiers, held) != held {
+            for engine in &self.engines {
+                engine
+                    .item
+                    .route(Input::ModifiersChanged(held), None, None, None);
+            }
+        }
+    }
+
+    fn track_keyboard(&mut self, event: &TextEvent) -> Result<(), MasonryRootError> {
+        if let TextEvent::Keyboard(key) = event {
+            self.tell_modifiers(portable_modifiers(key.modifiers));
+        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.modifiers = Modifiers::default();
+            self.drag = DragSession::default();
+            let lost = PointerInput::cancel_every();
+            self.scroll_pointer(lost)?;
+            let cancel = Input::Pointer(lost);
+            for engine in &self.engines {
+                engine.item.route(cancel, None, None, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn viewport_key(&mut self, id: WidgetId, event: &TextEvent) -> Result<bool, MasonryRootError> {
+        let Some(key @ Input::KeyPressed { .. }) = portable_text_input(event) else {
+            return Ok(false);
+        };
+        if self.surface_shuts_out(Some(id), false) {
+            return Ok(false);
+        }
+        if self.scroll_key(id, key)? {
+            return Ok(true);
+        }
+        let outcome = self.root.edit_widget(id, |mut widget| {
+            Node::take_key(&mut widget.downcast::<Node>(), key)
+        });
+        if outcome.has_value() {
+            if let Some(owner) = self.contact_owner()
+                && owner != id
+                && self
+                    .root
+                    .get_widget(id)
+                    .is_some_and(|widget| widget.find_widget_by_id(owner).is_some())
+            {
+                self.cancel_for_layout();
+            }
+            self.root
+                .edit_widget(id, |mut widget| widget.ctx.request_layout());
+        }
+        Ok(outcome.is_captured())
+    }
+}
 
 pub(crate) fn engine_value(path: &str, child: Option<&str>, event: EngineEvent) -> Published {
     match event {

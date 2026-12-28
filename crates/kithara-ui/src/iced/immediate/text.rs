@@ -5,7 +5,7 @@ use iced::{
         layout::{self, Layout, Node},
         mouse, renderer,
         widget::{
-            Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -21,7 +21,7 @@ use crate::{
         paint::text::Text as TextAtom,
         tree::Widget,
     },
-    module::TextStyle,
+    module::{TextAlign, TextStyle},
     render::{Published, ReadValue, Skin},
     skin::{ColorRole, FontFamily, FontWeight, TextRoleSkin},
 };
@@ -38,6 +38,9 @@ pub(crate) struct Text<'value, 'data, 'skin> {
     weight: Option<FontWeight>,
     style: TextStyle,
     active: bool,
+    stretch: bool,
+    align: TextAlign,
+    hide_when_active: bool,
 }
 
 impl<'a, 'value, 'data, 'skin> Widget<'a> for Text<'value, 'data, 'skin>
@@ -67,6 +70,13 @@ where
             content,
             padding_x,
             role,
+            align: self.align,
+            hidden: self.active && self.hide_when_active,
+            width: if self.stretch {
+                Length::Fill
+            } else {
+                Length::Shrink
+            },
             skin: self.skin,
         }
         .into()
@@ -74,6 +84,9 @@ where
 }
 
 struct Painted<'skin> {
+    align: TextAlign,
+    hidden: bool,
+    width: Length,
     skin: &'skin Skin,
     content: String,
     role: TextRoleSkin,
@@ -87,6 +100,7 @@ struct Painted<'skin> {
 /// borrow text and only misses copy it.
 #[derive(PartialEq)]
 struct TextKey<Content> {
+    align: TextAlign,
     content: Content,
     bounds: Rect,
     colour: Rgba,
@@ -99,6 +113,7 @@ type Words = TextKey<String>;
 impl Words {
     fn probe(&self) -> TextKey<&str> {
         TextKey {
+            align: self.align,
             bounds: self.bounds,
             colour: self.colour,
             content: &self.content,
@@ -117,6 +132,7 @@ impl Probe for TextKey<&str> {
 
     fn keep(self) -> Self::Key {
         TextKey {
+            align: self.align,
             bounds: self.bounds,
             colour: self.colour,
             content: self.content.to_owned(),
@@ -130,6 +146,7 @@ impl Painted<'_> {
     fn key(&self, bounds: Rect) -> TextKey<&str> {
         TextKey {
             bounds,
+            align: self.align,
             colour: self.skin.rgba(self.role.color),
             content: &self.content,
             padding_x: self.padding_x,
@@ -144,6 +161,7 @@ impl Painted<'_> {
                 &mut builder,
                 text,
                 bounds,
+                self.align,
             );
             builder.finish()
         })
@@ -164,6 +182,9 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
+        if self.hidden {
+            return;
+        }
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<PaintState<Words>>();
         mark_and_replay(
@@ -185,11 +206,23 @@ impl IcedWidget<Published, Theme, Renderer> for Painted<'_> {
             TextAtom::new(&self.content, self.role, self.padding_x, self.skin)
                 .measure(text, limits.max().width)
         });
-        Node::new(limits.resolve(Length::Shrink, Length::Fill, Size::new(width, height)))
+        Node::new(limits.resolve(self.width, Length::Fill, Size::new(width, height)))
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if !self.hidden {
+            operation.text(None, layout.bounds(), &self.content);
+        }
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Fill)
+        Size::new(self.width, Length::Fill)
     }
 
     fn state(&self) -> State {
@@ -227,6 +260,9 @@ mod cached {
 
     fn frame(state: &PaintState<Words>, content: &str, skin: &Skin) -> Marked {
         let painted = Painted {
+            align: TextAlign::Start,
+            hidden: false,
+            width: Length::Shrink,
             content: content.to_owned(),
             padding_x: 0.0,
             role: skin.text_role(TextStyle::Body, None, None, false),

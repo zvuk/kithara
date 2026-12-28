@@ -125,7 +125,7 @@ impl WavePaint<'_> {
         let cached_x = bounds.x + cached * bounds.w;
         let mut fill = |x: f32, w: f32, color| {
             if w > 0.0 {
-                list.fill_rect(Rect { h, w, x, y }, color);
+                list.fill_rect(Rect { x, y, w, h }, color);
             }
         };
         fill(bounds.x, bounds.w, self.background);

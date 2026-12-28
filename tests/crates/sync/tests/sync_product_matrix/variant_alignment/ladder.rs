@@ -9,7 +9,7 @@ use kithara::{
     stream::AudioCodec,
     sync::Meter,
 };
-use kithara_integration_tests::{Content, Delivery, FixtureBehavior, TestServerHelper};
+use kithara_integration_tests::{Content, Delivery, FixtureBehavior, TestServerHelper, kithara};
 use kithara_test_fixtures::{
     assets::hls_alignment_truth_indexed_click_track,
     hls_fixtures::load_variant,
@@ -23,19 +23,11 @@ use super::super::{PreparedSources, synthetic_sources};
 
 const TARGET_DURATION: u64 = 2;
 const PLAYLIST_VERSION: u8 = 7;
-const BEAT_PERIOD_SECS: f64 = 0.5;
-const ALIGNMENT_BPM: f64 = 120.0;
-const GRID_REVISION: u64 = 1;
 pub(super) const THROTTLED_MEDIA: &str = "throttled.m4s";
 pub(super) const SAMPLE_BYTES: usize = 16_384;
-const SEED_SAMPLE_BYTES: usize = 32_768;
 pub(super) const SAFETY_FACTOR: u32 = 8;
 const THROTTLE_FROM_SEGMENT: usize = 5;
 pub(super) const THROTTLE_MS: u64 = 250;
-const MIN_SWITCH_MS: u64 = 0;
-const URGENT_BUFFER_SECS: u64 = 5;
-const SOFT_TIMEOUT_MS: u64 = 1_000;
-const PCM_SCALE: f32 = 32_768.0;
 
 fn serve(server: &TestServerHelper, bytes: Vec<u8>, name: &str, delivery: Delivery) -> String {
     server
@@ -61,6 +53,10 @@ fn codec_string(codec: AudioCodec) -> &'static str {
 }
 
 fn click_track_grid() -> Arc<BeatGridModel> {
+    const BEAT_PERIOD_SECS: f64 = 0.5;
+    const ALIGNMENT_BPM: f64 = 120.0;
+    const GRID_REVISION: u64 = 1;
+
     let seconds = num_traits::cast::<usize, f64>(TWO_DECK_ALIGNMENT_FRAMES)
         .expect("bounded source frames")
         / f64::from(TWO_DECK_ALIGNMENT_SAMPLE_RATE);
@@ -89,17 +85,24 @@ fn click_track_grid() -> Arc<BeatGridModel> {
 }
 
 /// A free box keeps short media bodies above the network estimator's sample floor.
-fn pad_media(bytes: &mut Vec<u8>, target_bytes: usize) {
-    if bytes.len() < target_bytes {
-        let size = (target_bytes - bytes.len()).max(8);
+fn prepare_auto_segment(bytes: &mut Vec<u8>, codec: AudioCodec, index: usize) -> bool {
+    let throttled = codec == AudioCodec::Flac && index >= THROTTLE_FROM_SEGMENT;
+    let seed = codec != AudioCodec::Flac && index == 0;
+    if (throttled || seed) && bytes.len() < SAMPLE_BYTES {
+        let size = (SAMPLE_BYTES - bytes.len()).max(8);
         let end = bytes.len() + size;
         bytes.extend(u32::try_from(size).expect("bounded box size").to_be_bytes());
         bytes.extend_from_slice(b"free");
         bytes.resize(end, 0);
     }
+    throttled
 }
 
 fn throttled_downloader(sources: &PreparedSources) -> Downloader {
+    const MIN_SWITCH_MS: u64 = 0;
+    const URGENT_BUFFER_SECS: u64 = 5;
+    const SOFT_TIMEOUT_MS: u64 = 1_000;
+
     let abr_settings = AbrSettings::builder()
         .min_switch_interval(Duration::from_millis(MIN_SWITCH_MS))
         .min_buffer_for_up_switch(Duration::ZERO)
@@ -151,13 +154,7 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
             .zip(package.segment_durations_secs);
         for (index, (mut bytes, duration)) in segments.enumerate() {
             let throttled_segment =
-                throttled && input.codec == AudioCodec::Flac && index >= THROTTLE_FROM_SEGMENT;
-            let seed_sample = throttled && input.codec != AudioCodec::Flac && index == 0;
-            if throttled_segment {
-                pad_media(&mut bytes, SAMPLE_BYTES);
-            } else if seed_sample {
-                pad_media(&mut bytes, SEED_SAMPLE_BYTES);
-            }
+                throttled && prepare_auto_segment(&mut bytes, input.codec, index);
             let (name, delivery) = if throttled_segment {
                 (
                     THROTTLED_MEDIA,
@@ -205,6 +202,8 @@ pub(super) async fn sources(ladder_kind: AlignmentLadder, throttled: bool) -> Pr
 ///
 /// Panics when the stored truth body is not the authored click-track length.
 pub(super) fn truth_pcm() -> Vec<f32> {
+    const PCM_SCALE: f32 = 32_768.0;
+
     let bytes = hls_alignment_truth_indexed_click_track().bytes();
     let expected =
         TWO_DECK_ALIGNMENT_FRAMES * usize::from(TWO_DECK_ALIGNMENT_CHANNELS) * size_of::<i16>();
@@ -215,4 +214,37 @@ pub(super) fn truth_pcm() -> Vec<f32> {
         .iter()
         .map(|&sample| f32::from(i16::from_le_bytes(sample)) / PCM_SCALE)
         .collect()
+}
+
+#[kithara::test(native)]
+fn automatic_demotion_survives_the_incoming_aac_seed() {
+    use kithara::abr::{BandwidthSource, Estimator, ThroughputEstimator};
+
+    let inputs = two_deck_alignment_inputs(AlignmentLadder::RealEncoder);
+    let estimator = ThroughputEstimator::new();
+    let fast = Duration::from_micros(500);
+    let threshold = |index: usize| inputs[index].bit_rate * u64::from(SAFETY_FACTOR);
+    let sample = |variant: usize, index: usize, duration| {
+        let input = &inputs[variant];
+        let mut package = load_variant(input).expect("registered alignment click-track package");
+        let bytes = &mut package.media_segments[index];
+        assert_eq!(
+            prepare_auto_segment(bytes, input.codec, index),
+            variant == 0
+        );
+        estimator.push_sample(
+            u64::try_from(bytes.len()).expect("sample size fits u64"),
+            duration,
+            BandwidthSource::Network,
+        );
+        estimator.estimate_bps().expect("measured throughput")
+    };
+    assert!(sample(2, 0, fast) >= threshold(0));
+    let slow = sample(0, THROTTLE_FROM_SEGMENT, Duration::from_millis(THROTTLE_MS));
+    assert!((threshold(3)..threshold(2)).contains(&slow));
+    let incoming = sample(3, 0, fast);
+    assert!(
+        (threshold(3)..threshold(2)).contains(&incoming),
+        "{incoming}"
+    );
 }
