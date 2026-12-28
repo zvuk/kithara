@@ -585,12 +585,11 @@ mod tests {
 
     use super::*;
 
-    const LOUD: usize = 4_800;
-    const SILENT_SECONDS: usize = 40;
-    const SECOND: usize = 48_000;
-
     #[kithara::test(timeout(Long))]
     fn matching_history_never_turns_subnormal_in_long_silence() {
+        const SECOND: usize = 48_000;
+        const LOUD: usize = SECOND / 10;
+        const SILENT_SECONDS: usize = 40;
         let rate = NonZeroU32::new(48_000).expect("48 kHz is nonzero");
         let mut effect = Saturator::new(
             rate,

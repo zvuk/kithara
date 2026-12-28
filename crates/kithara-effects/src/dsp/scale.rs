@@ -79,14 +79,10 @@ pub(crate) fn scale_progress(done: usize, old: NonZeroUsize, new: NonZeroUsize) 
     if done == 0 || done >= o {
         return if done == 0 { 0 } else { n };
     }
-    let w = |v: usize| u128::try_from(v).unwrap_or(u128::MAX);
-    let ow = w(o);
-    let scaled = w(done)
-        .saturating_mul(w(n))
-        .saturating_add(ow >> 1)
-        .checked_div(ow)
-        .unwrap_or(0);
-    usize::try_from(scaled).unwrap_or(n).clamp(1, n)
+    let widen = |v: usize| u128::try_from(v).expect("invariant: usize fits in u128");
+    let length = widen(o);
+    let scaled = (widen(done) * widen(n) + length / 2) / length;
+    usize::try_from(scaled.max(1)).expect("invariant: progress fits the new length")
 }
 
 /// Safe pooled `f64` storage backed by a session byte buffer.
@@ -126,5 +122,17 @@ impl F64Buf {
     }
     pub(crate) fn fill_zero(&mut self) {
         self.bytes.fill(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NonZeroUsize, scale_progress};
+
+    #[kithara_test_utils::kithara::test]
+    fn progress_preserves_the_last_step_at_maximum_length() {
+        let length = NonZeroUsize::MAX;
+        let last = length.get() - 1;
+        assert_eq!(scale_progress(last, length, length), last);
     }
 }
