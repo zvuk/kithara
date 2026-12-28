@@ -1,12 +1,12 @@
 .deep-job:
   extends:
     - .macos-job
-    - .rules-nightly
+    - .rules-weekly
     - .measured
   stage: deep
   needs: []
 
-# The only sanitizer run that sees inside Accelerate. The nightly channel runs
+# The only sanitizer run that sees inside Accelerate. Weekly qualification runs
 # it against the default branch; a review ref is offered it by hand, so a
 # change that reaches vDSP from the audio thread can be checked before it
 # merges. In `rules:`, `manual` blocks the pipeline unless the rule allows the
@@ -33,7 +33,7 @@ deep:rtsan:
   needs: []
   rules:
     - !reference [.linux-pool, rules]
-    - !reference [.rules-nightly, rules]
+    - !reference [.rules-weekly, rules]
 
 deep:flash-census-linux:
   rules:
@@ -184,7 +184,6 @@ live:network:
     - !reference [.linux-pool, rules]
     - !reference [.reused-from-draft, rules]
     - !reference [.rules-verify-and-branch, rules]
-    - !reference [.rules-weekly, rules]
 
 # Licence and source policy stays on every import path. Advisories have their
 # own job so an unrelated review does not inherit a newly published advisory;

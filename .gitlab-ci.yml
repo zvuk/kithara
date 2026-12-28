@@ -15,6 +15,9 @@ workflow:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       auto_cancel:
         on_new_commit: none
+    - if: &manual-weekly ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_SCHEDULE_KIND == "weekly"
+      auto_cancel:
+        on_new_commit: none
     - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_RELEASE_VERSION =~ /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
     - if: $CI_PIPELINE_SOURCE == "api" && $KITHARA_QUARANTINE_SHA
     # The only way into `host:provision`. It writes to the machine every lane
@@ -89,6 +92,8 @@ dispatch:bench:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: bench
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $BENCH_TARGET && $RUN_BENCHMARKS == "1"
@@ -113,6 +118,8 @@ dispatch:branch:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: branch
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     # A draft pull request runs Linux gates only, with
@@ -134,6 +141,8 @@ dispatch:platforms:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: platforms
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     # A provisioning run rebuilds the Linux image, and a platform matrix beside
@@ -166,6 +175,8 @@ dispatch:provision:
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: provision
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_PROVISION == "1"
@@ -177,6 +188,8 @@ dispatch:quarantine:
     KITHARA_CACHE_TRUST: quarantine
     KITHARA_PIPELINE_KIND: quarantine
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     - if: $KITHARA_QUARANTINE_DRAFT == "1"
@@ -187,7 +200,6 @@ dispatch:nightly:
   extends: .dispatch
   interruptible: true
   variables:
-    KITHARA_SHARED_MACOS_TAG: kithara-macos-1
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: nightly
   rules:
@@ -206,6 +218,7 @@ dispatch:weekly:
     - if: $KITHARA_ONLY
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule" && $KITHARA_SCHEDULE_KIND == "weekly"
+    - if: *manual-weekly
 
 dispatch:release:
   extends: .dispatch
@@ -214,6 +227,8 @@ dispatch:release:
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: release
   rules:
+    - if: *manual-weekly
+      when: never
     - if: $KITHARA_ONLY
       when: never
     - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_RELEASE_VERSION =~ /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/

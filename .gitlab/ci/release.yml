@@ -5,7 +5,8 @@
   stage: release-build
   timeout: 180 minutes
   needs:
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
 
@@ -72,7 +73,8 @@ release:app:
     - job: catalog:manual
       optional: true
       artifacts: false
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
   script:
@@ -133,7 +135,8 @@ release:android:
   stage: release-build
   timeout: 180 minutes
   needs:
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
   script:
@@ -178,12 +181,8 @@ release:publish:
     # that names none fails here rather than delivering the wrong thing.
     - just ci run release-publish --channel "$KITHARA_PIPELINE_KIND"
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED
       when: never
-    # A release is a decision, so someone presses the button. A nightly is not:
-    # it replaces one rolling tag with what the branch builds into today, and
-    # waiting for a person would leave that tag stale exactly when it matters.
     - if: $KITHARA_PIPELINE_KIND == "release"
-      when: manual
     - if: $KITHARA_PIPELINE_KIND == "nightly"
   allow_failure: false

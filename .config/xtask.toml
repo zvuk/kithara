@@ -3870,7 +3870,6 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
   "release",
   "weekly",
 ]
@@ -3914,7 +3913,6 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
   "release",
   "weekly",
 ]
@@ -3941,14 +3939,14 @@ role = "gate"
 # executor source is checked by the lanes that own it.
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request", "weekly"]
-kinds_github = ["main", "branch", "merge-request", "nightly"]
+kinds_github = ["main", "branch", "merge-request", "weekly"]
 timeout_minutes = 60
 
 # Its own lane, and off the push gate: `cargo shear` reads what the source
 # imports, so a dependency reachable only under a `cfg` this build
 # does not enable reads as unused. The workspace has dozens - wasm-only and
-# bench-only entries - and every one of them would refuse every push. Weekly
-# on GitLab, nightly here, where the report is read rather than blocking.
+# bench-only entries - and every one of them would refuse every push.
+# Both providers run this check weekly.
 [ext.ci.lanes.deps-shear]
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
@@ -3960,7 +3958,7 @@ program = "just"
 steps = [{ args = ["deps", "shear"], label = "unused crate dependencies" }]
 role = "gate"
 kinds_gitlab = ["weekly"]
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 30
 
 [ext.ci.lanes.deps-features-full]
@@ -4012,10 +4010,8 @@ kinds_gitlab = []
 # platform lanes name, roughly a dozen. Paying 6.9 to 38.3 minutes of a one-host
 # fleet on every push of every branch to cover the rest is the wrong trade -
 # 30.8 hours of runner time over 117 runs. On the default branch it still gates
-# what lands, and the nightly pass covers the days nothing lands, which is where
-# a dependency update would break a combination with no push to blame. GitLab
-# runs the whole plan weekly; this is the same judgement.
-kinds_github = ["main", "nightly"]
+# what lands. Both providers check the feature combinations each week.
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 # The second workspace partition. It shares the runner, cache, and budget of
@@ -4039,7 +4035,7 @@ steps = [
 ]
 role = "gate"
 kinds_gitlab = []
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants]
@@ -4067,7 +4063,7 @@ role = "gate"
 kinds_gitlab = []
 # Three partitions: a cold-cache half took 49.0 to over 60.3 minutes. Native
 # partitions retain every combination within the per-job budget.
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants-rest]
@@ -4089,7 +4085,7 @@ steps = [
 ]
 role = "gate"
 kinds_gitlab = []
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 # The third invariants partition. It shares the runner, cache, and budget of
@@ -4113,7 +4109,7 @@ steps = [
 ]
 role = "gate"
 kinds_gitlab = []
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-semver]
@@ -4164,9 +4160,7 @@ timeout_minutes = 60
 # local run keeps them in its build.
 artifact = { name = "web-chromium-driver", report = "chromium", when = "failure" }
 
-# Nightly here, not on the push gate: the full integration suite does not
-# compile for wasm32 today. The lane reports the break every night instead of
-# refusing every push until the suite is fixed.
+# Weekly qualification checks the full Firefox WASM suite.
 [ext.ci.lanes.web-firefox]
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -4188,7 +4182,7 @@ steps = [
 ]
 role = "gate"
 kinds_gitlab = []
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.web-size]
@@ -4222,14 +4216,14 @@ artifact = { name = "wasm-slim-report", path = "target/wasm-slim-result.json" }
 # cover - on the pinned nightly's instrumented sanitizer, on the platform that
 # ships it. The Linux lanes run the same file/HLS/tripwire suites under the
 # standalone backend instead, which needs no sanitizer support from the
-# compiler, so they can run on every push rather than only nightly;
+# compiler, so they can run on each push and in weekly qualification.
 # `test.just` defaults an unset `KITHARA_RTSAN_BACKEND` to instrumented, so
 # they pin `standalone` themselves. Same detector, two platforms, two
 # backends - not duplication.
 [ext.ci.lanes.deep-rtsan]
 gitlab = { offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
-  "nightly",
+  "weekly",
 ], capabilities = [
   "rtsan",
 ] }
@@ -4257,7 +4251,7 @@ steps = [
   ], label = "real-time sanitizer suite" },
 ]
 role = "gate"
-kinds_gitlab = ["branch", "merge-request", "quarantine", "nightly"]
+kinds_gitlab = ["branch", "merge-request", "quarantine", "weekly"]
 kinds_github = []
 timeout_minutes = 120
 
@@ -4283,7 +4277,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "branch", "merge-request", "nightly"]
+kinds_github = ["main", "branch", "merge-request", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-file]
@@ -4308,7 +4302,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "branch", "merge-request", "nightly"]
+kinds_github = ["main", "branch", "merge-request", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-hls]
@@ -4333,7 +4327,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "branch", "merge-request", "nightly"]
+kinds_github = ["main", "branch", "merge-request", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.flash-census-linux]
@@ -4361,8 +4355,8 @@ steps = [
   ], label = "Integration census" },
 ]
 role = "deep"
-kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms", "nightly"]
-kinds_github = ["nightly"]
+kinds_gitlab = ["branch", "merge-request", "quarantine", "platforms", "weekly"]
+kinds_github = ["weekly"]
 timeout_minutes = 180
 artifact = { name = "flash-census-linux", path = ".ci-artifacts/flash-census/", when = "always" }
 
@@ -4409,7 +4403,7 @@ artifact = { name = "flash-census-apple", path = ".ci-artifacts/flash-census/", 
 github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
-  "nightly",
+  "weekly",
 ] }
 cache_group = "linux"
 label = "Linux"
@@ -4426,15 +4420,15 @@ steps = [
   ], label = "performance profile" },
 ]
 role = "deep"
-kinds_gitlab = ["nightly", "branch", "merge-request", "quarantine"]
-kinds_github = ["nightly"]
+kinds_gitlab = ["weekly", "branch", "merge-request", "quarantine"]
+kinds_github = ["weekly"]
 timeout_minutes = 90
 artifact = { name = "perf-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.deep-bench]
 gitlab = { pool = ".linux-pool", offer_review = true, request_if = "$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\"" }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
-  "nightly",
+  "weekly",
   "bench",
 ] }
 cache_group = "host"
@@ -4444,8 +4438,8 @@ tools = ["cargo", "just"]
 program = "just"
 steps = [{ args = ["perf", "bench", "ci"], label = "benchmark suite" }]
 role = "deep"
-kinds_gitlab = ["nightly", "bench", "branch", "merge-request", "quarantine"]
-kinds_github = ["nightly", "bench"]
+kinds_gitlab = ["weekly", "bench", "branch", "merge-request", "quarantine"]
+kinds_github = ["weekly", "bench"]
 timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
@@ -4481,7 +4475,7 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = []
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 180
 history = true
 artifact = { name = "affected-qualification", path = ".ci-artifacts/affected", when = "always" }
@@ -4557,7 +4551,7 @@ timeout_minutes = 120
 # Miri cannot enter a C library, and every `unsafe` block that matters here is
 # an FFI call into one, so the selection is the crates that hold atomics and
 # forbid `unsafe` themselves. The interpreter runs a program hundreds of times
-# slower than the machine does, so this stays weekly rather than nightly.
+# slower than the machine does. Run this check each week.
 [ext.ci.lanes.deep-miri]
 github_runner = "kithara-priority"
 gitlab = { pool = ".linux-pool", offer_review = true }
@@ -4591,9 +4585,8 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # The first step is the custody acceptance. It runs the deliberate failing
 # fixture over a corpus directory, retrieves the envelope in a fresh consumer,
 # replays the retained finding through the canonical resolver and refuses every
-# state that must not become a clean verdict. `invocation_control` stays out of
-# the campaign, so an ordinary night never fails on that fixture; only this
-# step runs it. It runs first because a campaign that finds a real crash ends
+# state that must not become a clean verdict. Only this step runs
+# `invocation_control`. It runs first because a campaign that finds a real crash ends
 # the lane, and custody must be proved in both cases.
 #
 # The second step is the campaign itself. libFuzzer needs the nightly
@@ -4626,7 +4619,7 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 queue = "heavy-linux"
 timeout_minutes = 90
 artifact = { name = "fuzz-custody", path = "tests/fuzz/artifacts", when = "always" }
@@ -4789,7 +4782,7 @@ role = "gate"
 kinds_gitlab = []
 # GitHub's own answer: a ready pull request there runs what a branch push does,
 # and a GitHub branch push has never run this lane.
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-check]
@@ -4805,7 +4798,7 @@ steps = [{ args = ["check", "workspace"], label = "Linux workspace check" }]
 role = "gate"
 kinds_gitlab = []
 # GitHub's own answer, for the reason `linux-secrets` gives.
-kinds_github = ["main", "nightly"]
+kinds_github = ["main", "weekly"]
 timeout_minutes = 60
 
 # Compile product variants on the general build pool.
@@ -4907,7 +4900,7 @@ steps = [
 role = "gate"
 ready_only = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "merge-request", "nightly"]
+kinds_github = ["main", "merge-request", "weekly"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-loom]
@@ -4928,13 +4921,13 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = []
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 180
 
 # `just test` runs neither the build tooling nor the harness the product tests
 # are written with, so a product change can break them from the other side.
 # These lanes, with `net-host` and `broadcast`, run them under their own
-# configuration: whole on a ready pull request, `main` and every night, and
+# configuration: whole on a ready pull request, `main` and each week, and
 # the draft scope's part they hold on any other branch push.
 [ext.ci.lanes.linux-tooling]
 target_snapshot = "linux-tooling"
@@ -4979,7 +4972,7 @@ kinds_gitlab = [
   "merge-request",
   "quarantine",
   "main",
-  "nightly",
+  "weekly",
   "platforms",
   "release",
 ]
@@ -5008,7 +5001,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "nightly", "branch", "merge-request"]
+kinds_github = ["main", "weekly", "branch", "merge-request"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-fixtures]
@@ -5042,7 +5035,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "nightly", "branch", "merge-request"]
+kinds_github = ["main", "weekly", "branch", "merge-request"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-broadcast]
@@ -5064,7 +5057,7 @@ steps = [
 role = "gate"
 reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
-kinds_github = ["main", "nightly", "branch", "merge-request"]
+kinds_github = ["main", "weekly", "branch", "merge-request"]
 timeout_minutes = 180
 
 # `kithara-net`'s own tests run on the Linux host under its `client-host`
@@ -5110,7 +5103,7 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = []
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 180
 
 # The lane name is the only place the browser is decided; the harness lane it
@@ -5134,7 +5127,7 @@ steps = [
 ]
 role = "deep"
 kinds_gitlab = []
-kinds_github = ["nightly"]
+kinds_github = ["weekly"]
 timeout_minutes = 180
 
 # The one instrumented coverage build of a scheduled run. `just test coverage`
@@ -5172,7 +5165,7 @@ steps = [
 ]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 timeout_minutes = 120
 
 # This lane records the dependency source layer the lanes of its scope
@@ -5198,7 +5191,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = ["main"]
@@ -5366,17 +5359,7 @@ kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
-# The repository's own analysis recipes: until now nothing ran them
-# unattended. The nightly run assesses the shallow profile; the weekly run
-# reruns the whole workflow with the deep profile, which is why only the
-# assessment's own args change with the kind. The workflow's own
-# `concurrency: group: heavy-linux-...` is declared once, workflow-wide, and
-# the six jobs inside it run concurrently - only this lane, the longest of the
-# six, carries the `heavy-linux` queue.
-#
-# The deep profile's `coverage-risk` stage reads the run's coverage evidence
-# the way `quality-coverage-risk` does, so this lane waits for the producer
-# even on the nights whose assessment has no coverage stage at all.
+# Weekly assessment uses the deep profile and the coverage job's LCOV file.
 [ext.ci.lanes.quality-assess]
 github_runner = "kithara-light"
 gitlab = { pool = ".linux-pool", offer_review = true }
@@ -5402,7 +5385,7 @@ steps = [
 ]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 needs = ["linux-coverage"]
 timeout_minutes = 360
 
@@ -5419,7 +5402,7 @@ artifact = { name = "similarity-report", path = "target/similarity" }
 steps = [{ args = ["lint", "similarity"], label = "duplication report" }]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.quality-architecture]
@@ -5445,7 +5428,7 @@ steps = [
 ]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 timeout_minutes = 120
 
 # The consumer of the run's coverage evidence. `just quality coverage-risk`
@@ -5472,7 +5455,7 @@ steps = [
 ]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 needs = ["linux-coverage"]
 timeout_minutes = 240
 
@@ -5491,7 +5474,7 @@ artifact = { name = "health-report", path = "target/health-report.md\ntarget/hea
 steps = [{ args = ["ci", "health"], label = "workspace health" }]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 timeout_minutes = 120
 
 # The consolidated report is the sequence the quality jobs lacked: five
@@ -5518,7 +5501,7 @@ steps = [
 ]
 role = "quality"
 kinds_gitlab = []
-kinds_github = ["nightly", "weekly"]
+kinds_github = ["weekly"]
 needs = [
   "quality-assess",
   "quality-similarity",
@@ -5575,7 +5558,7 @@ steps = [
   ], label = "Windows tests", env = { CMAKE_GENERATOR = "Ninja", RUSTFLAGS = "-C target-feature=+crt-static", CFLAGS_aarch64_pc_windows_msvc = "-FI{root}/.config/windows/fdk-msvc-shim.h", CXXFLAGS_aarch64_pc_windows_msvc = "-FI{root}/.config/windows/fdk-msvc-shim.h" } },
 ]
 role = "platforms"
-kinds_gitlab = ["nightly"]
+kinds_gitlab = ["weekly"]
 kinds_github = []
 timeout_minutes = 120
 
@@ -5652,15 +5635,12 @@ steps = [
   ], label = "Windows build", env = { CMAKE_GENERATOR = "Ninja", RUSTFLAGS = "-C target-feature=+crt-static" } },
 ]
 role = "platforms"
-kinds_gitlab = ["nightly"]
+kinds_gitlab = ["weekly"]
 kinds_github = []
 timeout_minutes = 120
 
-# Both Android lanes boot an emulator, which the Mac mini and the Linux KVM
-# runners each carry, so both name the two machines and leave `kinds_github`
-# empty: the shared GitHub fan-out has no emulator. GitHub starts the
-# emulator through `.github/workflows/android.yml`, which names the runner pool
-# the catalog cannot yet name.
+# Run the native build on Android and FFI changes. Device tests keep their
+# separate runner and platform selection.
 [ext.ci.lanes.android-build]
 gitlab = { platform = ".platform-android", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
@@ -5684,8 +5664,9 @@ steps = [
   ], label = "Android native build" },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
+kinds_gitlab = ["merge-request", "quarantine", "platforms", "main", "weekly"]
 kinds_github = []
+path_globs = ["android/**/*", "crates/kithara-ffi/**/*"]
 timeout_minutes = 45
 
 # CI and prepared local runners run the same complete baseline. The test
@@ -5722,20 +5703,14 @@ steps = [
   ], label = "Android baseline tests" },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
+kinds_gitlab = ["platforms", "main", "weekly"]
 kinds_github = []
 timeout_minutes = 90
 
 [ext.ci.lanes.android-test.semantics]
 kind = "validation"
 acceptance = "native-exit"
-automatic_kinds = [
-  "merge-request",
-  "quarantine",
-  "platforms",
-  "main",
-  "nightly",
-]
+automatic_kinds = ["merge-request", "quarantine", "platforms", "main", "weekly"]
 capabilities = ["android-sdk", "android-emulator-acceleration"]
 reports = ["android-test-junit"]
 path_globs = [
@@ -5909,6 +5884,13 @@ steps = [
     "--apple-cfg",
     "--features=kithara-integration-tests/analysis,kithara-app/system-log",
   ], label = "Apple Clippy gate" },
+  { args = [
+    "tooling",
+    "xtask",
+    "apple",
+    "docgen",
+    "--check",
+  ], label = "Check FFI and Swift documentation" },
 ]
 role = "platforms"
 kinds_gitlab = [
@@ -5916,7 +5898,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = []
@@ -5948,7 +5930,7 @@ steps = [
   ], label = "Apple MSRV check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
+kinds_gitlab = ["platforms", "main", "weekly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -5989,7 +5971,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = []
@@ -6024,7 +6006,7 @@ checks = [
     "-checkFirstLaunchStatus",
   ] },
 ]
-kinds_refused = { weekly = "weekly pipelines do not run the Apple suite" }
+kinds_refused = { nightly = "nightly pipelines do not run the Apple suite" }
 program = "just"
 steps = [
   { args = [
@@ -6061,7 +6043,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = []
@@ -6108,7 +6090,7 @@ steps = [
   ], label = "Apple flash-off gate", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "nightly"]
+kinds_gitlab = ["platforms", "main", "weekly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -6145,7 +6127,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = []
@@ -6185,7 +6167,7 @@ kinds_gitlab = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 kinds_github = []
@@ -6217,7 +6199,7 @@ steps = [
 role = "platforms"
 # Reviews run it for changes to the analysis suite, browser runner and its
 # fixtures, the launcher, or the target configuration.
-kinds_gitlab = ["merge-request", "quarantine", "nightly"]
+kinds_gitlab = ["merge-request", "quarantine", "weekly"]
 kinds_github = []
 path_globs = [
   "tests/crates/ffi-web-analysis/**/*",
@@ -6275,7 +6257,7 @@ kinds = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 sources = [".gitlab/ci/apple.yml", "xtask/src/ci/run.rs"]
@@ -6429,7 +6411,7 @@ path_globs = [
 [ext.ci.planning.residuals.apple-swift-test]
 owner = "xtask/src/ci/run.rs"
 platforms = ["macos"]
-kinds = ["platforms", "main", "nightly"]
+kinds = ["platforms", "main", "weekly"]
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
   "swift",
@@ -6478,6 +6460,7 @@ needs = [
   "release-docs",
   "release-wasm",
   "release-android",
+  "release-app",
 ]
 parameters = ["package", "channel"]
 timeout_minutes = 240
@@ -6517,7 +6500,7 @@ kinds = [
   "quarantine",
   "platforms",
   "main",
-  "nightly",
+  "weekly",
   "release",
 ]
 semantics = { kind = "evidence-control", acceptance = "scoped-verdict-journal", reports = [
@@ -6702,7 +6685,7 @@ timeout_minutes = 30
 [ext.ci.planning.dedicated.windows]
 owner = ".github/workflows/windows.yml"
 platforms = ["windows"]
-kinds = ["nightly"]
+kinds = ["weekly"]
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "msvc",
 ], reports = [

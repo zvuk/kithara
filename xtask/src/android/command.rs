@@ -20,7 +20,7 @@ use kithara_devtools::{
 use super::{
     device,
     device::{Request, Reverse, Screen, Selected},
-    evidence, instrumentation, native,
+    evidence, instrumentation, native, settings,
 };
 use crate::{
     BuildProfile, child,
@@ -258,6 +258,7 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
         "kithara-audio",
     ];
 
+    settings::check(root)?;
     check_ndk_toolchain(tools)?;
     let api_level = require_ext_str("android", &android.api_level, "api_level")?;
 
@@ -281,6 +282,8 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
     Ok(())
 }
 
+/// Keep static symbols until UniFFI generates Kotlin. Without them the
+/// generator can succeed with no output. Gradle strips the AAR libraries.
 pub(crate) fn run_build(
     profile: BuildProfile,
     android: &AndroidConfig,
@@ -292,6 +295,7 @@ pub(crate) fn run_build(
         .exec()
         .context("failed to read cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
+    settings::check(root)?;
     let ffi_crate = require_ext_str("android", &android.ffi_crate, "ffi_crate")?;
     let api_level = require_ext_str("android", &android.api_level, "api_level")?;
     let crate_dir = root.join("crates").join(ffi_crate);
@@ -788,6 +792,7 @@ fn run_app(
     launched
 }
 
+/// In debug mode, suspend the app until a JDWP debugger attaches.
 fn launch_app(
     prepared: &Prepared<'_>,
     profile: BuildProfile,
