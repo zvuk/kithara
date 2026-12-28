@@ -3,7 +3,7 @@ use masonry::{core::WindowEvent, dpi::PhysicalSize};
 
 use super::{
     super::pointer::Pointers,
-    App, Clock, Config, CustomKinds, MasonryRoot, MasonryState, Published, RunError, Screens,
+    App, Clock, Config, CustomKinds, MasonryRoot, MasonryState, Published, RunError, Screens, Skin,
     UiEvent, ViewState, WindowCommand,
     mount::{compile_document, frame_ctx, logical_viewport, mount, root_options},
 };
@@ -34,7 +34,7 @@ pub struct Ui<'config, Application> {
     commands: Vec<WindowCommand>,
     pub(super) view: ViewState,
     pub(super) scale: f64,
-    built_from: (String, String),
+    pub(super) built_from: (String, Skin),
 }
 
 impl<'config, Application> Ui<'config, Application>
@@ -58,23 +58,24 @@ where
         app.resized(viewport.w, viewport.h);
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
+        doc.art_backend = crate::render::ArtBackend::Vello;
         doc.custom_kinds = config
             .kinds
             .map_or_else(Default::default, CustomKinds::names);
         let clock = Clock::default();
         let view = ViewState::default();
-        let ui = compile_document(&app, &config, &doc, &view)?;
+        let built_from = (app.document().to_owned(), app.skin().clone());
+        let ui = compile_document(&built_from, &config, &doc, &view)?;
         let root = mount(
             &app,
             &config,
             &state,
-            &ui,
+            (&ui, &built_from.1),
             root_options(size, scale),
             clock,
             &view,
         )?;
         let screens = Screens::new(doc.screen_cache, ui);
-        let built_from = (app.document().to_owned(), app.skin().id().to_owned());
         Ok(Self {
             built_from,
             app,
@@ -188,19 +189,20 @@ where
             &self.app,
             &self.config,
             &self.state,
-            self.screens.shown(),
+            (self.screens.shown(), &self.built_from.1),
             root_options(self.size, self.scale),
             self.clock,
             &self.view,
         )?;
+        self.install(next)?;
+        self.restore_access_tree()
+    }
+
+    fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
+        next.handle_window_event(WindowEvent::Resize(self.size))
+            .map_err(|error| RunError::Host(error.to_string()))?;
         self.root.replace_with(next)?;
-        if self.access_tree {
-            self.set_access_tree(true)?;
-        }
-        self.root
-            .handle_window_event(WindowEvent::Resize(self.size))
-            .map(|_| ())
-            .map_err(|error| RunError::Host(error.to_string()))
+        Ok(())
     }
 
     pub(super) fn refresh(&mut self) {
@@ -210,7 +212,7 @@ where
                 self.screens.shown(),
                 reads,
                 &self.view,
-                self.app.skin(),
+                &self.built_from.1,
                 &self.config,
                 self.clock,
                 viewport,
@@ -219,13 +221,35 @@ where
     }
 
     fn remount(&mut self) -> Result<(), RunError> {
-        self.built_from = (
-            self.app.document().to_owned(),
-            self.app.skin().id().to_owned(),
-        );
-        let ui = compile_document(&self.app, &self.config, &self.doc, &self.view)?;
+        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
+        let ui = compile_document(&proposed, &self.config, &self.doc, &self.view)?;
+        let mut view = self.view.clone();
+        view.retain(ui.views().named());
+        let state = self.state.for_remount();
+        let next = mount(
+            &self.app,
+            &self.config,
+            &state,
+            (&ui, &proposed.1),
+            root_options(self.size, self.scale),
+            self.clock,
+            &view,
+        )?;
+        self.scroll_pointer(PointerInput::cancel_every());
+        self.apply_actions();
+        self.install(next)?;
         self.screens.reset(ui);
-        self.mount_shown()
+        self.built_from = proposed;
+        self.view = view;
+        self.state = state;
+        self.restore_access_tree()
+    }
+
+    fn restore_access_tree(&mut self) -> Result<(), RunError> {
+        if self.access_tree {
+            self.set_access_tree(true)?;
+        }
+        Ok(())
     }
 
     /// Turns one flag the screen keeps for itself, and shows what that changed.
@@ -241,7 +265,7 @@ where
     pub fn set(&mut self, state: &str, set: crate::module::ViewSet) -> Result<(), RunError> {
         if !self.screens.shown().views().named().contains(state) {
             return Err(UiDocError::UnknownState {
-                origin: crate::ids::SourceUri(self.app.document().to_owned()),
+                origin: crate::ids::SourceUri(self.built_from.0.clone()),
                 id: state.to_owned(),
             }
             .into());
@@ -268,7 +292,9 @@ where
     /// looks for one, not only the call after an action.
     pub(super) fn settle(&mut self) {
         let acted = self.apply_actions();
-        if self.app.document() != self.built_from.0 || self.app.skin().id() != self.built_from.1 {
+        if self.app.document() != self.built_from.0
+            || !self.app.skin().same_revision(&self.built_from.1)
+        {
             if let Err(error) = self.remount() {
                 tracing::error!(%error, "document did not follow its application");
             }
@@ -308,7 +334,7 @@ where
             .is_some_and(|at| at.offered.contains(page))
         {
             return Err(UiDocError::UnknownPage {
-                origin: crate::ids::SourceUri(self.app.document().to_owned()),
+                origin: crate::ids::SourceUri(self.built_from.0.clone()),
                 id: state.to_owned(),
                 page: page.to_owned(),
                 path: String::new(),
@@ -321,14 +347,14 @@ where
 
     fn turn(&mut self) -> Result<bool, RunError> {
         let Self {
-            app,
+            built_from,
             config,
             doc,
             screens,
             view,
             ..
         } = self;
-        if !screens.show(view, || compile_document(app, config, doc, view))? {
+        if !screens.show(view, || compile_document(built_from, config, doc, view))? {
             return Ok(false);
         }
         self.mount_shown().map(|()| true)

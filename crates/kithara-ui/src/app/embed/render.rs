@@ -26,7 +26,7 @@ where
     /// That is what makes a rounded corner a corner at all. A capture has no
     /// desktop behind it, so it stands the document on the skin's own page.
     pub fn background(&self) -> Rgba {
-        let skin = self.app.skin();
+        let skin = &self.built_from.1;
         skin.rgba(skin.layout.page_background)
     }
 
@@ -54,7 +54,7 @@ where
             .redraw()
             .map_err(|error| RunError::Host(error.to_string()))?;
         if let Some((text, pill)) = self.hovered_hint() {
-            paint_hint(&mut scene, self.app.skin(), &text, pill);
+            paint_hint(&mut scene, &self.built_from.1, &text, pill);
         }
         let shaders = self.root.shader_declarations();
         let vis = self.root.vis_declarations();
@@ -90,7 +90,7 @@ where
     pub fn hovered_hint(&self) -> Option<(String, Rect)> {
         let (text, anchor) = self.root.hovered_hint(&self.state.hinted())?;
         let viewport = logical_viewport(self.size, self.scale);
-        let pill = hint_pill(self.app.skin(), &text, anchor, viewport);
+        let pill = hint_pill(&self.built_from.1, &text, anchor, viewport);
         Some((text, pill))
     }
 

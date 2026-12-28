@@ -8,6 +8,24 @@ use crate::{
     source::{base_dir, join_rel},
 };
 
+/// A single SVG outline and its fill.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct IconDoc {
+    pub source: String,
+    pub paint: IconPaint,
+}
+
+/// Straight RGBA8 colours. A radial ramp goes from the centre to the rim.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub enum IconPaint {
+    Solid([u8; 4]),
+    Radial { inner: [u8; 4], outer: [u8; 4] },
+}
+
 /// One picture a skin carries: where the file is, and the grid it is cut on.
 ///
 /// The grid is explicit because sheets and single pictures use the same file

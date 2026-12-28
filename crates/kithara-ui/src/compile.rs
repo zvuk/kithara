@@ -1,8 +1,18 @@
 use std::collections::BTreeMap;
 
 #[cfg(feature = "render")]
-use crate::draw::{DrawBuffers, PoolStats};
+use {
+    crate::{
+        doc::artwork::{ArtLibrary, ControlArt},
+        draw::{DrawBuffers, PoolStats},
+        ids::control_route,
+        module::ControlNode,
+    },
+    kithara_platform::sync::Arc,
+};
+
 use crate::{
+    doc::resources::Resources,
     error::UiDocError,
     expand::{
         Binding, BlockSpec, Budget, ControlSite, ExpandedInclude, ExpandedNode, Expander,
@@ -15,7 +25,6 @@ use crate::{
     registry::{BuiltinEndpoints, EndpointRegistry},
     resolve::load_module_graph,
     room,
-    shader::ShaderCache,
     size::{
         BlockNode, Cell, Cells, SizeSpec, Snapshot, at_least, axis_min, combine_horizontal,
         combine_vertical, compute_size, consts::DEFAULTS, has_blocks, min_size, with_module_chrome,
@@ -55,9 +64,21 @@ pub struct CompiledUi {
     includes: Vec<IncludedModule>,
     #[cfg(feature = "render")]
     pub(crate) draw_buffers: DrawBuffers,
+    #[cfg(feature = "render")]
+    pub(crate) art: Arc<ArtLibrary>,
 }
 
 impl CompiledUi {
+    #[cfg(feature = "render")]
+    /// The admitted images and names if the path identifies one control.
+    #[must_use]
+    pub fn control_art(&self, path: &str) -> Option<&Arc<ControlArt>> {
+        match self.art.controls.get(path)?.as_slice() {
+            [Some(control)] => Some(control),
+            _ => None,
+        }
+    }
+
     /// Current allocation-reuse counters for this compiled document.
     #[cfg(feature = "render")]
     #[must_use]
@@ -98,16 +119,18 @@ impl CompiledUi {
         })
     }
 
-    #[must_use]
-    pub const fn views(&self) -> &ViewWrites {
-        &self.views
-    }
-
     delegate::delegate! {
         to self.arena {
             #[must_use]
             pub fn resolve(&self, id: InternId) -> &str;
+            #[cfg(any(feature = "iced", feature = "masonry"))]
+            pub(crate) fn route(&self, id: InternId) -> &str;
         }
+    }
+
+    #[must_use]
+    pub const fn views(&self) -> &ViewWrites {
+        &self.views
     }
 }
 
@@ -255,7 +278,7 @@ pub fn compile(
     let mut budget = Budget::new(config.limits.max_nodes);
     let mut interner = Interner::new(config.max_arena_bytes);
     let mut includes = Vec::new();
-    let mut shaders = ShaderCache::default();
+    let mut resources = Resources::default();
     let mut states = Census::default();
     let mut root = Compiler {
         resolver,
@@ -267,7 +290,7 @@ pub fn compile(
         budget: &mut budget,
         interner: &mut interner,
         includes: &mut includes,
-        shaders: &mut shaders,
+        resources: &mut resources,
         states: &mut states,
     }
     .build(&document.root, &loaded.uri)?;
@@ -278,6 +301,7 @@ pub fn compile(
     let unprompted = motion_of_layout(&root);
     let driven = unprompted.driven;
     let animates = driven || unprompted.continuous || interner.reads_clock();
+    let animates = resources.finish_art() || animates;
     let views = states.finish()?;
     let arena = interner.finish();
     Ok(CompiledUi {
@@ -293,6 +317,8 @@ pub fn compile(
         viewport: document.viewport,
         #[cfg(feature = "render")]
         draw_buffers: config.draw_buffers.clone(),
+        #[cfg(feature = "render")]
+        art: Arc::new(resources.art),
     })
 }
 
@@ -357,7 +383,7 @@ struct Compiler<'a> {
     budget: &'a mut Budget,
     states: &'a mut Census,
     interner: &'a mut Interner,
-    shaders: &'a mut ShaderCache,
+    resources: &'a mut Resources,
     skin: &'a SkinDoc,
     text: &'a TextDoc,
     config: &'a UiConfig,
@@ -483,14 +509,28 @@ impl Compiler<'_> {
         )?;
         let endpoints = self.endpoints;
         let kinds = &self.config.custom_kinds;
-        #[cfg(feature = "render")]
-        let artworks = &self.skin.artworks;
         let states = &mut *self.states;
         let mut visitor = |site: ControlSite<'_>, origin: &SourceUri| {
             validate::check_controls(site, origin, endpoints, kinds)?;
             #[cfg(feature = "render")]
-            validate::check_artworks(site, origin, artworks)?;
-            states.note_site(site, origin)
+            {
+                validate::check_artworks(site, origin, &self.skin.artworks)?;
+                let occurrence = self.resources.art.check(
+                    site,
+                    origin,
+                    self.skin,
+                    self.resolver,
+                    self.config,
+                )?;
+                if let Some(index) = occurrence
+                    && !matches!(site.control, ControlNode::Knob { .. })
+                {
+                    states.note_site(site, origin, &control_route(site.path, index))?;
+                    return Ok(Some(index));
+                }
+            }
+            states.note_site(site, origin, site.path)?;
+            Ok(None)
         };
         let document = set.def(&module_uri)?;
         validate::check_module_bindings(document, &module_uri, self.endpoints)?;
@@ -499,7 +539,7 @@ impl Compiler<'_> {
             self.budget,
             self.interner,
             self.endpoints,
-            self.shaders,
+            &mut self.resources.shaders,
             self.text,
             &mut visitor,
         )

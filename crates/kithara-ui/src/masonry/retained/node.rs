@@ -2,7 +2,7 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role, Toggled},
+    accesskit::{Node as AccessNode, Role},
     core::{
         AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
         LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
@@ -18,7 +18,7 @@ use tracing::{Span, trace_span};
 use super::{
     Repaint,
     custom::HostAction,
-    leaf::Leaf,
+    leaf::{self, Leaf},
     mount::{NodeLayout, local_point},
     picker::{HostedEngine, local_ime_area, sync_ime_area},
     spot::Spot,
@@ -42,7 +42,7 @@ use crate::{
         widgets::draw_rect,
     },
     module::HitRegion,
-    render::{ReadValue, document::Ctx},
+    render::{ArtFrame, document::Ctx},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,6 +132,15 @@ impl Node {
             lit: None,
             spot: None,
             transform: Transform::IDENTITY,
+        }
+    }
+
+    delegate::delegate! {
+        to self.layout {
+            pub(crate) fn artwork(&self) -> Option<&ArtFrame>;
+            #[expr($.and_then(Leaf::text_size))]
+            #[call(leaf)]
+            pub(crate) fn text_size(&mut self) -> Option<Size>;
         }
     }
 
@@ -235,8 +244,11 @@ impl Node {
             ctx.request_anim_frame();
             ctx.request_render();
         }
-        if matches!(event, PointerEvent::Down(_)) && hit.over() {
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
             ctx.request_focus();
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
         }
         let captured = outcome.is_captured();
         match outcome.ownership() {
@@ -282,6 +294,9 @@ impl Node {
             ctx.submit_action::<HostAction>(action);
         }
         if captured {
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
             ctx.set_handled();
         }
         captured
@@ -446,15 +461,6 @@ impl Node {
         outcome != Outcome::IGNORED
     }
 
-    /// Shows the value an engine just published for this node's control, without
-    /// waiting for the rebuild that follows the gesture.
-    pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
-        if let Some(detent) = &mut self.detent {
-            detent.show(value);
-        }
-        self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
-    }
-
     fn step_surface(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.detent
             .as_mut()
@@ -467,29 +473,6 @@ impl Node {
         this.widget.layout.scroll(key, &hit)
     }
 
-    pub(crate) fn text_size(&mut self) -> Option<Size> {
-        self.layout.leaf().and_then(Leaf::text_size)
-    }
-
-    pub(crate) fn tint_background(&mut self, color: Rgba, on: bool) -> bool {
-        if let Some(faces) = &mut self.lit {
-            faces.lit.background = Some(color);
-        }
-        self.light(on)
-    }
-
-    pub(crate) fn tint_text(
-        &mut self,
-        role: crate::skin::ColorRole,
-        color: Rgba,
-        on: bool,
-        active_uses_base: bool,
-    ) -> bool {
-        self.layout
-            .leaf()
-            .is_some_and(|leaf| leaf.tint_text(role, color, on, active_uses_base))
-    }
-
     fn unavailable(&self) -> bool {
         self.availability.as_ref().is_some_and(|s| s.is_hidden())
     }
@@ -500,9 +483,16 @@ pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> boo
     if node.decorative || !node.transform.is_invertible() {
         return false;
     }
-    let Some(at) = local_hit(ctx, pos).at() else {
+    let hit = local_hit(ctx, pos);
+    let Some(at) = hit.at() else {
         return false;
     };
+    if node
+        .artwork()
+        .is_some_and(|frame| frame.index_at(hit.area(), at).is_none())
+    {
+        return false;
+    }
     for (region, frame) in &node.masks {
         let local = if frame.get() == node.transform {
             at
@@ -533,7 +523,9 @@ impl Widget for Node {
     type Action = HostAction;
 
     fn accepts_focus(&self) -> bool {
-        self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
+        self.artwork()
+            .is_none_or(|frame| frame.control.presses.keys)
+            && (self.layout.accepts_input() || self.engine.is_some() || self.declares_entry())
     }
 
     /// A leaf with a picture or hover hint opts in even when the engine
@@ -560,31 +552,22 @@ impl Widget for Node {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut AccessNode,
     ) {
         if self.unavailable() {
             return;
         }
-        if let NodeLayout::Leaf(leaf) = &self.layout {
-            leaf.describe(node);
-        }
-        if let Some(button) = &self.button {
-            node.set_role(Role::Button);
-            node.set_label(button.name.as_str());
-            if let Some(pressed) = button.pressed {
-                node.set_toggled(Toggled::from(pressed));
-            }
-        }
+        leaf::describe(
+            node,
+            &self.layout,
+            self.button.as_ref(),
+            self.hint.as_deref(),
+            ctx.is_focus_target(),
+        );
         if let Some(value) = self.accessible_value() {
             node.set_value(value);
-        }
-        if let Some(hint) = &self.hint {
-            if node.role() == Role::Slider && node.label().is_none() {
-                node.set_label(hint.as_str());
-            }
-            node.set_tooltip(hint.as_str());
         }
         if let Some(focused) = self.engine.as_ref().and_then(|engine| engine.focused()) {
             node.set_active_descendant(focused.into());
@@ -592,6 +575,9 @@ impl Widget for Node {
     }
 
     fn accessibility_role(&self) -> Role {
+        if self.artwork().is_some() {
+            return Role::Button;
+        }
         if self.accessible_value().is_some() {
             Role::ComboBox
         } else {
@@ -753,17 +739,19 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
-        if matches!(event, TextEvent::WindowFocusChange(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.resign_focus();
-            ctx.request_render();
+        if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.layout.clear_control_focus();
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.resign_focus();
+                ctx.request_render();
+            }
         }
         if let TextEvent::Keyboard(event) = event {
-            self.route_text_input(
-                ctx,
-                Input::ModifiersChanged(portable_modifiers(event.modifiers)),
-            );
+            if event.repeat && self.artwork().is_some() {
+                return;
+            }
+            let modifiers = portable_modifiers(event.modifiers);
+            self.route_text_input(ctx, Input::ModifiersChanged(modifiers));
         }
         if let Some(input) = portable_text_input(event) {
             self.route_text_input(ctx, input);
@@ -841,15 +829,14 @@ impl Widget for Node {
         {
             ctx.request_render();
         }
-        if matches!(event, Update::FocusChanged(false))
-            && let Some(engine) = &self.engine
-        {
-            engine.clear_focus();
-        }
-        if matches!(event, Update::FocusChanged(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.request_render();
+        if matches!(event, Update::FocusChanged(false)) {
+            self.layout.clear_control_focus();
+            if let Some(engine) = &self.engine {
+                engine.clear_focus();
+            }
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.request_render();
+            }
         }
     }
 }

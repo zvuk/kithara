@@ -111,14 +111,19 @@ A skin supplies caller-owned Lottie JSON through its ordinary resolver:
  artworks: {"caller": "art/picture.json"})
 ```
 
-`parse_skin_over`/`load_skin` retain the declaring origin through inheritance and
-overlays. `Skin::resolve_with_font_policy` loads and admits each declared artwork
-once; cloned skins share it. With `render` enabled, `compile` checks required
-`Lottie.artwork` and present `active_artwork` names after parameter substitution,
-returning `UiDocError::UnknownArtwork` with the declaring document and control
-path. An absent optional active artwork remains absent, and direct optional
-`Skin::artwork` lookup retains its `Option` contract. The resolved resource is
-replayed by both hosts without source reads or JSON parsing during frames.
+Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
+decoded sheets and animations. `Skin::artwork` returns an `Option`.
+With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
+
+Use `Skin::resolve_for_layout` to validate the first layout and skin together.
+It reports the control path, state and backend for invalid control images.
+Standalone `Skin::resolve` checks all declarations without layout context.
+
+Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
+returns `Unsupported` before mount for incompatible images.
+Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
+Priority is disabled, pressed, active, normal. `Segmented` writes keys
+for images and indices for strings.
 
 The Iced drawing adapter preserves linear interpolation, coincident stops and
 premultiplied opacity with native vertex-colour meshes. Geometry is prepared

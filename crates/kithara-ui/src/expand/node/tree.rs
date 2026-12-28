@@ -114,6 +114,7 @@ pub enum ExpandedNode {
         content: Box<Self>,
     },
     Pressable {
+        art: Option<usize>,
         path: InternId,
         press: Binding,
         secondary: Option<Binding>,
@@ -151,6 +152,7 @@ pub enum ExpandedNode {
         children: Vec<Self>,
     },
     Control {
+        art: Option<usize>,
         path: InternId,
         id: InternId,
         spec: ControlSpec,
@@ -679,6 +681,8 @@ pub struct SurfaceSpec {
 pub(crate) struct ControlSite<'a> {
     pub(crate) control: &'a ControlNode,
     #[cfg(feature = "render")]
+    pub(crate) art: Option<&'a crate::render::ControlArt>,
+    #[cfg(feature = "render")]
     pub(crate) artworks: [Option<&'a str>; 2],
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
@@ -701,9 +705,20 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
+    }
+
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
+            #[cfg(feature = "render")]
+            art: None,
             #[cfg(feature = "render")]
             artworks: [None, None],
             path,
@@ -742,7 +757,7 @@ pub(crate) struct SlotWrites<'a> {
 }
 
 pub(crate) type ControlVisitor<'v> =
-    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<(), UiDocError> + 'v;
+    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<Option<usize>, UiDocError> + 'v;
 
 pub(crate) struct Budget {
     max: usize,

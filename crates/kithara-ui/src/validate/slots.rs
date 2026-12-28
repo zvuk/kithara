@@ -58,6 +58,11 @@ impl<'a> WriteSlot<'a> {
 }
 
 pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind)> {
+    if let ControlNode::Segmented { segments, .. } = control
+        && !segments.is_empty()
+    {
+        return Some((Gesture::Text, ValueKind::Text));
+    }
     match_inert!(
         control => None,
         ControlNode::Bpm { .. }
