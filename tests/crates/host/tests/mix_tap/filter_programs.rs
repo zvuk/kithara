@@ -3,6 +3,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use kithara::{
     assets::AssetStore,
     command::When,
+    dsp::param::{SmoothedParam64, SmootherConfig},
     effects::filter::{FilterEffect, FilterKnob, FilterSettings},
     host::Tap,
     play::{
@@ -201,17 +202,50 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
     assert_eq!(harness.host().position(), start + 7168);
     assert_eq!(harness.deck_snapshot().filter.knob(), 0.0);
 
+    let takeover_knob = s_curve(manual, curve, 512, -0.2, -0.8);
+    assert_ne!(takeover_knob, s_curve(manual - 1, curve, 512, -0.2, -0.8));
+    assert_ne!(takeover_knob, -0.2);
+    let mut manual_glide: Option<SmoothedParam64> = None;
     let mut expected = Vec::with_capacity(take.len());
     for offset in 0_u64..7168 {
         let at = start + offset;
-        for (frame, position) in [(turn, -0.5), (manual, 0.25), (center, 0.0)] {
-            if at == frame {
-                reference.configure(knob(position));
-            }
+        if at == turn {
+            reference.configure(knob(-0.5));
         }
-        let program = (curve..manual)
-            .contains(&at)
-            .then(|| s_curve(at, curve, 512, -0.2, -0.8));
+        if at == manual {
+            let mut glide = SmoothedParam64::new(
+                takeover_knob,
+                (0.25 - takeover_knob).abs(),
+                SmootherConfig::default(),
+                actual_rate,
+            );
+            glide.set_value(0.25);
+            manual_glide = Some(glide);
+        }
+        if at == center {
+            let from = manual_glide
+                .take()
+                .map_or_else(|| reference.knob(), |glide| glide.current_value());
+            let mut glide =
+                SmoothedParam64::new(from, from.abs(), SmootherConfig::default(), actual_rate);
+            glide.set_value(0.0);
+            manual_glide = Some(glide);
+        }
+        let program = if let Some(glide) = &mut manual_glide {
+            if !glide.has_settled() {
+                glide.next_smoothed();
+                glide.settle();
+            }
+            let value = glide.current_value();
+            if glide.has_settled() {
+                manual_glide = None;
+            }
+            Some(value)
+        } else {
+            (curve..manual)
+                .contains(&at)
+                .then(|| s_curve(at, curve, 512, -0.2, -0.8))
+        };
         expected.extend(tick(&mut reference, 0.5, program));
     }
     assert_ne!(

@@ -1,13 +1,29 @@
-use kithara_command::Target;
-use kithara_render::{
-    PcmPacket,
-    bridge::{ParameterKnot, SlotGainProgram},
-    mock::{PacketRing, chunk, pcm_samples},
-    rt::StreamShape,
-};
+use std::num::NonZeroU32;
 
-use super::*;
-use crate::{CrossfadeLength::Seconds, CurveShape};
+use kithara_command::{
+    Batch, ChannelConfig, Inbox, Outcome, Port, Rejection, Sender, Target, When, channel,
+};
+use kithara_dsp::param::{SmoothedParam64, SmootherConfig};
+use kithara_platform::time::Duration;
+use kithara_render::{
+    CrossfadeSettings, DispatcherProtocol, LaneProtocol, PcmPacket,
+    bridge::{
+        DeckPart, DeckRefusal, Fade, FadeDir, ParameterKnot, ProgramVerdict, SlotGainProgram,
+    },
+    mock::{PacketRing, chunk, pcm_samples},
+    rt::{DeckMixerConfig, StreamShape},
+};
+use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionFrame};
+use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
+
+use super::{
+    A, B, Outbox, Track, TrackCommand, TrackReceipt, TrackStatus, frame, mock, pools,
+    prepared_track, seated, with_mixer,
+};
+use crate::{
+    CrossfadeLength::Seconds, CurveShape, DeckMixSettings, PlayError, Player, ResourceLoad,
+};
 
 /// Allocation cases exclude the test flight recorder, which allocates per probe.
 #[global_allocator]
@@ -577,4 +593,267 @@ fn muted_complete_output_stays_muted_in_the_evicted_consumer_tail() {
     assert_eq!(&left[5..], &[-0.125; 11]);
     assert_eq!(right, left);
     assert_eq!(mixer.ends.snapshot.read().metrics.underruns(), 0);
+}
+
+fn with_mixer_lead<R>(
+    mixer: &mut mock::MixerRig,
+    dispatcher: &mut Sender<DispatcherProtocol<ResourceLoad>>,
+    now: SessionFrame,
+    deck_delivery: FrameCount,
+    run: impl FnOnce(&mut Outbox<'_>) -> R,
+) -> R {
+    let output = mock::output(None).get();
+    let deck = mixer.ends.snapshot.read();
+    let mut scope = mixer.ring.scope(mixer.scope).expect("live mixer scope");
+    let planned_tempo = mock::planned_tempo();
+    let mut out = Outbox::new(&mut scope, dispatcher).in_pass(crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now,
+        delivery: deck_delivery,
+        deck_delivery,
+        output: &output,
+        deck,
+        planned_tempo: &planned_tempo,
+    });
+    run(&mut out)
+}
+
+#[kithara::test]
+fn manual_slot_gain_enforces_deck_delivery_lead_without_revoking_program() {
+    let PreparedOutputs {
+        mut mixer,
+        mut dispatcher,
+        mut tracks,
+        _lanes,
+        ..
+    } = prepared_outputs();
+    let lead = FrameCount::new(16);
+    let program = SlotGainProgram::new(vec![
+        knot(ORIGIN + 20, 1.0, CurveShape::LINEAR),
+        knot(ORIGIN + 52, 0.0, CurveShape::HOLD),
+    ])
+    .expect("linear gain program");
+    let prog_seq = with_mixer_lead(
+        &mut mixer,
+        &mut dispatcher,
+        frame(ORIGIN + 2),
+        lead,
+        |out| tracks[0].apply(TrackCommand::GainProgram(program), out),
+    )
+    .expect("reachable program")
+    .expect("scheduled program");
+    let (mut left, mut right) = ([0.0; 22], [0.0; 22]);
+    mixer
+        .block_frames(frame(ORIGIN + 2), [&mut left, &mut right])
+        .expect("advance into running program");
+    assert_eq!(left, right);
+    assert_eq!(
+        mixer.ends.snapshot.read().slots[0].output.program(),
+        Some(prog_seq)
+    );
+    let too_early = SlotGainProgram::manual(frame(ORIGIN + 39), 0.75).expect("bounded manual gain");
+    let refused = with_mixer_lead(
+        &mut mixer,
+        &mut dispatcher,
+        frame(ORIGIN + 24),
+        lead,
+        |out| tracks[0].apply(TrackCommand::GainProgram(too_early), out),
+    );
+    assert!(matches!(refused, Err(PlayError::Late)));
+    assert!(mixer.ring.receipt().is_none());
+    assert_eq!(
+        mixer.ends.snapshot.read().slots[0].output.program(),
+        Some(prog_seq)
+    );
+    let reachable = SlotGainProgram::manual(frame(ORIGIN + 40), 0.75).expect("bounded manual gain");
+    let owner = with_mixer_lead(
+        &mut mixer,
+        &mut dispatcher,
+        frame(ORIGIN + 24),
+        lead,
+        |out| tracks[0].apply(TrackCommand::GainProgram(reachable), out),
+    )
+    .expect("manual write at deck_earliest")
+    .expect("scheduled manual write");
+    let (mut left, mut right) = ([0.0; 20], [0.0; 20]);
+    mixer
+        .block_frames(frame(ORIGIN + 24), [&mut left, &mut right])
+        .expect("render through takeover");
+    assert_eq!(left, right);
+    for (offset, &sample) in left.iter().take(16).enumerate() {
+        let elapsed = (4 + offset).to_f64().expect("small offset");
+        let gain = (1.0 - elapsed / 32.0).to_f32().expect("bounded gain");
+        assert_eq!(sample.to_bits(), (0.5 * gain - 0.25).to_bits());
+    }
+    let mut reference =
+        SmoothedParam64::new(0.375, 0.375, SmootherConfig::default(), mock::SAMPLE_RATE);
+    reference.set_value(0.75);
+    for &sample in &left[16..] {
+        reference.next_smoothed();
+        reference.settle();
+        let gain = reference.current_value().to_f32().expect("bounded gain");
+        assert_eq!(sample.to_bits(), (0.5 * gain - 0.25).to_bits());
+    }
+    let mut saw_superseded = false;
+    let mut saw_owner = false;
+    while let Some(reply) = mixer.ring.receipt() {
+        let kithara_command::ScopedReceipt::Scope(_, receipt) = reply else {
+            panic!("deck receipt");
+        };
+        let seq = receipt.seq();
+        let (outcome, mut batch) = receipt.into();
+        if seq == prog_seq {
+            assert!(matches!(outcome, Outcome::Applied { at, .. } if at == frame(ORIGIN + 20)));
+            assert!(matches!(
+                batch.commands.as_slice(),
+                [DeckPart::GainProgram { program, .. }]
+                    if program.verdict() == ProgramVerdict::Superseded
+            ));
+            saw_superseded = true;
+        } else if seq == owner {
+            assert!(matches!(outcome, Outcome::Applied { at, .. } if at == frame(ORIGIN + 40)));
+            saw_owner = true;
+        }
+        for track in &mut tracks {
+            with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 44), |out| {
+                track.settle(
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome: &outcome,
+                        batch: &mut batch,
+                    },
+                    out,
+                )
+            });
+        }
+    }
+    assert!(saw_superseded);
+    assert!(saw_owner);
+    let output = tracks[0].snapshot().output;
+    assert_eq!(output.authority(), Some(owner));
+    assert_eq!(output.program(), None);
+}
+
+#[kithara::test]
+fn delayed_superseded_gain_receipt_keeps_manual_owner_on_track() {
+    let PreparedOutputs {
+        mut mixer,
+        mut dispatcher,
+        mut tracks,
+        _lanes,
+        ..
+    } = prepared_outputs();
+    let parts = [A, B]
+        .into_iter()
+        .zip([21, 45])
+        .map(|(slot, end)| {
+            let observed = mixer.ends.snapshot.read().slots[slot.index()];
+            let target = if slot == A { 0.0 } else { 0.5 };
+            let program = SlotGainProgram::new(vec![
+                knot(ORIGIN + 5, 1.0, CurveShape::LINEAR),
+                knot(ORIGIN + end, target, CurveShape::HOLD),
+            ])
+            .expect("bounded batch program");
+            DeckPart::GainProgram {
+                slot,
+                binding: observed.binding.expect("prepared attachment"),
+                authority: observed.output.authority(),
+                program,
+            }
+        })
+        .collect();
+    let old_seq = mixer
+        .ring
+        .scope(mixer.scope)
+        .expect("deck scope")
+        .send(
+            When::At(frame(ORIGIN + 5)),
+            Batch {
+                commands: parts,
+                basis: Vec::new(),
+            },
+        )
+        .expect("shared two-slot gain batch");
+    let (mut left, mut right) = ([0.0; 8], [0.0; 8]);
+    mixer
+        .block_frames(frame(ORIGIN + 2), [&mut left, &mut right])
+        .expect("enter shared batch");
+    let manual = SlotGainProgram::manual(frame(ORIGIN + 13), 0.75).expect("bounded manual gain");
+    let owner = with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 10), |out| {
+        tracks[0].apply(TrackCommand::GainProgram(manual), out)
+    })
+    .expect("reachable manual takeover")
+    .expect("scheduled manual write");
+    let (mut left, mut right) = ([0.0; 10], [0.0; 10]);
+    mixer
+        .block_frames(frame(ORIGIN + 10), [&mut left, &mut right])
+        .expect("apply manual takeover while slot B keeps batch open");
+    let reply = mixer.ring.receipt().expect("owner receipt arrives first");
+    assert!(mixer.ring.receipt().is_none());
+    let kithara_command::ScopedReceipt::Scope(_, receipt) = reply else {
+        panic!("deck receipt");
+    };
+    assert_eq!(receipt.seq(), owner);
+    let (outcome, mut batch) = receipt.into();
+    assert!(matches!(outcome, Outcome::Applied { at, .. } if at == frame(ORIGIN + 13)));
+    for track in &mut tracks {
+        with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 20), |out| {
+            track.settle(
+                TrackReceipt::Deck {
+                    seq: owner,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            )
+        });
+    }
+    assert_eq!(tracks[0].snapshot().output.authority(), Some(owner));
+    assert_eq!(tracks[0].snapshot().output.program(), None);
+    let (mut left, mut right) = ([0.0; 30], [0.0; 30]);
+    mixer
+        .block_frames(frame(ORIGIN + 20), [&mut left, &mut right])
+        .expect("complete slot B and emit delayed batch receipt");
+    let delayed = mixer.ring.receipt().expect("delayed batch receipt");
+    assert!(mixer.ring.receipt().is_none());
+    let kithara_command::ScopedReceipt::Scope(_, receipt) = delayed else {
+        panic!("deck receipt");
+    };
+    assert_eq!(receipt.seq(), old_seq);
+    let (outcome, mut batch) = receipt.into();
+    assert!(matches!(outcome, Outcome::Applied { at, .. } if at == frame(ORIGIN + 5)));
+    let verdicts: Vec<_> = batch
+        .commands
+        .iter()
+        .filter_map(|part| match part {
+            DeckPart::GainProgram { slot, program, .. } => Some((*slot, program.verdict())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            (A, ProgramVerdict::Superseded),
+            (B, ProgramVerdict::Completed),
+        ]
+    );
+    for track in &mut tracks {
+        with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 50), |out| {
+            track.settle(
+                TrackReceipt::Deck {
+                    seq: old_seq,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            )
+        });
+    }
+    let first = tracks[0].snapshot().output;
+    assert_eq!(first.authority(), Some(owner));
+    assert_eq!(first.program(), None);
+    let second = mixer.ends.snapshot.read().slots[B.index()].output;
+    assert_eq!(second.program(), Some(old_seq));
+    assert_eq!(second.gain(), 0.5);
 }
