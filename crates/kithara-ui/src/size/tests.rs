@@ -2,7 +2,11 @@ use std::collections::BTreeMap;
 
 use kithara_test_utils::kithara;
 
-use super::spec::{consts::DEFAULTS, *};
+use super::spec::{
+    Bounds, Cell, Cells, Dim, SizeSpec, Snapshot, compiled_node_size_with_hidden, compute_size,
+    consts::DEFAULTS, control_size, effective_size, grow, has_blocks, min_size, rooms,
+    with_module_chrome,
+};
 use crate::{
     builtin,
     compile::{CompiledNode, SplitCell},
@@ -334,6 +338,7 @@ fn a_shrinking_text_role_is_one_line_tall() {
     let text = |style| {
         control_size(
             &ControlSpec::Text {
+                hide_when_active: false,
                 elide: None,
                 style,
                 label: None,

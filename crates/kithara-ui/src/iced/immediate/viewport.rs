@@ -7,27 +7,39 @@ use iced::{
         graphics::geometry::Renderer as _,
         layout::{Layout, Limits, Node},
         mouse,
-        mouse::Interaction,
+        mouse::{Cursor, Interaction},
         overlay, renderer,
         widget::{
             Id, Operation, Tree,
             tree::{State, Tag},
         },
     },
+    time::Instant,
+    touch::Event as TouchEvent,
     widget::canvas::Frame,
+    window::Event as WindowEvent,
 };
 
 use crate::{
     backends::{finish, replay_ordered},
-    draw::{DrawListBuilder, Rect},
+    draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    interact::{CursorShape, Hit, Input, Outcome, PointerOwnership, iced as iced_interact},
-    render::{Published, Skin},
+    iced::tree::absorb_shell,
+    interact::{
+        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
+        iced as iced_interact,
+    },
+    render::{ControlAction, Published, ScrollSnap, Skin},
+    skin::ScrollSkin,
 };
 
 /// The window a viewport keeps between frames, and whether the last press
 /// landed inside it. Keys reach a rack only after such a press.
 struct Held {
+    skin_id: String,
+    scroll: ScrollSkin,
+    retired: Option<Published>,
+    last_frame: Option<Instant>,
     focused: bool,
     window: Window,
 }
@@ -38,6 +50,7 @@ struct Held {
 /// state for a scrollbar. This viewport shares the common window with Masonry,
 /// keeping wheel distance and scrollbar math identical.
 pub(crate) struct Viewport<'a> {
+    snap: Option<(&'a str, ScrollSnap)>,
     skin: &'a Skin,
     child: Element<'a, Published>,
     height: Length,
@@ -52,10 +65,39 @@ impl<'a> Viewport<'a> {
         skin: &'a Skin,
     ) -> Self {
         Self {
+            snap: None,
             skin,
             child,
             height,
             width,
+        }
+    }
+
+    pub(crate) fn bind(mut self, path: &'a str, binding: Option<&ScrollSnap>) -> Self {
+        self.snap = binding.map(|snap| (path, snap.clone()));
+        self
+    }
+
+    fn reconcile(&self, held: &mut Held) {
+        if held.skin_id != self.skin.id() || held.scroll != self.skin.scroll {
+            self.skin.id().clone_into(&mut held.skin_id);
+            held.scroll = self.skin.scroll;
+            held.focused = false;
+            held.window.let_go();
+            if let Some(id) = held.window.contact() {
+                let cancel = PointerInput {
+                    id,
+                    ..PointerInput::cancel_every()
+                };
+                held.retired = held.window.snap_input(Input::Pointer(cancel), None).value();
+            }
+        }
+        let (path, binding) = self
+            .snap
+            .as_ref()
+            .map_or(("", None), |(path, binding)| (*path, Some(binding)));
+        if let (_, Some(event)) = held.window.bind(path, binding) {
+            held.retired = Some(event);
         }
     }
 }
@@ -67,6 +109,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(std::slice::from_ref(&self.child));
+        self.reconcile(tree.state.downcast_mut::<Held>());
     }
 
     fn draw(
@@ -76,7 +119,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         theme: &Theme,
         style: &renderer::Style,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        cursor: Cursor,
         _viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
@@ -126,21 +169,32 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     /// nothing to scroll.
     fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
         let size = limits.resolve(self.width, self.height, limits.max());
-        let inner = Limits::with_compression(
-            Size::ZERO,
-            Size::new(size.width, f32::INFINITY),
-            Size::new(false, true),
-        );
+        let window = &tree.state.downcast_ref::<Held>().window;
+        if window.empty() {
+            return Node::new(size);
+        }
+        let horizontal = window.horizontal();
+        let limit = if horizontal {
+            Size::new(f32::INFINITY, size.height)
+        } else {
+            Size::new(size.width, f32::INFINITY)
+        };
+        let inner = Limits::with_compression(Size::ZERO, limit, Size::new(horizontal, !horizontal));
         let mut child = self
             .child
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, &inner);
-        let offset = tree
-            .state
-            .downcast_mut::<Held>()
-            .window
-            .measured(child.size().height, size.height);
-        child.move_to_mut(Point::new(0.0, -offset));
+        let at = tree.state.downcast_mut::<Held>().window.placement(
+            Pt {
+                x: child.size().width,
+                y: child.size().height,
+            },
+            Pt {
+                x: size.width,
+                y: size.height,
+            },
+        );
+        child.move_to_mut(Point::new(at.x, at.y));
         Node::with_children(size, vec![child])
     }
 
@@ -148,7 +202,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         &self,
         tree: &Tree,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        cursor: Cursor,
         _viewport: &Rectangle,
         renderer: &Renderer,
     ) -> Interaction {
@@ -200,6 +254,9 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        if tree.state.downcast_ref::<Held>().window.empty() {
+            return None;
+        }
         overlay::from_children(
             std::slice::from_mut(&mut self.child),
             tree,
@@ -215,10 +272,16 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     }
 
     fn state(&self) -> State {
-        State::new(Held {
+        let mut held = Held {
+            skin_id: self.skin.id().to_owned(),
+            scroll: self.skin.scroll,
+            retired: None,
             focused: false,
+            last_frame: None,
             window: Window::new(),
-        })
+        };
+        self.reconcile(&mut held);
+        State::new(held)
     }
 
     fn tag(&self) -> Tag {
@@ -233,7 +296,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        cursor: Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
@@ -242,48 +305,137 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let bounds = layout.bounds();
         let bar = Bar::new(self.skin);
         let held = tree.state.downcast_mut::<Held>();
-        if matches!(
-            event,
-            Event::Window(iced::window::Event::RedrawRequested(_))
-        ) && held.window.animating(bar)
-        {
-            shell.request_redraw();
-        }
+        held.observe(event, bar, shell);
         let input = iced_interact::input_at(event, cursor);
+        let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
+            return;
+        };
         let hit = iced_interact::hit(bounds, cursor);
         let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
-        let within = if taken || (starts_gesture(event) && bar.covers(&hit)) {
-            mouse::Cursor::Unavailable
-        } else if starts_gesture(event) {
-            clipped(cursor, bounds)
-        } else {
-            cursor
-        };
+        let within =
+            if taken || (!held.window.snapping() && starts_gesture(event) && bar.covers(&hit)) {
+                Cursor::Unavailable
+            } else if starts_gesture(event) {
+                clipped(cursor, bounds)
+            } else {
+                cursor
+            };
         let Some(child) = layout.children().next() else {
             return;
         };
         let shown = bounds.intersection(viewport);
-        self.child.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            child,
-            within,
-            renderer,
-            clipboard,
-            shell,
-            &shown.unwrap_or_default(),
-        );
+        let mut deliver = |event: &Event, shell: &mut Shell<'_, Published>| {
+            self.child.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child,
+                within,
+                renderer,
+                clipboard,
+                shell,
+                &shown.unwrap_or_default(),
+            );
+        };
+        if let Some(Input::Pointer(pointer)) = input
+            && pointer.presses_primary()
+            && self
+                .snap
+                .as_ref()
+                .is_some_and(|(_, snap)| !snap.slots.is_empty())
+        {
+            held.press_child(pointer, event, bounds, shell, deliver);
+        } else {
+            deliver(event, shell);
+        }
         if let Some(input) = input
             && shown.is_some()
             && !shell.is_event_captured()
         {
-            let held = tree.state.downcast_mut::<Held>();
-            settle(held.unclaimed(input, &hit, bar), shell);
+            held.after_child(input, &hit, bar, bounds, shell);
         }
     }
 }
 
 impl Held {
+    fn admit(
+        &mut self,
+        event: &Event,
+        input: Option<Input<'_>>,
+        cursor: Cursor,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Published>,
+    ) -> Option<Cursor> {
+        let cursor = match (event, input) {
+            (Event::Touch(_), Some(Input::Pointer(pointer))) if self.window.snapping() => {
+                pointer.at.map_or(Cursor::Unavailable, |at| {
+                    Cursor::Available(Point::new(at.x, at.y))
+                })
+            }
+            _ => cursor,
+        };
+        if let Some(Input::Pointer(pointer)) = input
+            && self.window.snapping()
+            && self.capture(pointer, bounds, cursor, shell)
+        {
+            return None;
+        }
+        Some(cursor)
+    }
+
+    fn after_child(
+        &mut self,
+        input: Input<'_>,
+        hit: &Hit,
+        bar: Bar,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Published>,
+    ) {
+        if self.window.snapping() {
+            let reaches = match input {
+                Input::KeyPressed { .. } => self.focused,
+                Input::Pointer(p) => p.presses_primary() && hit.over(),
+                Input::Wheel(_) => hit.over(),
+                _ => false,
+            };
+            if reaches {
+                self.snap(input, bounds, None, shell);
+            }
+        } else {
+            settle(self.unclaimed(input, hit, bar), shell);
+        }
+    }
+
+    fn capture(
+        &mut self,
+        pointer: PointerInput,
+        bounds: Rectangle,
+        cursor: Cursor,
+        shell: &mut Shell<'_, Published>,
+    ) -> bool {
+        if pointer.presses_primary() {
+            self.focused = cursor.is_over(bounds);
+            return !self.focused;
+        }
+        if self.window.has_contact(pointer.id) {
+            self.snap(Input::Pointer(pointer), bounds, None, shell);
+            return !matches!(
+                pointer.phase,
+                PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
+            );
+        }
+        if pointer.id == PointerInput::cancel_every().id
+            && let Some(id) = self.window.contact()
+        {
+            self.snap(
+                Input::Pointer(PointerInput { id, ..pointer }),
+                bounds,
+                None,
+                shell,
+            );
+        }
+        false
+    }
+
     /// Offers the window what it hears before its child. A primary press gives
     /// it the keys or takes them away.
     fn first(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
@@ -294,6 +446,127 @@ impl Held {
             self.focused = hit.over();
         }
         self.window.pointer(input, hit, bar)
+    }
+
+    fn frame(&mut self, now: Instant, inclusive: bool, shell: &mut Shell<'_, Published>) {
+        let last = self.last_frame.unwrap_or(now);
+        self.last_frame = Some(now.max(last));
+        if let Some(event) = self
+            .window
+            .advance(now.saturating_duration_since(last), inclusive)
+        {
+            shell.publish(event);
+            shell.invalidate_layout();
+        }
+        if self.window.needs_tick() {
+            shell.request_redraw();
+        }
+    }
+
+    fn observe(&mut self, event: &Event, bar: Bar, shell: &mut Shell<'_, Published>) {
+        if let Some(event) = self.retired.take() {
+            shell.publish(event);
+        }
+        if let Event::Window(WindowEvent::RedrawRequested(now)) = event {
+            if self.window.snapping() {
+                self.frame(*now, true, shell);
+            } else if self.window.animating(bar) {
+                shell.request_redraw();
+            }
+        }
+    }
+
+    fn press_child(
+        &mut self,
+        pointer: PointerInput,
+        event: &Event,
+        bounds: Rectangle,
+        shell: &mut Shell<'_, Published>,
+        mut deliver: impl FnMut(&Event, &mut Shell<'_, Published>),
+    ) {
+        let mut messages = Vec::new();
+        let mut local = Shell::new(&mut messages);
+        deliver(event, &mut local);
+        absorb_shell(shell, &local);
+        for message in messages {
+            if let Published::Gesture {
+                path,
+                action: ControlAction::Activate,
+            } = &message
+                && let Some(anchor) = self.window.slot(|slot| slot == path)
+            {
+                if let Event::Touch(TouchEvent::FingerPressed { id, position }) = event {
+                    let cancel = Event::Touch(TouchEvent::FingerLost {
+                        id: *id,
+                        position: *position,
+                    });
+                    deliver(&cancel, &mut Shell::new(&mut Vec::new()));
+                }
+                self.snap(Input::Pointer(pointer), bounds, Some(anchor), shell);
+            } else {
+                shell.publish(message);
+            }
+        }
+    }
+
+    fn snap(
+        &mut self,
+        input: Input<'_>,
+        bounds: Rectangle,
+        slot: Option<String>,
+        shell: &mut Shell<'_, Published>,
+    ) {
+        self.snap_at(input, bounds, slot, Instant::now(), shell);
+    }
+
+    fn snap_at(
+        &mut self,
+        input: Input<'_>,
+        bounds: Rectangle,
+        slot: Option<String>,
+        now: Instant,
+        shell: &mut Shell<'_, Published>,
+    ) {
+        let input = match input {
+            Input::Pointer(mut pointer) => {
+                if let Some(at) = &mut pointer.at {
+                    at.x -= bounds.x;
+                    at.y -= bounds.y;
+                }
+                Input::Pointer(pointer)
+            }
+            other => other,
+        };
+        let down = matches!(input, Input::Pointer(p) if p.presses_primary() && self.window.contact().is_none());
+        let phase = match input {
+            Input::Pointer(p) if self.window.has_contact(p.id) => Some(p.phase),
+            _ => None,
+        };
+        let motion = matches!(
+            phase,
+            Some(PointerPhase::Move | PointerPhase::MoveLongPress)
+        );
+        if motion || phase == Some(PointerPhase::Up) {
+            self.frame(now, !motion, shell);
+        }
+        let before = self.window.position();
+        let outcome = self.window.snap_input(input, slot);
+        if down && outcome.is_captured() {
+            self.last_frame = None;
+            self.frame(now, true, shell);
+        } else if motion && self.window.needs_tick() {
+            self.frame(now, true, shell);
+        }
+        if outcome.is_captured() {
+            shell.capture_event();
+            shell.request_redraw();
+        }
+        if before != self.window.position() {
+            shell.invalidate_layout();
+        }
+        if let Some(event) = outcome.value() {
+            shell.publish(event);
+        }
     }
 
     /// Offers the window an input that no control took. A key reaches it only
@@ -311,6 +584,35 @@ impl Held {
     }
 }
 
+pub(crate) struct Admission<'shell, 'messages> {
+    pub(crate) shell: &'shell mut Shell<'messages, Published>,
+    pub(crate) pointer: PointerInput,
+    pub(crate) claimed: bool,
+}
+
+impl Operation for Admission<'_, '_> {
+    fn custom(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        let Some(held) = state.downcast_mut::<Held>() else {
+            return;
+        };
+        if held.window.has_contact(self.pointer.id) {
+            held.snap(Input::Pointer(self.pointer), bounds, None, self.shell);
+        } else if self.pointer.presses_primary()
+            && held.window.position().is_some()
+            && self
+                .pointer
+                .at
+                .is_some_and(|at| bounds.contains(Point::new(at.x, at.y)))
+        {
+            self.claimed = true;
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+}
+
 /// Tells every window about a primary press that a control above them took.
 /// A window under the press takes the keys, and any other gives them up. A
 /// gesture whose lift never came ends.
@@ -322,7 +624,7 @@ pub(crate) struct Pressed {
 
 impl Pressed {
     /// The notice of `input`, if that is a primary press.
-    pub(crate) fn of(input: Option<Input<'_>>, cursor: mouse::Cursor) -> Option<Self> {
+    pub(crate) fn of(input: Option<Input<'_>>, cursor: Cursor) -> Option<Self> {
         let pressed = matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary());
         pressed.then(|| Self {
             at: cursor.position(),
@@ -331,12 +633,6 @@ impl Pressed {
 }
 
 impl Operation for Pressed {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        let at = self.at;
-        operate(self);
-        self.at = at;
-    }
-
     fn custom(&mut self, _id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
         if let Some(held) = state.downcast_mut::<Held>() {
             self.at = self.at.filter(|at| bounds.contains(*at));
@@ -346,6 +642,12 @@ impl Operation for Pressed {
             anchor.press = self.at.filter(|at| bounds.contains(*at));
         }
     }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let at = self.at;
+        operate(self);
+        self.at = at;
+    }
 }
 
 /// Whether `event` starts a gesture. A gesture already under way keeps its
@@ -354,7 +656,7 @@ const fn starts_gesture(event: &Event) -> bool {
     matches!(
         event,
         Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
-            | Event::Touch(iced::touch::Event::FingerPressed { .. })
+            | Event::Touch(TouchEvent::FingerPressed { .. })
     )
 }
 
@@ -362,10 +664,10 @@ const fn starts_gesture(event: &Event) -> bool {
 /// that box, and nothing at all while it is outside. A child laid out past
 /// the edge of a viewport is not under a pointer that never entered it.
 /// That holds whatever the child's own layout still says its box is.
-pub(crate) fn clipped(cursor: mouse::Cursor, bounds: Rectangle) -> mouse::Cursor {
+pub(crate) fn clipped(cursor: Cursor, bounds: Rectangle) -> Cursor {
     match cursor.position() {
         Some(point) if bounds.contains(point) => cursor,
-        Some(_) | None => mouse::Cursor::Unavailable,
+        Some(_) | None => Cursor::Unavailable,
     }
 }
 
@@ -399,10 +701,25 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{builtin, iced::testing::headless_renderer, skin::ScrollStyle};
+    use crate::{
+        builtin,
+        iced::testing::headless_renderer,
+        interact::{PointerId, ScrollAxis},
+        render::{ScrollPhase, SnapMode, UiEvent},
+        skin::ScrollStyle,
+    };
 
     mod consts {
         use iced::Point;
+        use kithara_platform::time::Duration;
+
+        pub(super) const COAST: Duration = Duration::from_millis(240);
+        pub(super) const HOLD: Duration = Duration::from_millis(500);
+        pub(super) const IDLE: Duration = Duration::from_secs(5);
+        pub(super) const SAMPLE: Duration = Duration::from_millis(120);
+        pub(super) const BAND: f32 = 0.5;
+        pub(super) const PRESS: Point = Point { x: 50.0, y: 80.0 };
+        pub(super) const THRESHOLD: f32 = 6.0;
 
         pub(super) const CONTENT: f32 = 300.0;
         pub(super) const END: f32 = 240.0;
@@ -417,18 +734,6 @@ mod tests {
     struct TakesWheel;
 
     impl IcedWidget<Published, Theme, Renderer> for TakesWheel {
-        fn size(&self) -> Size<Length> {
-            Size::new(Length::Fixed(consts::WIDTH), Length::Fixed(consts::CONTENT))
-        }
-
-        fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
-            Node::new(limits.resolve(
-                Length::Fixed(consts::WIDTH),
-                Length::Fixed(consts::CONTENT),
-                limits.max(),
-            ))
-        }
-
         fn draw(
             &self,
             _tree: &Tree,
@@ -439,6 +744,18 @@ mod tests {
             _cursor: Cursor,
             _viewport: &Rectangle,
         ) {
+        }
+
+        fn layout(&mut self, _tree: &mut Tree, _renderer: &Renderer, limits: &Limits) -> Node {
+            Node::new(limits.resolve(
+                Length::Fixed(consts::WIDTH),
+                Length::Fixed(consts::CONTENT),
+                limits.max(),
+            ))
+        }
+
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fixed(consts::WIDTH), Length::Fixed(consts::CONTENT))
         }
 
         fn update(
@@ -467,6 +784,14 @@ mod tests {
     }
 
     impl<'a> Rig<'a> {
+        fn layout(&mut self) {
+            self.node = self.element.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &Limits::new(Size::ZERO, self.viewport.size()),
+            );
+        }
+
         fn mount(element: Element<'a, Published>, viewport: Size) -> Self {
             let renderer = headless_renderer();
             let tree = Tree::new(element.as_widget());
@@ -481,14 +806,6 @@ mod tests {
             rig
         }
 
-        fn layout(&mut self) {
-            self.node = self.element.as_widget_mut().layout(
-                &mut self.tree,
-                &self.renderer,
-                &Limits::new(Size::ZERO, self.viewport.size()),
-            );
-        }
-
         fn wheel_at(&mut self, at: Point, y: f32) {
             let mut clipboard = clipboard::Null;
             let mut messages = Vec::new();
@@ -496,7 +813,7 @@ mod tests {
             self.element.as_widget_mut().update(
                 &mut self.tree,
                 &Event::Mouse(mouse::Event::WheelScrolled {
-                    delta: ScrollDelta::Lines { x: 0.0, y },
+                    delta: ScrollDelta::Lines { y, x: 0.0 },
                 }),
                 Layout::new(&self.node),
                 Cursor::Available(at),
@@ -507,6 +824,104 @@ mod tests {
             );
             self.layout();
         }
+    }
+
+    fn pressed_tile(shell: &mut Shell<'_, Published>) -> (State, Rectangle, Instant) {
+        let binding = ScrollSnap::builder()
+            .axis(ScrollAxis::Vertical)
+            .snap(SnapMode::Item {
+                extent: consts::STEP,
+                band: consts::BAND,
+            })
+            .keys(vec![0, 1, 2, 3])
+            .max_coast(consts::COAST)
+            .hold(consts::HOLD)
+            .slots([("tile".to_owned(), 0)].into())
+            .build();
+        let viewport = Viewport::new(
+            space(consts::CONTENT),
+            Length::Fill,
+            Length::Fill,
+            builtin::skin(),
+        )
+        .bind("list", Some(&binding));
+        let mut state = viewport.state();
+        let held = state.downcast_mut::<Held>();
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(consts::WIDTH, consts::OUTER));
+        let now = Instant::now();
+        held.frame(now - consts::IDLE, true, shell);
+        held.snap_at(
+            pointer(PointerPhase::Down, consts::PRESS.y),
+            bounds,
+            Some("tile".into()),
+            now,
+            shell,
+        );
+        (state, bounds, now)
+    }
+
+    fn pointer(phase: PointerPhase, y: f32) -> Input<'static> {
+        Input::Pointer(PointerInput::new(
+            PointerId::finger(1),
+            None,
+            phase,
+            Some(Pt {
+                y,
+                x: consts::PRESS.x,
+            }),
+            1,
+        ))
+    }
+
+    #[kithara::test]
+    fn threshold_motion_wins_at_the_hold_deadline() {
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let (mut state, bounds, start) = pressed_tile(&mut shell);
+        let held = state.downcast_mut::<Held>();
+        let deadline = start + consts::HOLD;
+        held.snap_at(
+            pointer(PointerPhase::Move, consts::PRESS.y - consts::THRESHOLD),
+            bounds,
+            None,
+            deadline,
+            &mut shell,
+        );
+        assert_eq!(
+            held.window.position().map(|p| p.offset),
+            Some(consts::THRESHOLD)
+        );
+        assert!(matches!(
+            messages.as_slice(),
+            [Published::Host(UiEvent::Scroll {
+                phase: ScrollPhase::Cancel { key: 0 },
+                ..
+            })]
+        ));
+    }
+
+    #[kithara::test]
+    fn snap_uses_the_first_interval_after_down_for_inertia() {
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let (mut state, bounds, start) = pressed_tile(&mut shell);
+        let held = state.downcast_mut::<Held>();
+        let first = start + consts::SAMPLE;
+        held.frame(first, true, &mut shell);
+        held.snap(
+            pointer(PointerPhase::Move, consts::PRESS.y - consts::STEP),
+            bounds,
+            None,
+            &mut shell,
+        );
+        held.snap(
+            pointer(PointerPhase::Up, consts::PRESS.y - consts::STEP),
+            bounds,
+            None,
+            &mut shell,
+        );
+        held.frame(first + consts::COAST, true, &mut shell);
+        assert_eq!(held.window.position().map(|p| p.key), Some(2));
     }
 
     fn racked() -> Skin {

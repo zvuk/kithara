@@ -13,5 +13,5 @@ mod window;
 pub(crate) use event::{
     Widget, activate, drag, engine, index, publish, scalar, scalar_child, step, window,
 };
-pub(crate) use host::widget_state_sync;
-pub use window::{admit, render, try_render};
+pub(crate) use host::{absorb_shell, widget_state_sync};
+pub use window::{Semantics, admit, render, try_render};

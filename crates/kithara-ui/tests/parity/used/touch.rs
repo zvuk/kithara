@@ -1,17 +1,190 @@
+use iced::{time::Instant, window};
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,
     draw::Pt,
-    interact::{Input, PointerPhase, Scroll},
-    render::{UiEvent, WindowCommand, WindowEdge, WriteValue},
+    interact::{Input, PointerPhase, Scroll, ScrollAxis},
+    render::{ScrollPhase, ScrollSnap, SnapMode, UiEvent, WindowCommand, WindowEdge, WriteValue},
+    skin::ScrollStyle,
     source::MemResolver,
 };
 
 use super::{
-    modal::{Holds, Page, Step, both, centre, laid, page, play_retained, with_retained},
+    modal::{
+        Holds, Page, Step, WINDOW, both, centre, compiled, laid, page, play_retained, with_retained,
+    },
     press::trigger,
     rack::{app, assert_both, documents, list, probe, pt, rack_page},
 };
+use crate::immediate::Immediate;
+
+fn aligned() -> Page {
+    Page {
+        snap: Some(
+            ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Item {
+                    extent: 40.0,
+                    band: 0.5,
+                })
+                .keys(vec![7, 9, 20, 42])
+                .build(),
+        ),
+        ..Page::default()
+    }
+}
+
+#[kithara::test]
+fn keyed_viewports_admit_two_contacts_before_lead_selection() {
+    let resolver = page(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+        Scroll(id: "a", size: (w: Fill, h: Fill), child: Spacer(id: "a0", size: (w: Fill, h: Fixed(400.0)))),
+        Scroll(id: "b", size: (w: Fill, h: Fill), child: Spacer(id: "b0", size: (w: Fill, h: Fixed(400.0))))
+    ])"#,
+        false,
+    );
+    let steps = [
+        down(1, pt(80.0, 170.0)),
+        down(2, pt(330.0, 190.0)),
+        travel(1, pt(80.0, 130.0)),
+        travel(2, pt(330.0, 110.0)),
+        lift(2, pt(330.0, 110.0)),
+        lift(1, pt(80.0, 130.0)),
+    ];
+    for events in both(&resolver, aligned, &steps) {
+        let releases: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                UiEvent::Scroll {
+                    path,
+                    phase: ScrollPhase::Release { .. },
+                    position,
+                } => Some((path.as_str(), position.key)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(releases, [("demo/b", 20), ("demo/a", 9)]);
+    }
+}
+
+#[kithara::test]
+fn keyed_pan_leaves_another_columns_captured_control_alone() {
+    let resolver = page(
+        "page",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+        Scroll(id: "a", size: (w: Fill, h: Fill), child: Column(gap: 0.0, pad: 0.0, children: [
+            Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(40.0)),
+                read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+            Spacer(id: "a0", size: (w: Fill, h: Fixed(400.0))),
+        ])),
+        Scroll(id: "b", size: (w: Fill, h: Fill), child: Spacer(id: "b0", size: (w: Fill, h: Fixed(400.0))))
+    ])"#,
+        false,
+    );
+    let dial = with_retained(&resolver, aligned(), |ui| centre(laid(ui, "demo/dial")));
+    let up = pt(dial.x, dial.y - 30.0);
+    let steps = [
+        down(1, dial),
+        down(2, pt(330.0, 190.0)),
+        travel(2, pt(330.0, 110.0)),
+        lift(2, pt(330.0, 110.0)),
+        travel(1, up),
+        lift(1, up),
+    ];
+    for events in both(&resolver, aligned, &steps) {
+        let writes: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e, UiEvent::Write { .. }))
+            .collect();
+        assert_eq!(writes, [&turned()], "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, UiEvent::Scroll { path, phase: ScrollPhase::Release { .. }, position } if path == "demo/b" && position.key == 20)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, UiEvent::Scroll { path, .. } if path == "demo/a"))
+        );
+    }
+}
+
+#[kithara::test]
+fn keyed_controls_defer_activation_and_give_a_drag_to_the_viewport() {
+    let resolver = page(
+        "page",
+        r#"Scroll(id: "list", size: (w: Fill, h: Fill),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            Chip(id: "tile", label: "ONE", size: (w: Fill, h: Fixed(40.0)),
+                read: Model(id: "fixture.open"), write: Command(id: "fixture.row0")),
+            Spacer(id: "rest", size: (w: Fill, h: Fixed(80.0)))
+        ]))"#,
+        false,
+    );
+    let tiles = || {
+        let mut page = aligned();
+        let snap = page.snap.as_mut().expect("aligned page");
+        snap.slots.insert("demo/tile".to_owned(), 7);
+        snap.hold = Some(Duration::from_millis(500));
+        page
+    };
+    let at = pt(120.0, 160.0);
+    for events in both(&resolver, tiles, &tap(1, at)) {
+        assert!(
+            matches!(
+                events.as_slice(),
+                [UiEvent::Scroll {
+                    phase: ScrollPhase::Tap { key: 7 },
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+    }
+    for events in both(&resolver, tiles, &drag(2, at, pt(120.0, 120.0))) {
+        assert!(
+            matches!(
+                events.first(),
+                Some(UiEvent::Scroll {
+                    phase: ScrollPhase::Cancel { key: 7 },
+                    ..
+                })
+            ),
+            "{events:?}"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            UiEvent::Scroll {
+                phase: ScrollPhase::Release { changed: true },
+                ..
+            }
+        )));
+        assert!(!events.iter().any(|e| matches!(e, UiEvent::Write { .. })));
+    }
+    let ui = compiled(&resolver);
+    let mut host = Immediate::mount(tiles(), &ui, builtin::skin(), WINDOW);
+    let idle = Instant::now() - Duration::from_secs(5);
+    host.window_at(at, window::Event::RedrawRequested(idle));
+    host.finger_at(1, PointerPhase::Down, at);
+    assert!(
+        host.app().published.is_empty(),
+        "time before the press cannot trigger a hold"
+    );
+    let mut skin = builtin::skin().clone();
+    skin.scroll.style = ScrollStyle::Rack;
+    host.wear(&skin);
+    host.finger_at(1, PointerPhase::Up, at);
+    assert!(
+        matches!(
+            host.app().published.as_slice(),
+            [UiEvent::Scroll {
+                phase: ScrollPhase::Cancel { key: 7 },
+                ..
+            }]
+        ),
+        "{:?}",
+        host.app().published
+    );
+}
 
 const fn down(finger: u64, at: Pt) -> Step {
     Step::Touch(finger, PointerPhase::Down, at)
@@ -92,8 +265,9 @@ fn a_knob_in_a_rack_turns_in_place() {
     }
 }
 
-/// A window over a number and a row.
-const NUMBERED: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+#[kithara::test]
+fn a_number_in_a_rack_turns_in_place() {
+    const NUMBERED: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
     child: Column(gap: 0.0, pad: 0.0, children: [
         Column(id: "number", size: (w: Fill, h: Fixed(36.0)),
             write: Parameter(id: "fixture.dial"),
@@ -103,9 +277,6 @@ const NUMBERED: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
         Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
     ]))"#;
 
-/// A finger on a number turns the number and leaves the rack where it stands.
-#[kithara::test]
-fn a_number_in_a_rack_turns_in_place() {
     let resolver = page("page", NUMBERED, false);
     let value = with_retained(&resolver, app(), |ui| centre(laid(ui, "demo/value")));
     let up = pt(value.x, value.y - 60.0);

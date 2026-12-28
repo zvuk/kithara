@@ -186,6 +186,10 @@ where
         self.press.clear_focus();
     }
 
+    fn accessible_value(&self) -> Option<&str> {
+        Painter::accessible_value(&self.data)
+    }
+
     fn cursor(&self, hit: &Hit) -> CursorShape {
         self.interaction
             .as_ref()

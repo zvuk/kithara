@@ -20,7 +20,7 @@ use crate::{
         substitute_binding, substitute_map,
     },
     ids::{InstanceId, InternId, Interner, SourceUri, StrArena},
-    layout::{Axis, FrameCorners, FrameSides, LayoutNode, SplitChild, parse_layout},
+    layout::{Axis, FrameCorners, FrameSides, LayoutNode, SplitChild, Viewport, parse_layout},
     module::{ChromeStyle, MeasureAxis},
     registry::{BuiltinEndpoints, EndpointRegistry},
     resolve::load_module_graph,
@@ -40,6 +40,7 @@ use crate::{
 #[non_exhaustive]
 pub struct CompiledUi {
     pub root: CompiledNode,
+    pub viewport: Option<Viewport>,
     pub size: SizeSpec,
     /// The room the whole tree needs, which is the smallest window it draws in.
     pub min: SizeSpec,
@@ -313,6 +314,7 @@ pub fn compile(
         arena,
         views,
         resize_edges: document.resize_edges,
+        viewport: document.viewport,
         #[cfg(feature = "render")]
         draw_buffers: config.draw_buffers.clone(),
         #[cfg(feature = "render")]

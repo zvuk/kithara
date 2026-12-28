@@ -1,8 +1,6 @@
 schema_version = 1
 
 [arc_clone_hotspots]
-"crates/kithara-file/src/session/peer/downloader.rs::FilePeer::build_fetch_cmd" = 1
-"crates/kithara-hls/src/stream/hls.rs::Hls::create" = 1
 
 [cfg_density]
 "crates/kithara-decode/src/factory/inner.rs" = 1
@@ -98,8 +96,6 @@ schema_version = 1
 [single_impl_size]
 "crates/kithara-ffi/src/player/facade.rs::impl AudioPlayer" = 1
 "crates/kithara-ffi/src/web/surface.rs::impl AudioPlayer" = 1
-"crates/kithara-hls/src/stream/coord.rs::impl HlsCoord" = 1
-"crates/kithara-storage/src/backend/mmap/io.rs::impl DriverIo for MmapDriver" = 1
 "crates/kithara-storage/src/decorator/chunked/core.rs::impl AtomicChunked" = 1
 
 [trait_impl_count]

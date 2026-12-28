@@ -37,7 +37,7 @@
                         style: MicroLabel,
                         label: "LAST ACTION",
                     ),
-                    Text(id: "status-value", style: MicroLabel, color: Accent, read: Model(id: "gallery.menu.action")),
+                    Text(id: "status-value", size: (w: Fixed(96.0), h: Fill), align: End, elide: End, style: MicroLabel, color: Accent, read: Model(id: "gallery.menu.action")),
                 ],
             ),
         ],

@@ -211,6 +211,7 @@ fn text_spec(
         label,
         align,
         active_color,
+        hide_when_active,
         font,
         weight,
         ..
@@ -224,6 +225,7 @@ fn text_spec(
         label: optional_text(context, machine, label.as_deref(), path)?,
         color: intern_optional_color(machine.interner, extra.color.as_ref(), &context.origin)?,
         active_color: *active_color,
+        hide_when_active: *hide_when_active,
         active: optional_binding(context, machine, extra.active.as_ref())?,
         align: *align,
         font: context.optional_param(font.as_ref(), path)?,

@@ -1,4 +1,4 @@
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 
 use super::IndexPress;
 use crate::{
@@ -9,6 +9,40 @@ use crate::{
     },
     render::{ArtFrame, ControlAction},
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PressTarget {
+    Pending(u64),
+    Held,
+    Free,
+}
+
+impl PressTarget {
+    pub(crate) fn hold(
+        &mut self,
+        elapsed: Duration,
+        deadline: Option<Duration>,
+        inclusive: bool,
+    ) -> Option<u64> {
+        let Self::Pending(key) = *self else {
+            return None;
+        };
+        let limit = deadline?;
+        if elapsed < limit || (!inclusive && elapsed == limit) {
+            return None;
+        }
+        *self = Self::Held;
+        Some(key)
+    }
+
+    pub(crate) fn take(&mut self) -> Option<u64> {
+        let Self::Pending(key) = *self else {
+            return None;
+        };
+        *self = Self::Free;
+        Some(key)
+    }
+}
 
 /// What the pointer is doing to a control right now, for the painters that draw
 /// differently under it.

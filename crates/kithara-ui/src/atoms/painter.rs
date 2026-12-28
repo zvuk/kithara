@@ -42,6 +42,10 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
         None
     }
 
+    fn accessible_value(_data: &Self::Data) -> Option<&str> {
+        None
+    }
+
     fn draw(
         &self,
         list: &mut DrawListBuilder,
@@ -168,6 +172,10 @@ pub(crate) struct ButtonData {
 impl ControlPainter for Select {
     type Data = SelectData;
 
+    fn accessible_value(data: &Self::Data) -> Option<&str> {
+        Some(&data.label)
+    }
+
     fn draw(
         &self,
         list: &mut DrawListBuilder,
@@ -179,17 +187,12 @@ impl ControlPainter for Select {
         self.paint(list, text, &data.label, bounds);
     }
 
-    /// As wide as every declared option and the shown word. Swapping between
-    /// declared options cannot change the box. An undeclared word still clears
-    /// the chevron.
     fn measure(&self, text: &mut TextContext, data: &Self::Data) -> Size {
-        let width = self.width(
-            text,
-            data.options
-                .iter()
-                .map(String::as_str)
-                .chain(std::iter::once(data.label.as_str())),
-        );
+        let width = if data.options.is_empty() {
+            self.width(text, [data.label.as_str()])
+        } else {
+            self.width(text, data.options.iter().map(String::as_str))
+        };
         Size::new(width, 0.0)
     }
 }

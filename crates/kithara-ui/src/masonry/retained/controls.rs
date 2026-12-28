@@ -50,6 +50,10 @@ pub(crate) trait MasonryControl {
 
     fn clear_focus(&mut self) {}
 
+    fn accessible_value(&self) -> Option<&str> {
+        None
+    }
+
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
     }

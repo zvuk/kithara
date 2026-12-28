@@ -1,7 +1,7 @@
 use ron::error::SpannedError;
 use thiserror::Error;
 
-use crate::ids::SourceUri;
+use crate::{ids::SourceUri, layout::GeometryError};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -13,6 +13,12 @@ pub enum UiDocError {
     #[cfg(feature = "render")]
     #[error(transparent)]
     ControlArt(Box<crate::render::ArtError>),
+    #[error("{origin}: {path}: {source}")]
+    Geometry {
+        origin: SourceUri,
+        path: String,
+        source: GeometryError,
+    },
     #[error("{origin}: required artwork {name:?} at {path} is not declared or built in")]
     UnknownArtwork {
         origin: SourceUri,

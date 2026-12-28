@@ -1,4 +1,5 @@
 use super::pool::{Buffer, VecGuard};
+pub use crate::geom::FillRule;
 use crate::geom::{Pt, Rect};
 
 /// One move a vector outline is made of, in logical pixels.
@@ -20,17 +21,6 @@ pub enum Verb {
         control: Pt,
         to: Pt,
     },
-}
-
-/// How the inside of an outline that crosses itself is decided.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FillRule {
-    /// Inside where the winding number is not zero.
-    #[default]
-    NonZero,
-    /// Inside where a ray crosses the outline an odd number of times, which is
-    /// how a shape punches a hole in itself.
-    EvenOdd,
 }
 
 /// A vector outline: the moves that draw it, and the rule that fills it.

@@ -4,7 +4,7 @@ use kithara_test_utils::kithara;
 
 use super::{
     super::{Budget, ControlSite, ControlSpec, ExpandedNode},
-    expander::*,
+    expander::Expander,
 };
 use crate::{
     builtin,
