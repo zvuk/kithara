@@ -164,15 +164,20 @@ release:publish:
   # close to three hours on it.
   timeout: 240 minutes
   needs:
-    - job: release:xcframework
+    - &xcframework-input
+      job: release:xcframework
       artifacts: true
-    - job: release:docs
+    - &docs-input
+      job: release:docs
       artifacts: true
-    - job: release:wasm
+    - &wasm-input
+      job: release:wasm
       artifacts: true
-    - job: release:android
+    - &android-input
+      job: release:android
       artifacts: true
-    - job: release:app
+    - &app-input
+      job: release:app
       artifacts: true
   environment:
     name: release
@@ -184,5 +189,21 @@ release:publish:
     - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED
       when: never
     - if: $KITHARA_PIPELINE_KIND == "release"
+      needs:
+        - *xcframework-input
+        - *docs-input
+        - *wasm-input
+        - *android-input
+        - *app-input
+        - {job: "apple:lint", artifacts: false}
+        - {job: "apple:test", artifacts: false}
+        - {job: "apple:ios", artifacts: false}
+        - {job: "apple:ios-test", artifacts: false}
+        - {job: "linux:lint", artifacts: false, optional: true}
+        - {job: "linux:tooling", artifacts: false, optional: true}
+        - {job: "linux:pool-unavailable", artifacts: false, optional: true}
+        - {job: "deps:deny", artifacts: false, optional: true}
+        - {job: "deps:unused", artifacts: false, optional: true}
+        - {job: "verdict", artifacts: false, optional: true}
     - if: $KITHARA_PIPELINE_KIND == "nightly"
   allow_failure: false

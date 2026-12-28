@@ -945,10 +945,17 @@ mod schedule_tests {
         let admission = publish["rules"].as_sequence().unwrap();
         assert_eq!(admission.len(), 3);
         assert_eq!(admission[0]["when"], "never");
-        for channel in ["nightly", "release"] {
-            assert!(admission.iter().any(|rule| {
-                rule["if"] == format!("$KITHARA_PIPELINE_KIND == \"{channel}\"")
-                    && rule["when"].is_null()
+        let release = &admission[1];
+        let nightly = &admission[2];
+        assert_eq!(release["if"], r#"$KITHARA_PIPELINE_KIND == "release""#);
+        assert_eq!(nightly["if"], r#"$KITHARA_PIPELINE_KIND == "nightly""#);
+        assert!(release["when"].is_null() && nightly["when"].is_null());
+        assert!(nightly["needs"].is_null());
+        let needs = release["needs"].as_sequence().unwrap();
+        assert!(needs.starts_with(builds));
+        for gate in ["apple:lint", "apple:test", "apple:ios", "apple:ios-test"] {
+            assert!(needs.iter().any(|need| {
+                need["job"] == gate && need["optional"].is_null() && need["artifacts"] == false
             }));
         }
     }
