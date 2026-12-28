@@ -19,6 +19,7 @@ use crate::{
     expand::{Binding, ButtonSpec, ColorSpec, HintSpec},
     hosts::{
         hosted::HostedControlPlan::{self, Activation, Crossing, Knob, Native},
+        scroll::Window,
         solve,
     },
     ids::InternId,
@@ -26,12 +27,14 @@ use crate::{
     masonry::{
         hosted::MasonryHostedState,
         retained::{
+            MasonryState,
             custom::HostAction,
             menu::PickerLayer,
             node::{ButtonAccess, Detent, Face, Faces, Node},
             picker::{EngineTarget, HostedEngine},
-            popover::{PopoverState, SurfaceKind},
+            popover::PopoverState,
         },
+        scroll::AlignedWindow,
     },
     render::{Published, Skin, document::Ctx, theme::RenderPalette},
     size::SizeSpec,
@@ -155,6 +158,7 @@ pub(crate) struct Registrations {
     pub(crate) engine_targets: Vec<Within<EngineTarget>>,
     /// Every rack. A rack inside another one stands before it.
     pub(crate) racks: Vec<Rc<NodeBox>>,
+    pub(in crate::masonry) aligned: Vec<AlignedWindow>,
 }
 
 impl Registrations {
@@ -165,6 +169,7 @@ impl Registrations {
         self.engines.extend(other.engines);
         self.engine_targets.extend(other.engine_targets);
         self.racks.extend(other.racks);
+        self.aligned.extend(other.aligned);
     }
 
     fn hides(&mut self, flow: WidgetId, blocks: Vec<(Binding, Rc<BlockState>)>) {
@@ -229,6 +234,12 @@ pub(crate) struct PopoverRegistration {
 }
 
 impl PopoverRegistration {
+    /// Whether `node` stands in this surface.
+    pub(crate) fn holds(&self, root: &RenderRoot, node: WidgetId) -> bool {
+        root.get_widget(self.layer)
+            .is_some_and(|layer| layer.find_widget_by_id(node).is_some())
+    }
+
     pub(crate) fn owns_press(&self, root: &RenderRoot, point: Point, anchor: MasonryRect) -> bool {
         self.state.surface().contains(point)
             && (!anchor.contains(point)
@@ -236,12 +247,6 @@ impl PopoverRegistration {
                     .get_widget(self.layer)
                     .and_then(|layer| layer.find_widget_under_pointer(point))
                     .is_some_and(|hit| hit.id() != self.layer))
-    }
-
-    /// Whether `node` stands in this surface.
-    pub(crate) fn holds(&self, root: &RenderRoot, node: WidgetId) -> bool {
-        root.get_widget(self.layer)
-            .is_some_and(|layer| layer.find_widget_by_id(node).is_some())
     }
 }
 
@@ -856,6 +861,23 @@ impl<Action> MasonryNode<Action> {
 
 /// Where the node stands, and what hides it there.
 impl<Action> MasonryNode<Action> {
+    pub(crate) fn align_scroll(
+        &mut self,
+        path: &str,
+        state: MasonryState,
+        view: Rc<RefCell<Window>>,
+        map: Rc<dyn Fn(Published) -> HostAction>,
+    ) {
+        let target = self.node_box();
+        self.registrations.aligned.push(AlignedWindow {
+            state,
+            path: path.to_owned(),
+            target,
+            view,
+            map,
+        });
+    }
+
     /// Takes over the boxes of a surface that hangs on this node.
     pub(crate) fn append_floating(&mut self, boxes: Vec<Rc<NodeBox>>) {
         for stood in &boxes {
@@ -867,16 +889,6 @@ impl<Action> MasonryNode<Action> {
     /// The cell the root fills with the box this node stands in.
     pub(crate) fn geometry(&mut self) -> Rc<Cell<MasonryRect>> {
         Rc::clone(&self.node_box().area)
-    }
-
-    fn node_box(&mut self) -> Rc<NodeBox> {
-        if let Some(stood) = &self.geometry {
-            return Rc::clone(stood);
-        }
-        let stood = Rc::new(NodeBox::new(self.widget.id()));
-        self.geometry = Some(Rc::clone(&stood));
-        self.boxes.push(Rc::clone(&stood));
-        stood
     }
 
     /// Makes this node a viewport with rails this wide: what stands in it is
@@ -898,6 +910,16 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn hold_keys(&mut self) {
         let rack = self.node_box();
         self.registrations.racks.push(rack);
+    }
+
+    fn node_box(&mut self) -> Rc<NodeBox> {
+        if let Some(stood) = &self.geometry {
+            return Rc::clone(stood);
+        }
+        let stood = Rc::new(NodeBox::new(self.widget.id()));
+        self.geometry = Some(Rc::clone(&stood));
+        self.boxes.push(Rc::clone(&stood));
+        stood
     }
 
     pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
@@ -958,27 +980,6 @@ fn merge_window(
         (Some(window), None) | (None, Some(window)) => Some(window),
         (None, None) => None,
     }
-}
-
-/// Stacks every modal above other surfaces and under the window layer,
-/// regardless of document order. Layer order controls paint order;
-/// surface order controls input routing.
-pub(crate) fn stack_modals_on_top(
-    layers: &mut [NewWidget<dyn Widget>],
-    popovers: &mut [Within<PopoverRegistration>],
-    window: Option<&WindowTracker>,
-) {
-    popovers.sort_by_key(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal));
-    let modals: Vec<WidgetId> = popovers
-        .iter()
-        .filter(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal))
-        .map(|popover| popover.item.layer)
-        .collect();
-    let edges = window.and_then(|window| window.layer);
-    layers.sort_by_key(|layer| {
-        let id = layer.id();
-        (Some(id) == edges, modals.contains(&id))
-    });
 }
 
 /// The widgets the application installed its own content in at `path`; the

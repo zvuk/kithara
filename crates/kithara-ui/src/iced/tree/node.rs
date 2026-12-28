@@ -27,7 +27,7 @@ use crate::{
     layout::Axis,
     module::{MeasureAxis, TextAlign},
     render::{
-        ControlAction, InputOwner, Published, Skin,
+        ControlAction, InputOwner, Published, Reads, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
@@ -298,8 +298,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let (width, height) = content_size(size);
-        let skin = self.skin.at(self.ctx.ui.resolve(id));
-        Viewport::new(child, width, height, skin).into()
+        let path = self.ctx.ui.resolve(id);
+        Viewport::new(child, width, height, self.skin.at(path))
+            .bind(path, self.ctx.scroll(path))
+            .into()
     }
 
     fn slot(

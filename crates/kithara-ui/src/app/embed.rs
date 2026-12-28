@@ -25,7 +25,7 @@ use crate::{
     masonry::retained::{MasonryHost, MasonryRoot, MasonryState},
     module::ViewSet,
     render::{
-        OsFileEvent, Published, Reads, Skin, UiEvent, WindowCommand,
+        OsFileEvent, Published, Reads, ScrollPosition, Skin, UiEvent, WindowCommand,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
         geometry::{LayoutGeometry, PlacedArea},
@@ -166,13 +166,28 @@ where
     /// Advances the clock before ticking the app, so what this frame draws reflects the time this
     /// frame stands at rather than the previous one.
     pub fn frame(&mut self, elapsed: Duration) {
+        self.frame_with_input(elapsed, []);
+    }
+
+    /// Processes a batch at the end of the frame interval.
+    /// Motion precedes a hold at the same timestamp. Earlier deadlines fire first.
+    pub fn frame_with_input<'event, I>(&mut self, elapsed: Duration, inputs: I)
+    where
+        I: IntoIterator<Item = Input<'event>>,
+    {
         self.clock = self.clock.advance(elapsed);
         self.app.tick();
         self.refresh();
-        if let Err(error) = self
-            .root
-            .handle_window_event(WindowEvent::AnimFrame(elapsed))
-        {
+        if let Err(error) = self.root.scroll_frame(elapsed, false) {
+            tracing::error!(%error, "scroll frame");
+        }
+        for input in inputs {
+            self.input(input);
+        }
+        if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
+            self.root
+                .forward_window_event(WindowEvent::AnimFrame(elapsed))
+        }) {
             tracing::error!(%error, "masonry frame");
         }
         self.settle();
@@ -182,6 +197,10 @@ where
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
         let handled = match input {
+            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
+                self.pointers.locate(pointer, self.scale);
+                Handled::Yes
+            }
             Input::Pointer(pointer) => self
                 .pointers
                 .event(pointer, self.scale)
@@ -313,6 +332,13 @@ where
         Ok(())
     }
 
+    fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
+        self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
+            tracing::error!(%error, "scroll pointer");
+            true
+        })
+    }
+
     /// Takes what the document asked its window to do since the last call. A
     /// document that draws its own title bar asks to be dragged, minimised,
     /// maximised, or closed this way. A host with no window can ignore it.
@@ -341,6 +367,8 @@ where
             pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal>;
             /// Reports whether the next retained frame would change the picture.
             pub fn needs_frame(&self) -> bool;
+            /// Returns an aligned viewport's current position in logical points.
+            pub fn scroll_position(&self, path: &str) -> Option<ScrollPosition>;
             /// Takes the cursor the document last asked its window to show.
             ///
             /// A host that owns a window applies it; a host without one can
@@ -471,7 +499,33 @@ impl<Application> Ui<'_, Application>
 where
     Application: App,
 {
+    fn apply_actions(&mut self) -> bool {
+        let actions = self.root.take_actions();
+        let acted = !actions.is_empty();
+        for published in actions {
+            let Self {
+                app, screens, view, ..
+            } = self;
+            let Some(event) =
+                app.reads(|reads| screens.shown().views().settle(published, reads, view))
+            else {
+                continue;
+            };
+            if let UiEvent::Window(command) = event {
+                if command.takes_pointer() {
+                    self.scroll_pointer(PointerInput::cancel_every());
+                    self.lose_pointer();
+                }
+                self.commands.push(command);
+            }
+            self.app.update(event);
+        }
+        acted
+    }
+
     fn mount_shown(&mut self) -> Result<(), RunError> {
+        self.scroll_pointer(PointerInput::cancel_every());
+        self.apply_actions();
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
         let held = self.root.modifiers();
@@ -558,34 +612,12 @@ where
     /// than drawing it. A turn can happen with nothing published, so every call
     /// looks for one, not only the call after an action.
     fn settle(&mut self) {
-        self.settle_actions();
-        self.app.turned(&self.view);
-    }
-
-    fn settle_actions(&mut self) {
-        let actions = self.root.take_actions();
-        let acted = !actions.is_empty();
-        for published in actions {
-            let Self {
-                app, screens, view, ..
-            } = self;
-            let Some(event) =
-                app.reads(|reads| screens.shown().views().settle(published, reads, view))
-            else {
-                continue;
-            };
-            if let UiEvent::Window(command) = event {
-                if command.takes_pointer() {
-                    self.lose_pointer();
-                }
-                self.commands.push(command);
+        let acted = self.apply_actions();
+        if self.app.document() != self.built_from.0 || self.app.skin().id() != self.built_from.1 {
+            if let Err(error) = self.remount() {
+                tracing::error!(%error, "document did not follow its application");
             }
-            self.app.update(event);
-        }
-        if self.app.document() == self.built_from.0 && self.app.skin().id() == self.built_from.1 {
-            if !acted {
-                return;
-            }
+        } else if acted {
             match self.turn() {
                 Ok(false) => {
                     self.refresh();
@@ -595,11 +627,8 @@ where
                     tracing::error!(%error, "page did not follow the state that turns it");
                 }
             }
-            return;
         }
-        if let Err(error) = self.remount() {
-            tracing::error!(%error, "document did not follow its application");
-        }
+        self.app.turned(&self.view);
     }
 
     /// Stands the screen's own state at one page, and shows that page.
