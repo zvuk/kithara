@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    A, BLOCK, DeckMixerConfig, GainDb, Outcome, Rejection, SmootherConfig, TestEnds, ToPrimitive,
+    assert_applied_at, at, eq_layout, frame_at, kithara, mixer_with_config, outcome_of, receipts,
+    render_frames, send, shape, start_dc,
+};
 use crate::bridge::{
     CurveShape, DeckEqChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
     DeckRefusal, LayoutRevision, ParameterKnot, ProgramVerdict, Returned, Trim,
@@ -380,8 +384,6 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
 /// match the scalar law at every frame.
 #[kithara::test]
 fn slot_output_automation_renders_curves_inside_the_checked_block() {
-    use num_traits::ToPrimitive;
-
     use crate::bridge::SlotGainProgram;
     let (mut mixer, mut ends) =
         mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);

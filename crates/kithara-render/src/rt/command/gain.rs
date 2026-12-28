@@ -91,16 +91,16 @@ impl Deck {
             && let Some(commands) = due.committed_mut(seq)
         {
             if matches!(part, DeckPart::GainProgram { .. }) {
-                for command in &mut *commands {
-                    if let DeckPart::GainProgram {
+                let displaced = commands.iter_mut().filter_map(|command| match command {
+                    DeckPart::GainProgram {
                         slot: named,
                         program,
                         ..
-                    } = command
-                        && *named == slot
-                    {
-                        program.set_verdict(ProgramVerdict::Superseded);
-                    }
+                    } if *named == slot => Some(program),
+                    _ => None,
+                });
+                for program in displaced {
+                    program.set_verdict(ProgramVerdict::Superseded);
                 }
             }
             if self.output_finished(commands, seq) {

@@ -167,7 +167,10 @@ impl Deck {
                 mut program,
             } => {
                 program.set_verdict(ProgramVerdict::Completed);
-                let track = self.tracks.at_mut(slot).expect("validated output target");
+                let track = self
+                    .tracks
+                    .at_mut(slot)
+                    .expect("invariant: validated output target");
                 if let Some(target) = program.manual_target() {
                     track.manual_output(seq, target, self.sample_rate);
                 } else {

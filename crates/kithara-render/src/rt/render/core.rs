@@ -173,10 +173,10 @@ impl RenderPass {
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-            if !matches!(self.output_factors[index], OutputFactor::Program(_)) {
-                self.output_factors[index] =
-                    OutputFactor::Combined(manual_amplitude(self.mix, index));
+            if matches!(self.output_factors[index], OutputFactor::Program(_)) {
+                continue;
             }
+            self.output_factors[index] = OutputFactor::Combined(manual_amplitude(self.mix, index));
         }
         self.snap_output(output_target(self.mix, &self.output_factors));
     }
@@ -198,9 +198,10 @@ impl RenderPass {
         let target = output_target(self.mix, &self.output_factors);
         if entering {
             for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-                if let OutputFactor::Combined(current) = &mut self.output_factors[index] {
-                    *current = manual_amplitude(self.mix, index);
-                }
+                let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+                    continue;
+                };
+                *current = manual_amplitude(self.mix, index);
             }
             self.snap_output(target);
         } else {
@@ -345,7 +346,7 @@ impl RenderPass {
     pub(in crate::rt) fn seed_eq(&mut self, rows: &[Vec<f64>]) {
         self.eq
             .advance_gains(rows, 1)
-            .expect("one addressed EQ frame");
+            .expect("invariant: one addressed EQ frame");
     }
 
     fn seed_channel(&mut self, parameter: DeckParameter, value: f64) {
@@ -467,9 +468,10 @@ impl RenderPass {
         retune(&mut self.trim, sample_rate);
         retune(&mut self.output, sample_rate);
         for factor in &mut self.output_factors {
-            if let OutputFactor::Takeover(glide) = factor {
-                retune(glide, sample_rate);
-            }
+            let OutputFactor::Takeover(glide) = factor else {
+                continue;
+            };
+            retune(glide, sample_rate);
         }
         for unit in &mut self.units {
             unit.update_sample_rate(sample_rate);
@@ -562,12 +564,13 @@ fn retune(param: &mut SmoothedParam, sample_rate: NonZeroU32) {
 
 fn write_takeover(control: &mut SmoothedParam, output: &mut [f32]) {
     for value in output {
-        if control.has_settled() {
-            *value = control.target_value();
+        *value = if control.has_settled() {
+            control.target_value()
         } else {
-            *value = control.next_smoothed();
+            let sample = control.next_smoothed();
             control.settle();
-        }
+            sample
+        };
     }
 }
 

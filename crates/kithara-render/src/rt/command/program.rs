@@ -236,10 +236,12 @@ impl DeckPrograms {
     }
 
     pub(in crate::rt) fn update_sample_rate(&mut self, rate: std::num::NonZeroU32) {
-        for field in &mut self.fields {
-            if let Some(manual) = &mut field.manual {
-                manual.smoother.update_sample_rate(rate);
-            }
+        let glides = self
+            .fields
+            .iter_mut()
+            .filter_map(|field| field.manual.as_mut());
+        for manual in glides {
+            manual.smoother.update_sample_rate(rate);
         }
     }
 
@@ -608,9 +610,10 @@ impl Deck {
         at: SessionFrame,
     ) -> Result<(), DeckRefusal> {
         for part in commands {
-            if let DeckPart::Program { program, .. } = part
-                && program.start() != at
-            {
+            let DeckPart::Program { program, .. } = part else {
+                continue;
+            };
+            if program.start() != at {
                 return Err(DeckRefusal::ProgramClock {
                     parameter: program.parameter(),
                 });

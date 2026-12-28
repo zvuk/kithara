@@ -301,13 +301,15 @@ impl Deck {
         }
         self.validate(commands)?;
         Self::validate_program_at(commands, at)?;
-        for part in commands {
-            if let DeckPart::GainProgram { slot, program, .. } = part
-                && program.manual_target().is_some()
-                && program.start() != at
+        if let Some(slot) = commands.iter().find_map(|part| match part {
+            DeckPart::GainProgram { slot, program, .. }
+                if program.manual_target().is_some() && program.start() != at =>
             {
-                return Err(DeckRefusal::Outdated { slot: *slot });
+                Some(*slot)
             }
+            _ => None,
+        }) {
+            return Err(DeckRefusal::Outdated { slot });
         }
         if !clock.is_valid()
             && commands.iter().any(|part| {

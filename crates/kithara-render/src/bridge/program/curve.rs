@@ -46,6 +46,7 @@ pub enum ParameterCurveError {
 
 /// Completion of one program in an applied batch.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ProgramVerdict {
     #[default]
     Completed,

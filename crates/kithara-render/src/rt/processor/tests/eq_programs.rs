@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    A, BLOCK, CrossfadeCurve, CrossfadeSettings, DeckEqChange, DeckMixerConfig, DeckPart,
+    DeckRefusal, EqConfig, Fade, GainDb, Outcome, Rejection, Returned, Seconds, SessionEpoch,
+    SessionFrame, TestEnds, TestMixer, ToPrimitive, assert_applied_at, assert_stopped_once, at,
+    eq_layout, frame_at, kithara, mixer_with_config, outcome_of, pools, receipts, render_frames,
+    send, shape, start_dc,
+};
 use crate::bridge::{CurveShape, DeckParameter, DeckProgram, LayoutRevision, ParameterKnot};
 
 fn prepared(bands: usize) -> (TestMixer, TestEnds) {
