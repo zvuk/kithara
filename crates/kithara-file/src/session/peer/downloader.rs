@@ -17,7 +17,7 @@ use kithara_platform::{
 };
 use kithara_storage::ResourceStatus;
 
-use super::response::{FetchCompletion, FetchWriter, response_contract};
+use super::response::{FetchCompletion, FetchWriter};
 use crate::{config::FileConfigOwnerAccess, session::inner::FileInner};
 
 /// Gap-driven downloader for one remote file session.
@@ -135,24 +135,7 @@ where
         });
         let writer_state = Arc::clone(&fetch);
         let writer = Box::new(move |chunk: &[u8]| -> io::Result<()> { writer_state.write(chunk) });
-
-        let response = Arc::clone(&fetch);
-        let on_response = Box::new(move |headers: &Headers| {
-            if response.epoch.is_current() {
-                let invalid = response.inner.upgrade().map_or_else(
-                    || response_contract(headers, start, end_exclusive).invalid,
-                    |inner| {
-                        !inner.capture_content_metadata(
-                            headers,
-                            start,
-                            end_exclusive,
-                            &response.epoch,
-                        )
-                    },
-                );
-                response.invalid_response.store(invalid, Ordering::Release);
-            }
-        });
+        let on_response = fetch.on_response(start, end_exclusive);
 
         *self.transfer.current.lock() = Some(Inflight {
             end_exclusive,
@@ -201,79 +184,6 @@ where
             .build()
     }
 
-    /// Drain the original GET through the same writer and completion callbacks
-    /// as scheduled range fetches. This needs no second network admission slot.
-    /// A sibling writer releases the unused response so network capacity stays available.
-    fn poll_initial(
-        &self,
-        cx: &mut Context<'_>,
-        inner: &Arc<FileInner<S>>,
-        lease: &ResourceLease<S>,
-    ) -> bool {
-        let mut active = self.initial_fetch.lock();
-        if self.source_cancel.is_cancelled()
-            || self.session_cancel.is_cancelled()
-            || inner.observe_committed()
-        {
-            active.take();
-            if let Some(slot) = self.initial_response.lock().take() {
-                drop(slot.take());
-            }
-            return false;
-        }
-        if active.is_none() {
-            let mut pending = self.initial_response.lock();
-            let Some(slot) = pending.as_ref() else {
-                return false;
-            };
-            let response = slot.take();
-            pending.take();
-            drop(pending);
-            let Some(response) = response else {
-                return false;
-            };
-            let Some(writer) = self.writer_snapshot(lease) else {
-                drop(response);
-                return false;
-            };
-            let cmd = self.build_fetch_cmd(
-                inner,
-                FetchPlan {
-                    cancel: writer.cancel,
-                    epoch: writer.epoch,
-                    start: 0,
-                    end_exclusive: None,
-                },
-            );
-            *active = Some(super::initial::InitialFetch::new(response, cmd));
-        }
-        self.park_on_running_fetch(inner);
-        let watermark = self
-            .writer
-            .lock()
-            .as_ref()
-            .map_or(0, WriterHandle::max_watermark);
-        let total = inner.source.coord.total_bytes();
-        let completed = active
-            .as_mut()
-            .is_some_and(|fetch| fetch.poll(cx, watermark, total).is_ready());
-        if completed {
-            active.take();
-        }
-        !completed
-    }
-
-    fn drop_writer(&self) {
-        let writer = self.writer.lock().take();
-        if let Some(writer) = writer
-            && let Some(inner) = self.inner.upgrade()
-        {
-            let offset = landed_frontier(&inner.asset.reader, 0, None);
-            let _ = writer.epoch().leave(offset);
-        }
-        self.transfer.settled.notify_one();
-    }
-
     pub(crate) async fn cache(&self, inner: &Arc<FileInner<S>>) {
         loop {
             let settled = self.transfer.settled.notified();
@@ -292,6 +202,17 @@ where
                 () = self.session_cancel.cancelled(), if !cancelled => {}
             }
         }
+    }
+
+    fn drop_writer(&self) {
+        let writer = self.writer.lock().take();
+        if let Some(writer) = writer
+            && let Some(inner) = self.inner.upgrade()
+        {
+            let offset = landed_frontier(&inner.asset.reader, 0, None);
+            let _ = writer.epoch().leave(offset);
+        }
+        self.transfer.settled.notify_one();
     }
 
     fn next_action(&self, inner: &Arc<FileInner<S>>, lease: &ResourceLease<S>) -> PeerAction<S> {
@@ -359,6 +280,68 @@ where
             cancel.cancel();
         }
         true
+    }
+
+    /// Drain the original GET through the same writer and completion callbacks
+    /// as scheduled range fetches. This needs no second network admission slot.
+    /// A sibling writer releases the unused response so network capacity stays available.
+    fn poll_initial(
+        &self,
+        cx: &mut Context<'_>,
+        inner: &Arc<FileInner<S>>,
+        lease: &ResourceLease<S>,
+    ) -> bool {
+        let mut active = self.initial_fetch.lock();
+        if self.source_cancel.is_cancelled()
+            || self.session_cancel.is_cancelled()
+            || inner.observe_committed()
+        {
+            active.take();
+            if let Some(slot) = self.initial_response.lock().take() {
+                drop(slot.take());
+            }
+            return false;
+        }
+        if active.is_none() {
+            let mut pending = self.initial_response.lock();
+            let Some(slot) = pending.as_ref() else {
+                return false;
+            };
+            let response = slot.take();
+            pending.take();
+            drop(pending);
+            let Some(response) = response else {
+                return false;
+            };
+            let Some(writer) = self.writer_snapshot(lease) else {
+                drop(response);
+                return false;
+            };
+            let cmd = self.build_fetch_cmd(
+                inner,
+                FetchPlan {
+                    cancel: writer.cancel,
+                    epoch: writer.epoch,
+                    start: 0,
+                    end_exclusive: None,
+                },
+            );
+            *active = Some(super::initial::InitialFetch::new(response, cmd));
+        }
+        self.park_on_running_fetch(inner);
+        let watermark = self
+            .writer
+            .lock()
+            .as_ref()
+            .map_or(0, WriterHandle::max_watermark);
+        let total = inner.source.coord.total_bytes();
+        let completed = active
+            .as_mut()
+            .is_some_and(|fetch| fetch.poll(cx, watermark, total).is_ready());
+        if completed {
+            active.take();
+        }
+        !completed
     }
 
     /// Snapshot the current writer without dropping election state under File's lock.
@@ -724,7 +707,11 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{FileError, FileEvent, FileIoError, session::FileSource, test_pools::pools};
+    use crate::{
+        FileError, FileEvent, FileIoError,
+        session::{FileSource, peer::response::response_contract},
+        test_pools::pools,
+    };
 
     #[cfg(not(target_arch = "wasm32"))]
     mod native {
@@ -1699,20 +1686,24 @@ mod tests {
 
         #[kithara::test]
         fn resumed_response_without_content_range_fails_before_write() {
+            const START: u64 = 3;
+            const END: u64 = 19;
+
             let (store, key, inner, writer) = fresh_session(Some(16));
             let epoch = writer.epoch();
             let mut headers = Headers::default();
             headers.insert("content-length", "6");
-            let contract = response_contract(&headers, 3, Some(19));
+            let contract = response_contract(&headers, START, Some(END));
             assert!(contract.invalid);
             let fetch_cancel = writer.writer_cancel().child();
-            let writer = FetchWriter {
+            let writer = Arc::new(FetchWriter {
                 cancel: fetch_cancel,
                 epoch: epoch.clone(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(contract.invalid),
-                offset: AtomicU64::new(3),
-            };
+                invalid_response: AtomicBool::new(false),
+                offset: AtomicU64::new(START),
+            });
+            writer.on_response(START, Some(END))(&headers);
 
             let result = writer.write(b"all!!!");
 
@@ -2181,6 +2172,8 @@ mod tests {
         fn prefix_backfill_preserves_cached_playback_coverage() {
             use kithara_stream::Source;
 
+            const TAIL_START: u64 = 3072;
+
             let (_store, _key, inner, writer) = fresh_session(None);
             serve_ranges(&inner.source.coord);
             inner
@@ -2190,13 +2183,13 @@ mod tests {
                 .set_duration(Some(Duration::from_secs(4096)));
             let source =
                 FileSource::with_inner(Arc::clone(&inner), Arc::clone(&inner.source.coord));
-            source.set_position(3072);
+            source.set_position(TAIL_START);
             let fetch = FetchWriter {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
                 invalid_response: AtomicBool::new(false),
-                offset: AtomicU64::new(3072),
+                offset: AtomicU64::new(TAIL_START),
             };
             fetch.write(&[0; 1024]).expect("tail lands");
             assert_eq!(source.playhead_read().cached(), Duration::from_secs(4096));

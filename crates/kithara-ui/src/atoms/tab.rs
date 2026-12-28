@@ -1,6 +1,9 @@
+use std::f32::consts::FRAC_PI_2;
+
 use crate::{
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
     hosts::solve::{Length, Size},
+    module::TabSide,
     render::Skin,
     shaping::{GlyphRun, TextContext},
     skin::{TabLargeSkin, TextRoleSkin},
@@ -9,20 +12,29 @@ use crate::{
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabLarge {
     active_color: Rgba,
+    divider: Rgba,
     idle_color: Rgba,
     underline: Rgba,
+    side: TabSide,
     metrics: TabLargeSkin,
     role: TextRoleSkin,
 }
 
 impl TabLarge {
-    pub(crate) fn new(skin: &Skin) -> Self {
+    pub(crate) fn new(side: TabSide, skin: &Skin) -> Self {
+        let metrics = skin.tab_large;
+        let (role, idle) = match side {
+            TabSide::Top => (metrics.text, metrics.idle_text_color),
+            TabSide::Left => (metrics.rail.text, metrics.rail.idle_text_color),
+        };
         Self {
-            active_color: skin.rgba(skin.tab_large.text.color),
-            idle_color: skin.rgba(skin.tab_large.idle_text_color),
-            metrics: skin.tab_large,
-            role: skin.tab_large.text,
-            underline: skin.rgba(skin.tab_large.underline_color),
+            metrics,
+            role,
+            side,
+            active_color: skin.rgba(role.color),
+            divider: skin.rgba(metrics.rail.divider_color),
+            idle_color: skin.rgba(idle),
+            underline: skin.rgba(metrics.underline_color),
         }
     }
 
@@ -30,21 +42,23 @@ impl TabLarge {
     ///
     /// A tab is as wide as its word. Tab strips are heading rows, not equal
     /// columns, so filling equal shares would shift neighbors on word changes.
-    /// The retained host lays out rows before holding a painter, so it reads
-    /// this helper directly.
-    pub(crate) const fn declared_length(height: f32) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Fixed(height))
-    }
-
-    /// The one axis the skin settles outright: every tab in a strip is the same
-    /// height whatever its word.
-    pub(crate) const fn height(&self) -> f32 {
-        self.metrics.height
+    /// A tab in a rail is as wide as the rail, and the tabs of one column share
+    /// its height.
+    pub(crate) const fn declared_length(&self) -> Size<Length> {
+        match self.side {
+            TabSide::Top => Size::new(Length::Shrink, Length::Fixed(self.metrics.height)),
+            TabSide::Left => Size::new(Length::Fixed(self.metrics.rail.width), Length::Fill),
+        }
     }
 
     pub(crate) fn intrinsic_size(&self, text: &mut TextContext, label: &str) -> (f32, f32) {
-        let run = self.shape(text, label);
-        (run.width() + self.metrics.pad_x * 2.0, self.height())
+        match self.side {
+            TabSide::Top => {
+                let run = self.shape(text, label);
+                (run.width() + self.metrics.pad_x * 2.0, self.metrics.height)
+            }
+            TabSide::Left => (self.metrics.rail.width, 0.0),
+        }
     }
 
     pub(crate) fn paint(
@@ -56,6 +70,34 @@ impl TabLarge {
         bounds: Rect,
     ) {
         let run = self.shape(text, label);
+        if self.side == TabSide::Left {
+            let mark = self.metrics.underline_width;
+            let divider = self.metrics.rail.divider_width;
+            let x = bounds.x + (bounds.w - mark - run.height()) / 2.0;
+            let y = bounds.y + (bounds.h - divider + run.width()) / 2.0;
+            let transform = Transform::rotate(-FRAC_PI_2).then(Transform::translate(Pt { x, y }));
+            let ink = if active {
+                self.active_color
+            } else {
+                self.idle_color
+            };
+            list.text(&run, label, transform, ink);
+            let line = Rect {
+                h: divider,
+                y: bounds.y + bounds.h - divider,
+                ..bounds
+            };
+            list.fill_rect(line, self.divider);
+            if active {
+                let stripe = Rect {
+                    w: mark,
+                    x: bounds.x + bounds.w - mark,
+                    ..bounds
+                };
+                list.fill_rect(stripe, self.underline);
+            }
+            return;
+        }
         let label_height =
             (bounds.h - self.metrics.pad_y * 2.0 - self.metrics.underline_width).max(0.0);
         list.text(
@@ -103,7 +145,8 @@ mod tests {
     fn shaped_width_stays_equal_to_the_iced_tab_width() {
         let skin = builtin::skin();
         let mut text = TextContext::from(skin.text_resources.as_ref());
-        let (width, height) = TabLarge::new(skin).intrinsic_size(&mut text, "DECK MICRO");
+        let (width, height) =
+            TabLarge::new(TabSide::Top, skin).intrinsic_size(&mut text, "DECK MICRO");
 
         assert!(
             (width - 94.0).abs() < 0.001,
@@ -122,7 +165,7 @@ mod tests {
             x: 3.0,
             y: 5.0,
         };
-        let tab = TabLarge::new(skin);
+        let tab = TabLarge::new(TabSide::Top, skin);
         let draw = |active| {
             let mut text = TextContext::from(skin.text_resources.as_ref());
             let mut builder = DrawListBuilder::default();
@@ -156,6 +199,58 @@ mod tests {
             inactive.commands(),
             [DrawCmd::Text { content, color, .. }]
                 if content == "DECK MICRO" && *color == skin.palette.text_dim
+        ));
+    }
+
+    #[kithara::test]
+    fn a_rail_tab_reads_upwards_and_marks_the_side_of_its_body() {
+        let skin = builtin::skin();
+        let bounds = |x, y, w, h| Rect { x, y, w, h };
+        let tab = TabLarge::new(TabSide::Left, skin);
+        let area = bounds(3.0, 5.0, 20.0, 41.0);
+        let draw = |active| {
+            let mut text = TextContext::from(skin.text_resources.as_ref());
+            let mut builder = DrawListBuilder::default();
+            tab.paint(&mut builder, &mut text, "MASTER", active, area);
+            builder.finish()
+        };
+        let open = draw(true);
+        let [label, divider, mark] = open.commands() else {
+            panic!("expected label, divider and mark")
+        };
+        let DrawCmd::Text {
+            run,
+            transform,
+            color,
+            ..
+        } = label
+        else {
+            panic!("expected label")
+        };
+        let at = |x: f32, y: f32| {
+            let point = transform.apply(Pt { x, y });
+            ((point.x * 100.0).round(), (point.y * 100.0).round())
+        };
+        assert_eq!(*color, skin.palette.text);
+        assert_eq!(tab.role.size, 7.0);
+        assert_eq!(at(run.width() / 2.0, run.height() / 2.0), (1200.0, 2500.0));
+        let end = at(run.width(), 0.0);
+        assert!(at(0.0, 0.0).1 > end.1 && at(0.0, 0.0).0 == end.0);
+        let fill = |rect, color| DrawCmd::Fill {
+            geom: Geom::Rect(rect),
+            paint: Paint::Solid(color),
+        };
+        assert_eq!(
+            *divider,
+            fill(bounds(3.0, 45.0, 20.0, 1.0), skin.palette.line_inner)
+        );
+        assert_eq!(
+            *mark,
+            fill(bounds(21.0, 5.0, 2.0, 41.0), skin.palette.accent)
+        );
+        assert!(matches!(
+            draw(false).commands(),
+            [DrawCmd::Text { color, .. }, DrawCmd::Fill { .. }] if *color == skin.palette.muted
         ));
     }
 }

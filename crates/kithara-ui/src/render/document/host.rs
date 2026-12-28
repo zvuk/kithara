@@ -3,11 +3,11 @@ use super::{
 };
 use crate::{
     draw::Transform,
-    expand::{Binding, ControlSpec, ExpandedNode},
+    expand::{Binding, ButtonSpec, ControlSpec, ExpandedNode, HintSpec},
     ids::InternId,
-    layout::Axis,
-    module::MeasureAxis,
-    render::InputOwner,
+    layout::{Axis, GeometryError},
+    module::{HitRegion, MeasureAxis},
+    render::{ArtFrame, InputOwner},
     size::SizeSpec,
 };
 
@@ -16,6 +16,29 @@ use crate::{
 pub struct Presses {
     pub secondary: bool,
     pub double: bool,
+    /// Whether it takes the focus, so that Enter and Space press it.
+    pub keys: bool,
+}
+
+/// What a mounted node says about itself. A host uses the parts it can show.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct About<'a> {
+    pub(super) button: Option<&'a ButtonSpec>,
+    pub(super) hint: Option<HintSpec>,
+}
+
+impl<'a> About<'a> {
+    /// The name and the state of a node that is a button.
+    #[must_use]
+    pub const fn button(&self) -> Option<&'a ButtonSpec> {
+        self.button
+    }
+
+    #[must_use]
+    pub const fn hint(&self) -> Option<&HintSpec> {
+        self.hint.as_ref()
+    }
 }
 
 /// Mounts the toolkit-neutral document walk into one host's output tree.
@@ -50,14 +73,49 @@ pub trait Host {
         transform: Transform,
     ) -> Self::Output;
 
+    /// Gives a mounted node its hover title and, in a host that builds an
+    /// accessibility tree, its name and its state.
+    fn described(&mut self, output: Self::Output, _about: About<'_>) -> Self::Output {
+        output
+    }
+
     /// Mounts a row or column around its already-produced visible children.
     ///
     /// A group with `measure` shows only children whose band fits the
     /// measured room. Other children stay mounted and hidden.
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
 
+    /// Constrains pointer selection before the subtree takes input.
+    fn hit_region(
+        &mut self,
+        child: Self::Output,
+        _path: InternId,
+        _transform: Transform,
+        _region: Option<&HitRegion>,
+        _decorative: bool,
+    ) -> Self::Output {
+        child
+    }
+
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
+        child
+    }
+
     /// Mounts the retained interaction owner around one produced subtree.
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;
+
+    /// Mounts artwork in the control box. A pressable takes its size from its child.
+    fn illustrated(
+        &mut self,
+        _path: InternId,
+        _frame: ArtFrame,
+        _spec: Option<&ControlSpec>,
+        _size: Option<SizeSpec>,
+        _transform: Transform,
+    ) -> Option<Self::Output> {
+        None
+    }
 
     /// Mounts the branches of a node that draws whichever one fits its room.
     ///

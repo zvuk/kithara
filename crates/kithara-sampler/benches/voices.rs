@@ -1,12 +1,19 @@
 #[path = "../tests/fixtures/voices.rs"]
 mod voices;
 
-use std::{convert::identity, f32::consts::TAU, hint::black_box, num::NonZeroUsize};
+use std::{
+    convert::identity, f32::consts::TAU, hint::black_box, mem::size_of_val, num::NonZeroUsize,
+};
 
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkId, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime,
+};
+use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
 use kithara_bufpool::PoolConfig;
 use kithara_dsp as dsp;
+use kithara_dsp::filter::Response;
 use kithara_platform::{
+    CancelScope,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -78,11 +85,7 @@ fn adsr_only(start: Start) -> Start {
 }
 
 fn filter_only(start: Start) -> Start {
-    start.with_filter(VoiceFilter::svf(
-        dsp::filter::Response::LowPass,
-        1800.0,
-        0.8,
-    ))
+    start.with_filter(VoiceFilter::svf(Response::LowPass, 1800.0, 0.8))
 }
 
 fn lfo_only(start: Start) -> Start {
@@ -105,6 +108,35 @@ fn render_clip(trigger: Trigger, backing: &SampleBacking, tail: &[f32], pools: &
     out.as_samples().to_vec()
 }
 
+fn baked_slot(dry: &SampleBacking, region: &Pools) -> SampleBacking {
+    let source = render_clip(modulated, dry, &[], region);
+    assert!(source.iter().any(|&sample| sample != 0.0));
+    let scope = CancelScope::new(None);
+    let config = AudioCacheConfig::new(size_of_val(source.as_slice()), 256);
+    let mut cache = AudioCache::try_new::<f32>(config, pools(), &scope.token()).expect("cache");
+    let key = cache
+        .key(TrackScope::new(1), dry.spec())
+        .expect("stereo key");
+    let audio = cache
+        .materialize(&key, FRAMES, &mut |frame: usize, channel: usize| {
+            Ok(source[channel * FRAMES + frame])
+        })
+        .expect("baked pages");
+    let mut slot = pcm(FRAMES);
+    for channel in 0..2 {
+        let plane = slot.channel_mut(channel).expect("stereo");
+        let read = audio
+            .reader()
+            .read_rt(channel, 0, plane)
+            .expect("page read");
+        assert_eq!(read.frames, FRAMES);
+        assert!(read.miss.is_none());
+    }
+    let backing = resident(slot);
+    assert_eq!(render_clip(identity, &backing, &[], region), source);
+    backing
+}
+
 fn drone_pools() -> Pools {
     let bytes = PoolConfig::builder().max_buffers(128).build();
     let samples = PoolConfig::builder().max_buffers(8192).build();
@@ -123,10 +155,7 @@ struct BenchCase<'input> {
     pools: &'input Pools,
 }
 
-fn bench_mode(
-    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
-    case: &BenchCase<'_>,
-) {
+fn bench_mode(group: &mut criterion::BenchmarkGroup<'_, WallTime>, case: &BenchCase<'_>) {
     let BenchCase {
         name,
         backing,
@@ -199,14 +228,7 @@ fn bench_sampler_voices(c: &mut Criterion) {
         .into();
     let dry = resident(source);
     let region = pools();
-    let mut baked = pcm(FRAMES);
-    let (l, r) = baked.as_samples_mut().split_at_mut(FRAMES);
-    let (_control, mut engine, _rings) = prepare(modulated, &dry, 1, 0, &[], &region);
-    engine
-        .render(&output(SessionFrame::new(0), FRAMES), &mut [l, r])
-        .expect("bake");
-    assert!(baked.as_samples().iter().any(|&s| s != 0.0));
-    let baked = resident(baked);
+    let baked = baked_slot(&dry, &region);
     assert_eq!(
         render_clip(identity, &dry, &[], &region),
         render_clip(identity, &streamed, &tail, &region)
@@ -218,7 +240,7 @@ fn bench_sampler_voices(c: &mut Criterion) {
         ("pitched", &dry, |s| s.with_rate(1.37)),
         ("looped", &dry, |s| s.with_loop(16..96)),
         ("reversed", &dry, |s| s.with_direction(Direction::Reverse)),
-        ("bare_baked", &baked, identity),
+        ("materialized_baked_slot", &baked, identity),
         ("dsp_full", &dry, modulated),
         ("adsr", &dry, adsr_only),
         ("filter", &dry, filter_only),

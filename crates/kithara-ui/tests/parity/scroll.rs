@@ -411,7 +411,7 @@ fn estimate_left_shift(prev: &[f64], next: &[f64], x0: usize, x1: usize, expecte
         let mut ma = 0.0;
         let mut mb = 0.0;
         for i in 0..m {
-            let ax = usize::try_from(isize::try_from(x0 + i).unwrap() + shift).unwrap();
+            let ax = (x0 + i).checked_add_signed(shift).expect("sample index");
             ma += prev[ax];
             mb += next[x0 + i];
         }
@@ -421,7 +421,7 @@ fn estimate_left_shift(prev: &[f64], next: &[f64], x0: usize, x1: usize, expecte
         let mut da = 0.0;
         let mut db = 0.0;
         for i in 0..m {
-            let ax = usize::try_from(isize::try_from(x0 + i).unwrap() + shift).unwrap();
+            let ax = (x0 + i).checked_add_signed(shift).expect("sample index");
             let a = prev[ax] - ma;
             let b = next[x0 + i] - mb;
             num += a * b;
@@ -448,7 +448,7 @@ fn estimate_left_shift(prev: &[f64], next: &[f64], x0: usize, x1: usize, expecte
     let mut ma = 0.0;
     let mut mb = 0.0;
     for i in 0..m {
-        let ax = usize::try_from(isize::try_from(x0 + i).unwrap() + best_k).unwrap();
+        let ax = (x0 + i).checked_add_signed(best_k).expect("sample index");
         wa.push(prev[ax]);
         wb.push(next[x0 + i]);
         ma += prev[ax];

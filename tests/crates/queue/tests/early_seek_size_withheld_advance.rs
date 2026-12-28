@@ -1,23 +1,22 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     abr::AbrMode,
     assets::{AssetStore, StorageBackend},
     decode::DecoderBackend,
-    download::{Downloader, DownloaderConfig},
+    download::Downloader,
     host::{HostConfig, HostSettings},
-    net::NetOptions,
-    platform::{CancelToken, time::Duration},
+    platform::time::Duration,
     play::{PlayWorker, PlayWorkerConfig, PlayerEvent, ResourceConfig, ResourcePrep, ResourceSrc},
     queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
 use kithara_integration_tests::{
-    CreatedHls, SegmentGateHandle, TestServerHelper, event::TestEvent, hls_server::packaged_ladder,
-    kithara, offline::OfflineHostHarness, waits::wait_for_loader_done_event,
+    CreatedHls, SegmentGateHandle, TestServerHelper, event::TestEvent,
+    hls_fixture::create_test_downloader, hls_server::packaged_ladder, kithara,
+    offline::OfflineHostHarness, waits::wait_for_loader_done_event,
 };
-use kithara_test_utils::TestTempDir;
 
 use crate::bufpool_ext::{Pools, TestPools, pools};
 
@@ -195,21 +194,15 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
     }
 
     let master = hls.master_url();
-    let temp = TestTempDir::new();
     let pools = pools();
+    let spec = hls.spec();
+    let capacity = NonZeroUsize::new(1 + spec.variant_count * (2 + spec.segments_per_variant))
+        .expect("one master plus each variant playlist, init and media");
     let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp.path().to_path_buf(),
-        })
+        .backend(StorageBackend::Memory)
+        .cache_capacity(capacity)
         .build();
-    let downloader = Downloader::new(
-        DownloaderConfig::for_client(TestServerHelper::shared_client(
-            NetOptions::default(),
-            CancelToken::never(),
-        ))
-        .runtime(kithara::platform::tokio::runtime::Handle::current())
-        .build(),
-    );
+    let downloader = create_test_downloader();
 
     let harness = Harness::new(pools).await;
 
@@ -223,6 +216,8 @@ async fn run_case(gated_source: (CreatedHls, SegmentGateHandle), mode: GateMode)
         .insert_control(Queue::new(
             QueueConfig::builder()
                 .prep(harness.prep.clone())
+                .store(store)
+                .downloader(downloader)
                 .settings(
                     kithara::queue::QueueSettings::builder()
                         .crossfade(kithara::play::CrossfadeSettings {

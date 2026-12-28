@@ -3,21 +3,19 @@ use std::error::Error;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_ui::{
     builtin,
-    compile::compile,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
     ids::{EndpointId, SourceUri},
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry},
     render::{
-        CustomSkin, Published, ReadValue, Reads, Skin, WindowCommand, document,
+        ArtBackend, CustomSkin, Published, ReadValue, Reads, Skin, WindowCommand, document,
         document::{Clock, Ctx},
         masonry::{
             CustomWidget, MasonryHost, MasonryRoot, MasonryState, Repaint, Size2, SizeLimits,
             TextMeasurer,
         },
     },
-    shaping::FontPolicy,
     skin::TextRoleSkin,
-    source::{MemResolver, UiConfig},
+    source::UiConfig,
     view,
 };
 use masonry::{
@@ -104,7 +102,7 @@ impl CustomWidget for LetterboxedBadge {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut resolver = MemResolver::default();
+    let mut resolver = builtin::resolver();
     resolver.insert(
         "masonry.klayout.ron",
         r#"(schema: "kithara.layout", version: 1, id: "masonry",
@@ -119,31 +117,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         r#"(schema: "kithara.module", version: 1, id: "masonry", chrome: Plain,
             root: Spacer(id: "custom", size: Some((w: Fill, h: Fill))))"#,
     );
-    let ui = compile(
-        "masonry.klayout.ron",
-        &resolver,
-        &EmptyRegistry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )?;
-    let skin = Skin::resolve_with_font_policy(
+    let (skin, ui) = Skin::resolve_for_layout(
         builtin::skin_doc().clone(),
         builtin::text_doc(),
         &SourceUri("example:masonry".to_owned()),
-        &builtin::resolver(),
-        FontPolicy::Embedded,
+        &resolver,
+        "masonry.klayout.ron",
+        &EmptyRegistry,
+        &UiConfig::builder().art_backend(ArtBackend::Vello).build(),
     )?;
     let reads = EmptyReads;
     let state = MasonryState::default();
-    let ctx = Ctx::new(
-        &ui,
-        &reads,
-        &view::EMPTY,
-        builtin::skin_doc(),
-        Clock::default(),
-    );
+    let ctx = Ctx::new(&ui, &reads, &view::EMPTY, skin.document(), Clock::default());
     let host = MasonryHost::new(ctx, &skin).with_state(state).with_custom(
         "demo/custom",
         LetterboxedBadge {

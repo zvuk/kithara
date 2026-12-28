@@ -1,19 +1,38 @@
-use crate::size::{Dim, SizeSpec};
+use crate::{
+    module::TabSide,
+    mount::Control,
+    size::{Dim, SizeSpec},
+    skin::SkinDoc,
+};
 
-/// A full-width tab heading one page of a panel.
-#[derive(kithara_derive::Control)]
-#[control(size = SizeSpec::new(Dim::Fill, Dim::Fixed(skin.tab_large.height)), composes_size = false)]
-pub(crate) struct Tab;
+/// A tab heading one page of a panel: across a strip, or up a rail.
+pub(crate) struct Tab {
+    pub(crate) side: TabSide,
+}
+
+impl Control for Tab {
+    fn composes_size(&self) -> bool {
+        self.side == TabSide::Left
+    }
+
+    fn size(&self, skin: &SkinDoc) -> SizeSpec {
+        match self.side {
+            TabSide::Top => SizeSpec::new(Dim::Fill, Dim::Fixed(skin.tab_large.height)),
+            TabSide::Left => SizeSpec::new(Dim::Fixed(skin.tab_large.rail.width), Dim::Fill),
+        }
+    }
+}
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
     use bon::Builder;
 
-    use crate::ids::InternId;
+    use crate::{ids::InternId, module::TabSide};
 
     #[derive(Builder)]
     pub(crate) struct Tab {
         pub(crate) label: InternId,
+        pub(crate) side: TabSide,
     }
 
     use crate::{
@@ -42,7 +61,7 @@ pub(crate) mod host {
         }
 
         fn painter(&self, skin: &Skin) -> TabLarge {
-            TabLarge::new(skin)
+            TabLarge::new(self.side, skin)
         }
     }
 }
