@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 
-use crate::Ctx;
+use crate::{Ctx, common::tools::ToolsConfig, git};
 
 /// Project name from `.config/xtask.toml`, falling back to `xtask`.
 pub fn project_name() -> &'static str {
@@ -58,7 +58,7 @@ pub fn ensure_clean_tree(root: &Path, allow_dirty: bool, scope_label: &str) -> R
     if allow_dirty {
         return Ok(());
     }
-    let output = Command::new("git")
+    let output = git::command(root, &ToolsConfig::load(root)?)
         .args(["status", "--porcelain"])
         .current_dir(root)
         .output()
@@ -98,4 +98,30 @@ pub fn check_rust_target(target: &str) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, io};
+
+    use anyhow::Result;
+
+    use super::ensure_clean_tree;
+
+    #[test]
+    fn clean_tree_check_requires_the_configured_git() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir(root.path().join(".config"))?;
+        fs::write(
+            root.path().join(crate::consts::PROJECT_CONFIG_REL),
+            "[tools.git]\nprogram = 'bin/missing-git'\n",
+        )?;
+        ensure_clean_tree(root.path(), true, "test")?;
+        let error = ensure_clean_tree(root.path(), false, "test").unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::NotFound)
+        );
+        Ok(())
+    }
 }

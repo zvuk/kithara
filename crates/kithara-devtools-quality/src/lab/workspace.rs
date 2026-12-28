@@ -1,15 +1,18 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use kithara_devtools_context::common::process::{ProcessRequest, run_process};
+use kithara_devtools_context::{
+    Ctx,
+    common::process::{ProcessRequest, run_process},
+    git,
+};
 
 pub(super) fn prepare_clean_clone(
-    workspace_root: &Path,
+    ctx: &Ctx,
     tool_dir: &Path,
     revision: &str,
     started: Instant,
@@ -17,7 +20,8 @@ pub(super) fn prepare_clean_clone(
     run_root: &mut PathBuf,
 ) -> Result<()> {
     let status = git_text(
-        workspace_root,
+        ctx,
+        &ctx.root,
         &["status", "--porcelain"],
         "verify clean worktree for Cha",
     )?;
@@ -25,7 +29,8 @@ pub(super) fn prepare_clean_clone(
         bail!("Cha requires a clean worktree so its history and source snapshot agree");
     }
     let shallow = git_text(
-        workspace_root,
+        ctx,
+        &ctx.root,
         &["rev-parse", "--is-shallow-repository"],
         "verify complete Git history for Cha",
     )?;
@@ -41,13 +46,17 @@ pub(super) fn prepare_clean_clone(
         "clone".to_owned(),
         "--shared".to_owned(),
         "--quiet".to_owned(),
-        workspace_root.to_string_lossy().into_owned(),
+        ctx.root.to_string_lossy().into_owned(),
         scratch.to_string_lossy().into_owned(),
     ];
+    let git_program = git::program(&ctx.root, &ctx.config.tools);
+    let git_program = git_program
+        .to_str()
+        .context("Git program path must be UTF-8")?;
     let outcome = run_process(&ProcessRequest {
-        program: "git",
+        program: git_program,
         args: &args,
-        cwd: workspace_root,
+        cwd: &ctx.root,
         stdout_path: &tool_dir.join("clone.stdout.log"),
         stderr_path: &tool_dir.join("clone.stderr.log"),
         timeout: remaining,
@@ -63,6 +72,7 @@ pub(super) fn prepare_clean_clone(
         );
     }
     let cloned_revision = git_text(
+        ctx,
         &scratch,
         &["rev-parse", "HEAD"],
         "verify Cha clone revision",
@@ -96,14 +106,64 @@ pub(super) fn reset_directory(path: &Path) -> Result<()> {
         .with_context(|| format!("create Quality Lab tool output: {}", path.display()))
 }
 
-pub(super) fn git_text(root: &Path, args: &[&str], context: &str) -> Result<String> {
-    let output = Command::new("git")
+pub(super) fn git_text(ctx: &Ctx, cwd: &Path, args: &[&str], context: &str) -> Result<String> {
+    let output = git::command(&ctx.root, &ctx.config.tools)
         .args(args)
-        .current_dir(root)
+        .current_dir(cwd)
         .output()
         .with_context(|| context.to_owned())?;
     if !output.status.success() {
         bail!("{context}: git exited with {:?}", output.status.code());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+
+    use anyhow::Result;
+    use kithara_devtools_context::{Ctx, common::project::ProjectConfig};
+
+    use super::prepare_clean_clone;
+
+    #[test]
+    fn clone_uses_workspace_git_to_check_the_scratch_revision() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(temp.path().to_owned(), ProjectConfig::default());
+        ctx.config.tools = serde_json::from_value(serde_json::json!({
+            "git": { "program": "bin/custom git" }
+        }))?;
+        let tool_dir = ctx.root.join("bin");
+        fs::create_dir(&tool_dir)?;
+        let program = tool_dir.join("custom git");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+case "$*" in
+    "status --porcelain") exit 0 ;;
+    "rev-parse --is-shallow-repository") echo false ;;
+    "clone --shared --quiet "*) mkdir "$5" ;;
+    "rev-parse HEAD") test "${PWD##*/}" = worktree && echo abc123 ;;
+    *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
+        let mut run_root = ctx.root.clone();
+        prepare_clean_clone(
+            &ctx,
+            &tool_dir,
+            "abc123",
+            Instant::now(),
+            Duration::from_secs(30),
+            &mut run_root,
+        )?;
+        assert_eq!(run_root, tool_dir.join("worktree"));
+        Ok(())
+    }
 }

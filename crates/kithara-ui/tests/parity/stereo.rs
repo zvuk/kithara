@@ -58,11 +58,9 @@ fn stereo_wave_mode_switch_updates_only_the_nonzero_channel(
         three.len(),
         "returning to the same mode must preserve frame dimensions"
     );
-    for (idx, (before, after)) in three
-        .chunks_exact(4)
-        .zip(restored.chunks_exact(4))
-        .enumerate()
-    {
+    let pixels = three.as_chunks::<4>().0;
+    let restored = restored.as_chunks::<4>().0;
+    for (idx, (before, after)) in pixels.iter().zip(restored).enumerate() {
         assert!(
             before.iter().zip(after).all(|(&a, &b)| a.abs_diff(b) <= 1),
             "returning to the same mode must restore the same paused picture \

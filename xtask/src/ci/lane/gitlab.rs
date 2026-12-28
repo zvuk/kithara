@@ -1,5 +1,3 @@
-//! Committed native admission rules, derived from the lane catalog.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -291,7 +289,7 @@ fn render_lane(
     } else {
         RuleMode::Manual
     };
-    render_membership(lane, review_offer, output)
+    render_membership(name, lane, review_offer, output)
 }
 
 /// Whether declared Draft and Ready steps permit reuse with job evidence.
@@ -413,12 +411,21 @@ fn scheduled_reference(name: &str, config: &CiProjectConfig, output: &mut String
 }
 
 fn render_membership(
+    name: &str,
     lane: &CiLaneConfig,
     review_offer: RuleMode,
     output: &mut String,
 ) -> Result<()> {
     let native = &lane.gitlab;
     let offer_before_platform = native.platform.is_some() && native.offer_review;
+    let (changes, remaining) = lane.kinds_gitlab.iter().partition::<Vec<_>, _>(|kind| {
+        offer_before_platform
+            && !lane.path_globs.is_empty()
+            && consts::REVIEW_KINDS.contains(&kind.as_str())
+    });
+    for kind in changes {
+        render_kind(name, lane, kind, output)?;
+    }
     if offer_before_platform {
         rule(
             output,
@@ -432,8 +439,8 @@ fn render_membership(
     if let Some(condition) = &native.request_if {
         rule(output, condition, RuleMode::Automatic)?;
     }
-    for kind in &lane.kinds_gitlab {
-        render_kind(lane, kind, output)?;
+    for kind in remaining {
+        render_kind(name, lane, kind, output)?;
     }
     if lane.role == "release" {
         writeln!(output, "    - !reference [.release-verification, rules]")?;
@@ -457,7 +464,7 @@ fn render_membership(
     Ok(())
 }
 
-fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
+fn render_kind(name: &str, lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
     let review = consts::REVIEW_KINDS.contains(&kind);
     let automatic = lane
@@ -478,6 +485,8 @@ fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<(
     let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
     if review && !lane.path_globs.is_empty() {
         render_paths(lane, kind, output)?;
+    } else if kind == "release" && name == consts::APPLE_TEST {
+        rule(output, &condition, RuleMode::Required)?;
     } else if kind != "bench" || native.request_if.is_none() {
         rule(
             output,
@@ -506,6 +515,13 @@ fn render_paths(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<
     } else {
         "$KITHARA_QUARANTINE_BASE_SHA"
     };
+    if lane.gitlab.platform.is_some() {
+        rule(
+            output,
+            &format!("{condition} && ({base} == null || {base} == \"\")"),
+            RuleMode::Required,
+        )?;
+    }
     writeln!(
         output,
         "    - if: '{condition} && {base}'\n      interruptible: true"
@@ -581,18 +597,7 @@ fn render_residuals(config: &CiProjectConfig, root: &Path, output: &mut String) 
             if config.planning.scheduled_devices.contains(binding) {
                 writeln!(output, "    - !reference [.scheduled-{job}, rules]")?;
             }
-            let admission = super::plan::frontend::admission_variable(name);
-            rule(
-                output,
-                &format!(
-                    "$KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\""
-                ),
-                RuleMode::Required,
-            )?;
-            writeln!(
-                output,
-                "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
-            )?;
+            frozen_admission(name, output)?;
             if !producers.contains(job) {
                 writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
             }
@@ -685,7 +690,7 @@ fn resolve_job_stage(
 fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Result<()> {
     let stages = pipeline_stages(root)?;
     let definitions = gitlab_definitions(root)?;
-    let shared = shared_nightly_jobs(config)?;
+    let shared = shared_weekly_jobs(config)?;
     let mut previous: Option<&str> = None;
     for entrypoint in &config.planning.scheduled_devices {
         ensure!(
@@ -747,7 +752,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
         let admission = super::plan::frontend::admission_variable(target);
         writeln!(
             output,
-            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"nightly\" && (($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\") && ($KITHARA_PLAN_VERIFIED == null || $KITHARA_PLAN_VERIFIED == \"\") || ($KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\"))'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
+            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"weekly\" && (($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\") && ($KITHARA_PLAN_VERIFIED == null || $KITHARA_PLAN_VERIFIED == \"\") || ($KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\"))'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
         )?;
         for need in needs {
             let mut need = serde_json::to_value(need)?;
@@ -759,7 +764,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
     Ok(())
 }
 
-fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
+fn shared_weekly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
     let mut jobs = BTreeSet::new();
     for (binding, targets) in &config.planning.bindings {
         if !binding.starts_with(".gitlab/") || config.planning.scheduled_devices.contains(binding) {
@@ -767,7 +772,7 @@ fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
         }
         if targets
             .iter()
-            .any(|target| shared_nightly_check(config, target))
+            .any(|target| shared_weekly_check(config, target))
         {
             let (_, name) = binding
                 .split_once("::")
@@ -778,10 +783,10 @@ fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
     Ok(jobs)
 }
 
-fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
+fn shared_weekly_check(config: &CiProjectConfig, name: &str) -> bool {
     if let Some(lane) = config.lanes.get(name) {
         return lane.os == ["macos"]
-            && lane.kinds_gitlab.iter().any(|kind| kind == "nightly")
+            && lane.kinds_gitlab.iter().any(|kind| kind == "weekly")
             && lane
                 .semantics
                 .as_ref()
@@ -790,8 +795,293 @@ fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
     config.planning.residuals.get(name).is_some_and(|check| {
         check.semantics.kind.validates()
             && check.platforms == BTreeSet::from(["macos".to_owned()])
-            && check.kinds.contains("nightly")
+            && check.kinds.contains("weekly")
     })
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use std::{collections::BTreeSet, fs};
+
+    use serde_yaml_ng::Value;
+
+    use super::{KitharaExt, gitlab_definitions, render};
+    use crate::testing::workspace::root;
+
+    fn workflow(file: &str) -> Value {
+        serde_yaml_ng::from_slice(&fs::read(root().join(file)).unwrap()).unwrap()
+    }
+
+    fn rules(job: &Value) -> &[Value] {
+        job["rules"].as_sequence().unwrap()
+    }
+
+    #[test]
+    fn only_a_verified_plan_can_supply_the_dispatch_kind() {
+        let parent = workflow(".gitlab-ci.yml");
+        let guard = &rules(&parent["workflow"])[0];
+        assert_eq!(
+            guard["if"],
+            r#"$KITHARA_PIPELINE_KIND != null && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")"#
+        );
+        assert_eq!(guard["when"], "never");
+        assert_eq!(parent[".dispatch"]["needs"][0]["job"], "verify:plan");
+        assert!(
+            rules(&parent["verify:plan"])[0]["if"]
+                .as_str()
+                .unwrap()
+                .contains("$KITHARA_PLAN_GENERATION")
+        );
+        let release = workflow(".gitlab/ci/release.yml");
+        let excluded = &rules(&release["release:publish"])[0];
+        assert_eq!(excluded["when"], "never");
+        assert!(
+            excluded["if"]
+                .as_str()
+                .unwrap()
+                .split(" || ")
+                .any(|condition| condition == "$KITHARA_PLAN_GENERATION")
+        );
+    }
+
+    #[test]
+    fn nightly_selects_only_the_release_jobs_and_uses_the_shared_mac_pool() {
+        let dispatch = workflow(".gitlab-ci.yml");
+        let nightly = &dispatch["dispatch:nightly"];
+        assert_eq!(nightly["variables"]["KITHARA_PIPELINE_KIND"], "nightly");
+        assert!(nightly["variables"]["KITHARA_SHARED_MACOS_TAG"].is_null());
+        let pipeline = workflow(".gitlab/ci/pipeline.yml");
+        assert_eq!(pipeline["variables"]["KITHARA_MACOS_TAG"], "kithara-macos");
+        let jobs = gitlab_definitions(&root()).unwrap();
+        assert_eq!(jobs[".macos-job"]["tags"][0], "$KITHARA_MACOS_TAG");
+        assert_eq!(jobs[".release-build"]["extends"][0], ".macos-job");
+        for job in ["release:xcframework", "release:docs", "release:wasm"] {
+            assert_eq!(jobs[job]["extends"], ".release-build");
+        }
+
+        let config = KitharaExt::load(&root()).unwrap();
+        let catalog: Value =
+            serde_yaml_ng::from_str(&render(&config.ci, &root()).unwrap()).unwrap();
+        let selected: BTreeSet<_> = catalog
+            .as_mapping()
+            .unwrap()
+            .iter()
+            .filter(|(_, job)| {
+                rules(job).iter().any(|rule| {
+                    rule["if"]
+                        .as_str()
+                        .is_some_and(|expr| expr.contains("\"nightly\""))
+                })
+            })
+            .map(|(key, _)| key.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            selected,
+            BTreeSet::from([
+                ".catalog-native-release:android",
+                ".catalog-native-release:docs",
+                ".catalog-native-release:wasm",
+                ".catalog-native-release:xcframework",
+                ".catalog-release-app",
+            ])
+        );
+        for (name, job) in &jobs {
+            if name != ".rules-release" && name != "release:publish" {
+                assert!(
+                    !job.get("rules")
+                        .and_then(Value::as_sequence)
+                        .is_some_and(|items| {
+                            items.iter().any(|rule| {
+                                rule["when"] != "never"
+                                    && rule["if"]
+                                        .as_str()
+                                        .is_some_and(|expr| expr.contains("\"nightly\""))
+                            })
+                        }),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn both_channels_wait_for_every_release_build_to_succeed() {
+        let jobs = gitlab_definitions(&root()).unwrap();
+        assert!(!jobs.contains_key("release:publish-nightly"));
+        for job in [".release-build", "release:app", "release:android"] {
+            let needs = jobs[job]["needs"].as_sequence().unwrap();
+            assert!(needs.iter().all(|need| need["optional"] == true), "{job}");
+            for gate in ["apple:test", "deps:semver"] {
+                assert!(needs.iter().any(|need| need["job"] == gate), "{job}");
+            }
+        }
+        let publish = &jobs["release:publish"];
+        assert_eq!(publish["allow_failure"], false);
+        assert!(!publish.contains_key("when"));
+        assert_eq!(
+            publish["script"][0],
+            r#"just ci run release-publish --channel "$KITHARA_PIPELINE_KIND""#
+        );
+        let builds = publish["needs"].as_sequence().unwrap();
+        assert_eq!(builds.len(), 5);
+        let mut names = BTreeSet::new();
+        for build in builds {
+            let name = build["job"].as_str().unwrap();
+            assert_eq!(build["artifacts"], true);
+            assert!(build["optional"].is_null());
+            assert_ne!(jobs[name].get("allow_failure"), Some(&Value::Bool(true)));
+            names.insert(name);
+        }
+        assert_eq!(
+            names,
+            BTreeSet::from([
+                "release:android",
+                "release:app",
+                "release:docs",
+                "release:wasm",
+                "release:xcframework",
+            ])
+        );
+        let admission = publish["rules"].as_sequence().unwrap();
+        assert_eq!(admission.len(), 3);
+        assert_eq!(admission[0]["when"], "never");
+        let release = &admission[1];
+        let nightly = &admission[2];
+        assert_eq!(release["if"], r#"$KITHARA_PIPELINE_KIND == "release""#);
+        assert_eq!(nightly["if"], r#"$KITHARA_PIPELINE_KIND == "nightly""#);
+        assert!(release["when"].is_null() && nightly["when"].is_null());
+        assert!(nightly["needs"].is_null());
+        let needs = release["needs"].as_sequence().unwrap();
+        assert!(needs.starts_with(builds));
+        for gate in ["apple:lint", "apple:test", "apple:ios", "apple:ios-test"] {
+            assert!(needs.iter().any(|need| {
+                need["job"] == gate && need["optional"].is_null() && need["artifacts"] == false
+            }));
+        }
+    }
+
+    #[test]
+    fn weekly_dispatch_includes_the_full_qualification_on_schedule_and_on_demand() {
+        let parent = workflow(".gitlab-ci.yml");
+        let weekly = &parent["dispatch:weekly"];
+        assert_eq!(
+            weekly["variables"]["KITHARA_SHARED_MACOS_TAG"],
+            "kithara-macos-1"
+        );
+        assert_eq!(weekly["variables"]["KITHARA_PIPELINE_KIND"], "weekly");
+        let manual = r#"($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_SCHEDULE_KIND == "weekly""#;
+        for job in [&parent["workflow"], weekly] {
+            assert!(rules(job).iter().any(|rule| rule["if"] == manual));
+        }
+        assert!(rules(weekly).iter().any(|rule| {
+            rule["if"]
+                == r#"$CI_PIPELINE_SOURCE == "schedule" && $KITHARA_SCHEDULE_KIND == "weekly""#
+        }));
+
+        let ci = KitharaExt::load(&root()).unwrap().ci;
+        for name in [
+            "android-build",
+            "android-test",
+            "apple-ios",
+            "apple-lint",
+            "apple-msrv",
+            "apple-net-units",
+            "apple-safari",
+            "apple-test",
+            "apple-test-flash-off",
+            "apple-xcframework",
+            "deep-bench",
+            "deep-perf",
+            "deep-rtsan",
+            "deps-deny",
+            "deps-unused",
+            "flash-census-linux",
+            "linux-lint",
+            "linux-tooling",
+            "windows-arm64",
+            "windows-x64-build",
+        ] {
+            let lane = &ci.lanes[name];
+            assert!(
+                lane.kinds_gitlab.iter().any(|kind| kind == "weekly"),
+                "{name}"
+            );
+            assert!(!lane.kinds_refused.contains_key("weekly"), "{name}");
+        }
+        for name in ["deep-perf", "deep-bench", "deep-rtsan", "android-test"] {
+            let semantics = ci.lanes[name].semantics.as_ref().unwrap();
+            assert!(
+                semantics
+                    .automatic_kinds
+                    .as_ref()
+                    .unwrap()
+                    .contains("weekly"),
+                "{name}"
+            );
+        }
+        for name in ["apple-ios-test", "apple-swift-test", "verdict"] {
+            assert!(
+                ci.planning.residuals[name].kinds.contains("weekly"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn github_dispatch_runs_weekly_qualification_and_monthly_stress() {
+        let dispatch = workflow(".github/workflows/dispatch.yml");
+        let triggers = &dispatch["on"];
+        let schedules = triggers["schedule"].as_sequence().unwrap();
+        let crons: BTreeSet<_> = schedules
+            .iter()
+            .map(|rule| rule["cron"].as_str().unwrap())
+            .collect();
+        assert_eq!(crons, BTreeSet::from(["17 8 * * 6", "17 3 1 * *"]));
+        let inputs = &triggers["workflow_dispatch"]["inputs"];
+        assert_eq!(inputs["kind"]["default"], "weekly");
+        assert_eq!(inputs["only"]["type"], "string");
+        let jobs = &dispatch["jobs"];
+        let kind = jobs["verify-plan"]["outputs"]["kind"].as_str().unwrap();
+        assert!(kind.contains("inputs.kind") && kind.contains("'weekly'"));
+        assert!(kind.contains("'17 3 1 * *'") && kind.contains("'monthly'"));
+        assert!(!kind.contains("'nightly'"));
+        for role in ["gate", "platforms", "deep", "quality"] {
+            let job = &jobs[role];
+            assert!(
+                job["with"]["kind"]
+                    .as_str()
+                    .unwrap()
+                    .contains("needs.verify-plan.outputs.kind")
+            );
+            assert!(
+                job["with"]["only"]
+                    .as_str()
+                    .unwrap()
+                    .contains("inputs.only")
+            );
+        }
+        for name in ["windows", "android", "ui"] {
+            let condition = jobs[name]["if"].as_str().unwrap();
+            assert!(
+                condition.contains("needs.verify-plan.outputs.kind == 'weekly'"),
+                "{name}"
+            );
+        }
+        assert!(
+            jobs["stress"]["with"]["tier"]
+                .as_str()
+                .unwrap()
+                .contains("needs.verify-plan.outputs.kind")
+        );
+        let ci = KitharaExt::load(&root()).unwrap().ci;
+        assert!(ci.planning.dedicated["windows"].kinds.contains("weekly"));
+        for (name, lane) in ci.lanes {
+            assert!(
+                !lane.kinds_github.iter().any(|kind| kind == "nightly"),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -847,6 +1137,37 @@ mod tests {
 
         github_draft.gitlab.skip_draft = true;
         assert_eq!(draft_reuse_skip(&github_draft, false), DraftReuseSkip::None);
+    }
+
+    #[test]
+    fn android_changes_run_before_the_manual_offer_and_platform_filter() {
+        let config = KitharaExt::load(&root()).unwrap();
+        let mut rules = String::new();
+        let name = "android-build";
+        render_lane(
+            name,
+            name,
+            &config.ci.lanes[name],
+            &config.ci,
+            false,
+            &mut rules,
+        )
+        .unwrap();
+        let (automatic, rest) = rules.split_once("when: manual").unwrap();
+        assert!(rest.contains("!reference [.platform-android, rules]"));
+        for kind in ["merge-request", "quarantine"] {
+            assert!(automatic.contains(&format!("$KITHARA_PIPELINE_KIND == \"{kind}\"")));
+        }
+        for base in [
+            "$KITHARA_MERGE_REQUEST_BASE_SHA",
+            "$KITHARA_QUARANTINE_BASE_SHA",
+        ] {
+            assert!(automatic.contains(&format!("{base} == null || {base} == \"\"")));
+            assert!(automatic.contains(&format!("compare_to: {base}")));
+        }
+        for path in ["android/**/*", "crates/kithara-ffi/**/*"] {
+            assert_eq!(automatic.matches(path).count(), 2);
+        }
     }
 
     #[test]

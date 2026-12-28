@@ -175,6 +175,8 @@ pub(super) fn walk_module(
         }
         ControlNode::Object {
             id,
+            hit_region,
+            decorative,
             transform,
             to,
             phase,
@@ -183,6 +185,17 @@ pub(super) fn walk_module(
         } => {
             let here = claim_node("Object", id, (path, origin), seen)?;
             one_driver(phase.is_some(), motion.is_some(), &here, origin)?;
+            let invalid = |source| UiDocError::Geometry {
+                origin: origin.clone(),
+                path: here.render(),
+                source,
+            };
+            transform
+                .validate_track(to.as_ref(), !decorative)
+                .map_err(invalid)?;
+            if let Some(region) = hit_region {
+                region.validate().map_err(invalid)?;
+            }
             single_box(transform, to.as_ref(), child, &here, origin)?;
             walk_module(child, &here, origin, seen, Sibling::Only)
         }

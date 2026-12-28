@@ -1,5 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
+use super::ScrollSnap;
 use crate::{draw::Pt, module::IconName};
 
 /// Stereo levels and volume exposed to renderers.
@@ -278,4 +279,9 @@ pub enum ReadValue<'a> {
 /// `<id>` for unscoped bindings, `<id>@<k>=<v>[,...]` for scoped ones.
 pub trait Reads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>>;
+
+    /// Opt a Scroll path into keyed alignment. An absent binding keeps the skin's scrolling rules.
+    fn scroll(&self, _path: &str) -> Option<&ScrollSnap> {
+        None
+    }
 }

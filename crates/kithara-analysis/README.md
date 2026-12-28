@@ -87,6 +87,14 @@ Either analyzer feature compiles the worker, analyzers, resume state,
 
 ## Integration
 
+A v1 checkpoint uses one `KAR` frame for up to 8 MiB. Larger records use
+a `KAS` container. Only the first 8 MiB can use compression. Each remaining
+page stores up to 8 MiB of raw bytes.
+
+The reader checks the total length and each page length. It reconstructs
+the record in memory. The record can exceed the input size by at most
+8 MiB. Storage and restored analyzer memory depend on track coverage.
+
 Reads `kithara-audio`'s `AudioReader` or observes `AudioObserver` chunks using
 caller `PoolRegion` scratch. Callers own `TrackAnalysis` storage and eviction.
 `write_to` encodes documents; `TrackAnalysis::try_from(&[u8])` decodes tagged

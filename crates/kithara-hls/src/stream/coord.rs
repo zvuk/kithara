@@ -182,6 +182,16 @@ where
         self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
+    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
+        self.emit.enqueue(HlsEvent::Error {
+            error: Self::live_refresh_failure(error),
+        });
+        self.emit.flush();
+        for variant in self.variants.iter() {
+            variant.fail_live(ctx);
+        }
+    }
+
     /// A failed live refresh settles as its typed transport failure.
     /// Refusals keep HTTP status and `Retry-After`; malformed playlists keep `UnsupportedMedia`.
     /// Anything else settles untyped rather than as media.
@@ -196,16 +206,61 @@ where
         }
     }
 
-    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
-        self.emit.enqueue(HlsEvent::Error {
-            error: Self::live_refresh_failure(error),
-        });
-        self.emit.flush();
-        for variant in self.variants.iter() {
-            variant.fail_live(ctx);
+    /// Reconcile the ABR escape flag against the live stall geometry.
+    /// Edge-detected against [`AbrHandle::is_escaping`]; steady state is idempotent.
+    /// On a rising edge, mark escape and return `true` so the caller ticks outside the HLS lock.
+    /// Ticking inside would deadlock because `peer.progress()` re-locks it.
+    /// On a falling edge (segment delivers or switch published), clear escape.
+    pub(crate) fn reconcile_escape(&self, reader_seg: u32) -> bool {
+        let stalled = self
+            .active()
+            .segment_stalled_at_boundary(reader_seg, self.position());
+        let was = self.abr.is_escaping();
+        if stalled && !was {
+            self.abr.mark_escape();
+            true
+        } else {
+            if !stalled && was {
+                self.abr.clear_escape();
+            }
+            false
         }
     }
 
+    /// Recompute and publish the active variant's contiguous cached timeline span
+    /// to the playhead. The peer serializes publication off the audio thread.
+    pub(crate) fn refresh_cached(&self) {
+        let session = self.active_session();
+        let variant = session.variant();
+        let completion = variant.take_cache_complete();
+        let cached = variant.cached_duration(session.position());
+        self.playhead.set_cached(CachedSpan::Duration(cached));
+        if let Some(completion) = completion {
+            variant.event_bus().publish(completion);
+        }
+    }
+
+    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let inactive = self.inactive.current();
+        let head = inactive
+            .filter(|session| session.variant_index() == variant)
+            .and_then(|session| {
+                session
+                    .variant()
+                    .published_reader_segment(session.position())
+            });
+        self.sessions
+            .reader_floor(variant, reader)
+            .into_iter()
+            .chain(head)
+            .min()
+    }
+}
+
+impl<S> HlsCoord<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     /// Segment lookup in the audible variant's byte space. Returns `None`
     /// when no media segment of that variant claims the offset.
     pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
@@ -259,56 +314,6 @@ where
             return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
         }
         self.active().read_at(offset, buf)
-    }
-
-    /// Reconcile the ABR escape flag against the live stall geometry.
-    /// Edge-detected against [`AbrHandle::is_escaping`]; steady state is idempotent.
-    /// On a rising edge, mark escape and return `true` so the caller ticks outside the HLS lock.
-    /// Ticking inside would deadlock because `peer.progress()` re-locks it.
-    /// On a falling edge (segment delivers or switch published), clear escape.
-    pub(crate) fn reconcile_escape(&self, reader_seg: u32) -> bool {
-        let stalled = self
-            .active()
-            .segment_stalled_at_boundary(reader_seg, self.position());
-        let was = self.abr.is_escaping();
-        if stalled && !was {
-            self.abr.mark_escape();
-            true
-        } else {
-            if !stalled && was {
-                self.abr.clear_escape();
-            }
-            false
-        }
-    }
-
-    /// Recompute and publish the active variant's contiguous cached timeline span
-    /// to the playhead. The peer serializes publication off the audio thread.
-    pub(crate) fn refresh_cached(&self) {
-        let session = self.active_session();
-        let variant = session.variant();
-        let completion = variant.take_cache_complete();
-        let cached = variant.cached_duration(session.position());
-        self.playhead.set_cached(CachedSpan::Duration(cached));
-        if let Some(completion) = completion {
-            variant.event_bus().publish(completion);
-        }
-    }
-
-    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
-        let inactive = self.inactive.current();
-        let head = inactive
-            .filter(|session| session.variant_index() == variant)
-            .and_then(|session| {
-                session
-                    .variant()
-                    .published_reader_segment(session.position())
-            });
-        self.sessions
-            .reader_floor(variant, reader)
-            .into_iter()
-            .chain(head)
-            .min()
     }
 
     pub(crate) fn seek_time_anchor(

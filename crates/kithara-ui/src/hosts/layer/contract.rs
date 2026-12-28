@@ -4,6 +4,17 @@ use crate::{
     interact::{Input, Outcome},
     render::WindowCommand,
 };
+#[cfg(feature = "iced")]
+use crate::{
+    hosts::solve::{Length, Size},
+    shaping::TextResources,
+};
+
+#[cfg(feature = "iced")]
+pub(crate) trait WindowLayerView: WindowLayerProgram {
+    fn resources(&self) -> Option<&TextResources>;
+    fn size(&self) -> Size<Length>;
+}
 
 pub(crate) trait WindowLayerProgram {
     type State: Default + 'static;

@@ -6,12 +6,12 @@ deck-a 0.000 0.000 1280.000 720.000
         deck-a/bar/menu/pop 0.000 0.000 40.000 44.000
       deck-a/column[0]/row[0]/play-cell 40.000 0.000 38.000 44.000
         deck-a/bar/play 40.000 0.000 38.000 44.000
-      deck-a/column[0]/row[0]/now-cell 78.000 0.000 109.041 44.000
-        deck-a/bar/summary 78.000 0.000 109.041 44.000
+      deck-a/column[0]/row[0]/now-cell 78.000 0.000 128.000 44.000
+        deck-a/bar/summary 78.000 0.000 128.000 44.000
       deck-a/column[0]/row[0]/drag-cell -
         deck-a/bar/drag -
-      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 325.959 44.000
-        deck-a/bar/wave 187.041 0.000 325.959 44.000
+      deck-a/column[0]/row[0]/wave-cell 206.000 0.000 307.000 44.000
+        deck-a/bar/wave 206.000 0.000 307.000 44.000
       deck-a/column[0]/row[0]/volume-cell 513.000 0.000 99.000 44.000
         deck-a/bar/speaker 522.000 0.000 11.000 44.000
         deck-a/bar/vu 539.000 11.000 64.000 22.000
@@ -58,12 +58,12 @@ deck-a 0.000 0.000 960.000 600.000
         deck-a/bar/menu/pop 0.000 0.000 40.000 44.000
       deck-a/column[0]/row[0]/play-cell 40.000 0.000 38.000 44.000
         deck-a/bar/play 40.000 0.000 38.000 44.000
-      deck-a/column[0]/row[0]/now-cell 78.000 0.000 109.041 44.000
-        deck-a/bar/summary 78.000 0.000 109.041 44.000
+      deck-a/column[0]/row[0]/now-cell 78.000 0.000 128.000 44.000
+        deck-a/bar/summary 78.000 0.000 128.000 44.000
       deck-a/column[0]/row[0]/drag-cell -
         deck-a/bar/drag -
-      deck-a/column[0]/row[0]/wave-cell 187.041 0.000 173.959 44.000
-        deck-a/bar/wave 187.041 0.000 173.959 44.000
+      deck-a/column[0]/row[0]/wave-cell 206.000 0.000 155.000 44.000
+        deck-a/bar/wave 206.000 0.000 155.000 44.000
       deck-a/column[0]/row[0]/volume-cell 361.000 0.000 99.000 44.000
         deck-a/bar/speaker 370.000 0.000 11.000 44.000
         deck-a/bar/vu 387.000 11.000 64.000 22.000

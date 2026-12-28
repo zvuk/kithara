@@ -140,7 +140,7 @@ fn renderer() -> (iced::Renderer, Readback) {
 
 enum RetinaTarget<'a> {
     Iced {
-        app: ScrollApp,
+        app: Box<ScrollApp>,
         compiled: Box<CompiledUi>,
         readback: Readback,
         renderer: Box<iced::Renderer>,
@@ -174,7 +174,7 @@ impl<'a> RetinaTarget<'a> {
                 .expect("hero compiles");
                 let (renderer, readback) = renderer();
                 Self::Iced {
-                    app,
+                    app: Box::new(app),
                     compiled: Box::new(compiled),
                     readback,
                     renderer: Box::new(renderer),
@@ -224,7 +224,7 @@ impl<'a> RetinaTarget<'a> {
                     &compiled.root,
                     Ctx::new(
                         compiled,
-                        app,
+                        app.as_ref(),
                         &view::EMPTY,
                         app.skin().document(),
                         Clock::default(),
@@ -409,10 +409,10 @@ impl Reads for DualDeckReads {
 }
 
 fn row_contrast(pixels: &[u8], stride: usize, scale: u32, row_y: u32) -> f64 {
-    let y = usize::try_from(row_y * scale).unwrap();
+    let y = usize::try_from(row_y * scale).expect("row index");
     let row: Vec<_> = (400 * scale..600 * scale)
         .map(|x| {
-            let at = (y * stride + usize::try_from(x).unwrap()) * 4;
+            let at = (y * stride + usize::try_from(x).expect("column index")) * 4;
             luma(&pixels[at..at + 3])
         })
         .collect();
