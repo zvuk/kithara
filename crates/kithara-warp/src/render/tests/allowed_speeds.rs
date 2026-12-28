@@ -1,16 +1,6 @@
-//! Retained analytic corpus v1: stereo 880 Hz, amplitude 0.25, phase zero,
-//! sampled at the fixture spec. Source frame zero is the signal origin.
-//! No encoded file, random seed, network input, or detector estimate sets the
-//! expected pitch. Output coordinates exclude priming; analysis starts after
-//! the reported output latency plus one second and measures the next second.
-//!
-//! Rates include the effective extrema, unity, and the retained product rates
-//! 0.8, 0.94, 1.07, 1.08, 1.2, and 1.25. Keylock needs support; masked
-//! controls use the declared vinyl or Identity law. Pitch tolerance is five
-//! cents, source-coordinate tolerance is 1e-6 frame, and drain must stop.
-
 use kithara_signal::{AudioChunk, AudioChunkInfo};
 use kithara_stretch::{BackendCapabilities, StretchKind};
+use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -66,8 +56,6 @@ fn assert_span(output: &AudioChunk, at: usize, speed: f64) {
     assert!(output.samples.iter().all(|sample| sample.is_finite()));
 }
 
-/// Linear interpolation of rising zero crossings measures the period without
-/// an FFT-bin tolerance. Silence and windows with fewer than eight periods fail.
 fn pitch_cents(mono: &[f32], expected_hz: f64) -> f64 {
     let crossings: Vec<f64> = mono
         .windows(2)
@@ -255,6 +243,144 @@ fn admitted_extrema_keep_transients_on_the_source_clock(#[case] backend: Stretch
                 "{backend:?}, speed={requested}, keylock={keylock}, latency={latency}: attack {peak} vs {expected}"
             );
         }
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn leaving_unity_does_not_repeat_an_attack_at_the_old_speed(#[case] backend: StretchKind) {
+    const ATTACK: u64 = 4096;
+    const AUDIBLE: f32 = 0.06;
+
+    let tolerance = 0.015 * f64::from(spec().sample_rate.get());
+    for speed in [0.8_f32, 1.25, 4.0] {
+        let mut fx = renderer(
+            &WarpConfig::builder()
+                .backend(backend)
+                .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+                .build(),
+        );
+        let mut source = 0;
+        let lead = mapped_signal(&mut fx, &mut source, 512, |_| 0.0);
+        assert_eq!(lead.frames(), 512);
+        fx.set_speed(SpeedCurve::Constant(speed), 1).expect("step");
+        let expected = ATTACK.to_f64().expect("attack frame") / f64::from(speed);
+        let mut heard = false;
+        for block in 0..48 {
+            let output = mapped_signal(&mut fx, &mut source, 128, |frame| {
+                if frame == 512 + ATTACK { 1.0 } else { 0.0 }
+            });
+            assert_eq!(output.frames(), 128);
+            for (offset, sample) in output.samples.iter().step_by(2).enumerate() {
+                if sample.abs() >= AUDIBLE {
+                    heard = true;
+                    let frame = block * 128 + offset;
+                    assert!(
+                        (frame_f64(frame) - expected).abs() <= tolerance,
+                        "{backend:?} at {speed}: attack {frame} vs {expected}"
+                    );
+                }
+            }
+        }
+        assert!(heard, "{backend:?} at {speed}: missing attack");
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn minimum_rate_step_drops_the_unity_copy_before_the_attack(#[case] backend: StretchKind) {
+    const ATTACK: u64 = 64;
+    const SPEED: f32 = 0.05;
+    const QUANTUM: usize = 4096;
+    const AUDIBLE: f32 = 0.06;
+
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let mut fx = renderer(&config);
+    let mut source = 0;
+    let lead = mapped_signal(&mut fx, &mut source, 512, |_| 0.0);
+    assert_eq!(lead.frames(), 512);
+    fx.set_speed(SpeedCurve::Constant(SPEED), 1).expect("step");
+    let output = mapped_signal(&mut fx, &mut source, QUANTUM, |frame| {
+        if frame == 512 + ATTACK { 1.0 } else { 0.0 }
+    });
+    let mut steady = renderer(&config.starting_at(SPEED, config.controls()));
+    let reference = mapped_signal(&mut steady, &mut 0, QUANTUM, |frame| {
+        if frame == ATTACK { 1.0 } else { 0.0 }
+    });
+    assert_eq!(output.frames(), QUANTUM);
+    assert_eq!(reference.frames(), QUANTUM);
+    let expected = ATTACK.to_f64().expect("attack frame") / f64::from(SPEED);
+    let tolerance = 0.015 * f64::from(spec().sample_rate.get());
+    let dry = usize::try_from(ATTACK).expect("unity attack");
+    for channel in 0..2 {
+        let mut heard = false;
+        let actual = output.samples.iter().skip(channel).step_by(2);
+        let control = reference.samples.iter().skip(channel).step_by(2);
+        for (frame, (&actual, &control)) in actual.zip(control).enumerate() {
+            if frame == dry {
+                assert!(actual.abs() < AUDIBLE, "{backend:?}: early unity attack");
+            }
+            if (frame_f64(frame) - expected).abs() <= tolerance {
+                heard |= actual.abs() >= AUDIBLE;
+            } else {
+                assert!(
+                    (actual - control).abs() < AUDIBLE,
+                    "{backend:?}: extra attack at frame {frame}, channel {channel}"
+                );
+            }
+        }
+        assert!(heard, "{backend:?}: no attack near frame {expected}");
+    }
+}
+
+#[kithara::test]
+#[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
+#[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
+fn interrupted_fade_drops_the_old_unity_attack(#[case] backend: StretchKind) {
+    const LEAD: u64 = 512;
+    const ATTACK: u64 = LEAD + 232;
+    const DRY_FRAME: usize = 8;
+
+    let config = WarpConfig::builder()
+        .backend(backend)
+        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+        .build();
+    let render = |wet_only: bool| {
+        let signal = |frame| if frame == ATTACK { 1.0 } else { 0.0 };
+        let mut fx = renderer(&config);
+        let mut source = 0;
+        let lead = mapped_signal(&mut fx, &mut source, 512, signal);
+        assert_eq!(lead.frames(), 512);
+        fx.set_speed(SpeedCurve::Constant(0.75), 1).expect("step");
+        let first = mapped_signal(&mut fx, &mut source, 224, signal);
+        assert_eq!(first.frames(), 224);
+        assert!((position(&first, 224) - 680.0).abs() < 1e-6);
+        let resident = fx.residency.as_mut().expect("unity fade");
+        let attack = resident.replacement_offset + DRY_FRAME * 2;
+        assert!(resident.replacement[attack].abs() > 0.9);
+        if wet_only {
+            resident.replacement.clear();
+            resident.replacement_offset = 0;
+        }
+        fx.set_speed(SpeedCurve::Constant(0.05), 2).expect("step");
+        let output = mapped_signal(&mut fx, &mut source, 4096, signal);
+        assert_eq!(output.frames(), 4096);
+        assert!((position(&output, 1280) - 744.0).abs() < 1e-5);
+        output
+    };
+    let actual = render(false);
+    let wet = render(true);
+    for channel in 0..2 {
+        let index = DRY_FRAME * 2 + channel;
+        assert!(
+            (actual.samples[index] - wet.samples[index]).abs() < 0.06,
+            "{backend:?}: retained unity attack on channel {channel}"
+        );
     }
 }
 

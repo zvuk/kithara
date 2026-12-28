@@ -1,4 +1,4 @@
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 use kithara_test_utils::kithara;
 
 use super::{
@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     draw::{Pt, Rect},
-    engine::ScrollConfig,
+    engine::{KnobInput, ScrollConfig},
     interact::{
         CursorShape, Hit, Hover, Input, InputMethod, Key, Modifiers, Outcome, PointerOwnership,
         PointerPhase, Scroll, ScrollAxis, TextInputLayout, mouse as mouse_input,
@@ -19,7 +19,20 @@ use crate::{
 };
 
 fn knob(path: &str, current: f32) -> Descriptor {
-    Descriptor::knob(path.to_owned(), current, 100.0, 0.1)
+    turned(path, current, 100.0, 0.1, false)
+}
+
+fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bool) -> Descriptor {
+    Descriptor::knob(
+        path.to_owned(),
+        KnobInput {
+            current,
+            drag_range,
+            step,
+            owner_resets,
+            fine_drag: 0.25,
+        },
+    )
 }
 
 fn scroll(path: &str) -> Descriptor {
@@ -396,12 +409,17 @@ fn segmented_publishes_the_uniform_cell_index_on_press() {
 }
 
 #[kithara::test]
-fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
+#[case(false)]
+#[case(true)]
+fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index(#[case] blocked: bool) {
     let mut engine = Engine::default();
     let path = "library/tracks";
     let target_path = "library/tracks/rows";
     let now = Instant::now();
-    engine.reconcile([Descriptor::item(target_path.to_owned(), path.to_owned(), 4)]);
+    engine.reconcile([
+        Descriptor::item(target_path.to_owned(), path.to_owned(), 4),
+        Descriptor::pressable("button".into(), Presses::default()),
+    ]);
 
     assert_eq!(
         engine
@@ -441,12 +459,13 @@ fn retained_item_drag_keeps_its_target_identity_and_publishes_the_row_index() {
     );
     assert!(!engine.captures_pointer());
 
+    let mut targets = vec![target(target_path, 200.0, 200.0)];
+    if blocked {
+        targets.push(target("button", 10.0, 10.0));
+        Target::layer(&mut targets[1..]);
+    }
     let dropped = engine
-        .handle(
-            pointer_input(PointerPhase::Up, None),
-            &[target(target_path, 200.0, 200.0)],
-            now,
-        )
+        .handle(pointer_input(PointerPhase::Up, None), &targets, now)
         .expect("the row watcher must publish after its hit leaves view");
     assert_eq!(
         dropped.outcome,
@@ -593,6 +612,101 @@ fn column_divider_uses_the_wide_hit_rect_and_publishes_pixel_width() {
         )),
         Some(104.0)
     );
+}
+
+#[kithara::test]
+fn a_gesture_learns_the_modifiers_held_before_its_control_stood() {
+    let mut engine = Engine::default();
+    let now = Instant::now();
+    let (dial, wave, field) = ("studio/gain", "deck-a/wave", "library/search");
+    let down = pointer_input(PointerPhase::Down, None);
+    let up = pointer_input(PointerPhase::Up, None);
+    let hold = |shift| Input::ModifiersChanged(Modifiers::new(false, false, false, shift));
+
+    assert!(engine.handle(hold(true), &[], now).is_none());
+    engine.reconcile([
+        knob(dial, 0.5),
+        Descriptor::hero_wave(wave.to_owned(), 0.5, 0.5, 0.25..0.75, 0.625, 0.4),
+        text_input(field, "ab"),
+    ]);
+    let turn = |engine: &mut Engine, now| {
+        let _ = engine.handle(down, &[target(dial, 50.0, 50.0)], now);
+        let end = [target(dial, 50.0, 10.0)];
+        let moved = pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 10.0 }));
+        let turned = engine.handle(moved, &end, now);
+        let _ = engine.handle(up, &end, now);
+        value(turned)
+    };
+    assert_eq!(turn(&mut engine, now), Some(f64::from(0.6_f32)));
+    let wave_at = [target(wave, 25.0, 50.0)];
+    let looped = engine.handle(down, &wave_at, now);
+    assert_eq!(looped.and_then(|e| e.child), Some("loop_start"));
+    let _ = engine.handle(up, &wave_at, now);
+    let field_at = [text_target(field, 30.0, 0.0, 0.0)];
+    let _ = engine.handle(down, &field_at, now);
+    let selection = engine
+        .text_input_snapshot(field)
+        .and_then(|snapshot| snapshot.selection);
+    assert_eq!(selection, Some(0..2));
+    let _ = engine.handle(up, &field_at, now);
+
+    assert!(engine.handle(hold(false), &[], now).is_none());
+    let later = now + Duration::from_secs(1);
+    assert_eq!(turn(&mut engine, later), Some(f64::from(0.9_f32)));
+}
+
+#[kithara::test]
+fn a_reset_key_under_the_hand_ends_the_gesture_and_frees_the_pointer() {
+    let (dial, other) = ("studio/gain", "studio/drive");
+    let now = Instant::now();
+    let at = [target(dial, 50.0, 50.0)];
+    let down = pointer_input(PointerPhase::Down, None);
+    let up = pointer_input(PointerPhase::Up, None);
+    for (owner_resets, reset) in [
+        (true, EngineEvent::Activate),
+        (false, EngineEvent::Scalar(0.5)),
+    ] {
+        for key in [Key::Enter, Key::Space] {
+            let mut engine = Engine::default();
+            engine.reconcile([
+                turned(dial, 0.2, 100.0, 0.1, owner_resets),
+                knob(other, 0.5),
+            ]);
+            let _ = engine.handle(down, &at, now);
+            let answered = engine
+                .handle(key_pressed(key), &[], now)
+                .and_then(|e| e.outcome.value());
+            assert_eq!(answered, Some(reset.clone()), "{key:?}");
+            let repeated = engine.handle(key_pressed(key), &[], now).map(|e| e.outcome);
+            assert_eq!(repeated, Some(Outcome::captured()), "{key:?} is held");
+            assert!(!engine.captures_pointer(), "{key:?} must free the pointer");
+            let moved = pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 40.0 }));
+            let moved = engine.handle(moved, &[target(dial, 50.0, 40.0)], now);
+            assert!(moved.is_none(), "{key:?}");
+            assert!(engine.handle(up, &at, now).is_none());
+            let over = [target(dial, 150.0, 50.0), target(other, 50.0, 50.0)];
+            let turned = engine.handle(Input::Wheel(Scroll::lines(-1.0)), &over, now);
+            let path = turned.map(|event| event.path);
+            assert_eq!(path.as_deref(), Some(other), "{key:?}");
+
+            let _ = engine.handle(key_released(key), &[], now);
+            let next = engine.handle(down, &at, now).map(|next| next.outcome);
+            let claim = Outcome::captured().with_ownership(PointerOwnership::Claim);
+            assert_eq!(next, Some(claim), "{key:?}");
+        }
+    }
+}
+
+#[kithara::test]
+fn a_lost_focus_ends_the_gesture_of_a_text_field() {
+    let field = "library/search";
+    let mut engine = Engine::default();
+    engine.reconcile([text_input(field, "ab")]);
+    let down = pointer_input(PointerPhase::Down, None);
+    let _ = engine.handle(down, &[target(field, 10.0, 10.0)], Instant::now());
+    assert!(engine.captures(field));
+    engine.router.clear_focus(&mut engine.components);
+    assert!(!engine.captures(field));
 }
 
 #[kithara::test]
@@ -892,7 +1006,7 @@ fn reconciliation_refreshes_config_and_retains_an_active_drag() {
         Some(Outcome::captured().with_ownership(PointerOwnership::Claim))
     );
 
-    engine.reconcile([Descriptor::knob("studio/gain".to_owned(), 0.9, 200.0, 0.2)]);
+    engine.reconcile([turned("studio/gain", 0.9, 200.0, 0.2, false)]);
     assert_eq!(
         value(engine.handle(
             pointer_input(PointerPhase::Move, Some(Pt { x: 50.0, y: 0.0 })),
@@ -1916,7 +2030,7 @@ fn pointer_capture_and_keyboard_focus_are_independent() {
     let now = Instant::now();
     engine.reconcile([
         Descriptor::picker(picker.to_owned(), 2, Some(0)),
-        Descriptor::knob(knob.to_owned(), 0.5, 100.0, 0.1),
+        turned(knob, 0.5, 100.0, 0.1, false),
     ]);
     let _ = engine.handle(
         pointer_input(PointerPhase::Down, None),
@@ -2162,4 +2276,23 @@ fn picker_routes_past_later_option_misses_to_the_hit_option_and_anchor() {
         engine.picker_snapshot(path).map(|snapshot| snapshot.open),
         Some(false)
     );
+}
+
+#[kithara::test]
+fn window_focus_loss_releases_held_reset_keys() {
+    let now = Instant::now();
+    let at = [target("dial", 50.0, 50.0)];
+    for key in [Key::Enter, Key::Space] {
+        let mut engine = Engine::default();
+        engine.reconcile([turned("dial", 0.2, 100.0, 0.1, true)]);
+        let down = pointer_input(PointerPhase::Down, None);
+        let _ = engine.handle(down, &at, now);
+        for _ in 0..2 {
+            let answered = engine.handle(key_pressed(key), &[], now);
+            let value = answered.and_then(|event| event.outcome.value());
+            assert_eq!(value, Some(EngineEvent::Activate));
+            let cancel = Input::Pointer(crate::interact::PointerInput::cancel_every());
+            let _ = engine.handle(cancel, &at, now);
+        }
+    }
 }

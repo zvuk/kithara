@@ -6,12 +6,15 @@ use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     draw::{Pt, Rect, Rgba},
+    error::UiDocError,
     ids::EndpointId,
     interact::{
         Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase, Scroll,
     },
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
-    render::{ReadValue, Reads, Scope, Skin, UiEvent, WindowCommand, WindowEdge, WriteValue},
+    render::{
+        ReadValue, Reads, Scope, ScrollSnap, Skin, UiEvent, WindowCommand, WindowEdge, WriteValue,
+    },
     skin::ColorRole,
     source::{MemResolver, UiConfig},
     view,
@@ -22,22 +25,11 @@ use crate::immediate::Immediate;
 
 pub(super) const WINDOW: (u32, u32) = (480, 320);
 
-/// The page: a knob and a search field in a strip along the top and a
-/// pressable filling the rest. `{modal}` stands first, so a modal that took
-/// room would push them all down.
-const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-    {modal}
-    Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [
-        Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
-            read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
-        Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
-            read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
-    ]),
-    Pressable(id: "page", press: Command(id: "fixture.page"),
-        child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
-])"#;
-
 pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolver {
+    chrome_page(module_id, root, resize_edges, "Plain")
+}
+
+pub(super) fn chrome_page(id: &str, root: &str, resize_edges: bool, chrome: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "page.klayout.ron",
@@ -49,7 +41,7 @@ pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolv
     resolver.insert(
         "page.kmodule.ron",
         &format!(
-            r#"(schema: "kithara.module", version: 1, id: "{module_id}", chrome: Plain,
+            r#"(schema: "kithara.module", version: 1, id: "{id}", chrome: {chrome},
                 root: {root})"#
         ),
     );
@@ -118,10 +110,22 @@ pub(super) enum Holds {
 }
 
 impl Holds {
-    const SMALL: Self = Self::Modal(100.0, 60.0);
     const OVERSIZE: Self = Self::Modal(600.0, 400.0);
+    const SMALL: Self = Self::Modal(100.0, 60.0);
 
     pub(super) fn documents(self) -> MemResolver {
+        const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    {modal}
+    Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [
+        Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
+            read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
+        Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+            read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+    ]),
+    Pressable(id: "page", press: Command(id: "fixture.page"),
+        child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
+])"#;
+
         let modal = match self {
             Self::Nothing => String::new(),
             Self::Modal(width, height) => modal(width, height),
@@ -193,6 +197,7 @@ fn faded(role_: ColorRole, alpha: f32) -> Rgba {
 
 #[derive(Default)]
 pub(super) struct Page {
+    pub(super) snap: Option<ScrollSnap>,
     pub(super) open: bool,
     pub(super) shuts: bool,
     pub(super) published: Vec<UiEvent>,
@@ -224,6 +229,10 @@ impl Reads for Page {
             "fixture.query" => Some(ReadValue::Text(&self.query)),
             _ => None,
         }
+    }
+
+    fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
+        self.snap.as_ref()
     }
 }
 
@@ -450,16 +459,23 @@ pub(super) fn play_retained(ui: &mut Ui<'_, Page>, steps: &[Step]) {
 }
 
 pub(super) fn compiled(resolver: &MemResolver) -> CompiledUi {
+    compile_page(resolver, &Endpoints::default())
+        .unwrap_or_else(|error| panic!("the page must compile: {error}"))
+}
+
+pub(super) fn compile_page(
+    resolver: &MemResolver,
+    endpoints: &dyn EndpointRegistry,
+) -> Result<CompiledUi, UiDocError> {
     compile(
         "page.klayout.ron",
         resolver,
-        &Endpoints::default(),
+        endpoints,
         builtin::skin_doc(),
         builtin::text_doc(),
         &UiConfig::default(),
         &view::EMPTY,
     )
-    .unwrap_or_else(|error| panic!("the page must compile: {error}"))
 }
 
 fn play_immediate(resolver: &MemResolver, app: Page, steps: &[Step]) -> Vec<UiEvent> {
@@ -617,14 +633,14 @@ fn covers(outer: Rect, inner: Rect) -> bool {
 }
 
 fn surface_quad(quads: &[(Rectangle, Quad, Background)], surface: Rect) -> (Rect, Quad) {
-    quads
+    let (layer, quad, _) = quads
         .iter()
         .find(|(_, quad, background)| {
             Rect::from(quad.bounds) == surface
                 && *background == Background::Color(role(ColorRole::BgPanel).into())
         })
-        .map(|(layer, quad, _)| (Rect::from(*layer), *quad))
-        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"))
+        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"));
+    (Rect::from(*layer), *quad)
 }
 
 fn assert_immediate_draws(holds: Holds, surface: Rect, shadow_fits_window: bool) {
@@ -1018,11 +1034,11 @@ fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     )
     .quads();
     let filled_with = |role_: ColorRole| {
-        quads
+        let (_, quad, _) = quads
             .iter()
             .find(|(_, _, background)| *background == Background::Color(role(role_).into()))
-            .map(|(_, quad, _)| Rect::from(quad.bounds))
-            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"))
+            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"));
+        Rect::from(quad.bounds)
     };
     let immediate = [
         filled_with(ColorRole::Danger),
@@ -1164,7 +1180,8 @@ fn a_menu_after_the_modal_lies_under_it() {
     );
 }
 
-const STAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
+fn staged(modal_first: bool) -> MemResolver {
+    const STAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, align: Start, children: [
     Stage(id: "stage", children: [
         {modal}
         Row(id: "b", size: (w: Fixed(20.0), h: Fixed(20.0)), background: Danger,
@@ -1174,7 +1191,6 @@ const STAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, ali
         children: [Spacer(id: "c-face", size: Some((w: Fill, h: Fill)))]),
 ])"#;
 
-fn staged(modal_first: bool) -> MemResolver {
     let modal = if modal_first {
         modal(100.0, 60.0)
     } else {

@@ -3,7 +3,7 @@
   interruptible: true
   rules:
     - !reference [.platform-windows, rules]
-    - !reference [.rules-nightly, rules]
+    - !reference [.rules-weekly, rules]
   stage: windows
   timeout: 120 minutes
   needs: []

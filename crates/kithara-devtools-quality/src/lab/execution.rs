@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::Result;
-use kithara_devtools_context::common::process::{ProcessError, ProcessRequest, run_process};
+use kithara_devtools_context::{
+    Ctx,
+    common::process::{ProcessError, ProcessRequest, run_process},
+};
 
 use super::{
     adapter::{self, AdapterOptions, ToolSpec},
@@ -17,8 +20,8 @@ use crate::consts;
 
 pub(super) struct ToolRunContext<'a> {
     pub(super) options: &'a AdapterOptions<'a>,
+    pub(super) workspace: &'a Ctx,
     pub(super) revision_dir: &'a Path,
-    pub(super) workspace_root: &'a Path,
     pub(super) config: &'a QualityLabConfig,
     pub(super) revision: &'a str,
     pub(super) profile: Profile,
@@ -34,7 +37,7 @@ pub(super) fn run_tool(
     workspace::reset_directory(&tool_dir)?;
     let started = Instant::now();
     let budget = Duration::from_secs(tool_config.timeout_secs).min(profile_remaining);
-    let spec = match adapter::build(tool, context.workspace_root, context.options) {
+    let spec = match adapter::build(tool, &context.workspace.root, context.options) {
         Ok(spec) => spec,
         Err(error) => {
             return finish_manifest(
@@ -55,10 +58,10 @@ pub(super) fn run_tool(
     };
 
     let mut invocations = Vec::new();
-    let mut run_root = context.workspace_root.to_path_buf();
+    let mut run_root = context.workspace.root.clone();
     if spec.requires_clean_clone
         && let Err(error) = workspace::prepare_clean_clone(
-            context.workspace_root,
+            context.workspace,
             &tool_dir,
             context.revision,
             started,

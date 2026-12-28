@@ -1,31 +1,9 @@
 name: Dispatch
 
-# When the lanes run unattended, and the one door for starting any of them by
-# hand. Eleven crons fired this workflow so that one job ran and ten skipped,
-# and the collector then reported on each nearly-empty run; two crons carry the
-# same coverage, because what a night runs is now declared by the lanes
-# themselves rather than by which cron happened to fire.
-#
-# A schedule belongs to whichever copy of the repository carries it, and this
-# one is carried by every copy. What decides whether it does anything is the
-# variable naming the runners that serve the lanes, so a copy without runners
-# spends a scheduled run doing nothing rather than a machine's night doing
-# nothing. A copy that does have runners must also let GitHub start it:
-# scheduled workflows do not run in a fork until Actions is enabled there.
+# Run full qualification each week. Monthly runs select the stress tier.
 on:
   schedule:
-    # Off the hour: GitHub starts a schedule late when load peaks, and it
-    # peaks at the top of every hour. A night declared for 01:00 started
-    # between 06:02 and 07:11, inside the morning's pushes.
-    #
-    # The night: every lane whose membership names `nightly`.
-    - cron: "17 1 * * *"
-    # The week: the lanes that cost hours - Miri, the deep assessment - and
-    # would owe the machine a night it needs for lanes that answer faster.
     - cron: "17 8 * * 6"
-    # The month: the stress tier that repeats every lane a repeat can count.
-    # It is the repeated run's cadence alone; the night and the week already
-    # run everything else.
     - cron: "17 3 1 * *"
   workflow_dispatch:
     inputs:
@@ -49,8 +27,8 @@ on:
       kind:
         description: Which cadence to run, when starting this by hand.
         type: choice
-        options: [nightly, weekly, monthly]
-        default: nightly
+        options: [weekly, monthly]
+        default: weekly
       only:
         description: >-
           Space-separated lane names to run instead of a role's whole
@@ -96,12 +74,9 @@ on:
         type: boolean
         default: false
 
-# A newer run of the same selection on the same branch makes the older one
-# obsolete: without a group, a branch that dispatched on every push queued a
-# whole night per push for the fleet. Another selection, or the other cadence,
-# is another question and keeps its run.
+# Cancel only an older run of the same selection on the same ref.
 concurrency:
-  group: dispatch-${{ github.ref }}-${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}-${{ inputs.only || '' }}-${{ inputs.narrow || '' }}-${{ inputs.mutants || false }}-${{ inputs.bench_target }}-${{ inputs.bench_filter }}-${{ inputs.bench_ref }}-${{ inputs.bench_base_ref }}-${{ inputs.bench_mode }}-${{ inputs.bench_allocator_policy }}${{ (inputs.bench_preflight || '') != '' && '-preflight' || '' }}
+  group: dispatch-${{ github.ref }}-${{ inputs.kind || (github.event.schedule == '17 3 1 * *' && 'monthly' || 'weekly') }}-${{ inputs.only || '' }}-${{ inputs.narrow || '' }}-${{ inputs.mutants || false }}-${{ inputs.bench_target }}-${{ inputs.bench_filter }}-${{ inputs.bench_ref }}-${{ inputs.bench_base_ref }}-${{ inputs.bench_mode }}-${{ inputs.bench_allocator_policy }}${{ (inputs.bench_preflight || '') != '' && '-preflight' || '' }}
   cancel-in-progress: ${{ (inputs.bench_preflight || '') == '' }}
 
 jobs:
@@ -110,6 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      kind: ${{ inputs.kind || (github.event.schedule == '17 3 1 * *' && 'monthly' || 'weekly') }}
       plan: ${{ steps.verify.outputs.plan }}
     steps:
       - name: Checkout plan catalog
@@ -153,13 +129,11 @@ jobs:
             .ci-artifacts/plan/graph.md
           include-hidden-files: true
 
-  # The gate lanes a night adds to the ones every push already runs: the
-  # sanitizer soak, the secret scan, the check the merge request does.
   gate:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::gate'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly'))
     uses: ./.github/workflows/run.yml
     with:
       plan-generation: ${{ needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).plan.generation || '' }}
@@ -168,7 +142,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
       linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: gate
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: ${{ needs.verify-plan.outputs.kind }}
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
     secrets:
@@ -182,7 +156,7 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::platforms'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly'))
     uses: ./.github/workflows/run.yml
     with:
       plan-generation: ${{ needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).plan.generation || '' }}
@@ -191,7 +165,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
       linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: platforms
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: ${{ needs.verify-plan.outputs.kind }}
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
     secrets:
@@ -202,7 +176,7 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::deep'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly'))
     uses: ./.github/workflows/run.yml
     with:
       plan-generation: ${{ needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).plan.generation || '' }}
@@ -211,7 +185,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
       linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: deep
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: ${{ needs.verify-plan.outputs.kind }}
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
       bench_target: ${{ inputs.bench_target || '' }}
@@ -231,7 +205,7 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::mutants'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.mutants || (inputs.only || '') != '') && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.mutants || (inputs.only || '') != '') && needs.verify-plan.outputs.kind == 'weekly'))
     uses: ./.github/workflows/run.yml
     with:
       plan-generation: ${{ needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).plan.generation || '' }}
@@ -240,7 +214,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
       linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: mutants
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: ${{ needs.verify-plan.outputs.kind }}
       only: ${{ inputs.only || 'all' }}
       narrow: ${{ inputs.narrow || '' }}
     secrets:
@@ -251,7 +225,7 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::quality'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly'))
     uses: ./.github/workflows/run.yml
     with:
       plan-generation: ${{ needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).plan.generation || '' }}
@@ -260,7 +234,7 @@ jobs:
       manual-scope: ${{ github.event_name == 'workflow_dispatch' && inputs.only != '' }}
       linux-runner: ${{ inputs.linux-runner || 'configured' }}
       role: quality
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: ${{ needs.verify-plan.outputs.kind }}
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
     secrets:
@@ -280,7 +254,7 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::windows'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_WINDOWS_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) == 'nightly' && (inputs.only || '') == ''))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_WINDOWS_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly' && (inputs.only || '') == ''))
     uses: ./.github/workflows/windows.yml
     with:
       plan: ${{ needs.verify-plan.outputs.plan || '' }}
@@ -289,13 +263,12 @@ jobs:
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
-  # The Android baseline runs every night and every week, and a request for
-  # it by name starts it alone.
+  # Run the Android baseline each week or by name.
   android:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::android'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_ANDROID_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly' && ((inputs.only || '') == '' || contains(inputs.only, 'android-test'))))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_ANDROID_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly' && ((inputs.only || '') == '' || contains(inputs.only, 'android-test'))))
     uses: ./.github/workflows/android.yml
     with:
       plan: ${{ needs.verify-plan.outputs.plan || '' }}
@@ -304,21 +277,18 @@ jobs:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::ui'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_GPU_RUNNER_LABELS != '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) == 'nightly' && ((inputs.only || '') == '' || contains(inputs.only, 'deep-ui'))))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_GPU_RUNNER_LABELS != '' && needs.verify-plan.outputs.kind == 'weekly' && ((inputs.only || '') == '' || contains(inputs.only, 'deep-ui'))))
     uses: ./.github/workflows/ui.yml
     with:
       plan: ${{ needs.verify-plan.outputs.plan || '' }}
 
-  # The repeated run that turns "fails sometimes" into a rate. It has a runner
-  # of its own and a group of its own, and its own admission: only the owner of
-  # a fork may spend a night of the fleet on it. Manual requests and weekly or
-  # monthly schedules repeat the stress tier of the same name.
+  # Stress uses the weekly or monthly tier unless a verified plan selects it.
   stress:
     needs: verify-plan
     if: >-
       (needs.verify-plan.outputs.plan != '' && fromJSON(needs.verify-plan.outputs.plan).admission['.github/workflows/dispatch.yml::stress'] == true)
-      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_STRESS_ENABLED == 'true' && vars.KITHARA_STRESS_RUNNER_LABELS != '' && (inputs.only || '') == '' && github.event.schedule != '17 1 * * *'))
+      || (needs.verify-plan.outputs.plan == '' && (vars.KITHARA_STRESS_ENABLED == 'true' && vars.KITHARA_STRESS_RUNNER_LABELS != '' && (inputs.only || '') == ''))
     uses: ./.github/workflows/stress.yml
     with:
       plan: ${{ needs.verify-plan.outputs.plan || '' }}
-      tier: ${{ needs.verify-plan.outputs.plan == '' && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) || fromJSON(needs.verify-plan.outputs.plan || '{}').plan.request.parameters.stress.tier || '' }}
+      tier: ${{ needs.verify-plan.outputs.plan == '' && needs.verify-plan.outputs.kind || fromJSON(needs.verify-plan.outputs.plan || '{}').plan.request.parameters.stress.tier || '' }}

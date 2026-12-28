@@ -10,7 +10,12 @@ keywords = ["audio", "sampler", "voices", "dsp", "realtime"]
 categories = ["multimedia::audio"]
 
 [features]
-default = []
+default = ["symphonia", "client-reqwest", "tls-rustls"]
+symphonia = ["kithara-audio?/symphonia"]
+client-reqwest = ["kithara-audio?/client-reqwest"]
+client-wreq = ["kithara-audio?/client-wreq"]
+tls-rustls = ["kithara-audio?/tls-rustls"]
+tls-native = ["kithara-audio?/tls-native"]
 stream = ["dep:kithara-audio"]
 dfd = ["stream", "dep:kithara-events", "dep:kithara-render", "dep:kithara-stream", "dep:kithara-worker", "dep:ringbuf", "kithara-render/stretch-identity"]
 flash = ["kithara-platform/flash", "kithara-render?/flash", "kithara-stream?/flash"]
@@ -42,6 +47,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
+kithara-audio-cache = { workspace = true }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
 kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
 kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }

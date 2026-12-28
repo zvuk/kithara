@@ -2,14 +2,15 @@ use std::{cell::RefCell, rc::Rc};
 
 use masonry::{
     core::{BoxConstraints, LayoutCtx, WidgetPod},
-    kurbo::{Point, Rect, Size as MasonrySize},
+    kurbo::{Affine, Point, Rect, Size as MasonrySize},
 };
 use num_traits::cast::AsPrimitive;
 
 use super::built::StageSize;
 use crate::{
     atoms::painter::ControlPainter,
-    draw::{DrawListBuilder, Rect as DrawRect},
+    backends::affine,
+    draw::{DrawListBuilder, Pt, Rect as DrawRect},
     expand::{Binding, BindingKind, ControlSpec},
     hosts::{
         controls::{Draws, Reading},
@@ -19,6 +20,7 @@ use crate::{
         window::{controls::ControlsProgram, title::TitleProgram},
     },
     interact::{CursorShape, Hit, Input, Outcome},
+    layout::{FittedViewport, Viewport as DesignViewport},
     masonry::{
         custom::Respoken,
         hosted::MasonryHostedState,
@@ -31,7 +33,7 @@ use crate::{
             node::Node,
         },
     },
-    module::{MeasureAxis, TextAlign},
+    module::{MeasureAxis, TabSide, TextAlign},
     mount,
     mount::{
         label::text::host::Text,
@@ -66,6 +68,7 @@ pub(crate) trait NodeControl {
 }
 
 pub(crate) struct Cx<'a> {
+    pub(crate) value: Option<ReadValue<'a>>,
     /// The skin this instance wears, which is the host's own unless the skin
     /// names this path.
     pub(crate) skin: &'a Skin,
@@ -218,6 +221,14 @@ impl Viewport {
         self.view.borrow().animating(self.bar)
     }
 
+    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
+        self.view.borrow().cursor(hit, self.bar)
+    }
+
+    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
+        self.view.borrow().indicate(bounds, (self.bar, over), list);
+    }
+
     /// Masonry asks the children first, so both offers of the window come at
     /// once: its own gesture, then what the children left.
     pub(crate) fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
@@ -230,14 +241,6 @@ impl Viewport {
         }
     }
 
-    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
-        self.view.borrow().cursor(hit, self.bar)
-    }
-
-    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
-        self.view.borrow().indicate(bounds, (self.bar, over), list);
-    }
-
     pub(crate) fn layout(
         &mut self,
         ctx: &mut LayoutCtx<'_>,
@@ -246,21 +249,46 @@ impl Viewport {
         declared: Size<Length>,
     ) -> Size {
         let size = limits.resolve(declared.width, declared.height, limits.max());
+        if let Some(child) = children.first_mut() {
+            let empty = self.view.borrow().empty();
+            ctx.set_stashed(child, empty);
+            if empty {
+                return size;
+            }
+        }
+        let horizontal = self.view.borrow().horizontal();
+        let limit = if horizontal {
+            Size::new(f32::MAX, size.height)
+        } else {
+            Size::new(size.width, f32::MAX)
+        };
         let inner = normalized(Limits::with_compression(
             Size::ZERO,
-            Size::new(size.width, f32::MAX),
-            Size::new(false, true),
+            limit,
+            Size::new(horizontal, !horizontal),
         ));
-        let content = children.first_mut().map_or(0.0, |child| {
+        let content = children.first_mut().map_or(Pt { x: 0.0, y: 0.0 }, |child| {
             Node::set_child_limits(ctx, child, inner);
             let measured = ctx.run_layout(child, &box_constraints(inner));
-            AsPrimitive::<f32>::as_(measured.height)
+            Pt {
+                x: measured.width.as_(),
+                y: measured.height.as_(),
+            }
         });
-        let offset = self.view.borrow_mut().measured(content, size.height);
+        let mut view = self.view.borrow_mut();
+        let at = view.placement(
+            content,
+            Pt {
+                x: size.width,
+                y: size.height,
+            },
+        );
         if let Some(child) = children.first_mut() {
-            let rail = self.bar.rail();
-            Node::set_clear(ctx, child, rail..size.width - rail);
-            ctx.place_child(child, Point::new(0.0, f64::from(-offset)));
+            if !view.snapping() {
+                let rail = self.bar.rail();
+                Node::set_clear(ctx, child, rail..size.width - rail);
+            }
+            ctx.place_child(child, Point::new(at.x.into(), at.y.into()));
         }
         ctx.set_clip_path(Rect::from_origin_size(
             Point::ORIGIN,
@@ -270,7 +298,60 @@ impl Viewport {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Design {
+    pub(crate) viewport: DesignViewport,
+    pub(crate) fit: Option<FittedViewport>,
+}
+
+impl Design {
+    fn layout(
+        self,
+        ctx: &mut LayoutCtx<'_>,
+        children: &mut [WidgetPod<Node>],
+        limits: Limits,
+    ) -> Size {
+        let size = limits.max();
+        let Some(child) = children.first_mut() else {
+            return size;
+        };
+        ctx.set_stashed(child, self.fit.is_none());
+        let Some(fit) = self.fit else {
+            ctx.set_clip_path(Rect::ZERO);
+            return size;
+        };
+        let (width, height) = self.viewport.design_size;
+        let design = Size::new(width, height);
+        let inner = Limits::new(design, design);
+        Node::set_child_limits(ctx, child, inner);
+        ctx.get_raw_mut(child)
+            .1
+            .set_transform(affine(fit.transform()));
+        ctx.run_layout(child, &box_constraints(inner));
+        ctx.place_child(child, Point::ORIGIN);
+        let clip = fit.bounds();
+        ctx.set_clip_path(Rect::from_origin_size(
+            Point::new(clip.x.into(), clip.y.into()),
+            MasonrySize::new(clip.w.into(), clip.h.into()),
+        ));
+        size
+    }
+}
+
+pub(crate) fn local_point(map: Affine, window: Point) -> Option<Pt> {
+    if !map.determinant().is_normal() {
+        return None;
+    }
+    let local = map.inverse() * window;
+    let point = Pt {
+        x: local.x.as_(),
+        y: local.y.as_(),
+    };
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+
 pub(crate) enum NodeLayout {
+    Design(Design),
     Leaf(Leaf),
     Flex(Flex),
     Measured(Measured),
@@ -296,7 +377,12 @@ impl NodeLayout {
     pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
         match self {
             Self::Scroll(viewport) => viewport.indicate(bounds, over, list),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {}
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => {}
         }
     }
 
@@ -318,6 +404,7 @@ impl NodeLayout {
             }
             Self::Measured(plan) => measured(plan, ctx, children, limits, declared),
             Self::Scroll(viewport) => viewport.layout(ctx, children, limits, declared),
+            Self::Design(design) => design.layout(ctx, children, limits),
             Self::Stack => stack(ctx, children, limits, declared),
             Self::Stage(size) => stage(ctx, children, size, limits),
         }
@@ -326,9 +413,12 @@ impl NodeLayout {
     pub(crate) const fn leaf(&mut self) -> Option<&mut Leaf> {
         match self {
             Self::Leaf(leaf) => Some(leaf),
-            Self::Flex(_) | Self::Measured(_) | Self::Scroll(_) | Self::Stack | Self::Stage(_) => {
-                None
-            }
+            Self::Flex(_)
+            | Self::Measured(_)
+            | Self::Scroll(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => None,
         }
     }
 
@@ -336,24 +426,30 @@ impl NodeLayout {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
     }
 
+    /// Offers a window an input. Every other node leaves it.
+    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
+        match self {
+            Self::Scroll(viewport) => viewport.input(input, hit),
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => Outcome::IGNORED,
+        }
+    }
+
     /// Whether a window's thumb still has frames to draw, or `None` for a node
     /// that is no window.
     pub(crate) fn thumb_animating(&self) -> Option<bool> {
         match self {
             Self::Scroll(viewport) => Some(viewport.animating()),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                None
-            }
-        }
-    }
-
-    /// Offers a window an input. Every other node leaves it.
-    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
-        match self {
-            Self::Scroll(viewport) => viewport.input(input, hit),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                Outcome::IGNORED
-            }
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => None,
         }
     }
 }
@@ -462,9 +558,10 @@ pub(crate) const fn alignment(value: TextAlign) -> Alignment {
 ///
 /// The document says whether a leaf can own input. This host narrows
 /// that to painted controls. Empty-box controls stay on the engine plan
-/// to avoid two recognizers on one pointer.
+/// to avoid two recognizers on one pointer. So do the controls that take
+/// the focus, because the engine is the one owner of the keys.
 pub(crate) fn pointer_owner(owner: InputOwner, spec: &ControlSpec) -> InputOwner {
-    if owner == InputOwner::Leaf && leaf_paints(spec) {
+    if owner == InputOwner::Leaf && (spec.owns_gesture() || leaf_paints(spec)) {
         InputOwner::Leaf
     } else {
         InputOwner::Engine
@@ -475,25 +572,14 @@ const fn leaf_paints(spec: &ControlSpec) -> bool {
     matches!(
         spec,
         ControlSpec::Button { .. }
+            | ControlSpec::Text { .. }
             | ControlSpec::Chip { .. }
-            | ControlSpec::Knob { .. }
             | ControlSpec::NavItem { .. }
-            | ControlSpec::PresetSelector
-            | ControlSpec::Range
             | ControlSpec::SettingsButton
-            | ControlSpec::TabLarge { .. }
-    )
-}
-
-pub(crate) const fn activates(spec: &ControlSpec) -> bool {
-    matches!(
-        spec,
-        ControlSpec::NavItem { .. }
-            | ControlSpec::TabLarge { .. }
-            | ControlSpec::Button { .. }
-            | ControlSpec::Toggle
-            | ControlSpec::Checkbox
-            | ControlSpec::Chip { .. }
+            | ControlSpec::TabLarge {
+                side: TabSide::Top,
+                ..
+            }
     )
 }
 
@@ -538,12 +624,11 @@ where
     Control::Painter: Retained + 'static,
     A: std::fmt::Debug + Send + 'static,
 {
-    let value = cx.read.and_then(|binding| host.ctx.read(binding));
     let reading = Reading {
         ctx: host.ctx,
         scope: host.ctx.scope(cx.read),
         skin: cx.skin,
-        value: value.as_ref(),
+        value: cx.value.as_ref(),
     };
     let Some(data) = control.data(reading) else {
         return MasonryNode::empty(cx.declared);
@@ -582,12 +667,86 @@ impl NodeControl for ContextBar<'_> {
     }
 }
 
+impl Cx<'_> {
+    pub(crate) fn mount<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        spec: &ControlSpec,
+    ) -> MasonryNode<A> {
+        mount::controls!(host: spec, Mount { cx: self, host })
+    }
+
+    pub(crate) fn wire<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        spec: &ControlSpec,
+        output: MasonryNode<A>,
+    ) -> MasonryNode<A> {
+        mount::controls!(host: spec, Wire { cx: self, host, output })
+    }
+}
+
+struct Mount<'cx, 'host, 'a, Action> {
+    cx: &'cx Cx<'cx>,
+    host: &'host MasonryHost<'a, Action>,
+}
+
+impl<Action> Mount<'_, '_, '_, Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn apply<C: NodeControl>(self, control: &C) -> MasonryNode<Action> {
+        control.leaf(self.host, self.cx)
+    }
+
+    fn painted<C>(self, control: &C) -> MasonryNode<Action>
+    where
+        C: Draws,
+        C::Painter: Retained + 'static,
+    {
+        painted(control, self.host, self.cx)
+    }
+}
+
+struct Wire<'host, 'cx, 'a, Action> {
+    cx: &'cx Cx<'cx>,
+    host: &'host MasonryHost<'a, Action>,
+    output: MasonryNode<Action>,
+}
+
+impl<Action> Wire<'_, '_, '_, Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn apply<C: NodeControl>(mut self, control: &C) -> MasonryNode<Action> {
+        control.wire(self.host, self.cx, &mut self.output);
+        self.output
+    }
+
+    fn painted<C>(self, _control: &C) -> MasonryNode<Action> {
+        self.output
+    }
+}
+
 #[cfg(test)]
 mod owns {
     use kithara_test_utils::kithara;
 
     use super::{ControlSpec, InputOwner, pointer_owner};
-    use crate::module::{KnobStyle, VuVerticalStyle};
+    use crate::{
+        ids::{Interner, SourceUri},
+        module::{TabSide, VuVerticalStyle},
+    };
+
+    fn top_tab() -> ControlSpec {
+        let label = Interner::new(16)
+            .intern("tab", &SourceUri("owns.ron".to_owned()))
+            .expect("a short label interns");
+        ControlSpec::TabLarge {
+            label,
+            side: TabSide::Top,
+        }
+    }
 
     #[kithara::test]
     fn a_control_this_host_does_not_paint_is_left_to_the_engine() {
@@ -606,13 +765,7 @@ mod owns {
     #[kithara::test]
     fn a_control_this_host_paints_keeps_the_leaf_the_document_gave_it() {
         assert_eq!(
-            pointer_owner(
-                InputOwner::Leaf,
-                &ControlSpec::Knob {
-                    label: None,
-                    style: KnobStyle::default(),
-                },
-            ),
+            pointer_owner(InputOwner::Leaf, &top_tab()),
             InputOwner::Leaf
         );
         assert_eq!(
@@ -624,13 +777,7 @@ mod owns {
     #[kithara::test]
     fn an_engine_owned_control_stays_engine_owned() {
         assert_eq!(
-            pointer_owner(
-                InputOwner::Engine,
-                &ControlSpec::Knob {
-                    label: None,
-                    style: KnobStyle::default(),
-                },
-            ),
+            pointer_owner(InputOwner::Engine, &top_tab()),
             InputOwner::Engine
         );
     }

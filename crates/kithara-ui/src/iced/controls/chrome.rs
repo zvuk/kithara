@@ -27,6 +27,7 @@ use crate::{
         tree::activate,
     },
     interact::{CursorShape, Hover, iced as iced_interact, recognizers::click},
+    module::TextAlign,
     render::{InputOwner, Published, Skin},
     shaping::{TextContext, TextResources},
 };
@@ -95,7 +96,7 @@ impl LeafPaint<'_, '_> {
                 self.skin.chrome.footer_pad,
                 self.skin,
             )
-            .paint(builder, text, bounds),
+            .paint(builder, text, bounds, TextAlign::Start),
             _ => builder.fill_rect(bounds, self.skin.rgba(self.skin.chrome.inner_line)),
         }
     }
