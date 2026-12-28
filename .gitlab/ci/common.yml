@@ -86,7 +86,7 @@
 # artifacts a named job reads: it cannot run without them.
 .repeated-jobs:
   rules:
-    - if: $KITHARA_QUARANTINE_JOBS != null && $KITHARA_QUARANTINE_JOBS != "" && $CI_JOB_NAME !~ $KITHARA_QUARANTINE_JOBS
+    - if: $KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_JOBS != null && $KITHARA_QUARANTINE_JOBS != "" && $CI_JOB_NAME !~ $KITHARA_QUARANTINE_JOBS
       when: never
 
 # Mac lanes run on the Mac host, the Linux lanes whose `kinds_gitlab` place
