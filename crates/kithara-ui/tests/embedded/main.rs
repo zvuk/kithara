@@ -2,9 +2,11 @@
 
 //! Embedded host contracts that do not require iced, a window or a GPU.
 
+mod column;
 mod custom_frames;
 mod custom_route;
 mod external_image;
+mod snap;
 
 use std::sync::LazyLock;
 

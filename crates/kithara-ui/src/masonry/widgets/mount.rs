@@ -9,7 +9,7 @@ use num_traits::cast::AsPrimitive;
 use super::built::StageSize;
 use crate::{
     atoms::painter::ControlPainter,
-    draw::{DrawListBuilder, Rect as DrawRect},
+    draw::{DrawListBuilder, Pt, Rect as DrawRect},
     expand::{Binding, BindingKind, ControlSpec},
     hosts::{
         controls::{Draws, Reading},
@@ -219,6 +219,14 @@ impl Viewport {
         self.view.borrow().animating(self.bar)
     }
 
+    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
+        self.view.borrow().cursor(hit, self.bar)
+    }
+
+    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
+        self.view.borrow().indicate(bounds, (self.bar, over), list);
+    }
+
     /// Masonry asks the children first, so both offers of the window come at
     /// once: its own gesture, then what the children left.
     pub(crate) fn input(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
@@ -231,14 +239,6 @@ impl Viewport {
         }
     }
 
-    pub(crate) fn cursor(&self, hit: &Hit) -> CursorShape {
-        self.view.borrow().cursor(hit, self.bar)
-    }
-
-    pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
-        self.view.borrow().indicate(bounds, (self.bar, over), list);
-    }
-
     pub(crate) fn layout(
         &mut self,
         ctx: &mut LayoutCtx<'_>,
@@ -247,21 +247,46 @@ impl Viewport {
         declared: Size<Length>,
     ) -> Size {
         let size = limits.resolve(declared.width, declared.height, limits.max());
+        if let Some(child) = children.first_mut() {
+            let empty = self.view.borrow().empty();
+            ctx.set_stashed(child, empty);
+            if empty {
+                return size;
+            }
+        }
+        let horizontal = self.view.borrow().horizontal();
+        let limit = if horizontal {
+            Size::new(f32::MAX, size.height)
+        } else {
+            Size::new(size.width, f32::MAX)
+        };
         let inner = normalized(Limits::with_compression(
             Size::ZERO,
-            Size::new(size.width, f32::MAX),
-            Size::new(false, true),
+            limit,
+            Size::new(horizontal, !horizontal),
         ));
-        let content = children.first_mut().map_or(0.0, |child| {
+        let content = children.first_mut().map_or(Pt { x: 0.0, y: 0.0 }, |child| {
             Node::set_child_limits(ctx, child, inner);
             let measured = ctx.run_layout(child, &box_constraints(inner));
-            AsPrimitive::<f32>::as_(measured.height)
+            Pt {
+                x: measured.width.as_(),
+                y: measured.height.as_(),
+            }
         });
-        let offset = self.view.borrow_mut().measured(content, size.height);
+        let mut view = self.view.borrow_mut();
+        let at = view.placement(
+            content,
+            Pt {
+                x: size.width,
+                y: size.height,
+            },
+        );
         if let Some(child) = children.first_mut() {
-            let rail = self.bar.rail();
-            Node::set_clear(ctx, child, rail..size.width - rail);
-            ctx.place_child(child, Point::new(0.0, f64::from(-offset)));
+            if !view.snapping() {
+                let rail = self.bar.rail();
+                Node::set_clear(ctx, child, rail..size.width - rail);
+            }
+            ctx.place_child(child, Point::new(at.x.into(), at.y.into()));
         }
         ctx.set_clip_path(Rect::from_origin_size(
             Point::ORIGIN,
@@ -337,6 +362,16 @@ impl NodeLayout {
         matches!(self, Self::Leaf(leaf) if leaf.reads_pointer())
     }
 
+    /// Offers a window an input. Every other node leaves it.
+    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
+        match self {
+            Self::Scroll(viewport) => viewport.input(input, hit),
+            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
+                Outcome::IGNORED
+            }
+        }
+    }
+
     /// Whether a window's thumb still has frames to draw, or `None` for a node
     /// that is no window.
     pub(crate) fn thumb_animating(&self) -> Option<bool> {
@@ -344,16 +379,6 @@ impl NodeLayout {
             Self::Scroll(viewport) => Some(viewport.animating()),
             Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
                 None
-            }
-        }
-    }
-
-    /// Offers a window an input. Every other node leaves it.
-    pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
-        match self {
-            Self::Scroll(viewport) => viewport.input(input, hit),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                Outcome::IGNORED
             }
         }
     }

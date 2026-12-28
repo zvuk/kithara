@@ -4,11 +4,8 @@ use kithara_test_macros as kithara;
 use masonry::{
     accesskit::TreeUpdate,
     app::{RenderRoot, RenderRootOptions, RenderRootSignal},
-    core::{
-        CursorIcon, ErasedAction, Handled, PointerEvent, TextEvent, Widget, WidgetId, WindowEvent,
-    },
+    core::{CursorIcon, ErasedAction, Handled, PointerEvent, Widget, WidgetId, WindowEvent},
     kurbo::{Point, Rect as MasonryRect},
-    ui_events::keyboard::{Key, NamedKey},
     vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
@@ -17,9 +14,10 @@ use thiserror::Error;
 use super::{
     built::{
         BlockRegistration, MasonryNode, NodeBox, PopoverRegistration, Registrations, RootParts,
-        Watched, WindowTracker, Within, installed_at, stack_modals_on_top,
+        Watched, WindowTracker, Within, installed_at,
     },
     custom::HostAction,
+    modal::stack_modals_on_top,
     node::Node,
     picker::{self, HostedEngine},
     popover::SurfaceKind,
@@ -31,12 +29,9 @@ use crate::{
     backends::affine,
     draw::{Pt, Rect},
     hosts::drag::DragSession,
-    interact::{
-        CursorShape, Input, Modifiers, PointerInput,
-        masonry::{changes_modifiers, cursor_icon, portable_modifiers, portable_text_input},
-    },
+    interact::{CursorShape, Modifiers, masonry::cursor_icon},
     masonry::{
-        external::ExternalImageDeclaration, poses::placements, rack::Racks,
+        external::ExternalImageDeclaration, poses::placements, rack::Racks, scroll::AlignedWindow,
         shader::ShaderDeclaration, vis::VisDeclaration,
     },
     render::{Published, document::Ctx},
@@ -47,24 +42,25 @@ use crate::{
 #[fieldwork(opt_in, get)]
 pub struct MasonryRoot<Action> {
     window: Option<WindowTracker>,
-    signals: Rc<RefCell<VecDeque<RenderRootSignal>>>,
+    pub(in crate::masonry) signals: Rc<RefCell<VecDeque<RenderRootSignal>>>,
     #[field(get, vis = "pub")]
-    root: RenderRoot,
+    pub(in crate::masonry) root: RenderRoot,
     actions: Vec<Action>,
+    pub(in crate::masonry) aligned: Vec<AlignedWindow>,
     blocks: Vec<Within<BlockRegistration>>,
     boxes: Vec<Rc<NodeBox>>,
-    engines: Vec<Within<Rc<HostedEngine>>>,
+    pub(in crate::masonry) engines: Vec<Within<Rc<HostedEngine>>>,
     native: Vec<WidgetId>,
     platform: Vec<RenderRootSignal>,
-    popovers: Vec<Within<PopoverRegistration>>,
-    racks: Racks,
+    pub(in crate::masonry) popovers: Vec<Within<PopoverRegistration>>,
+    pub(in crate::masonry) racks: Racks,
     watched: Vec<Within<Watched>>,
     /// The document clock can require another frame even when all widgets are idle.
     #[field(with, vis = "pub")]
     animates: bool,
-    drag: DragSession,
+    pub(in crate::masonry) drag: DragSession,
     #[field(get(copy), vis = "pub(crate)")]
-    modifiers: Modifiers,
+    pub(in crate::masonry) modifiers: Modifiers,
     double_click: bool,
     moved: bool,
     scale: f64,
@@ -104,6 +100,7 @@ where
             mut popovers,
             engines,
             racks,
+            aligned,
             ..
         } = registrations;
         stack_modals_on_top(&mut layers, &mut popovers, window.as_ref());
@@ -127,6 +124,7 @@ where
             root,
             signals,
             actions: Vec::new(),
+            aligned,
             animates: false,
             moved: false,
             platform: Vec::new(),
@@ -152,7 +150,7 @@ where
     /// Complete the frame and return whether it requested animation. Keep other signals in order.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
-        animation || self.animates || std::mem::take(&mut self.moved)
+        animation || self.animates || std::mem::take(&mut self.moved) || self.scrolling()
     }
 
     pub(crate) fn editing_text(&self) -> bool {
@@ -178,54 +176,17 @@ where
         images
     }
 
-    /// Dispatches one keyboard or input-method event.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
-    pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
-        if let TextEvent::Keyboard(key) = &event {
-            self.tell_modifiers(portable_modifiers(key.modifiers));
-        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
-            self.modifiers = Modifiers::default();
-            self.drag = DragSession::default();
-            let cancel = Input::Pointer(PointerInput::cancel_every());
-            for engine in &self.engines {
-                engine.item.route(cancel, None);
-            }
+    pub(crate) fn forward_window_event(
+        &mut self,
+        event: WindowEvent,
+    ) -> Result<Handled, MasonryRootError> {
+        if let WindowEvent::Rescale(scale) = &event {
+            self.scale = *scale;
         }
-        let dismiss = matches!(
-            &event,
-            TextEvent::Keyboard(event)
-                if event.state.is_down() && event.key == Key::Named(NamedKey::Escape)
-        );
-        let kept = !matches!(event, TextEvent::WindowFocusChange(_))
-            && !changes_modifiers(&event)
-            && self.surface_shuts_out(self.root.focused_widget(), true);
-        let key = matches!(event, TextEvent::Keyboard(_)).then(|| event.clone());
-        let mut handled = if kept {
-            Handled::No
-        } else {
-            self.root.handle_text_event(event)
-        };
-        if handled == Handled::No && key.as_ref().is_some_and(|key| self.offer_rack(key)) {
-            handled = Handled::Yes;
-        }
+        let handled = self.root.handle_window_event(event);
         self.sync_popovers();
         self.sync()?;
-        if handled == Handled::No
-            && dismiss
-            && let Some(action) = self
-                .popovers
-                .iter()
-                .rev()
-                .find(|popover| popover.item.state.standing().is_some())
-                .map(|popover| (popover.item.dismiss)())
-        {
-            self.push_action(Box::new(action))?;
-            return Ok(Handled::Yes);
-        }
-        Ok(if kept { Handled::Yes } else { handled })
+        Ok(handled)
     }
 
     /// Dispatches a window event and reflows positioned layers after resize.
@@ -234,13 +195,10 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Result<Handled, MasonryRootError> {
-        if let WindowEvent::Rescale(scale) = &event {
-            self.scale = *scale;
+        if let WindowEvent::AnimFrame(elapsed) = &event {
+            self.scroll_frame(*elapsed, true)?;
         }
-        let handled = self.root.handle_window_event(event);
-        self.sync_popovers();
-        self.sync()?;
-        Ok(handled)
+        self.forward_window_event(event)
     }
 
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
@@ -272,25 +230,13 @@ where
 
     /// Reports whether Masonry requested another paint or animation frame.
     pub fn needs_frame(&self) -> bool {
-        frame_requested(&self.platform) || self.animates || self.moved
+        frame_requested(&self.platform) || self.animates || self.moved || self.scrolling()
     }
 
-    fn offer_rack(&mut self, event: &TextEvent) -> bool {
-        let Some(key @ Input::KeyPressed { .. }) = portable_text_input(event) else {
-            return false;
-        };
-        let rack = self.racks.holder();
-        if self.surface_shuts_out(rack, false) {
-            return false;
-        }
-        rack.is_some_and(|rack| {
-            self.root.edit_widget(rack, |mut widget| {
-                Node::take_key(&mut widget.downcast::<Node>(), key)
-            })
-        })
-    }
-
-    fn push_action(&mut self, action: ErasedAction) -> Result<(), MasonryRootError> {
+    pub(in crate::masonry) fn push_action(
+        &mut self,
+        action: ErasedAction,
+    ) -> Result<(), MasonryRootError> {
         let actual = action.type_name();
         let host = action
             .downcast::<HostAction>()
@@ -338,7 +284,11 @@ where
             .collect()
     }
 
-    fn surface_shuts_out(&self, target: Option<WidgetId>, include_popovers: bool) -> bool {
+    pub(in crate::masonry) fn surface_shuts_out(
+        &self,
+        target: Option<WidgetId>,
+        include_popovers: bool,
+    ) -> bool {
         self.popovers
             .iter()
             .rev()
@@ -349,7 +299,7 @@ where
             .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
     }
 
-    fn sync(&mut self) -> Result<(), MasonryRootError> {
+    pub(in crate::masonry) fn sync(&mut self) -> Result<(), MasonryRootError> {
         self.sync_boxes();
         self.sync_menus();
         self.sync_outlines();
@@ -405,7 +355,18 @@ where
         }
     }
 
-    fn sync_popovers(&mut self) {
+    fn sync_outlines(&mut self) {
+        for Within { item, .. } in &self.engines {
+            if item.take_moved_outline() {
+                self.root.edit_widget(item.owner(), |mut owner| {
+                    owner.ctx.request_render();
+                    owner.ctx.request_accessibility_update();
+                });
+            }
+        }
+    }
+
+    pub(in crate::masonry) fn sync_popovers(&mut self) {
         let mut opened = false;
         for Within { item: surface, .. } in &self.popovers {
             let was_visible = surface.state.standing().is_some();
@@ -546,6 +507,13 @@ where
         Ok(true)
     }
 
+    pub(in crate::masonry) fn focus_viewport(&mut self, at: Pt) {
+        let over = self
+            .covering_surface(Some(at))
+            .map(|index| &self.popovers[index].item);
+        self.racks.press(&self.root, at, over);
+    }
+
     fn follow_drag(
         &mut self,
         engine: &HostedEngine,
@@ -586,11 +554,11 @@ where
         event: PointerEvent,
     ) -> Result<Handled, MasonryRootError> {
         self.observe_pointer(&event);
+        if self.scroll_event(&event, self.scale)? {
+            return Ok(Handled::Yes);
+        }
         if let Some(at) = picker::pressed_at(&event) {
-            let over = self
-                .covering_surface(Some(at))
-                .map(|index| &self.popovers[index].item);
-            self.racks.press(&self.root, at, over);
+            self.focus_viewport(at);
         }
         if self.root.pointer_capture_target().is_some() || self.window_answers_first(&event) {
             return self.route_root_pointer(event);
@@ -726,6 +694,33 @@ where
             routers[..=index].rotate_right(1);
         }
         routers
+    }
+
+    pub(in crate::masonry) fn scroll_target(&self, at: Pt) -> Option<WidgetId> {
+        if self
+            .engines
+            .iter()
+            .any(|engine| engine.item.has_open_picker())
+        {
+            return None;
+        }
+        let point = Point::new(at.x.into(), at.y.into());
+        if self.window_owns(point) {
+            return None;
+        }
+        let layer = if let Some(index) = self.covering_surface(Some(at)) {
+            self.root.get_widget(self.popovers[index].item.layer)?
+        } else {
+            if self
+                .popovers
+                .iter()
+                .any(|surface| surface.item.state.standing().is_some())
+            {
+                return None;
+            }
+            self.root.get_layer_root(0)
+        };
+        Some(layer.find_widget_under_pointer(point)?.id())
     }
 
     fn show_carried(&mut self, label: Option<&str>) {
@@ -876,6 +871,7 @@ where
     /// Refresh visible controls in place. Resolve visibility before reading child values.
     pub fn refresh(&mut self, ctx: Ctx<'_, '_>) {
         self.stand_blocks(ctx);
+        self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
         let placed = self.place_objects(ctx);
@@ -932,31 +928,6 @@ where
     fn stand_engines(&self) {
         for engine in &self.engines {
             engine.item.stand(engine.within.shown());
-        }
-    }
-}
-
-impl<Action> MasonryRoot<Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
-    fn sync_outlines(&mut self) {
-        for Within { item, .. } in &self.engines {
-            if item.take_moved_outline() {
-                self.root.edit_widget(item.owner(), |mut owner| {
-                    owner.ctx.request_render();
-                    owner.ctx.request_accessibility_update();
-                });
-            }
-        }
-    }
-
-    /// Send modifiers to all engines, including those without focus.
-    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
-        if std::mem::replace(&mut self.modifiers, held) != held {
-            for engine in &self.engines {
-                engine.item.route(Input::ModifiersChanged(held), None);
-            }
         }
     }
 }

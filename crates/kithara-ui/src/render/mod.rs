@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod model;
 mod owner;
 pub mod picture;
+mod scroll;
 pub mod skin;
 pub mod theme;
 mod zoom;
@@ -23,6 +24,7 @@ pub use model::{
 };
 pub use owner::InputOwner;
 pub use picture::{Pictures, Sheet, SheetError};
+pub use scroll::{ScrollPhase, ScrollPosition, ScrollSnap, SnapMode};
 pub use skin::{CrossfaderLabels, CustomSkin, Skin};
 #[cfg(any(test, feature = "iced", feature = "masonry"))]
 pub(crate) use skin::{WaveBandTones, WaveTones};
