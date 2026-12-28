@@ -9,7 +9,7 @@ use kithara_signal::{
 use kithara_test_utils::kithara;
 
 use crate::{
-    Audio, AudioRead, AudioReader, ChunkOutcome, Fetch, ReadOutcome, TrackFailureKind, TrackStep,
+    AudioRead, AudioReader, ChunkOutcome, Fetch, ReadOutcome, TrackFailureKind, TrackStep,
     mock::scripted_chunks,
 };
 
@@ -254,7 +254,7 @@ mod packets {
     use kithara_signal::SampleDomain;
 
     use super::*;
-    use crate::SeekOutcome;
+    use crate::{Audio, SeekOutcome};
 
     struct SeekAbr {
         state: Arc<AbrState>,

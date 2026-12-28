@@ -74,6 +74,7 @@ where
     tail: BufferedChunks<Packet<T>>,
     inner: ComposedDecoder<SymphoniaDemuxer, TypedDecoder<T>, S, Samples<T>>,
     ready: GaplessOutput<Packet<T>>,
+    control: ReaderControl,
 }
 
 impl<T: SampleRepr, S> TypedStream<T, S>
@@ -89,6 +90,7 @@ where
         visible: Option<Duration>,
         end: Option<Duration>,
     ) -> DecodeResult<Output<Chunk<T>>> {
+        self.check_active()?;
         if self.ready.is_empty() {
             let trailing = self
                 .profile()
@@ -113,6 +115,7 @@ where
                 Output::Advanced => return Ok(Output::Advanced),
             }
         }
+        self.check_active()?;
         if self.ready.is_empty() {
             return Ok(Output::Advanced);
         }
@@ -168,7 +171,7 @@ where
         let (codec, container) = resolve_codec_container(&hint)?;
         let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, S>::builder()
             .pools(pools)
-            .reader_control(control)
+            .reader_control(control.clone())
             .build();
         let (demuxer, hold) = open_file_demuxer(source, codec, container, &config)?;
         let decoder = TypedDecoder::<T>::new(
@@ -189,7 +192,19 @@ where
             tail: BufferedChunks::default(),
             inner,
             ready: GaplessOutput::new(),
+            control,
         })
+    }
+
+    fn check_active(&mut self) -> DecodeResult<()> {
+        if self.control.is_cancelled() {
+            self.tail.clear();
+            self.ready.clear();
+            self.inner.prefill = Prefill::Complete;
+            self.inner.output = None;
+            return Err(DecodeError::Interrupted);
+        }
+        Ok(())
     }
 
     /// Poll input before each read. Use the updated profile for the visible interval.
@@ -255,3 +270,7 @@ where
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "typed_tests.rs"]
+mod tests;
