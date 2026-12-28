@@ -4,8 +4,8 @@ use super::IndexPress;
 use crate::{
     atoms::{button::VisualState, painter::IndexedVisual},
     interact::{
-        Hit, Input, Outcome, PointerButton, PointerOwnership, PointerPhase,
-        recognizers::DoubleClick,
+        Hit, Input, Key, Outcome, PointerButton, PointerOwnership, PointerPhase,
+        recognizers::{DoubleClick, HeldKeys, click},
     },
     render::{ArtFrame, ControlAction},
 };
@@ -23,6 +23,7 @@ pub(crate) struct Press {
     hovered: bool,
     focus: Option<Box<str>>,
     held: Option<(Box<str>, Hit)>,
+    keys: HeldKeys,
     clicks: DoubleClick,
     double: bool,
     #[field(get = is_pressed, vis = "pub(crate)", copy)]
@@ -72,7 +73,7 @@ impl Press {
                 let at = hit
                     .inside()
                     .and_then(|at| frame.index_at(hit.area(), at).map(|index| (at, index)));
-                self.focus = at.map(|(_, index)| frame.control.items()[index].key.as_str().into());
+                self.focus_item(frame, at.map(|(_, index)| index));
                 let (at, item) = at?;
                 if frame.control.keyed && pointer.presses_primary() {
                     self.held = Some((frame.control.items()[item].key.as_str().into(), *hit));
@@ -102,17 +103,37 @@ impl Press {
         has_focus: bool,
         held: bool,
     ) -> Option<Outcome<ControlAction>> {
+        if !frame.control.presses.keys || (!has_focus && self.focus.is_none()) {
+            return None;
+        }
+        let repeats = self.keys.repeats(input);
         let Input::KeyPressed { key, .. } = input else {
             return None;
         };
-        if !has_focus && self.focus.is_none() {
-            return None;
+        if matches!(key, Key::Enter | Key::Space) && !click::is_key(input) {
+            return Some(Outcome::IGNORED);
+        }
+        if repeats {
+            return Some(Outcome::captured());
         }
         let action = frame.key_action(key, self.focus.as_deref())?;
         if !held && let ControlAction::Text(key) = &action {
             self.focus = Some(key.as_str().into());
         }
         Some(Outcome::set(action))
+    }
+
+    pub(crate) fn clear_focus(&mut self) {
+        self.focus = None;
+        self.keys = HeldKeys::default();
+    }
+
+    fn focus_item(&mut self, frame: &ArtFrame, index: Option<usize>) {
+        if let Some(index) = index.filter(|_| frame.control.presses.keys) {
+            self.focus = Some(frame.control.items()[index].key.as_str().into());
+        } else {
+            self.clear_focus();
+        }
     }
 
     #[cfg(feature = "masonry")]

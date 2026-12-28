@@ -13,6 +13,7 @@ use iced::{
         },
     },
     event::Status,
+    keyboard,
     mouse::{Cursor, Interaction},
     widget::canvas::Action,
     window,
@@ -23,6 +24,7 @@ use crate::{
     atoms::{
         button::VisualState,
         painter::{ControlPainter, IndexedVisual},
+        picture::illustrated::Illustrated,
     },
     backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
@@ -563,6 +565,15 @@ where
     span: SpanState,
 }
 
+pub(crate) fn blur_artwork(tree: &mut Tree) {
+    if tree.tag == Tag::of::<GestureState<Illustrated>>() {
+        tree.state
+            .downcast_mut::<GestureState<Illustrated>>()
+            .press
+            .clear_focus();
+    }
+}
+
 impl<'skin, Painter> Gesture<'skin, Painter>
 where
     Painter: PainterLength + 'static,
@@ -622,6 +633,16 @@ where
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
+        if matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. })
+        ) && Painter::artwork(&self.paint.data).is_some()
+        {
+            return None;
+        }
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            state.press.clear_focus();
+        }
         let input = iced_interact::input(event)?;
         let hit = iced_interact::hit(bounds, cursor);
         let mut repaint = false;

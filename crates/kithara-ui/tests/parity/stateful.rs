@@ -239,17 +239,18 @@ impl Fixture {
         .expect("the panel fits the fixture viewport")
     }
 
-    fn overlay(&self, source: &str) -> Skin {
+    fn overlay(&self, include_ring: bool) -> Skin {
         let origin = SourceUri("skin/override.ron".into());
-        let doc = parse_skin_over(
+        let mut doc = parse_skin_over(
             self.panel.skin.document(),
-            &format!(
-                r#"(schema:"kithara.skin", version:1,
-            id:"panel", tab_large:(height:45.0), icons: {{"ring":(source:"{source}",paint:Solid((0,0,255,255)))}})"#
-            ),
+            r#"(schema:"kithara.skin", version:1,
+            id:"panel", tab_large:(height:45.0), icons: {"ring":(source:"ring.svg",paint:Solid((0,0,255,255)))})"#,
             &origin,
         )
         .expect("valid tab and outline override");
+        if !include_ring {
+            doc.icons.remove("ring");
+        }
         Skin::resolve_with_font_policy(
             doc,
             builtin::text_doc(),
@@ -514,7 +515,7 @@ fn iced_control_replays_outline_and_rgba_frame() {
 #[kithara::test(timeout(Long))]
 fn a_failed_overlay_keeps_the_live_image_and_a_valid_revision_replaces_it() {
     let mut fixture = Fixture::new();
-    fixture.panel.overlays = vec![fixture.overlay("ring.svg"), fixture.overlay("missing.svg")];
+    fixture.panel.overlays = vec![fixture.overlay(true), fixture.overlay(false)];
     let mut ui = fixture.mount();
     let mut camera = Offscreen::new(WIDTH, HEIGHT).unwrap();
     let initial = capture(&mut ui, &mut camera);
@@ -695,7 +696,7 @@ fn set_after_a_rejected_skin_uses_the_mounted_tab_metrics() {
                art:(normal:Outline("ring"))),
         TabLarge(id:"tab",label:"Tab",read:View(id:"open"),write:View(id:"open"))])"#,
     );
-    let rejected = fixture.overlay("missing.svg");
+    let rejected = fixture.overlay(false);
     let height = fixture.panel.skin.tab_large.height;
     assert_ne!(height, rejected.tab_large.height);
     fixture.panel.overlays.push(rejected);
@@ -769,6 +770,35 @@ fn refresh_draws_the_new_asset_at_the_same_path(#[case] first: &str, #[case] nex
     assert_eq!(after.encoding().draw_data, b.draw_data);
     assert_eq!(after.encoding().path_data, b.path_data);
     assert_eq!(after.encoding().transforms, b.transforms);
+}
+
+#[kithara::test(timeout(Long))]
+#[case::bound_base(true)]
+#[case::bound_step(false)]
+fn adaptive_buttons_only_write_from_the_bound_branch(#[case] bound_base: bool) {
+    let mut fixture = Fixture::new();
+    let bound = r#"Button(id:"go",label:"Go",write:Command(id:"switch"))"#;
+    let plain = r#"Button(id:"go",label:"Go")"#;
+    let (base, step) = if bound_base {
+        (bound, plain)
+    } else {
+        (plain, bound)
+    };
+    fixture.root(&format!(
+        r#"Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),base:{base},
+        steps:[(from:80.0,node:{step})])"#
+    ));
+    let mut ui = fixture.mount();
+    for (width, writes) in [(64, bound_base), (96, !bound_base)] {
+        ui.resize((width, HEIGHT), 1.0);
+        ui.render().unwrap();
+        let rect = ui.rect_of(PATH).unwrap();
+        let before = ui.app().events.len();
+        for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
+            pointer(&mut ui, rect, phase);
+        }
+        assert_eq!(ui.app().events.len(), before + usize::from(writes));
+    }
 }
 
 #[kithara::test(timeout(Long))]
@@ -940,6 +970,7 @@ fn accesskit_names_the_focused_key_while_selection_lags() {
 }
 
 #[kithara::test(timeout(Long))]
+#[case::outline(r#"Outline("ring")"#, "skin/ring.svg")]
 #[case::sheet(r#"Sprite(sheet:"strip",frame:1)"#, "skin/strip.png")]
 #[case::animation(r#"Artwork("a")"#, "skin/a.json")]
 fn resolved_assets_survive_a_changed_source_during_admission(
@@ -964,8 +995,13 @@ fn resolved_assets_survive_a_changed_source_during_admission(
             &config,
         )
     };
-    fixture.panel.skin = resolve(&fixture).unwrap().0;
+    let layout_skin = resolve(&fixture).unwrap().0;
+    fixture.compile(ArtBackend::Vello).unwrap();
+    fixture.resolver.insert(source, "broken");
     fixture.resolver.insert_bytes(source, b"broken");
+    fixture.compile(ArtBackend::Vello).unwrap();
+    fixture.panel.skin = layout_skin;
+    fixture.compile(ArtBackend::Vello).unwrap();
     let standalone = Skin::resolve(
         document.clone(),
         builtin::text_doc(),
@@ -985,9 +1021,26 @@ fn resolved_assets_survive_a_changed_source_during_admission(
     assert_eq!(error.backend, ArtBackend::Vello);
     assert!(matches!(
         error.source,
-        ArtFailure::Sheet(_) | ArtFailure::Artwork(_)
+        ArtFailure::Sheet(_) | ArtFailure::Artwork(_) | ArtFailure::Outline(_)
     ));
     fixture.mount().render().unwrap();
+}
+
+#[kithara::test(timeout(Long))]
+#[case::button(r#"Button(id:"go",label:"Go",write:Command(id:"switch"),"#)]
+#[case::toggle(r#"Toggle(id:"go",label:"Go",read:Model(id:"active"),write:Command(id:"switch"),"#)]
+#[case::tab(r#"TabLarge(id:"go",label:"Go",read:Model(id:"active"),write:Command(id:"switch"),"#)]
+#[case::pressable(
+    r#"Pressable(id:"go",press:Command(id:"switch"),child:Spacer(id:"face",size:(w:Fill,h:Fill)),"#
+)]
+#[case::segmented(r#"Segmented(id:"go",items:["One","Two"],"#)]
+fn disabled_requires_control_artwork(#[case] control: &str) {
+    let mut fixture = Fixture::new();
+    fixture.root(&format!(r#"{control}disabled:Model(id:"active"))"#));
+    assert!(matches!(
+        fixture.compile(ArtBackend::Vello),
+        Err(UiDocError::DisabledWithoutArt { path, .. }) if path == PATH
+    ));
 }
 
 #[kithara::test(timeout(Long), cfg(feature = "capture"))]
@@ -1197,5 +1250,191 @@ fn adaptive_container_dispatches_its_own_step(#[case] group: &str) {
         );
         iced.wheel_at(CENTER, -1.0);
         check(&iced.app().events);
+    }
+}
+
+#[kithara::test(timeout(Long), cfg(feature = "capture"))]
+#[case::pointer_only(false)]
+#[case::button(true)]
+fn illustrated_pressable_keyboard_activation(#[case] button: bool) {
+    let mut fixture = Fixture::new();
+    let role = if button { r#"button:(name:"Go"),"# } else { "" };
+    fixture.root(&format!(
+        r#"Pressable(id:"go",label:"Go",press:Command(id:"switch"),{role}
+        art:(normal:Icon(Play)),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#
+    ));
+    let compiled = fixture.compile(ArtBackend::Iced).unwrap();
+    let mut iced = Immediate::mount(
+        fixture.panel.clone(),
+        &compiled,
+        &fixture.panel.skin,
+        (WIDTH, HEIGHT),
+    );
+    let retained = fixture.compile(ArtBackend::Vello).unwrap();
+    let mut root = fixture.retained(&retained);
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .unwrap();
+    press_south(&mut root);
+    root.handle_pointer_event(PointerEvent::Up(south_button()))
+        .unwrap();
+    let update = root.redraw().unwrap().1.unwrap();
+    let focused = update
+        .nodes
+        .iter()
+        .any(|(id, node)| *id == update.focus && node.label() == Some("Go"));
+    assert_eq!(root.take_actions().len(), 1);
+    assert!(iced.click_at(SOUTH));
+    assert_eq!(iced.app().events.len(), 1);
+    for (key, named, code) in [
+        (Key::Enter, Named::Enter, Code::Enter),
+        (Key::Space, Named::Space, Code::Space),
+    ] {
+        for (modifiers, flags, plain) in [
+            (Modifiers::default(), keyboard::Modifiers::empty(), true),
+            (
+                Modifiers::new(true, false, false, false),
+                keyboard::Modifiers::ALT,
+                false,
+            ),
+            (
+                Modifiers::new(false, true, false, false),
+                keyboard::Modifiers::CTRL,
+                false,
+            ),
+            (
+                Modifiers::new(false, false, true, false),
+                keyboard::Modifiers::LOGO,
+                false,
+            ),
+            (
+                Modifiers::new(false, false, false, true),
+                keyboard::Modifiers::SHIFT,
+                true,
+            ),
+        ] {
+            for (repeat, first) in [(true, false), (false, true), (false, false)] {
+                let mut event = masonry_text_event(Input::KeyPressed {
+                    key,
+                    modifiers,
+                    text: None,
+                })
+                .unwrap();
+                if let masonry::core::TextEvent::Keyboard(event) = &mut event {
+                    event.repeat = repeat;
+                }
+                root.handle_text_event(event).unwrap();
+                let before = iced.app().events.len();
+                iced.play(
+                    iced::Point::new(SOUTH.x, SOUTH.y),
+                    &iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(named),
+                        modified_key: keyboard::Key::Named(named),
+                        physical_key: keyboard::key::Physical::Code(code),
+                        location: keyboard::Location::Standard,
+                        modifiers: flags,
+                        text: None,
+                        repeat,
+                    }),
+                );
+                let expected = usize::from(button && plain && first);
+                assert_eq!(
+                    (root.take_actions().len(), iced.app().events.len() - before),
+                    (expected, expected),
+                    "{key:?} {flags:?} repeat={repeat} first={first}"
+                );
+            }
+            root.handle_text_event(
+                masonry_text_event(Input::KeyReleased { key, modifiers }).unwrap(),
+            )
+            .unwrap();
+            iced.play(
+                iced::Point::new(SOUTH.x, SOUTH.y),
+                &iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: keyboard::Key::Named(named),
+                    modified_key: keyboard::Key::Named(named),
+                    physical_key: keyboard::key::Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: flags,
+                }),
+            );
+        }
+    }
+    assert_eq!(focused, button);
+}
+
+#[kithara::test(timeout(Long), cfg(feature = "capture"))]
+#[case::button_enter(Key::Enter, Named::Enter, Code::Enter, false)]
+#[case::button_space(Key::Space, Named::Space, Code::Space, false)]
+#[case::pointer_enter(Key::Enter, Named::Enter, Code::Enter, true)]
+#[case::pointer_space(Key::Space, Named::Space, Code::Space, true)]
+fn illustrated_pressable_accepts_a_fresh_press_after_blur(
+    #[case] key: Key,
+    #[case] named: Named,
+    #[case] code: Code,
+    #[case] pointer_only: bool,
+) {
+    let mut fixture = Fixture::new();
+    let sibling = if pointer_only {
+        r#"Pressable(id:"other",press:Command(id:"switch"),child:Spacer(id:"target",size:Some((w:Fill,h:Fixed(24.0)))))"#
+    } else {
+        r#"Button(id:"other",label:"Other",size:(w:Fill,h:Fixed(24.0)),write:Command(id:"switch"))"#
+    };
+    let column = format!(
+        r#"Column(size:(w:Fill,h:Fill),pad:0.0,gap:0.0,children:[
+        {sibling},
+        Pressable(id:"go",label:"Go",press:Command(id:"switch"),button:(name:"Go"),
+        art:(normal:Icon(Play)),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))])"#,
+    );
+    if pointer_only {
+        fixture.root(&format!(
+            r#"Stage(id:"stage",size:Some((w:Fill,h:Fill)),children:[{column}])"#
+        ));
+    } else {
+        fixture.root(&column);
+    }
+    let mut ui = fixture.mount();
+    ui.render().unwrap();
+    let compiled = fixture.compile(ArtBackend::Iced).unwrap();
+    let mut iced = Immediate::mount(
+        fixture.panel.clone(),
+        &compiled,
+        &fixture.panel.skin,
+        (WIDTH, HEIGHT),
+    );
+    let other = Pt { x: 32.0, y: 12.0 };
+    let modifiers = Modifiers::default();
+    for at in [SOUTH, other, SOUTH] {
+        for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
+            mouse(&mut ui, at, phase);
+        }
+        assert!(iced.click_at(at));
+        let before = (ui.app().events.len(), iced.app().events.len());
+        if at == other {
+            ui.input(Input::KeyReleased { key, modifiers });
+            iced.play(
+                iced::Point::new(at.x, at.y),
+                &iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: keyboard::Key::Named(named),
+                    modified_key: keyboard::Key::Named(named),
+                    physical_key: keyboard::key::Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: keyboard::Modifiers::empty(),
+                }),
+            );
+        }
+        ui.input(Input::KeyPressed {
+            key,
+            text: None,
+            modifiers,
+        });
+        iced.key_down_at(at, keyboard::Key::Named(named), code);
+        assert_eq!(
+            (
+                ui.app().events.len() - before.0,
+                iced.app().events.len() - before.1
+            ),
+            if at == other { (0, 0) } else { (1, 1) },
+            "{key:?} after {before:?}"
+        );
     }
 }

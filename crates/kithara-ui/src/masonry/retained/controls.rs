@@ -48,6 +48,8 @@ pub(crate) trait MasonryControl {
         None
     }
 
+    fn clear_focus(&mut self) {}
+
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
     }

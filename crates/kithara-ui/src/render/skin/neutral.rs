@@ -141,7 +141,7 @@ macro_rules! define_skin {
                 let palette = RenderPalette::resolve(&document.palette, origin)?;
                 let pictures = match document.resolved.0.take() {
                     Some(pictures) => pictures,
-                    None => Arc::new(Pictures::load(&document.pictures, &document.artworks, origin, resolver)?),
+                    None => Arc::new(Pictures::load(&document, origin, resolver)?),
                 };
                 document.resolved.0 = Some(Arc::clone(&pictures));
                 #[cfg(any(test, feature = "iced", feature = "masonry"))]
@@ -296,8 +296,7 @@ impl Skin {
             &view::EMPTY,
         )?;
         let pictures = Arc::new(ui.art.assets.pictures.clone().complete(
-            &skin.document.pictures,
-            &skin.document.artworks,
+            skin.document(),
             origin,
             resolver,
         )?);

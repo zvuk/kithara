@@ -85,7 +85,10 @@ pub(super) fn presentation(
             secondary: secondary.is_some(),
             double: double.is_some(),
         },
-        _ => Presses::default(),
+        _ => Presses {
+            keys: true,
+            ..Presses::default()
+        },
     };
     Ok(Some(ControlArt {
         items,

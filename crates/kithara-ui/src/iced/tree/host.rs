@@ -24,7 +24,7 @@ use crate::{
     engine::{Engine, Target},
     expand::ExpandedNode,
     iced::{
-        controls::{snapped, sync_tree_scroll},
+        controls::{blur_artwork, snapped, sync_tree_scroll},
         immediate::{Pressed, clipped},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
@@ -68,6 +68,8 @@ pub(super) fn blur_tree(tree: &mut Tree) {
         && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
     {
         surface.close();
+    } else {
+        blur_artwork(tree);
     }
     tree.children.iter_mut().for_each(blur_tree);
 }

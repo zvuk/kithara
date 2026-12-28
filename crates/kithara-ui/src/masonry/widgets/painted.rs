@@ -182,6 +182,10 @@ where
         Painter::artwork(&self.data)
     }
 
+    fn clear_focus(&mut self) {
+        self.press.clear_focus();
+    }
+
     fn cursor(&self, hit: &Hit) -> CursorShape {
         self.interaction
             .as_ref()

@@ -36,7 +36,8 @@ use crate::{
     },
     module::TextAlign,
     render::{
-        CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget, document::Ctx,
+        ArtFrame, CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget,
+        document::Ctx,
     },
     shaping::TextContext,
     skin::{ColorRole, TextRoleSkin},
@@ -96,6 +97,21 @@ impl<Action> MasonryNode<Action> {
             None,
             None,
         )
+    }
+}
+
+impl NodeLayout {
+    pub(super) fn artwork(&self) -> Option<&ArtFrame> {
+        let Self::Leaf(Leaf::Control(control)) = self else {
+            return None;
+        };
+        control.artwork()
+    }
+
+    pub(super) fn clear_control_focus(&mut self) {
+        if let Self::Leaf(Leaf::Control(control)) = self {
+            control.clear_focus();
+        }
     }
 }
 

@@ -102,6 +102,22 @@ impl ExtraBindings {
         if !extra.substitute_panel(context, control, path)? {
             extra.substitute_display(context, control, path)?;
         }
+        if extra.disabled.is_some() {
+            let missing = match control {
+                ControlNode::Button { art, .. }
+                | ControlNode::Toggle { art, .. }
+                | ControlNode::TabLarge { art, .. }
+                | ControlNode::Pressable { art, .. } => art.is_none(),
+                ControlNode::Segmented { segments, .. } => segments.is_empty(),
+                _ => false,
+            };
+            if missing {
+                return Err(UiDocError::DisabledWithoutArt {
+                    origin: context.origin.clone(),
+                    path: path.to_owned(),
+                });
+            }
+        }
         Ok(extra)
     }
 

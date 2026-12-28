@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use kithara_platform::sync::Arc;
 use num_traits::ToPrimitive;
 
@@ -9,6 +7,7 @@ use crate::{
         self, Caps, DrawListBuilder, Needs, Outline, Paint, Pt, Rect, Rgba, Stop, Stops, SvgError,
         Unsupported, Verb,
     },
+    error::UiDocError,
     lottie::{Artwork, emit},
     module::ArtRef,
     render::{Pictures, Sheet},
@@ -19,7 +18,6 @@ use crate::{
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Assets {
     pub(crate) iced_refusal: Option<Unsupported>,
-    pub(crate) outlines: BTreeMap<String, Vector>,
     pub(crate) pictures: Pictures,
 }
 
@@ -64,7 +62,7 @@ impl Vector {
         list.fill_path(path, paint);
     }
 
-    fn try_new(svg: &str, paint: IconPaint) -> Result<Self, ArtFailure> {
+    pub(crate) fn try_new(svg: &str, paint: IconPaint) -> Result<Self, ArtFailure> {
         let outline = draw::outline(svg)?;
         let inside = |point: Pt| (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y);
         if !outline
@@ -103,12 +101,11 @@ impl Vector {
     }
 }
 
-fn resolve<T>(
+fn resolve<T, S: AsRef<[u8]>>(
     cached: Option<&(usize, Arc<T>)>,
-    resolver: &dyn SourceResolver,
-    source: &str,
     config: &UiConfig,
-    decode: impl FnOnce(&[u8]) -> Result<T, ArtFailure>,
+    load: impl FnOnce() -> Result<S, UiDocError>,
+    decode: impl FnOnce(&S) -> Result<T, ArtFailure>,
 ) -> Result<(usize, Arc<T>), ArtFailure> {
     if let Some((bytes, asset)) = cached {
         if *bytes > config.limits.max_bytes {
@@ -116,11 +113,12 @@ fn resolve<T>(
         }
         return Ok((*bytes, Arc::clone(asset)));
     }
-    let resource = resolver.bytes(None, source).map_err(Box::new)?;
-    if resource.bytes.len() > config.limits.max_bytes {
+    let resource = load().map_err(Box::new)?;
+    let bytes = resource.as_ref().len();
+    if bytes > config.limits.max_bytes {
         return Err(ArtFailure::Limit);
     }
-    Ok((resource.bytes.len(), Arc::new(decode(&resource.bytes)?)))
+    Ok((bytes, Arc::new(decode(&resource)?)))
 }
 
 impl Assets {
@@ -129,23 +127,6 @@ impl Assets {
         caps.accepts(needs)?;
         if self.iced_refusal.is_none() {
             self.iced_refusal = ArtBackend::Iced.caps().accepts(needs).err();
-        }
-        Ok(())
-    }
-
-    fn animation(&mut self, art: &Artwork, caps: Caps, limit: usize) -> Result<(), ArtFailure> {
-        let composition = art.composition();
-        let span = composition.frames.end - composition.frames.start;
-        let count = span
-            .ceil()
-            .to_usize()
-            .filter(|n| (1..=limit).contains(n))
-            .ok_or(ArtFailure::Limit)?;
-        for index in 0..count {
-            let mut list = DrawListBuilder::default();
-            let frame = composition.frames.start + index.to_f64().ok_or(ArtFailure::Limit)?;
-            emit(composition, frame, &mut list)?;
-            self.accept(list, caps)?;
         }
         Ok(())
     }
@@ -166,17 +147,23 @@ impl Assets {
             #[cfg(not(any(feature = "iced", feature = "masonry")))]
             ArtRef::Icon(_) => {}
             ArtRef::Outline(name) => {
-                if !self.outlines.contains_key(name) {
+                if !self.pictures.outlines.contains_key(name) {
                     let icon = skin.icons.get(name).ok_or(ArtFailure::Missing)?;
-                    let svg = resolver.load(None, &icon.source).map_err(Box::new)?;
-                    if svg.text.len() > config.limits.max_bytes {
-                        return Err(ArtFailure::Limit);
-                    }
-                    let vector = Vector::try_new(&svg.text, icon.paint)?;
+                    let cached = skin
+                        .resolved
+                        .0
+                        .as_ref()
+                        .and_then(|pictures| pictures.outlines.get(name));
+                    let vector = resolve(
+                        cached,
+                        config,
+                        || resolver.load(None, &icon.source).map(|svg| svg.text),
+                        |svg| Vector::try_new(svg, icon.paint),
+                    )?;
                     let mut list = DrawListBuilder::default();
-                    vector.draw(&mut list, consts::UNIT);
+                    vector.1.draw(&mut list, consts::UNIT);
                     self.accept(list, caps)?;
-                    self.outlines.insert(name.clone(), vector);
+                    self.pictures.outlines.insert(name.clone(), vector);
                 }
             }
             ArtRef::Sprite { sheet, frame } => {
@@ -190,13 +177,33 @@ impl Assets {
                         .0
                         .as_ref()
                         .and_then(|pictures| pictures.artworks.get(name));
-                    let art = resolve(cached, resolver, source, config, |bytes| {
-                        Ok(Artwork::parse(bytes)?)
-                    })?;
+                    let art = resolve(
+                        cached,
+                        config,
+                        || resolver.bytes(None, source).map(|resource| resource.bytes),
+                        |bytes| Ok(Artwork::parse(bytes)?),
+                    )?;
                     self.animation(&art.1, caps, config.limits.max_nodes)?;
                     self.pictures.artworks.insert(name.clone(), art);
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn animation(&mut self, art: &Artwork, caps: Caps, limit: usize) -> Result<(), ArtFailure> {
+        let composition = art.composition();
+        let span = composition.frames.end - composition.frames.start;
+        let count = span
+            .ceil()
+            .to_usize()
+            .filter(|n| (1..=limit).contains(n))
+            .ok_or(ArtFailure::Limit)?;
+        for index in 0..count {
+            let mut list = DrawListBuilder::default();
+            let frame = composition.frames.start + index.to_f64().ok_or(ArtFailure::Limit)?;
+            emit(composition, frame, &mut list)?;
+            self.accept(list, caps)?;
         }
         Ok(())
     }
@@ -227,9 +234,16 @@ impl Assets {
                 .0
                 .as_ref()
                 .and_then(|pictures| pictures.sheets.get(sheet));
-            let loaded = resolve(cached, resolver, &spec.source, config, |bytes| {
-                Ok(Sheet::cut(sheet, bytes, spec.columns, spec.rows)?)
-            })?;
+            let loaded = resolve(
+                cached,
+                config,
+                || {
+                    resolver
+                        .bytes(None, &spec.source)
+                        .map(|resource| resource.bytes)
+                },
+                |bytes| Ok(Sheet::cut(sheet, bytes, spec.columns, spec.rows)?),
+            )?;
             self.pictures.sheets.insert(sheet.to_owned(), loaded);
         }
         let image = self

@@ -77,7 +77,7 @@ impl Illustrated {
                     Marked::new(mark, side).centred(list, text, square, self.tint);
                 }
             }
-            ArtRef::Outline(name) => images.outlines[name].draw(list, square),
+            ArtRef::Outline(name) => images.pictures.outlines[name].1.draw(list, square),
             ArtRef::Sprite { sheet, frame } => {
                 if let Some(image) = images
                     .pictures

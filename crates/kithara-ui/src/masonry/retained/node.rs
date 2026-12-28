@@ -135,15 +135,12 @@ impl Node {
         }
     }
 
-    fn bubbles_press(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.bubbles_press())
+    pub(crate) fn artwork(&self) -> Option<&ArtFrame> {
+        self.layout.artwork()
     }
 
-    pub(crate) fn artwork(&self) -> Option<&ArtFrame> {
-        let NodeLayout::Leaf(Leaf::Control(control)) = &self.layout else {
-            return None;
-        };
-        control.artwork()
+    fn bubbles_press(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.bubbles_press())
     }
 
     fn carry_spot(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
@@ -234,7 +231,7 @@ impl Node {
             ctx.request_anim_frame();
             ctx.request_render();
         }
-        if matches!(event, PointerEvent::Down(_)) && hit.over() {
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
             ctx.request_focus();
             if self.artwork().is_some() {
                 ctx.request_accessibility_update();
@@ -675,7 +672,9 @@ impl Widget for Node {
     type Action = HostAction;
 
     fn accepts_focus(&self) -> bool {
-        self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
+        self.artwork()
+            .is_none_or(|frame| frame.control.presses.keys)
+            && (self.layout.accepts_input() || self.engine.is_some() || self.declares_entry())
     }
 
     /// A leaf with a picture or hover hint opts in even when the engine
@@ -886,17 +885,19 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
-        if matches!(event, TextEvent::WindowFocusChange(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.resign_focus();
-            ctx.request_render();
+        if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.layout.clear_control_focus();
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.resign_focus();
+                ctx.request_render();
+            }
         }
         if let TextEvent::Keyboard(event) = event {
-            self.route_text_input(
-                ctx,
-                Input::ModifiersChanged(portable_modifiers(event.modifiers)),
-            );
+            if event.repeat && self.artwork().is_some() {
+                return;
+            }
+            let modifiers = portable_modifiers(event.modifiers);
+            self.route_text_input(ctx, Input::ModifiersChanged(modifiers));
         }
         if let Some(input) = portable_text_input(event) {
             self.route_text_input(ctx, input);
@@ -974,15 +975,14 @@ impl Widget for Node {
         {
             ctx.request_render();
         }
-        if matches!(event, Update::FocusChanged(false))
-            && let Some(engine) = &self.engine
-        {
-            engine.clear_focus();
-        }
-        if matches!(event, Update::FocusChanged(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.request_render();
+        if matches!(event, Update::FocusChanged(false)) {
+            self.layout.clear_control_focus();
+            if let Some(engine) = &self.engine {
+                engine.clear_focus();
+            }
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.request_render();
+            }
         }
     }
 }

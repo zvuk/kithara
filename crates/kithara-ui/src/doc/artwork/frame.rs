@@ -110,6 +110,9 @@ impl ArtFrame {
     /// Activates the focused key or its neighbour. Without focus, use the selection.
     #[must_use]
     pub fn key_action(&self, key: Key<'_>, focus: Option<&str>) -> Option<ControlAction> {
+        if !self.control.presses.keys {
+            return None;
+        }
         let active = match focus {
             Some(name) => Some(self.control.index_of(name)?),
             None => self.active,
