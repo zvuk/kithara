@@ -9,6 +9,8 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
+use crate::consts;
+
 pub(crate) fn build_crossover(
     channels: NonZeroUsize,
     frequencies: &[f32],
@@ -64,26 +66,26 @@ fn hertz_checked(value: f64) -> Result<Hertz<f64>, FilterError> {
 
 /// Trapezoidal integrators retain their state across cutoff and rate changes.
 pub(crate) struct Section<T: StatefulSample, const N: usize> {
-    state: [[T::History; 2]; N],
-    coefficients: [T::History; 3],
-    mix: [T::History; 4],
+    state: [[T::History; consts::SECTION_INTEGRATORS]; N],
+    coefficients: [T::History; consts::SECTION_COEFFICIENTS],
+    mix: [T::History; consts::SECTION_MIX_TERMS],
     quiet: u8,
     pub(crate) floor: f64,
 }
 
 impl<T: StatefulSample, const N: usize> Section<T, N> {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn unconfigured() -> Self {
         Self {
-            state: [[T::ZERO; 2]; N],
-            coefficients: [T::ZERO; 3],
-            mix: [T::ZERO; 4],
-            quiet: 2,
+            state: [[T::ZERO; consts::SECTION_INTEGRATORS]; N],
+            coefficients: [T::ZERO; consts::SECTION_COEFFICIENTS],
+            mix: [T::ZERO; consts::SECTION_MIX_TERMS],
+            quiet: consts::SECTION_QUIET_FRAMES,
             floor: 0.0,
         }
     }
 
     pub(crate) fn high_pass(rate: NonZeroU32, cutoff: f64) -> Self {
-        let mut section = Self::new();
+        let mut section = Self::unconfigured();
         section.retune(rate, cutoff);
         section
     }
@@ -96,22 +98,24 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
 
     pub(crate) fn tune(&mut self, g: f64, k: f64, [direct, band, low]: [f64; 3]) {
         let a = (1.0 + g * (g + k)).recip();
-        let gain = |x| T::coefficient(x).expect("bounded section gain");
+        let gain = |x| T::coefficient(x).expect("invariant: bounded section gain");
         self.coefficients = [a, g * a, g * (g * a)].map(gain);
-        let first = band.clamp(-8.0, 8.0);
+        let first = band.clamp(-consts::SECTION_GAIN_LIMIT, consts::SECTION_GAIN_LIMIT);
         self.mix = [direct, first, low, band - first].map(gain);
-        // Rounded integrators can stall near DC or alternate near Nyquist.
         let units = (1.0 + k.max(k.recip())) * (g + g.recip());
-        self.floor = super::residual::<T>(1e-9, units.min(16_384.0));
+        self.floor = super::residual::<T>(
+            consts::SECTION_TAIL_FLOOR,
+            units.min(consts::SECTION_RESIDUAL_UNITS),
+        );
     }
 
     pub(crate) fn reset(&mut self) {
-        self.state.fill([T::ZERO; 2]);
-        self.quiet = 2;
+        self.state.fill([T::ZERO; consts::SECTION_INTEGRATORS]);
+        self.quiet = consts::SECTION_QUIET_FRAMES;
     }
 
     pub(crate) fn is_reset(&self) -> bool {
-        self.quiet == 2
+        self.quiet == consts::SECTION_QUIET_FRAMES
     }
 
     pub(crate) fn has_energy(&self, above: impl Fn(&T::History) -> bool) -> bool {
@@ -131,13 +135,18 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         }
         let [a, b, c] = self.coefficients;
         let below = |x: &T::History| x.to_f64().is_some_and(|x| x.abs() <= self.floor);
-        let (one, neg, two) = (T::coefficient(1.0)?, T::coefficient(-1.0)?, T::coefficient(2.0)?);
+        let (one, neg, two) = (
+            T::coefficient(1.0)?,
+            T::coefficient(-1.0)?,
+            T::coefficient(consts::SECTION_STATE_GAIN)?,
+        );
         for (x, state) in samples.iter_mut().zip(&mut self.state) {
             let [s1, s2] = *state;
             let v = T::weighted(&[*x, s2], &[one, neg])?;
             let band = T::weighted(&[s1, v], &[a, b])?;
             let low = T::weighted(&[s2, s1, v], &[one, b, c])?;
-            let stalled = [band, low] == *state || [band, low] == [T::ZERO; 2];
+            let stalled =
+                [band, low] == *state || [band, low] == [T::ZERO; consts::SECTION_INTEGRATORS];
             *state = [
                 T::weighted(&[band, s1], &[two, neg])?,
                 T::weighted(&[low, s2], &[two, neg])?,

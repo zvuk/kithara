@@ -210,7 +210,9 @@ pub(crate) fn checked_domains<const N: usize>(
     for (slot, (range, unit, mapping)) in checked.iter_mut().zip(domains) {
         *slot = Some(FxParamDescriptor::checked(range, unit, Some(mapping))?);
     }
-    Some(checked.map(|slot| slot.expect("every domain slot populated by the loop above")))
+    Some(
+        checked.map(|slot| slot.expect("invariant: every domain slot populated by the loop above")),
+    )
 }
 
 #[inline]
@@ -241,7 +243,7 @@ pub(crate) fn process_working<T, E, F>(
     for (i, (&a, &b)) in a.iter().zip(b).enumerate() {
         [left[i], right[i]] = step(effect, [a, b]).unwrap_or_else(|_| {
             effect.reset();
-            [T::ZERO; 2]
+            [T::ZERO; crate::consts::STEREO.get()]
         });
     }
 }

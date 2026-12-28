@@ -39,6 +39,7 @@ pub enum PhaserError {
 /// tail starts exhausted and arms on nonzero input. It retires on the first
 /// silent frame with residual energy <= -120 dBFS per channel.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Phaser<C = AllPassCascade<2, { consts::PHASER_STAGES }>> {
     cascade: C,
     sample_rate: NonZeroU32,
@@ -54,7 +55,7 @@ pub struct Phaser<C = AllPassCascade<2, { consts::PHASER_STAGES }>> {
 
 impl<S> crate::FxSlot<S> for PhaserConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains().expect("phaser parameter domains");
+        let domains = parameter_domains().expect("invariant: phaser parameter domains");
         let vals = [
             f64::from(self.rate()),
             f64::from(self.depth()),
@@ -148,7 +149,7 @@ impl Phaser {
             out_right.fill(0.0);
             return Ok(());
         }
-        let mut cutoffs = [[0.0; SVF_CHUNK_FRAMES]; 2];
+        let mut cutoffs = [[0.0; SVF_CHUNK_FRAMES]; consts::STEREO.get()];
         let [cut_left, cut_right] = &mut cutoffs;
         let (Some(cut_left), Some(cut_right)) =
             (cut_left.get_mut(..count), cut_right.get_mut(..count))
@@ -297,8 +298,8 @@ where
     T::History: ToPrimitive + PartialEq,
 {
     fn clear(&mut self) {
-        self.stages.fill([T::ZERO; 2]);
-        self.previous = [T::ZERO; 2];
+        self.stages.fill([T::ZERO; consts::STEREO.get()]);
+        self.previous = [T::ZERO; consts::STEREO.get()];
         self.silent = true;
     }
 
@@ -309,7 +310,7 @@ where
         rate: f64,
         feedback: f64,
     ) -> Result<[T::History; 2], StatefulError> {
-        let silent = input == [T::ZERO; 2];
+        let silent = input == [T::ZERO; consts::STEREO.get()];
         if silent && self.silent {
             return Ok(input);
         }
@@ -336,7 +337,10 @@ where
                 energy += x.to_f64().ok_or(StatefulError::Shape)?.powi(2);
                 let stages = consts::PHASER_STAGES.to_f64().ok_or(StatefulError::Shape)?;
                 let rounding = stages * stages.sqrt() / ((1.0 - a.abs()) * (1.0 - feedback));
-                let floor = crate::dsp::residual::<T>(1e-6, rounding.min(32_768.0));
+                let floor = crate::dsp::residual::<T>(
+                    consts::PHASER_TAIL_FLOOR,
+                    rounding.min(consts::PHASER_RESIDUAL_UNITS),
+                );
                 self.silent &= energy <= floor * floor;
             }
         }
@@ -364,11 +368,16 @@ where
         _: &PoolRegion<S>,
     ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, crate::FxPrepareError> {
         let cascade = Cascade::<T> {
-            stages: [[T::ZERO; 2]; consts::PHASER_STAGES],
-            previous: [T::ZERO; 2],
+            stages: [[T::ZERO; consts::STEREO.get()]; consts::PHASER_STAGES],
+            previous: [T::ZERO; consts::STEREO.get()],
             silent: true,
         };
-        Ok(Box::new(Phaser::prepare(rate, max_rate, self.config, cascade)?))
+        Ok(Box::new(Phaser::prepare(
+            rate,
+            max_rate,
+            self.config,
+            cascade,
+        )?))
     }
 }
 
@@ -393,7 +402,7 @@ where
         let [left, right] = wet;
         for start in (0..frames).step_by(SVF_CHUNK_FRAMES) {
             let count = (frames - start).min(SVF_CHUNK_FRAMES);
-            let [mut a, mut b] = [[0.0; SVF_CHUNK_FRAMES]; 2];
+            let [mut a, mut b] = [[0.0; SVF_CHUNK_FRAMES]; consts::STEREO.get()];
             if self.sweep(&mut a[..count], &mut b[..count]).is_err() {
                 left.fill(T::ZERO);
                 right.fill(T::ZERO);
@@ -402,14 +411,13 @@ where
             for (i, (&a, &b)) in a[..count].iter().zip(&b).enumerate() {
                 let frame = start + i;
                 let dry = input.map(|plane| plane[frame]);
-                let Ok([l, r]) = self.cascade.frame(dry, [a, b], rate, feedback) else {
-                    self.cascade.clear();
-                    left.fill(T::ZERO);
-                    right.fill(T::ZERO);
-                    return;
-                };
-                left[frame] = l;
-                right[frame] = r;
+                [left[frame], right[frame]] = self
+                    .cascade
+                    .frame(dry, [a, b], rate, feedback)
+                    .unwrap_or_else(|_| {
+                        self.cascade.clear();
+                        [T::ZERO; consts::STEREO.get()]
+                    });
             }
         }
     }
@@ -431,3 +439,6 @@ where
         let _ = self.retune(rate);
     }
 }
+
+#[cfg(test)]
+mod tests;

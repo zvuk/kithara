@@ -48,7 +48,7 @@ where
         let config = self.config;
         let cutoff = f64::from(f32::from(config.high_pass()));
         Ok(Box::new(Delay::<T> {
-            ring: Ring::new(config.capacity(), pools)?,
+            ring: Ring::try_new(config.capacity(), pools)?,
             filters: std::array::from_fn(|_| Section::high_pass(rate, cutoff)),
             gains: [
                 T::coefficient(1.0)?,
@@ -63,7 +63,7 @@ where
             ramp: delay_ramp_frames(rate).get(),
             quiet: usize::MAX,
             window: window(config.capacity().get(), rate, cutoff),
-            floor: residual::<T>(f64::from(consts::COMB_FLOOR), 64.0),
+            floor: residual::<T>(f64::from(consts::COMB_FLOOR), consts::DELAY_RESIDUAL_UNITS),
         }))
     }
 }
@@ -71,7 +71,7 @@ where
 fn window(capacity: usize, rate: NonZeroU32, cutoff: f64) -> usize {
     let cutoff = cutoff.min(SvfDesign::max_cutoff(rate));
     let design = SvfDesign::new(rate, cutoff, FRAC_1_SQRT_2, Response::HighPass)
-        .expect("validated cutoff below Nyquist");
+        .expect("invariant: validated cutoff below Nyquist");
     capacity.saturating_add(filter::decay_frames(design, f64::from(consts::COMB_FLOOR)))
 }
 
@@ -107,7 +107,9 @@ where
             let next = done + frames;
             self.cross = (next < self.ramp).then_some((from, next));
         }
-        if self.cross.is_none() && let Some(time) = self.pending.take() {
+        if self.cross.is_none()
+            && let Some(time) = self.pending.take()
+        {
             self.retime(time);
         }
     }
@@ -132,9 +134,17 @@ where
         }
         self.ring.write(write);
         let floor = self.floor.max(self.filters[0].floor);
-        let loud = dry.iter().any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
-            || write.iter().any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
-        self.quiet = if loud { 0 } else { self.quiet.saturating_add(1) };
+        let loud = dry
+            .iter()
+            .any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
+            || write
+                .iter()
+                .any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
+        self.quiet = if loud {
+            0
+        } else {
+            self.quiet.saturating_add(1)
+        };
         self.advance(1);
         if self.quiet >= self.window && self.cross.is_none() {
             let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
@@ -172,7 +182,11 @@ where
 
     fn set(&mut self, change: FxParamChange) {
         let value = change.value;
-        if !self.parameters.get(change.index).is_some_and(|p| p.contains(value)) {
+        if !self
+            .parameters
+            .get(change.index)
+            .is_some_and(|p| p.contains(value))
+        {
             return;
         }
         match DelayParam::try_from(change.index) {

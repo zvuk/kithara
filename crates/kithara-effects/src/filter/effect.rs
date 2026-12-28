@@ -257,7 +257,7 @@ struct WorkingFilter<T: StatefulSample> {
 fn knob_domain() -> FxParamDescriptor {
     let range = f64::from(FilterKnob::MIN)..=f64::from(FilterKnob::MAX);
     FxParamDescriptor::checked(range, FxParamUnit::Ratio, Some(FxParamMapping::Linear))
-        .expect("ordered bipolar knob bounds")
+        .expect("invariant: ordered bipolar knob bounds")
 }
 
 impl<S, T: StatefulSample> FxSlot<S, Sample<T>> for TypedSlot<T, FilterSettings>
@@ -279,7 +279,7 @@ where
             rate,
             knob: glide(rate, 0.0, 0.0),
             side: None,
-            section: Section::new(),
+            section: Section::unconfigured(),
             parameters: [knob_domain()],
         }))
     }

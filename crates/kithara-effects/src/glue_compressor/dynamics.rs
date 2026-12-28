@@ -26,7 +26,9 @@ impl Makeup {
         match self {
             Self::Native(filter) => {
                 filter.retune(feedback(step))?;
-                let mut average = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
+                let mut average = [applied
+                    .to_f32()
+                    .expect("invariant: reduction is bounded to 0..=6 dB")];
                 filter.process(&mut [&mut average[..]], 0..1)?;
                 Ok(f64::from(average[0]))
             }
@@ -51,7 +53,7 @@ pub(super) struct Dynamics {
 }
 
 impl Dynamics {
-    pub(super) fn new(rate: NonZeroU32) -> Result<Self, FilterError> {
+    pub(super) fn try_new(rate: NonZeroU32) -> Result<Self, FilterError> {
         let mut state = Self {
             rate,
             release_seconds: consts::GLUE_RELEASE_SECONDS,
@@ -73,7 +75,11 @@ impl Dynamics {
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
     pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
         self.working_gain(peak, amount).map(|gain| {
-            gain.map(|value| value.to_f32().expect("gain for -6..=6 dB fits f32"))
+            gain.map(|value| {
+                value
+                    .to_f32()
+                    .expect("invariant: gain for -6..=6 dB fits f32")
+            })
         })
     }
 
@@ -159,7 +165,9 @@ impl Dynamics {
 }
 
 fn feedback(step: f64) -> f32 {
-    (1.0 - step).to_f32().expect("finite feedback fits f32")
+    (1.0 - step)
+        .to_f32()
+        .expect("invariant: finite feedback fits f32")
 }
 
 /// Quadratic soft knee joining unity slope to the selected compression ratio.
@@ -182,7 +190,7 @@ fn reduction_db(peak: f64, amount: f64) -> f64 {
 }
 
 fn db_gain(db: f64) -> f64 {
-    (db * std::f64::consts::LN_10 / 20.0).exp()
+    (db * std::f64::consts::LN_10 / f64::from(consts::DB_DIVISOR)).exp()
 }
 
 #[cfg(test)]
@@ -215,7 +223,7 @@ mod tests {
     #[case(48_000)]
     #[case(96_000)]
     fn attack_release_and_cap_follow_the_specified_poles(#[case] hz: u32) {
-        let mut state = Dynamics::new(NonZeroU32::new(hz).unwrap()).unwrap();
+        let mut state = Dynamics::try_new(NonZeroU32::new(hz).unwrap()).unwrap();
         for _ in 0..hz * 3 / 100 {
             let _ = state.gain(1.0, 1.0).unwrap();
         }
@@ -233,8 +241,8 @@ mod tests {
 
     #[kithara::test]
     fn makeup_averages_applied_reduction_and_decays_through_silence() {
-        let rate = NonZeroU32::new(1000).unwrap();
-        let mut state = Dynamics::new(rate).unwrap();
+        let rate = consts::MILLISECOND_RATE;
+        let mut state = Dynamics::try_new(rate).unwrap();
         let mut average = 0.0;
         let mut elapsed = 0.0_f64;
         let hz = 1000.0;
@@ -257,7 +265,7 @@ mod tests {
 
     #[kithara::test]
     fn final_gain_does_not_scale_reduction_by_amount_again() {
-        let mut state = Dynamics::new(NonZeroU32::new(48_000).unwrap()).unwrap();
+        let mut state = Dynamics::try_new(consts::TEST_RATE).unwrap();
         let mut average = 0.0;
         let mut elapsed = 0.0_f64;
         let hz = 48_000.0;
@@ -279,7 +287,7 @@ mod tests {
 
     #[kithara::test]
     fn active_amount_silence_flushes_poles_and_makeup_without_subnormals() {
-        let mut state = Dynamics::new(NonZeroU32::new(1000).unwrap()).unwrap();
+        let mut state = Dynamics::try_new(consts::MILLISECOND_RATE).unwrap();
         for _ in 0..2000 {
             let _ = state.gain(1.0, 1.0).unwrap();
         }
@@ -331,7 +339,7 @@ mod tests {
                 (150, 200, 0.60),
                 (100, 150, 1.90),
             ] {
-                let mut state = Dynamics::new(rate).expect("fixture dynamics");
+                let mut state = Dynamics::try_new(rate).expect("fixture dynamics");
                 for _ in 0..hz / 2 {
                     let _ = state.gain(1.0, 1.0).expect("full reduction");
                 }
@@ -348,7 +356,7 @@ mod tests {
 
     #[kithara::test]
     fn release_survives_invalid_durations_and_rate_changes() {
-        let mut state = Dynamics::new(NonZeroU32::new(48_000).unwrap()).unwrap();
+        let mut state = Dynamics::try_new(consts::TEST_RATE).unwrap();
         for _ in 0..24_000 {
             let _ = state.gain(1.0, 1.0).unwrap();
         }

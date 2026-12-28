@@ -5,7 +5,7 @@ use kithara_dsp::{StatefulSample, filter::StatefulError};
 use num_traits::{FromBytes, ToBytes, ToPrimitive};
 
 /// Working history in the session byte pool. Reads precede the write at the same frame.
-pub(crate) struct Ring<T: StatefulSample, const N: usize = 2> {
+pub(crate) struct Ring<T: StatefulSample, const N: usize = { crate::consts::STEREO.get() }> {
     bytes: ByteBuffer,
     capacity: usize,
     cursor: usize,
@@ -17,16 +17,18 @@ impl<T: StatefulSample, const N: usize> Ring<T, N>
 where
     T::History: ToBytes + FromBytes<Bytes: Default>,
 {
-    pub(crate) fn new<S: HasPool<u8>>(
+    pub(crate) fn try_new<S: HasPool<u8>>(
         capacity: NonZeroUsize,
         pools: &PoolRegion<S>,
     ) -> Result<Self, PoolError> {
         let capacity = capacity.get();
         let element_size = size_of::<[T::History; N]>();
-        let len = capacity.checked_mul(element_size).ok_or(PoolError::CapacityOverflow {
-            elements: capacity,
-            element_size,
-        })?;
+        let len = capacity
+            .checked_mul(element_size)
+            .ok_or(PoolError::CapacityOverflow {
+                elements: capacity,
+                element_size,
+            })?;
         Ok(Self {
             bytes: pools.get_with_len::<u8>(len)?,
             capacity,
@@ -63,7 +65,9 @@ where
         std::array::from_fn(|channel| {
             let start = (index * N + channel) * width;
             let mut bytes = <T::History as FromBytes>::Bytes::default();
-            bytes.as_mut().copy_from_slice(&self.bytes[start..start + width]);
+            bytes
+                .as_mut()
+                .copy_from_slice(&self.bytes[start..start + width]);
             T::History::from_ne_bytes(&bytes)
         })
     }

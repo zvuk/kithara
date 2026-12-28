@@ -45,8 +45,13 @@ fn set<W: EffectFormat>(effect: &mut dyn DeckEffect<W>, index: usize, value: f64
 fn exercise<T>(pos: T::Raw, neg: T::Raw)
 where
     T: StatefulSample,
-    T::History: Default + PartialEq + std::fmt::Debug + Send + num_traits::ToPrimitive
-        + num_traits::ToBytes + num_traits::FromBytes<Bytes: Default>,
+    T::History: Default
+        + PartialEq
+        + std::fmt::Debug
+        + Send
+        + num_traits::ToPrimitive
+        + num_traits::ToBytes
+        + num_traits::FromBytes<Bytes: Default>,
     Switch<TypedSlot<T, GraphicEqConfig>>: FxSlot<TestPools, Sample<T>>,
     MasterSlot<TestPools, Sample<T>>: FxSlot<TestPools, Sample<T>>,
 {
@@ -60,7 +65,10 @@ where
     let mut switch = Switch::new(slot()).prepare(RATE, FAST, &region).unwrap();
     let enabled = switch.parameters().len() - 1;
     let mut master = MasterSlot::<TestPools, Sample<T>>::new(MasterFx::Tone)
-        .offer(MasterFx::Tone, TypedSlot::<T, _>::new(ToneConfig::default()))
+        .offer(
+            MasterFx::Tone,
+            TypedSlot::<T, _>::new(ToneConfig::default()),
+        )
         .prepare(RATE, FAST, &region)
         .unwrap();
     let cases = [(&mut switch, 0, enabled, 12.0), (&mut master, 4, 1, 1.5)];
@@ -102,7 +110,10 @@ where
     set(edited.as_mut(), BAND, 13.0);
     set(edited.as_mut(), BAND, f64::NAN);
     set(edited.as_mut(), 99, 0.0);
-    assert_eq!(render(kept.as_mut(), &input), render(edited.as_mut(), &input));
+    assert_eq!(
+        render(kept.as_mut(), &input),
+        render(edited.as_mut(), &input)
+    );
     kept.update_sample_rate(FAST);
     edited.update_sample_rate(FAST);
     let retuned = render(edited.as_mut(), &input);
@@ -123,8 +134,12 @@ fn delay(time: f64, capacity: usize, feedback: f32, cutoff: f32) -> FeedbackDela
 
 fn check_partitions<T: StatefulSample>(sample: T::History)
 where
-    T::History: PartialEq + std::fmt::Debug + Send + num_traits::ToPrimitive
-        + num_traits::ToBytes + num_traits::FromBytes<Bytes: Default>,
+    T::History: PartialEq
+        + std::fmt::Debug
+        + Send
+        + num_traits::ToPrimitive
+        + num_traits::ToBytes
+        + num_traits::FromBytes<Bytes: Default>,
 {
     let glue = GlueCompressorConfig::builder().amount(Amount::MAX).build();
     let slots: [(&dyn FxSlot<TestPools, Sample<T>>, Option<f64>); 7] = [
@@ -134,7 +149,10 @@ where
         (&TypedSlot::<T, _>::new(glue), None),
         (&TypedSlot::<T, _>::new(ReverbConfig::default()), None),
         (&TypedSlot::<T, _>::new(SubMonoConfig::default()), None),
-        (&TypedSlot::<T, _>::new(FilterSettings::default()), Some(-0.5)),
+        (
+            &TypedSlot::<T, _>::new(FilterSettings::default()),
+            Some(-0.5),
+        ),
     ];
     let region = pools();
     let input = vec![sample; 2048];
@@ -193,14 +211,20 @@ fn overflow_silences_only_the_failed_frame() {
 #[kithara::test]
 fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
     let prepare = |settings: FilterSettings, rate| {
-        let mut fx = TypedSlot::<i8, _>::new(settings).prepare(rate, rate, &pools()).unwrap();
+        let mut fx = TypedSlot::<i8, _>::new(settings)
+            .prepare(rate, rate, &pools())
+            .unwrap();
         set(fx.as_mut(), 0, -1.0);
         fx.reset();
         fx
     };
     let mut low = prepare(FilterSettings::default(), FAST);
     let _ = render(low.as_mut(), &[127 << 16; 5]);
-    assert!(render(low.as_mut(), &[0; 1024]).iter().any(|&x| x > 1 << 15));
+    assert!(
+        render(low.as_mut(), &[0; 1024])
+            .iter()
+            .any(|&x| x > 1 << 15)
+    );
     let cutoff = 48_000.0 * 0.1_f64.atan() / std::f64::consts::PI;
     let settings = FilterSettings::builder()
         .low_extreme(Cutoff::checked(cutoff).unwrap())
@@ -270,8 +294,8 @@ fn bypass_and_pure_delay_preserve_extreme_values_and_signed_zero_at_nyquist() {
 fn bypass_and_retuned_delay_preserve_adjacent_integer_codes() {
     let slot = TypedSlot::<i64, _>::new(delay(2.0, 8, 0.0, 100.0));
     let mut integer = Switch::new(slot).prepare(RATE, FAST, &pools()).unwrap();
-    let dry = [i64::MAX - 1, i64::MAX]
-        .map(|code| i64::input(Sample::<i64>::new(code).unwrap()).unwrap());
+    let dry =
+        [i64::MAX - 1, i64::MAX].map(|code| i64::input(Sample::<i64>::new(code).unwrap()).unwrap());
     assert_eq!(render(integer.as_mut(), &dry), dry);
     let mut echo = slot.prepare(RATE, FAST, &pools()).unwrap();
     assert_eq!(render(echo.as_mut(), &dry), [0; 2]);
@@ -359,7 +383,9 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         .depth(Depth::MIN)
         .feedback(PhaserFeedback::MIN)
         .build();
-    let mut phaser = TypedSlot::<i8, _>::new(cfg).prepare(RATE, RATE, &pools()).unwrap();
+    let mut phaser = TypedSlot::<i8, _>::new(cfg)
+        .prepare(RATE, RATE, &pools())
+        .unwrap();
     let eq_slot = TypedSlot::<i8, _>::new(GraphicEqConfig::default());
     let mut eq = eq_slot.prepare(RATE, FAST, &pools()).unwrap();
     set(eq.as_mut(), BAND, 12.0);
@@ -392,7 +418,11 @@ fn sub_mono_keeps_the_live_tail_at_a_lower_rate() {
     let _ = render(sub.as_mut(), &[0.0; 2000]);
     sub.update_sample_rate(NonZeroU32::new(8000).unwrap());
     assert!(!sub.tail_exhausted());
-    assert!(render(sub.as_mut(), &[0.0; FRAMES]).iter().any(|&v| v != 0.0));
+    assert!(
+        render(sub.as_mut(), &[0.0; FRAMES])
+            .iter()
+            .any(|&v| v != 0.0)
+    );
     let _ = render(sub.as_mut(), &[0.0; 4000]);
     assert!(sub.tail_exhausted());
 }

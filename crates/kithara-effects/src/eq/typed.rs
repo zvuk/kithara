@@ -1,7 +1,4 @@
-use std::{
-    f64::consts::{LN_10, PI},
-    num::NonZeroU32,
-};
+use std::{f64::consts::PI, num::NonZeroU32};
 
 use kithara_dsp::{StatefulSample, filter::StatefulError};
 use kithara_signal::Sample;
@@ -44,7 +41,7 @@ impl<T: StatefulSample, const N: usize> TypedCascade<T, N> {
                 config,
                 warp: warp(config, rate),
                 gain: Glide::new(0.0, consts::EQ_BAND_SPAN_DB, rate),
-                filter: Section::new(),
+                filter: Section::unconfigured(),
             }),
             preamp,
             parameters: Box::new(parameters),
@@ -54,7 +51,7 @@ impl<T: StatefulSample, const N: usize> TypedCascade<T, N> {
 
 fn warp(config: EqBandConfig, rate: NonZeroU32) -> Option<f64> {
     let relative = f64::from(config.frequency()) / f64::from(rate.get());
-    (relative < 0.5).then(|| (PI * relative).tan())
+    (relative < consts::NYQUIST_RATIO).then(|| (PI * relative).tan())
 }
 
 impl<T: StatefulSample> Band<T> {
@@ -65,7 +62,7 @@ impl<T: StatefulSample> Band<T> {
             return;
         };
         let k = f64::from(self.config.q_factor()).recip();
-        let quarter = (db * (LN_10 / 80.0)).exp();
+        let quarter = (db * consts::EQ_QUARTER_DB_SCALE).exp();
         let root = quarter * quarter;
         let excess = root * root - 1.0;
         match self.config.kind() {
@@ -74,10 +71,13 @@ impl<T: StatefulSample> Band<T> {
                 self.filter.tune(g, k, [1.0, k * excess, 0.0]);
             }
             FilterKind::LowShelf => {
-                self.filter.tune(g / quarter, k, [1.0, k * (root - 1.0), excess]);
+                self.filter
+                    .tune(g / quarter, k, [1.0, k * (root - 1.0), excess]);
             }
             FilterKind::HighShelf => self.filter.tune(
-                g * quarter, k, [1.0 + excess, k * (1.0 - root) * root, -excess],
+                g * quarter,
+                k,
+                [1.0 + excess, k * (1.0 - root) * root, -excess],
             ),
         }
     }
@@ -118,7 +118,9 @@ where
                     }
                 }
             }
-            eq.bands.iter_mut().try_fold(pair, |frame, band| band.frame(frame))
+            eq.bands
+                .iter_mut()
+                .try_fold(pair, |frame, band| band.frame(frame))
         });
     }
 
@@ -135,7 +137,11 @@ where
 
     fn set(&mut self, change: FxParamChange) {
         let FxParamChange { index, value } = change;
-        if !self.parameters.get(index).is_some_and(|p| p.contains(value)) {
+        if !self
+            .parameters
+            .get(index)
+            .is_some_and(|p| p.contains(value))
+        {
             return;
         }
         match &mut self.preamp {
@@ -147,7 +153,10 @@ where
 
     fn tail_exhausted(&self) -> bool {
         self.preamp.as_ref().is_none_or(Glide::has_settled)
-            && self.bands.iter().all(|b| b.gain.has_settled() && b.filter.is_reset())
+            && self
+                .bands
+                .iter()
+                .all(|b| b.gain.has_settled() && b.filter.is_reset())
     }
 
     fn update_sample_rate(&mut self, rate: NonZeroU32) {

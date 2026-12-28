@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Public feedback-delay contract against an independent scalar loop.
-
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI},
     num::{NonZeroU32, NonZeroUsize},
@@ -291,7 +289,8 @@ impl Model {
     fn play(settings: Settings, input: &[f32], changes: &[(usize, u32)]) -> Self {
         let mut model = Self::new(settings);
         for (frame, sample) in input.iter().enumerate() {
-            for (_, time) in changes.iter().filter(|(at, _)| *at == frame) {
+            let edits = changes.iter().filter(|(at, _)| *at == frame);
+            for (_, time) in edits {
                 model.ramp = Some((model.time, 0));
                 model.time = frames(*time);
             }
@@ -1113,7 +1112,10 @@ fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
             model.coefficients = high_pass(1000.0, 96_000);
         }
         let gain = if (32..35).contains(&frame) { 0.0 } else { 0.5 };
-        delay.set(FxParamChange { index: 1, value: gain });
+        delay.set(FxParamChange {
+            index: 1,
+            value: gain,
+        });
         let dry = if frame == 0 { 1.0 } else { 0.0 };
         let mut wet = [0.0];
         delay.process([&[dry]; 2], [&mut wet, &mut [0.0]]);
@@ -1130,7 +1132,10 @@ fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
             fx.process([&[0.0]; 2], [&mut [0.0], &mut [0.0]]);
             reference.step(if i == 0 { 1.0 } else { 0.0 });
         }
-        fx.set(FxParamChange { index: 1, value: 0.5 });
+        fx.set(FxParamChange {
+            index: 1,
+            value: 0.5,
+        });
         fx.set(high_pass_change(to));
         reference.coefficients = high_pass(to, hz);
         let mut right = [0.0; 2];

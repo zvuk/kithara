@@ -4,14 +4,13 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
-use kithara_effects::{TypedSlot, glue_compressor::Amount};
 use kithara_effects::{
     Ceiling, DeckEffect, FxChoices, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
-    LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch,
+    LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch, TypedSlot,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     delay::Feedback,
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
-    glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
+    glue_compressor::{Amount, GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     graphic_eq::GraphicEqConfig,
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
@@ -683,7 +682,9 @@ fn working_phaser_and_glue_keep_prepared_storage() {
     let slot = TypedSlot::<i64, _>::new(PhaserConfig::default());
     let mut phaser = slot.prepare(rate, max, &pools()).unwrap();
     let config = GlueCompressorConfig::builder().amount(Amount::MAX).build();
-    let mut glue = TypedSlot::<i64, _>::new(config).prepare(rate, max, &pools()).unwrap();
+    let mut glue = TypedSlot::<i64, _>::new(config)
+        .prepare(rate, max, &pools())
+        .unwrap();
     let input = [1_i128 << 78; 513];
     let [mut left, mut right, mut a, mut b] = [[0_i128; 513]; 4];
     assert_no_alloc(|| {
@@ -691,7 +692,10 @@ fn working_phaser_and_glue_keep_prepared_storage() {
         phaser.process([&input, &input], [&mut left, &mut right]);
         glue.set_half_beat(0.5);
         glue.process([&left, &right], [&mut a, &mut b]);
-        glue.set(FxParamChange { index: 0, value: 0.0 });
+        glue.set(FxParamChange {
+            index: 0,
+            value: 0.0,
+        });
         glue.reset();
         phaser.reset();
     });
@@ -710,7 +714,9 @@ fn working_chorus_preserves_integer_taps_and_sub_mono_filters_side() {
         .base_delay(BaseDelay::MIN)
         .depth(Depth::MIN)
         .build();
-    let mut chorus = TypedSlot::<i64, _>::new(config).prepare(rate, rate, &pools()).unwrap();
+    let mut chorus = TypedSlot::<i64, _>::new(config)
+        .prepare(rate, rate, &pools())
+        .unwrap();
     let slot = TypedSlot::<i64, _>::new(SubMonoConfig::default());
     let mut sub = slot.prepare(rate, rate, &pools()).unwrap();
     let mut input = [0_i128; 512];
@@ -739,7 +745,10 @@ fn working_reverb_retains_the_impulse_when_retuned() {
     assert_no_alloc(|| {
         effect.process([&[1.0], &[0.0]], [&mut [0.0], &mut [0.0]]);
         effect.update_sample_rate(max);
-        effect.set(FxParamChange { index: 2, value: 0.0 });
+        effect.set(FxParamChange {
+            index: 2,
+            value: 0.0,
+        });
         effect.process([&[0.0; 2048]; 2], [&mut left, &mut right]);
     });
     assert_eq!(left, right);

@@ -71,7 +71,7 @@ impl fmt::Debug for SubMono {
 
 impl<S> FxSlot<S> for SubMonoConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains().expect("sub-mono parameter domains");
+        let domains = parameter_domains().expect("invariant: sub-mono parameter domains");
         crate::FxSlotParam::from_domains(domains, [f64::from(self.frequency())])
     }
 
@@ -353,7 +353,12 @@ where
     T::History: PartialEq + num_traits::ToPrimitive,
 {
     fn tune_side(&mut self) {
-        self.side.retune(self.rate, self.frequency.current_value().min(cutoff_ceiling(self.rate)));
+        self.side.retune(
+            self.rate,
+            self.frequency
+                .current_value()
+                .min(cutoff_ceiling(self.rate)),
+        );
     }
 
     fn frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
@@ -362,8 +367,9 @@ where
             self.tune_side();
         }
         let pair = self.low.frame(input)?;
-        let mid = T::lerp(pair[0], pair[1], 0.5)?;
-        let side = T::weighted(&pair, &[T::coefficient(0.5)?, T::coefficient(-0.5)?])?;
+        let scale = f64::from(consts::SUB_MONO_MID_SIDE);
+        let mid = T::lerp(pair[0], pair[1], scale)?;
+        let side = T::weighted(&pair, &[T::coefficient(scale)?, T::coefficient(-scale)?])?;
         let [side] = self.side.frame([side])?;
         let unity = T::coefficient(1.0)?;
         Ok([
@@ -407,7 +413,8 @@ where
         if rate <= self.max_rate {
             self.rate = rate;
             self.frequency.update_sample_rate(rate);
-            self.low.retune(rate, consts::SUB_MONO_LOW_CUT_HZ.min(cutoff_ceiling(rate)));
+            self.low
+                .retune(rate, consts::SUB_MONO_LOW_CUT_HZ.min(cutoff_ceiling(rate)));
             self.tune_side();
         }
     }

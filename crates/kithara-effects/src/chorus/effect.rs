@@ -39,6 +39,7 @@ struct Cross {
 pub type Chorus = Prepared<DelayLine>;
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Prepared<L: History> {
     line: L,
     sample_rate: NonZeroU32,
@@ -56,7 +57,7 @@ pub struct Prepared<L: History> {
 
 impl ChorusConfig {
     fn declarations(&self) -> Vec<crate::FxSlotParam> {
-        let domains = math::parameter_domains().expect("chorus parameter domains");
+        let domains = math::parameter_domains().expect("invariant: chorus parameter domains");
         let vals = [
             f64::from(self.base_delay()),
             f64::from(self.rate()),
@@ -435,8 +436,13 @@ where
         if max_rate < rate {
             return Err(ChorusError::Geometry(max_rate).into());
         }
-        let line = crate::dsp::Ring::<T>::new(math::capacity_frames(max_rate)?, pools)?;
-        Ok(Box::new(Prepared::with_line(rate, max_rate, self.config, line)?))
+        let line = crate::dsp::Ring::<T>::try_new(math::capacity_frames(max_rate)?, pools)?;
+        Ok(Box::new(Prepared::with_line(
+            rate,
+            max_rate,
+            self.config,
+            line,
+        )?))
     }
 }
 
@@ -445,7 +451,7 @@ where
     T::History: ToBytes + FromBytes<Bytes: Default>,
 {
     fn read_voice(&self, voice: math::TapVoice) -> Result<[T::History; 2], StatefulError> {
-        let mut pair = [T::ZERO; 2];
+        let mut pair = [T::ZERO; consts::STEREO.get()];
         let geometry = (voice.geom.base_frames, voice.geom.depth_frames);
         let offsets = [0.0, math::stereo_turn_offset(voice.cfg.stereo_phase)];
         for (channel, offset) in offsets.into_iter().enumerate() {
@@ -481,13 +487,17 @@ where
 
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
-            let silent = dry == [T::ZERO; 2];
+            let silent = dry == [T::ZERO; consts::STEREO.get()];
             let wet = if silent && effect.tail_exhausted() {
                 dry
             } else {
                 let wet = effect.read_frame()?;
                 effect.line.write(dry);
-                effect.tail_age = if silent { effect.tail_age.saturating_add(1) } else { 0 };
+                effect.tail_age = if silent {
+                    effect.tail_age.saturating_add(1)
+                } else {
+                    0
+                };
                 advance_cross(effect, 1);
                 if effect.tail_exhausted() {
                     finish_silent_cross(effect, false);

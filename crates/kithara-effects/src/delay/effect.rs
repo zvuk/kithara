@@ -76,7 +76,7 @@ pub(super) fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3
             FxParamMapping::Log,
         ),
     ])
-    .expect("prepared parameter domain")
+    .expect("invariant: prepared parameter domain")
 }
 
 impl FeedbackDelay {
@@ -201,5 +201,5 @@ pub(crate) fn delay_ramp_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
 fn high_pass(sample_rate: NonZeroU32, cutoff: FeedbackHighPass) -> SvfDesign {
     let cutoff = f64::from(f32::from(cutoff)).min(SvfDesign::max_cutoff(sample_rate));
     SvfDesign::new(sample_rate, cutoff, FRAC_1_SQRT_2, Response::HighPass)
-        .expect("bounded Butterworth design")
+        .expect("invariant: bounded Butterworth design")
 }

@@ -42,16 +42,16 @@ impl<T: StatefulSample> Channel<T>
 where
     T::History: ToBytes + FromBytes<Bytes: Default>,
 {
-    fn new<S: HasPool<u8>>(
+    fn try_new<S: HasPool<u8>>(
         rate: NonZeroU32,
         channel: usize,
         pools: &PoolRegion<S>,
     ) -> Result<Self, FxPrepareError> {
-        let geometry = Geometry::new(rate, channel)?;
+        let geometry = Geometry::try_new(rate, channel)?;
         let lines = |lengths: &[std::num::NonZeroUsize]| {
             lengths
                 .iter()
-                .map(|&n| Ring::<T, 1>::new(n, pools))
+                .map(|&n| Ring::<T, 1>::try_new(n, pools))
                 .collect::<Result<Vec<_>, _>>()
         };
         Ok(Self {
@@ -88,25 +88,32 @@ where
 }
 
 impl<T: StatefulSample> Tuning<T> {
-    fn new(rate: NonZeroU32, channel: usize, decay: Decay) -> Result<Self, FxPrepareError> {
-        let geometry = Geometry::new(rate, channel)?;
-        let mut gains = [[T::ZERO; 2]; consts::REVERB_COMBS];
-        let count = consts::REVERB_COMBS.to_f64().ok_or(ReverbError::Geometry(rate))?;
+    fn try_new(rate: NonZeroU32, channel: usize, decay: Decay) -> Result<Self, FxPrepareError> {
+        let geometry = Geometry::try_new(rate, channel)?;
+        let mut gains = [[T::ZERO; consts::STEREO.get()]; consts::REVERB_COMBS];
+        let count = consts::REVERB_COMBS
+            .to_f64()
+            .ok_or(ReverbError::Geometry(rate))?;
         for (gain, length) in gains.iter_mut().zip(geometry.combs) {
             let feedback = feedback_ratio(rate, length.get(), decay)?;
-            *gain = [T::coefficient(feedback)?, T::coefficient((1.0 - feedback) / count)?];
+            *gain = [
+                T::coefficient(feedback)?,
+                T::coefficient((1.0 - feedback) / count)?,
+            ];
         }
         Ok(Self { geometry, gains })
     }
 
     fn pair(rate: NonZeroU32, decay: Decay) -> Result<([Self; 2], u64), FxPrepareError> {
-        let left = Self::new(rate, 0, decay)?;
-        let right = Self::new(rate, 1, decay)?;
+        let left = Self::try_new(rate, 0, decay)?;
+        let right = Self::try_new(rate, 1, decay)?;
         let bound = ring_out(
             rate,
             decay,
             left.geometry.longest_comb.max(right.geometry.longest_comb),
-            left.geometry.diffuser_tail.max(right.geometry.diffuser_tail),
+            left.geometry
+                .diffuser_tail
+                .max(right.geometry.diffuser_tail),
         )?;
         Ok(([left, right], bound))
     }
@@ -133,7 +140,10 @@ where
         let decay = self.config.decay();
         let (tuning, bound) = Tuning::<T>::pair(rate, decay)?;
         Ok(Box::new(Network::<T> {
-            channels: [Channel::new(max_rate, 0, pools)?, Channel::new(max_rate, 1, pools)?],
+            channels: [
+                Channel::try_new(max_rate, 0, pools)?,
+                Channel::try_new(max_rate, 1, pools)?,
+            ],
             tuning,
             parameters: parameter_domains()?,
             rate,
@@ -159,7 +169,7 @@ where
 
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
-            let silent = dry == [T::ZERO; 2];
+            let silent = dry == [T::ZERO; consts::STEREO.get()];
             if silent && effect.tail_exhausted() {
                 return Ok(dry);
             }
@@ -170,8 +180,16 @@ where
             let right = tap(1, &mut effect.channels[1])?;
             let cross = (1.0 - effect.width) * 0.5;
             let l = T::lerp(left, right, cross)?;
-            let r = if effect.width == 0.0 { l } else { T::lerp(right, left, cross)? };
-            effect.age = if silent && !effect.pending { effect.age + 1 } else { 0 };
+            let r = if effect.width == 0.0 {
+                l
+            } else {
+                T::lerp(right, left, cross)?
+            };
+            effect.age = if silent && !effect.pending {
+                effect.age + 1
+            } else {
+                0
+            };
             effect.pending = false;
             if effect.tail_exhausted() {
                 effect.reset();

@@ -47,7 +47,7 @@ struct Comb {
 }
 
 impl Comb {
-    fn new<S: HasPool<f32>>(
+    fn try_new<S: HasPool<f32>>(
         rate: NonZeroU32,
         length: NonZeroUsize,
         capacity: NonZeroUsize,
@@ -92,7 +92,7 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn new(rate: NonZeroU32, channel: usize) -> Result<Self, ReverbError> {
+    fn try_new(rate: NonZeroU32, channel: usize) -> Result<Self, ReverbError> {
         let mut combs = [NonZeroUsize::MIN; consts::REVERB_COMBS];
         let mut shortest =
             NonZeroUsize::MIN.saturating_add(consts::REVERB_SCRATCH.saturating_sub(1));
@@ -146,18 +146,24 @@ struct Bank {
 }
 
 impl Bank {
-    fn new<S: HasPool<f32>>(
+    fn try_new<S: HasPool<f32>>(
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         channel: usize,
         config: ReverbConfig,
         pools: &PoolRegion<S>,
     ) -> Result<Self, ReverbError> {
-        let geometry = Geometry::new(rate, channel)?;
+        let geometry = Geometry::try_new(rate, channel)?;
         let mut combs: Vec<Comb> = Vec::with_capacity(consts::REVERB_COMBS);
         for (length, reference) in geometry.combs.into_iter().zip(consts::REVERB_COMB_LENGTHS) {
             let capacity = frames(max_rate, reference, channel)?;
-            combs.push(Comb::new(rate, length, capacity, config.decay(), pools)?);
+            combs.push(Comb::try_new(
+                rate,
+                length,
+                capacity,
+                config.decay(),
+                pools,
+            )?);
         }
         let mut diffusers: Vec<DelayDiffuser<1>> =
             Vec::with_capacity(consts::REVERB_DIFFUSER_LENGTHS.len());
@@ -226,7 +232,7 @@ impl Bank {
         channel: usize,
         decay: Decay,
     ) -> Result<Geometry, ReverbError> {
-        let geometry = Geometry::new(rate, channel)?;
+        let geometry = Geometry::try_new(rate, channel)?;
         for (comb, length) in self.combs.iter_mut().zip(geometry.combs) {
             comb.retune(rate, length, decay)?;
         }
@@ -256,7 +262,7 @@ pub struct Reverb {
 
 impl ReverbConfig {
     fn declarations(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains().expect("reverb parameter domains");
+        let domains = parameter_domains().expect("invariant: reverb parameter domains");
         let vals = [
             f64::from(self.decay()),
             f64::from(self.damping()),
@@ -298,8 +304,8 @@ impl Reverb {
             return Err(ReverbError::Geometry(max_rate));
         }
         let parameters = parameter_domains()?;
-        let left = Bank::new(rate, max_rate, 0, config, pools)?;
-        let right = Bank::new(rate, max_rate, 1, config, pools)?;
+        let left = Bank::try_new(rate, max_rate, 0, config, pools)?;
+        let right = Bank::try_new(rate, max_rate, 1, config, pools)?;
         let span = left.shortest.min(right.shortest);
         let banks = [left, right];
         let tail_bound = tail_frames(rate, config.decay(), &banks)?;
@@ -530,7 +536,8 @@ fn damping_coefficient(damping: Damping) -> Option<f32> {
 
 fn feedback_ratio(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<f64, ReverbError> {
     let frames = frames.to_f64().ok_or(ReverbError::Geometry(rate))?;
-    Ok(10.0_f64.powf(-3.0 * frames / (f64::from(rate.get()) * f64::from(decay))))
+    Ok(f64::from(consts::DB_LOG_BASE)
+        .powf(-consts::REVERB_RT60_DECADES * frames / (f64::from(rate.get()) * f64::from(decay))))
 }
 
 fn comb_gains(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<(f32, f32), ReverbError> {

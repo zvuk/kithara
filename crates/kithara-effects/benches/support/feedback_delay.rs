@@ -1,7 +1,3 @@
-//! Shared pilot inputs for feedback-delay benchmark artifacts. Keeps one
-//! prepared delay, case setup, and step so timing, guard, and heap artifacts
-//! share identical case boundaries.
-
 use std::{
     fs::OpenOptions,
     io::Write,

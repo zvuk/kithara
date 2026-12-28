@@ -1,16 +1,21 @@
 #![forbid(unsafe_code)]
 
-use std::{hint::black_box, num::NonZeroU32, time::Instant};
+use std::{hint::black_box, num::NonZeroU32};
 
 use criterion::{BenchmarkId, Criterion, Throughput};
 use kithara_effects::{EffectFormat, FxParamChange, FxSlot, Switch, TypedSlot};
-use kithara_test_utils::bufpool::{TestPools, pools};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara_platform::time::WallInstant,
+};
 use num_traits::ToPrimitive;
 use serde_json::{Value, json};
 
 mod support;
 
-use support::feedback_delay::{CASES, GROUP, Prepared, delay_config, observe, prepare, process_once};
+use support::feedback_delay::{
+    CASES, GROUP, Prepared, delay_config, observe, prepare, process_once,
+};
 
 /// One stereo `process` pass over the prepared delay. Returning the owner keeps
 /// delay and buffer destruction outside the measured window.
@@ -24,19 +29,28 @@ fn feedback_delay_process(mut prepared: Prepared) -> Prepared {
 }
 
 fn observe_timing(prepared: Prepared) {
-    let (_, frames) = CASES.into_iter()
+    let (_, frames) = CASES
+        .into_iter()
         .find(|(id, _)| prepared.identity.ends_with(*id))
         .expect("registered delay case");
     let config = delay_config(frames);
     let mut reference = vec![0.0; frames.to_usize().expect("bounded case") * 2 + 256];
     let legacy = probe(Switch::new(config), 0.5_f32, &mut reference, true);
-    let wide = probe(Switch::new(TypedSlot::<f64, _>::new(config)), 0.5, &mut reference, false);
+    let wide = probe(
+        Switch::new(TypedSlot::<f64, _>::new(config)),
+        0.5,
+        &mut reference,
+        false,
+    );
     let integer = Switch::new(TypedSlot::<i64, _>::new(config));
     let fixed = probe(integer, 1_i128 << 78, &mut reference, false);
-    observe(&prepared.identity, &json!({
-        "timing": {"policy": "system", "inner_backend": "system"},
-        "switch": {"frames": reference.len(), "f32": legacy, "f64": wide, "i64": fixed}
-    }));
+    observe(
+        &prepared.identity,
+        &json!({
+            "timing": {"policy": "system", "inner_backend": "system"},
+            "switch": {"frames": reference.len(), "f32": legacy, "f64": wide, "i64": fixed}
+        }),
+    );
     drop(prepared);
 }
 
@@ -57,10 +71,17 @@ where
     let mut nanos = [0; 2];
     let enabled = effect.parameters().len() - 1;
     for (index, value) in [0.0, 1.0].into_iter().enumerate() {
-        effect.set(FxParamChange { index: enabled, value });
+        effect.set(FxParamChange {
+            index: enabled,
+            value,
+        });
         effect.reset();
-        let start = Instant::now();
-        for ((x, l), r) in dry.chunks(256).zip(left.chunks_mut(256)).zip(right.chunks_mut(256)) {
+        let start = WallInstant::now();
+        for ((x, l), r) in dry
+            .chunks(256)
+            .zip(left.chunks_mut(256))
+            .zip(right.chunks_mut(256))
+        {
             effect.process(black_box([x, x]), black_box([l, r]));
         }
         nanos[index] = start.elapsed().as_nanos();

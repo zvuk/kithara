@@ -68,7 +68,7 @@ pub(super) fn capacity_frames(max_rate: NonZeroU32) -> Result<NonZeroUsize, Chor
     ((f64::from(BaseDelay::MAX) + f64::from(Depth::MAX)) * f64::from(max_rate.get()))
         .ceil()
         .to_usize()
-        .and_then(|frames| frames.checked_add(2))
+        .and_then(|frames| frames.checked_add(consts::CHORUS_TAP_MARGIN))
         .and_then(NonZeroUsize::new)
         .ok_or(ChorusError::Geometry(max_rate))
 }

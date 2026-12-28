@@ -4,8 +4,8 @@ use kithara_bufpool::PoolRegion;
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use crate::{
-    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot,
-    FxSlotParam,
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError,
+    FxSlot, FxSlotParam,
     switch::{Cell, Switched, WorkingPlane, enabled},
 };
 
@@ -85,6 +85,7 @@ impl FxChoices {
 /// A slot that prepares every choice, of which at most one stands in it. An edit
 /// of the selection or Enabled crossfades linearly over 5 ms to that choice, or
 /// to the input when off or empty. An absent choice takes edits but no audio.
+#[non_exhaustive]
 pub struct MasterSlot<S, W: EffectFormat = f32> {
     choices: Vec<Choice<S, W>>,
     initial: MasterFx,

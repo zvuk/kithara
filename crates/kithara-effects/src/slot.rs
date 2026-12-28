@@ -36,7 +36,9 @@ impl FxSlotParam {
         domains
             .into_iter()
             .zip(values)
-            .map(|(d, v)| Self::checked(d, v).expect("config value fits declared domain"))
+            .map(|(d, v)| {
+                Self::checked(d, v).expect("invariant: config value fits declared domain")
+            })
             .collect()
     }
 }
@@ -45,6 +47,7 @@ impl FxSlotParam {
 /// Use `StatefulSample::input` at graph entry and `output` at graph exit.
 /// Adjacent effects share the same working planes.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct TypedSlot<T, C> {
     pub(crate) config: C,
     sample: PhantomData<fn() -> T>,
