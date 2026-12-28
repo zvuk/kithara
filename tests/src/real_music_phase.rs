@@ -378,8 +378,8 @@ impl Percussion {
         let ref_sq = pred_sq.max(act_sq);
         let before = &signal[best.saturating_sub(tail)..best];
         let isolated = dropout && dipped && signal[best] != 0.0 && before.iter().all(|&x| x == 0.0);
-        let short = end - at < 3 * step;
-        let ok = (short && matched >= tail || isolated && (short || matched > 1))
+        let ok = matched > 1
+            && (isolated || end - at < 3 * step && matched >= tail)
             && ref_sq > 0.0
             && err_sq < 0.25 * ref_sq
             && (err_sq / matched as f64).sqrt() <= limit;
@@ -1150,11 +1150,12 @@ mod regression {
         let attacks = kick_attacks(&beats, 1);
         let crossing = kick_sample(-2.0, 0.3);
         for (prefix, gain) in [(119, 0.05), (119, 0.3), (119, 0.9817), (1, crossing)] {
-            for main_len in [1920, 120, 137] {
+            for (main, main_len) in [(408, 1920), (408, 120), (408, 137), (362, 142)] {
+                let start = main - 1 - prefix;
                 let mut pcm = vec![[0.0; 2]; 384_000];
                 for attack in &attacks {
                     let base = attack.host as usize;
-                    for (offset, len, amp) in [(407 - prefix, prefix, gain), (408, main_len, 0.3)] {
+                    for (offset, len, amp) in [(start, prefix, gain), (main, main_len, 0.3)] {
                         let dst = &mut pcm[base + offset..base + offset + len];
                         for (i, f) in dst.iter_mut().enumerate() {
                             *f = [kick_sample(i as f32, amp); 2];
@@ -1168,10 +1169,9 @@ mod regression {
                 };
                 let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
                 assert!(!original.complete && !original.discriminates_20ms(&twin));
-                if main_len == 1920 {
-                    let sides = &original.windows[0].sides;
-                    assert_eq!([&sides[0].offsets, &sides[1].offsets], [&vec![408; 8]; 2]);
-                }
+                let sides = &original.windows[0].sides;
+                let offsets = vec![main as i64; if main_len == 1920 { 8 } else { 0 }];
+                assert_eq!([&sides[0].offsets, &sides[1].offsets], [&offsets; 2]);
             }
         }
     }
