@@ -1,9 +1,7 @@
 pub(crate) fn sample_observation_json() -> serde_json::Value {
     serde_json::to_value(super::collector::run_control_batch(
         crate::consts::CONTROL_FAST_NS,
-        false,
-        0,
-        false,
+        super::collector::ControlCase::FixedFrames,
     ))
     .expect("sample")
 }
@@ -13,6 +11,7 @@ mod callback_tail_verdict_controls {
         ffi::OsString,
         fs,
         path::Path,
+        process::ExitStatus,
         thread,
         time::{Duration, Instant},
     };
@@ -22,8 +21,9 @@ mod callback_tail_verdict_controls {
     use crate::{
         callback_tail::{
             collector::{
-                CallbackTailCollector, dtrace_script, evaluate_verdict, parse_dtrace_drops,
-                parse_dtrace_line, run_control_batch, run_verdict_controls, verify_event_log,
+                CallbackTailCollector, ControlCase, dtrace_script, evaluate_verdict,
+                parse_dtrace_drops, parse_dtrace_line, run_control_batch, run_verdict_controls,
+                verify_event_log,
             },
             model::{
                 CallbackTailReport, CollectionLoss, CollectionMethod as M, CollectionProvenance,
@@ -35,9 +35,9 @@ mod callback_tail_verdict_controls {
                 parse_probe_executable, persist_report, remaining_budget,
             },
             rtsan::{
-                Backend, EnabledRecords, aborted_on_allocation, allocation_violation,
-                dtrace_command, dtrace_word, executed_pass, parse_lib_test_executable,
-                read_event_log, recorder_error, staged_library_name, verify_enabled_records,
+                Backend, EnabledRecords, attributed_allocation, check_recorder, dtrace_command,
+                dtrace_word, executed_pass, parse_lib_test_executable, read_event_log,
+                staged_library_name, verify_enabled_records,
             },
         },
         consts,
@@ -53,7 +53,7 @@ mod callback_tail_verdict_controls {
 
     #[test]
     fn headroom_integrity_scheduling_and_gate_controls() {
-        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
         let s0 = &ok.distribution.strata[0];
         assert_eq!(ok.verdict.status, VerdictStatus::Pass);
         assert_eq!(
@@ -64,9 +64,9 @@ mod callback_tail_verdict_controls {
             ),
             (3, "i16", 4)
         );
-        let late = run_control_batch(consts::CONTROL_LATE_NS, false, 0, false);
+        let late = run_control_batch(consts::CONTROL_LATE_NS, ControlCase::FixedFrames);
         assert_eq!(late.verdict.reason, R::P99HeadroomExceeded);
-        let miss = run_control_batch(200_000, true, 0, false);
+        let miss = run_control_batch(200_000, ControlCase::FirstDeadlineMiss);
         assert_eq!(miss.verdict.reason, R::HardDeadlineMiss);
         assert_eq!(
             miss.distribution.metrics.as_ref().expect("m").hard_misses,
@@ -206,7 +206,7 @@ mod callback_tail_verdict_controls {
 
     #[test]
     fn collector_timeout_and_unexpected_exit_fail_even_with_valid_samples() {
-        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
         let ok_receipt = Some(ProbeReceipt {
             device_available: true,
             pcm_ok: true,
@@ -348,7 +348,7 @@ mod callback_tail_verdict_controls {
         let dir = tempdir().expect("tempdir");
         let out = dir.path().join("out");
         fs::create_dir(&out).expect("create out");
-        let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+        let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
         let cp = CollectionProvenance::control();
 
         let handles: Vec<_> = (1_u64..=6)
@@ -546,6 +546,8 @@ mod callback_tail_verdict_controls {
         let name = "session::native_engine::cpal::tests::case";
         let line = format!("        PASS [   0.004s] kithara-host::lib {name}");
         assert!(executed_pass(&line, name));
+        assert!(!executed_pass(&format!("{line}_other"), name));
+        assert!(!executed_pass(&format!("FAIL [0.002s] PASS {name}"), name));
         assert!(!executed_pass(
             &line,
             "session::native_engine::cpal::tests::other"
@@ -639,6 +641,9 @@ mod callback_tail_verdict_controls {
         log += &log_line(2_000, b, [7, 2, 500, 48_000, g]);
         log += &log_line(2_100, e, [7, 2, 500, 4 << shift, 0]);
         assert!(verify_enabled_records(&log, &expect).is_ok());
+        assert!(verify_enabled_records(&format!("{log}unexpected data"), &expect).is_err());
+        let stray = log_line(3_000, 0, [0; 5]);
+        assert!(verify_enabled_records(&format!("{log}{stray}"), &expect).is_err());
 
         let variant = |format_code, begin_frames, end_subchunks| EnabledRecords {
             format_code,
@@ -651,9 +656,6 @@ mod callback_tail_verdict_controls {
         assert!(verify_enabled_records(&log, &variant(3, &[128, 500], &[1, 3])).is_err());
         assert!(verify_enabled_records(&log, &variant(1, &[128, 500], &[1, 4])).is_err());
 
-        // An end record that closes before its begin, an interleaved interval, a
-        // mismatched pair, a pair from another stream, an out-of-order sequence
-        // or a device error must all be rejected.
         let mut inverted = log_line(2_000, b, [7, 1, 128, 48_000, g]);
         inverted += &log_line(1_000, e, [7, 1, 128, 1 << shift, 0]);
         assert!(verify_enabled_records(&inverted, &variant(3, &[128], &[1])).is_err());
@@ -706,6 +708,9 @@ mod callback_tail_verdict_controls {
         let drops = "dtrace: 4 drops on CPU 0\n";
         assert!(verify_event_log("", "", 0).is_ok());
         assert!(verify_event_log("", drops, 0).is_err());
+        let error = log_line(1, consts::OP_OUTPUT_STREAM_ERROR, [7, 1, 0, 0, 0]);
+        assert!(verify_event_log(&error, "", 0).is_err());
+        assert!(verify_event_log("unreadable event", "", 0).is_err());
     }
 
     #[test]
@@ -715,12 +720,19 @@ mod callback_tail_verdict_controls {
             "dtrace: system integrity protection is on, some features will not be available\n";
         let drops = "dtrace: 4 drops on CPU 0\n";
         let rtsan = "==1234==ERROR: RealtimeSanitizer: blocking call detected\n";
-        assert!(recorder_error(error));
-        assert!(recorder_error("dtrace: processing aborted\n"));
-        assert!(!recorder_error(benign));
-        assert!(!recorder_error(drops));
-        assert!(!recorder_error(rtsan));
-        assert!(!recorder_error(""));
+        let success = ExitStatus::default();
+        assert!(check_recorder(success, error).is_err());
+        assert!(check_recorder(success, "dtrace: processing aborted\n").is_err());
+        assert!(check_recorder(success, drops).is_err());
+        assert!(check_recorder(success, benign).is_ok());
+        assert!(check_recorder(success, rtsan).is_ok());
+        assert!(check_recorder(success, "").is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+
+            assert!(check_recorder(ExitStatus::from_raw(1 << 8), "").is_err());
+        }
     }
 
     #[test]
@@ -733,59 +745,116 @@ mod callback_tail_verdict_controls {
         assert!(read_event_log(&empty).expect("read").is_empty());
     }
 
-    #[test]
-    fn only_an_attributed_allocation_call_is_the_negative_control() {
-        let attributed = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc (/opt/bin/kithara_host+0x1)\n    #1 0x2 in kithara_host::session::native_engine::cpal::tests::forbidden_allocation_fixture crates/kithara-host/src/session/native_engine/cpal.rs:665:5\n";
-        let mutex = "==2534==ERROR: RealtimeSanitizer: blocking-call\nCall to blocking function `pthread_mutex_lock` in real-time context!\n    #0 0x1 in pthread_mutex_lock\n    #1 0x2 in malloc\n    #2 0x3 in forbidden_allocation_fixture\n";
-        let wrapper = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `my_malloc_wrapper` in real-time context!\n    #0 0x1 in my_malloc_wrapper\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let path = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in unrelated /src/forbidden_allocation_fixture.rs:42\n";
-        let substring = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in my_forbidden_allocation_fixture_helper\n";
-        let segv = "==1234==ERROR: RealtimeSanitizer: SEGV on unknown address\n    #0 0x1 in malloc\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let abrt = "==1234==ERROR: RealtimeSanitizer: ABRT\n    #0 0x1 in abort\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let detached = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in some_other_function\n\n    #2 0x3 in forbidden_allocation_fixture\n";
-        let unrelated = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in some_other_function\n\ntest forbidden_allocation_fixture ... ok\n";
-        let module = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in unrelated::forbidden_allocation_fixture::helper\n";
-        let unaddressed = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 arbitrary in forbidden_allocation_fixture\n";
-        let hashed = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in kithara_host::tests::forbidden_allocation_fixture::h1a2b3c4d5e6f7a8b\n";
-        let junk_address = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0xjunk in forbidden_allocation_fixture\n";
-        let short_hash = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in unrelated::forbidden_allocation_fixture::hbad\n";
-        let mixed = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x574f04be26bc  (/cache/debug/deps/kithara_host+0xd3e6bc) (BuildId: 159d3193)\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let call_after_stack = "==1==ERROR: RealtimeSanitizer: SEGV on unknown address\n    #0 0x1 in forbidden_allocation_fixture\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n";
-        let stack_before_call = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\n    #0 0x1 in forbidden_allocation_fixture\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n";
-        let detached_stack = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n\n    #0 0x1 in forbidden_allocation_fixture\n";
-        let suffix_kind = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call-extra\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let blocking_allocation = "==2534==ERROR: RealtimeSanitizer: blocking-call\nCall to blocking function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in forbidden_allocation_fixture\n";
-        assert!(allocation_violation(attributed));
-        assert!(allocation_violation(hashed));
-        assert!(allocation_violation(mixed));
-        assert!(!allocation_violation(mutex));
-        assert!(!allocation_violation(wrapper));
-        assert!(!allocation_violation(path));
-        assert!(!allocation_violation(substring));
-        assert!(!allocation_violation(module));
-        assert!(!allocation_violation(unaddressed));
-        assert!(!allocation_violation(junk_address));
-        assert!(!allocation_violation(short_hash));
-        assert!(!allocation_violation(call_after_stack));
-        assert!(!allocation_violation(stack_before_call));
-        assert!(!allocation_violation(detached_stack));
-        assert!(!allocation_violation(suffix_kind));
-        assert!(!allocation_violation(blocking_allocation));
-        assert!(!allocation_violation(segv));
-        assert!(!allocation_violation(abrt));
-        assert!(!allocation_violation(detached));
-        assert!(!allocation_violation(unrelated));
-        assert!(!allocation_violation("test result: FAILED. 1 failed\n"));
-        assert!(!allocation_violation(""));
+    fn allocation_report(stack: &str) -> String {
+        format!(
+            "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\n\
+             Intercepted call to real-time unsafe function `malloc` in real-time context!\n{stack}"
+        )
     }
 
     #[test]
-    fn a_completed_summary_is_not_a_sanitizer_abort() {
-        let report = "==2534==ERROR: RealtimeSanitizer: unsafe-library-call\nIntercepted call to real-time unsafe function `malloc` in real-time context!\n    #0 0x1 in malloc\n    #1 0x2 in forbidden_allocation_fixture\n";
-        let summary = "test result: FAILED. 0 passed; 1 failed\n";
-        assert!(aborted_on_allocation(report, ""));
-        assert!(!aborted_on_allocation(report, summary));
-        assert!(!aborted_on_allocation("", summary));
-        assert!(!aborted_on_allocation("", ""));
+    fn allocation_requires_a_symbolized_fixture_in_one_stack() {
+        let fixture =
+            "kithara_host::session::native_engine::cpal::tests::forbidden_allocation_fixture";
+        let stack = format!(
+            "    #0 0x1 in malloc (/opt/bin/kithara_host+0x1)\n    #1 0x2 in {fixture} cpal.rs:665:5\n"
+        );
+        let report = allocation_report(&stack);
+        assert!(attributed_allocation(&report, ""));
+        assert!(attributed_allocation("", &report));
+        let hashed = allocation_report(&format!(
+            "    #0 0x1 (/cache/kithara_host+0xd3e6bc) (BuildId: 159d3193)\n    #1 0x2 in {fixture}::h1a2b3c4d5e6f7a8b\n"
+        ));
+        assert!(attributed_allocation(&hashed, ""));
+        let indented = format!("  {}", report.replace('\n', "\n  "));
+        assert!(attributed_allocation("", &indented));
+        for symbol in [
+            "unrelated /src/forbidden_allocation_fixture.rs:42",
+            "my_forbidden_allocation_fixture_helper",
+            "unrelated::forbidden_allocation_fixture::helper",
+            "unrelated::forbidden_allocation_fixture",
+            "forbidden_allocation_fixture::hbad",
+        ] {
+            let other = allocation_report(&format!("#0 0x1 in malloc\n#1 0x2 in {symbol}"));
+            assert!(!attributed_allocation(&other, ""), "{symbol}");
+        }
+    }
+
+    #[test]
+    fn detached_or_malformed_frames_cannot_supply_attribution() {
+        let frame = "#0 0x1 in forbidden_allocation_fixture";
+        assert!(attributed_allocation(&allocation_report(frame), ""));
+        for stack in [
+            "\n#0 0x1 in forbidden_allocation_fixture",
+            "  \t\n#0 0x1 in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#1 0x2 in other\n\n#2 0x3 in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#0 0x2 in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#2 0x2 in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#1 arbitrary in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#1 0xjunk in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n#1 0x in forbidden_allocation_fixture",
+            "#0 0x1 in malloc\n\ntest forbidden_allocation_fixture ... ok",
+            "#0 0x1 (/cache/kithara_host+0xd3e6bc)",
+            "#0 0x1 in malloc\nother output\n#1 0x2 in forbidden_allocation_fixture",
+        ] {
+            assert!(
+                !attributed_allocation(&allocation_report(stack), ""),
+                "{stack}"
+            );
+        }
+        let reversed = format!(
+            "==1==ERROR: RealtimeSanitizer: unsafe-library-call\n{frame}\n\
+             Intercepted call to real-time unsafe function `malloc` in real-time context!"
+        );
+        assert!(!attributed_allocation(&reversed, ""));
+    }
+
+    #[test]
+    fn only_the_intercepted_allocation_counts() {
+        let report = allocation_report("#0 0x1 in malloc\n#1 0x2 in forbidden_allocation_fixture");
+        for kind in [
+            "SEGV on unknown address",
+            "ABRT",
+            "blocking-call",
+            "unsafe-library-call-extra",
+        ] {
+            let wrong_kind = report.replace("unsafe-library-call", kind);
+            assert!(!attributed_allocation(&wrong_kind, ""), "{kind}");
+        }
+        for call in [
+            "Call to blocking function `pthread_mutex_lock` in real-time context!",
+            "Call to blocking function `malloc` in real-time context!",
+            "Intercepted call to real-time unsafe function `my_malloc_wrapper` in real-time context!",
+            "Intercepted call to real-time unsafe function `free` in real-time context!",
+            "Intercepted call to real-time unsafe function `pthread_mutex_lock` in real-time context!",
+            "unrelated function `malloc` in real-time context!",
+            "Intercepted call to real-time unsafe function `malloc` outside the guard",
+        ] {
+            let other = report.replace(
+                "Intercepted call to real-time unsafe function `malloc` in real-time context!",
+                call,
+            );
+            assert!(!attributed_allocation(&other, ""), "{call}");
+        }
+    }
+
+    #[test]
+    fn the_negative_control_requires_one_report_and_no_libtest_summary() {
+        let report = allocation_report("#0 0x1 in malloc\n#1 0x2 in forbidden_allocation_fixture");
+        let fault = "==1234==ERROR: RealtimeSanitizer: SEGV on unknown address\n";
+        let (start, stack) = report.split_once("#0").expect("first frame");
+        assert!(!attributed_allocation(start, &format!("#0{stack}")));
+        assert!(!attributed_allocation(&report, fault));
+        assert!(!attributed_allocation(&format!("{fault}{report}"), ""));
+        assert!(!attributed_allocation(&format!("{report}\n{fault}"), ""));
+        for summary in [
+            "test result: FAILED. 0 passed; 1 failed",
+            "test result: ok. 1 passed",
+        ] {
+            assert!(!attributed_allocation(&report, summary));
+            assert!(!attributed_allocation(summary, &report));
+            assert!(!attributed_allocation("", summary));
+        }
+        assert!(!attributed_allocation("", ""));
     }
 }
