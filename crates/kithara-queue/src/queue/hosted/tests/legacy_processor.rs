@@ -604,13 +604,7 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
         .expect("bounded manual gain");
     assert!(matches!(rig.gain_program(late), Err(PlayError::Late)));
     {
-        let output = rig
-            .mixer
-            .as_mut()
-            .expect("real mixer")
-            .ends
-            .snapshot
-            .read();
+        let output = rig.mixer.as_mut().expect("real mixer").ends.snapshot.read();
         assert_eq!(output.slots[0].output.program(), Some(seq));
         assert_eq!(output.slots[0].output.gain(), 1.0);
     }
@@ -627,8 +621,8 @@ async fn late_manual_slot_gain_uses_program_admission_without_revoking_it(
     let first_frame = rig.frame;
     let pcm = rig.read(16).await;
     for (index, (&left, &right)) in pcm[0].iter().zip(&pcm[1]).enumerate() {
-        let offset = first_frame + i64::try_from(index).expect("small frame offset")
-            - i64::from(start);
+        let offset =
+            first_frame + i64::try_from(index).expect("small frame offset") - i64::from(start);
         let time = offset.to_f64().expect("bounded program offset")
             / (2 * lead).to_f64().expect("program span");
         let gain = (1.0 + (0.5 - 1.0) * time)

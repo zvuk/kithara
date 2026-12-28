@@ -911,7 +911,10 @@ fn manual_fx_parameter_takeover_keeps_the_dry_wet_program_running() {
     let route_program = unowned(
         &mut ends,
         ROUTE,
-        &[(START, 1.0, CurveShape::HOLD), (END, 0.25, CurveShape::HOLD)],
+        &[
+            (START, 1.0, CurveShape::HOLD),
+            (END, 0.25, CurveShape::HOLD),
+        ],
     );
     let programmed = send(&mut ends, at(START), vec![param_program, route_program]);
     render(&mut mixer, START);
@@ -971,7 +974,10 @@ fn manual_fx_parameter_takeover_keeps_the_dry_wet_program_running() {
         "the dry/wet program still reaches its last knot"
     );
     let done_param = done.parameter(param(0, 0)).expect("param");
-    assert_eq!((done_param.value(), done_param.program()), (Some(1.5), None));
+    assert_eq!(
+        (done_param.value(), done_param.program()),
+        (Some(1.5), None)
+    );
     let replies = receipts(&mut ends);
     assert_eq!(replies.len(), 1);
     assert_applied_at(outcome_of(&replies, programmed), START);

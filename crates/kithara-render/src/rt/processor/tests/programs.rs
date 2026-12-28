@@ -514,7 +514,10 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
         };
         let mut reference = smoother(origin);
         if let Some(before) = before {
-            assert_ne!(after[0], smoother(channel_gain(parameter, 0.75)).next_smoothed());
+            assert_ne!(
+                after[0],
+                smoother(channel_gain(parameter, 0.75)).next_smoothed()
+            );
             assert_ne!(after[0], smoother(before[offset - 1]).next_smoothed());
         } else {
             assert_ne!(after[0], smoother(1.0).next_smoothed());
@@ -581,7 +584,10 @@ fn entering_program_preserves_the_other_output_glide(
         }
         let snapshot = ends.deck.snapshot.read();
         let selected = snapshot.parameter(taken).expect("manual control");
-        assert_eq!((selected.authority(), selected.program()), (Some(manual_seq), None));
+        assert_eq!(
+            (selected.authority(), selected.program()),
+            (Some(manual_seq), None)
+        );
         let other = snapshot.parameter(entering).expect("other control");
         assert_eq!(other.program(), Some(other_seq));
     }

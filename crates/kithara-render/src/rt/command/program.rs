@@ -114,7 +114,10 @@ impl DeckPrograms {
 
     pub(in crate::rt) fn any_applied(&self) -> bool {
         self.values.iter().any(|row| !row.is_empty())
-            || self.fields.iter().any(|field| field.program.applied().is_some())
+            || self
+                .fields
+                .iter()
+                .any(|field| field.program.applied().is_some())
     }
 
     pub(in crate::rt) fn begin(&mut self, parameter: DeckParameter, seq: Seq) {
@@ -310,7 +313,10 @@ fn supersede(
 ) -> Option<(DeckParameter, f64)> {
     let program = commands.iter_mut().find_map(|part| match part {
         DeckPart::Returned(Returned::Program(program))
-            if slots.of(program.parameter()) == Some(index) => Some(program),
+            if slots.of(program.parameter()) == Some(index) =>
+        {
+            Some(program)
+        }
         _ => None,
     })?;
     program.set_verdict(ProgramVerdict::Superseded);
@@ -536,8 +542,11 @@ impl Deck {
     fn seed_manual(&mut self, parameter: DeckParameter, value: f64, part: &DeckPart) {
         match (parameter, part) {
             (DeckParameter::Filter, DeckPart::Mix(DeckMixSettingsChange::Filter(target))) => {
-                self.programs.fields[DeckParameter::FILTER].manual =
-                    Some(ManualGlide::native(value, f64::from(*target), self.sample_rate));
+                self.programs.fields[DeckParameter::FILTER].manual = Some(ManualGlide::native(
+                    value,
+                    f64::from(*target),
+                    self.sample_rate,
+                ));
             }
             (
                 DeckParameter::EqBand { band, .. },

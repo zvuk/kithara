@@ -335,7 +335,9 @@ impl RenderPass {
     }
 
     pub(in crate::rt) fn seed_eq(&mut self, rows: &[Vec<f64>]) {
-        self.eq.advance_gains(rows, 1).expect("one addressed EQ frame");
+        self.eq
+            .advance_gains(rows, 1)
+            .expect("one addressed EQ frame");
     }
 
     fn seed_channel(&mut self, parameter: DeckParameter, value: f64) {
@@ -351,7 +353,8 @@ impl RenderPass {
                 .apply_change(DeckMixSettingsChange::Volume(value.into())),
             DeckParameter::Crossfader => {
                 if let Some(value) = CrossfaderGain::checked(value) {
-                    self.mix.apply_change(DeckMixSettingsChange::Crossfader(value));
+                    self.mix
+                        .apply_change(DeckMixSettingsChange::Crossfader(value));
                 }
             }
             _ => unreachable!("only channel controls have a gain seed"),

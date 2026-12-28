@@ -68,7 +68,10 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     for &sample in &pcm[8..] {
         reference.next_smoothed();
         reference.settle();
-        assert_eq!(sample, reference.current_value().to_f32().expect("amplitude"));
+        assert_eq!(
+            sample,
+            reference.current_value().to_f32().expect("amplitude")
+        );
     }
     let replies = receipts(&mut ends);
     assert_applied_at(outcome_of(&replies, owner), BLOCK + 8);
@@ -150,7 +153,9 @@ fn a_delayed_batch_returns_only_the_displaced_parameter_as_superseded() {
     let snapshot = ends.deck.snapshot.read();
     let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
     assert_eq!((volume.authority(), volume.program()), (Some(owner), None));
-    let cross = snapshot.parameter(DeckParameter::Crossfader).expect("crossfader");
+    let cross = snapshot
+        .parameter(DeckParameter::Crossfader)
+        .expect("crossfader");
     assert_eq!((cross.program(), cross.value()), (Some(old), Some(0.5)));
 }
 
