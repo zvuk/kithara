@@ -5,7 +5,9 @@ use kithara::{
         HostConfig, HostSettings, HostSettingsControl, MetronomeConfig, MetronomeConfigControl, Tap,
     },
     platform::time::{self, Duration},
-    play::{ResourceConfig, ResourceSrc, TrackSettingsChange, WarpControls},
+    play::{
+        PlayerFactory, ResourceConfig, ResourceSrc, TrackFactory, TrackSettingsChange, WarpControls,
+    },
     queue::Transition,
     warp::{Pitch, StretchKind, WarpConfig},
 };
@@ -64,27 +66,35 @@ fn session() -> HostConfig<TestPools> {
         .build()
 }
 
+pub(super) fn deck_config(backend: StretchKind, keylock: bool) -> WarpConfig {
+    WarpConfig::builder()
+        .speed(START_SPEED)
+        .backend(backend)
+        .maybe_controls(
+            (keylock.then_some(Pitch::HELD))
+                .map(|pitch| WarpControls::builder().pitch(pitch).build()),
+        )
+        .build()
+}
+
 #[kithara_test_utils::kithara::hang_watchdog]
-pub(super) async fn playing_deck(
+pub(super) async fn playing_deck<F>(
     temp_dir: &TestTempDir,
     backend: StretchKind,
     keylock: bool,
-) -> OfflinePlayer {
-    let harness = OfflinePlayer::with_options(
+    factory: F,
+) -> OfflinePlayer<F>
+where
+    F: TrackFactory + Send + 'static,
+    F::Track: Send,
+{
+    let harness = OfflinePlayer::with_factory(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
-            .warp(
-                WarpConfig::builder()
-                    .speed(START_SPEED)
-                    .backend(backend)
-                    .maybe_controls(
-                        (keylock.then_some(Pitch::HELD))
-                            .map(|pitch| WarpControls::builder().pitch(pitch).build()),
-                    )
-                    .build(),
-            )
+            .warp(deck_config(backend, keylock))
             .build(),
         session(),
+        factory,
     )
     .await;
     let queue = harness.player();
@@ -121,17 +131,13 @@ pub(super) async fn playing_deck(
     harness
 }
 
-/// Plays the deck at the device cadence and sends each change before its
-/// block. The pacing sleep shares the clock of the worker's park. A block
-/// period starts at the engine callback, so waiting for dispatch cannot shorten
-/// the interval between callbacks.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
     const TOTAL_BLOCKS: usize = 844;
 
     let trace = usdt_trace::scope();
-    let harness = playing_deck(temp_dir, backend, keylock).await;
+    let harness = playing_deck(temp_dir, backend, keylock, PlayerFactory).await;
     let queue = harness.player();
     let mut master = harness
         .host()
@@ -211,8 +217,6 @@ pub(super) fn onsets(master: &[f32]) -> Vec<Onset> {
     const REFRACTORY_FRAMES: usize = 12_000;
     const PULSE_FRAMES: usize = 1_920;
     const DOWNBEAT_RATIO: f32 = 1.2;
-    /// Onsets on each side a pulse is weighed against: any five consecutive
-    /// onsets hold at most two downbeats, so their median is a beat.
     const NEIGHBOURS: usize = 2;
 
     let left: Vec<f32> = master

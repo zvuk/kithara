@@ -26,9 +26,10 @@ macro_rules! controls {
                 $crate::mount::window::title_bar::host::TitleBar::builder().label(*label).build();
             WindowControls { style } {} => apply
                 $crate::mount::Controls { style: *style };
-            Text { style } { elide, label, color, active_color, active, align, font, weight, hint: _hint } => apply
+            Text { style } { elide, label, color, active_color, hide_when_active, active, align, font, weight, hint: _hint } => apply
                 $crate::mount::Text { style: *style },
                 $crate::mount::label::text::host::Text::builder()
+                    .hide_when_active(*hide_when_active)
                     .maybe_elide(*elide)
                     .maybe_active(active.as_ref())
                     .maybe_active_color(*active_color)

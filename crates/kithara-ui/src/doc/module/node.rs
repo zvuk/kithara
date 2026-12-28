@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     binding::{BindingRef, HintSource},
     color::ColorSource,
+    hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Motion, Pose},
     style::{
@@ -226,15 +227,13 @@ pub enum ControlNode {
         hint: Option<HintSource>,
         child: Box<Self>,
     },
-    /// Offsets its child from wherever its container placed it.
-    ///
-    /// The base object: any node becomes one by being wrapped, a widget as
-    /// readily as a picture, and an object can hold another. The offset moves
-    /// what is drawn and nothing else. The container's layout is already
-    /// decided by the time this applies. The region that answers the pointer
-    /// stays where that layout put it.
+    /// Poses its child in local space without changing its layout.
     Object {
         id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hit_region: Option<Box<HitRegion>>,
+        #[serde(default)]
+        decorative: bool,
         #[serde(default)]
         transform: Pose,
         /// The pose at the far end of the track, if the object travels.
@@ -415,6 +414,9 @@ pub enum ControlNode {
         color: Option<ColorSource>,
         #[serde(default)]
         active_color: Option<ColorRole>,
+        /// Suppress ink while active and keep the label's measured box.
+        #[serde(default)]
+        hide_when_active: bool,
         #[serde(default)]
         active: Option<BindingRef>,
         /// The face this run is set in, when it is not the one the style names.

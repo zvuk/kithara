@@ -6,9 +6,10 @@ use std::{
 use kithara_ui::{
     builtin,
     ids::SourceUri,
+    interact::ScrollAxis,
     render::{
-        ReadValue, Reads, Scope, Skin, StereoLevels, TreeRow, WaveBands, WaveBucket, WaveformView,
-        WriteValue,
+        ReadValue, Reads, Scope, ScrollSnap, Skin, SnapMode, StereoLevels, TreeRow, WaveBands,
+        WaveBucket, WaveformView, WriteValue,
     },
     skin::ScrollStyle,
 };
@@ -78,6 +79,7 @@ pub struct DemoReads {
     pivot: PivotState,
     quality: QualityState,
     scene: SceneState,
+    snap: ScrollSnap,
     stress: StressState,
     library_query: String,
     /// The one tab of the rail that is open.
@@ -172,6 +174,14 @@ impl Default for DemoReads {
             mixer: MixerState::default(),
             quality: QualityState::default(),
             scene: SceneState::default(),
+            snap: ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Item {
+                    extent: 40.0,
+                    band: 0.5,
+                })
+                .keys(vec![0, 1, 2, 3, 4, 5])
+                .build(),
             segmented_index: 2.0,
             stress: StressState::default(),
             toggle_off: false,
@@ -658,6 +668,10 @@ impl Reads for DemoReads {
             }
         };
         Some(value)
+    }
+
+    fn scroll(&self, path: &str) -> Option<&ScrollSnap> {
+        (path == "fill/snap").then_some(&self.snap)
     }
 }
 

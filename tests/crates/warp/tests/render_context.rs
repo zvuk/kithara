@@ -3,6 +3,7 @@
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
 mod allowed_render;
+mod prepared;
 
 use std::num::NonZeroU32;
 
@@ -11,11 +12,8 @@ use ::kithara::{
     sync::{SessionAnchor, SessionBeat},
     warp::RenderContext,
 };
-use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use assert_no_alloc::assert_no_alloc;
 use kithara_test_utils::kithara;
-
-#[global_allocator]
-static ALLOCATOR: AllocDisabler = AllocDisabler;
 
 fn rate() -> NonZeroU32 {
     NonZeroU32::new(48_000).expect("rate")

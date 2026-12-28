@@ -69,6 +69,15 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
+        self.deliver_with(cursor, events, None)
+    }
+
+    fn deliver_with(
+        &mut self,
+        cursor: Point,
+        events: &[Event],
+        semantics: Option<&mut tree::Semantics>,
+    ) -> (Vec<Published>, bool) {
         let Self {
             app,
             cache,
@@ -109,6 +118,9 @@ impl<'a, A: App> Immediate<'a, A> {
         } = &settled
         {
             *hand = *mouse_interaction;
+        }
+        if let Some(operation) = semantics {
+            interface.operate(renderer, operation);
         }
         *state = settled;
         *cache = interface.into_cache();
@@ -206,6 +218,12 @@ impl<'a, A: App> Immediate<'a, A> {
                     .map(move |(quad, background)| (layer.bounds, *quad, *background))
             })
             .collect()
+    }
+
+    pub(crate) fn semantics(&mut self) -> tree::Semantics {
+        let mut result = tree::Semantics::default();
+        self.deliver_with(Point::ORIGIN, &[], Some(&mut result));
+        result
     }
 }
 
