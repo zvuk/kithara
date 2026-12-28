@@ -1940,7 +1940,7 @@ async fn spawn_slow_body_server(delay_ms: u64) -> TestHttpServer {
     let app = Router::new().route(
         "/data",
         get(move || async move {
-            Body::from_stream(futures::stream::once(async move {
+            Body::from_stream(stream::once(async move {
                 time::sleep(Duration::from_millis(delay_ms)).await;
                 Ok::<_, Infallible>(Bytes::from_static(b"ok"))
             }))
@@ -2826,7 +2826,7 @@ async fn a_body_past_the_request_limit_ends_the_download(#[case] path: &str) {
             .route(
                 "/endless",
                 get(|| async {
-                    Body::from_stream(futures::stream::repeat_with(|| {
+                    Body::from_stream(stream::repeat_with(|| {
                         Ok::<_, Infallible>(vec![0_u8; CHUNK])
                     }))
                 }),
