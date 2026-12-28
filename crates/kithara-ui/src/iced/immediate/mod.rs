@@ -10,13 +10,13 @@ mod viewport;
 mod wave;
 mod wheel;
 
-pub(crate) use anchored::{Anchored, Placement};
+pub(crate) use anchored::{Anchored, Placement, opened};
 pub(crate) use chrome::{ModuleChrome, corner_radius, drop_outline, frame_overlay};
 pub(crate) use custom::Custom;
 pub(crate) use modal::Modal;
 pub use preview::LayoutPreview;
 pub(crate) use text::Text;
 pub(crate) use tree::{Tree, search_bar};
-pub(crate) use viewport::{Pressed, Viewport, clipped};
+pub(crate) use viewport::{Admission, Pressed, Viewport, clipped};
 pub(crate) use wave::MiniWave;
 pub(crate) use wheel::WheelSurface;

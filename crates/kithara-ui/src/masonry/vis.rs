@@ -1,4 +1,7 @@
-use masonry::vello::wgpu::{self, LoadOp, StoreOp};
+use masonry::{
+    kurbo::Rect,
+    vello::wgpu::{self, LoadOp, StoreOp},
+};
 use num_traits::ToPrimitive;
 
 use crate::hosts::{
@@ -15,27 +18,40 @@ use crate::hosts::{
 pub struct VisDeclaration {
     frame: VisFrame,
     rect: [f64; 4],
+    clip: Option<Rect>,
 }
 
 impl VisDeclaration {
+    pub(crate) fn clipped(mut self, clip: Rect) -> Option<Self> {
+        let [left, top, right, bottom] = self.rect;
+        if !clip.is_finite()
+            || clip
+                .intersect(Rect::new(left, top, right, bottom))
+                .is_zero_area()
+        {
+            return None;
+        }
+        self.clip = Some(clip);
+        Some(self)
+    }
+
     pub(crate) fn logical(frame: VisFrame, rect: [f64; 4]) -> Option<Self> {
         if rect.iter().any(|value| !value.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
             return None;
         }
-        Some(Self { frame, rect })
+        Some(Self {
+            frame,
+            rect,
+            clip: None,
+        })
     }
 
     fn physical_rect(self, scale: f64, target: [u32; 2]) -> Option<(Uniforms, [f64; 4])> {
-        if !scale.is_finite() || scale <= 0.0 || target[0] == 0 || target[1] == 0 {
+        if !scale.is_finite() || scale <= 0.0 || target.contains(&0) {
             return None;
         }
         let [left, top, right, bottom] = self.rect;
-        if [left, top, right, bottom]
-            .iter()
-            .any(|value| !value.is_finite())
-            || right <= left
-            || bottom <= top
-        {
+        if right <= left || bottom <= top {
             return None;
         }
 
@@ -49,11 +65,20 @@ impl VisDeclaration {
             physical_f32((bottom - top) * scale)?,
         ];
 
+        let surface = Rect::new(0.0, 0.0, f64::from(target[0]), f64::from(target[1]));
+        let limit = self.clip.map_or(surface, |clip| {
+            surface.intersect(Rect::new(
+                (clip.x0 * scale).ceil(),
+                (clip.y0 * scale).ceil(),
+                (clip.x1 * scale).floor(),
+                (clip.y1 * scale).floor(),
+            ))
+        });
         let clipped = [
-            physical[0].max(0.0),
-            physical[1].max(0.0),
-            physical[2].min(f64::from(target[0])),
-            physical[3].min(f64::from(target[1])),
+            physical[0].max(limit.x0),
+            physical[1].max(limit.y0),
+            physical[2].min(limit.x1),
+            physical[3].min(limit.y1),
         ];
         if clipped[2] <= clipped[0] || clipped[3] <= clipped[1] {
             return None;
@@ -206,10 +231,113 @@ mod declaration_tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::hosts::vis::fixture;
+    use crate::{
+        app::{App, Config, Ui},
+        builtin,
+        hosts::vis::fixture,
+        ids::SourceUri,
+        registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
+        render::{ReadValue, Reads, Skin, StereoLevels, UiEvent},
+        shaping::FontPolicy,
+        skin::ScrollStyle,
+        source::MemResolver,
+    };
+
+    struct Visualiser(Skin);
+
+    impl Reads for Visualiser {
+        fn get(&self, key: &str) -> Option<ReadValue<'_>> {
+            match key {
+                "vis.preset" => Some(ReadValue::Scalar(1.0)),
+                "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
+                    l: 0.5,
+                    r: 0.5,
+                    volume: 1.0,
+                })),
+                _ => None,
+            }
+        }
+    }
+
+    impl App for Visualiser {
+        fn document(&self) -> &str {
+            "vis.klayout.ron"
+        }
+
+        fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+            with(self)
+        }
+
+        fn skin(&self) -> &Skin {
+            &self.0
+        }
+
+        fn update(&mut self, _: UiEvent) {}
+    }
+
+    #[kithara::test]
+    #[case::plain(ScrollStyle::Plain, [200, 40, 300, 160])]
+    #[case::rack(ScrollStyle::Rack, [228, 40, 272, 160])]
+    fn native_scissor_obeys_the_fit_and_the_scroll_clip(
+        #[case] style: ScrollStyle,
+        #[case] expected: [u32; 4],
+    ) {
+        let mut registry = MapEndpoints::default();
+        registry.insert(
+            EndpointCategory::Model,
+            "vis.preset",
+            EndpointDesc::new(ValueKind::Scalar),
+        );
+        let mut resolver = MemResolver::default();
+        resolver.insert(
+            "vis.klayout.ron",
+            r#"(schema:"kithara.layout",version:1,id:"page",
+            viewport:(design_size:(100.0,100.0),fit:Contain),
+            root:Module(instance:"demo",source:"vis.kmodule.ron",size:(w:Fill,h:Fill)))"#,
+        );
+        resolver.insert("vis.kmodule.ron", r#"(schema:"kithara.module",version:1,id:"scope",chrome:Plain,
+            root:Stage(id:"stage",size:(w:Fill,h:Fill),children:[
+                Placed(id:"offset",at:(25.0,10.0),child:Scroll(id:"list",size:(w:Fixed(100.0),h:Fixed(40.0)),
+                    child:Vis(id:"visual",size:(w:Fill,h:Fixed(100.0)),read:Model(id:"vis.preset"))))
+            ]))"#);
+        let mut skin = Skin::resolve_with_font_policy(
+            builtin::skin_doc().clone(),
+            builtin::text_doc(),
+            &SourceUri("fixture:vis".into()),
+            &builtin::resolver(),
+            FontPolicy::Embedded,
+        )
+        .expect("resolve the embedded skin");
+        skin.scroll.style = style;
+        skin.scroll.rack.lane = 7.0;
+        let mut ui = Ui::new(
+            Visualiser(skin),
+            Config::builder()
+                .endpoints(&registry)
+                .resolver(&resolver)
+                .text(builtin::text_doc())
+                .build(),
+            (600, 400),
+            2.0,
+        )
+        .expect("mount the visualiser");
+        let frame = ui.render().expect("render the visualiser");
+        let [vis] = frame.vis() else {
+            panic!("expected one native visualiser");
+        };
+        let draw = vis
+            .prepare(2.0, [600, 400])
+            .expect("prepare the visible visualiser");
+        assert_eq!(draw.scissor, expected);
+        assert_eq!(
+            draw.uniforms.bytes(),
+            Uniforms::new(vis.frame, [200.0, 40.0], [400.0, 400.0]).bytes()
+        );
+    }
 
     fn declaration(rect: [f64; 4]) -> VisDeclaration {
         VisDeclaration {
+            clip: None,
             rect,
             frame: fixture::frame(0.75, 1.25, 2),
         }
@@ -227,6 +355,24 @@ mod declaration_tests {
             Uniforms::new(declaration.frame, [1.6, 2.6], [5.8, 5.8]).bytes()
         );
         assert_eq!(draw.scissor, [2, 3, 5, 5]);
+    }
+
+    #[kithara::test]
+    fn a_fractional_clip_coincident_with_the_leaf_stays_inside_its_edges() {
+        let vis = declaration([10.25, 20.25, 30.75, 40.75]);
+        let outer = Rect::new(10.25, 20.25, 30.75, 40.75);
+        let draw = vis
+            .clipped(outer)
+            .expect("clip intersects the leaf")
+            .prepare(1.0, [100, 100])
+            .expect("prepare the clipped leaf");
+        assert_eq!(draw.scissor, [11, 21, 19, 19]);
+        assert_eq!(
+            vis.prepare(1.0, [100, 100])
+                .expect("prepare the unclipped leaf")
+                .scissor,
+            [10, 20, 21, 21]
+        );
     }
 
     #[kithara::test]

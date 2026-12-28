@@ -10,10 +10,7 @@ use rangemap::RangeSet;
 use super::{EnergyResume, LoudnessResume};
 use crate::{
     BlobError,
-    blob::{
-        MAX_PREALLOC, Reader, Writer,
-        frame::{read_frame, write_frame},
-    },
+    blob::{MAX_PREALLOC, Reader, Writer, checkpoint},
     consts,
 };
 
@@ -70,7 +67,7 @@ impl AnalysisResume {
     }
 
     fn decode_bytes(bytes: &[u8]) -> Result<Self, BlobError> {
-        let body = read_frame(bytes, *b"KAR\0")?;
+        let body = checkpoint::read(bytes)?;
         let state = decode_resume(&body)?;
         let bytes: Arc<[u8]> = Arc::from(body);
         Ok(Self {
@@ -91,7 +88,7 @@ impl AnalysisResume {
     }
 
     pub(crate) fn write_to(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
-        write_frame(out, *b"KAR\0", &self.bytes)
+        checkpoint::write(out, &self.bytes)
     }
 }
 
@@ -347,10 +344,6 @@ fn run_matches_shape(
 }
 
 impl PercussionRunResume {
-    pub(crate) fn shape(&self, fft_len: usize) -> PercussionRunShape {
-        expected_run_shape(self.start, self.end, fft_len)
-    }
-
     fn decode(reader: &mut Reader<'_>, ch: usize, fft_len: usize) -> Result<Self, BlobError> {
         let (start, end) = (reader.read_u64()?, reader.read_u64()?);
         if start >= end {
@@ -382,6 +375,10 @@ impl PercussionRunResume {
             right_flux,
             events,
         })
+    }
+
+    pub(crate) fn shape(&self, fft_len: usize) -> PercussionRunShape {
+        expected_run_shape(self.start, self.end, fft_len)
     }
 }
 

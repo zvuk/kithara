@@ -108,7 +108,7 @@ fn sync_surface(
     ownership: PointerOwnership,
 ) {
     if was_editing || now_editing {
-        ctx.request_paint_only();
+        ctx.request_render();
     }
     match (was_editing, now_editing) {
         (false, true) => ctx.request_focus(),

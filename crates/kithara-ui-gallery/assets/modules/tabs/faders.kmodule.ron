@@ -10,9 +10,10 @@
             Text(
                 id: "track-title",
                 style: TrackTitle,
+                size: (w: Fill, h: Shrink), align: Start, elide: End,
                 read: Model(id: "demo.track.title"),
             ),
-            Text(id: "artist", read: Model(id: "demo.track.artist")),
+            Text(id: "artist", size: (w: Fill, h: Shrink), align: Start, elide: End, read: Model(id: "demo.track.artist")),
             Text(id: "fader-title", style: Section, read: Model(id: "gallery.label.faders")),
             Fader(
                 id: "default",

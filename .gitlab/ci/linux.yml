@@ -30,6 +30,8 @@ linux:pool-unavailable:
   timeout: 5 minutes
   interruptible: true
   rules:
+    - if: $KITHARA_PIPELINE_KIND == "nightly"
+      when: never
     - if: $KITHARA_ONLY && $KITHARA_LINUX_POOL == "off"
     - if: $KITHARA_ONLY
       when: never

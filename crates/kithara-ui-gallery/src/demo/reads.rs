@@ -6,9 +6,10 @@ use std::{
 use kithara_ui::{
     builtin,
     ids::SourceUri,
+    interact::ScrollAxis,
     render::{
-        ReadValue, Reads, Scope, Skin, StereoLevels, TreeRow, WaveBands, WaveBucket, WaveformView,
-        WriteValue,
+        ReadValue, Reads, Scope, ScrollSnap, Skin, SnapMode, StereoLevels, TreeRow, WaveBands,
+        WaveBucket, WaveformView, WriteValue,
     },
     skin::ScrollStyle,
 };
@@ -78,8 +79,11 @@ pub struct DemoReads {
     pivot: PivotState,
     quality: QualityState,
     scene: SceneState,
+    snap: ScrollSnap,
     stress: StressState,
     library_query: String,
+    /// The one tab of the rail that is open.
+    rail: String,
     tree_expanded: Vec<bool>,
     tree_rows: Vec<TreeRow<'static>>,
     tree_visible_indices: Vec<usize>,
@@ -89,7 +93,7 @@ pub struct DemoReads {
     table_columns: [bool; 9],
     table_widths: BTreeMap<String, f64>,
     vis_levels: [f32; 2],
-    knobs: [f64; 4],
+    knobs: [f64; 5],
     button_cue: bool,
     button_play: bool,
     button_sync: bool,
@@ -160,15 +164,24 @@ impl Default for DemoReads {
             collapsed: BTreeSet::new(),
             clock: ClockState::default(),
             context: ContextState::default(),
-            knobs: [0.35, 0.5, 0.65, 0.8],
+            knobs: [0.35, 0.5, 0.65, 0.8, 0.6],
             levels_volume: 0.7,
             library_query: String::new(),
+            rail: consts::RAIL_OPEN.to_owned(),
             library_scope: 0,
             menu: MenuState::default(),
             pivot: PivotState::default(),
             mixer: MixerState::default(),
             quality: QualityState::default(),
             scene: SceneState::default(),
+            snap: ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Item {
+                    extent: 40.0,
+                    band: 0.5,
+                })
+                .keys(vec![0, 1, 2, 3, 4, 5])
+                .build(),
             segmented_index: 2.0,
             stress: StressState::default(),
             toggle_off: false,
@@ -219,6 +232,9 @@ impl DemoReads {
             ("demo.volume" | "player.output.volume", WriteValue::Scalar(value)) => {
                 self.volume = value.clamp(0.0, 1.0);
             }
+            ("demo.knob.reset", WriteValue::Trigger) => {
+                self.demo_write("demo.knob.start", WriteValue::Scalar(consts::KNOB_RESET));
+            }
             (id, WriteValue::Scalar(value)) => {
                 if let Some(knob) = knob(id) {
                     self.knobs[knob] = value.clamp(0.0, 1.0);
@@ -266,6 +282,11 @@ impl DemoReads {
                     && !self.collapsed.remove(module)
                 {
                     self.collapsed.insert(module.to_owned());
+                }
+            }
+            ("gallery.rail.open", WriteValue::Trigger) => {
+                if let Some(tab) = scope.get("tab") {
+                    tab.clone_into(&mut self.rail);
                 }
             }
             ("gallery.table.select_preset", WriteValue::Index(index)) => {
@@ -401,16 +422,6 @@ impl DemoReads {
         Some(ReadValue::Bool(value))
     }
 
-    /// The band split a scoped deck's waveform is read with: deck `b` shows the
-    /// four-band split and every other deck the three-band one.
-    fn wave_bands(scope: Scope<'_>) -> WaveBands {
-        if scope.get("deck") == Some("b") {
-            WaveBands::Four
-        } else {
-            WaveBands::Three
-        }
-    }
-
     /// Told which page the screen now stands at. A page arriving is a page
     /// opening, so the feed behind it starts where the page does.
     pub fn show(&mut self, page: Page) {
@@ -479,6 +490,16 @@ impl DemoReads {
         self.table_columns[index] = !self.table_columns[index];
     }
 
+    /// The band split a scoped deck's waveform is read with: deck `b` shows the
+    /// four-band split and every other deck the three-band one.
+    fn wave_bands(scope: Scope<'_>) -> WaveBands {
+        if scope.get("deck") == Some("b") {
+            WaveBands::Four
+        } else {
+            WaveBands::Three
+        }
+    }
+
     /// Answers one write a page declares, by the endpoint it names and the
     /// scope the page filled in.
     pub fn write(&mut self, key: &str, value: WriteValue) {
@@ -503,7 +524,7 @@ impl DemoReads {
             (Some("gallery"), _) => self.gallery_write(id, scope, value),
             (Some("library"), _) => self.library_write(id, value),
             (Some("demo" | "vis" | "player"), _) => self.demo_write(id, value),
-            (Some("settings"), _) => self.settings_write(id, scope, &value),
+            (Some("settings"), _) => self.set_binding(id, scope, &value),
             _ => {}
         }
     }
@@ -559,7 +580,7 @@ impl Reads for DemoReads {
             return Some(ReadValue::Bool(self.table_columns[index]));
         }
         let value = match endpoint {
-            _ if endpoint.starts_with("settings.") => return self.settings_get(endpoint, scope),
+            _ if endpoint.starts_with("settings.") => return self.read_setting(endpoint, scope),
             "gallery.motion.phase" => ReadValue::Scalar(f64::from(self.motion_phase)),
             "gallery.motion.clock" => ReadValue::Scalar(f64::from(self.motion_clock)),
             "gallery.sprite.scrub" => ReadValue::Scalar(f64::from(self.sprite_scrub)),
@@ -631,6 +652,7 @@ impl Reads for DemoReads {
             "demo.toggle.on" => ReadValue::Bool(self.toggle_on),
             "demo.toggle.off" => ReadValue::Bool(self.toggle_off),
             "demo.checkbox.on" => ReadValue::Bool(self.checkbox_on),
+            "gallery.rail.open" => ReadValue::Bool(scope.get("tab") == Some(self.rail.as_str())),
             "demo.checkbox.off" => ReadValue::Bool(self.checkbox_off),
             "demo.chip.active" => ReadValue::Bool(self.chip_active),
             "demo.chip.inactive" => ReadValue::Bool(self.chip_inactive),
@@ -646,6 +668,10 @@ impl Reads for DemoReads {
             }
         };
         Some(value)
+    }
+
+    fn scroll(&self, path: &str) -> Option<&ScrollSnap> {
+        (path == "fill/snap").then_some(&self.snap)
     }
 }
 
@@ -756,14 +782,14 @@ impl Default for SettingsDemo {
 }
 
 impl DemoReads {
-    fn settings_get(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
+    fn read_setting(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
         match endpoint {
             "settings.refusal" => Some(ReadValue::Text("")),
             "settings.restart_pending_hidden" => Some(ReadValue::Bool(true)),
             _ => {
                 let key = scope.get("key")?;
                 if let Some(name) = endpoint.strip_prefix("settings.value.") {
-                    return (name == key).then(|| self.setting_value(key));
+                    return (name == key).then(|| self.setting_read(key));
                 }
                 if let Some(name) = endpoint.strip_prefix("settings.text.") {
                     return (name == key).then(|| self.setting_text(key));
@@ -773,7 +799,7 @@ impl DemoReads {
         }
     }
 
-    fn settings_write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+    fn set_binding(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
         let Some(key) = scope.get("key") else {
             return;
         };
@@ -807,7 +833,7 @@ impl DemoReads {
         self.settings.number_text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
     }
 
-    fn setting_value(&self, key: &str) -> ReadValue<'_> {
+    fn setting_read(&self, key: &str) -> ReadValue<'_> {
         match key {
             "sample.switch" => ReadValue::Bool(self.settings.on),
             "sample.choice" => ReadValue::Scalar(self.settings.choice.as_()),

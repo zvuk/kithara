@@ -37,9 +37,22 @@ impl Racks {
     /// `over` is the surface that covers the point. A press on it reaches only
     /// the racks inside it. No press on it takes the keys from the page below.
     /// The page has them again after the surface closes.
-    pub(crate) fn press(&mut self, root: &RenderRoot, at: Pt, over: Option<&PopoverRegistration>) {
+    pub(crate) fn press(
+        &mut self,
+        root: &RenderRoot,
+        at: Pt,
+        over: Option<&PopoverRegistration>,
+        picked: Option<WidgetId>,
+    ) {
         let pressed = self.racks.iter().find(|rack| {
-            rack.shows(at) && over.is_none_or(|surface| surface.holds(root, rack.node))
+            rack.shows(at)
+                && over.is_none_or(|surface| surface.holds(root, rack.node))
+                && picked.is_some_and(|id| {
+                    id == rack.node
+                        || root
+                            .get_widget(rack.node)
+                            .is_some_and(|node| node.find_widget_by_id(id).is_some())
+                })
         });
         if pressed.is_some() || over.is_none() {
             self.holder = pressed.cloned();

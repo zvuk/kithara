@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use super::viewport::{Fit, FittedViewport, GeometryError, Insets, Viewport};
 use crate::{
     envelope::{self, DocKind},
     error::UiDocError,
@@ -16,6 +17,8 @@ use crate::{
 pub struct LayoutDoc {
     pub id: DocId,
     pub root: LayoutNode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<Viewport>,
     pub schema: String,
     /// A window without system decorations has to be resized by its own edges;
     /// the renderer frames the root with them when this is set.
@@ -225,5 +228,13 @@ const fn default_frame_side() -> bool {
 /// # Errors
 /// Returns [`UiDocError`] when the envelope or layout body is invalid.
 pub fn parse_layout(text: &str, origin: &SourceUri) -> Result<LayoutDoc, UiDocError> {
-    envelope::parse_doc(text, origin, DocKind::Layout)
+    let document: LayoutDoc = envelope::parse_doc(text, origin, DocKind::Layout)?;
+    if let Some(viewport) = document.viewport {
+        viewport.validate().map_err(|source| UiDocError::Geometry {
+            origin: origin.clone(),
+            path: "viewport".to_owned(),
+            source,
+        })?;
+    }
+    Ok(document)
 }
