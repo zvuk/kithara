@@ -407,6 +407,10 @@ fn resource(start: u8, end: u8) -> Bytes {
     Bytes::from((start..end).collect::<Vec<_>>())
 }
 
+fn expected_end(total: Option<u8>) -> u8 {
+    total.unwrap_or(200)
+}
+
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 #[case::complete(vec![("*", Full(resource(0, 200)))], None, Some(200))]
 #[case::chunked(vec![("*", Chunked(resource(0, 200)))], None, None)]
@@ -456,7 +460,7 @@ async fn a_range_ignored_from_a_nonzero_start_is_served_from_that_start(
         assert_eq!(body.headers.get("content-length"), length.as_deref());
         let (bytes, error) = read_body(body).await;
         assert!(error.is_none(), "{error:?}");
-        assert_eq!(bytes, resource(100, total.unwrap_or(200)).as_ref());
+        assert_eq!(bytes, resource(100, expected_end(total)).as_ref());
     }
     assert_eq!(requests.load(Ordering::SeqCst), count);
 }
