@@ -3,12 +3,9 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use masonry::{
     accesskit::TreeUpdate,
     app::{RenderRoot, RenderRootOptions, RenderRootSignal},
-    core::{CursorIcon, ErasedAction, Handled, TextEvent, Widget, WidgetId},
+    core::{CursorIcon, ErasedAction, Widget, WidgetId},
     kurbo::Point,
-    ui_events::{
-        keyboard::{Key, NamedKey},
-        pointer::PointerInfo,
-    },
+    ui_events::pointer::PointerInfo,
     vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
@@ -20,20 +17,21 @@ use crate::draw::Rgba;
 use crate::{
     draw::Rect,
     hosts::drag::DragSession,
-    interact::{
-        Input, Modifiers, PointerInput,
-        masonry::{changes_modifiers, portable_modifiers, portable_text_input},
-    },
+    interact::Modifiers,
     layout::{GeometryError, Insets},
     masonry::{
         external::ExternalImageDeclaration,
         rack::Racks,
         retained::{custom::HostAction, node::Node, picker::HostedEngine},
+        scroll::AlignedWindow,
         shader::ShaderDeclaration,
         vis::VisDeclaration,
-        widgets::built::{
-            BlockRegistration, MasonryNode, NodeBox, PopoverRegistration, Registrations, RootParts,
-            Watched, WindowTracker, Within, installed_at, stack_modals_on_top,
+        widgets::{
+            built::{
+                BlockRegistration, MasonryNode, NodeBox, PopoverRegistration, Registrations,
+                RootParts, Watched, WindowTracker, Within, installed_at,
+            },
+            modal::stack_modals_on_top,
         },
     },
 };
@@ -43,18 +41,19 @@ use crate::{
 #[fieldwork(opt_in, get)]
 pub struct MasonryRoot<Action> {
     pub(super) window: Option<WindowTracker>,
-    signals: Rc<RefCell<VecDeque<RenderRootSignal>>>,
+    pub(in crate::masonry) signals: Rc<RefCell<VecDeque<RenderRootSignal>>>,
     #[field(get, vis = "pub")]
-    pub(super) root: RenderRoot,
+    pub(in crate::masonry) root: RenderRoot,
+    pub(in crate::masonry) aligned: Vec<AlignedWindow>,
     pub(super) actions: Vec<Action>,
     pub(super) blocks: Vec<Within<BlockRegistration>>,
     pub(super) boxes: Vec<Rc<NodeBox>>,
-    pub(super) engines: Vec<Within<Rc<HostedEngine>>>,
+    pub(in crate::masonry) engines: Vec<Within<Rc<HostedEngine>>>,
     native: Vec<WidgetId>,
     vis: Vec<Rc<NodeBox>>,
     pub(super) platform: Vec<RenderRootSignal>,
-    pub(super) popovers: Vec<Within<PopoverRegistration>>,
-    pub(super) racks: Racks,
+    pub(in crate::masonry) popovers: Vec<Within<PopoverRegistration>>,
+    pub(in crate::masonry) racks: Racks,
     pub(super) watched: Vec<Within<Watched>>,
     /// The document this root holds draws a different picture at a later
     /// moment, so a frame it finished has to be followed by another.
@@ -69,8 +68,8 @@ pub struct MasonryRoot<Action> {
     #[field(with, vis = "pub")]
     animates: bool,
     #[field(get(copy), vis = "pub(crate)")]
-    modifiers: Modifiers,
-    pub(super) drag: DragSession,
+    pub(in crate::masonry) modifiers: Modifiers,
+    pub(in crate::masonry) drag: DragSession,
     pub(super) double_click: bool,
     pub(super) moved: bool,
     pub(super) scale: f64,
@@ -128,6 +127,7 @@ where
             mut popovers,
             engines,
             racks,
+            aligned,
             vis,
             ..
         } = registrations;
@@ -152,6 +152,7 @@ where
             blocks,
             watched,
             native,
+            aligned,
             vis,
             window,
             root,
@@ -177,7 +178,7 @@ where
     /// Consumes redraw signals and reports pending animation.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
-        animation || self.animates || std::mem::take(&mut self.moved)
+        animation || self.animates || std::mem::take(&mut self.moved) || self.scrolling()
     }
 
     pub(crate) fn editing_text(&self) -> bool {
@@ -201,50 +202,6 @@ where
             }
         }
         images
-    }
-
-    /// Dispatches one keyboard or input-method event.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
-    pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
-        self.update_modifiers(&event);
-        if self.suspended() {
-            return Ok(Handled::No);
-        }
-        let dismiss = matches!(
-            &event,
-            TextEvent::Keyboard(event)
-                if event.state.is_down() && event.key == Key::Named(NamedKey::Escape)
-        );
-        let kept = !matches!(event, TextEvent::WindowFocusChange(_))
-            && !changes_modifiers(&event)
-            && self.surface_shuts_out(self.root.focused_widget(), true);
-        let key = matches!(event, TextEvent::Keyboard(_)).then(|| event.clone());
-        let mut handled = if kept {
-            Handled::No
-        } else {
-            self.root.handle_text_event(event)
-        };
-        if handled == Handled::No && key.as_ref().is_some_and(|key| self.offer_rack(key)) {
-            handled = Handled::Yes;
-        }
-        self.sync_popovers();
-        self.sync()?;
-        if handled == Handled::No
-            && dismiss
-            && let Some(action) = self
-                .popovers
-                .iter()
-                .rev()
-                .find(|popover| popover.item.state.standing().is_some())
-                .map(|popover| (popover.item.dismiss)())
-        {
-            self.push_action(Box::new(action))?;
-            return Ok(Handled::Yes);
-        }
-        Ok(if kept { Handled::Yes } else { handled })
     }
 
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
@@ -290,42 +247,13 @@ where
 
     /// Reports whether Masonry requested another paint or animation frame.
     pub fn needs_frame(&self) -> bool {
-        frame_requested(&self.platform) || self.animates || self.moved
+        frame_requested(&self.platform) || self.animates || self.moved || self.scrolling()
     }
 
-    /// Offers a key to the rack that holds the keys, and answers whether the
-    /// rack took it.
-    fn offer_rack(&mut self, event: &TextEvent) -> bool {
-        let Some(key @ Input::KeyPressed { .. }) = portable_text_input(event) else {
-            return false;
-        };
-        let rack = self.racks.holder();
-        if self.surface_shuts_out(rack, false) {
-            return false;
-        }
-        let Some(rack) = rack else {
-            return false;
-        };
-        let outcome = self.root.edit_widget(rack, |mut widget| {
-            Node::take_key(&mut widget.downcast::<Node>(), key)
-        });
-        if outcome.has_value() {
-            if let Some(owner) = self.contact_owner()
-                && owner != rack
-                && self
-                    .root
-                    .get_widget(rack)
-                    .is_some_and(|widget| widget.find_widget_by_id(owner).is_some())
-            {
-                self.cancel_for_layout();
-            }
-            self.root
-                .edit_widget(rack, |mut widget| widget.ctx.request_layout());
-        }
-        outcome.is_captured()
-    }
-
-    pub(super) fn push_action(&mut self, action: ErasedAction) -> Result<(), MasonryRootError> {
+    pub(in crate::masonry) fn push_action(
+        &mut self,
+        action: ErasedAction,
+    ) -> Result<(), MasonryRootError> {
         let actual = action.type_name();
         let host = action
             .downcast::<HostAction>()
@@ -373,7 +301,7 @@ where
             .collect()
     }
 
-    pub(super) fn sync(&mut self) -> Result<(), MasonryRootError> {
+    pub(in crate::masonry) fn sync(&mut self) -> Result<(), MasonryRootError> {
         self.sync_boxes();
         self.sync_outlines();
         self.sync_menus();
@@ -437,29 +365,6 @@ where
     /// Takes non-layer, non-action signals for the platform runner.
     pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal> {
         std::mem::take(&mut self.platform)
-    }
-
-    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
-        if std::mem::replace(&mut self.modifiers, held) != held {
-            for engine in &self.engines {
-                engine
-                    .item
-                    .route(Input::ModifiersChanged(held), None, None, None);
-            }
-        }
-    }
-
-    fn update_modifiers(&mut self, event: &TextEvent) {
-        if let TextEvent::Keyboard(key) = event {
-            self.tell_modifiers(portable_modifiers(key.modifiers));
-        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
-            self.modifiers = Modifiers::default();
-            self.drag = DragSession::default();
-            let cancel = Input::Pointer(PointerInput::cancel_every());
-            for engine in &self.engines {
-                engine.item.route(cancel, None, None, None);
-            }
-        }
     }
 
     pub(crate) fn vis_declarations(&self) -> Vec<VisDeclaration> {

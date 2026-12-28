@@ -11,6 +11,7 @@ pub(crate) mod rack;
 pub(crate) mod refresh;
 pub mod retained;
 mod root;
+mod scroll;
 pub mod shader;
 pub mod vis;
 pub(crate) mod widgets;

@@ -249,21 +249,46 @@ impl Viewport {
         declared: Size<Length>,
     ) -> Size {
         let size = limits.resolve(declared.width, declared.height, limits.max());
+        if let Some(child) = children.first_mut() {
+            let empty = self.view.borrow().empty();
+            ctx.set_stashed(child, empty);
+            if empty {
+                return size;
+            }
+        }
+        let horizontal = self.view.borrow().horizontal();
+        let limit = if horizontal {
+            Size::new(f32::MAX, size.height)
+        } else {
+            Size::new(size.width, f32::MAX)
+        };
         let inner = normalized(Limits::with_compression(
             Size::ZERO,
-            Size::new(size.width, f32::MAX),
-            Size::new(false, true),
+            limit,
+            Size::new(horizontal, !horizontal),
         ));
-        let content = children.first_mut().map_or(0.0, |child| {
+        let content = children.first_mut().map_or(Pt { x: 0.0, y: 0.0 }, |child| {
             Node::set_child_limits(ctx, child, inner);
             let measured = ctx.run_layout(child, &box_constraints(inner));
-            AsPrimitive::<f32>::as_(measured.height)
+            Pt {
+                x: measured.width.as_(),
+                y: measured.height.as_(),
+            }
         });
-        let offset = self.view.borrow_mut().measured(content, size.height);
+        let mut view = self.view.borrow_mut();
+        let at = view.placement(
+            content,
+            Pt {
+                x: size.width,
+                y: size.height,
+            },
+        );
         if let Some(child) = children.first_mut() {
-            let rail = self.bar.rail();
-            Node::set_clear(ctx, child, rail..size.width - rail);
-            ctx.place_child(child, Point::new(0.0, f64::from(-offset)));
+            if !view.snapping() {
+                let rail = self.bar.rail();
+                Node::set_clear(ctx, child, rail..size.width - rail);
+            }
+            ctx.place_child(child, Point::new(at.x.into(), at.y.into()));
         }
         ctx.set_clip_path(Rect::from_origin_size(
             Point::ORIGIN,

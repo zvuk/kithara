@@ -10,7 +10,7 @@ use super::{MasonryRoot, MasonryRootError, geometry::Contact};
 use crate::{
     draw::Pt,
     interact::{
-        CursorShape,
+        CursorShape, PointerInput,
         masonry::{cursor_icon, pointer_info},
     },
     masonry::{
@@ -45,6 +45,7 @@ where
     }
 
     pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
+        self.scroll_pointer(PointerInput::cancel_every())?;
         if let Some(Contact { info, .. }) = self.contact.take() {
             self.cancelled = Some(info);
             self.reset_pointers = true;
@@ -53,7 +54,7 @@ where
         Ok(())
     }
 
-    fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
+    pub(in crate::masonry) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {
         let at = at?;
         let point = Point::new(at.x.into(), at.y.into());
         self.popovers.iter().rposition(|popover| {
@@ -91,6 +92,9 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
+        if self.scroll_event(&event, self.scale)? {
+            return Ok(Handled::Yes);
+        }
         let (window_first, picked) = self.prepare_pointer(&event);
         if self.root.pointer_capture_target().is_some() || window_first {
             return self.route_root_pointer(event);
@@ -101,6 +105,13 @@ where
         }
         self.bank_pointer(&event);
         self.route_pointer(event, picked)
+    }
+
+    pub(in crate::masonry) fn focus_viewport(&mut self, at: Pt, picked: WidgetId) {
+        let over = self
+            .covering_surface(Some(at))
+            .map(|index| &self.popovers[index].item);
+        self.racks.press(&self.root, at, over, Some(picked));
     }
 
     fn follow_drag(
@@ -355,7 +366,9 @@ where
         }
         routers
     }
+}
 
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     fn show_carried(&mut self, label: Option<&str>) {
         let Some(window) = &mut self.window else {
             return;
@@ -402,7 +415,7 @@ where
         std::mem::take(&mut self.reset_pointers)
     }
 
-    fn window_owns(&self, point: Point) -> bool {
+    pub(in crate::masonry) fn window_owns(&self, point: Point) -> bool {
         let Some(layer) = self.window.as_ref().and_then(|window| window.layer) else {
             return false;
         };

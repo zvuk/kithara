@@ -414,6 +414,9 @@ pub enum ControlNode {
         color: Option<ColorSource>,
         #[serde(default)]
         active_color: Option<ColorRole>,
+        /// Suppress ink while active and keep the label's measured box.
+        #[serde(default)]
+        hide_when_active: bool,
         #[serde(default)]
         active: Option<BindingRef>,
         /// The face this run is set in, when it is not the one the style names.

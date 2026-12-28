@@ -50,7 +50,7 @@ where
         })
     }
 
-    pub(super) fn has_contact(&self) -> bool {
+    pub(in crate::masonry) fn has_contact(&self) -> bool {
         self.root.pointer_capture_target().is_some()
             || self
                 .engines
@@ -58,7 +58,7 @@ where
                 .any(|entry| entry.item.captures_pointer())
     }
 
-    pub(super) fn contact_owner(&self) -> Option<WidgetId> {
+    pub(in crate::masonry) fn contact_owner(&self) -> Option<WidgetId> {
         self.contact.as_ref().map(|contact| contact.owner)
     }
 
@@ -76,10 +76,13 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Result<Handled, MasonryRootError> {
+        if let WindowEvent::AnimFrame(elapsed) = &event {
+            self.scroll_frame(*elapsed, true)?;
+        }
         match event {
             WindowEvent::Rescale(scale) => self.resize(self.root.size(), scale),
             WindowEvent::Resize(size) => self.resize(size, self.scale),
-            other => self.window_event(other),
+            other => self.forward_window_event(other),
         }
     }
 
@@ -134,7 +137,7 @@ where
             self.scale = scale;
             self.root.handle_window_event(WindowEvent::Rescale(scale));
         }
-        self.window_event(WindowEvent::Resize(size))
+        self.forward_window_event(WindowEvent::Resize(size))
     }
 
     /// Updates host occlusion in logical points.
@@ -204,7 +207,7 @@ where
 
     /// Hangs every surface on where its anchor stands now. A surface whose
     /// anchor moved, for example in a rack that scrolled, is placed again.
-    pub(super) fn sync_popovers(&mut self) {
+    pub(in crate::masonry) fn sync_popovers(&mut self) {
         let mut opened = false;
         for Within { item: surface, .. } in &self.popovers {
             let was_visible = surface.state.standing().is_some();
@@ -226,7 +229,10 @@ where
         }
     }
 
-    fn window_event(&mut self, event: WindowEvent) -> Result<Handled, MasonryRootError> {
+    pub(crate) fn forward_window_event(
+        &mut self,
+        event: WindowEvent,
+    ) -> Result<Handled, MasonryRootError> {
         let handled = self.root.handle_window_event(event);
         self.sync_popovers();
         self.sync()?;

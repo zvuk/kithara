@@ -26,13 +26,13 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(super) fn cancel_for_layout(&mut self) {
+    pub(in crate::masonry) fn cancel_for_layout(&mut self) {
         if let Err(error) = self.cancel_contact() {
             tracing::error!(%error, "contact cancellation");
         }
     }
 
-    pub(super) fn surface_shuts_out(
+    pub(in crate::masonry) fn surface_shuts_out(
         &self,
         target: Option<WidgetId>,
         include_popovers: bool,
@@ -190,6 +190,7 @@ where
             self.cancel_for_layout();
         }
         let blocks = self.stand_blocks(ctx);
+        self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
         let placed = !poses.is_empty() && self.place_objects(ctx, &poses);

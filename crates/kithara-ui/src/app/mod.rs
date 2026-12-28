@@ -2,7 +2,6 @@
 
 mod embed;
 mod frame;
-mod hint;
 mod neutral;
 mod pointer;
 mod target;

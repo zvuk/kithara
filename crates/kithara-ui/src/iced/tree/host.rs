@@ -802,7 +802,7 @@ fn merge_child<M>(shell: &mut Shell<'_, M>, mut child: Shell<'_, M>, down: bool)
     shell.merge(child, std::convert::identity);
 }
 
-pub(super) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
+pub(crate) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
     if local.is_event_captured() {
         into.capture_event();
     }
@@ -1092,7 +1092,7 @@ mod tests {
         }
     }
 
-    impl crate::iced::layer::IcedWindowLayerProgram for OverlapWindowProgram {
+    impl crate::hosts::layer::WindowLayerView for OverlapWindowProgram {
         fn resources(&self) -> Option<&TextResources> {
             None
         }

@@ -2,10 +2,13 @@
 
 //! Embedded host contracts that do not require iced, a window or a GPU.
 
+mod column;
 mod custom_frames;
 mod custom_route;
 mod external_image;
+mod snap;
 mod viewport;
+
 use std::sync::LazyLock;
 
 use kithara_platform::time::Duration;

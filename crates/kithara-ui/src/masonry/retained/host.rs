@@ -38,7 +38,7 @@ use crate::{
     mount,
     mount::label::text::host::Text,
     render::{
-        ControlAction, CustomSkin, InputOwner, Published, ReadValue, Skin,
+        ControlAction, CustomSkin, InputOwner, Published, ReadValue, Reads, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
@@ -461,10 +461,11 @@ where
             let role = skin
                 .text_role(style, base_color, spec.active_color, active)
                 .faced(spec.font, spec.weight, spec.elide);
-            TextFace {
-                role,
-                color: skin.rgba(role.color),
+            let mut color = skin.rgba(role.color);
+            if active && spec.hide_when_active {
+                color.a = 0.0;
             }
+            TextFace { color, role }
         };
         let idle = face(false);
         let lit = spec.active.map(|flag| (flag, face(true)));
@@ -500,7 +501,7 @@ where
                 spec.active,
                 skin,
                 ColorTarget::Text {
-                    active_uses_base: spec.active_color.is_none(),
+                    active_uses_base: spec.active_color.is_none() && !spec.hide_when_active,
                 },
             );
         } else if let Some((flag, _)) = lit {
@@ -818,17 +819,23 @@ where
         let declared = size.map_or_else(|| child.declared(), declared);
         let path = self.ctx.ui.resolve(id);
         let view = self.state.window(path);
+        let snap = self.ctx.scroll(path);
+        view.borrow_mut().bind(path, snap);
         let bar = Bar::new(self.skin.at(path));
         let mut output = MasonryNode::document(
-            NodeLayout::Scroll(Viewport::new(bar, view)),
+            NodeLayout::Scroll(Viewport::new(bar, Rc::clone(&view))),
             declared,
             vec![child],
             false,
             None,
             None,
         );
-        output.hide_overflow(bar.rail());
-        if bar.rack() {
+        output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
+        if snap.is_some() {
+            output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
+            self.state.tag_path(path, output.widget_id());
+        }
+        if snap.is_some() || bar.rack() {
             output.hold_keys();
         }
         output

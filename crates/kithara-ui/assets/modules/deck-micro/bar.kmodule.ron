@@ -40,6 +40,7 @@
                 children: [
                     DeckSummary(
                         id: "summary",
+                        size: (w: Fixed(128.0), h: Fill),
                         style: Micro,
                         read: Telemetry(id: "deck.track.title", with: { "deck": "$deck" }),
                     ),
@@ -91,7 +92,7 @@
             Reveal(from: 920.0, child: Include(
                 id: "stream",
                 source: "../deck/quality.kmodule.ron",
-                with: { "deck": "$deck" },
+                with: { "deck": "$deck", "menu": "bar-quality" },
             )),
             Reveal(from: 1120.0, child: Row(
                 id: "telemetry-cell",

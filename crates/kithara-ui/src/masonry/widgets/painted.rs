@@ -178,6 +178,10 @@ where
         self.interaction.is_some()
     }
 
+    fn accessible_value(&self) -> Option<&str> {
+        Painter::accessible_value(&self.data)
+    }
+
     fn cursor(&self, hit: &Hit) -> CursorShape {
         self.interaction
             .as_ref()

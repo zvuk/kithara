@@ -27,14 +27,14 @@ use crate::{
     layout::Axis,
     module::{MeasureAxis, TextAlign},
     render::{
-        ControlAction, InputOwner, Published, Skin,
+        ControlAction, InputOwner, Published, Reads, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::SizeSpec,
+    size::{Dim, SizeSpec},
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -61,13 +61,18 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Self::Output {
         apply_box(
+            self.ctx.ui.resolve(path),
             render_control(
                 path,
                 spec,
                 read,
                 self.ctx,
                 self.skin,
-                Placed { owner, transform },
+                Placed {
+                    owner,
+                    transform,
+                    stretch: size.is_some_and(|size| !matches!(size.w, Dim::Shrink)),
+                },
             ),
             size.map(|size| declared_box(spec, Some(size), self.skin)),
         )
@@ -293,8 +298,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let (width, height) = content_size(size);
-        let skin = self.skin.at(self.ctx.ui.resolve(id));
-        Viewport::new(child, width, height, skin).into()
+        let path = self.ctx.ui.resolve(id);
+        Viewport::new(child, width, height, self.skin.at(path))
+            .bind(path, self.ctx.scroll(path))
+            .into()
     }
 
     fn slot(
