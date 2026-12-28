@@ -345,8 +345,8 @@ fn a_shrink_select_without_options_relayouts_when_its_value_grows_on_both_hosts(
 fn a_select_restores_its_fallback_box_when_the_binding_disappears_on_both_hosts() {
     const LONG: &str = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
     for options in [
-        r#"label: "Choose an audio output device", options: ["A", "USB"],"#,
-        r#"options: ["Scarlett 4i4 USB", "A"],"#,
+        r#"label: "Choose an audio output device", options: ["A", "Mid", "Scarlett 4i4 USB"],"#,
+        r#"options: ["Scarlett 4i4 USB", "Mid", "A"],"#,
         r#"label: "Choose an audio output device","#,
         "",
     ] {
@@ -376,7 +376,17 @@ fn a_select_restores_its_fallback_box_when_the_binding_disappears_on_both_hosts(
         )
         .unwrap_or_else(|error| panic!("select must compile: {error}"));
         let mut before = None;
-        for next in [Some("A"), None, Some("USB"), Some(LONG), Some("A")] {
+        for next in [
+            Some("A"),
+            Some("Mid"),
+            Some("Scarlett 4i4 USB"),
+            Some("Mid"),
+            Some("A"),
+            None,
+            Some("Mid"),
+            Some(LONG),
+            Some("A"),
+        ] {
             value.set(next);
             retained.frame(Duration::from_millis(16));
             let ret_picker = retained.rect_of(PICKER).expect("select stays mounted");
@@ -499,9 +509,9 @@ fn a_long_multiword_quality_stays_one_line_on_both_hosts() {
     }
 }
 
-struct Live<'a> {
-    step: &'a Cell<usize>,
-    long: &'a str,
+struct Live<'fixture> {
+    step: &'fixture Cell<usize>,
+    long: &'fixture str,
     events: Vec<UiEvent>,
 }
 

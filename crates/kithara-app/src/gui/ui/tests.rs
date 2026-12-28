@@ -2788,10 +2788,10 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     for layout in LAYOUTS {
         let ui = compile_package(&package, layout).unwrap();
         let controls = controls(&ui);
-        let toggles = controls
+        let toggles: Vec<_> = controls
             .iter()
             .filter(|(path, _)| path.ends_with("streaming-toggle"))
-            .collect::<Vec<_>>();
+            .collect();
         assert!(!toggles.is_empty());
         for (_, bindings) in toggles {
             assert_eq!(
@@ -2810,10 +2810,10 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
             ("back", "source.back@source=zvuk"),
             ("load-more", "source.load_more@source=zvuk"),
         ] {
-            let found = controls
+            let found: Vec<_> = controls
                 .iter()
                 .filter(|(path, _)| path.contains("library/pages/zvuk/") && path.ends_with(suffix))
-                .collect::<Vec<_>>();
+                .collect();
             assert_eq!(
                 found.len(),
                 1,
@@ -3335,10 +3335,6 @@ mod strip_geometry {
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
-            // The shipped 224px mixer and the second deck stand together at the
-            // 1156 reveal, which they fill exactly (deck minimum 466 with its
-            // tag, the mixer, then 466 again). Four channels need 400, so the
-            // reveal moves by the extra 176 or the split is refused.
             let widened = layout
                 .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
                 .replace("from: 1156.0", "from: 1332.0");
@@ -4901,7 +4897,10 @@ mod size_stability {
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
                 "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
-                "recording.gain"
+                "settings.value.queue.action_at_item_end"
+                | "settings.value.queue.playback_order"
+                | "settings.value.app.eq_bands"
+                | "recording.gain"
                 | "mix.crossfade_duration_unit_index"
                 | "mixer.gain"
                 | "deck.tempo.rate"
@@ -5017,10 +5016,18 @@ mod size_stability {
                         | ControlSpec::Crossfader { .. }
                         | ControlSpec::Range
                         | ControlSpec::VuStereo { .. }
-                        | ControlSpec::VuVertical { .. } => read
-                            .as_ref()
-                            .and_then(|binding| ctx.read(binding))
-                            .is_some(),
+                        | ControlSpec::VuVertical { .. } => {
+                            let binding = read.as_ref().unwrap_or_else(|| {
+                                panic!("missing binding for {}", ui.resolve(*path))
+                            });
+                            assert!(
+                                ctx.read(binding).is_some(),
+                                "missing fixture for {} at {}",
+                                ui.resolve(binding.key),
+                                ui.resolve(*path)
+                            );
+                            true
+                        }
                         _ => false,
                     },
                 ),

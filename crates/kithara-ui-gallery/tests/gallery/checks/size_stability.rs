@@ -6,7 +6,7 @@ use std::{
 use iced::{
     Event, Point, Rectangle, Size, Vector,
     advanced::{
-        Shell, clipboard,
+        Shell, clipboard, input_method,
         layout::{Layout, Limits},
         overlay::Nested,
         widget::Tree,
@@ -37,7 +37,6 @@ use crate::{
 const HEIGHT: f32 = 720.0;
 const WIDTH: f32 = 1280.0;
 
-/// One reading the wrapper answers in place of [`DemoReads`].
 #[derive(Clone, Copy)]
 enum Held {
     Flag(bool),
@@ -45,7 +44,6 @@ enum Held {
     Text(&'static str),
 }
 
-/// Answers a fixed set of endpoints and delegates every other one.
 struct SteppedReads<'reads> {
     held: &'reads [(&'static str, Held)],
     domain: Option<(&'reads str, ReadValue<'reads>)>,
@@ -110,6 +108,11 @@ struct Snapshot {
     domains: BTreeMap<String, Domain>,
     surfaces: BTreeSet<String>,
     commands: BTreeSet<String>,
+    searches: BTreeSet<String>,
+    drags: BTreeSet<String>,
+    enclosing: Option<String>,
+    owners: BTreeMap<String, String>,
+    fallbacks: BTreeMap<String, InternId>,
     expected: BTreeSet<String>,
 }
 
@@ -124,47 +127,65 @@ impl Snapshot {
     ) {
         self.rects.insert(path.to_owned(), bounds_rect(layout));
         self.target(path, layout);
+        if let Some(owner) = &self.enclosing {
+            self.owners.insert(path.to_owned(), owner.clone());
+        }
         if let Some(binding) = read {
             let domain = match spec {
                 ControlSpec::Select { options, label } => {
-                    Domain::Labels(options.iter().chain([label]).copied().collect())
+                    let fallback = (!ui.resolve(*label).is_empty()).then_some(*label);
+                    Domain::Labels(options.iter().copied().chain(fallback).collect())
                 }
                 ControlSpec::Segmented { items } => Domain::Indices(items.len()),
                 _ => Domain::Reading,
             };
             self.domains
                 .insert(ui.resolve(binding.key).to_owned(), domain);
+        } else if let ControlSpec::Select { options, label } = spec {
+            let fallback = if ui.resolve(*label).is_empty() {
+                options.first().unwrap_or(label)
+            } else {
+                label
+            };
+            self.fallbacks.insert(path.to_owned(), *fallback);
+        }
+    }
+
+    fn check_fallbacks(&self, ui: &CompiledUi, semantics: &tree::Semantics) {
+        for (path, label) in &self.fallbacks {
+            assert_eq!(semantics.value(path), Some(ui.resolve(*label)), "{path}");
         }
     }
 
     fn mark(&mut self, path: &str, spec: &ControlSpec, ctx: Ctx<'_, '_>) {
-        if let ControlSpec::Knob { disabled, .. } = spec
-            && ctx.flag(disabled.as_ref())
-        {
-            self.disabled.insert(path.to_owned());
-            return;
-        }
-        if matches!(
-            spec,
+        match spec {
+            ControlSpec::Knob { disabled, .. } if ctx.flag(disabled.as_ref()) => {
+                self.disabled.insert(path.to_owned());
+                return;
+            }
+            ControlSpec::Knob { .. }
+            | ControlSpec::Fader { .. }
+            | ControlSpec::Crossfader { .. }
+            | ControlSpec::Range
+            | ControlSpec::VuStereo { .. }
+            | ControlSpec::VuVertical { .. } => {
+                self.drags.insert(path.to_owned());
+            }
+            ControlSpec::Search => {
+                self.searches.insert(path.to_owned());
+            }
             ControlSpec::Button { .. }
-                | ControlSpec::SettingsButton
-                | ControlSpec::Search
-                | ControlSpec::PresetSelector
-                | ControlSpec::Chip { .. }
-                | ControlSpec::Checkbox
-                | ControlSpec::Toggle
-                | ControlSpec::TabLarge { .. }
-                | ControlSpec::NavItem { .. }
-                | ControlSpec::Segmented { .. }
-                | ControlSpec::Knob { .. }
-                | ControlSpec::Fader { .. }
-                | ControlSpec::Crossfader { .. }
-                | ControlSpec::Range
-                | ControlSpec::VuStereo { .. }
-                | ControlSpec::VuVertical { .. }
-        ) {
-            self.interactive.insert(path.to_owned());
+            | ControlSpec::SettingsButton
+            | ControlSpec::PresetSelector
+            | ControlSpec::Chip { .. }
+            | ControlSpec::Checkbox
+            | ControlSpec::Toggle
+            | ControlSpec::TabLarge { .. }
+            | ControlSpec::NavItem { .. }
+            | ControlSpec::Segmented { .. } => {}
+            _ => return,
         }
+        self.interactive.insert(path.to_owned());
     }
 
     fn overlay(&mut self, path: &str, layout: Layout<'_>) {
@@ -182,7 +203,7 @@ impl Snapshot {
         mut deliver: impl FnMut(
             Event,
             mouse::Cursor,
-        ) -> (iced::advanced::layout::Node, mouse::Interaction, bool),
+        ) -> (iced::advanced::layout::Node, Vec<Published>, bool),
     ) {
         for &(x, y, ref path) in &self.targets {
             let position = Point::new(f32::from_bits(x), f32::from_bits(y));
@@ -190,37 +211,64 @@ impl Snapshot {
                 Rectangle::with_size(Size::new(WIDTH, HEIGHT)).contains(position),
                 "{path}"
             );
-            for event in [
-                mouse::Event::CursorMoved { position },
-                mouse::Event::ButtonPressed(mouse::Button::Left),
-                mouse::Event::ButtonReleased(mouse::Button::Left),
-            ] {
-                let (next, hand, handled) =
-                    deliver(Event::Mouse(event), mouse::Cursor::Available(position));
-                if self.disabled.contains(path) && matches!(event, mouse::Event::ButtonPressed(_)) {
-                    assert!(!handled, "disabled knob accepted a press on {path}");
-                }
-                if matches!(event, mouse::Event::ButtonPressed(_))
-                    && self.interactive.contains(path)
-                    && !handled
-                {
-                    let drag = Point::new(position.x, position.y - 8.0);
-                    let (dragged, _, moved) = deliver(
-                        Event::Mouse(mouse::Event::CursorMoved { position: drag }),
-                        mouse::Cursor::Available(drag),
-                    );
-                    assert!(
-                        moved,
-                        "ignored {hand:?} press and drag at {position:?} on {path}"
-                    );
-                    compare_layout(path, layout, Layout::new(&dragged));
-                }
-                if matches!(event, mouse::Event::ButtonPressed(_))
-                    && self.interactive.contains(path)
-                {
-                    self.confirmed.insert(path.clone());
-                }
+            let active = self.interactive.contains(path);
+            let mut step = |event, at| {
+                let press = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)));
+                let (next, messages, captured) = deliver(event, mouse::Cursor::Available(at));
                 compare_layout(path, layout, Layout::new(&next));
+                if press && self.disabled.contains(path) {
+                    assert!(
+                        !captured && messages.is_empty(),
+                        "disabled knob accepted a press on {path}"
+                    );
+                }
+                let mut answered = false;
+                for message in messages {
+                    if let Published::Gesture { path: actual, .. } = message {
+                        if active || self.owners.contains_key(path) {
+                            assert!(
+                                actual == *path || self.owners.get(path) == Some(&actual),
+                                "{path} reached {actual} at {at:?}"
+                            );
+                        }
+                        answered = true;
+                    }
+                }
+                answered
+            };
+            step(
+                Event::Mouse(mouse::Event::CursorMoved { position }),
+                position,
+            );
+            let mut answered = step(
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                position,
+            );
+            if active && !answered && self.drags.contains(path) {
+                for offset in [-8.0, 8.0] {
+                    let drag = Point::new(position.x, position.y + offset);
+                    answered = step(
+                        Event::Mouse(mouse::Event::CursorMoved { position: drag }),
+                        drag,
+                    );
+                    if answered {
+                        break;
+                    }
+                }
+            }
+            answered |= step(
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                position,
+            );
+            if self.searches.contains(path) {
+                answered |= step(
+                    Event::InputMethod(input_method::Event::Commit("x".to_owned())),
+                    position,
+                );
+            }
+            if active {
+                assert!(answered, "missing gesture on {path} at {position:?}");
+                self.confirmed.insert(path.clone());
             }
         }
     }
@@ -337,11 +385,18 @@ fn boxes(
     let mut out = Snapshot::default();
     walk_compiled(&ui.root, ui, ctx, content, "", 0, &mut out);
     let viewport = Rectangle::with_size(Size::new(WIDTH, HEIGHT));
+    if !out.fallbacks.is_empty() {
+        let mut semantics = tree::Semantics::default();
+        element
+            .as_widget_mut()
+            .operate(&mut state, layout, renderer, &mut semantics);
+        out.check_fallbacks(ui, &semantics);
+        out.fallbacks.clear();
+    }
     if pointers && out.content.is_none() {
         let limits = Limits::new(Size::ZERO, viewport.size());
         out.probe(layout, |event, cursor| {
             let widget = element.as_widget_mut();
-            let hand = widget.mouse_interaction(&state, layout, cursor, &viewport, renderer);
             let mut messages = Vec::new();
             let mut shell = Shell::new(&mut messages);
             widget.update(
@@ -354,10 +409,11 @@ fn boxes(
                 &mut shell,
                 &viewport,
             );
+            let captured = shell.is_event_captured();
             (
                 widget.layout(&mut state, renderer, &limits),
-                hand,
-                shell.is_event_captured() || !messages.is_empty(),
+                messages,
+                captured,
             )
         });
     }
@@ -394,10 +450,9 @@ fn boxes(
             assert!(rect.w > 0.0 && rect.h > 0.0, "{path}: {rect:?}");
             assert_eq!(Some(*rect), semantics.bounds(path), "{path}");
         }
+        out.check_fallbacks(ui, &semantics);
         if pointers {
-            let mut activated = BTreeSet::new();
             out.probe(layout, |event, cursor| {
-                let hand = surface.mouse_interaction(layout, cursor, renderer);
                 let mut messages = Vec::new();
                 let mut shell = Shell::new(&mut messages);
                 surface.update(
@@ -408,17 +463,13 @@ fn boxes(
                     &mut clipboard::Null,
                     &mut shell,
                 );
-                let handled = shell.is_event_captured() || !messages.is_empty();
-                for message in messages {
-                    if let Published::Gesture { path, .. } = message {
-                        activated.insert(path);
-                    }
-                }
-                (surface.layout(renderer, viewport.size()), hand, handled)
+                let captured = shell.is_event_captured();
+                (
+                    surface.layout(renderer, viewport.size()),
+                    messages,
+                    captured,
+                )
             });
-            for path in &out.commands {
-                assert!(activated.contains(path), "missing press on {path}");
-            }
         }
     } else {
         assert!(out.content.is_none(), "missing overlay: {:?}", out.expected);
@@ -755,12 +806,12 @@ fn walk_expanded(
             out.rects
                 .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
         }
-        ExpandedNode::Pressable { path, child, .. }
-        | ExpandedNode::Popover {
-            path,
-            anchor: child,
-            ..
-        } => {
+        ExpandedNode::Popover { path, anchor, .. } => {
+            out.rects
+                .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+            walk_expanded(anchor, ui, ctx, layout, parent, position, out);
+        }
+        ExpandedNode::Pressable { path, child, .. } => {
             out.interactive.insert(ui.resolve(*path).to_owned());
             out.target(ui.resolve(*path), layout);
             let path = ui.resolve(*path).to_owned();
@@ -770,7 +821,9 @@ fn walk_expanded(
             } else {
                 layout
             };
+            let previous = out.enclosing.replace(path.clone());
             walk_expanded(child, ui, ctx, content, &path, 0, out);
+            out.enclosing = previous;
         }
         ExpandedNode::Optional { child, .. } | ExpandedNode::Object { child, .. } => {
             if !expanded_hidden(node, ctx) {
