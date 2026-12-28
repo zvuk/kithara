@@ -580,7 +580,10 @@ where
         };
         let retained = ctx.is_pointer_capture_target();
         let layer = self.layer(false);
-        let point = self.location();
+        let point = match input {
+            Input::Pointer(pointer) if retained => pointer.at,
+            _ => self.location(),
+        };
         let (outcome, redraw) = self.program.update(&mut self.state, input, &layer, point);
         if redraw {
             ctx.request_render();

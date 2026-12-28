@@ -618,7 +618,14 @@ fn only_an_ancestor_mask_cancels_a_stationary_leaf(#[case] engine: bool, #[case]
         ),
     );
     let mut ui = fixture.mount(2);
-    let at = Pt { x: 125.0, y: 120.0 };
+    let mut at = Pt { x: 125.0, y: 120.0 };
+    if engine {
+        assert_eq!(send(&mut ui, PointerPhase::Down, at), Handled::No);
+        send(&mut ui, PointerPhase::Up, at);
+        assert!(ui.app().actions.is_empty());
+        at = Pt { x: 187.5, y: 170.0 };
+        close(ui.local_point("demo/level", at).unwrap(), 75.0, 50.0);
+    }
     let before = ui.rect_of("demo/level").unwrap();
     assert_eq!(send(&mut ui, PointerPhase::Down, at), Handled::Yes);
     assert_eq!(ui.app().actions.len(), 1);
