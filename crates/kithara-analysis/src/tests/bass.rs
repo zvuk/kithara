@@ -1,13 +1,3 @@
-//! Analytical fixtures use a source rate of 100 `Hz`.
-//! Each window has 25 frames. Level limits are `-72..0` `dB`.
-//! The caller sets the occupancy cut to -36 `dBFS`.
-//! Low-band sample `255` means 0 `dBFS`. Sample `0` means -72 `dBFS`.
-//!
-//! The token is `bass-v1`. Default snapshot and grid revisions are `9`.
-//! The default media origin is source frame `0`.
-//! Bars use `4/4` meter at 120 `BPM`. Media boundaries are 0, 2, and 4 seconds.
-//! Coverage uses half-open source-frame ranges.
-
 use std::{
     num::{NonZeroU16, NonZeroU32},
     ops::Range,
@@ -362,7 +352,10 @@ fn bass_per_bar_requires_a_final_grid_even_with_meter() {
         provisional.bass_windows(0..25).collect::<Vec<_>>(),
         vec![(0..25, 0.0)]
     );
-    assert_eq!(provisional.bass_occupancy(0..200, THRESHOLD_DB), Some(0.125));
+    assert_eq!(
+        provisional.bass_occupancy(0..200, THRESHOLD_DB),
+        Some(0.125)
+    );
     assert_eq!(provisional.bass_per_bar(THRESHOLD_DB), None);
     assert_eq!(
         confirmed.bass_per_bar(THRESHOLD_DB),

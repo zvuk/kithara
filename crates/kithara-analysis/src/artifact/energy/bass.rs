@@ -11,8 +11,8 @@ use crate::{BeatSnapshot, EnergyMap, TrackAnalysis, WeightedPower};
 pub type BassBarOccupancy = (Range<u64>, Option<f64>);
 
 /// Low-band windows of one [`EnergyMap`], clipped to measured coverage.
-struct BassWindows<'a> {
-    map: &'a EnergyMap,
+struct BassWindows<'map> {
+    map: &'map EnergyMap,
     query: Range<u64>,
     bin: usize,
     last: usize,
