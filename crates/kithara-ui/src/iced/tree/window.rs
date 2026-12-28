@@ -21,10 +21,7 @@ use crate::{
 /// # Errors
 /// Returns the first image operation that Iced cannot draw.
 pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
-    match ui.art.assets.iced_refusal {
-        Some(reason) => Err(reason),
-        None => Ok(()),
-    }
+    ui.art.assets.iced_refusal.map_or(Ok(()), Err)
 }
 
 /// Draws the installed document or reports an initial mount failure.
