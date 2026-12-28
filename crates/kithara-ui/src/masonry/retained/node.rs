@@ -165,13 +165,18 @@ impl Node {
             return false;
         };
         let routed = if let Input::Pointer(pointer) = input {
-            let routed = engine.route(input, pointer.at, Some(engine.press_target(ctx.target())));
+            let routed = engine.route(
+                input,
+                pointer.at,
+                Some(engine.press_target(ctx.target())),
+                None,
+            );
             if routed.focused {
                 ctx.request_focus();
             }
             routed
         } else {
-            let routed = engine.route(input, None, None);
+            let routed = engine.route(input, None, None, None);
             sync_ime_area(ctx, engine);
             routed
         };
@@ -483,6 +488,33 @@ impl Node {
     }
 }
 
+/// Checks whether `node`'s masks and decorative flags admit `pos`.
+pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> bool {
+    if node.decorative || !node.transform.is_invertible() {
+        return false;
+    }
+    let Some(at) = local_hit(ctx, pos).at() else {
+        return false;
+    };
+    for (region, frame) in &node.masks {
+        let local = if frame.get() == node.transform {
+            at
+        } else {
+            let parent = ctx.window_transform() * affine(node.transform).inverse();
+            let Some(local) = local_point(parent * affine(frame.get()), pos) else {
+                return false;
+            };
+            local
+        };
+        if !region.contains(local) {
+            return false;
+        }
+    }
+    node.clear
+        .as_ref()
+        .is_none_or(|clear| clear.contains(&at.x))
+}
+
 /// Where a point of the window is in the box of a widget.
 fn local_hit(ctx: &QueryCtx<'_>, at: Point) -> Hit {
     Hit::new(local_point(ctx.window_transform(), at), own_box(ctx.size()))
@@ -574,26 +606,7 @@ impl Widget for Node {
         ctx: QueryCtx<'ctx>,
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
-        if self.decorative || !self.transform.is_invertible() {
-            return None;
-        }
-        let at = local_hit(&ctx, pos).at()?;
-        for (region, frame) in &self.masks {
-            let local = if frame.get() == self.transform {
-                at
-            } else {
-                let parent = ctx.window_transform() * affine(self.transform).inverse();
-                local_point(parent * affine(frame.get()), pos)?
-            };
-            if !region.contains(local) {
-                return None;
-            }
-        }
-        if self
-            .clear
-            .as_ref()
-            .is_some_and(|clear| !clear.contains(&at.x))
-        {
+        if !admits_pointer(self, &ctx, pos) {
             return None;
         }
         let id = ctx.widget_id();

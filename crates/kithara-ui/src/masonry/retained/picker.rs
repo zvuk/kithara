@@ -244,7 +244,7 @@ impl HostedEngine {
 
     pub(crate) fn cursor(&self, point: Pt, picked: Option<WidgetId>) -> CursorShape {
         let engine = self.engine.borrow();
-        let targets = self.targets(&engine, Some(point), picked);
+        let targets = self.targets(&engine, Some(point), picked, None);
         engine.cursor(&targets)
     }
 
@@ -263,7 +263,7 @@ impl HostedEngine {
         let defer = {
             let engine = self.engine.borrow();
             engine
-                .active_hit(&self.targets(&engine, point, picked))
+                .active_hit(&self.targets(&engine, point, picked, None))
                 .is_some_and(|hit| hit.native || Some(hit.path) == self.activation())
         };
         if defer && matches!(event, PointerEvent::Down(_)) {
@@ -323,6 +323,20 @@ impl HostedEngine {
         Some(target.stood.window_rect(request.caret))
     }
 
+    fn mounted(&self) -> impl Iterator<Item = &EngineTarget> {
+        self.targets
+            .iter()
+            .filter(|target| target.within.shown())
+            .map(|target| &target.item)
+            .filter(|target| {
+                target.stood.area.get() != MasonryRect::ZERO
+                    || matches!(
+                        target.plan,
+                        HostedControlPlan::Table(_) | HostedControlPlan::Tree(_)
+                    )
+            })
+    }
+
     /// The visible menu, its anchor, and the active option.
     pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
         let engine = self.engine.borrow();
@@ -375,6 +389,7 @@ impl HostedEngine {
         input: Input<'_>,
         point: Option<Pt>,
         picked: Option<WidgetId>,
+        crossing: Option<WidgetId>,
     ) -> Routed {
         let mut engine = self.engine.borrow_mut();
         let before = self.faces(&engine, self.pointer.get());
@@ -382,7 +397,7 @@ impl HostedEngine {
             self.pointer
                 .set(point.map(|at| PointerLocation { at, owner: picked }));
         }
-        let targets = self.targets(&engine, point, picked);
+        let targets = self.targets(&engine, point, picked, crossing);
         engine.reconcile(descriptors(self.mounted()));
         for target in &targets {
             engine.set_scroll_viewport(target.path, target.hit.area());
@@ -442,20 +457,6 @@ impl HostedEngine {
         }
     }
 
-    fn mounted(&self) -> impl Iterator<Item = &EngineTarget> {
-        self.targets
-            .iter()
-            .filter(|target| target.within.shown())
-            .map(|target| &target.item)
-            .filter(|target| {
-                target.stood.area.get() != MasonryRect::ZERO
-                    || matches!(
-                        target.plan,
-                        HostedControlPlan::Table(_) | HostedControlPlan::Tree(_)
-                    )
-            })
-    }
-
     fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
         self.mounted()
             .filter(|target| target.stood.area.get() != MasonryRect::ZERO)
@@ -499,6 +500,7 @@ impl HostedEngine {
         engine: &Engine,
         point: Option<Pt>,
         picked: Option<WidgetId>,
+        crossing: Option<WidgetId>,
     ) -> Vec<Target<'a>> {
         let parent = picked.and_then(|id| {
             self.standing()
@@ -515,13 +517,7 @@ impl HostedEngine {
             let start = targets.len();
             target.plan.append_targets(
                 target_bounds(target),
-                point
-                    .filter(|_| {
-                        picked == Some(target.stood.node)
-                            || parent == Some(target.plan.path())
-                            || engine.captures(target.plan.path())
-                    })
-                    .and_then(|at| target.stood.point(at)),
+                target_point(target, engine, point, picked, parent, crossing),
                 Some(engine),
                 &mut targets,
             );
@@ -547,6 +543,32 @@ impl HostedEngine {
             pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }
     }
+}
+
+pub(crate) fn crossing_node(engine: &HostedEngine) -> Option<WidgetId> {
+    engine
+        .standing()
+        .find(|target| matches!(target.plan, HostedControlPlan::Crossing { .. }))
+        .map(|target| target.stood.node)
+}
+
+fn target_point(
+    target: &EngineTarget,
+    engine: &Engine,
+    point: Option<Pt>,
+    picked: Option<WidgetId>,
+    parent: Option<&str>,
+    crossing: Option<WidgetId>,
+) -> Option<Pt> {
+    point
+        .filter(|_| {
+            picked == Some(target.stood.node)
+                || parent == Some(target.plan.path())
+                || engine.captures(target.plan.path())
+                || (matches!(target.plan, HostedControlPlan::Crossing { .. })
+                    && crossing == Some(target.stood.node))
+        })
+        .and_then(|at| target.stood.point(at))
 }
 
 struct EngineProjection {

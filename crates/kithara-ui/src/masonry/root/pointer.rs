@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use masonry::{
     app::RenderRootSignal,
-    core::{Handled, PointerEvent, WidgetId},
+    core::{Handled, PointerEvent, Widget, WidgetId, WidgetRef},
     kurbo::Point,
 };
 
@@ -15,11 +15,11 @@ use crate::{
     },
     masonry::{
         retained::{
-            node::Node,
+            node::{Node, admits_pointer},
             picker::{self, HostedEngine, PointerLocation},
             popover::SurfaceKind,
         },
-        widgets::{built::Watched, window_layer::WindowLayer},
+        widgets::{built::Watched, mount::local_point, window_layer::WindowLayer},
     },
     render::Published,
 };
@@ -295,7 +295,17 @@ where
             if engine.defers_press(event, at, picked) {
                 return Ok(false);
             }
-            let routed = engine.route(input, at.filter(|_| self.reaches(&engine, covered)), picked);
+            let target_point = at.filter(|_| self.reaches(&engine, covered));
+            let crossing = target_point.and_then(|point| {
+                let zone = picker::crossing_node(&engine)?;
+                let layer = match covered {
+                    Some(index) => self.root.get_widget(self.popovers[index].item.layer),
+                    None => Some(self.root.get_layer_root(0)),
+                }?;
+                contains_zone(layer, zone, Point::new(point.x.into(), point.y.into()))
+                    .then_some(zone)
+            });
+            let routed = engine.route(input, target_point, picked, crossing);
             for node in &routed.repaint {
                 self.root.edit_widget(*node, Node::invalidate);
             }
@@ -408,4 +418,33 @@ where
             .and_then(|layer| layer.find_widget_under_pointer(point))
             .is_some()
     }
+}
+
+fn contains_zone(widget: WidgetRef<'_, dyn Widget>, target: WidgetId, pos: Point) -> bool {
+    let ctx = widget.ctx();
+    if ctx.is_stashed() || !ctx.bounding_rect().contains(pos) {
+        return false;
+    }
+    if let Some(node) = widget.downcast::<Node>()
+        && !admits_pointer(node.inner(), ctx, pos)
+    {
+        return false;
+    }
+    let Some(local) = local_point(ctx.window_transform(), pos) else {
+        return false;
+    };
+    let local_pos = Point::new(local.x.into(), local.y.into());
+    if ctx
+        .clip_path()
+        .is_some_and(|clip| !clip.contains(local_pos))
+    {
+        return false;
+    }
+    if widget.id() == target {
+        return ctx.size().to_rect().contains(local_pos);
+    }
+    widget
+        .children()
+        .into_iter()
+        .any(|child| contains_zone(child, target, pos))
 }

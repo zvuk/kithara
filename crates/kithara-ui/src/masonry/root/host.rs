@@ -378,27 +378,6 @@ where
             .collect()
     }
 
-    fn update_modifiers(&mut self, event: &TextEvent) {
-        if let TextEvent::Keyboard(key) = event {
-            self.tell_modifiers(portable_modifiers(key.modifiers));
-        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
-            self.modifiers = Modifiers::default();
-            self.drag = DragSession::default();
-            let cancel = Input::Pointer(PointerInput::cancel_every());
-            for engine in &self.engines {
-                engine.item.route(cancel, None, None);
-            }
-        }
-    }
-
-    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
-        if std::mem::replace(&mut self.modifiers, held) != held {
-            for engine in &self.engines {
-                engine.item.route(Input::ModifiersChanged(held), None, None);
-            }
-        }
-    }
-
     pub(super) fn sync(&mut self) -> Result<(), MasonryRootError> {
         self.sync_boxes();
         self.sync_outlines();
@@ -475,6 +454,29 @@ where
     /// Takes non-layer, non-action signals for the platform runner.
     pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal> {
         std::mem::take(&mut self.platform)
+    }
+
+    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
+        if std::mem::replace(&mut self.modifiers, held) != held {
+            for engine in &self.engines {
+                engine
+                    .item
+                    .route(Input::ModifiersChanged(held), None, None, None);
+            }
+        }
+    }
+
+    fn update_modifiers(&mut self, event: &TextEvent) {
+        if let TextEvent::Keyboard(key) = event {
+            self.tell_modifiers(portable_modifiers(key.modifiers));
+        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.modifiers = Modifiers::default();
+            self.drag = DragSession::default();
+            let cancel = Input::Pointer(PointerInput::cancel_every());
+            for engine in &self.engines {
+                engine.item.route(cancel, None, None, None);
+            }
+        }
     }
 
     pub(crate) fn vis_declarations(&self) -> Vec<VisDeclaration> {
