@@ -14,6 +14,9 @@ impl Endpoint {
     const GLOBAL: &[&str] = &[];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
+    const SLOT: &[&str] = &["slot"];
+    const SLOT_CHOICE: &[&str] = &["slot", "choice"];
+    const SLOT_CONTROL: &[&str] = &["slot", "choice", "param"];
     const SOURCE: &[&str] = &["source"];
     const STAGE: &[&str] = &["deck", "stage"];
     const VARIANT: &[&str] = &["deck", "variant"];
@@ -916,6 +919,40 @@ pub(super) static ENDPOINTS: &[Endpoint] = &[
     Endpoint::telemetry("master.limiter.ceiling_title", ValueKind::Text),
     Endpoint::telemetry("master.limiter.protection", ValueKind::Text),
     Endpoint::telemetry("master.limiter.protection_title", ValueKind::Text),
+    Endpoint::tel("master.slot.hidden", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.on", ValueKind::Bool, Endpoint::SLOT),
+    Endpoint::tel("master.slot.name", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel("master.slot.title", ValueKind::Text, Endpoint::SLOT),
+    Endpoint::tel(
+        "master.slot.selected",
+        ValueKind::Bool,
+        Endpoint::SLOT_CHOICE,
+    ),
+    Endpoint::tel("master.slot.absent", ValueKind::Bool, Endpoint::SLOT_CHOICE),
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.toggle",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.select",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CHOICE,
+    },
+    Endpoint {
+        category: EndpointCategory::Parameter,
+        id: "master.slot.control",
+        value: ValueKind::Scalar,
+        scopes: Endpoint::SLOT_CONTROL,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "master.slot.control_reset",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::SLOT_CONTROL,
+    },
     Endpoint::deck_tl("deck.signal_path.hidden", ValueKind::Bool),
     Endpoint::deck_tl("deck.signal_path.clean", ValueKind::Bool),
     Endpoint::deck_tl("deck.signal_path.unverified", ValueKind::Bool),

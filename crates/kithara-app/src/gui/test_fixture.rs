@@ -6,6 +6,7 @@ use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},
+    host::{FxRackSnapshot, production_master_fx},
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken,
@@ -38,7 +39,7 @@ use crate::{
     config::{AppConfig, AppDrm},
     document::{Config, SettingsSource},
     engine::{EngineSnapshot, Envelope},
-    pools::{self, AppStore, AppWorker, PoolsSection},
+    pools::{self, AppPools, AppStore, AppWorker, PoolsSection},
     theme::Palette,
 };
 
@@ -69,6 +70,15 @@ pub(super) fn config(runtime: &Handle) -> AppConfig {
         .worker(worker)
         .store(store)
         .build()
+}
+
+/// The master slots the app ships, as a session publishes them at its start.
+pub(super) fn master_rack() -> FxRackSnapshot {
+    let master = production_master_fx::<AppPools>();
+    let slots = master
+        .iter()
+        .map(|slot| (slot.parameters(), slot.choices()));
+    FxRackSnapshot::new([], slots)
 }
 
 pub(super) fn runtime() -> Runtime {
@@ -394,8 +404,19 @@ pub(super) mod retained {
         writable: bool,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
-        let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
+        studio_over(plugins, size, snapshots, (preferences, writable), check);
+    }
+
+    /// Mounts the studio over `snapshots`, so a test can publish the next one.
+    pub(in crate::gui) fn studio_over(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshots: Arc<ArcSwap<EngineSnapshot>>,
+        (preferences, writable): (&str, bool),
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) {
+        let (runtime, config) = super::runtime_and_config();
         let (commands, _receiver) = mpsc::unbounded_channel();
         let directory = TempDir::new().expect("a private preferences directory");
         let path = directory.path().join("preferences.yaml");
@@ -458,14 +479,16 @@ pub(super) mod retained {
         }
     }
 
-    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+    pub(in crate::gui) fn centre(ui: &mut Ui<'_, Studio>, path: &str) -> Pt {
         let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
-        click(
-            ui,
-            Pt {
-                x: at.x + at.w / 2.0,
-                y: at.y + at.h / 2.0,
-            },
-        );
+        Pt {
+            x: at.x + at.w / 2.0,
+            y: at.y + at.h / 2.0,
+        }
+    }
+
+    pub(in crate::gui) fn press(ui: &mut Ui<'_, Studio>, path: &str) {
+        let at = centre(ui, path);
+        click(ui, at);
     }
 }

@@ -245,6 +245,35 @@ fn the_gallery_rail_keeps_one_tab_open() {
 }
 
 #[kithara::test]
+fn the_gallery_slot_holds_the_choice_of_its_list() {
+    let mut hand = Hand::at("atoms");
+    hand.gesture("atoms/fx/dial", ControlAction::SetScalar(0.7));
+    assert_eq!(
+        hand.reads.get("demo.knob.26"),
+        Some(ReadValue::Scalar(0.35))
+    );
+    for (choice, name) in [("eq", "EQ"), ("empty", "\u{2014}"), ("sub", "SUB")] {
+        hand.press(&format!("atoms/fx/{choice}/row"));
+        let read = |id: &str| hand.reads.get(id);
+        assert_eq!(read("gallery.fx.name"), Some(ReadValue::Text(name)));
+        assert_eq!(
+            read("gallery.fx.eq.hidden"),
+            Some(ReadValue::Bool(choice != "eq"))
+        );
+        if choice != "eq" {
+            let caption = if choice == "sub" { "MONO" } else { "\u{2014}" };
+            assert_eq!(read("gallery.fx.caption"), Some(ReadValue::Text(caption)));
+            let value = if choice == "sub" { 0.7 } else { 0.5 };
+            assert_eq!(read("demo.fx.mono"), Some(ReadValue::Scalar(value)));
+        }
+        for row in ["sub", "eq", "empty"] {
+            let stands = read(&format!("gallery.fx.stands@choice={row}"));
+            assert_eq!(stands, Some(ReadValue::Bool(row == choice)), "{row}");
+        }
+    }
+}
+
+#[kithara::test]
 fn table_width_write_is_host_owned_and_clamped() {
     let mut hand = Hand::at("table");
     let endpoint = "gallery.table.width@column=artist";

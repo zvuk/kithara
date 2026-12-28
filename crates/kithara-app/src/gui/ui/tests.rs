@@ -904,12 +904,28 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/b/wave", "wave"),
     ];
 
+    const DIALS: [&str; 7] = [
+        "sub/dial",
+        "low/dial",
+        "mid/dial",
+        "high/dial",
+        "glue/dial",
+        "drive/dial",
+        "rest-dial",
+    ];
+
+    let slots: Vec<String> = (1..=4)
+        .flat_map(|slot| DIALS.map(|dial| format!("band/front/master/body/fx/slot-{slot}/{dial}")))
+        .collect();
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let expected = match layout {
             DeckLayout::Single => SINGLE_HOSTED_CLAIMS.as_slice(),
             DeckLayout::Dual => DUAL_HOSTED_CLAIMS.as_slice(),
         };
+        let mut expected = expected.to_vec();
+        expected.extend(slots.iter().map(|path| (path.as_str(), "knob")));
+        expected.sort_unstable();
         assert_eq!(
             hosted_engine_claims(&ui),
             expected,
@@ -2190,11 +2206,12 @@ fn a_manifest_on_disk_answers_before_the_one_this_build_embeds() {
     contract: 1,
     screens: {
         "deck-dual": "app.klayout.ron",
+        "deck-solo": "app-single.klayout.ron",
     },
 )"#,
     );
     let Err(error) = test_fixture::package(Some(root.path())) else {
-        panic!("the disk manifest names one role only, so this must not compile");
+        panic!("the disk manifest names no single deck, so this must not compile");
     };
     assert!(
         matches!(&error, UiDocError::MissingRole { role, .. } if role == "deck-single"),
@@ -2348,7 +2365,7 @@ const fn publishes(spec: &ControlSpec) -> bool {
             | ControlSpec::SettingsButton
             | ControlSpec::Crossfader { .. }
             | ControlSpec::Fader { .. }
-            | ControlSpec::Knob { .. }
+            | ControlSpec::Knob { disabled: None, .. }
             | ControlSpec::Vis
             | ControlSpec::VuStereo { .. }
             | ControlSpec::VuVertical { .. }
@@ -2393,7 +2410,10 @@ mod answered {
     };
 
     use ::kithara::{
-        host::{HostSettingsChange, HostSettingsControl, OutputDeviceSelection, api::Tempo},
+        host::{
+            FxSlotAddress, FxSlotChange, FxSlotEdit, HostSettingsChange, HostSettingsControl,
+            OutputDeviceSelection, api::Tempo,
+        },
         play::{DeckMixSettings, PitchStep},
         ui::{
             expand::{Binding, BindingKind},
@@ -2505,8 +2525,49 @@ mod answered {
         state.ui.cache.deck_mut(deck?)?.view.zoom
     }
 
+    fn slot_answers(key: &str, value: WriteValue) -> bool {
+        let (id, scope) = Scope::split(key);
+        let mut rig = Rig::mastering();
+        if let (Some(choice), Some(number)) = (scope.get("choice"), scope.get("slot")) {
+            let key = format!("master.slot.select@choice={choice},slot={number}");
+            let value = WriteValue::Trigger;
+            let select = translate(&mut rig.ui, UiEvent::Write { key, value });
+            rig.message(select.unwrap_or_else(|| panic!("no list offers {choice}")));
+        }
+        let write = UiEvent::Write {
+            value,
+            key: key.to_owned(),
+        };
+        let Some(Message::AudioOutput(AppCmd::Fx(changes))) = translate(&mut rig.ui, write) else {
+            return false;
+        };
+        let number = |name| scope.get(name)?.parse::<usize>().ok();
+        let [
+            FxSlotChange {
+                slot: FxSlotAddress::Master(at),
+                edit,
+            },
+        ] = changes[..]
+        else {
+            return false;
+        };
+        Some(at + 1) == number("slot")
+            && match (id, edit) {
+                ("master.slot.toggle", FxSlotEdit::Switch(true))
+                | ("master.slot.select", FxSlotEdit::Select(_)) => true,
+                (
+                    "master.slot.control" | "master.slot.control_reset",
+                    FxSlotEdit::Control(_, change),
+                ) => Some(change.index) == number("param"),
+                _ => false,
+            }
+    }
+
     fn answers(key: &str, value: WriteValue) -> bool {
         let (id, scope) = Scope::split(key);
+        if id.starts_with("master.slot.") {
+            return slot_answers(key, value);
+        }
         let deck = scope.get("deck");
 
         let mut rig = Rig::offline();
@@ -3103,12 +3164,18 @@ mod strip_geometry {
 
     use super::*;
 
+    /// The band stands in place of the overview.
+    const OVERVIEW_HIDDEN: &str = "ui.module.hidden@module=ov";
+
     struct StripReads {
         bands: u8,
     }
 
     impl Reads for StripReads {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            if endpoint == OVERVIEW_HIDDEN {
+                return Some(ReadValue::Bool(true));
+            }
             if endpoint.starts_with("deck.eq.bands@") {
                 return Some(ReadValue::Scalar(f64::from(self.bands)));
             }
@@ -3342,8 +3409,13 @@ mod strip_geometry {
             CompiledNode::Optional { child, .. } => find_module_layout(child, ui, target, layout),
             CompiledNode::Split { children, .. } => {
                 let flex = first_child(layout);
+                let hidden = |node: &CompiledNode| {
+                    matches!(node, CompiledNode::Optional { block, .. }
+                        if ui.resolve(block.hidden.key) == OVERVIEW_HIDDEN)
+                };
                 children
                     .iter()
+                    .filter(|cell| !hidden(&cell.node))
                     .zip(flex.children())
                     .find_map(|(cell, child_layout)| {
                         find_module_layout(&cell.node, ui, target, child_layout)
@@ -5087,6 +5159,8 @@ mod size_stability {
         transpose: &'static str,
         gain: f64,
         front: &'static str,
+        /// The choice that stands in every master slot.
+        choice: &'static str,
         limiter: Limiter,
     }
 
@@ -5129,6 +5203,7 @@ mod size_stability {
                 transpose: "",
                 gain: 0.0,
                 front: "ov",
+                choice: "eq",
                 limiter: Limiter {
                     ceiling: 1.0,
                     caption: "0.0 dB",
@@ -5168,6 +5243,7 @@ mod size_stability {
                 transpose: "+12",
                 gain: 1.0,
                 front: "ov",
+                choice: "eq",
                 limiter: Limiter {
                     ceiling: 0.0,
                     caption: "\u{2212}60.0 dB",
@@ -5182,6 +5258,7 @@ mod size_stability {
     impl Reads for LiveReads {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
             let (id, scope) = ::kithara::ui::render::Scope::split(endpoint);
+            let named = scope.get("choice") == Some(self.choice);
             if id.ends_with(".hidden") || id == "ui.module.hidden" {
                 return Some(ReadValue::Bool(false));
             }
@@ -5251,6 +5328,7 @@ mod size_stability {
                 | "ui.window.active"
                 | "settings.reset_enabled"
                 | "deck.signal_path.clean"
+                | "master.slot.on"
                 | "deck.signal_path.stage_active" => Some(ReadValue::Bool(self.playing)),
                 "ui.layouts.active"
                 | "deck.track.title"
@@ -5301,9 +5379,11 @@ mod size_stability {
                 "master.limiter.protection" => Some(ReadValue::Text(self.limiter.protection)),
                 "master.limiter.enabled" => Some(ReadValue::Bool(self.limiter.enabled)),
                 "master.limiter.reducing" => Some(ReadValue::Bool(self.limiter.reducing)),
+                "master.slot.selected" => Some(ReadValue::Bool(named)),
+                "master.slot.absent" => Some(ReadValue::Bool(!named)),
                 "ui.modules.count" => Some(ReadValue::Text(&self.modules_count)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
-                "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
+                "master.slot.name" | "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
                 "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
                 "settings.value.queue.playback_order"
@@ -5313,6 +5393,7 @@ mod size_stability {
                 | "mixer.gain"
                 | "deck.tempo.rate"
                 | "mix.crossfader"
+                | "master.slot.control"
                 | "player.output.volume" => Some(ReadValue::Scalar(self.gain)),
                 "mixer.volume" | "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
                     l: f32::from(self.playing),
@@ -5398,12 +5479,6 @@ mod size_stability {
             }
             let (path, active) = match node {
                 ExpandedNode::Pressable { path, .. } => (*path, true),
-                ExpandedNode::Popover { anchor, .. } => {
-                    let ExpandedNode::Pressable { path, .. } = anchor.as_ref() else {
-                        panic!("expected a pressable popover anchor");
-                    };
-                    (*path, true)
-                }
                 ExpandedNode::Control {
                     path, spec, read, ..
                 } => (
@@ -5564,10 +5639,10 @@ mod size_stability {
                 out.rects
                     .insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
                 let mut layers = layout.children();
-                if layout.children().count() == children.len() + 1 {
+                let mounted = flow_children(children, ctx);
+                if layout.children().count() == mounted.len() + 1 {
                     layers.next();
                 }
-                let mounted = flow_children(children, ctx);
                 assert_eq!(mounted.len(), layers.len());
                 for (child, child_layout) in mounted.into_iter().zip(layers) {
                     walk_boxes(child, ui, ctx, viewport, child_layout, out);
@@ -6134,7 +6209,7 @@ mod size_stability {
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
-    async fn master_size_stability_holds_when_the_limiter_reads_change() {
+    async fn master_size_stability_holds_when_its_reads_change() {
         let renderer = renderer().await;
         let bounds = Size::new(1177.0, 82.0);
         let box_at = |x, y, w, h| Rect { x, y, w, h };
@@ -6150,7 +6225,7 @@ mod size_stability {
                 ("head", box_at(21.0, 0.0, 103.0, 82.0)),
                 ("fx-track", box_at(21.0, 0.0, 103.0, 21.0)),
                 ("clock-track", box_at(21.0, 62.0, 103.0, 20.0)),
-                ("slot-1", box_at(125.0, 0.0, 210.0, 82.0)),
+                ("column-1", box_at(125.0, 0.0, 210.0, 82.0)),
                 ("limiter-head", box_at(968.0, 0.0, 209.0, 20.0)),
                 (
                     "band/front/master/body/fx/ceiling",
@@ -6167,6 +6242,55 @@ mod size_stability {
                 assert_same_rect(*laid, rect, name);
             }
             assert_same_boxes(&idle, &limiting, "master");
+        }
+    }
+
+    /// Boxes of the reference at 1280, and EQ in every slot at the least width.
+    #[::kithara::test(native, tokio, timeout(Long))]
+    #[case::sub(1280.0, "sub", &[("sub/dial", 102.0)])]
+    #[case::eq(1280.0, "eq", &[("low/dial", 38.0), ("mid/dial", 102.0), ("high/dial", 166.0)])]
+    #[case::glue(1280.0, "glue", &[("glue/dial", 102.0)])]
+    #[case::drive(1280.0, "drive", &[("drive/dial", 102.0)])]
+    #[case::empty(1280.0, "empty", &[("rest-dial", 102.0)])]
+    #[case::four_eq_in_the_least_room(520.0, "eq", &[("low/dial", 0.0), ("mid/dial", 26.0), ("high/dial", 52.0)])]
+    async fn each_choice_stands_in_the_same_slot(
+        #[case] width: f32,
+        #[case] choice: &'static str,
+        #[case] dials: &[(&str, f32)],
+    ) {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let bounds = Size::new(width, 82.0);
+        let reads = LiveReads {
+            choice,
+            front: "master",
+            ..LiveReads::compact()
+        };
+        let boxes = lay_out_module(&ui, &renderer, "band", bounds, &reads, &ViewState::new());
+        let stands = |name: &str, x, y, w, h| {
+            let laid = boxes.get(name);
+            let laid = laid.unwrap_or_else(|| panic!("no `{name}` in {:?}", boxes.keys()));
+            assert_same_rect(*laid, Rect { x, y, w, h }, name);
+        };
+        let column = (width - 125.0) / 5.0;
+        let fourth = 125.0 + column * 3.0;
+        stands("set", 111.0, 8.0, 5.0, 5.0);
+        stands("switch", fourth, 64.0, column - 1.0, 18.0);
+        stands(
+            "limiter-face",
+            fourth + column + 1.0,
+            0.0,
+            column - 1.0,
+            82.0,
+        );
+        for slot in [1.0, 2.0, 3.0, 4.0] {
+            let x = 125.0 + column * (slot - 1.0);
+            let part = |name| format!("band/front/master/body/fx/slot-{slot}/{name}");
+            stands(&part("picker"), x, 0.0, column - 1.0, 20.0);
+            stands(&format!("rule-{slot}"), x + column - 1.0, 0.0, 1.0, 82.0);
+            for (dial, at) in dials {
+                stands(&part(dial), x + at, 25.0, 26.0, 26.0);
+            }
         }
     }
 
@@ -6372,14 +6496,20 @@ mod size_stability {
 
 #[cfg(all(feature = "masonry", not(target_arch = "wasm32")))]
 mod master_unit {
-    use std::{mem, slice};
+    use std::{fmt::Write, mem};
 
-    use ::kithara::ui::{
-        app::{App, Ui},
-        geom::Pt,
-        interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
-        render::fonts::{SANS, load_once},
+    use ::kithara::{
+        effects::MasterFx,
+        host::{FxParamChange, FxSlotAddress, FxSlotChange, FxSlotEdit, HostSettingsControl},
+        platform::{sync::Arc, time::Duration},
+        ui::{
+            app::{App, Ui},
+            geom::Pt,
+            interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
+            render::fonts::{SANS, load_once},
+        },
     };
+    use arc_swap::ArcSwap;
     use iced::{
         Event, Point, Renderer, Size,
         advanced::{clipboard, renderer::Headless},
@@ -6393,41 +6523,81 @@ mod master_unit {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::gui::{
-        retained::Studio,
-        rig::Rig,
-        test_fixture::retained::{laid, press, studio},
-        view::view as window,
+    use crate::{
+        engine::{AppCmd, EngineSnapshot, mock},
+        gui::{
+            retained::Studio,
+            rig::Rig,
+            test_fixture::{
+                master_rack,
+                retained::{centre, laid, press, studio, studio_over},
+            },
+            ui::events::translate,
+            view::view as window,
+        },
     };
+
+    type Snapshots = Arc<ArcSwap<EngineSnapshot>>;
 
     const WINDOW: (u32, u32) = (1440, 900);
     const FX: &str = "band/front/master/fx-name";
+    const WAVES: &str = "band/rail/waves";
     const NAME: &str = "band/front/master/body/fx/limiter-name";
     const CEILING: &str = "band/front/master/body/fx/ceiling";
     const STATE: &str = "band/front/master/body/fx/protection-state";
+    const AMOUNT: &str = "band/front/master/body/fx/slot-3/glue/dial";
+    const DRIVE_ROW: &str = "band/front/master/body/fx/choices-1/drive/name";
+    const REST: &str = "band/front/master/body/fx/slot-4/rest-dial";
 
     #[derive(Clone, Copy)]
     enum Act {
+        /// Presses and releases a control of the FX block.
+        Click(&'static str),
+        Hover(&'static str),
+        /// Press and move in one window update, optionally releasing in it.
+        Sweep(&'static str, bool),
         /// Presses this far from the centre of a control.
         Down(&'static str, f32, f32),
         /// Moves the pointer up.
         Rise(f32),
         Up,
         Enter,
+        Escape,
         Hide,
         Show,
+        /// The session answers with EQ in slot 3 and MID at its end.
+        Replace,
     }
 
-    fn centre(ui: &mut Ui<'_, Studio>, path: &str) -> Pt {
-        let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
-        Pt {
-            x: at.x + at.w / 2.0,
-            y: at.y + at.h / 2.0,
+    /// A session that holds the master slots the app ships.
+    fn session() -> Snapshots {
+        let fx = master_rack();
+        let shown = EngineSnapshot {
+            fx,
+            ..EngineSnapshot::unpublished()
+        };
+        Arc::new(ArcSwap::from_pointee(shown))
+    }
+
+    fn replace(snapshots: &Snapshots) {
+        let mut shown = EngineSnapshot::clone(&snapshots.load());
+        let (index, value) = (1, shown.fx.parameter(FxSlotAddress::Master(1), 1));
+        let value = *value.expect("EQ holds MID").descriptor().range().end();
+        for edit in [
+            FxSlotEdit::Select(Some(MasterFx::Tone)),
+            FxSlotEdit::Control(MasterFx::Tone, FxParamChange { index, value }),
+        ] {
+            let slot = FxSlotAddress::Master(2);
+            let cells = shown.fx.resolve(&[FxSlotChange { slot, edit }]);
+            for cell in cells.expect("the slot takes EQ") {
+                shown.fx.apply(cell, None);
+            }
         }
+        snapshots.store(Arc::new(shown));
     }
 
     /// Plays `acts` on the retained host and returns each pointer position.
-    fn play(ui: &mut Ui<'_, Studio>, acts: &[Act]) -> Vec<Pt> {
+    fn play(ui: &mut Ui<'_, Studio>, snapshots: &Snapshots, acts: &[Act]) -> Vec<Pt> {
         /// Too low for the band.
         const LOW: (u32, u32) = (1440, 480);
 
@@ -6437,8 +6607,28 @@ mod master_unit {
         for act in acts {
             let pointer =
                 |phase, at| Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1));
-            let (key, modifiers) = (Key::Enter, Modifiers::default());
+            let escape = matches!(act, Act::Escape);
+            let key = if escape { Key::Escape } else { Key::Enter };
+            let modifiers = Modifiers::default();
             match *act {
+                Act::Click(name) => {
+                    at = centre(ui, &format!("band/front/master/body/fx/{name}"));
+                    for phase in [PointerPhase::Move, PointerPhase::Down, PointerPhase::Up] {
+                        ui.input(pointer(phase, at));
+                    }
+                }
+                Act::Hover(path) => {
+                    at = centre(ui, path);
+                    ui.input(pointer(PointerPhase::Move, at));
+                }
+                Act::Sweep(path, release) => {
+                    ui.input(pointer(PointerPhase::Down, at));
+                    at = centre(ui, path);
+                    ui.input(pointer(PointerPhase::Move, at));
+                    if release {
+                        ui.input(pointer(PointerPhase::Up, at));
+                    }
+                }
                 Act::Down(path, right, down) => {
                     let centre = centre(ui, path);
                     at = Pt {
@@ -6453,7 +6643,7 @@ mod master_unit {
                     ui.input(pointer(PointerPhase::Move, at));
                 }
                 Act::Up => drop(ui.input(pointer(PointerPhase::Up, at))),
-                Act::Enter => {
+                Act::Enter | Act::Escape => {
                     ui.input(Input::KeyPressed {
                         key,
                         modifiers,
@@ -6463,16 +6653,20 @@ mod master_unit {
                 }
                 Act::Hide => ui.resize(LOW, 1.0),
                 Act::Show => ui.resize(WINDOW, 1.0),
+                Act::Replace => {
+                    replace(snapshots);
+                    ui.frame(Duration::ZERO);
+                }
             }
             trace.push(at);
         }
         trace
     }
 
-    fn enter() -> [Event; 2] {
-        let key = keyboard::Key::Named(Named::Enter);
+    fn typed(key: Named, code: Code) -> [Event; 2] {
+        let key = keyboard::Key::Named(key);
         let (location, modifiers) = (Location::Standard, keyboard::Modifiers::empty());
-        let physical_key = Physical::Code(Code::Enter);
+        let physical_key = Physical::Code(code);
         [
             Event::Keyboard(keyboard::Event::KeyPressed {
                 location,
@@ -6503,39 +6697,53 @@ mod master_unit {
         let mut cache = Cache::default();
         let mut gestures = Vec::new();
         rig.ui.ui.cache.modules.request_front("master");
+        let mut size = Size::new(1440.0, 900.0);
+        rig.message(Message::WindowResized(size));
         for (act, at) in acts.iter().zip(trace) {
             let at = Point::new(at.x, at.y);
             let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let down = Event::Mouse(mouse::Event::ButtonPressed(Button::Left));
+            let up = Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
             let events = match act {
-                Act::Down(..) => {
-                    vec![
-                        moved,
-                        Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
-                    ]
-                }
+                Act::Click(_) => vec![moved, down, up],
+                Act::Hover(_) => vec![moved],
+                Act::Sweep(_, true) => vec![down, moved, up],
+                Act::Sweep(_, false) => vec![down, moved],
+                Act::Down(..) => vec![moved, down],
                 Act::Rise(_) => vec![moved],
-                Act::Up => vec![Event::Mouse(mouse::Event::ButtonReleased(Button::Left))],
-                Act::Enter => enter().into(),
+                Act::Up => vec![up],
+                Act::Enter => typed(Named::Enter, Code::Enter).into(),
+                Act::Escape => typed(Named::Escape, Code::Escape).into(),
+                Act::Replace => {
+                    replace(&rig.snapshots);
+                    rig.frame();
+                    vec![moved]
+                }
                 Act::Hide | Act::Show => {
-                    let front = if matches!(act, Act::Show) {
-                        "master"
+                    size.height = if matches!(act, Act::Show) {
+                        900.0
                     } else {
-                        "ov"
+                        480.0
                     };
-                    rig.ui.ui.cache.modules.request_front(front);
+                    rig.message(Message::WindowResized(size));
                     vec![moved]
                 }
             };
-            for event in &events {
+            let batch = if matches!(act, Act::Sweep(..)) {
+                events.len()
+            } else {
+                1
+            };
+            for batch in events.chunks(batch) {
                 let mut messages = Vec::new();
                 let mut interface = UserInterface::build(
                     window(&rig.ui, rig.ui.window_id),
-                    Size::new(1440.0, 900.0),
+                    size,
                     mem::take(&mut cache),
                     &mut renderer,
                 );
                 let _ = interface.update(
-                    slice::from_ref(event),
+                    batch,
                     Cursor::Available(at),
                     &mut renderer,
                     &mut clipboard::Null,
@@ -6578,13 +6786,33 @@ mod master_unit {
         let drawn = (drawn.0, drawn.1.to_owned());
         let mut trace = Vec::new();
         studio(Vec::new(), WINDOW, |ui| {
-            trace = play(ui, acts);
+            trace = play(ui, &session(), acts);
             assert_eq!(ui.app().reads(limiter), drawn, "retained");
         });
         let mut rig = Rig::offline();
         replay(&mut rig, acts, &trace);
         let root = ReadRoot::new(&rig.ui);
         assert_eq!(limiter(&Walk::new(&root)), drawn, "immediate");
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::release_later(&[Act::Hover(CEILING), Act::Sweep(STATE, false), Act::Up], true)]
+    #[case::release_together(&[Act::Hover(CEILING), Act::Sweep(STATE, true)], true)]
+    #[case::switch(&[Act::Hover(STATE), Act::Sweep(STATE, true)], false)]
+    fn iced_routes_a_batch_from_the_point_of_press(#[case] acts: &[Act], #[case] enabled: bool) {
+        let mut trace = Vec::new();
+        let mut expected = None;
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &session(), acts);
+            expected = Some(ui.app().reads(limiter));
+        });
+        let mut rig = Rig::offline();
+        let gestures = replay(&mut rig, acts, &trace);
+        let drawn = limiter(&Walk::new(&ReadRoot::new(&rig.ui)));
+        let commands = rig.apply();
+        assert_eq!(drawn.0, enabled, "{drawn:?}, {gestures:?}, {commands:?}");
+        assert_eq!(Some(drawn), expected);
+        assert_eq!(commands.len(), 1);
     }
 
     #[kithara::test(native, timeout(Long))]
@@ -6603,12 +6831,328 @@ mod master_unit {
         let acts = [Act::Down(path, right, down), Act::Up, Act::Enter];
         let mut trace = Vec::new();
         studio(Vec::new(), WINDOW, |ui| {
-            trace = play(ui, &acts);
+            trace = play(ui, &session(), &acts);
             let page = ui.view().page("band/block");
             assert_eq!(page, answers.then_some("fx"), "retained");
         });
         let gestures = replay(&mut Rig::offline(), &acts, &trace);
         let expected = vec!["band/front/master/fx"; if answers { 2 } else { 0 }];
         assert_eq!(gestures, expected, "immediate");
+    }
+
+    const START: [&str; 4] = [
+        "SUB off 0.683",
+        "EQ off 0.500 0.500 0.500",
+        "GLUE off 0.333",
+        "DRIVE off 0.250",
+    ];
+
+    /// What MASTER draws in one slot: its name, its switch and its pointers.
+    fn slot(reads: &dyn Reads, number: u8) -> String {
+        const KNOBS: [(&str, u8); 4] = [("sub", 1), ("eq", 3), ("glue", 1), ("drive", 1)];
+        let read = |name: &str, scope: String| {
+            let key = format!("master.slot.{name}@{scope}slot={number}");
+            reads
+                .get(&key)
+                .unwrap_or_else(|| panic!("`{key}` draws nothing"))
+        };
+        let ReadValue::Text(name) = read("name", String::new()) else {
+            panic!("slot {number} draws its name");
+        };
+        let on = read("on", String::new()) == ReadValue::Bool(true);
+        let mut drawn = format!("{name} {}", if on { "on" } else { "off" });
+        for (choice, knobs) in KNOBS {
+            if read("absent", format!("choice={choice},")) == ReadValue::Bool(true) {
+                continue;
+            }
+            for param in 0..knobs {
+                let ReadValue::Scalar(travel) =
+                    read("control", format!("choice={choice},param={param},"))
+                else {
+                    panic!("slot {number} draws a pointer for {choice} {param}");
+                };
+                write!(drawn, " {travel:.3}").expect("a string takes the text");
+            }
+        }
+        drawn
+    }
+
+    fn slots(rig: &Rig) -> [String; 4] {
+        let root = ReadRoot::new(&rig.ui);
+        [1, 2, 3, 4].map(|number| slot(&Walk::new(&root), number))
+    }
+
+    /// What a write to one slot endpoint asks for.
+    fn asked(rig: &mut Rig, key: &str, value: WriteValue) -> Option<Message> {
+        let key = format!("master.slot.{key}");
+        translate(&mut rig.ui, UiEvent::Write { key, value })
+    }
+
+    /// Writes one slot endpoint the way its control does.
+    fn ask(rig: &mut Rig, key: &str, value: WriteValue) {
+        let message = asked(rig, key, value).expect("the write asks for a slot edit");
+        rig.message(message);
+    }
+
+    /// Renders enough blocks for the session to answer every edit in flight.
+    fn answer(rig: &mut Rig) {
+        mock::render(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+        rig.engine.publish();
+        rig.frame();
+        assert!(rig.snapshots.load().unsettled.is_empty());
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_number_opens_the_list(&[Act::Click("slot-1/number")], &[], Some(1))]
+    #[case::the_name_opens_the_list(&[Act::Click("slot-4/name")], &[], Some(4))]
+    #[case::the_picker_again(&[Act::Click("slot-1/number"), Act::Click("slot-1/number")], &[], None)]
+    #[case::a_row_by_its_square(&[Act::Click("slot-1/number"), Act::Down(DRIVE_ROW, -53.0, 0.0), Act::Up, Act::Enter], &[(1, "DRIVE off 0.250")], None)]
+    #[case::a_row_by_its_name(&[Act::Click("slot-1/number"), Act::Click("choices-1/drive/name"), Act::Enter], &[(1, "DRIVE off 0.250")], None)]
+    #[case::the_row_below_the_band(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name")], &[(4, "\u{2014} off")], None)]
+    #[case::empty_is_inert(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name"), Act::Click("slot-4/off-state"), Act::Enter, Act::Down(REST, 0.0, 0.0), Act::Rise(14.0), Act::Up, Act::Enter], &[(4, "\u{2014} off")], None)]
+    #[case::a_refill_waits_for_its_switch(&[Act::Click("slot-4/number"), Act::Click("choices-4/empty/name"), Act::Click("slot-4/number"), Act::Click("choices-4/glue/name")], &[(4, "GLUE off 0.333")], None)]
+    #[case::the_switch(&[Act::Click("slot-2/on-state")], &[(2, "EQ on 0.500 0.500 0.500")], None)]
+    #[case::the_switch_twice(&[Act::Click("slot-2/on-state"), Act::Enter], &[], None)]
+    #[case::another_picker_shuts_the_list(&[Act::Click("slot-1/number"), Act::Click("slot-2/number")], &[], None)]
+    #[case::the_edit_goes_to_the_last_picker(&[Act::Click("slot-1/number"), Act::Click("slot-2/number"), Act::Click("slot-2/number"), Act::Click("choices-2/sub/name")], &[(2, "SUB off 0.683")], None)]
+    #[case::fx_shuts_the_list(&[Act::Click("slot-1/number"), Act::Down(FX, 0.0, 0.0), Act::Up], &[], None)]
+    #[case::escape(&[Act::Click("slot-1/number"), Act::Escape], &[], None)]
+    #[case::a_press_outside(&[Act::Click("slot-1/number"), Act::Click("slot-3/on-state")], &[], None)]
+    #[case::leaving_master(&[Act::Click("slot-1/number"), Act::Down(WAVES, 0.0, 0.0), Act::Up, Act::Down(WAVES, 0.0, 0.0), Act::Up], &[], None)]
+    #[case::hiding_the_picker_closes_its_list(&[Act::Click("slot-1/number"), Act::Hide, Act::Show], &[], None)]
+    #[case::a_caption_takes_no_press(&[Act::Click("slot-2/low/caption"), Act::Enter], &[], None)]
+    #[case::a_drag(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Up, Act::Rise(14.0)], &[(3, "GLUE off 0.433")], None)]
+    #[case::a_reset(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Up, Act::Enter], &[], None)]
+    #[case::a_drag_ends_with_its_knob(&[Act::Down(AMOUNT, 0.0, 0.0), Act::Rise(14.0), Act::Replace, Act::Rise(14.0), Act::Up, Act::Enter], &[(3, "EQ off 0.500 1.000 0.500")], None)]
+    fn both_hosts_drive_the_slots_alike(
+        #[case] acts: &[Act],
+        #[case] edited: &[(u8, &str)],
+        #[case] list: Option<u8>,
+    ) {
+        let open = |view: &ViewState| {
+            let open = |slot: &u8| view.flag(&format!("master-slot-{slot}"));
+            (1..=4).filter(open).collect::<Vec<_>>()
+        };
+        let mut drawn = START.map(str::to_owned);
+        for (number, slot) in edited {
+            drawn[usize::from(*number) - 1] = (*slot).to_owned();
+        }
+        let list: Vec<u8> = list.into_iter().collect();
+        let snapshots = session();
+        let mut trace = Vec::new();
+        let mut retained = None;
+        studio_over(
+            Vec::new(),
+            WINDOW,
+            Arc::clone(&snapshots),
+            ("", true),
+            |ui| {
+                trace = play(ui, &snapshots, acts);
+                let shown = ui
+                    .app()
+                    .reads(|reads| [1, 2, 3, 4].map(|number| slot(reads, number)));
+                retained = Some((shown, open(ui.view())));
+            },
+        );
+        let mut rig = Rig::mastering();
+        rig.frame();
+        replay(&mut rig, acts, &trace);
+        let immediate = Some((slots(&rig), open(rig.ui.ui.view())));
+        let expected = Some((drawn, list));
+        assert_eq!(
+            [retained, immediate],
+            [expected.clone(), expected],
+            "retained, immediate"
+        );
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_list_hangs_below_its_picker_and_grows_into_the_block() {
+        studio_over(Vec::new(), WINDOW, session(), ("", true), |ui| {
+            press(ui, "band/rail/master");
+            for slot in 1..=4 {
+                let part = |name| format!("band/front/master/body/fx/{name}");
+                let number = part(format!("slot-{slot}/number"));
+                press(ui, &number);
+                let picker = laid(ui, &number).expect("the number stands");
+                let name = laid(ui, &part(format!("slot-{slot}/name"))).expect("the name stands");
+                let mut row = |choice| {
+                    let row = laid(ui, &part(format!("choices-{slot}/{choice}/name")));
+                    row.expect("the list offers the choice")
+                };
+                let (first, last) = (row("sub"), row("empty"));
+                assert!(first.y > picker.y + picker.h, "{first:?} below {picker:?}");
+                assert!(last.y > picker.y + 82.0, "{last:?} below the band");
+                // The frame overhangs the column. Its inner edge aligns with the picker.
+                let left = first.x - 10.0 - 6.0 - 8.0;
+                let right = first.x + first.w + 10.0;
+                assert_eq!(right - left + 2.0, 120.0);
+                let offset = if slot > 2 {
+                    name.x + name.w + 6.0 - right
+                } else {
+                    picker.x - 6.0 - left
+                };
+                assert!(
+                    offset.abs() < 0.5,
+                    "list {slot}: {first:?} on {picker:?} {name:?}"
+                );
+                press(ui, FX);
+            }
+        });
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_slot_draws_each_edit_at_once_and_as_the_host_applies_it() {
+        const GO: WriteValue = WriteValue::Trigger;
+
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let mut drawn = START;
+        assert_eq!(slots(&rig), drawn);
+        assert!(rig.apply().is_empty(), "a start sends no edit");
+
+        for (key, value, fourth) in [
+            ("select@choice=empty,slot=4", GO, "\u{2014} off"),
+            ("select@choice=glue,slot=4", GO, "GLUE off 0.333"),
+            (
+                "control@choice=glue,param=0,slot=4",
+                WriteValue::Scalar(0.8),
+                "GLUE off 0.800",
+            ),
+            ("toggle@slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=eq,slot=4", GO, "EQ on 0.500 0.500 0.500"),
+            (
+                "control@choice=eq,param=1,slot=4",
+                WriteValue::Scalar(1.0),
+                "EQ on 0.500 1.000 0.500",
+            ),
+            ("select@choice=glue,slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=glue,slot=4", GO, "GLUE on 0.800"),
+            ("select@choice=empty,slot=4", GO, "\u{2014} off"),
+            ("select@choice=eq,slot=4", GO, "EQ off 0.500 1.000 0.500"),
+            (
+                "control_reset@choice=eq,param=1,slot=4",
+                GO,
+                "EQ off 0.500 0.500 0.500",
+            ),
+        ] {
+            ask(&mut rig, key, value);
+            drawn[3] = fourth;
+            assert_eq!(slots(&rig), drawn, "{key} draws at once");
+            if key == "select@choice=empty,slot=4" {
+                assert!(asked(&mut rig, "toggle@slot=4", GO).is_none());
+            }
+            assert_eq!(rig.apply().len(), 1, "one command per edit");
+            answer(&mut rig);
+            assert_eq!(slots(&rig), drawn, "the Host holds {key}");
+        }
+    }
+
+    #[kithara::test(native)]
+    fn a_slot_title_tells_what_stands_there() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let title = |rig: &Rig, number| {
+            let root = ReadRoot::new(&rig.ui);
+            let key = format!("master.slot.title@slot={number}");
+            match Walk::new(&root).get(&key) {
+                Some(ReadValue::Text(title)) => title.to_owned(),
+                other => panic!("`{key}` draws {other:?}"),
+            }
+        };
+        for (number, work) in [
+            (1, "low cut and mono bass"),
+            (2, "three-band tone"),
+            (3, "bus compressor"),
+            (4, "saturator"),
+            (4, "empty"),
+        ] {
+            if work == "empty" {
+                ask(&mut rig, "select@choice=empty,slot=4", WriteValue::Trigger);
+            }
+            let expected = format!("Slot {number} \u{b7} {work} \u{b7} click to choose");
+            assert_eq!(title(&rig, number), expected);
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_slot_edit_the_host_refuses_leaves_the_pending_one() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let start = slots(&rig);
+
+        ask(&mut rig, "toggle@slot=3", WriteValue::Trigger);
+        assert_eq!(rig.apply().len(), 1);
+        while mock::host(&mut rig).set_limiter_enabled(true).is_ok() {}
+        ask(&mut rig, "toggle@slot=1", WriteValue::Trigger);
+        ask(&mut rig, "select@choice=empty,slot=2", WriteValue::Trigger);
+        let edited = ["SUB on 0.683", "\u{2014} off", "GLUE on 0.333", &start[3]];
+        assert_eq!(slots(&rig), edited);
+
+        assert_eq!(rig.apply().len(), 2, "the full session refuses both");
+        rig.engine.publish();
+        rig.frame();
+        assert_eq!(slots(&rig), [&start[0], &start[1], edited[2], &start[3]]);
+    }
+
+    #[kithara::test(native)]
+    fn a_slot_knob_asks_for_native_values_and_a_reset_for_the_start() {
+        let mut rig = Rig::mastering();
+        rig.frame();
+        let rack = master_rack();
+        let mut wants = |key: &str, param: usize, choice, (index, fx), value| {
+            let key = format!("{key}@choice={choice},param={param},slot={}", index + 1);
+            match asked(&mut rig, &key, value)? {
+                Message::AudioOutput(AppCmd::Fx(changes)) => match changes[..] {
+                    [
+                        FxSlotChange {
+                            slot: FxSlotAddress::Master(slot),
+                            edit: FxSlotEdit::Control(on, FxParamChange { index: at, value }),
+                        },
+                    ] if (slot, on, at) == (index, fx, param) => Some(value),
+                    _ => panic!("{key} asks for {changes:?}"),
+                },
+                other => panic!("{key} asks for {other:?}"),
+            }
+        };
+        for (at, choice, knobs, middle) in [
+            ((0, MasterFx::Sub), "sub", 1, 8_000_f64.sqrt()),
+            ((1, MasterFx::Tone), "eq", 3, 1.0),
+            ((2, MasterFx::Glue), "glue", 1, 0.5),
+            ((3, MasterFx::Drive), "drive", 1, 0.5),
+        ] {
+            for param in 0..knobs {
+                let shown = rack.parameter(FxSlotAddress::Master(at.0), param);
+                let shown = shown.expect("the processor starts in its slot");
+                let (from, to) = shown.descriptor().range().clone().into_inner();
+                for (travel, native) in [(0.0, from), (-1.0, from), (1.0, to), (1.5, to)] {
+                    let value = WriteValue::Scalar(travel);
+                    assert_eq!(wants("control", param, choice, at, value), Some(native));
+                }
+                let half = wants("control", param, choice, at, WriteValue::Scalar(0.5));
+                assert!((half.expect("a value") - middle).abs() < 1e-9, "{half:?}");
+                let start = wants("control_reset", param, choice, at, WriteValue::Trigger);
+                assert_eq!(start, Some(shown.value()), "{choice} starts there");
+                let lost = wants("control", param, choice, at, WriteValue::Scalar(f64::NAN));
+                assert_eq!(lost, None);
+            }
+        }
+        let switch = wants(
+            "control",
+            1,
+            "sub",
+            (0, MasterFx::Sub),
+            WriteValue::Scalar(1.0),
+        );
+        assert_eq!(switch, None, "Enabled is not a knob");
+        let gone = wants(
+            "control",
+            0,
+            "drive",
+            (0, MasterFx::Drive),
+            WriteValue::Scalar(0.5),
+        );
+        assert_eq!(gone, None, "slot 1 holds another processor");
+        assert!(asked(&mut rig, "toggle@slot=5", WriteValue::Trigger).is_none());
     }
 }

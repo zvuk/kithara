@@ -20,7 +20,7 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
-        reads::CeilingDial,
+        reads::{CeilingDial, MasterSlot},
     },
     mix::MixStrip,
 };
@@ -48,7 +48,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
         "audio" => audio_write(&state.snapshot, id, &value),
-        "master" => master_write(&state.snapshot, id, &value),
+        "master" => master_write(&state.snapshot, id, scope, &value),
         "library" => {
             library_write(state, id, &value);
             None
@@ -412,8 +412,13 @@ fn audio_write(
 fn master_write(
     snapshot: &crate::engine::EngineSnapshot,
     id: &str,
+    scope: Scope<'_>,
     value: &WriteValue,
 ) -> Option<Message> {
+    if let Some(endpoint) = id.strip_prefix("master.slot.") {
+        let change = MasterSlot::new(&snapshot.fx, scope)?.edit(endpoint, scope, value)?;
+        return Some(Message::AudioOutput(AppCmd::Fx(vec![change])));
+    }
     let change = match (id, value) {
         ("master.limiter.toggle", WriteValue::Trigger) => {
             HostSettingsChange::LimiterEnabled(!snapshot.host_settings.limiter_enabled())

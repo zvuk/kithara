@@ -23,7 +23,7 @@ pub(in crate::gui) struct ReadRoot<'a> {
     clock: ClockNode<'a>,
     engine: EngineNode,
     library: LibraryNode<'a>,
-    master: MasterNode,
+    master: MasterNode<'a>,
     mix: MixNode<'a>,
     player: PlayerNode<'a>,
     mixer: StripsNode<'a>,
@@ -625,6 +625,8 @@ mod tests {
                     "source" => "source=startup".to_owned(),
                     "column" => "column=artist".to_owned(),
                     "module" => "module=ov".to_owned(),
+                    "slot" => "slot=2".to_owned(),
+                    "choice" => "choice=eq".to_owned(),
                     other => format!("{other}=0"),
                 })
                 .collect();
@@ -644,6 +646,7 @@ mod tests {
                 tonic: PitchClass::A,
             });
             shown.decks.iter_mut().for_each(stamp_shared);
+            shown.fx = test_fixture::master_rack();
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());

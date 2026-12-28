@@ -123,6 +123,26 @@ impl AppUi {
         })
     }
 
+    pub(in crate::gui) fn resize(&mut self, size: Size) {
+        self.cache.window.set_size(size);
+        let ui = screen(&self.single, &self.dual, self.cache.layout());
+        ui.views().dismiss_unplaced(&mut self.view, |view| {
+            Ctx::new(
+                ui,
+                &self.cache.modules,
+                view,
+                self.package.skin().document(),
+                self.clock,
+            )
+            .modules_at(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: size.width,
+                h: size.height,
+            })
+        });
+    }
+
     pub(crate) fn window_min(&self) -> Size {
         let laid = Size::new(
             self.single.min.w.min().max(self.dual.min.w.min()),

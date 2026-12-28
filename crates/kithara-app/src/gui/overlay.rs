@@ -1,5 +1,5 @@
 use kithara::{
-    host::{DeckId, HostSettingsChange},
+    host::{DeckId, FxSlotChange, HostSettingsChange},
     platform::sync::Arc,
 };
 use kithara_config::LiveConfig;
@@ -16,6 +16,7 @@ enum Edit {
     Mix(MixCmd),
     Deck(DeckId, DeckCmd),
     Host(HostSettingsChange),
+    Fx(Vec<FxSlotChange>),
 }
 
 impl Overlay {
@@ -42,6 +43,7 @@ impl Overlay {
                 cmd: cmd @ (DeckCmd::SetEqGain { .. } | DeckCmd::SetTempo(_)),
             } => Edit::Deck(*deck, cmd.clone()),
             Command::App(AppCmd::Configure(change)) => Edit::Host(*change),
+            Command::App(AppCmd::Fx(changes)) => Edit::Fx(changes.clone()),
             Command::Deck { .. } | Command::LoadOntoDeck { .. } | Command::App(_) => return,
         };
         self.pending.push((seq, edit));
@@ -60,6 +62,11 @@ impl Edit {
             Self::Mix(cmd) => lay_mix(*cmd, drawn),
             Self::Deck(id, cmd) => lay_deck(*id, cmd, drawn),
             Self::Host(change) => drawn.host_settings.apply_change(*change),
+            Self::Fx(changes) => {
+                for cell in drawn.fx.resolve(changes).into_iter().flatten() {
+                    drawn.fx.apply(cell, None);
+                }
+            }
         }
     }
 }
@@ -110,8 +117,11 @@ mod tests {
     use std::{convert::Infallible, mem};
 
     use ::kithara::{
-        effects::Ceiling,
-        host::{HostSettingsChange, HostSettingsControl},
+        effects::{Ceiling, MasterFx},
+        host::{
+            FxParamChange, FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotEdit,
+            FxSlotParamSnapshot, HostSettingsChange, HostSettingsControl,
+        },
         platform::{sync::Arc, tokio::sync::mpsc},
         ui::render::ControlAction,
     };
@@ -121,7 +131,7 @@ mod tests {
     use super::Overlay;
     use crate::{
         engine::{AppCmd, Command, EngineSnapshot, mock},
-        gui::rig::Rig,
+        gui::{rig::Rig, test_fixture::master_rack},
     };
 
     fn ceiling(value: f32) -> HostSettingsChange {
@@ -254,6 +264,82 @@ mod tests {
         let settings = overlay.over(&Arc::new(published)).host_settings;
         assert_eq!(settings.limiter_enabled(), enabled);
         assert_eq!(f32::from(settings.limiter_ceiling()), drawn);
+    }
+
+    fn select(index: usize, choice: Option<MasterFx>) -> FxSlotChange {
+        FxSlotChange {
+            slot: FxSlotAddress::Master(index),
+            edit: FxSlotEdit::Select(choice),
+        }
+    }
+
+    fn switch(index: usize, on: bool) -> FxSlotChange {
+        FxSlotChange {
+            slot: FxSlotAddress::Master(index),
+            edit: FxSlotEdit::Switch(on),
+        }
+    }
+
+    /// What stands in the first and the second master slot: the processor, its
+    /// first knob and its switch.
+    fn standing(rack: &FxRackSnapshot) -> [(Option<MasterFx>, Vec<f64>); 2] {
+        [0, 1].map(|index| {
+            let slot = rack.slot(FxSlotAddress::Master(index)).expect("a slot");
+            (
+                slot.choice(),
+                slot.params().map(FxSlotParamSnapshot::value).collect(),
+            )
+        })
+    }
+
+    /// Batch 1 fills slot 1 with a turned DRIVE, switches it on and clears slot
+    /// 2. Batch 2 switches slot 2 on and batch 3 fills it with GLUE.
+    #[kithara::test]
+    #[case::the_mixed_batch_waits(&[1, 2, 3], (Some(MasterFx::Drive), &[0.75, 1.0]), (Some(MasterFx::Glue), &[1.0 / 3.0, 0.0]))]
+    #[case::the_mixed_batch_is_refused(&[2, 3], (Some(MasterFx::Sub), &[120.0, 0.0]), (Some(MasterFx::Glue), &[1.0 / 3.0, 1.0]))]
+    #[case::the_last_batch_waits(&[3], (Some(MasterFx::Sub), &[120.0, 0.0]), (Some(MasterFx::Glue), &[1.0 / 3.0, 0.0]))]
+    #[case::all_are_refused(&[], (Some(MasterFx::Sub), &[120.0, 0.0]), (Some(MasterFx::Tone), &[1.0, 1.0, 1.0, 0.0]))]
+    fn a_refused_slot_batch_leaves_whole_and_alone(
+        #[case] unsettled: &[u64],
+        #[case] first: (Option<MasterFx>, &[f64]),
+        #[case] second: (Option<MasterFx>, &[f64]),
+    ) {
+        let turn = FxSlotEdit::Control(
+            MasterFx::Drive,
+            FxParamChange {
+                index: 0,
+                value: 0.75,
+            },
+        );
+        let turned = FxSlotChange {
+            slot: FxSlotAddress::Master(0),
+            edit: turn,
+        };
+        let mut overlay = Overlay::default();
+        for (seq, batch) in (1..).zip([
+            vec![
+                select(0, Some(MasterFx::Drive)),
+                turned,
+                switch(0, true),
+                select(1, None),
+            ],
+            vec![switch(1, true)],
+            vec![select(1, Some(MasterFx::Glue))],
+        ]) {
+            overlay.record(seq, &Command::App(AppCmd::Fx(batch)));
+        }
+        let mut published = EngineSnapshot::unpublished();
+        published.fx = master_rack();
+        published.applied_seq = 3;
+        published.unsettled = unsettled.to_vec();
+
+        overlay.retire(&published);
+
+        let drawn = standing(&overlay.over(&Arc::new(published)).fx);
+        assert_eq!(
+            drawn,
+            [first, second].map(|(fx, params)| (fx, params.to_vec()))
+        );
     }
 
     #[kithara::test(native, tokio)]

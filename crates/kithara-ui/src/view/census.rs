@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     error::UiDocError,
     expand::{ControlSite, scoped_key},
+    geom::Rect,
     ids::SourceUri,
     interact::recognizers::Edge,
     module::{BindingRef, ControlNode, ViewSet},
@@ -61,6 +62,7 @@ pub struct PageStanding {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewWrites {
     by_path: BTreeMap<String, BTreeMap<Gesture, Target>>,
+    popovers: BTreeMap<String, BTreeSet<String>>,
     pages: BTreeMap<String, PageStanding>,
     named: BTreeSet<String>,
 }
@@ -71,6 +73,22 @@ impl ViewWrites {
             .values()
             .flat_map(BTreeMap::values)
             .any(|target| matches!(target, Target::Endpoint(declared) if declared.key == key))
+    }
+
+    /// Closes a popover when none of its modules fit after a resize.
+    pub fn dismiss_unplaced<'a, F>(&self, view: &mut ViewState, layout: F)
+    where
+        F: FnOnce(&ViewState) -> Vec<(&'a str, Rect)>,
+    {
+        if !self.popovers.keys().any(|state| view.flag(state)) {
+            return;
+        }
+        let placed = layout(view);
+        for (state, modules) in &self.popovers {
+            if view.flag(state) && !placed.iter().any(|(name, _)| modules.contains(*name)) {
+                view.set(state, ViewSet::Off);
+            }
+        }
     }
 
     #[must_use]
@@ -147,6 +165,7 @@ pub(crate) struct Census {
     origin: BTreeMap<String, (SourceUri, String)>,
     pages: BTreeMap<String, PageStanding>,
     writes: BTreeMap<String, BTreeMap<Gesture, Target>>,
+    popovers: BTreeMap<String, BTreeSet<String>>,
     read: BTreeSet<String>,
     named: Vec<Named>,
     knobs: BTreeMap<String, SourceUri>,
@@ -255,6 +274,7 @@ impl Census {
         Ok(ViewWrites {
             named,
             by_path: self.writes,
+            popovers: self.popovers,
             pages: self.pages,
         })
     }
@@ -294,6 +314,7 @@ impl Census {
     pub(crate) fn note_site(
         &mut self,
         site: ControlSite<'_>,
+        instance: &str,
         origin: &SourceUri,
         route: &str,
     ) -> Result<(), UiDocError> {
@@ -366,6 +387,10 @@ impl Census {
         if let (ControlNode::Popover { .. }, Some(BindingRef::View { id, .. })) =
             (site.control, site.read)
         {
+            self.popovers
+                .entry(id.0.clone())
+                .or_default()
+                .insert(instance.to_owned());
             self.bind(
                 site.path.to_owned(),
                 origin,

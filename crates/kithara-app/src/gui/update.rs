@@ -136,7 +136,7 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::WindowResized(size) => {
-            state.ui.cache.window.set_size(size);
+            state.ui.resize(size);
             Task::none()
         }
         Message::PointerMoved(pt) => {

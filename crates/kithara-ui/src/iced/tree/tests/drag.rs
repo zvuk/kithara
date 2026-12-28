@@ -651,3 +651,33 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
         })
     ));
 }
+
+#[kithara::test]
+fn presses_share_the_last_move_only_while_the_cursor_is_available() {
+    let widget = drag_root(Space::new().into(), builtin::skin());
+    let mut tree = Tree::new(widget.as_widget());
+    let root = tree.state.downcast_mut::<Root>();
+    let position = Point::new(10.0, 20.0);
+    let start = Cursor::Available(position);
+    let end = Cursor::Available(Point::new(10.0, 55.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    let up = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    assert_eq!(root.event_cursor(&moved, end), start);
+    assert_eq!(root.event_cursor(&down, start), start);
+    assert_eq!(root.event_cursor(&up, start), start);
+    assert_eq!(root.event_cursor(&down, end), start);
+    for cursor in [Cursor::Unavailable, Cursor::Levitating(position)] {
+        root.event_cursor(&moved, start);
+        assert_eq!(root.event_cursor(&down, cursor), cursor);
+        assert_eq!(root.event_cursor(&down, end), end);
+    }
+    for event in [
+        Event::Mouse(mouse::Event::CursorLeft),
+        Event::Window(window::Event::Unfocused),
+    ] {
+        root.event_cursor(&moved, start);
+        root.event_cursor(&event, start);
+        assert_eq!(root.event_cursor(&down, end), end);
+    }
+}

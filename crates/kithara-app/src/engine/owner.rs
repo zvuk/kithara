@@ -143,6 +143,10 @@ impl Engine {
             AppCmd::SetEqMode(mode) => self.set_eq_mode(mode, true),
             AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
             AppCmd::Configure(change) => self.configure(change, seq),
+            AppCmd::Fx(changes) => match self.session.host().fx(When::Next, changes.clone()) {
+                Ok(admitted) => self.unsettled.extend(admitted.map(|edit| (seq, edit))),
+                Err(error) => error!(?changes, %error, "FX slot edit refused"),
+            },
             AppCmd::StepTempo(steps) => {
                 const STEP_BPM: f64 = 0.1;
                 let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
@@ -299,6 +303,7 @@ impl Engine {
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             host_settings,
+            fx: h.fx_snapshot(),
             limiter_reduction: self.limiter_reduction,
             offline: self
                 .offline

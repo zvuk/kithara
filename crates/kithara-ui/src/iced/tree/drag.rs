@@ -53,6 +53,7 @@ pub(super) struct Root {
     origin: Point,
     pending: Vec<Published>,
     modifiers: Modifiers,
+    mouse: Option<Point>,
     text: RefCell<Option<TextContext>>,
 }
 
@@ -108,6 +109,28 @@ impl Root {
         for message in self.pending.drain(..) {
             shell.publish(message);
         }
+    }
+
+    /// Iced passes the last cursor of a batch to every event. A press has no
+    /// position of its own. Use the move that preceded it in event order.
+    fn event_cursor(&mut self, event: &Event, cursor: Cursor) -> Cursor {
+        match (event, cursor) {
+            (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {
+                self.mouse = Some(*position);
+                return Cursor::Available(*position);
+            }
+            (Event::Mouse(mouse::Event::ButtonPressed(_)), Cursor::Available(_)) => {
+                return self.mouse.map_or(cursor, Cursor::Available);
+            }
+            (Event::Mouse(mouse::Event::CursorLeft | mouse::Event::CursorEntered), _)
+            | (
+                Event::Window(iced::window::Event::Unfocused | iced::window::Event::Resized(_)),
+                _,
+            )
+            | (_, Cursor::Unavailable | Cursor::Levitating(_)) => self.mouse = None,
+            _ => {}
+        }
+        cursor
     }
 
     fn follow(
@@ -220,6 +243,9 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                     .operate(layout, renderer, operation);
             },
         );
+        if shell.is_event_captured() && matches!(event, Event::Mouse(_)) {
+            self.root.mouse = None;
+        }
     }
 
     delegate::delegate! {
@@ -446,6 +472,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             origin: Point::ORIGIN,
             pending: Vec::new(),
             modifiers: Modifiers::default(),
+            mouse: None,
             text: RefCell::new(None),
         })
     }
@@ -498,6 +525,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } else {
             (false, None)
         };
+        let cursor = root.event_cursor(event, cursor);
         let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
             shell.capture_event();
             return;

@@ -26,12 +26,17 @@ fn studio_capture_writes_both_hosts() {
     let Some(dir) = env::var_os("KITHARA_STUDIO_CAPTURE").map(PathBuf::from) else {
         return;
     };
-    capture(&dir).unwrap_or_else(|error| panic!("studio capture failed: {error}"));
+    capture(&dir, "ov")
+        .and_then(|()| capture(&dir.join("master"), "master"))
+        .unwrap_or_else(|error| panic!("studio capture failed: {error}"));
 }
 
-fn capture(dir: &Path) -> Result<(), String> {
+fn capture(dir: &Path, front: &'static str) -> Result<(), String> {
     let geometry = studio();
-    let film = Film::stills(vec![Page(DeckLayout::Single), Page(DeckLayout::Dual)]);
+    let pages = [DeckLayout::Single, DeckLayout::Dual]
+        .into_iter()
+        .map(|layout| Page { layout, front });
+    let film = Film::stills(pages.collect());
 
     let mut immediate = Immediate::new(geometry)?;
     let iced_dir = dir.join("iced");

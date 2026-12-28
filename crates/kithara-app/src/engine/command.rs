@@ -1,7 +1,7 @@
 use kithara::{
     assets::OfflinePinKey,
     effects::GainDb,
-    host::{DeckId, HostSettingsChange},
+    host::{DeckId, FxSlotChange, HostSettingsChange},
     play::{CrossfadeLength, PitchStep},
     queue::TrackId,
 };
@@ -84,6 +84,8 @@ pub enum AppCmd {
     SetEqMode(EqMode),
     ResetEqMode(EqMode),
     Configure(HostSettingsChange),
+    /// Edits of session FX slots the Host takes whole or not at all.
+    Fx(Vec<FxSlotChange>),
     StepTempo(f32),
     BroadcastToggle,
     SetBroadcastBindMode(crate::broadcast::BroadcastBindMode),

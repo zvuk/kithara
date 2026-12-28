@@ -4,7 +4,7 @@ use kithara::{
     abr::AbrMode,
     analysis::MusicalKey,
     effects::GainDb,
-    host::{DeckId, HostSettings, OutputDeviceSnapshot},
+    host::{DeckId, FxRackSnapshot, HostSettings, OutputDeviceSnapshot},
     platform::sync::Arc,
     play::{
         EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SignalPathSnapshot,
@@ -42,6 +42,7 @@ pub struct EngineSnapshot {
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,
     pub(crate) host_settings: HostSettings,
+    pub(crate) fx: FxRackSnapshot,
     /// The deepest limiter reduction of the last tick, in positive decibels.
     pub(crate) limiter_reduction: f32,
     pub(crate) decks: Vec<DeckSnapshot>,
@@ -73,6 +74,7 @@ impl EngineSnapshot {
             eq_mode: EqMode::default(),
             mix: MixState::default(),
             host_settings: HostSettings::default(),
+            fx: FxRackSnapshot::default(),
             limiter_reduction: 0.0,
             decks: Vec::new(),
             track_facts: Arc::new(BTreeMap::new()),
