@@ -1,39 +1,42 @@
 use iced::{
     Alignment, Element, Length, Size,
+    mouse::Interaction,
+    widget,
     widget::{Space, Stack, container},
 };
 
 use super::{
     control::{Placed, render_control},
-    geometry::{Rendered, apply_box, apply_size, bordered, filled, padding},
+    geometry::{HostedLayout, Rendered, apply_box, apply_size, bordered, filled, hinted, padding},
     host,
     measure::{Flex, Measured},
 };
 use crate::{
+    atoms::picture::illustrated::Illustrated,
     draw::Transform,
     engine::Presses,
-    expand::{Binding, ControlSpec, ExpandedNode, SurfaceSpec, header_path},
+    expand::{Binding, ControlSpec, ExpandedNode, header_path},
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
+        controls::{Gesture, Paint},
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
         layer::window_layers,
         placed::placed,
-        tree::Widget,
     },
     ids::InternId,
     layout::Axis,
     module::{MeasureAxis, TextAlign},
     render::{
-        ControlAction, InputOwner, Published, Skin,
+        ArtFrame, ControlAction, InputOwner, Published, Reads, Skin,
         document::{
-            Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
+            About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::SizeSpec,
+    size::{Dim, SizeSpec},
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -60,21 +63,33 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Self::Output {
         apply_box(
+            self.ctx.ui.resolve(path),
             render_control(
                 path,
                 spec,
                 read,
                 self.ctx,
                 self.skin,
-                Placed { owner, transform },
+                Placed {
+                    owner,
+                    transform,
+                    stretch: size.is_some_and(|size| !matches!(size.w, Dim::Shrink)),
+                },
             ),
             size.map(|size| declared_box(spec, Some(size), self.skin)),
         )
     }
 
+    fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        match about.hint() {
+            Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
+            None => output,
+        }
+    }
+
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output {
         let size = content_size(group.size());
-        let flex = match group.axis() {
+        let mut flex = match group.axis() {
             Axis::Horizontal => Flex::row(children)
                 .spacing(group.gap())
                 .align(column_alignment(group.alignment()))
@@ -88,33 +103,62 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         .measure(group.measure())
         .padding(padding(group.padding_x(), group.padding_y()));
         let lit = group.lit().filter(|lit| self.ctx.flag(Some(lit.flag())));
-        let element = wheeled(
-            bordered(
-                filled(
-                    container(flex).width(size.0).height(size.1),
-                    lit.map_or_else(|| group.background(), |lit| lit.background()),
-                    group.background_alpha(),
-                    group.round(),
-                    self.skin,
-                ),
-                group.frame(),
-                (
-                    lit.map_or_else(|| group.frame_color(), |lit| lit.frame_color()),
-                    group.frame_width(),
-                ),
-                size,
+        if let Some(surface) = group.surface() {
+            flex = flex.height(size.1);
+            flex.wheel = Some(WheelSurface {
+                path: self.ctx.ui.route(surface.path).to_owned(),
+                entry: surface
+                    .entry
+                    .as_ref()
+                    .map(|e| (entry_value(self.ctx, e), self.skin)),
+            });
+        }
+        let element = bordered(
+            filled(
+                container(flex).width(size.0).height(size.1),
+                lit.map_or_else(|| group.background(), |lit| lit.background()),
+                group.background_alpha(),
+                group.round(),
                 self.skin,
             ),
-            group.surface(),
+            group.frame(),
+            (
+                lit.map_or_else(|| group.frame_color(), |lit| lit.frame_color()),
+                group.frame_width(),
+            ),
             size,
-            self.ctx,
             self.skin,
         );
-        apply_size(Rendered::leading(element), group.size())
+        let surface = if group.surface().is_some() {
+            let bounds = Space::new().width(Length::Fill).height(Length::Fill);
+            Stack::from_vec(vec![element, bounds.into()])
+                .width(size.0)
+                .height(size.1)
+                .into()
+        } else {
+            element
+        };
+        apply_size(Rendered::leading(surface), group.size())
     }
 
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
         host::host(child, node, self.ctx, self.skin)
+    }
+
+    fn illustrated(
+        &mut self,
+        path: InternId,
+        frame: ArtFrame,
+        spec: Option<&ControlSpec>,
+        size: Option<SizeSpec>,
+        transform: Transform,
+    ) -> Option<Self::Output> {
+        let route = self.ctx.ui.route(path);
+        let skin = self.skin.at(self.ctx.ui.resolve(path));
+        let painter = Illustrated::new(skin, spec, size);
+        let (grip, event) = Illustrated::input(&frame);
+        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
+        Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
     }
 
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {
@@ -139,7 +183,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             content,
             modal.is_open(),
             crate::hosts::event::control_event(
-                self.ctx.ui.resolve(modal.path()),
+                self.ctx.ui.route(modal.path()),
                 ControlAction::Activate,
             ),
             self.skin,
@@ -199,7 +243,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
 
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         placed(
-            self.ctx.ui.resolve(placement.path).to_owned(),
+            self.ctx.ui.route(placement.path).to_owned(),
             placement.at,
             placement.write.is_some(),
             placement.snap,
@@ -227,7 +271,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 align: popover.align(),
             },
             crate::hosts::event::control_event(
-                self.ctx.ui.resolve(popover.path()),
+                self.ctx.ui.route(popover.path()),
                 ControlAction::Activate,
             ),
             self.skin,
@@ -245,9 +289,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let element = if owner == InputOwner::Engine {
-            child
+            widget::mouse_area(child)
+                .interaction(Interaction::Pointer)
+                .into()
         } else {
-            host::pressable(child, self.ctx.ui.resolve(path), presses)
+            let layout = HostedLayout::pressable(self.ctx.ui.route(path), presses);
+            host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)
     }
@@ -269,8 +316,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let (width, height) = content_size(size);
-        let skin = self.skin.at(self.ctx.ui.resolve(id));
-        Viewport::new(child, width, height, skin).into()
+        let path = self.ctx.ui.resolve(id);
+        Viewport::new(child, width, height, self.skin.at(path))
+            .bind(path, self.ctx.scroll(path))
+            .into()
     }
 
     fn slot(
@@ -352,13 +401,20 @@ fn stage<'a>(
         .map(|child| child.output);
     let size = match (size, bare) {
         (Some(size), _) => size,
-        (None, false) => return Stack::with_children(children).into(),
+        (None, false) => {
+            let layers: Vec<_> = children.collect();
+            let hint = layers[0].as_widget().size_hint();
+            return Stack::from_vec(layers)
+                .width(hint.width)
+                .height(hint.height)
+                .into();
+        }
         (None, true) => SizeSpec::FILL,
     };
     let mut layers: Vec<Element<'a, Published>> = Vec::with_capacity(count + 1);
     layers.push(Element::from(Space::new()));
     layers.extend(children);
-    Stack::with_children(layers)
+    Stack::from_vec(layers)
         .width(Length::from(solve::over(size.w, solve::Length::Shrink)))
         .height(Length::from(solve::over(size.h, solve::Length::Shrink)))
         .into()
@@ -371,32 +427,6 @@ fn content_size(size: Option<SizeSpec>) -> (Length, Length) {
             Length::from(solve::over(size.h, solve::Length::Fill)),
         )
     })
-}
-
-fn wheeled<'a>(
-    element: Element<'a, Published>,
-    surface: Option<&SurfaceSpec>,
-    size: (Length, Length),
-    ctx: Ctx<'a, '_>,
-    skin: &'a Skin,
-) -> Element<'a, Published> {
-    let Some(surface) = surface else {
-        return element;
-    };
-    let wheel = WheelSurface::builder()
-        .path(ctx.ui.resolve(surface.path))
-        .maybe_entry(
-            surface
-                .entry
-                .as_ref()
-                .map(|entry| (entry_value(ctx, entry), skin)),
-        )
-        .build()
-        .view();
-    Stack::with_children([element, wheel])
-        .width(size.0)
-        .height(size.1)
-        .into()
 }
 
 const fn column_alignment(align: TextAlign) -> Alignment {

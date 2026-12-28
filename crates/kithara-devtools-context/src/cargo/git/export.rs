@@ -43,7 +43,7 @@ impl GitHome {
             let mut revisions = BTreeSet::new();
             for checkout in directories(&group)? {
                 let output = require_git(execute(
-                    git().arg("-C").arg(&checkout).args(["rev-parse", "HEAD"]),
+                    git()?.arg("-C").arg(&checkout).args(["rev-parse", "HEAD"]),
                 )?)?;
                 let revision = String::from_utf8(output.stdout)?;
                 let revision = revision.trim().to_owned();
@@ -70,7 +70,7 @@ where
 {
     for section in local_remote_sections(repository, execute)? {
         require_git(execute(
-            git()
+            git()?
                 .arg("-C")
                 .arg(repository)
                 .args(["config", "--local", "--remove-section"])
@@ -80,7 +80,7 @@ where
     let head = revisions
         .first()
         .context("Git source has no locked revisions")?;
-    require_git(execute(git().arg("-C").arg(repository).args([
+    require_git(execute(git()?.arg("-C").arg(repository).args([
         "update-ref",
         "--no-deref",
         "HEAD",
@@ -89,7 +89,7 @@ where
     let mut locked = BTreeSet::new();
     for revision in revisions {
         let name = format!("refs/commit/{revision}");
-        require_git(execute(git().arg("-C").arg(repository).args([
+        require_git(execute(git()?.arg("-C").arg(repository).args([
             "update-ref",
             "--no-deref",
             &name,
@@ -98,14 +98,14 @@ where
         locked.insert(name);
     }
     let output = require_git(execute(
-        git()
+        git()?
             .arg("-C")
             .arg(repository)
             .args(["for-each-ref", "--format=%(refname)"]),
     )?)?;
     for name in String::from_utf8(output.stdout)?.lines() {
         if !locked.contains(name) {
-            require_git(execute(git().arg("-C").arg(repository).args([
+            require_git(execute(git()?.arg("-C").arg(repository).args([
                 "update-ref",
                 "--no-deref",
                 "-d",
@@ -113,7 +113,7 @@ where
             ]))?)?;
         }
     }
-    let output = require_git(execute(git().arg("-C").arg(repository).args([
+    let output = require_git(execute(git()?.arg("-C").arg(repository).args([
         "rev-parse",
         "--git-path",
         "objects/info/alternates",
@@ -130,7 +130,10 @@ where
         );
     }
     require_git(execute(
-        git().arg("-C").arg(repository).args(["repack", "-a", "-d"]),
+        git()?
+            .arg("-C")
+            .arg(repository)
+            .args(["repack", "-a", "-d"]),
     )?)?;
     if alternates.try_exists()? {
         fs::remove_file(alternates).context("detach private Git object references")?;
@@ -142,7 +145,7 @@ fn local_remote_sections<F>(repository: &Path, execute: &mut F) -> Result<BTreeS
 where
     F: FnMut(&mut Command) -> Result<Output>,
 {
-    let output = execute(git().arg("-C").arg(repository).args([
+    let output = execute(git()?.arg("-C").arg(repository).args([
         "config",
         "--local",
         "--name-only",

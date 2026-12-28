@@ -1,11 +1,11 @@
 use iced::{
-    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme,
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Shell, Widget as IcedWidget,
         layout::{Layout, Limits, Node},
         mouse,
         mouse::Interaction,
-        renderer,
+        overlay, renderer,
         widget::{
             Tree,
             tree::{State, Tag},
@@ -134,6 +134,24 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
             cursor,
             viewport,
             renderer,
+        )
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        overlay::from_children(
+            std::slice::from_mut(&mut self.child),
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
         )
     }
 

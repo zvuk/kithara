@@ -28,3 +28,9 @@ mod source_overlay;
 mod swatch;
 mod text;
 mod validate;
+
+#[cfg(feature = "render")]
+mod art_controls;
+#[cfg(feature = "render")]
+mod control_art;
+mod viewport;

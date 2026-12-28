@@ -14,6 +14,7 @@ mod consts {
             "gallery.label.knobs",
             ReadValue::Text("KNOB · 26 / 28 / 34 / 38"),
         ),
+        ("gallery.label.rail", ReadValue::Text("LEFT RAIL TABS")),
         (
             "gallery.label.meters",
             ReadValue::Text("VU · STEREO / VERTICAL"),
@@ -67,7 +68,9 @@ pub(super) fn insert(registry: &mut MapEndpoints) {
     }
 }
 
-pub(super) fn read(id: &str) -> Option<ReadValue<'static>> {
+/// Returns the fixed value of a constant gallery endpoint.
+#[must_use]
+pub fn read(id: &str) -> Option<ReadValue<'static>> {
     consts::READS
         .iter()
         .find(|(key, _)| *key == id)

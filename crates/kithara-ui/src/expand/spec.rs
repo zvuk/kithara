@@ -1,5 +1,5 @@
 use super::{
-    Binding, ColorSpec, ControlSpec, CrossfaderSide,
+    Binding, ColorSpec, ControlSpec, CrossfaderSide, HintSpec,
     binding_subst::{
         intern_binding, intern_optional_binding, intern_optional_text, intern_text, intern_texts,
         resolve_text_key,
@@ -11,8 +11,8 @@ use crate::{
     error::UiDocError,
     ids::{InternId, Interner, SourceUri},
     module::{
-        BindingRef, ColorSource, ControlNode, CrossfaderSide as DeclaredSide, TableColumn,
-        TableFrame,
+        BindingRef, ColorSource, ControlNode, CrossfaderSide as DeclaredSide, HintSource,
+        TableColumn, TableFrame,
     },
     shader::{self, ShaderUniform},
     validate,
@@ -105,6 +105,19 @@ pub(super) fn control_spec(
             label: req_label!(context, machine, label, path),
         }),
         ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
+        ControlNode::Knob {
+            label,
+            style,
+            origin,
+            ..
+        } => Ok(ControlSpec::Knob {
+            label: optional_text(context, machine, label.as_deref(), path)?,
+            style: *style,
+            origin: *origin,
+            resets: extra.writes.reset.is_some(),
+            disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+            hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+        }),
         ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
         _ => return caption_spec(context, control, path, machine),
     };
@@ -198,6 +211,7 @@ fn text_spec(
         label,
         align,
         active_color,
+        hide_when_active,
         font,
         weight,
         ..
@@ -211,11 +225,30 @@ fn text_spec(
         label: optional_text(context, machine, label.as_deref(), path)?,
         color: intern_optional_color(machine.interner, extra.color.as_ref(), &context.origin)?,
         active_color: *active_color,
+        hide_when_active: *hide_when_active,
         active: optional_binding(context, machine, extra.active.as_ref())?,
         align: *align,
         font: context.optional_param(font.as_ref(), path)?,
         weight: context.optional_param(weight.as_ref(), path)?,
+        hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
     })
+}
+
+pub(in crate::expand) fn intern_hint(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    hint: Option<&HintSource>,
+    path: &str,
+) -> Result<Option<HintSpec>, UiDocError> {
+    hint.map(|hint| match hint {
+        HintSource::Text(text) => {
+            intern_text(context, machine.interner, text, path, &context.origin).map(HintSpec::Text)
+        }
+        HintSource::Read(read) => {
+            intern_binding(machine.interner, read, &context.origin).map(HintSpec::Read)
+        }
+    })
+    .transpose()
 }
 
 fn crossfader_spec(
@@ -285,8 +318,9 @@ fn caption_spec(
             icon: context.param(icon, path)?,
             style: *style,
         },
-        ControlNode::TabLarge { label, .. } => ControlSpec::TabLarge {
+        ControlNode::TabLarge { label, side, .. } => ControlSpec::TabLarge {
             label: req_label!(context, machine, label, path),
+            side: *side,
         },
         ControlNode::Button {
             label,
@@ -327,10 +361,6 @@ fn caption_spec(
         },
         ControlNode::Chip { label, style, .. } => ControlSpec::Chip {
             label: req_label!(context, machine, label, path),
-            style: *style,
-        },
-        ControlNode::Knob { label, style, .. } => ControlSpec::Knob {
-            label: opt_label!(context, machine, label.as_deref(), path),
             style: *style,
         },
         _ => return Ok(fixed_control_spec(control)),

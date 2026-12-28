@@ -35,6 +35,8 @@ pub struct AnalysisParams {
     band_edges_hz: [f64; 3],
     #[config(builder(default = consts::BAND_LAYOUT))]
     layout: BandLayout,
+    #[config(builder(default = false))]
+    spectrogram: bool,
 }
 
 impl AnalysisParams {
