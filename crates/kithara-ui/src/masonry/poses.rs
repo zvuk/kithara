@@ -7,7 +7,7 @@ use crate::{
     expand::{Binding, ControlSpec, ExpandedNode},
     ids::InternId,
     layout::Axis,
-    module::MeasureAxis,
+    module::{HitRegion, MeasureAxis},
     render::{
         InputOwner,
         document::{
@@ -56,6 +56,19 @@ impl Host for &mut Poses {
     }
 
     fn group(&mut self, _group: Group<'_>, _children: Vec<GroupMount<Self::Output>>) {}
+
+    fn hit_region(
+        &mut self,
+        (): (),
+        path: InternId,
+        transform: Transform,
+        region: Option<&HitRegion>,
+        _decorative: bool,
+    ) {
+        if region.is_some() {
+            self.placed.insert(path, transform);
+        }
+    }
 
     fn hosted(&mut self, _node: &ExpandedNode, _child: Self::Output) {}
 

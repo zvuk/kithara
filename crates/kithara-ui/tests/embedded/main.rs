@@ -5,7 +5,7 @@
 mod custom_frames;
 mod custom_route;
 mod external_image;
-
+mod viewport;
 use std::sync::LazyLock;
 
 use kithara_platform::time::Duration;

@@ -3,7 +3,7 @@ use masonry::{
     app::{RenderRootOptions, RenderRootSignal, WindowSizePolicy},
     core::{CursorIcon, Handled, PointerEvent, TextEvent, WidgetId, WindowEvent},
     dpi::PhysicalSize,
-    kurbo::Affine,
+    kurbo::{Affine, Point},
     theme::default_property_set,
     vello::Scene,
 };
@@ -11,18 +11,18 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     frame::Frame,
+    hint::{hint_pill, paint_hint},
     neutral::{App, Config, RunError},
     pointer::Pointers,
 };
 use crate::{
-    backends::VelloBackend,
     compile::{CompiledUi, compile},
-    consts,
-    draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay},
+    draw::{PoolStats, Pt, Rect, Rgba},
     error::UiDocError,
     ids::SourceUri,
     interact::{Input, PointerInput, masonry::masonry_text_event},
-    masonry::retained::{MasonryHost, MasonryRoot, MasonryState},
+    layout::{GeometryError, Insets},
+    masonry::retained::{MasonryHost, MasonryRoot, MasonryState, mount::local_point},
     module::ViewSet,
     render::{
         OsFileEvent, Published, Reads, Skin, UiEvent, WindowCommand,
@@ -30,7 +30,6 @@ use crate::{
         document::{self, Clock, Ctx},
         geometry::{LayoutGeometry, PlacedArea},
     },
-    shaping::TextContext,
     source::UiConfig,
     view::{Screens, ViewState},
 };
@@ -74,11 +73,10 @@ where
         size: (u32, u32),
         scale: f64,
     ) -> Result<Self, RunError> {
+        GeometryError::scale(scale)?;
         let size = PhysicalSize::new(size.0, size.1);
-        app.resized(
-            logical_viewport(size, scale).w,
-            logical_viewport(size, scale).h,
-        );
+        let viewport = logical_viewport(size, scale);
+        app.resized(viewport.w, viewport.h);
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
         doc.custom_kinds = config
@@ -126,6 +124,13 @@ where
         skin.rgba(skin.layout.page_background)
     }
 
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
+    }
+
     /// Current allocation-reuse counters for this mounted document.
     #[must_use]
     pub fn draw_pool_stats(&self) -> PoolStats {
@@ -137,8 +142,12 @@ where
     /// A missing pointer, or a point over ordinary content, names nothing.
     #[must_use]
     pub fn drop_zone_at(&self, at: Option<Pt>) -> Option<String> {
-        let pt = at?;
-        let viewport = logical_viewport(self.size, self.scale);
+        let mut pt = at?;
+        let mut viewport = logical_viewport(self.size, self.scale);
+        if let Some(design) = self.root.design() {
+            pt = design.fit?.local(pt)?;
+            (viewport.w, viewport.h) = design.viewport.design_size;
+        }
         let compiled = self.screens.shown();
         self.app.reads(|reads| {
             let ctx = Ctx::new(
@@ -172,6 +181,12 @@ where
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
+        if self.root.suspended() {
+            return Handled::No;
+        }
+        if self.root.take_pointer_reset() {
+            self.pointers = Pointers::default();
+        }
         let handled = match input {
             Input::Pointer(pointer) => self
                 .pointers
@@ -187,6 +202,15 @@ where
         };
         self.settle();
         handled
+    }
+
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -248,34 +272,27 @@ where
 
     /// Tells the UI how big its rectangle is now, in physical pixels.
     pub fn resize(&mut self, size: (u32, u32), scale: f64) {
-        let scale_changed = self.scale != scale;
-        self.size = PhysicalSize::new(size.0, size.1);
-        self.scale = scale;
-        let viewport = logical_viewport(self.size, self.scale);
-        self.app.resized(viewport.w, viewport.h);
-        if scale_changed
-            && let Err(error) = self
-                .root
-                .handle_window_event(WindowEvent::Rescale(self.scale))
-        {
-            tracing::error!(%error, "masonry rescale");
+        if let Err(error) = self.try_resize(size, scale) {
+            tracing::error!(%error,"surface resize");
         }
-        if let Err(error) = self
-            .root
-            .handle_window_event(WindowEvent::Resize(self.size))
-        {
-            tracing::error!(%error, "masonry resize");
-        }
-        self.refresh();
     }
 
-    /// Draws the current document through the same single paint path as
-    /// [`Self::render`] and returns only its Vello scene.
+    /// Draws the current document into a Vello scene.
     ///
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.
     pub fn scene(&mut self) -> Result<Scene, RunError> {
         self.render().map(Into::into)
+    }
+
+    /// Applies logical safe-area and keyboard insets to the design.
+    ///
+    /// # Errors
+    /// Reports invalid geometry or a failed host update.
+    pub fn set_insets(&mut self, safe_area: Insets, keyboard: Insets) -> Result<(), RunError> {
+        self.root.set_insets(safe_area, keyboard)?;
+        self.settle();
+        Ok(())
     }
 
     /// Takes what the document asked its window to do since the last call. A
@@ -284,30 +301,28 @@ where
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
     }
-}
-
-impl<Application: App> Ui<'_, Application> {
-    /// Tells the document that its window lost the focus.
-    pub fn blur(&mut self) {
-        self.text(TextEvent::WindowFocusChange(false));
-        self.lose_pointer();
-        self.settle();
-    }
-
-    /// Ends the gesture under way, because its pointer can lift where the
-    /// document cannot see.
-    fn lose_pointer(&mut self) {
-        let lost = PointerInput::cancel_every();
-        if let Some(event) = self.pointers.event(lost, self.scale) {
-            self.pointer_input(event);
-        }
-    }
 
     fn text(&mut self, event: TextEvent) -> Handled {
         self.root.handle_text_event(event).unwrap_or_else(|error| {
             tracing::error!(%error, "masonry text");
             Handled::Yes
         })
+    }
+
+    /// Replaces physical surface bounds and pixel scale.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry before it reaches layout.
+    pub fn try_resize(&mut self, size: (u32, u32), scale: f64) -> Result<(), RunError> {
+        let size = PhysicalSize::new(size.0, size.1);
+        self.root.resize(size, scale)?;
+        self.size = size;
+        self.scale = scale;
+        let viewport = logical_viewport(size, scale);
+        self.app.resized(viewport.w, viewport.h);
+        self.settle();
+        self.refresh();
+        Ok(())
     }
 
     delegate::delegate! {
@@ -363,6 +378,70 @@ where
         self.root.ink_of(self.visible_widget_id(path)?)
     }
 
+    /// The solved geometry of the mounted document: the viewport this host was
+    /// given, and the split and module rectangles its layout stands in.
+    ///
+    /// The host mounts every split and module the document walk names. It
+    /// records the widgets they became. This reads those widgets' placed boxes
+    /// back out of the tree. That is the same answer [`Self::rect_of`] gives a
+    /// named control. A node the room never reached is stashed and is not part
+    /// of this source layout, so it is left out. [`crate::render::LayoutPreview`]
+    /// draws what this answers.
+    pub fn layout_geometry(&self) -> LayoutGeometry {
+        let viewport = match self.root.design() {
+            None => logical_viewport(self.size, self.scale),
+            Some(design) => {
+                let Some(fit) = design.fit else {
+                    return LayoutGeometry::new(
+                        Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 0.0,
+                            h: 0.0,
+                        },
+                        Vec::new(),
+                    );
+                };
+                fit.bounds()
+            }
+        };
+        let areas = self
+            .state
+            .placed()
+            .into_iter()
+            .filter_map(|(kind, id)| {
+                let widget = self.root.root().get_widget(id)?;
+                let ctx = widget.ctx();
+                let bounds = ctx
+                    .window_transform()
+                    .transform_rect_bbox(ctx.size().to_rect());
+                (!widget.ctx().is_stashed()).then(|| {
+                    PlacedArea::new(
+                        kind,
+                        Rect {
+                            x: bounds.x0.as_(),
+                            y: bounds.y0.as_(),
+                            w: (bounds.x1 - bounds.x0).as_(),
+                            h: (bounds.y1 - bounds.y0).as_(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        LayoutGeometry::new(viewport, areas)
+    }
+
+    /// Maps a logical window point to the displayed control's local space.
+    #[must_use]
+    pub fn local_point(&self, path: &str, at: Pt) -> Option<Pt> {
+        let widget = self.root.root().get_widget(self.visible_widget_id(path)?)?;
+        let ctx = widget.ctx();
+        if ctx.is_stashed() {
+            return None;
+        }
+        local_point(ctx.window_transform(), Point::new(at.x.into(), at.y.into()))
+    }
+
     /// Resolves one control's document path to the rect its layout gave it, in
     /// the same logical units [`Self::input`] takes a point in.
     ///
@@ -392,50 +471,6 @@ where
             ..corner
         })
     }
-}
-
-impl<Application: App> Ui<'_, Application> {
-    /// The solved geometry of the mounted document: the viewport this host was
-    /// given, and the split and module rectangles its layout stands in.
-    ///
-    /// The host mounts every split and module the document walk names. It
-    /// records the widgets they became. This reads those widgets' placed boxes
-    /// back out of the tree. That is the same answer [`Self::rect_of`] gives a
-    /// named control. A node the room never reached is stashed and is not part
-    /// of this source layout, so it is left out. [`crate::render::LayoutPreview`]
-    /// draws what this answers.
-    pub fn layout_geometry(&self) -> LayoutGeometry {
-        let width: f32 = self.size.width.as_();
-        let height: f32 = self.size.height.as_();
-        let scale: f32 = self.scale.as_();
-        let viewport = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: width / scale,
-            h: height / scale,
-        };
-        let areas = self
-            .state
-            .placed()
-            .into_iter()
-            .filter_map(|(kind, id)| {
-                let widget = self.root.root().get_widget(id)?;
-                let bounds = widget.ctx().bounding_rect();
-                (!widget.ctx().is_stashed()).then(|| {
-                    PlacedArea::new(
-                        kind,
-                        Rect {
-                            x: bounds.x0.as_(),
-                            y: bounds.y0.as_(),
-                            w: (bounds.x1 - bounds.x0).as_(),
-                            h: (bounds.y1 - bounds.y0).as_(),
-                        },
-                    )
-                })
-            })
-            .collect();
-        LayoutGeometry::new(viewport, areas)
-    }
 
     fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
         self.state
@@ -452,15 +487,14 @@ impl<Application: App> Ui<'_, Application> {
     }
 }
 
-impl<Application> Ui<'_, Application>
+impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
     fn mount_shown(&mut self) -> Result<(), RunError> {
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
-        let held = self.root.modifiers();
-        self.root = mount(
+        let next = mount(
             &self.app,
             &self.config,
             &self.state,
@@ -469,11 +503,11 @@ where
             self.clock,
             &self.view,
         )?;
-        self.root.tell_modifiers(held);
+        self.root.replace_with(next)?;
         self.root
             .handle_window_event(WindowEvent::Resize(self.size))
             .map(|_| ())
-            .map_err(|error| RunError::Host(error.to_string()))
+            .map_err(RunError::from)
     }
 
     fn refresh(&mut self) {
@@ -541,6 +575,9 @@ where
     /// looks for one, not only the call after an action.
     fn settle(&mut self) {
         self.settle_actions();
+        if self.root.take_pointer_reset() {
+            self.pointers = Pointers::default();
+        }
         self.app.turned(&self.view);
     }
 
@@ -668,6 +705,12 @@ fn frame_ctx<'a, 'r>(
     clock: Clock,
     viewport: Rect,
 ) -> Ctx<'a, 'r> {
+    let viewport = ui.viewport.map_or(viewport, |design| Rect {
+        x: 0.0,
+        y: 0.0,
+        w: design.design_size.0,
+        h: design.design_size.1,
+    });
     let ctx = Ctx::new(ui, reads, view, skin.document(), clock).with_viewport(Some(viewport));
     config.kinds.map_or(ctx, |kinds| ctx.with_kinds(kinds))
 }
@@ -693,54 +736,7 @@ where
     });
     MasonryRoot::new(node, options)
         .map(|root| root.with_animates(ui.animates))
-        .map_err(|error| RunError::Host(error.to_string()))
-}
-
-fn hint_pill(skin: &Skin, label: &str, anchor: Rect, viewport: Rect) -> Rect {
-    let mut text = TextContext::from(skin.text_resources.as_ref());
-    let cased = skin.nav.text.cased(label);
-    let run = text.shape(&cased, skin.nav.text, None);
-    let w = (run.width() + consts::HINT_PAD_X * 2.0).ceil();
-    let h = (run.height() + consts::HINT_PAD_Y * 2.0).ceil();
-    let max_x = (viewport.w - w).max(0.0);
-    let max_y = (viewport.h - h).max(0.0);
-    let x = (anchor.x + anchor.w + consts::HINT_GAP)
-        .clamp(0.0, max_x)
-        .round();
-    let y = (anchor.y + (anchor.h - h) / 2.0).clamp(0.0, max_y).round();
-    Rect { x, y, w, h }
-}
-
-fn paint_hint(scene: &mut Scene, skin: &Skin, label: &str, pill: Rect) {
-    let mut text = TextContext::from(skin.text_resources.as_ref());
-    let cased = skin.nav.text.cased(label);
-    let run = text.shape(&cased, skin.nav.text, None);
-    let pop = skin.pop;
-    let border_width = pop.frame.border_width;
-    let inset = border_width / 2.0;
-    let mut list = DrawListBuilder::default();
-    list.fill_rounded_rect(pill, pop.frame.radius, skin.rgba(pop.background));
-    list.stroke_rounded_rect(
-        Rect {
-            x: pill.x + inset,
-            y: pill.y + inset,
-            w: (pill.w - border_width).max(0.0),
-            h: (pill.h - border_width).max(0.0),
-        },
-        pop.frame.radius,
-        skin.rgba(pop.frame.border),
-        border_width,
-    );
-    list.text(
-        &run,
-        &cased,
-        Transform::translate(Pt {
-            x: pill.x + consts::HINT_PAD_X,
-            y: pill.y + (pill.h - run.height()) / 2.0,
-        }),
-        skin.rgba(skin.nav.text.color),
-    );
-    replay(&list.finish(), &mut VelloBackend::new(scene));
+        .map_err(RunError::from)
 }
 
 fn logical_viewport(size: PhysicalSize<u32>, scale: f64) -> Rect {

@@ -532,6 +532,9 @@ where
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
         ExpandedNode::Object {
+            path,
+            hit_region,
+            decorative,
             pose,
             to,
             phase,
@@ -544,7 +547,9 @@ where
                 phase: phase.as_ref(),
                 motion: motion.as_ref(),
             };
-            mount_object(track, child, address, branch, ctx, host)
+            let (output, transform) = mount_object(track, child, address, branch, ctx, host);
+            let region = hit_region.as_deref();
+            host.hit_region(output, *path, transform, region, *decorative)
         }
         ExpandedNode::Control {
             path, spec, read, ..
@@ -735,10 +740,7 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
     }
 }
 
-/// Composes an object's pose onto whatever its subtree draws.
-///
-/// The object mounts no node of its own. Its child passes straight to
-/// the host with a paint-only offset.
+/// The child and this object's hit region share the same composed pose.
 fn mount_object<H>(
     track: Track<'_>,
     child: &ExpandedNode,
@@ -746,21 +748,22 @@ fn mount_object<H>(
     branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
-) -> H::Output
+) -> (H::Output, Transform)
 where
     H: Host,
 {
-    let here = track.resolve(ctx);
-    expanded(
+    let transform = track.resolve(ctx).matrix().then(branch.transform);
+    let output = expanded(
         child,
         &address.child(0),
         Branch {
-            transform: here.matrix().then(branch.transform),
+            transform,
             ..branch
         },
         ctx,
         host,
-    )
+    );
+    (output, transform)
 }
 
 /// Where every placement of one stage stands this frame.

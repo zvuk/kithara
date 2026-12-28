@@ -3,6 +3,8 @@ use thiserror::Error;
 
 use crate::{
     error::UiDocError,
+    layout::GeometryError,
+    masonry::retained::MasonryRootError,
     registry::EndpointRegistry,
     render::{Reads, Skin, UiEvent, custom::CustomKinds},
     source::{SourceResolver, UiConfig},
@@ -100,10 +102,21 @@ pub struct Config<'a> {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RunError {
+    #[error(transparent)]
+    Geometry(#[from] GeometryError),
     /// The document did not compile.
     #[error(transparent)]
     Document(#[from] UiDocError),
     /// The host could not mount the document, or could not keep running.
     #[error("{0}")]
     Host(String),
+}
+
+impl From<MasonryRootError> for RunError {
+    fn from(error: MasonryRootError) -> Self {
+        match error {
+            MasonryRootError::Geometry(source) => Self::Geometry(source),
+            other => Self::Host(other.to_string()),
+        }
+    }
 }

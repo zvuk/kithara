@@ -16,7 +16,7 @@ use tracing::{Span, trace_span};
 
 use super::{
     MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer, custom::HostAction,
-    mount::NodeLayout, shader::ShaderLeaf, vis::VisLeaf,
+    mount::NodeLayout, picker::SharedPointer, shader::ShaderLeaf, vis::VisLeaf,
 };
 use crate::{
     backends::{VelloBackend, VelloImageBackend},
@@ -433,15 +433,13 @@ pub(super) fn replay_and_append(
     scene: &mut Scene,
     list: &DrawList,
     bounds: Rect,
+    map: Affine,
 ) {
     scratch.reset();
     replay(list, &mut VelloBackend::new(scratch));
     scene.append(
         scratch,
-        Some(Affine::translate((
-            f64::from(bounds.x),
-            f64::from(bounds.y),
-        ))),
+        Some(map * Affine::translate((f64::from(bounds.x), f64::from(bounds.y)))),
     );
 }
 
@@ -450,9 +448,10 @@ where
     Program: WindowLayerProgram,
 {
     program: Program,
+    owner: WidgetId,
     geometry: Rc<Cell<MasonryRect>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
-    pointer: Rc<Cell<Option<Pt>>>,
+    pointer: SharedPointer,
     /// Encoding buffer the paint pass refills instead of allocating a new one
     /// per frame. `Scene::reset` keeps the capacity the widget has already
     /// grown into, so a steady interface stops asking the heap for anything.
@@ -466,12 +465,14 @@ where
 {
     pub(crate) fn new(
         program: Program,
+        owner: WidgetId,
         geometry: Rc<Cell<MasonryRect>>,
-        pointer: Rc<Cell<Option<Pt>>>,
+        pointer: SharedPointer,
         map_event: Rc<dyn Fn(Published) -> HostAction>,
     ) -> Self {
         Self {
             geometry,
+            owner,
             map_event,
             pointer,
             program,
@@ -533,10 +534,14 @@ where
             return HostLayer::new(bounds, DrawList::default(), Vec::new());
         }
         if paint {
-            self.program.layer(&self.state, bounds, self.pointer.get())
+            self.program.layer(&self.state, bounds, self.location())
         } else {
             self.program.hit_layer(&self.state, bounds)
         }
+    }
+
+    fn location(&self) -> Option<Pt> {
+        self.pointer.get()?.over(self.owner)
     }
 }
 
@@ -552,12 +557,12 @@ where
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
         self.layer(false)
-            .action_at(self.pointer.get())
+            .action_at(self.location())
             .and_then(|_| find_widget_under_pointer(self, ctx, pos))
     }
 
     fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
-        cursor_icon(self.layer(false).cursor_at(self.pointer.get()))
+        cursor_icon(self.layer(false).cursor_at(self.location()))
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -575,9 +580,8 @@ where
         };
         let retained = ctx.is_pointer_capture_target();
         let layer = self.layer(false);
-        let (outcome, redraw) =
-            self.program
-                .update(&mut self.state, input, &layer, self.pointer.get());
+        let point = self.location();
+        let (outcome, redraw) = self.program.update(&mut self.state, input, &layer, point);
         if redraw {
             ctx.request_render();
         }
@@ -602,7 +606,13 @@ where
             return;
         }
         let bounds = layer.bounds();
-        replay_and_append(&mut self.scratch, scene, layer.draw(), bounds);
+        replay_and_append(
+            &mut self.scratch,
+            scene,
+            layer.draw(),
+            bounds,
+            Affine::IDENTITY,
+        );
     }
 
     empty_layer_widget!(Role::GenericContainer);
