@@ -47,6 +47,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-assets = { workspace = true }
 kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
+kithara-audio-cache = { workspace = true }
 kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
 kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
 kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
