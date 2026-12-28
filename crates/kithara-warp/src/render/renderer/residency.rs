@@ -297,7 +297,7 @@ impl SourceResidency {
     pub(in crate::render) fn range(
         &self,
         start: i64,
-        end: u64,
+        end: impl TryInto<i64>,
         channels: usize,
     ) -> Result<std::ops::Range<usize>, ElasticError> {
         if start < self.start {
@@ -314,7 +314,8 @@ impl SourceResidency {
         let first = first
             .checked_add(self.offset)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let last = i64::try_from(end)
+        let last = end
+            .try_into()
             .ok()
             .and_then(|end| end.checked_sub(self.start))
             .and_then(|frames| usize::try_from(frames).ok())
@@ -384,8 +385,10 @@ impl SourceResidency {
         latency: ElasticLatency,
         source: usize,
     ) -> Result<usize, ElasticError> {
+        const MAX_SOURCE_FRAMES_PER_OUTPUT: usize = 4;
+
         let history = history
-            .checked_mul(4)
+            .checked_mul(MAX_SOURCE_FRAMES_PER_OUTPUT)
             .ok_or(ElasticError::SampleCountOverflow)?;
         latency
             .first()

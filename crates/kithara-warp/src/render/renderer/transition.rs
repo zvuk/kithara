@@ -11,12 +11,14 @@ use super::{super::trajectory::Trajectory, core::WarpRenderer};
 /// Unity plays source offset `x` at frame `x`. Rate `r` plays it at
 /// `x / r`. Limit this difference to 15 ms over the incoming rate range.
 fn unity_limit(incoming: &Trajectory, sample_rate: u32) -> usize {
+    const MAX_SKEW_SECONDS: f64 = 0.015;
+
     let (slowest, fastest) = incoming.speed_bounds();
     let skew = (f64::from(slowest).recip() - 1.0).max(1.0 - f64::from(fastest).recip());
     if skew == 0.0 {
         return usize::MAX;
     }
-    (0.015 * f64::from(sample_rate) / skew)
+    (MAX_SKEW_SECONDS * f64::from(sample_rate) / skew)
         .to_usize()
         .unwrap_or(usize::MAX)
 }

@@ -1,14 +1,3 @@
-//! Retained analytic corpus v1: stereo 880 Hz, amplitude 0.25, phase zero,
-//! sampled at the fixture spec. Source frame zero is the signal origin.
-//! No encoded file, random seed, network input, or detector estimate sets the
-//! expected pitch. Output coordinates exclude priming; analysis starts after
-//! the reported output latency plus one second and measures the next second.
-//!
-//! Rates include the effective extrema, unity, and the retained product rates
-//! 0.8, 0.94, 1.07, 1.08, 1.2, and 1.25. Keylock needs support; masked
-//! controls use the declared vinyl or Identity law. Pitch tolerance is five
-//! cents, source-coordinate tolerance is 1e-6 frame, and drain must stop.
-
 use kithara_signal::{AudioChunk, AudioChunkInfo};
 use kithara_stretch::{BackendCapabilities, StretchKind};
 use kithara_sync::SpeedCurve;
@@ -67,8 +56,6 @@ fn assert_span(output: &AudioChunk, at: usize, speed: f64) {
     assert!(output.samples.iter().all(|sample| sample.is_finite()));
 }
 
-/// Linear interpolation of rising zero crossings measures the period without
-/// an FFT-bin tolerance. Silence and windows with fewer than eight periods fail.
 fn pitch_cents(mono: &[f32], expected_hz: f64) -> f64 {
     let crossings: Vec<f64> = mono
         .windows(2)

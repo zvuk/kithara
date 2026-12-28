@@ -20,8 +20,6 @@ use num_traits::ToPrimitive;
 use crate::region::{CH, Presented, Projection, render_configured_grid_with_updates};
 
 mod consts {
-    /// A presented chunk can publish a source frame this many output frames off
-    /// its projected Host frame. The renderer rounds each endpoint whole.
     pub(super) const TOLERANCE_FRAMES: f64 = 2.0;
     pub(super) const SOURCE_MARGIN_BEATS: usize = 8;
     pub(super) const SECONDS_PER_MINUTE: f64 = 60.0;
@@ -251,9 +249,6 @@ fn host_frame(anchors: &[SessionAnchor], beat: f64) -> f64 {
         .expect("frame fits f64")
 }
 
-/// Plan projecting the track onto `anchor`'s Host grid from `activation`.
-/// The sync owner freezes it when committing `anchor`, never before already
-/// presented output.
 fn plan(
     source: &BeatGridSnapshot,
     anchor: SessionAnchor,
@@ -398,8 +393,6 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
 const TUNNEL: Library = Library {
     name: "library_mp3_zvuk_27390231",
 };
-/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
-/// bar phase. Its first phrase change lands on analysed beat 64.
 const ZVUK_176114086: Library = Library {
     name: "library_flac_48k_zvuk_176114086",
 };

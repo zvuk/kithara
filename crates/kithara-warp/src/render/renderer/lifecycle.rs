@@ -68,6 +68,8 @@ impl<S> WarpRenderer<S>
 where
     S: HasPool<f32>,
 {
+    const FIRST_PROJECTED_STAGE: usize = 2;
+
     pub(super) fn advance_transition(
         &mut self,
         channels: usize,
@@ -166,10 +168,10 @@ where
             && self
                 .projection
                 .as_ref()
-                .is_some_and(|projection| projection.stages > 1)
+                .is_some_and(|projection| projection.stages >= Self::FIRST_PROJECTED_STAGE)
         {
             let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
-            projection.engines[projection.stages - 2].as_mut()
+            projection.engines[projection.stages - Self::FIRST_PROJECTED_STAGE].as_mut()
         } else {
             self.engine
                 .as_mut()
@@ -768,10 +770,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             && self
                 .projection
                 .as_ref()
-                .is_some_and(|projection| projection.stages > 1)
+                .is_some_and(|projection| projection.stages >= Self::FIRST_PROJECTED_STAGE)
         {
             let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
-            projection.engines[projection.stages - 2].as_mut()
+            projection.engines[projection.stages - Self::FIRST_PROJECTED_STAGE].as_mut()
         } else {
             self.engine
                 .as_mut()
