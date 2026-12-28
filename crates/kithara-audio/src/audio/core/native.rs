@@ -18,9 +18,9 @@ struct Native<T: SampleRepr, S>
 where
     Sample<T>: Send,
 {
-    stream: TypedStream<T, S>,
     playhead: Arc<dyn PlayheadWrite>,
     pending: Option<Duration>,
+    stream: TypedStream<T, S>,
 }
 
 impl<T: SampleRepr> Audio<(), Chunk<T>>
@@ -42,13 +42,14 @@ where
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
     {
-        let control = ReaderControl::new(Some(cancel.clone()));
+        let child = cancel.child();
+        let control = ReaderControl::new(Some(child.clone()));
         let input = input(control.clone());
         let stream = TypedStream::<T, S>::open(input, pools, admission, None, 0, control)?;
         let (spec, format) = (stream.spec(), stream.format());
         let playhead: Arc<dyn PlayheadWrite> = Arc::new(PlayheadState::new());
         let source = Native::new(stream, playhead.clone());
-        let mut audio = Self::from_source(source, spec, playhead, abr, cancel);
+        let mut audio = Self::with_cancel(source, spec, playhead, abr, child);
         audio.native = Some((admission, format));
         Ok(audio)
     }
@@ -101,9 +102,9 @@ where
 {
     fn new(stream: TypedStream<T, S>, playhead: Arc<dyn PlayheadWrite>) -> Self {
         let source = Self {
-            stream,
             playhead,
             pending: None,
+            stream,
         };
         source.publish_duration();
         source
@@ -141,16 +142,6 @@ where
         Some(self.stream.spec().sample_rate)
     }
 
-    fn set_host_sample_rate(&mut self, _: NonZeroU32) {}
-
-    fn media_origin(&self) -> Option<Duration> {
-        self.stream.media_origin()
-    }
-
-    fn visible_origin(&self) -> Option<Duration> {
-        gapless::visible_origin(self.stream.raw_origin(), self.stream.profile(), MediaOnly)
-    }
-
     fn media_end(&self) -> Option<Duration> {
         gapless::media_end(
             self.stream.duration(),
@@ -161,6 +152,10 @@ where
             self.media_origin(),
             None,
         )
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        self.stream.media_origin()
     }
 
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
@@ -193,6 +188,8 @@ where
         })
     }
 
+    fn set_host_sample_rate(&mut self, _: NonZeroU32) {}
+
     fn step_track(&mut self) -> TrackStep<Self::Chunk> {
         if let Some(target) = self.pending {
             match self.seek(target) {
@@ -218,5 +215,9 @@ where
                 kind: map_decode_error_kind(&error),
             }),
         }
+    }
+
+    fn visible_origin(&self) -> Option<Duration> {
+        gapless::visible_origin(self.stream.raw_origin(), self.stream.profile(), MediaOnly)
     }
 }

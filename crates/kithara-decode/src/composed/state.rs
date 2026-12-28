@@ -34,15 +34,15 @@ pub(super) enum SeekTrim {
 }
 
 pub(crate) trait PacketBuffer: FrameBuffer + Sized {
-    type Key: PoolKey<Buffer = Self>;
     type Chunk;
+    type Key: PoolKey<Buffer = Self>;
 
     fn finish(self, meta: AudioChunkInfo, frames: u32, pts: Duration) -> DecodeResult<Self::Chunk>;
 }
 
 impl PacketBuffer for SampleBuffer {
-    type Key = f32;
     type Chunk = AudioChunk;
+    type Key = f32;
 
     fn finish(
         mut self,

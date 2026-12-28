@@ -585,24 +585,6 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    delegate::delegate! {
-        to self {
-            fn duration(&self) -> Option<crate::DecoderDuration>;
-            fn flush_reader_signals(&mut self);
-            fn has_prepared_result(&self) -> bool;
-            fn initial_pcm_origin(&self) -> Option<PcmOrigin>;
-            fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome>;
-            fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome>;
-            fn prepare_next_chunk(&mut self);
-            fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait);
-            fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>>;
-            fn prepare_seek_with_wait(
-                &mut self,
-                wait: PrepareWait,
-            ) -> DecodeResult<Option<DecoderSeekOutcome>>;
-        }
-    }
-
     fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
         matches!(
             self.prefill,
@@ -692,6 +674,19 @@ where
 
     delegate::delegate! {
         to self {
+            fn duration(&self) -> Option<crate::DecoderDuration>;
+            fn flush_reader_signals(&mut self);
+            fn has_prepared_result(&self) -> bool;
+            fn initial_pcm_origin(&self) -> Option<PcmOrigin>;
+            fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome>;
+            fn next_chunk_prepared(&mut self) -> DecodeResult<DecoderChunkOutcome>;
+            fn prepare_next_chunk(&mut self);
+            fn prepare_next_chunk_with_wait(&mut self, wait: PrepareWait);
+            fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>>;
+            fn prepare_seek_with_wait(
+                &mut self,
+                wait: PrepareWait,
+            ) -> DecodeResult<Option<DecoderSeekOutcome>>;
             #[expr(Some($))]
             #[call(codec_kind)]
             fn codec(&self) -> Option<AudioCodec>;

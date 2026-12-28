@@ -24,13 +24,10 @@ use crate::{
     TrackStep,
 };
 
-#[cfg(feature = "symphonia")]
-mod native;
-
 /// Open decoded source owned and driven by one lane thread.
 pub struct Audio<S, C: ReadChunk = AudioChunk> {
-    source: Box<dyn AudioSource<Chunk = C>>,
-    playhead: Arc<dyn PlayheadWrite>,
+    pub(super) source: Box<dyn AudioSource<Chunk = C>>,
+    pub(super) playhead: Arc<dyn PlayheadWrite>,
     emit: Arc<DeferredBus<crate::AudioLaneEvent>>,
     seek_pending: bool,
     last_progress_emit: Option<u64>,
@@ -39,22 +36,18 @@ pub struct Audio<S, C: ReadChunk = AudioChunk> {
     seek_lock: Option<kithara_abr::AbrHandle>,
     activity: Activity,
     activity_writer: Option<ActivityWriter>,
-    cancel: CancelToken,
+    pub(super) cancel: CancelToken,
     pub(super) cursor: ChunkCursor,
     pub(super) current_chunk: Option<C>,
     preloaded: bool,
-    failure: Option<crate::TrackFailureKind>,
+    pub(super) failure: Option<crate::TrackFailureKind>,
     #[cfg(feature = "symphonia")]
-    native: Option<(kithara_decode::Admission, kithara_decode::PcmFormat)>,
+    pub(super) native: Option<(kithara_decode::Admission, kithara_decode::PcmFormat)>,
     marker: PhantomData<fn() -> S>,
 }
 
 impl<C: ReadChunk> Audio<(), C> {
-    /// Bind one prepared PCM source and its playhead to the reader.
-    /// The source must update this playhead at seek settlement.
-    /// Typed sources must report the current revision and format via `discontinuity`.
-    #[must_use]
-    pub fn from_source(
+    pub(super) fn with_cancel(
         source: impl AudioSource<Chunk = C>,
         spec: AudioSpec,
         playhead: Arc<dyn PlayheadWrite>,
@@ -64,17 +57,31 @@ impl<C: ReadChunk> Audio<(), C> {
         let activity = ActivityWriter::new();
         let context = AudioContext {
             playhead,
-            abr,
-            cancel: cancel.child(),
             emit: Arc::new(DeferredBus::new(
                 EventBus::default(),
                 crate::consts::AUDIO_EVENT_CAPACITY,
             )),
             metadata: TrackMetadata::default(),
+            abr,
             activity: activity.reader(),
             activity_writer: Some(activity),
+            cancel,
         };
         Self::new(Box::new(source), context, spec)
+    }
+
+    /// Bind one prepared PCM source and its playhead to the reader.
+    /// The source must update this playhead at seek settlement.
+    /// Typed sources must report the current revision and format through `discontinuity`.
+    #[must_use]
+    pub fn with_source(
+        source: impl AudioSource<Chunk = C>,
+        spec: AudioSpec,
+        playhead: Arc<dyn PlayheadWrite>,
+        abr: Option<kithara_abr::AbrHandle>,
+        cancel: CancelToken,
+    ) -> Self {
+        Self::with_cancel(source, spec, playhead, abr, cancel.child())
     }
 }
 
@@ -166,6 +173,30 @@ impl<S, C: ReadChunk> Audio<S, C> {
 }
 
 impl<S, C: ReadChunk> Audio<S, C> {
+    fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
+        self.discard_stale();
+        if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
+            let stale = self
+                .failure
+                .map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err)
+                .and_then(|stale| {
+                    if !stale {
+                        data.interleaved()
+                            .map_err(|error| crate::TrackFailureKind::Decode {
+                                kind: crate::map_decode_error_kind(&error),
+                            })?;
+                    }
+                    Ok(stale)
+                });
+            if matches!(stale, Ok(false)) {
+                return TrackStep::Produced(Fetch::Data { data, source_end });
+            }
+            self.source.retire_chunk(data);
+            return stale.map_or_else(TrackStep::Failed, |_| TrackStep::StateChanged);
+        }
+        self.failure.map_or(step, TrackStep::Failed)
+    }
+
     fn commit_read(&mut self, meta: AudioChunkInfo) {
         self.release_seek_lock();
         if std::mem::take(&mut self.seek_pending) {
@@ -184,21 +215,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
         }
     }
 
-    fn emit_progress(&mut self, position_ms: u64) {
-        self.last_progress_emit = Some(position_ms);
-        let total_ms = self
-            .duration()
-            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
-        let decoded_ms =
-            u64::try_from(self.playhead.decoded_frontier().as_millis()).unwrap_or(u64::MAX);
-        self.emit.enqueue(crate::AudioEvent::PlaybackProgress {
-            position_ms,
-            total_ms,
-            buffered_ms: Some(total_ms.map_or(decoded_ms, |total| decoded_ms.min(total))),
-        });
-    }
-
-    fn discard_stale(&mut self) {
+    pub(super) fn discard_stale(&mut self) {
         if self.cancel.is_cancelled() && self.failure.is_none() {
             self.source.cancel_source();
             self.failure = Some(crate::TrackFailureKind::SourceCancelled);
@@ -219,6 +236,20 @@ impl<S, C: ReadChunk> Audio<S, C> {
             self.source.retire_chunk(chunk);
         }
         self.cursor.clear();
+    }
+
+    fn emit_progress(&mut self, position_ms: u64) {
+        self.last_progress_emit = Some(position_ms);
+        let total_ms = self
+            .duration()
+            .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX));
+        let decoded_ms =
+            u64::try_from(self.playhead.decoded_frontier().as_millis()).unwrap_or(u64::MAX);
+        self.emit.enqueue(crate::AudioEvent::PlaybackProgress {
+            position_ms,
+            total_ms,
+            buffered_ms: Some(total_ms.map_or(decoded_ms, |total| decoded_ms.min(total))),
+        });
     }
 
     fn ensure_read_chunk(&mut self) -> Result<ControlFlow<ChunkOutcome<C>>, AudioReadError> {
@@ -262,6 +293,16 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 position: self.position(),
             }
         }
+    }
+
+    #[cfg(feature = "symphonia")]
+    const fn is_native(audio: &Self) -> bool {
+        audio.native.is_some()
+    }
+
+    #[cfg(not(feature = "symphonia"))]
+    const fn is_native(_: &Self) -> bool {
+        false
     }
 
     /// Pull a chunk on the owning thread.
@@ -329,30 +370,6 @@ impl<S, C: ReadChunk> Audio<S, C> {
             return;
         }
         self.emit_progress(position_ms);
-    }
-
-    fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
-        self.discard_stale();
-        if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
-            let stale = self
-                .failure
-                .map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err)
-                .and_then(|stale| {
-                    if !stale {
-                        data.interleaved()
-                            .map_err(|error| crate::TrackFailureKind::Decode {
-                                kind: crate::map_decode_error_kind(&error),
-                            })?;
-                    }
-                    Ok(stale)
-                });
-            if matches!(stale, Ok(false)) {
-                return TrackStep::Produced(Fetch::Data { data, source_end });
-            }
-            self.source.retire_chunk(data);
-            return stale.map_or_else(TrackStep::Failed, |_| TrackStep::StateChanged);
-        }
-        self.failure.map_or(step, TrackStep::Failed)
     }
 
     fn pull_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
@@ -467,7 +484,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
         self.read_into(ReadBuffer::Planar(output))
     }
 
-    fn release_seek_lock(&mut self) {
+    pub(super) fn release_seek_lock(&mut self) {
         if let Some(abr) = self.seek_lock.take() {
             abr.unlock();
         }
@@ -479,14 +496,13 @@ impl<S, C: ReadChunk> Audio<S, C> {
     /// # Errors
     /// Returns a source or decoder failure without rebuilding for a seek failure.
     pub fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
-        #[cfg(feature = "symphonia")]
-        if self.native.is_some() {
+        if Self::is_native(self) {
             return self.seek_controlled(position, false);
         }
         self.seek_selected(position, false)
     }
 
-    fn seek_controlled(
+    pub(super) fn seek_controlled(
         &mut self,
         position: Duration,
         for_render: bool,
@@ -544,8 +560,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
     /// Rebuild the decoder at a host-rate change on the owning thread.
     /// A rebuild error becomes the source's terminal read failure.
     pub fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
-        #[cfg(feature = "symphonia")]
-        if self.native.is_some() {
+        if Self::is_native(self) {
             return;
         }
         if self.source.host_sample_rate() == Some(rate) {
@@ -616,11 +631,6 @@ impl<S, C: ReadChunk> Drop for Audio<S, C> {
 }
 
 impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
-    #[cfg(feature = "symphonia")]
-    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
-        self.native.map(|(_, format)| format)
-    }
-
     fn cached_span(&self) -> Duration {
         self.playhead.cached()
     }
@@ -634,6 +644,11 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
                     && matches!(C::stale(chunk.info(), self.source.as_ref()), Ok(false))
             })
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
+    }
+
+    #[cfg(feature = "symphonia")]
+    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
+        self.native.map(|(_, format)| format)
     }
 
     delegate::delegate! {

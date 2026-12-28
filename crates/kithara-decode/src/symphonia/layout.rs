@@ -110,28 +110,28 @@ pub(crate) fn copy_typed<T: SampleRepr>(
     widen: bool,
     frames: Range<usize>,
 ) -> DecodeResult<()> {
-    use GenericAudioBufferRef as Buffer;
-
     if usize::from(order.layout.channels()) != decoded.num_planes() {
         return Err(DecodeError::InvalidChannelLayout {
             detail: "decoded planes disagree with PCM channel order",
         });
     }
     match decoded {
-        Buffer::U8(b) => copy_native::<_, u8>(b, order, out, frames, |s| s),
-        Buffer::U16(b) => copy_native::<_, u16>(b, order, out, frames, |s| s),
-        Buffer::U24(b) => copy_native::<_, U24>(b, order, out, frames, |s| s.0),
-        Buffer::U32(b) => copy_native::<_, u32>(b, order, out, frames, |s| s),
-        Buffer::S8(b) => copy_native::<_, i8>(b, order, out, frames, |s| s),
-        Buffer::S16(b) => copy_native::<_, i16>(b, order, out, frames, |s| s),
-        Buffer::S24(b) => copy_native::<_, I24>(b, order, out, frames, |s| s.0),
-        Buffer::S32(b) => copy_native::<_, i32>(b, order, out, frames, |s| s),
-        Buffer::F32(b) if widen => copy_native::<_, f64>(b, order, out, frames, f64::from),
-        Buffer::F32(b) => copy_native::<_, f32>(b, order, out, frames, |s| s),
-        Buffer::F64(_) if widen => Err(DecodeError::InvalidData {
+        GenericAudioBufferRef::U8(b) => copy_native::<_, u8>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::U16(b) => copy_native::<_, u16>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::U24(b) => copy_native::<_, U24>(b, order, out, frames, |s| s.0),
+        GenericAudioBufferRef::U32(b) => copy_native::<_, u32>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::S8(b) => copy_native::<_, i8>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::S16(b) => copy_native::<_, i16>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::S24(b) => copy_native::<_, I24>(b, order, out, frames, |s| s.0),
+        GenericAudioBufferRef::S32(b) => copy_native::<_, i32>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::F32(b) if widen => {
+            copy_native::<_, f64>(b, order, out, frames, f64::from)
+        }
+        GenericAudioBufferRef::F32(b) => copy_native::<_, f32>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::F64(_) if widen => Err(DecodeError::InvalidData {
             detail: "float precision changed within a PCM epoch",
         }),
-        Buffer::F64(b) => copy_native::<_, f64>(b, order, out, frames, |s| s),
+        GenericAudioBufferRef::F64(b) => copy_native::<_, f64>(b, order, out, frames, |s| s),
     }
 }
 

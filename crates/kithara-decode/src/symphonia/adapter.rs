@@ -10,26 +10,26 @@ use symphonia_core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOption
 
 #[derive(Default, derive_more::Deref)]
 pub(crate) struct ParserCursor {
-    #[deref]
-    position: AtomicU64,
     pub(super) pending_seek: AtomicU64,
     rebuilding: AtomicBool,
+    #[deref]
+    position: AtomicU64,
 }
 
 impl ParserCursor {
+    pub(super) fn new(position: u64) -> Self {
+        Self {
+            position: AtomicU64::new(position),
+            ..Self::default()
+        }
+    }
+
     #[cfg(feature = "symphonia")]
     pub(super) fn rebuild<T>(&self, rebuild: impl FnOnce() -> T) -> T {
         self.rebuilding.store(true, Ordering::Release);
         let result = rebuild();
         self.rebuilding.store(false, Ordering::Release);
         result
-    }
-
-    pub(super) fn new(position: u64) -> Self {
-        Self {
-            position: AtomicU64::new(position),
-            ..Self::default()
-        }
     }
 }
 

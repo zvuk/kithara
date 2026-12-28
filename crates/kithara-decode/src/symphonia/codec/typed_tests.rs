@@ -1,9 +1,18 @@
 use kithara_bufpool::HasPool;
+use kithara_platform::time::Duration;
+use kithara_signal::{I24, Sample, SampleDomain, SampleRepr, U24};
 use kithara_test_utils::kithara;
-use symphonia_core::{audio::layouts, codecs::audio::well_known as ids};
+use symphonia_core::{
+    audio::layouts,
+    codecs::audio::{AudioCodecId, AudioCodecParameters, well_known as ids},
+};
 
-use super::*;
-use crate::mock::{Key, TypedPools, typed_pools};
+use super::{Admission, TypedDecoder};
+use crate::{
+    codec::FrameCodec,
+    demuxer::{Frame, PacketMetadata},
+    mock::{Key, TypedPools, typed_pools},
+};
 
 fn params(codec: AudioCodecId) -> AudioCodecParameters {
     let mut params = AudioCodecParameters::new();
@@ -99,6 +108,68 @@ fn integer_and_float_entries_require_matching_native_types() {
         .with_bits_per_coded_sample(20);
     let decoder = TypedDecoder::<i32>::new(&padded, Admission::Exact, None).unwrap();
     assert_eq!(decoder.format.significant_bits, Some(20));
+    assert!(
+        TypedDecoder::<f64>::new(&params(ids::CODEC_ID_PCM_F32LE), Admission::Exact, None).is_err()
+    );
+    let widened = TypedDecoder::<f64>::new(
+        &params(ids::CODEC_ID_PCM_F32LE),
+        Admission::WidenFloat,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            widened.format.native_domain,
+            widened.format.native_bits,
+            widened.format.significant_bits,
+            widened.format.output_bits,
+        ),
+        (SampleDomain::Float, 32, Some(32), 64)
+    );
+    for invalid in [0, 24] {
+        let mut s16 = params(ids::CODEC_ID_PCM_S16LE);
+        s16.with_bits_per_coded_sample(invalid);
+        assert!(TypedDecoder::<i16>::new(&s16, Admission::Exact, None).is_err());
+    }
+}
+
+#[kithara::test(cfg(feature = "opus"))]
+fn opus_entry_preserves_lossy_origin_across_representations() {
+    let mut opus = params(ids::CODEC_ID_OPUS);
+    opus.with_extra_data(Box::from(
+        &b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00"[..],
+    ));
+    let integer = TypedDecoder::<i16>::new(&opus, Admission::Exact, None).unwrap();
+    assert_eq!(
+        (
+            integer.format.native_domain,
+            integer.format.native_bits,
+            integer.format.significant_bits,
+            integer.format.output_bits,
+        ),
+        (SampleDomain::SignedInt, 16, None, 16)
+    );
+    let float = TypedDecoder::<f32>::new(&opus, Admission::Exact, None).unwrap();
+    assert_eq!(
+        (
+            float.format.native_domain,
+            float.format.native_bits,
+            float.format.significant_bits,
+            float.format.output_bits,
+        ),
+        (SampleDomain::Float, 32, None, 32)
+    );
+    assert!(TypedDecoder::<f64>::new(&opus, Admission::Exact, None).is_err());
+    let widened = TypedDecoder::<f64>::new(&opus, Admission::WidenFloat, None).unwrap();
+    assert_eq!(
+        (
+            widened.format.native_domain,
+            widened.format.native_bits,
+            widened.format.significant_bits,
+            widened.format.output_bits,
+        ),
+        (SampleDomain::Float, 32, None, 64)
+    );
 }
 
 #[kithara::test(cfg(all(
@@ -164,11 +235,12 @@ fn native_lossy_packets_follow_the_container_clock_through_drain() {
 
 #[kithara::test]
 fn copy_typed_checks_packed_24_bit_carriers() {
-    use crate::symphonia::layout::{copy_typed, output_order};
     use symphonia_core::audio::{
         AudioBuffer, AudioMut, AudioSpec, Channels,
         sample::{i24, u24},
     };
+
+    use crate::symphonia::layout::{copy_typed, output_order};
 
     let pools = typed_pools();
     let spec = AudioSpec::new(48_000, Channels::Discrete(1));

@@ -247,11 +247,38 @@ fn replay_builtin_codes() {
 mod packets {
     use std::io::Cursor;
 
+    use kithara_abr::{Abr, AbrController, AbrHandle, AbrMode, AbrSettings, AbrState};
     use kithara_decode::{Admission, mock::reversed_stereo};
-    use kithara_platform::thread::yield_runnable;
+    use kithara_platform::{CancelToken, sync::Arc, thread::yield_runnable};
+    use kithara_signal::SampleDomain;
 
     use super::*;
     use crate::SeekOutcome;
+
+    struct SeekAbr {
+        state: Arc<AbrState>,
+        cancel: CancelToken,
+    }
+
+    impl Abr for SeekAbr {
+        fn cancel(&self) -> CancelToken {
+            self.cancel.clone()
+        }
+
+        fn state(&self) -> Option<Arc<AbrState>> {
+            Some(self.state.clone())
+        }
+    }
+
+    fn seek_abr(cancel: CancelToken) -> (AbrHandle, Arc<AbrState>) {
+        let state = Arc::new(AbrState::new(AbrMode::Auto(None)));
+        let peer: Arc<dyn Abr> = Arc::new(SeekAbr {
+            state: Arc::clone(&state),
+            cancel: cancel.clone(),
+        });
+        let controller = AbrController::new(AbrSettings::builder().cancel(cancel).build());
+        (controller.register(&peer), state)
+    }
 
     #[kithara::test]
     fn permuted_high_codes_survive_mixed_reads() {
@@ -307,6 +334,7 @@ mod packets {
         let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
         for partial in [false, true] {
             let scope = CancelScope::new(None);
+            let (abr, _state) = seek_abr(scope.token());
             let mut control = None;
             let mut reader = Audio::<(), Chunk<f32>>::open_typed(
                 |c| {
@@ -315,28 +343,43 @@ mod packets {
                 },
                 pools(),
                 Admission::Exact,
-                None,
+                Some(abr.clone()),
                 scope.token(),
             )
             .unwrap();
-            assert!(control.unwrap().is_blocking());
+            let control = control.unwrap();
+            assert!(control.is_blocking());
             let mut out = fill::<f32>(2);
             if partial {
                 let end = reader.duration().unwrap();
                 assert!(
                     matches!(reader.seek(Duration::from_secs(1)), Ok(SeekOutcome::PastEof { duration, .. }) if duration == end)
                 );
+                assert!(!abr.is_locked());
                 assert!(matches!(reader.next_chunk(), Ok(ChunkOutcome::Eof { .. })));
                 reader.seek(spec().duration_for(1).unwrap()).unwrap();
                 reader.seek(Duration::ZERO).unwrap();
+                assert!(abr.is_locked());
                 while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
                     hang_tick!();
                     yield_runnable();
                 }
                 assert_eq!(out[0].get(), 0.5);
+                assert!(!abr.is_locked());
+                reader.seek(Duration::ZERO).unwrap();
+                assert!(abr.is_locked());
+                scope.cancel();
+                assert!(control.is_cancelled());
+            } else {
+                reader.seek(Duration::ZERO).unwrap();
+                assert!(abr.is_locked());
+                crate::AudioSource::cancel_source(&mut reader);
+                assert!(control.is_cancelled());
+                assert!(!scope.token().is_cancelled());
+                assert!(!abr.is_locked());
             }
-            scope.cancel();
             assert!(reader.read(&mut out).is_err());
+            assert!(!abr.is_locked());
             assert!(reader.next_chunk().is_err());
             assert!(matches!(
                 crate::AudioSource::step_track(&mut reader),
@@ -353,12 +396,14 @@ mod packets {
         let original = [code, -code, 1.0, -1.0].map(f64::to_le_bytes).concat();
         let next = [0.25_f32, -0.25].map(f32::to_le_bytes).concat();
         for policy in [Admission::Exact, Admission::WidenFloat] {
+            let cancel = CancelScope::new(None).token();
+            let (abr, _state) = seek_abr(cancel.clone());
             let mut reader = Audio::<(), Chunk<f64>>::open_typed(
                 |_| wave(64, 2, &original),
                 pools.clone(),
                 policy,
-                None,
-                CancelScope::new(None).token(),
+                Some(abr.clone()),
+                cancel,
             )
             .unwrap();
             let mut out = fill::<f64>(2);
@@ -370,6 +415,7 @@ mod packets {
             assert_eq!(out[1].get().to_bits(), (-code).to_bits());
             assert_eq!(reader.pcm_format().unwrap().native_bits, 64);
             reader.seek(Duration::ZERO).unwrap();
+            assert!(abr.is_locked());
             let position = reader.position();
             assert_eq!(reader.decoded_frontier(), position);
             let switch =
@@ -379,6 +425,7 @@ mod packets {
                     panic!()
                 };
                 assert!(matches!(error, crate::DecodeError::InvalidData { .. }));
+                assert!(!abr.is_locked());
                 assert!(reader.read(&mut out).is_err());
                 assert!(reader.next_chunk().is_err());
                 assert_eq!(reader.position(), position);
@@ -394,10 +441,16 @@ mod packets {
                     ChunkOutcome::Eof { .. } => panic!("missing replacement PCM"),
                 }
             };
+            assert!(!abr.is_locked());
             let format = reader.pcm_format().unwrap();
             assert_eq!(
-                (format.significant_bits, format.output_bits),
-                (Some(32), 64)
+                (
+                    format.native_domain,
+                    format.native_bits,
+                    format.significant_bits,
+                    format.output_bits
+                ),
+                (SampleDomain::Float, 32, Some(32), 64)
             );
             assert_eq!(chunk.meta().source_revision, 2);
             assert_eq!(chunk.meta().variant_index, Some(3));

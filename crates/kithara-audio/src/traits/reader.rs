@@ -13,12 +13,6 @@ mod kithara {
 }
 
 pub trait AudioRead<C: ReadChunk = AudioChunk> {
-    /// Precision and origin of the admitted software decoder.
-    #[cfg(feature = "symphonia")]
-    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
-        None
-    }
-
     /// Cached span: the timestamp up to which the source's bytes are on disk
     /// and need no further network. Unrelated to [`Self::position`] - bytes
     /// land ahead of the decoder. Readers with no download side report `0`.
@@ -43,6 +37,12 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
         Ok(ChunkOutcome::Eof {
             position: self.position(),
         })
+    }
+
+    /// Precision and origin of the admitted software decoder.
+    #[cfg(feature = "symphonia")]
+    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
+        None
     }
 
     fn position(&self) -> Duration;

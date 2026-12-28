@@ -44,8 +44,8 @@ impl<T: SampleRepr> PacketBuffer for Samples<T>
 where
     Sample<T>: Send,
 {
-    type Key = VecKey<Sample<T>, 8>;
     type Chunk = Packet<T>;
+    type Key = VecKey<Sample<T>, 8>;
 
     fn finish(
         self,
@@ -71,8 +71,8 @@ pub struct TypedStream<T: SampleRepr, S>
 where
     Sample<T>: Send,
 {
-    inner: ComposedDecoder<SymphoniaDemuxer, TypedDecoder<T>, S, Samples<T>>,
     tail: BufferedChunks<Packet<T>>,
+    inner: ComposedDecoder<SymphoniaDemuxer, TypedDecoder<T>, S, Samples<T>>,
     ready: GaplessOutput<Packet<T>>,
 }
 
@@ -81,76 +81,6 @@ where
     Sample<T>: Send,
     S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>>,
 {
-    /// # Errors
-    /// Returns a probe, codec or precision error.
-    pub fn open(
-        source: impl DecoderInput + 'static,
-        pools: PoolRegion<S>,
-        admission: Admission,
-        variant: Option<usize>,
-        revision: u64,
-        control: ReaderControl,
-    ) -> DecodeResult<Self> {
-        let mut source: BoxedSource = Box::new(source);
-        let hint = probe_source_hint(&mut source, &Default::default(), &pools)?;
-        let (codec, container) = resolve_codec_container(&hint)?;
-        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, S>::builder()
-            .pools(pools)
-            .reader_control(control)
-            .build();
-        let (demuxer, hold) = open_file_demuxer(source, codec, container, &config)?;
-        let decoder = TypedDecoder::<T>::new(
-            &demuxer.native_params,
-            admission,
-            demuxer.track_info().gapless,
-        )?;
-        let runtime = DecoderRuntime {
-            pools: config.pools,
-            byte_len_handle: None,
-            hooks: None,
-        };
-        let mut inner = ComposedDecoder::new(demuxer, decoder, runtime);
-        inner.source_revision = revision;
-        inner.variant_index = variant;
-        hold.commit();
-        Ok(Self {
-            inner,
-            tail: BufferedChunks::default(),
-            ready: GaplessOutput::new(),
-        })
-    }
-
-    pub fn profile(&self) -> GaplessProfile {
-        GaplessProfile::new(self.inner.spec, self.inner.codec.track_info().gapless, None)
-    }
-
-    pub fn raw_origin(&self) -> Duration {
-        self.inner
-            .initial_pcm_origin()
-            .map_or(Duration::ZERO, |p| p.position())
-    }
-
-    delegate::delegate! {
-        to self.inner {
-            #[expr(self.inner.codec.format)]
-            pub const fn format(&self) -> PcmFormat;
-            #[expr(self.inner.spec)]
-            pub const fn spec(&self) -> AudioSpec;
-            #[expr(self.inner.source_revision)]
-            pub const fn revision(&self) -> u64;
-            pub fn duration(&self) -> Option<DecoderDuration>;
-            #[call(source_media_origin)]
-            pub fn media_origin(&self) -> Option<Duration>;
-        }
-    }
-
-    /// Poll input before each read. Use the updated profile for the visible interval.
-    pub fn prepare(&mut self) {
-        if self.ready.is_empty() {
-            self.inner.prepare_next_chunk_with_wait(PrepareWait::Poll);
-        }
-    }
-
     /// Read one prepared packet in the source clock.
     /// # Errors
     /// Returns the first input, decoder or PCM error.
@@ -223,6 +153,62 @@ where
         Ok(Output::Chunk(Box::new(chunk)))
     }
 
+    /// # Errors
+    /// Returns a probe, codec or precision error.
+    pub fn open(
+        source: impl DecoderInput + 'static,
+        pools: PoolRegion<S>,
+        admission: Admission,
+        variant: Option<usize>,
+        revision: u64,
+        control: ReaderControl,
+    ) -> DecodeResult<Self> {
+        let mut source: BoxedSource = Box::new(source);
+        let hint = probe_source_hint(&mut source, &Default::default(), &pools)?;
+        let (codec, container) = resolve_codec_container(&hint)?;
+        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, S>::builder()
+            .pools(pools)
+            .reader_control(control)
+            .build();
+        let (demuxer, hold) = open_file_demuxer(source, codec, container, &config)?;
+        let decoder = TypedDecoder::<T>::new(
+            &demuxer.native_params,
+            admission,
+            demuxer.track_info().gapless,
+        )?;
+        let runtime = DecoderRuntime {
+            pools: config.pools,
+            byte_len_handle: None,
+            hooks: None,
+        };
+        let mut inner = ComposedDecoder::new(demuxer, decoder, runtime);
+        inner.source_revision = revision;
+        inner.variant_index = variant;
+        hold.commit();
+        Ok(Self {
+            tail: BufferedChunks::default(),
+            inner,
+            ready: GaplessOutput::new(),
+        })
+    }
+
+    /// Poll input before each read. Use the updated profile for the visible interval.
+    pub fn prepare(&mut self) {
+        if self.ready.is_empty() {
+            self.inner.prepare_next_chunk_with_wait(PrepareWait::Poll);
+        }
+    }
+
+    pub fn profile(&self) -> GaplessProfile {
+        GaplessProfile::new(self.inner.spec, self.inner.codec.track_info().gapless, None)
+    }
+
+    pub fn raw_origin(&self) -> Duration {
+        self.inner
+            .initial_pcm_origin()
+            .map_or(Duration::ZERO, |p| p.position())
+    }
+
     /// Poll the same target or replace it with a new seek.
     /// # Errors
     /// Returns an input, seek or codec reset error.
@@ -246,5 +232,19 @@ where
         };
         self.inner.source_revision = self.inner.source_revision.wrapping_add(1);
         Ok(outcome)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            #[expr(self.inner.codec.format)]
+            pub const fn format(&self) -> PcmFormat;
+            #[expr(self.inner.spec)]
+            pub const fn spec(&self) -> AudioSpec;
+            #[expr(self.inner.source_revision)]
+            pub const fn revision(&self) -> u64;
+            pub fn duration(&self) -> Option<DecoderDuration>;
+            #[call(source_media_origin)]
+            pub fn media_origin(&self) -> Option<Duration>;
+        }
     }
 }

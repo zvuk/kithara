@@ -9,9 +9,9 @@ use crate::{
 };
 
 struct ScriptedChunks<C> {
-    steps: VecDeque<TrackStep<C>>,
     playhead: Arc<PlayheadState>,
     spec: AudioSpec,
+    steps: VecDeque<TrackStep<C>>,
     revision: u64,
 }
 
@@ -24,12 +24,12 @@ pub fn scripted_chunks<C: ReadChunk>(
 ) -> Audio<(), C> {
     let playhead = Arc::new(PlayheadState::new());
     let source = ScriptedChunks {
-        steps: steps.into_iter().collect(),
         playhead: Arc::clone(&playhead),
         spec,
+        steps: steps.into_iter().collect(),
         revision: 0,
     };
-    Audio::from_source(source, spec, playhead, None, cancel)
+    Audio::with_source(source, spec, playhead, None, cancel)
 }
 
 impl<C: ReadChunk> AudioSource for ScriptedChunks<C> {

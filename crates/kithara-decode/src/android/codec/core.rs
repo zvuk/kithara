@@ -73,205 +73,6 @@ pub(crate) struct AndroidCodec {
 }
 
 impl AndroidCodec {
-    /// Configure a frame codec from the demuxer's track metadata, retaining
-    /// its gapless contract for the audio pipeline.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DecodeError::UnsupportedCodec`] for codecs the
-    /// `MediaCodec` codec layer does not accept; any FFI failure
-    /// surfaces as [`DecodeError::Backend`] through [`DecodeError::from`].
-    pub(crate) fn open_with_config(track: &TrackInfo) -> DecodeResult<Self> {
-        let format = build_format(codec_mime(track.codec)?, track)?;
-        Self::open_with_format(track, &format)
-    }
-
-    pub(crate) fn open_with_format(track: &TrackInfo, format: &OwnedFormat) -> DecodeResult<Self> {
-        let input_mime = format.get_str(KEY_MIME).ok_or(DecodeError::InvalidData {
-            detail: "track format has no input MIME",
-        })?;
-        if input_mime != codec_mime(track.codec)?
-            && !(track.codec == AudioCodec::Flac && input_mime == MIME_RAW)
-        {
-            return Err(DecodeError::InvalidData {
-                detail: "extractor track codec disagrees with declared media information",
-            });
-        }
-        let codec = OwnedCodec::create_with_format(format)?;
-        let output = OutputFormat::read(&codec.output_format()?)?;
-        let spec = output_spec(&output, track.codec)?;
-        let pcm_encoding = output.pcm_encoding;
-        let media_time_rebase = if track.codec == AudioCodec::Mp3 {
-            let sample_rate =
-                NonZeroU32::new(track.sample_rate).ok_or(DecodeError::InvalidData {
-                    detail: "MP3 source sample rate is zero",
-                })?;
-            AudioSpec::new(ChannelLayout::unspecified(track.channels), sample_rate)
-                .duration_for(consts::MP3_REMOVED_HEAD_FRAMES)
-                .map_err(DecodeError::backend)?
-        } else {
-            Duration::ZERO
-        };
-
-        Ok(Self {
-            media_time_rebase,
-            input_spec: crate::types::checked_audio_spec(
-                ChannelLayout::unspecified(track.channels),
-                track.sample_rate,
-                "android.codec.input",
-            )?,
-            input_codec: track.codec,
-            codec,
-            spec,
-            pcm_encoding,
-            queued_output: VecDeque::new(),
-            drain: DrainState::Feeding,
-            decoded_pts: Duration::ZERO,
-            declared_gapless: track.gapless,
-            track_info: DecoderTrackInfo {
-                gapless: track
-                    .gapless
-                    .map(|declaration| declaration.at(spec.sample_rate))
-                    .transpose()?,
-                ..DecoderTrackInfo::default()
-            },
-        })
-    }
-
-    /// Whether `MediaCodec` accepts this codec at the codec layer alone
-    /// (that is without an extractor giving per-track metadata).
-    ///
-    /// Container support is decided separately by the decoder factory.
-    pub(crate) fn supports(codec: AudioCodec) -> bool {
-        codec_mime(codec).is_ok()
-    }
-}
-
-impl AndroidCodec {
-    fn decode_into(
-        &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
-        out: &mut impl AndroidOutput,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
-        let crate::demuxer::Frame {
-            data: frame_data,
-            pts,
-            packet_desc: _packet_desc,
-            ..
-        } = frame;
-        out.clear_pcm();
-        if matches!(self.drain, DrainState::Finished) {
-            return Ok(crate::codec::DecodedPacket::new(0, metadata));
-        }
-        if matches!(self.drain, DrainState::Feeding) {
-            let mut buf = self.await_input_buffer(out)?;
-            let dst = buf.data_mut();
-            if frame_data.len() > dst.len() {
-                return Err(DecodeError::InvalidData {
-                    detail: "encoded packet exceeds MediaCodec input capacity",
-                });
-            }
-            dst[..frame_data.len()].copy_from_slice(frame_data);
-            let end_of_stream = frame_data.is_empty();
-            self.codec.queue_input_buffer(QueueInput {
-                index: buf.index,
-                size: frame_data.len(),
-                presentation_time_us: i64::try_from(pts.as_micros()).unwrap_or(i64::MAX),
-                flags: if end_of_stream {
-                    MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM
-                } else {
-                    0
-                },
-            })?;
-            if end_of_stream {
-                self.drain = DrainState::Draining;
-            }
-        }
-        let timeout = if matches!(self.drain, DrainState::Draining) {
-            consts::DRAIN_DEQUEUE_TIMEOUT_US
-        } else {
-            consts::OUTPUT_DEQUEUE_TIMEOUT_US
-        };
-        self.read_output(out, timeout)
-            .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
-    }
-}
-
-impl FrameCodec for AndroidCodec {
-    fn decode_frame(
-        &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
-        out: &mut SampleBuffer,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
-        self.decode_into(frame, metadata, out)
-    }
-
-    fn decoded_codec(&self) -> Option<AudioCodec> {
-        Some(crate::codec::decoded_profile(
-            self.input_codec,
-            self.input_spec,
-            self.spec,
-        ))
-    }
-
-    fn decoded_pts(&self) -> Option<Duration> {
-        Some(self.decoded_pts)
-    }
-
-    fn decoder_algo_delay(&self, codec: AudioCodec) -> u64 {
-        if codec == AudioCodec::Mp3 {
-            consts::MP3_REMOVED_HEAD_FRAMES
-        } else {
-            0
-        }
-    }
-
-    fn flush(&mut self) -> DecodeResult<()> {
-        self.codec.flush()?;
-        while let Some(event) = self.queued_output.pop_front() {
-            if let QueuedOutput::Format(format) = event {
-                self.apply_output_format(&format)?;
-            }
-        }
-        self.drain = DrainState::Feeding;
-        self.decoded_pts = Duration::ZERO;
-        Ok(())
-    }
-
-    fn landing_clock(&self) -> crate::LandingClock {
-        crate::LandingClock::Restarted
-    }
-
-    fn media_time_rebase(&self) -> Option<Duration> {
-        Some(self.media_time_rebase)
-    }
-
-    fn needs_eof_drain(&self, _source_sample_rate: u32) -> bool {
-        true
-    }
-
-    fn priming(&self, codec: AudioCodec) -> CodecPriming {
-        match codec {
-            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => CodecPriming {
-                packets: 2,
-                ..CodecPriming::default()
-            },
-            _ => CodecPriming::default(),
-        }
-    }
-
-    fn spec(&self) -> AudioSpec {
-        self.spec
-    }
-
-    fn track_info(&self) -> DecoderTrackInfo {
-        self.track_info.clone()
-    }
-}
-
-impl AndroidCodec {
     fn append_bytes(
         &mut self,
         bytes: &[u8],
@@ -335,6 +136,120 @@ impl AndroidCodec {
             .into());
         }
         Ok(())
+    }
+
+    fn decode_into(
+        &mut self,
+        frame: crate::demuxer::Frame<'_>,
+        metadata: crate::demuxer::PacketMetadata,
+        out: &mut impl AndroidOutput,
+    ) -> DecodeResult<crate::codec::DecodedPacket> {
+        let crate::demuxer::Frame {
+            data: frame_data,
+            pts,
+            packet_desc: _packet_desc,
+            ..
+        } = frame;
+        out.clear_pcm();
+        if matches!(self.drain, DrainState::Finished) {
+            return Ok(crate::codec::DecodedPacket::new(0, metadata));
+        }
+        if matches!(self.drain, DrainState::Feeding) {
+            let mut buf = self.await_input_buffer(out)?;
+            let dst = buf.data_mut();
+            if frame_data.len() > dst.len() {
+                return Err(DecodeError::InvalidData {
+                    detail: "encoded packet exceeds MediaCodec input capacity",
+                });
+            }
+            dst[..frame_data.len()].copy_from_slice(frame_data);
+            let end_of_stream = frame_data.is_empty();
+            self.codec.queue_input_buffer(QueueInput {
+                index: buf.index,
+                size: frame_data.len(),
+                presentation_time_us: i64::try_from(pts.as_micros()).unwrap_or(i64::MAX),
+                flags: if end_of_stream {
+                    MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM
+                } else {
+                    0
+                },
+            })?;
+            if end_of_stream {
+                self.drain = DrainState::Draining;
+            }
+        }
+        let timeout = if matches!(self.drain, DrainState::Draining) {
+            consts::DRAIN_DEQUEUE_TIMEOUT_US
+        } else {
+            consts::OUTPUT_DEQUEUE_TIMEOUT_US
+        };
+        self.read_output(out, timeout)
+            .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
+    }
+
+    /// Configure a frame codec from the demuxer's track metadata, retaining
+    /// its gapless contract for the audio pipeline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::UnsupportedCodec`] for codecs the
+    /// `MediaCodec` codec layer does not accept; any FFI failure
+    /// surfaces as [`DecodeError::Backend`] through [`DecodeError::from`].
+    pub(crate) fn open_with_config(track: &TrackInfo) -> DecodeResult<Self> {
+        let format = build_format(codec_mime(track.codec)?, track)?;
+        Self::open_with_format(track, &format)
+    }
+
+    pub(crate) fn open_with_format(track: &TrackInfo, format: &OwnedFormat) -> DecodeResult<Self> {
+        let input_mime = format.get_str(KEY_MIME).ok_or(DecodeError::InvalidData {
+            detail: "track format has no input MIME",
+        })?;
+        if input_mime != codec_mime(track.codec)?
+            && !(track.codec == AudioCodec::Flac && input_mime == MIME_RAW)
+        {
+            return Err(DecodeError::InvalidData {
+                detail: "extractor track codec disagrees with declared media information",
+            });
+        }
+        let codec = OwnedCodec::create_with_format(format)?;
+        let output = OutputFormat::read(&codec.output_format()?)?;
+        let spec = output_spec(&output, track.codec)?;
+        let pcm_encoding = output.pcm_encoding;
+        let media_time_rebase = if track.codec == AudioCodec::Mp3 {
+            let sample_rate =
+                NonZeroU32::new(track.sample_rate).ok_or(DecodeError::InvalidData {
+                    detail: "MP3 source sample rate is zero",
+                })?;
+            AudioSpec::new(ChannelLayout::unspecified(track.channels), sample_rate)
+                .duration_for(consts::MP3_REMOVED_HEAD_FRAMES)
+                .map_err(DecodeError::backend)?
+        } else {
+            Duration::ZERO
+        };
+
+        Ok(Self {
+            media_time_rebase,
+            input_spec: crate::types::checked_audio_spec(
+                ChannelLayout::unspecified(track.channels),
+                track.sample_rate,
+                "android.codec.input",
+            )?,
+            input_codec: track.codec,
+            codec,
+            spec,
+            pcm_encoding,
+            queued_output: VecDeque::new(),
+            drain: DrainState::Feeding,
+            decoded_pts: Duration::ZERO,
+            declared_gapless: track.gapless,
+            track_info: DecoderTrackInfo {
+                gapless: track
+                    .gapless
+                    .map(|declaration| declaration.at(spec.sample_rate))
+                    .transpose()?,
+                ..DecoderTrackInfo::default()
+            },
+        })
     }
 
     fn output_frames(&self, out: &impl AndroidOutput) -> DecodeResult<u32> {
@@ -435,6 +350,14 @@ impl AndroidCodec {
         result
     }
 
+    /// Whether `MediaCodec` accepts this codec at the codec layer alone
+    /// (that is without an extractor giving per-track metadata).
+    ///
+    /// Container support is decided separately by the decoder factory.
+    pub(crate) fn supports(codec: AudioCodec) -> bool {
+        codec_mime(codec).is_ok()
+    }
+
     fn take_output_buffer(
         &mut self,
         buffer: &OutputBuffer,
@@ -443,6 +366,79 @@ impl AndroidCodec {
         let end_of_stream = buffer.end_of_stream;
         self.receive_output(buffer, out)?;
         Ok(end_of_stream)
+    }
+}
+
+impl FrameCodec for AndroidCodec {
+    fn decode_frame(
+        &mut self,
+        frame: crate::demuxer::Frame<'_>,
+        metadata: crate::demuxer::PacketMetadata,
+        out: &mut SampleBuffer,
+    ) -> DecodeResult<crate::codec::DecodedPacket> {
+        self.decode_into(frame, metadata, out)
+    }
+
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(crate::codec::decoded_profile(
+            self.input_codec,
+            self.input_spec,
+            self.spec,
+        ))
+    }
+
+    fn decoded_pts(&self) -> Option<Duration> {
+        Some(self.decoded_pts)
+    }
+
+    fn decoder_algo_delay(&self, codec: AudioCodec) -> u64 {
+        if codec == AudioCodec::Mp3 {
+            consts::MP3_REMOVED_HEAD_FRAMES
+        } else {
+            0
+        }
+    }
+
+    fn flush(&mut self) -> DecodeResult<()> {
+        self.codec.flush()?;
+        while let Some(event) = self.queued_output.pop_front() {
+            if let QueuedOutput::Format(format) = event {
+                self.apply_output_format(&format)?;
+            }
+        }
+        self.drain = DrainState::Feeding;
+        self.decoded_pts = Duration::ZERO;
+        Ok(())
+    }
+
+    fn landing_clock(&self) -> crate::LandingClock {
+        crate::LandingClock::Restarted
+    }
+
+    fn media_time_rebase(&self) -> Option<Duration> {
+        Some(self.media_time_rebase)
+    }
+
+    fn needs_eof_drain(&self, _source_sample_rate: u32) -> bool {
+        true
+    }
+
+    fn priming(&self, codec: AudioCodec) -> CodecPriming {
+        match codec {
+            AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => CodecPriming {
+                packets: 2,
+                ..CodecPriming::default()
+            },
+            _ => CodecPriming::default(),
+        }
+    }
+
+    fn spec(&self) -> AudioSpec {
+        self.spec
+    }
+
+    fn track_info(&self) -> DecoderTrackInfo {
+        self.track_info.clone()
     }
 }
 

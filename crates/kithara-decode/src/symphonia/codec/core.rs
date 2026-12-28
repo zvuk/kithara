@@ -70,65 +70,33 @@ pub(crate) struct SymphoniaCodec {
 
 pub(super) struct Block {
     pub(super) order: Option<ChannelOrder>,
-    pub(super) range: Range<usize>,
     pub(super) metadata: PacketMetadata,
+    pub(super) range: Range<usize>,
 }
 
 impl SymphoniaCodec {
-    fn handle_decode_error(
-        &mut self,
-        error: SymphoniaError,
-        strict: bool,
-        metadata: crate::demuxer::PacketMetadata,
-    ) -> DecodeResult<Block> {
-        if strict {
-            return Err(DecodeError::backend(error));
-        }
-        match error {
-            SymphoniaError::DecodeError(err) => {
-                if self.aac_timing.is_some() {
-                    return Err(DecodeError::backend(SymphoniaError::DecodeError(err)));
-                }
-                tracing::debug!(error = %err, "SymphoniaCodec: skipping undecodable frame");
-                Ok(Block {
-                    order: None,
-                    range: 0..0,
-                    metadata,
-                })
-            }
-            SymphoniaError::ResetRequired => {
-                if self.aac_timing.is_some() {
-                    return Err(DecodeError::backend(SymphoniaError::ResetRequired));
-                }
-                self.decoder.reset();
-                Ok(Block {
-                    order: None,
-                    range: 0..0,
-                    metadata,
-                })
-            }
-            error => Err(DecodeError::backend(error)),
-        }
+    pub(super) fn buffered(&mut self) -> DecodeResult<Block> {
+        let decoded = self.decoder.last_decoded();
+        let order = crate::symphonia::layout::output_order(decoded.spec().channels())?;
+        self.take_aac_output(Some(order))
     }
 
-    /// Build a [`SymphoniaCodec`] from native Symphonia codec
-    /// parameters. Used by the factory when wiring a
-    /// [`crate::symphonia::SymphoniaDemuxer`] for PCM/ADPCM tracks where
-    /// the generic [`TrackInfo::codec`] field cannot describe the
-    /// concrete sample format.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DecodeError::Backend`] when the Symphonia codec
-    /// registry cannot build a decoder for the supplied parameters.
-    pub(crate) fn open_native(params: &AudioCodecParameters) -> DecodeResult<Self> {
-        let registry: &CodecRegistry = super::registry::get_codecs();
-        let opts = AudioDecoderOptions::default();
-        let decoder = registry
-            .make_audio_decoder(params, &opts)
-            .map_err(DecodeError::backend)?;
-
-        Self::from_decoder(decoder, None, None)
+    fn copy_float(&self, block: Block, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
+        if block.range.is_empty() {
+            out.clear();
+        } else {
+            let decoded = self.decoder.last_decoded();
+            copy_decoded(&decoded, out, block.order.as_ref(), block.metadata)?;
+            if block.range.len() != decoded.frames() {
+                let channels = usize::from(self.spec.channels());
+                out.copy_within(block.range.start * channels..block.range.end * channels, 0);
+                out.truncate(block.range.len() * channels);
+            }
+        }
+        Ok(DecodedPacket::new(
+            u32::try_from(block.range.len())?,
+            block.metadata,
+        ))
     }
 
     pub(super) fn from_decoder(
@@ -165,6 +133,62 @@ impl SymphoniaCodec {
             aac_timing: aac.then(super::timing::Timing::default),
             decoded_offset: 0,
         })
+    }
+
+    fn handle_decode_error(
+        &mut self,
+        error: SymphoniaError,
+        strict: bool,
+        metadata: crate::demuxer::PacketMetadata,
+    ) -> DecodeResult<Block> {
+        if strict {
+            return Err(DecodeError::backend(error));
+        }
+        match error {
+            SymphoniaError::DecodeError(err) => {
+                if self.aac_timing.is_some() {
+                    return Err(DecodeError::backend(SymphoniaError::DecodeError(err)));
+                }
+                tracing::debug!(error = %err, "SymphoniaCodec: skipping undecodable frame");
+                Ok(Block {
+                    order: None,
+                    metadata,
+                    range: 0..0,
+                })
+            }
+            SymphoniaError::ResetRequired => {
+                if self.aac_timing.is_some() {
+                    return Err(DecodeError::backend(SymphoniaError::ResetRequired));
+                }
+                self.decoder.reset();
+                Ok(Block {
+                    order: None,
+                    metadata,
+                    range: 0..0,
+                })
+            }
+            error => Err(DecodeError::backend(error)),
+        }
+    }
+
+    /// Build a [`SymphoniaCodec`] from native Symphonia codec
+    /// parameters. Used by the factory when wiring a
+    /// [`crate::symphonia::SymphoniaDemuxer`] for PCM/ADPCM tracks where
+    /// the generic [`TrackInfo::codec`] field cannot describe the
+    /// concrete sample format.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::Backend`] when the Symphonia codec
+    /// registry cannot build a decoder for the supplied parameters.
+    pub(crate) fn open_native(params: &AudioCodecParameters) -> DecodeResult<Self> {
+        let registry: &CodecRegistry = super::registry::get_codecs();
+        let opts = AudioDecoderOptions::default();
+        let decoder = registry
+            .make_audio_decoder(params, &opts)
+            .map_err(DecodeError::backend)?;
+
+        Self::from_decoder(decoder, None, None)
     }
 
     /// Build a [`SymphoniaCodec`] from `TrackInfo` with extra options
@@ -240,142 +264,6 @@ impl SymphoniaCodec {
         })
     }
 
-    /// Whether `SymphoniaCodec::open` can accept this codec through
-    /// [`TrackInfo`] alone. `AudioCodec::Pcm` / `AudioCodec::Adpcm` need
-    /// bit-depth + endianness which the generic enum does not encode -
-    /// the factory routes those through [`Self::open_native`] using the
-    /// demuxer's native `AudioCodecParameters` instead.
-    #[must_use]
-    pub(crate) const fn supports(codec: AudioCodec) -> bool {
-        !matches!(codec, AudioCodec::Pcm | AudioCodec::Adpcm)
-    }
-
-    fn take_aac_output(&mut self, order: Option<ChannelOrder>) -> DecodeResult<Block> {
-        let timing = self.aac_timing.as_mut().ok_or(DecodeError::InvalidData {
-            detail: "AAC output has no packet timing owner",
-        })?;
-        let decoded = self.decoder.last_decoded();
-        let total_frames = decoded.frames();
-        while self.decoded_offset < total_frames {
-            let available = u64::try_from(total_frames - self.decoded_offset)?;
-            match timing.take(available, self.spec)? {
-                super::timing::Output::Padding(frames) => {
-                    self.decoded_offset += usize::try_from(frames)?;
-                }
-                super::timing::Output::Samples { frames, metadata } => {
-                    let frames = usize::try_from(frames)?;
-                    let start = self.decoded_offset;
-                    self.decoded_offset += frames;
-                    return Ok(Block {
-                        order,
-                        range: start..self.decoded_offset,
-                        metadata,
-                    });
-                }
-            }
-        }
-        Ok(Block {
-            order,
-            range: 0..0,
-            metadata: PacketMetadata::default(),
-        })
-    }
-
-    pub(super) fn buffered(&mut self) -> DecodeResult<Block> {
-        let decoded = self.decoder.last_decoded();
-        let order = crate::symphonia::layout::output_order(decoded.spec().channels())?;
-        self.take_aac_output(Some(order))
-    }
-
-    fn copy_float(&self, block: Block, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
-        if block.range.is_empty() {
-            out.clear();
-        } else {
-            let decoded = self.decoder.last_decoded();
-            copy_decoded(&decoded, out, block.order.as_ref(), block.metadata)?;
-            if block.range.len() != decoded.frames() {
-                let channels = usize::from(self.spec.channels());
-                out.copy_within(block.range.start * channels..block.range.end * channels, 0);
-                out.truncate(block.range.len() * channels);
-            }
-        }
-        Ok(DecodedPacket::new(
-            u32::try_from(block.range.len())?,
-            block.metadata,
-        ))
-    }
-}
-
-fn update_decoded_spec(
-    spec: &mut AudioSpec,
-    logged_first_frame: &mut bool,
-    decoded: &GenericAudioBufferRef<'_>,
-    pts_ticks: u64,
-) -> DecodeResult<Option<ChannelOrder>> {
-    if decoded.is_unused() {
-        return Ok(None);
-    }
-    let num_samples = decoded.samples_interleaved();
-    let actual = decoded.spec();
-    let actual_rate = actual.rate();
-    let order = crate::symphonia::layout::output_order(actual.channels())?;
-    let layout = order.layout;
-    let actual_channels = layout.channels();
-    let actual_spec = checked_audio_spec(layout, actual_rate, "symphonia.codec.output")?;
-    if !*logged_first_frame {
-        tracing::info!(
-            target: "kithara_decode::symphonia::codec",
-            declared_rate = spec.sample_rate.get(),
-            declared_channels = spec.channels(),
-            actual_rate,
-            actual_channels,
-            decoded_frames = decoded.frames(),
-            num_samples_interleaved = num_samples,
-            pts_ticks,
-            "SymphoniaCodec::decode_frame — first frame snapshot"
-        );
-        *logged_first_frame = true;
-    }
-    if *spec != actual_spec {
-        tracing::debug!(
-            target: "kithara_decode::symphonia::codec",
-            old_rate = spec.sample_rate.get(),
-            old_channels = spec.channels(),
-            old_layout = ?spec.layout,
-            new_layout = ?actual_spec.layout,
-            new_rate = actual_rate,
-            new_channels = actual_channels,
-            "SymphoniaCodec: live spec update from decoder output"
-        );
-        *spec = actual_spec;
-    }
-    Ok(Some(order))
-}
-
-fn copy_decoded(
-    decoded: &GenericAudioBufferRef<'_>,
-    out: &mut SampleBuffer,
-    order: Option<&ChannelOrder>,
-    metadata: crate::demuxer::PacketMetadata,
-) -> DecodeResult<crate::codec::DecodedPacket> {
-    let num_samples = decoded.samples_interleaved();
-    if num_samples == 0 {
-        out.clear();
-        return Ok(crate::codec::DecodedPacket::new(0, metadata));
-    }
-
-    let order = order.ok_or(DecodeError::InvalidChannelLayout {
-        detail: "decoded PCM has no channel order",
-    })?;
-    out.ensure_len(num_samples)?;
-    crate::symphonia::layout::copy_canonical(decoded, order, &mut out[..num_samples])?;
-    out.truncate(num_samples);
-    let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
-    out.truncate(usize::try_from(frames)? * usize::from(order.layout.channels()));
-    Ok(crate::codec::DecodedPacket::new(frames, metadata))
-}
-
-impl SymphoniaCodec {
     pub(super) fn submit(
         &mut self,
         frame: Frame<'_>,
@@ -446,10 +334,120 @@ impl SymphoniaCodec {
         }
         Ok(Block {
             order,
-            range: 0..decoded_frames,
             metadata,
+            range: 0..decoded_frames,
         })
     }
+
+    /// Whether `SymphoniaCodec::open` can accept this codec through
+    /// [`TrackInfo`] alone. `AudioCodec::Pcm` / `AudioCodec::Adpcm` need
+    /// bit-depth + endianness which the generic enum does not encode -
+    /// the factory routes those through [`Self::open_native`] using the
+    /// demuxer's native `AudioCodecParameters` instead.
+    #[must_use]
+    pub(crate) const fn supports(codec: AudioCodec) -> bool {
+        !matches!(codec, AudioCodec::Pcm | AudioCodec::Adpcm)
+    }
+
+    fn take_aac_output(&mut self, order: Option<ChannelOrder>) -> DecodeResult<Block> {
+        let timing = self.aac_timing.as_mut().ok_or(DecodeError::InvalidData {
+            detail: "AAC output has no packet timing owner",
+        })?;
+        let decoded = self.decoder.last_decoded();
+        let total_frames = decoded.frames();
+        while self.decoded_offset < total_frames {
+            let available = u64::try_from(total_frames - self.decoded_offset)?;
+            match timing.take(available, self.spec)? {
+                super::timing::Output::Padding(frames) => {
+                    self.decoded_offset += usize::try_from(frames)?;
+                }
+                super::timing::Output::Samples { frames, metadata } => {
+                    let frames = usize::try_from(frames)?;
+                    let start = self.decoded_offset;
+                    self.decoded_offset += frames;
+                    return Ok(Block {
+                        order,
+                        metadata,
+                        range: start..self.decoded_offset,
+                    });
+                }
+            }
+        }
+        Ok(Block {
+            order,
+            metadata: PacketMetadata::default(),
+            range: 0..0,
+        })
+    }
+}
+
+fn update_decoded_spec(
+    spec: &mut AudioSpec,
+    logged_first_frame: &mut bool,
+    decoded: &GenericAudioBufferRef<'_>,
+    pts_ticks: u64,
+) -> DecodeResult<Option<ChannelOrder>> {
+    if decoded.is_unused() {
+        return Ok(None);
+    }
+    let num_samples = decoded.samples_interleaved();
+    let actual = decoded.spec();
+    let actual_rate = actual.rate();
+    let order = crate::symphonia::layout::output_order(actual.channels())?;
+    let layout = order.layout;
+    let actual_channels = layout.channels();
+    let actual_spec = checked_audio_spec(layout, actual_rate, "symphonia.codec.output")?;
+    if !*logged_first_frame {
+        tracing::info!(
+            target: "kithara_decode::symphonia::codec",
+            declared_rate = spec.sample_rate.get(),
+            declared_channels = spec.channels(),
+            actual_rate,
+            actual_channels,
+            decoded_frames = decoded.frames(),
+            num_samples_interleaved = num_samples,
+            pts_ticks,
+            "SymphoniaCodec::decode_frame — first frame snapshot"
+        );
+        *logged_first_frame = true;
+    }
+    if *spec != actual_spec {
+        tracing::debug!(
+            target: "kithara_decode::symphonia::codec",
+            old_rate = spec.sample_rate.get(),
+            old_channels = spec.channels(),
+            old_layout = ?spec.layout,
+            new_layout = ?actual_spec.layout,
+            new_rate = actual_rate,
+            new_channels = actual_channels,
+            "SymphoniaCodec: live spec update from decoder output"
+        );
+        *spec = actual_spec;
+    }
+    Ok(Some(order))
+}
+
+fn copy_decoded(
+    decoded: &GenericAudioBufferRef<'_>,
+    out: &mut SampleBuffer,
+    order: Option<&ChannelOrder>,
+    metadata: crate::demuxer::PacketMetadata,
+) -> DecodeResult<crate::codec::DecodedPacket> {
+    let num_samples = decoded.samples_interleaved();
+    if num_samples == 0 {
+        out.clear();
+        return Ok(crate::codec::DecodedPacket::new(0, metadata));
+    }
+
+    let order = order.ok_or(DecodeError::InvalidChannelLayout {
+        detail: "decoded PCM has no channel order",
+    })?;
+    out.ensure_len(num_samples)?;
+    crate::symphonia::layout::copy_canonical(decoded, order, &mut out[..num_samples])?;
+    out.truncate(num_samples);
+    let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
+    out.truncate(usize::try_from(frames)? * usize::from(order.layout.channels()));
+    Ok(crate::codec::DecodedPacket::new(frames, metadata))
 }
 
 impl FrameCodec for SymphoniaCodec {

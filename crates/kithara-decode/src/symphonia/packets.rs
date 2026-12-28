@@ -885,6 +885,7 @@ impl Worker<'_> {
 mod isomp4 {
     use std::io::{Seek, SeekFrom};
 
+    use symphonia::default::formats::IsoMp4Reader;
     use symphonia_core::{
         errors::Result,
         formats::{FormatOptions, FormatReader, well_known::FORMAT_ID_ISOMP4},
@@ -911,7 +912,7 @@ mod isomp4 {
         let rebuild = || {
             let mut stream = owned.into_inner();
             stream.seek(SeekFrom::Start(0))?;
-            symphonia::default::formats::IsoMp4Reader::try_new(stream, FormatOptions::default())
+            IsoMp4Reader::try_new(stream, FormatOptions::default())
         };
         let rebuilt = match cursor {
             Some(cursor) => cursor.rebuild(rebuild),

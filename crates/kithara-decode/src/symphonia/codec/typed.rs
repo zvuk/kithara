@@ -2,8 +2,10 @@ use std::{any::TypeId, marker::PhantomData};
 
 use kithara_bufpool::PooledVec;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioSpec, I24, Sample, SampleDomain, SampleRepr, U24};
+use kithara_signal::{AudioSpec, FrameCount, I24, Sample, SampleDomain, SampleRepr, U24};
 use kithara_stream::AudioCodec;
+#[cfg(feature = "opus")]
+use symphonia_core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia_core::{
     audio::GenericAudioBufferRef,
     codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions},
@@ -27,38 +29,55 @@ pub enum Admission {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcmFormat {
     pub codec: AudioCodecId,
-    pub native_domain: SampleDomain,
-    pub native_bits: u16,
     /// Unknown for lossy sources and absent lossless declarations.
     pub significant_bits: Option<u16>,
+    pub native_domain: SampleDomain,
+    pub native_bits: u16,
     pub output_bits: u16,
 }
 
 pub(crate) struct TypedDecoder<T: SampleRepr> {
-    codec: super::SymphoniaCodec,
     pub(crate) format: PcmFormat,
     output: PhantomData<fn() -> T>,
+    codec: super::SymphoniaCodec,
 }
 
 fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, u16) {
-    use GenericAudioBufferRef as Buffer;
-
     fn format<T: SampleRepr>() -> (TypeId, SampleDomain, u16) {
         (TypeId::of::<T>(), T::DOMAIN, T::BIT_DEPTH)
     }
 
     match decoded {
-        Buffer::U8(_) => format::<u8>(),
-        Buffer::U16(_) => format::<u16>(),
-        Buffer::U24(_) => format::<U24>(),
-        Buffer::U32(_) => format::<u32>(),
-        Buffer::S8(_) => format::<i8>(),
-        Buffer::S16(_) => format::<i16>(),
-        Buffer::S24(_) => format::<I24>(),
-        Buffer::S32(_) => format::<i32>(),
-        Buffer::F32(_) => format::<f32>(),
-        Buffer::F64(_) => format::<f64>(),
+        GenericAudioBufferRef::U8(_) => format::<u8>(),
+        GenericAudioBufferRef::U16(_) => format::<u16>(),
+        GenericAudioBufferRef::U24(_) => format::<U24>(),
+        GenericAudioBufferRef::U32(_) => format::<u32>(),
+        GenericAudioBufferRef::S8(_) => format::<i8>(),
+        GenericAudioBufferRef::S16(_) => format::<i16>(),
+        GenericAudioBufferRef::S24(_) => format::<I24>(),
+        GenericAudioBufferRef::S32(_) => format::<i32>(),
+        GenericAudioBufferRef::F32(_) => format::<f32>(),
+        GenericAudioBufferRef::F64(_) => format::<f64>(),
     }
+}
+
+#[cfg(feature = "opus")]
+fn open_opus_integer<T: SampleRepr>(
+    params: &AudioCodecParameters,
+) -> DecodeResult<Option<Box<dyn AudioDecoder>>> {
+    if params.codec == CODEC_ID_OPUS && TypeId::of::<T>() == TypeId::of::<i16>() {
+        return Ok(Some(Box::new(
+            super::opus::OpusDecoder::integer(params).map_err(DecodeError::backend)?,
+        )));
+    }
+    Ok(None)
+}
+
+#[cfg(not(feature = "opus"))]
+fn open_opus_integer<T: SampleRepr>(
+    _: &AudioCodecParameters,
+) -> DecodeResult<Option<Box<dyn AudioDecoder>>> {
+    Ok(None)
 }
 
 impl<T: SampleRepr> TypedDecoder<T> {
@@ -99,30 +118,16 @@ impl<T: SampleRepr> TypedDecoder<T> {
             }
         };
         Ok(Self {
-            codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin), declared)?,
             format: PcmFormat {
                 codec,
+                significant_bits,
                 native_domain,
                 native_bits,
-                significant_bits,
                 output_bits: T::BIT_DEPTH,
             },
             output: PhantomData,
+            codec: super::SymphoniaCodec::from_decoder(decoder, Some(origin), declared)?,
         })
-    }
-
-    fn open(params: &AudioCodecParameters) -> DecodeResult<Box<dyn AudioDecoder>> {
-        #[cfg(feature = "opus")]
-        if params.codec == symphonia_core::codecs::audio::well_known::CODEC_ID_OPUS
-            && TypeId::of::<T>() == TypeId::of::<i16>()
-        {
-            return Ok(Box::new(
-                super::opus::OpusDecoder::integer(params).map_err(DecodeError::backend)?,
-            ));
-        }
-        super::registry::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .map_err(DecodeError::backend)
     }
 
     fn copy(
@@ -142,6 +147,15 @@ impl<T: SampleRepr> TypedDecoder<T> {
             layout::copy_typed(&decoded, &order, out, widen, block.range)?;
         }
         Ok(DecodedPacket::new(frames, block.metadata))
+    }
+
+    fn open(params: &AudioCodecParameters) -> DecodeResult<Box<dyn AudioDecoder>> {
+        if let Some(decoder) = open_opus_integer::<T>(params)? {
+            return Ok(decoder);
+        }
+        super::registry::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .map_err(DecodeError::backend)
     }
 }
 
@@ -169,7 +183,7 @@ impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
     fn prepare_output(&self, out: &mut PooledVec<Sample<T>, 8>) -> DecodeResult<()> {
         out.clear();
         if let Some(frames) = self.codec.decoder.codec_params().max_frames_per_packet {
-            let count = kithara_signal::FrameCount::new(usize::try_from(frames)?);
+            let count = FrameCount::new(usize::try_from(frames)?);
             out.try_reserve(self.spec().sample_count(count)?.get())?;
         }
         Ok(())
