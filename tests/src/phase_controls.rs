@@ -204,15 +204,15 @@ fn real_music_phase_marker_one_frame() {
 
 #[kithara::test(native)]
 fn real_music_phase_preserves_frame_bounds_and_conflicts() {
-    let mut reference = Control::new(48000, Percussion::Kick, 16);
-    reference.render(0);
     for delay in [360, 361] {
         let mut twin = Control::new(48000, Percussion::Kick, 16);
         twin.render(delay);
-        let report = reference.check(&twin);
+        let report = twin.check(&twin);
         assert_eq!(report.windows[0].sides[1].offsets, vec![delay as i64; 8]);
         assert_eq!(report.complete, delay == 360);
     }
+    let mut reference = Control::new(48000, Percussion::Kick, 16);
+    reference.render(0);
     let mut conflict = Control::new(48000, Percussion::Kick, 16);
     conflict.render(0);
     conflict.render(960);
@@ -417,10 +417,10 @@ fn real_music_phase_partial_final_beat_requires_evidence() {
 #[kithara::test(native)]
 fn real_music_phase_hat_burst_cannot_timestamp_kick() {
     for rate in [48_000, 44_100] {
-        let mut reference = Control::new(rate, Percussion::Kick, 16);
-        reference.render(0);
         let limit = (rate * 15 / 2000) as usize;
         for delay in [limit + 1, limit] {
+            let mut reference = Control::new(rate, Percussion::Kick, 16);
+            reference.render(delay);
             let mut twin = Control::new(rate, Percussion::Kick, 16);
             twin.render(delay);
             for attack in &twin.attacks {

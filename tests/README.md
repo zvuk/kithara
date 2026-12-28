@@ -82,7 +82,7 @@ GUI, lib tests, and `flash` bins (`just test ui` and lane `harness`).
 ## Music phase
 
 ```sh
-cargo test -p kithara-integration-tests --lib real_music_phase
+just test run -p kithara-integration-tests --lib -E 'test(real_music_phase)'
 ```
 
 Kick/Backbeat controls use 44.1/48 kHz and +20 ms twins.
