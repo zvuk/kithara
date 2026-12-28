@@ -196,14 +196,6 @@ where
         result
     }
 
-    fn has_contact(&self) -> bool {
-        self.root.pointer_capture_target().is_some()
-            || self
-                .engines
-                .iter()
-                .any(|entry| entry.item.captures_pointer())
-    }
-
     fn leave_focus(&mut self, owner: WidgetId) {
         if self
             .root
@@ -234,7 +226,11 @@ where
             let at = picker::at(event);
             window.pointer.set(at.map(|at| PointerLocation {
                 at,
-                owner: self.picked(at, self.covering_surface(Some(at))),
+                owner: if self.has_contact() {
+                    None
+                } else {
+                    self.picked(at, self.covering_surface(Some(at)))
+                },
             }));
             if window.carrying
                 && matches!(

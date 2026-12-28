@@ -13,7 +13,10 @@ use masonry::{
     theme::default_property_set,
     ui_events::{
         keyboard::{Key, NamedKey},
-        pointer::{PointerButton, PointerButtonEvent, PointerInfo, PointerState, PointerType},
+        pointer::{
+            PointerButton, PointerButtonEvent, PointerInfo, PointerState, PointerType,
+            PointerUpdate,
+        },
     },
 };
 
@@ -114,6 +117,35 @@ impl MasonryControl for Rc<Capture> {
             _ => Outcome::IGNORED,
         }
     }
+}
+
+#[kithara::test]
+fn captured_motion_updates_the_window_point_without_picking_a_target() {
+    let pointer = Rc::default();
+    let mut node = MasonryNode::control_leaf(
+        Rc::new(Capture::default()),
+        Size::new(Length::Fill, Length::Fill),
+    );
+    let id = node.widget_id();
+    node.set_window_pointer(Rc::clone(&pointer));
+    let mut root = mounted(node);
+    root.handle_pointer_event(PointerEvent::Down(press()))
+        .unwrap();
+    assert_eq!(root.root.pointer_capture_target(), Some(id));
+    assert_eq!(pointer.get().unwrap().owner, Some(id));
+    let mut event = press();
+    event.state.position = PhysicalPosition::new(60.0, 30.0);
+    root.handle_pointer_event(PointerEvent::Move(PointerUpdate {
+        pointer: event.pointer,
+        current: event.state,
+        coalesced: Vec::new(),
+        predicted: Vec::new(),
+    }))
+    .unwrap();
+    let location = pointer.get().unwrap();
+    assert_eq!((location.at.x, location.at.y), (60.0, 30.0));
+    assert_eq!(location.owner, None);
+    assert_eq!(root.root.pointer_capture_target(), Some(id));
 }
 
 #[kithara::test]

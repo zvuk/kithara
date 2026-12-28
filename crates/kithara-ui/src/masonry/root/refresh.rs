@@ -1,10 +1,15 @@
+use std::collections::BTreeSet;
+
 use kithara_test_macros as kithara;
 use masonry::core::WidgetId;
 
 use super::MasonryRoot;
 use crate::{
     backends::affine,
+    compile::CompiledNode,
+    expand::ExpandedNode,
     hosts::drag::DragSession,
+    ids::InternId,
     masonry::{
         poses::placements,
         retained::{node::Node, picker, popover::SurfaceKind},
@@ -58,13 +63,15 @@ where
     }
 
     pub(super) fn sync_outlines(&mut self) {
-        for Within { item, .. } in &self.engines {
-            if item.take_moved_outline() {
-                self.root.edit_widget(item.owner(), |mut owner| {
-                    owner.ctx.request_render();
-                    owner.ctx.request_accessibility_update();
-                });
-            }
+        let moved = self
+            .engines
+            .iter()
+            .filter(|entry| entry.item.take_moved_outline());
+        for Within { item, .. } in moved {
+            self.root.edit_widget(item.owner(), |mut owner| {
+                owner.ctx.request_render();
+                owner.ctx.request_accessibility_update();
+            });
         }
     }
 
@@ -115,18 +122,27 @@ where
         }
         let placed = placements(&ctx.ui.root, ctx);
         if let Some(owner) = self.contact_owner()
-            && self.watched.iter().any(|entry| {
-                let Watched::Placed { id, path } = &entry.item else {
-                    return false;
-                };
-                *id == owner
-                    && placed.get(path).is_some_and(|transform| {
-                        self.read_widget(*id, |node: &Node| Some(node.moved(*transform)))
-                            == Some(true)
-                    })
+            && let Some(path) = self.watched.iter().find_map(|entry| match &entry.item {
+                Watched::Placed { id, path } if *id == owner => Some(*path),
+                _ => None,
             })
         {
-            self.cancel_for_layout();
+            let moved = placed.get(&path).is_some_and(|transform| {
+                self.read_widget(owner, |node: &Node| Some(node.moved(*transform))) == Some(true)
+            });
+            let masks: BTreeSet<_> = self
+                .watched
+                .iter()
+                .filter_map(|entry| {
+                    let Watched::Mask { path, frame } = &entry.item else {
+                        return None;
+                    };
+                    (frame.get() != *placed.get(path)?).then_some(*path)
+                })
+                .collect();
+            if moved || (!masks.is_empty() && mask_changed(&ctx.ui.root, path, &masks)) {
+                self.cancel_for_layout();
+            }
         }
         let mut moved = false;
         for watched in &self.watched {
@@ -206,14 +222,16 @@ where
     }
 
     fn reread_plans(&mut self, ctx: Ctx<'_, '_>) {
-        for engine in self.engines.iter().filter(|engine| engine.within.shown()) {
+        let shown = self.engines.iter().filter(|engine| engine.within.shown());
+        for engine in shown {
             engine.item.reread(ctx);
         }
     }
 
     fn show_values(&mut self, ctx: Ctx<'_, '_>) -> bool {
         let mut moved = false;
-        for watched in self.watched.iter().filter(|watched| watched.within.shown()) {
+        let shown = self.watched.iter().filter(|watched| watched.within.shown());
+        for watched in shown {
             moved |= watched.item.show(&mut self.root, ctx);
         }
         moved
@@ -221,11 +239,10 @@ where
 
     fn stand_blocks(&mut self, ctx: Ctx<'_, '_>) -> bool {
         let mut changed: Vec<WidgetId> = Vec::new();
-        for block in self.blocks.iter().rev() {
-            if block.within.shown() && block.item.state.latch(hidden(&block.item, ctx)) {
-                changed.push(block.item.flow);
-            }
-        }
+        let blocks = self.blocks.iter().rev().filter(|block| {
+            block.within.shown() && block.item.state.latch(hidden(&block.item, ctx))
+        });
+        changed.extend(blocks.map(|block| block.item.flow));
         if changed.is_empty() {
             return false;
         }
@@ -254,5 +271,43 @@ fn hidden(block: &BlockRegistration, ctx: Ctx<'_, '_>) -> bool {
         )
     } else {
         ctx.flag(Some(&block.hidden))
+    }
+}
+
+fn mask_changed(node: &CompiledNode, owner: InternId, masks: &BTreeSet<InternId>) -> bool {
+    let check = |child| mask_changed(child, owner, masks);
+    match node {
+        CompiledNode::Module { root, .. } => masked(root, owner, masks, false),
+        CompiledNode::Split { children, .. } => children.iter().any(|cell| check(&cell.node)),
+        CompiledNode::Optional { child, .. } => check(child),
+        CompiledNode::Adaptive { base, steps, .. } => {
+            check(base) || steps.iter().any(|(_, step)| check(step))
+        }
+    }
+}
+
+fn masked(node: &ExpandedNode, owner: InternId, masks: &BTreeSet<InternId>, changed: bool) -> bool {
+    let check = |child| masked(child, owner, masks, changed);
+    match node {
+        ExpandedNode::Control { path, .. } => changed && *path == owner,
+        ExpandedNode::Object { path, child, .. } => {
+            masked(child, owner, masks, changed || masks.contains(path))
+        }
+        ExpandedNode::Row { children, .. }
+        | ExpandedNode::Column { children, .. }
+        | ExpandedNode::Stage { children, .. }
+        | ExpandedNode::Slot { children, .. } => children.iter().any(check),
+        ExpandedNode::Popover {
+            anchor, content, ..
+        } => check(anchor) || check(content),
+        ExpandedNode::Modal { content, .. } => check(content),
+        ExpandedNode::Optional { child, .. }
+        | ExpandedNode::Placed { child, .. }
+        | ExpandedNode::Pressable { child, .. }
+        | ExpandedNode::Reveal { child, .. }
+        | ExpandedNode::Scroll { child, .. } => check(child),
+        ExpandedNode::Adaptive { base, steps, .. } => {
+            check(base) || steps.iter().any(|(_, step)| check(step))
+        }
     }
 }

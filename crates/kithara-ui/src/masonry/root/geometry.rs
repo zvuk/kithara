@@ -50,6 +50,14 @@ where
         })
     }
 
+    pub(super) fn has_contact(&self) -> bool {
+        self.root.pointer_capture_target().is_some()
+            || self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer())
+    }
+
     pub(super) fn contact_owner(&self) -> Option<WidgetId> {
         self.contact.as_ref().map(|contact| contact.owner)
     }
@@ -149,13 +157,7 @@ where
         self.design().is_some_and(|design| design.fit.is_none())
     }
 
-    /// Re-reads the box every mounted surface that answers a hand stands in.
-    ///
-    /// A control an engine drives answers the pointer against a box. That box
-    /// moves without the control being told. Masonry recomputes a whole subtree
-    /// itself when a window above it scrolls, and it calls no widget back. So
-    /// the boxes are read out of the tree here, after every event, the same way
-    /// a popover reads its anchor.
+    /// Refreshes engine bounds after Masonry moves a subtree without a widget callback.
     pub(super) fn sync_boxes(&mut self) {
         if self.contact.as_ref().is_some_and(|contact| {
             self.root.get_widget(contact.owner).is_none_or(|widget| {

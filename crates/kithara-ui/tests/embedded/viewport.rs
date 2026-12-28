@@ -1,5 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
     app::{App, Config, Handled, RenderRootSignal, RunError, Ui},
@@ -46,11 +47,13 @@ struct Page {
     skin: Option<Skin>,
     actions: Vec<String>,
     values: Vec<f64>,
+    phase: f64,
 }
 
 impl Reads for Page {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
+            "fixture.phase" => Some(ReadValue::Scalar(self.phase)),
             "fixture.flag" => Some(ReadValue::Bool(false)),
             "fixture.level" => Some(ReadValue::Scalar(0.5)),
             "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
@@ -88,6 +91,10 @@ impl App for Page {
 
     fn skin(&self) -> &Skin {
         self.skin.as_ref().unwrap_or_else(|| super::skin())
+    }
+
+    fn tick(&mut self) {
+        self.phase = 1.0;
     }
 
     fn update(&mut self, event: UiEvent) {
@@ -517,6 +524,78 @@ fn both_routes_clip_the_same_physical_pixels_after_occlusion() {
             assert!(pixels.iter().all(|pixel| *pixel == blue));
         }
     }
+}
+
+#[kithara::test]
+#[case::retained(false, true)]
+#[case::engine(true, true)]
+#[case::sibling(false, false)]
+fn only_an_ancestor_mask_cancels_a_stationary_leaf(#[case] engine: bool, #[case] ancestor: bool) {
+    let mut fixture = Fixture::new(engine);
+    for (category, key) in [
+        (EndpointCategory::Model, "fixture.phase"),
+        (EndpointCategory::Model, "fixture.level"),
+        (EndpointCategory::Parameter, "fixture.level"),
+    ] {
+        fixture
+            .endpoints
+            .insert(category, key, EndpointDesc::new(ValueKind::Scalar));
+    }
+    let leaf = if engine {
+        r#"Fader(id:"level",size:(w:Fixed(100.0),h:Fixed(100.0)),read:Model(id:"fixture.level"),write:Parameter(id:"fixture.level"))"#
+    } else {
+        r#"Custom(id:"level",kind:"disk",size:(w:Fixed(100.0),h:Fixed(100.0)))"#
+    };
+    let mask = |child: &str| {
+        format!(
+            r#"Object(id:"mask",to:(position:(10.0,0.0)),phase:Model(id:"fixture.phase"),
+        hit_region:Rect(x:0.0,y:0.0,w:100.0,h:100.0),child:{child})"#
+        )
+    };
+    let children = if ancestor {
+        mask(&format!(
+            r#"Object(id:"counter",to:(position:(-10.0,0.0)),phase:Model(id:"fixture.phase"),child:{leaf})"#
+        ))
+    } else {
+        format!("{},{leaf}", mask(r#"Spacer(id:"other")"#))
+    };
+    fixture.resolver.insert(
+        "one.kmodule.ron",
+        &format!(
+            r#"(schema:"kithara.module",version:1,id:"gallery-knobs",chrome:Plain,
+        root:Stage(id:"stage",size:(w:Fill,h:Fill),children:[{children}]))"#
+        ),
+    );
+    let mut ui = fixture.mount(2);
+    let at = Pt { x: 125.0, y: 120.0 };
+    let before = ui.rect_of("demo/level").unwrap();
+    assert_eq!(send(&mut ui, PointerPhase::Down, at), Handled::Yes);
+    assert_eq!(ui.app().actions.len(), 1);
+    ui.frame(Duration::from_millis(16));
+    assert_eq!(ui.rect_of("demo/level"), Some(before));
+    if !ancestor {
+        send(&mut ui, PointerPhase::Up, at);
+        assert!(matches!(
+            fixture.trace.borrow().as_slice(),
+            [
+                ("disk", PointerPhase::Down, _),
+                ("disk", PointerPhase::Up, _)
+            ]
+        ));
+        return;
+    }
+    if !engine {
+        assert!(matches!(
+            fixture.trace.borrow().as_slice(),
+            [
+                ("disk", PointerPhase::Down, _),
+                ("disk", PointerPhase::Cancel, None)
+            ]
+        ));
+    }
+    send(&mut ui, PointerPhase::Move, Pt { x: 210.0, y: 225.0 });
+    send(&mut ui, PointerPhase::Up, at);
+    assert_eq!(ui.app().actions.len(), 1);
 }
 
 #[kithara::test]
