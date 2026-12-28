@@ -23,7 +23,7 @@ use crate::{
         label::Telemetry,
         nav_item::NavItem,
         painter::{ControlPainter, Labelled},
-        picture::{lottie::Lottie, sprite::Sprite},
+        picture::{illustrated::Illustrated, lottie::Lottie, sprite::Sprite},
         pivot::{map::PortalMap, range::Range},
         readout::Readout,
         tab::TabLarge,
@@ -44,6 +44,16 @@ use crate::{
 pub(crate) trait MasonryControl {
     fn accepts_input(&self) -> bool;
 
+    fn artwork(&self) -> Option<&crate::render::ArtFrame> {
+        None
+    }
+
+    fn clear_focus(&mut self) {}
+
+    fn accessible_value(&self) -> Option<&str> {
+        None
+    }
+
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
     }
@@ -54,6 +64,10 @@ pub(crate) trait MasonryControl {
 
     fn draw_list_at(&mut self, bounds: Rect, _scale: f32) -> DrawList {
         self.draw_list(bounds)
+    }
+
+    fn focused_item(&self) -> Option<usize> {
+        None
     }
 
     fn hover(&mut self, _hovered: bool) -> bool {
@@ -373,6 +387,8 @@ pub(crate) trait Retained: ControlPainter {
         false
     }
 }
+
+impl Retained for Illustrated {}
 
 impl Retained for Brand {}
 

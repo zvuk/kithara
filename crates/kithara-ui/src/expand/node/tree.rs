@@ -8,9 +8,9 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobOrigin, KnobStyle, MeasureAxis,
-        Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn, TableFrame,
-        TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        DeckSummaryStyle, FaderStyle, GlyphStyle, HitRegion, IconName, KnobOrigin, KnobStyle,
+        MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn,
+        TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
         WindowControlsStyle,
     },
     resolve::Filled,
@@ -66,12 +66,11 @@ pub enum ExpandedNode {
         size: Option<SizeSpec>,
         child: Box<Self>,
     },
-    /// Offsets what its subtree draws, and nothing else.
-    ///
-    /// The pose is resolved per frame rather than at compile time, because the
-    /// endpoint behind it can move it between one frame and the next. Layout,
-    /// addresses, and pointer regions are the child's alone.
+    /// A local pose and input policy for the subtree.
     Object {
+        path: InternId,
+        hit_region: Option<Box<HitRegion>>,
+        decorative: bool,
         pose: Pose,
         to: Option<Pose>,
         phase: Option<Binding>,
@@ -115,6 +114,7 @@ pub enum ExpandedNode {
         content: Box<Self>,
     },
     Pressable {
+        art: Option<usize>,
         path: InternId,
         press: Binding,
         secondary: Option<Binding>,
@@ -152,6 +152,7 @@ pub enum ExpandedNode {
         children: Vec<Self>,
     },
     Control {
+        art: Option<usize>,
         path: InternId,
         id: InternId,
         spec: ControlSpec,
@@ -186,6 +187,7 @@ pub enum ControlSpec {
         label: Option<InternId>,
         color: Option<ColorSpec>,
         active_color: Option<ColorRole>,
+        hide_when_active: bool,
         active: Option<Binding>,
         align: TextAlign,
         font: Option<FontFamily>,
@@ -679,6 +681,8 @@ pub struct SurfaceSpec {
 pub(crate) struct ControlSite<'a> {
     pub(crate) control: &'a ControlNode,
     #[cfg(feature = "render")]
+    pub(crate) art: Option<&'a crate::render::ControlArt>,
+    #[cfg(feature = "render")]
     pub(crate) artworks: [Option<&'a str>; 2],
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
@@ -701,9 +705,20 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
+    }
+
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
+            #[cfg(feature = "render")]
+            art: None,
             #[cfg(feature = "render")]
             artworks: [None, None],
             path,
@@ -742,7 +757,7 @@ pub(crate) struct SlotWrites<'a> {
 }
 
 pub(crate) type ControlVisitor<'v> =
-    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<(), UiDocError> + 'v;
+    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<Option<usize>, UiDocError> + 'v;
 
 pub(crate) struct Budget {
     max: usize,

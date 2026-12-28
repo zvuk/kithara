@@ -22,7 +22,7 @@ use crate::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
-    iced::{layer::draw_host_layer, table::carried},
+    iced::{immediate::Admission, layer::draw_host_layer, table::carried},
     interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
@@ -50,7 +50,12 @@ pub(super) struct Root {
 }
 
 impl Root {
-    fn dispatch(&mut self, event: &Event, cursor: Cursor) -> Option<(Cursor, Option<Event>)> {
+    fn dispatch(
+        &mut self,
+        event: &Event,
+        cursor: Cursor,
+        independent: bool,
+    ) -> Option<(Cursor, Option<Event>)> {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 self.modifiers = *modifiers;
@@ -74,7 +79,7 @@ impl Root {
         let before = (pointer.phase == PointerPhase::Down).then_some(Event::Keyboard(
             keyboard::Event::ModifiersChanged(self.modifiers),
         ));
-        self.lead.admits(pointer).then_some((at, before))
+        (independent || self.lead.admits(pointer)).then_some((at, before))
     }
 
     fn follow(
@@ -146,7 +151,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
     ) {
-        let Some((cursor, before)) = self.root.dispatch(event, cursor) else {
+        let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
             shell.capture_event();
             return;
         };
@@ -408,7 +413,25 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             state, children, ..
         } = tree;
         let root = state.downcast_mut::<Root>();
-        let Some((cursor, before)) = root.dispatch(event, cursor) else {
+        let independent = if let Event::Touch(_) = event
+            && let Some(Input::Pointer(pointer)) = iced_interact::input(event)
+        {
+            let mut admission = Admission {
+                shell,
+                pointer,
+                claimed: false,
+            };
+            self.child
+                .as_widget_mut()
+                .operate(&mut children[0], layout, renderer, &mut admission);
+            if admission.shell.is_event_captured() {
+                return;
+            }
+            admission.claimed
+        } else {
+            false
+        };
+        let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
             shell.capture_event();
             return;
         };

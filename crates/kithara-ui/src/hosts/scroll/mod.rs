@@ -1,3 +1,4 @@
+mod aligned;
 mod bar;
 mod window;
 

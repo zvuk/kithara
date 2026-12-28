@@ -1,6 +1,8 @@
+mod art;
 mod binding;
 mod color;
 mod doc;
+mod hit;
 mod measure;
 mod motion;
 mod node;
@@ -9,9 +11,11 @@ mod style;
 
 pub(crate) use self::style::text_roles;
 pub use self::{
+    art::{ArtRef, ArtState, Segment, SegmentHit, StateArt},
     binding::{BindingRef, HintSource, ViewSet},
     color::ColorSource,
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
+    hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, Motion, Pose, Repeat},
     node::{AdaptiveStep, ControlNode, CrossfaderSide, Include, Magnet, PressButton},

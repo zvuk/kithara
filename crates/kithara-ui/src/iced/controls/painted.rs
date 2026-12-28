@@ -8,12 +8,13 @@ use iced::{
         layout::{self, Layout, Node},
         renderer,
         widget::{
-            Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
     event::Status,
-    mouse::{self, Cursor},
+    keyboard,
+    mouse::{Cursor, Interaction},
     widget::canvas::Action,
     window,
 };
@@ -23,12 +24,13 @@ use crate::{
     atoms::{
         button::VisualState,
         painter::{ControlPainter, IndexedVisual},
+        picture::illustrated::Illustrated,
     },
     backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
-        event::span_event,
+        event::{control_event, span_event},
         hosted::finite_scale,
     },
     iced::{
@@ -58,6 +60,7 @@ where
     data: Painter::Data,
     pools: Option<DrawBuffers>,
     painter: Painter,
+    stretch: bool,
     transform: Transform,
 }
 
@@ -329,7 +332,12 @@ where
 
     fn length(&self) -> (Length, Length) {
         let size = PainterLength::length(&self.painter);
-        (size.width.into(), size.height.into())
+        let width = if self.stretch {
+            Length::Fill
+        } else {
+            size.width.into()
+        };
+        (width, size.height.into())
     }
 
     fn node(&self, state: &ControlState<Painter>, limits: &layout::Limits) -> Node {
@@ -380,6 +388,7 @@ where
             data,
             painter,
             pools: Some(pools.clone()),
+            stretch: false,
             text_resources: skin.text_resources.as_ref(),
             transform: Transform::IDENTITY,
         }
@@ -390,6 +399,12 @@ where
     #[must_use]
     pub(crate) const fn posed(mut self, transform: Transform) -> Self {
         self.transform = transform;
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
         self
     }
 
@@ -473,6 +488,18 @@ where
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
         self.node(tree.state.downcast_ref::<ControlState<Painter>>(), limits)
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(value) = Painter::accessible_value(&self.data) {
+            operation.text(None, layout.bounds(), value);
+        }
     }
 
     fn size(&self) -> IcedSize<Length> {
@@ -563,6 +590,15 @@ where
     span: SpanState,
 }
 
+pub(crate) fn blur_artwork(tree: &mut Tree) {
+    if tree.tag == Tag::of::<GestureState<Illustrated>>() {
+        tree.state
+            .downcast_mut::<GestureState<Illustrated>>()
+            .press
+            .clear_focus();
+    }
+}
+
 impl<'skin, Painter> Gesture<'skin, Painter>
 where
     Painter: PainterLength + 'static,
@@ -622,11 +658,29 @@ where
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
+        if matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. })
+        ) && Painter::artwork(&self.paint.data).is_some()
+        {
+            return None;
+        }
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            state.press.clear_focus();
+        }
         let input = iced_interact::input(event)?;
         let hit = iced_interact::hit(bounds, cursor);
         let mut repaint = false;
         if Painter::READS_POINTER && !matches!(&self.recognize, Recognize::Index { .. }) {
             repaint = state.follow(input, &hit);
+        }
+        if let Some(frame) = Painter::artwork(&self.paint.data)
+            && let Some(result) = state
+                .press
+                .artwork(frame, &mut state.index, input, &hit, false)
+        {
+            return publish(result.map(|action| control_event(&self.path, action)))
+                .or_else(|| repaint.then(Action::request_redraw));
         }
         let action = match &self.recognize {
             Recognize::Press => activate(&self.path, click::on_input(input, &hit)),
@@ -710,7 +764,11 @@ where
     ) {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
         let visual = match &self.recognize {
-            Recognize::Index { .. } => Visual::Indexed(state.index.visual()),
+            Recognize::Index { .. } => Visual::Indexed(
+                state
+                    .press
+                    .indexed_visual(&state.index, Painter::artwork(&self.paint.data)),
+            ),
             _ => Visual::Whole(state.press.visual()),
         };
         self.paint
@@ -731,9 +789,12 @@ where
         cursor: Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
-    ) -> mouse::Interaction {
+    ) -> Interaction {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
         let hit = iced_interact::hit(layout.bounds(), cursor);
+        if Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled) {
+            return Interaction::None;
+        }
         match &self.recognize {
             Recognize::Press => Hover::new(CursorShape::Pointer)
                 .cursor(state.press.is_pressed(), &hit)
@@ -825,6 +886,7 @@ where
 mod tests {
     use std::rc::Rc;
 
+    use iced::mouse;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -2091,12 +2153,13 @@ mod lengths {
     use crate::{
         atoms::{
             button::{Button, ButtonConfig, ButtonLabel},
+            label::Telemetry,
             painter::{ButtonData, Labelled},
             tab::TabLarge,
         },
         builtin,
         iced::testing::headless_renderer,
-        module::{ButtonStyle, TabSide},
+        module::{ButtonStyle, ScalarFormat, TabSide},
     };
 
     fn paint(style: ButtonStyle, skin: &Skin) -> Paint<'_, Button> {
@@ -2148,6 +2211,39 @@ mod lengths {
             paint(ButtonStyle::Default, builtin::skin()).length().0,
             Length::Fill
         );
+    }
+
+    #[kithara::test]
+    fn bare_scalar_fills_only_an_assigned_width() {
+        const COLUMN_WIDTH: f32 = 96.0;
+        const ROW_HEIGHT: f32 = 36.0;
+        const SHORT_VALUE: f64 = 10.0;
+        const LONG_VALUE: f64 = 250.0;
+
+        let skin = builtin::skin();
+        let renderer = headless_renderer();
+        let limits = Limits::new(IcedSize::ZERO, IcedSize::new(COLUMN_WIDTH, ROW_HEIGHT));
+        let width = |value, stretch| {
+            let mut element = Paint::pooled(
+                Telemetry::new(ScalarFormat::Default, false, skin),
+                value,
+                skin,
+                &DrawBuffers::default(),
+            )
+            .stretch(stretch)
+            .view();
+            let mut tree = Tree::new(element.as_widget());
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits)
+                .size()
+                .width
+        };
+
+        assert!(width(SHORT_VALUE, false) < width(LONG_VALUE, false));
+        for value in [SHORT_VALUE, LONG_VALUE] {
+            assert_eq!(width(value, true), COLUMN_WIDTH);
+        }
     }
 
     #[kithara::test]

@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use kithara_platform::sync::Arc;
 
 use crate::{
+    compile::{CompiledUi, compile},
     error::UiDocError,
     ids::SourceUri,
+    registry::EndpointRegistry,
     render::{
         picture::{Pictures, Sheet},
         skin::{CustomSkin, CustomSkins},
@@ -19,8 +21,9 @@ use crate::{
         TabLargeSkin, TableSkin, TelemetrySkin, TextSkin, ToggleSkin, TreeSkin, VisSkin,
         VuStereoSkin, VuVerticalSkin, WaveSkin, WindowSkin, skin_sections,
     },
-    source::SourceResolver,
+    source::{SourceResolver, UiConfig},
     text::TextDoc,
+    view,
 };
 
 #[cfg(any(test, feature = "iced", feature = "masonry"))]
@@ -128,7 +131,7 @@ macro_rules! define_skin {
             /// named picture is invalid, or [`UiDocError::UnknownTextKey`] when
             /// `catalog` is missing a caption.
             pub fn resolve_with_font_policy(
-                document: SkinDoc,
+                mut document: SkinDoc,
                 catalog: &TextDoc,
                 origin: &SourceUri,
                 resolver: &dyn SourceResolver,
@@ -136,13 +139,18 @@ macro_rules! define_skin {
             ) -> Result<Self, UiDocError> {
                 document.validate_sections(origin)?;
                 let palette = RenderPalette::resolve(&document.palette, origin)?;
+                let pictures = match document.resolved.0.take() {
+                    Some(pictures) => pictures,
+                    None => Arc::new(Pictures::load(&document, origin, resolver)?),
+                };
+                document.resolved.0 = Some(Arc::clone(&pictures));
                 #[cfg(any(test, feature = "iced", feature = "masonry"))]
                 let wave_tones = WaveTones::resolve(&palette, &document.wave);
                 let base = Self {
                     #[cfg(any(test, feature = "iced", feature = "masonry"))]
                     wave_tones,
                     custom: Arc::new(CustomSkins::resolve(&document.custom, &palette, origin)?),
-                    pictures: Arc::new(Pictures::load(&document.pictures, &document.artworks, origin, resolver)?),
+                    pictures,
                     palette: Arc::new(palette),
                     crossfader_labels: CrossfaderLabels {
                         center: text_field(catalog, "crossfader.center_label", origin)?,
@@ -160,6 +168,7 @@ macro_rules! define_skin {
                     .iter()
                     .map(|(path, layer)| {
                         let mut document = (*base.document).clone();
+                        document.resolved.0 = Some(Arc::clone(&base.pictures));
                         document.overrides.clear();
                         layer.clone().apply(&mut document);
                         #[cfg(any(test, feature = "iced", feature = "masonry"))]
@@ -239,6 +248,11 @@ impl Skin {
         &self.document.id.0
     }
 
+    fn install_pictures(&mut self, pictures: &Arc<Pictures>) {
+        self.pictures = Arc::clone(pictures);
+        Arc::make_mut(&mut self.document).resolved.0 = Some(Arc::clone(pictures));
+    }
+
     /// Resolves a parsed document into neutral colors, render metrics and the
     /// pictures it names, pulling the crossfader, tree search and table footer
     /// captions from `catalog`.
@@ -254,6 +268,48 @@ impl Skin {
         resolver: &dyn SourceResolver,
     ) -> Result<Self, UiDocError> {
         Self::resolve_with_font_policy(document, catalog, origin, resolver, FontPolicy::System)
+    }
+
+    /// Resolves a skin and its first layout. Control images receive state and backend
+    /// diagnostics. All other declarations pass the same checks as a standalone skin.
+    ///
+    /// # Errors
+    /// Returns the first layout, control image or skin error.
+    pub fn resolve_for_layout(
+        mut document: SkinDoc,
+        catalog: &TextDoc,
+        origin: &SourceUri,
+        resolver: &dyn SourceResolver,
+        entry: &str,
+        endpoints: &dyn EndpointRegistry,
+        config: &UiConfig,
+    ) -> Result<(Self, CompiledUi), UiDocError> {
+        document.resolved.0 = Some(Arc::new(Pictures::default()));
+        let mut skin = Self::resolve(document, catalog, origin, resolver)?;
+        let ui = compile(
+            entry,
+            resolver,
+            endpoints,
+            skin.document(),
+            catalog,
+            config,
+            &view::EMPTY,
+        )?;
+        let pictures = Arc::new(ui.art.assets.pictures.clone().complete(
+            skin.document(),
+            origin,
+            resolver,
+        )?);
+        for layer in skin.overrides.values_mut() {
+            layer.install_pictures(&pictures);
+        }
+        skin.install_pictures(&pictures);
+        Ok((skin, ui))
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn same_revision(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document, &other.document)
     }
 
     /// The picture one name means in this skin, cut into its frames.

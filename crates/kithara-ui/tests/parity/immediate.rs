@@ -23,7 +23,7 @@ use iced_runtime::{
 use kithara_ui::{
     app::App,
     compile::CompiledUi,
-    draw::Pt,
+    draw::{Pt, Unsupported},
     interact::PointerPhase,
     render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
     view::ViewState,
@@ -35,6 +35,7 @@ use crate::shared::renderer;
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Immediate<'a, A> {
+    #[field(get(copy), vis = "pub(crate)")]
     ui: &'a CompiledUi,
     skin: &'a Skin,
     #[field(get, vis = "pub(crate)")]
@@ -69,6 +70,15 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
+        self.deliver_with(cursor, events, None)
+    }
+
+    fn deliver_with(
+        &mut self,
+        cursor: Point,
+        events: &[Event],
+        semantics: Option<&mut tree::Semantics>,
+    ) -> (Vec<Published>, bool) {
         let Self {
             app,
             cache,
@@ -109,6 +119,9 @@ impl<'a, A: App> Immediate<'a, A> {
         } = &settled
         {
             *hand = *mouse_interaction;
+        }
+        if let Some(operation) = semantics {
+            interface.operate(renderer, operation);
         }
         *state = settled;
         *cache = interface.into_cache();
@@ -206,6 +219,12 @@ impl<'a, A: App> Immediate<'a, A> {
                     .map(move |(quad, background)| (layer.bounds, *quad, *background))
             })
             .collect()
+    }
+
+    pub(crate) fn semantics(&mut self) -> tree::Semantics {
+        let mut result = tree::Semantics::default();
+        self.deliver_with(Point::ORIGIN, &[], Some(&mut result));
+        result
     }
 }
 
@@ -306,6 +325,7 @@ impl<'a, A: App> Immediate<'a, A> {
 
 impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
+        tree::admit(ui).expect("the initial fixture fits Iced");
         load_once().expect("load toolkit fonts");
         Self {
             app,
@@ -325,6 +345,12 @@ impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn resize(&mut self, size: (u32, u32)) {
         self.size = Size::new(size.0.as_(), size.1.as_());
         self.deliver(Point::ORIGIN, &[]);
+    }
+
+    pub(crate) fn show(&mut self, ui: &'a CompiledUi) -> Result<(), Unsupported> {
+        tree::admit(ui)?;
+        self.ui = ui;
+        Ok(())
     }
 
     /// The document is drawn in another skin from now on.

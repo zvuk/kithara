@@ -592,7 +592,31 @@ const UNBOUND_TAB: &str =
 const UNBOUND_ROW: &str = r#"Row(id: "dial", write: Parameter(id: "fixture.dial"), children: [])"#;
 const UNBOUND_MENU: &str = r#"Popover(id: "dial", open: Model(id: "fixture.front1"), align: Start, anchor: Spacer(id: "anchor"), content: Spacer(id: "content"))"#;
 
+const BOUND_BUTTON: &str = r#"Button(id:"dial",label:"Reset",write:Command(id:"fixture.reset"))"#;
+const UNBOUND_BUTTON: &str = r#"Button(id:"dial",label:"Reset")"#;
+
+fn three_branches(base: &str, mid: &str, last: &str) -> MemResolver {
+    documents(
+        "page",
+        &format!(
+            r#"Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),base:{base},
+        steps:[(from:120.0,node:{mid}),(from:180.0,node:{last})])"#
+        ),
+    )
+}
+
 #[kithara::test]
+#[case::knob_last(three_branches(BOUND_BUTTON, UNBOUND_BUTTON, RESET_KNOB), DIAL)]
+#[case::knob_middle(three_branches(BOUND_BUTTON, RESET_KNOB, UNBOUND_BUTTON), DIAL)]
+#[case::knob_first(three_branches(RESET_KNOB, BOUND_BUTTON, UNBOUND_BUTTON), DIAL)]
+#[case::reverse_reset(adaptive("app-bar", WIDE_DIAL, RESET_KNOB), DIAL)]
+#[case::reverse_write(adaptive("app-bar", WIDE_DIAL, UNBOUND_DIAL), DIAL)]
+#[case::reverse_tab(adaptive("page", RESET_KNOB, UNBOUND_TAB), DIAL)]
+#[case::reverse_bar_tab(adaptive("app-bar", RESET_KNOB, UNBOUND_TAB), DIAL)]
+#[case::reverse_row(adaptive("page", RESET_KNOB, UNBOUND_ROW), DIAL)]
+#[case::reverse_bar_row(adaptive("app-bar", RESET_KNOB, UNBOUND_ROW), DIAL)]
+#[case::reverse_menu(adaptive("page", RESET_KNOB, UNBOUND_MENU), DIAL)]
+#[case::reverse_bar_menu(adaptive("app-bar", RESET_KNOB, UNBOUND_MENU), DIAL)]
 #[case::reset(adaptive("app-bar", RESET_KNOB, WIDE_DIAL), DIAL)]
 #[case::write(adaptive("app-bar", UNBOUND_DIAL, WIDE_DIAL), DIAL)]
 #[case::header(chrome_page("page", r#"Knob(id: "header", disabled: Model(id: "fixture.front1"), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#, false, "Full"), "demo/header")]
@@ -956,4 +980,12 @@ pub(super) fn check(doc: &MemResolver, path: &str, acts: &[Act], expected: &[UiE
     let [(_, kept), (_, rebuilt)] = published(doc, Desk::at(0.5), path, acts);
     assert_eq!(rebuilt, expected, "immediate");
     assert_eq!(kept, rebuilt, "retained");
+}
+
+#[kithara::test]
+fn identical_knob_branches_share_their_write() {
+    let doc = adaptive("page", RESET_KNOB, RESET_KNOB);
+    let endpoints = endpoints();
+    compile_page(&doc, &endpoints).unwrap();
+    assert!(Ui::new(Desk::at(0.5), config(&endpoints, &doc), WINDOW, 1.0).is_ok());
 }

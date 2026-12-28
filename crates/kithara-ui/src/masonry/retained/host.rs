@@ -9,13 +9,14 @@ use masonry::core::{NewWidget, Widget, WidgetId};
 use super::{
     CustomWidget, MasonryNode,
     built::{BlockState, ColorTarget, LayerParts},
-    controls::Retained,
+    controls::Painted,
     custom::{HostAction, MappedCustom},
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
     modal::ModalLayer,
-    mount::{Cx, NodeControl, NodeLayout, Viewport, alignment, painted, pointer_owner},
+    mount::{Cx, Design, NodeLayout, Viewport, alignment, pointer_owner},
     node::{Detent, Face, Faces, Node},
+    picker::SharedPointer,
     popover::{PopoverLayer, PopoverState, SurfaceKind},
     shader::ShaderLeaf,
     spot::{Grip, Spot},
@@ -23,11 +24,13 @@ use super::{
     window_layer::WindowLayer,
 };
 use crate::{
+    atoms::picture::illustrated::Illustrated,
     draw::Transform,
     engine::Presses,
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
-        controls::{Draws, declared_box},
+        controls::{PainterLength, declared_box},
+        event::control_event,
         hosted::{HostedControlPlan, Resolving},
         scroll::{Bar, Window},
         solve::{self, Alignment, Length, Padding, Size, declared},
@@ -35,12 +38,12 @@ use crate::{
         window::DragGhost,
     },
     ids::InternId,
-    layout::{Axis, FrameSides},
-    module::{MeasureAxis, TabSide, TextStyle},
-    mount,
+    layout::{Axis, FrameSides, GeometryError},
+    masonry::refresh,
+    module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount::label::text::host::Text,
     render::{
-        ControlAction, CustomSkin, InputOwner, Published, ReadValue, Skin,
+        ArtFrame, ControlAction, CustomSkin, InputOwner, Published, ReadValue, Reads, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
@@ -72,10 +75,37 @@ pub struct MasonryState {
     placed: Rc<RefCell<Vec<(AreaKind, WidgetId)>>>,
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
     windows: Rc<RefCell<Windows>>,
-    pointer: Rc<Cell<Option<crate::draw::Pt>>>,
+    pointer: SharedPointer,
 }
 
 impl MasonryState {
+    pub(crate) fn for_remount(&self) -> Self {
+        let windows = self
+            .windows
+            .borrow()
+            .iter()
+            .map(|(path, window)| {
+                (
+                    path.clone(),
+                    Rc::new(RefCell::new(window.borrow().for_remount())),
+                )
+            })
+            .collect();
+        Self {
+            windows: Rc::new(RefCell::new(windows)),
+            pointer: Rc::new(Cell::new(self.pointer.get())),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
+        self.hinted.borrow().clone()
+    }
+
+    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
+        self.placed.borrow().clone()
+    }
+
     fn popover(&self, path: &str, open: bool, kind: SurfaceKind) -> Rc<PopoverState> {
         let mut popovers = self.popovers.borrow_mut();
         let state = Rc::clone(
@@ -91,10 +121,6 @@ impl MasonryState {
         self.hinted.borrow_mut().push(id);
     }
 
-    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
-        self.hinted.borrow().clone()
-    }
-
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
         self.paths
             .borrow_mut()
@@ -107,17 +133,7 @@ impl MasonryState {
         self.placed.borrow_mut().push((kind, id));
     }
 
-    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
-        self.placed.borrow().clone()
-    }
-
-    /// The window one scroll of the document looks through.
-    ///
-    /// Where a window scrolls belongs to the host, not the document. This
-    /// host builds a new tree when the application turns to a new document.
-    /// Keeping scroll state only in the tree resets the list to the top on
-    /// every swap, throwing the hand back to the first row. The gesture does
-    /// not carry over, because a new tree captures no pointer.
+    /// Reuse the scroll offset across rebuilds and release the old gesture.
     fn window(&self, path: &str) -> Rc<RefCell<Window>> {
         let window = Rc::clone(
             self.windows
@@ -134,11 +150,7 @@ impl MasonryState {
             #[expr($?.last().copied())]
             #[call(get)]
             pub(crate) fn widget_id(&self, path: &str) -> Option<WidgetId>;
-            /// Every widget the document tagged with one path, in mount order.
-            ///
-            /// Adaptive block branches repeat the paths of shared controls. Only
-            /// the branch that fits the room is laid out, so one path can name
-            /// more than one widget.
+            /// Adaptive branches can share a path. Return all matches in mount order.
             #[expr($.cloned().unwrap_or_default())]
             #[call(get)]
             pub(crate) fn widget_ids(&self, path: &str) -> Vec<WidgetId>;
@@ -207,11 +219,26 @@ impl<Action> MasonryHost<'_, Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    /// The state that hides one child of a flow. The host reads it once
-    /// at mount and keeps it so the root can read it again.
-    ///
-    /// The child mounts even when hidden, so the flow can show it again
-    /// without a rebuild.
+    pub(crate) fn add_window_layer<Program>(
+        &self,
+        output: &mut MasonryNode<Action>,
+        program: Program,
+    ) where
+        Program: crate::hosts::layer::WindowLayerProgram + 'static,
+    {
+        let pointer = Rc::clone(&self.state.pointer);
+        let layer = WindowLeafLayer::new(
+            program,
+            output.widget_id(),
+            output.geometry(),
+            Rc::clone(&pointer),
+            Rc::clone(&self.map_event),
+        );
+        output.add_layer(NewWidget::new(layer).erased());
+        output.set_window_pointer(pointer);
+    }
+
+    /// Keep hidden children mounted so visibility changes need no rebuild.
     fn block(
         &self,
         binding: Option<Binding>,
@@ -224,12 +251,11 @@ where
         Some(state)
     }
 
-    /// A leaf drawing content this toolkit does not own.
-    ///
-    /// The leaf takes its dressing here because it outlives the skin it
-    /// mounted from. This host rebuilds its tree when the skin changes,
-    /// matching when other leaves take their colours. A widget installed
-    /// at a path has no kind for the skin to dress, so it gets none.
+    fn control_action(&self, path: String, action: ControlAction) -> Box<dyn Fn() -> HostAction> {
+        self.event(move || control_event(&path, action.clone()))
+    }
+
+    /// Dress custom leaves at mount. Installed paths have no skin kind.
     pub(crate) fn custom_leaf(
         &self,
         widget: Box<dyn CustomWidget<Action = HostAction>>,
@@ -251,6 +277,14 @@ where
         )
     }
 
+    pub(crate) fn event(
+        &self,
+        event: impl Fn() -> Published + 'static,
+    ) -> Box<dyn Fn() -> HostAction> {
+        let map = Rc::clone(&self.map_event);
+        Box::new(move || map(event()))
+    }
+
     fn flow(
         &self,
         children: Vec<GroupMount<MasonryNode<Action>>>,
@@ -270,9 +304,39 @@ where
         (layouts, nodes)
     }
 
-    /// Content the application installed at `path`, mounted in place of
-    /// the document control. It stays findable by `path` so the
-    /// application can report state changes.
+    fn hang_surface(
+        &self,
+        output: &mut MasonryNode<Action>,
+        (path, open, kind, flag): (InternId, bool, SurfaceKind, &Binding),
+        content: MasonryNode<Action>,
+        layer: impl FnOnce(NewWidget<Node>, Size<Length>, Rc<PopoverState>) -> NewWidget<dyn Widget>,
+    ) {
+        let route = self.ctx.ui.route(path).to_owned();
+        let path = self.ctx.ui.resolve(path);
+        let state = self.state.popover(path, open, kind);
+        let (content, declared, layers, registrations, boxes, native, window) =
+            LayerParts::from(content);
+        self.state.tag_path(path, content.id());
+        let map = Rc::clone(&self.map_event);
+        let dismiss = Rc::new(move || map(control_event(&route, ControlAction::Activate)));
+        let layer = layer(content, declared, Rc::clone(&state));
+        let held = registrations
+            .engines
+            .iter()
+            .map(|engine| engine.item.owner())
+            .collect();
+        output.add_popover(layer.id(), flag, state, dismiss, held);
+        output.append_layers(layers);
+        output.append_registrations(registrations);
+        output.append_floating(boxes);
+        output.append_native(native);
+        if let Some(window) = window {
+            output.set_window_tracker(window);
+        }
+        output.add_layer(layer);
+    }
+
+    /// Keep installed content addressable by its document path.
     fn installed(
         &self,
         widget: Box<dyn CustomWidget<Action = HostAction>>,
@@ -339,7 +403,7 @@ where
         )
         .rounded(group.round(), self.skin.chrome.frame.radius);
         if let Some(surface) = group.surface() {
-            let path = self.ctx.ui.resolve(surface.path);
+            let path = self.ctx.ui.route(surface.path);
             output.add_engine_control(HostedControlPlan::native(path), true);
             output.set_detent(Detent::new(
                 path.to_owned(),
@@ -378,6 +442,20 @@ where
         output
     }
 
+    /// Install a click gesture only on a leaf that owns input.
+    pub(crate) fn owned<Control>(
+        &self,
+        control: Control,
+        owner: InputOwner,
+        path: &str,
+        interactive: impl FnOnce(Control, String, Rc<dyn Fn(Published) -> HostAction>) -> Control,
+    ) -> Control {
+        match owner {
+            InputOwner::Leaf => interactive(control, path.to_owned(), Rc::clone(&self.map_event)),
+            InputOwner::Engine => control,
+        }
+    }
+
     pub(crate) fn shader_leaf(
         &self,
         spec: crate::shader::ShaderSpec,
@@ -394,10 +472,7 @@ where
         )
     }
 
-    /// The text leaf `spec` describes, carrying `content` and its dressing
-    /// flag in `skin`. Overrides in `skin` for this text apply like any
-    /// other control. The caller resolves `content` from the reading. The
-    /// flag travels so this host can re-read it into its kept tree.
+    /// Retain the text style so the host can read it on refresh.
     pub(crate) fn text_leaf(
         &self,
         spec: &Text<'_>,
@@ -411,10 +486,11 @@ where
             let role = skin
                 .text_role(style, base_color, spec.active_color, active)
                 .faced(spec.font, spec.weight, spec.elide);
-            TextFace {
-                role,
-                color: skin.rgba(role.color),
+            let mut color = skin.rgba(role.color);
+            if active && spec.hide_when_active {
+                color.a = 0.0;
             }
+            TextFace { color, role }
         };
         let idle = face(false);
         let lit = spec.active.map(|flag| (flag, face(true)));
@@ -450,7 +526,7 @@ where
                 spec.active,
                 skin,
                 ColorTarget::Text {
-                    active_uses_base: spec.active_color.is_none(),
+                    active_uses_base: spec.active_color.is_none() && !spec.hide_when_active,
                 },
             );
         } else if let Some((flag, _)) = lit {
@@ -465,104 +541,54 @@ where
         value: Option<ReadValue<'_>>,
         declared: Size<Length>,
     ) -> MasonryNode<Action> {
-        MasonryNode::document(
+        let mut leaf = MasonryNode::document(
             NodeLayout::Leaf(Leaf::Vis(VisLeaf::new(preset, value, self.ctx))),
             declared,
             Vec::new(),
             false,
             None,
             None,
-        )
+        );
+        leaf.register_vis();
+        leaf
     }
-}
 
-impl<Action> MasonryHost<'_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
-    pub(crate) fn add_window_layer<Program>(
+    fn fit_window(
         &self,
-        output: &mut MasonryNode<Action>,
-        program: Program,
-    ) where
-        Program: crate::hosts::layer::WindowLayerProgram + 'static,
-    {
-        let geometry = output.geometry();
+        mut content: MasonryNode<Action>,
+        resize_edges: bool,
+    ) -> MasonryNode<Action> {
+        if let Some(viewport) = self.ctx.ui.viewport {
+            content = MasonryNode::document(
+                NodeLayout::Design(Design {
+                    viewport,
+                    fit: None,
+                }),
+                Size::new(Length::Fill, Length::Fill),
+                vec![content],
+                false,
+                None,
+                None,
+            );
+        }
+        let drops = content.drops();
+        if !resize_edges && !drops {
+            return content;
+        }
+        let ghost = drops.then(|| DragGhost::new(None, self.skin));
         let pointer = Rc::clone(&self.state.pointer);
-        let layer = WindowLeafLayer::new(
-            program,
-            geometry,
+        let layer = WindowLayer::new(
+            ghost,
+            resize_edges,
             Rc::clone(&pointer),
             Rc::clone(&self.map_event),
+            self.skin,
         );
-        output.add_layer(NewWidget::new(layer).erased());
-        output.set_window_pointer(pointer);
-    }
-
-    fn control_action(&self, path: String, action: ControlAction) -> Box<dyn Fn() -> HostAction> {
-        self.event(move || crate::hosts::event::control_event(&path, action.clone()))
-    }
-
-    pub(crate) fn event(
-        &self,
-        event: impl Fn() -> Published + 'static,
-    ) -> Box<dyn Fn() -> HostAction> {
-        let map = Rc::clone(&self.map_event);
-        Box::new(move || map(event()))
-    }
-
-    fn hang_surface(
-        &self,
-        output: &mut MasonryNode<Action>,
-        (path, open, kind, flag): (InternId, bool, SurfaceKind, &Binding),
-        content: MasonryNode<Action>,
-        layer: impl FnOnce(NewWidget<Node>, Size<Length>, Rc<PopoverState>) -> NewWidget<dyn Widget>,
-    ) {
-        let path = self.ctx.ui.resolve(path).to_owned();
-        let state = self.state.popover(&path, open, kind);
-        let dismiss = self.shared_control_action(path.clone(), ControlAction::Activate);
-        let (content, declared, layers, registrations, boxes, native, window) =
-            LayerParts::from(content);
-        self.state.tag_path(&path, content.id());
-        let layer = layer(content, declared, Rc::clone(&state));
-        let held = registrations
-            .engines
-            .iter()
-            .map(|engine| engine.item.owner())
-            .collect();
-        output.add_popover(layer.id(), flag, state, dismiss, held);
-        output.append_layers(layers);
-        output.append_registrations(registrations);
-        output.append_floating(boxes);
-        output.append_native(native);
-        if let Some(window) = window {
-            output.set_window_tracker(window);
-        }
-        output.add_layer(layer);
-    }
-
-    /// Gives a control its own click gesture only where the document says the
-    /// leaf owns input; an engine-owned control is painted and left alone.
-    pub(crate) fn owned<Control>(
-        &self,
-        control: Control,
-        owner: InputOwner,
-        path: &str,
-        interactive: impl FnOnce(Control, String, Rc<dyn Fn(Published) -> HostAction>) -> Control,
-    ) -> Control {
-        match owner {
-            InputOwner::Leaf => interactive(control, path.to_owned(), Rc::clone(&self.map_event)),
-            InputOwner::Engine => control,
-        }
-    }
-
-    fn shared_control_action(
-        &self,
-        path: String,
-        action: ControlAction,
-    ) -> Rc<dyn Fn() -> HostAction> {
-        let map = Rc::clone(&self.map_event);
-        Rc::new(move || map(crate::hosts::event::control_event(&path, action.clone())))
+        let layer = NewWidget::new(layer);
+        let layer_id = layer.id();
+        content.add_layer(layer.erased());
+        content.set_window_layer(pointer, layer_id, drops);
+        content
     }
 }
 
@@ -572,8 +598,7 @@ where
 {
     type Output = MasonryNode<Action>;
 
-    /// A retained tree mounts a hidden block and hides it in the flow
-    /// above. A block left out of the tree cannot return without a rebuild.
+    /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
     fn control(
@@ -586,6 +611,7 @@ where
         transform: Transform,
     ) -> Self::Output {
         let declared = declared_box(spec, size, self.skin);
+        let route = self.ctx.ui.route(path);
         let path_id = path;
         let ctx = self.ctx;
         let path = ctx.ui.resolve(path);
@@ -603,7 +629,7 @@ where
             ctx,
             skin: self.skin,
         };
-        let plan = HostedControlPlan::resolved(path, spec, value, read, ctx.scope(read), resolve);
+        let plan = HostedControlPlan::resolved(route, spec, value, read, ctx.scope(read), resolve);
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
@@ -611,24 +637,16 @@ where
             value,
             declared,
             owner: owns_pointer,
-            path,
+            path: route,
             plan: plan.as_ref(),
             read,
             skin: self.skin.at(path),
         };
         let mut output = custom.map_or_else(
-            || {
-                mount::controls!(
-                    host: spec,
-                    Mount {
-                        cx: &cx,
-                        host: &*self
-                    }
-                )
-            },
+            || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
-        output.place(path, transform);
+        output.place(transform);
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
         }
@@ -654,14 +672,7 @@ where
             }
             return output;
         }
-        output = mount::controls!(
-            host: spec,
-            Wire {
-                host: &*self,
-                cx: &cx,
-                output
-            }
-        );
+        output = cx.wire(self, spec, output);
         if let Some(plan) = plan {
             output.add_engine_control(plan, false);
             if rail && let Some(binding) = read {
@@ -685,13 +696,63 @@ where
         output
     }
 
-    fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output {
-        self.mount_group(group, children)
+    delegate::delegate! {
+        to self {
+            #[call(mount_group)]
+            fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
+            #[call(fit_window)]
+            fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
+        }
+    }
+
+    fn hit_region(
+        &mut self,
+        mut child: Self::Output,
+        path: InternId,
+        transform: Transform,
+        region: Option<&HitRegion>,
+        decorative: bool,
+    ) -> Self::Output {
+        let driven = self.ctx.ui.driven.then_some(path);
+        child.constrain_input(region, decorative, transform, driven);
+        child
+    }
+
+    fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
+        child.reject_geometry(error);
+        child
     }
 
     fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
+    }
+
+    fn illustrated(
+        &mut self,
+        path: InternId,
+        frame: ArtFrame,
+        spec: Option<&ControlSpec>,
+        size: Option<SizeSpec>,
+        transform: Transform,
+    ) -> Option<Self::Output> {
+        let name = self.ctx.ui.resolve(path);
+        let skin = self.skin.at(name);
+        let painter = Illustrated::new(skin, spec, size);
+        let declared = painter.length();
+        let (grip, event) = Illustrated::input(&frame);
+        let route = self.ctx.ui.route(path).to_owned();
+        let leaf = Painted::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers)
+            .interactive(grip, route, Rc::clone(&self.map_event), event)
+            .refreshing(refresh::illustrated(name.to_owned()));
+        let mut output = MasonryNode::control_leaf(leaf, declared);
+        output.place(transform);
+        output.watch_snapshot();
+        if self.ctx.ui.driven {
+            output.watch_placement(path);
+        }
+        self.state.tag_path(name, output.widget_id());
+        Some(output)
     }
 
     fn measured(&mut self, plan: Measured, branches: Vec<Self::Output>) -> Self::Output {
@@ -744,16 +805,13 @@ where
         output
     }
 
-    /// One placement of a stage: the child keeps the box it asked for, and the
-    /// stage lays it out at the point the placement carries. A placement with
-    /// somewhere to write also carries the grip that moves that point, and the
-    /// endpoint it is re-read from between mounts.
+    /// Place the child at its bound point and attach the grip for writable positions.
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         let declared = child.declared();
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         let grip = placement.write.map(|_| {
-            let path = self.ctx.ui.resolve(placement.path).to_owned();
+            let path = self.ctx.ui.route(placement.path).to_owned();
             output.add_engine_control(HostedControlPlan::Native { path: path.clone() }, true);
             Grip::new(path, placement.snap.clone(), Rc::clone(&self.map_event))
         });
@@ -785,7 +843,7 @@ where
         self.hang_surface(&mut output, surface, content, |content, declared, state| {
             NewWidget::new(PopoverLayer::new(content, declared, state, at, align, skin)).erased()
         });
-        let path = self.ctx.ui.resolve(popover.path()).to_owned();
+        let path = self.ctx.ui.route(popover.path()).to_owned();
         output.set_primary(self.control_action(path, ControlAction::Activate));
         output
     }
@@ -799,7 +857,7 @@ where
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let declared = size.map_or_else(|| child.declared(), declared);
-        let path = self.ctx.ui.resolve(path);
+        let path = self.ctx.ui.route(path);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         output.add_engine_control(
@@ -815,8 +873,7 @@ where
         output
     }
 
-    /// The window is the declared box and the child keeps its own height, so
-    /// the retained viewport has something to travel over.
+    /// Preserve the child's height inside the scroll viewport.
     fn scroll(
         &mut self,
         id: InternId,
@@ -826,17 +883,23 @@ where
         let declared = size.map_or_else(|| child.declared(), declared);
         let path = self.ctx.ui.resolve(id);
         let view = self.state.window(path);
+        let snap = self.ctx.scroll(path);
+        view.borrow_mut().bind(path, snap);
         let bar = Bar::new(self.skin.at(path));
         let mut output = MasonryNode::document(
-            NodeLayout::Scroll(Viewport::new(bar, view)),
+            NodeLayout::Scroll(Viewport::new(bar, Rc::clone(&view))),
             declared,
             vec![child],
             false,
             None,
             None,
         );
-        output.hide_overflow(bar.rail());
-        if bar.rack() {
+        output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
+        if snap.is_some() {
+            output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
+            self.state.tag_path(path, output.widget_id());
+        }
+        if snap.is_some() || bar.rack() {
             output.hold_keys();
         }
         output
@@ -913,27 +976,6 @@ where
             .collect();
         MasonryNode::stage(size, children)
     }
-
-    fn window(&mut self, mut content: Self::Output, resize_edges: bool) -> Self::Output {
-        let drops = content.drops();
-        if !resize_edges && !drops {
-            return content;
-        }
-        let ghost = drops.then(|| DragGhost::new(None, self.skin));
-        let pointer = Rc::clone(&self.state.pointer);
-        let layer = WindowLayer::new(
-            ghost,
-            resize_edges,
-            Rc::clone(&pointer),
-            Rc::clone(&self.map_event),
-            self.skin,
-        );
-        let layer = NewWidget::new(layer);
-        let layer_id = layer.id();
-        content.add_layer(layer.erased());
-        content.set_window_layer(pointer, layer_id, drops);
-        content
-    }
 }
 
 fn text_padding_x(style: TextStyle, skin: &Skin) -> f32 {
@@ -942,47 +984,5 @@ fn text_padding_x(style: TextStyle, skin: &Skin) -> f32 {
         TextStyle::VisMeta => skin.vis.index_padding_x,
         TextStyle::VisTitle => skin.vis.name_padding_x,
         _ => 0.0,
-    }
-}
-
-struct Mount<'cx, 'host, 'a, Action> {
-    cx: &'cx Cx<'cx>,
-    host: &'host MasonryHost<'a, Action>,
-}
-
-impl<Action> Mount<'_, '_, '_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
-    fn apply<C: NodeControl>(self, control: &C) -> MasonryNode<Action> {
-        control.leaf(self.host, self.cx)
-    }
-
-    fn painted<C>(self, control: &C) -> MasonryNode<Action>
-    where
-        C: Draws,
-        C::Painter: Retained + 'static,
-    {
-        painted(control, self.host, self.cx)
-    }
-}
-
-struct Wire<'host, 'cx, 'a, Action> {
-    cx: &'cx Cx<'cx>,
-    host: &'host MasonryHost<'a, Action>,
-    output: MasonryNode<Action>,
-}
-
-impl<Action> Wire<'_, '_, '_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
-    fn apply<C: NodeControl>(mut self, control: &C) -> MasonryNode<Action> {
-        control.wire(self.host, self.cx, &mut self.output);
-        self.output
-    }
-
-    fn painted<C>(self, _control: &C) -> MasonryNode<Action> {
-        self.output
     }
 }
