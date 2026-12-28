@@ -115,9 +115,18 @@ impl ExtraBindings {
             ControlNode::Text { active, color, .. } => {
                 self.substitute_text(context, active.as_ref(), color.as_ref(), path)?;
             }
-            ControlNode::Pressable { button, .. } => {
+            ControlNode::Pressable {
+                button, disabled, ..
+            } => {
+                self.disabled = substituted(disabled.as_ref(), context, path)?;
                 let active = button.as_ref().and_then(|button| button.active.as_ref());
                 self.active = substituted(active, context, path)?;
+            }
+            ControlNode::Button { disabled, .. }
+            | ControlNode::Toggle { disabled, .. }
+            | ControlNode::TabLarge { disabled, .. }
+            | ControlNode::Segmented { disabled, .. } => {
+                self.disabled = substituted(disabled.as_ref(), context, path)?;
             }
             ControlNode::Knob {
                 reset, disabled, ..

@@ -7,7 +7,7 @@ use crate::{
     ids::InternId,
     layout::Axis,
     module::MeasureAxis,
-    render::InputOwner,
+    render::{ArtFrame, InputOwner},
     size::SizeSpec,
 };
 
@@ -87,6 +87,18 @@ pub trait Host {
 
     /// Mounts the retained interaction owner around one produced subtree.
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;
+
+    /// Mounts artwork in the control box. A pressable takes its size from its child.
+    fn illustrated(
+        &mut self,
+        _path: InternId,
+        _frame: ArtFrame,
+        _spec: Option<&ControlSpec>,
+        _size: Option<SizeSpec>,
+        _transform: Transform,
+    ) -> Option<Self::Output> {
+        None
+    }
 
     /// Mounts the branches of a node that draws whichever one fits its room.
     ///

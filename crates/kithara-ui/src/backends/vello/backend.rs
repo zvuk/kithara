@@ -139,7 +139,7 @@ pub(in crate::backends) fn has_system_text(list: &DrawList) -> bool {
 }
 
 impl Backend for VelloBackend<'_> {
-    const CAPS: Caps = Caps::EVERYTHING;
+    const CAPS: Caps = crate::render::ArtBackend::Vello.caps();
 
     fn clip(&mut self, region: Rect, list: &DrawList) {
         if has_system_text(list) {

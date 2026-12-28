@@ -3,7 +3,26 @@ use std::collections::BTreeMap;
 use kithara_platform::sync::Arc;
 
 use super::sprite::Sheet;
-use crate::{error::UiDocError, lottie::Artwork, skin::PictureDoc, source::SourceResolver};
+use crate::{
+    error::UiDocError, ids::SourceUri, lottie::Artwork, skin::PictureDoc, source::SourceResolver,
+};
+
+/// Only an immutable skin revision carries decoded pictures. A document copy
+/// can change any source and must resolve its own pictures.
+#[derive(Debug, Default)]
+pub(crate) struct ResolvedPictures(pub(crate) Option<Arc<Pictures>>);
+
+impl Clone for ResolvedPictures {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ResolvedPictures {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
 
 /// Every picture one skin carries, cut into frames and kept by the name a
 /// document asks for it by.
@@ -14,8 +33,8 @@ use crate::{error::UiDocError, lottie::Artwork, skin::PictureDoc, source::Source
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct Pictures {
-    sheets: BTreeMap<String, Arc<Sheet>>,
-    artworks: BTreeMap<String, Arc<Artwork>>,
+    pub(crate) sheets: BTreeMap<String, (usize, Arc<Sheet>)>,
+    pub(crate) artworks: BTreeMap<String, (usize, Arc<Artwork>)>,
 }
 
 impl std::fmt::Debug for Pictures {
@@ -32,11 +51,11 @@ impl PartialEq for Pictures {
     fn eq(&self, other: &Self) -> bool {
         self.sheets == other.sheets
             && self.artworks.len() == other.artworks.len()
-            && self.artworks.iter().all(|(name, art)| {
+            && self.artworks.iter().all(|(name, (_, art))| {
                 other
                     .artworks
                     .get(name)
-                    .is_some_and(|other| Arc::ptr_eq(art, other))
+                    .is_some_and(|(_, other)| Arc::ptr_eq(art, other))
             })
     }
 }
@@ -45,25 +64,20 @@ impl Eq for Pictures {}
 
 impl Pictures {
     pub(crate) fn artwork(&self, name: &str) -> Option<&Arc<Artwork>> {
-        self.artworks.get(name)
+        self.artworks.get(name).map(|(_, artwork)| artwork)
     }
 
-    /// Reads every picture the skin names and cuts it on the grid it declares.
-    ///
-    /// Missing pictures fail with an error instead of leaving empty slots.
-    /// A skin that lacks a declared picture is broken.
-    ///
-    /// # Errors
-    /// Returns [`UiDocError`] when a picture is missing, escapes the root, or
-    /// does not cut into the frames the skin declares.
-    pub(crate) fn load(
+    pub(crate) fn complete(
+        mut self,
         document: &PictureDoc,
         declared_artworks: &BTreeMap<String, String>,
-        origin: &crate::ids::SourceUri,
+        origin: &SourceUri,
         resolver: &dyn SourceResolver,
     ) -> Result<Self, UiDocError> {
-        let mut sheets = BTreeMap::new();
         for (name, declared) in &document.sheets {
+            if self.sheets.contains_key(name) {
+                continue;
+            }
             let loaded = resolver.bytes(None, &declared.source)?;
             let cut = Sheet::cut(name, &loaded.bytes, declared.columns, declared.rows).map_err(
                 |source| UiDocError::Picture {
@@ -72,9 +86,9 @@ impl Pictures {
                     source: Box::new(source),
                 },
             )?;
-            sheets.insert(name.clone(), Arc::new(cut));
+            self.sheets
+                .insert(name.clone(), (loaded.bytes.len(), Arc::new(cut)));
         }
-        let mut artworks = BTreeMap::new();
         if declared_artworks.len() > 64 {
             return Err(UiDocError::Artwork {
                 origin: origin.clone(),
@@ -83,6 +97,9 @@ impl Pictures {
             });
         }
         for (name, source) in declared_artworks {
+            if self.artworks.contains_key(name) {
+                continue;
+            }
             let loaded = resolver.bytes(None, source).map_err(|error| match error {
                 UiDocError::NotFound { rel, .. } => UiDocError::NotFound {
                     origin: origin.clone(),
@@ -97,16 +114,34 @@ impl Pictures {
             };
             let artwork =
                 Artwork::parse(&loaded.bytes).map_err(|error| invalid(error.to_string()))?;
-            artworks.insert(name.clone(), Arc::new(artwork));
+            self.artworks
+                .insert(name.clone(), (loaded.bytes.len(), Arc::new(artwork)));
         }
-        Ok(Self { sheets, artworks })
+        Ok(self)
+    }
+
+    /// Reads every picture the skin names and cuts it on the grid it declares.
+    ///
+    /// Missing pictures fail with an error instead of leaving empty slots.
+    /// A skin that lacks a declared picture is broken.
+    ///
+    /// # Errors
+    /// Returns [`UiDocError`] when a picture is missing, escapes the root, or
+    /// does not cut into the frames the skin declares.
+    pub(crate) fn load(
+        document: &PictureDoc,
+        declared_artworks: &BTreeMap<String, String>,
+        origin: &SourceUri,
+        resolver: &dyn SourceResolver,
+    ) -> Result<Self, UiDocError> {
+        Self::default().complete(document, declared_artworks, origin, resolver)
     }
 
     /// The picture one name means, or nothing when this skin carries none by
     /// that name.
     #[must_use]
     pub fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
-        self.sheets.get(name)
+        self.sheets.get(name).map(|(_, sheet)| sheet)
     }
 }
 

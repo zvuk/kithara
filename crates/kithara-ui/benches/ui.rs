@@ -508,6 +508,8 @@ fn scalar(id: &str, endpoint: &str) -> ControlNode {
 
 fn button(id: &str, endpoint: &str) -> ControlNode {
     ControlNode::Button {
+        art: None,
+        disabled: None,
         id: NodeId(id.to_owned()),
         size: None,
         read: Some(model(endpoint)),

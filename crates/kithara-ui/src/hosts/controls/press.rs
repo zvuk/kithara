@@ -1,6 +1,13 @@
+use kithara_platform::time::Instant;
+
+use super::IndexPress;
 use crate::{
-    atoms::button::VisualState,
-    interact::{Hit, Input, PointerPhase},
+    atoms::{button::VisualState, painter::IndexedVisual},
+    interact::{
+        Hit, Input, Outcome, PointerButton, PointerOwnership, PointerPhase,
+        recognizers::DoubleClick,
+    },
+    render::{ArtFrame, ControlAction},
 };
 
 /// What the pointer is doing to a control right now, for the painters that draw
@@ -14,15 +21,123 @@ use crate::{
 #[fieldwork(opt_in, get)]
 pub(crate) struct Press {
     hovered: bool,
+    focus: Option<Box<str>>,
+    held: Option<(Box<str>, Hit)>,
+    clicks: DoubleClick,
+    double: bool,
     #[field(get = is_pressed, vis = "pub(crate)", copy)]
     pressed: bool,
 }
 
 impl Press {
+    pub(crate) fn artwork(
+        &mut self,
+        frame: &ArtFrame,
+        index: &mut IndexPress,
+        input: Input<'_>,
+        hit: &Hit,
+        has_focus: bool,
+    ) -> Option<Outcome<ControlAction>> {
+        let held = self.held.is_some();
+        if frame.disabled {
+            *self = Self::default();
+            *index = IndexPress::default();
+            return Some(if held {
+                Outcome::IGNORED.with_ownership(PointerOwnership::Release)
+            } else {
+                Outcome::IGNORED
+            });
+        }
+        let Input::Pointer(pointer) = input else {
+            return self.artwork_key(frame, input, has_focus, held);
+        };
+        if let Some((key, position)) = &mut self.held {
+            *position = *hit;
+            index.pressed_origin = frame.control.index_of(key);
+            if matches!(
+                pointer.phase,
+                PointerPhase::Up
+                    | PointerPhase::DoubleClick
+                    | PointerPhase::Leave
+                    | PointerPhase::Cancel
+            ) {
+                self.held = None;
+                if index.pressed_origin.is_none() {
+                    return Some(Outcome::captured().with_ownership(PointerOwnership::Release));
+                }
+            }
+        }
+        match pointer.phase {
+            PointerPhase::Down => {
+                let at = hit
+                    .inside()
+                    .and_then(|at| frame.index_at(hit.area(), at).map(|index| (at, index)));
+                self.focus = at.map(|(_, index)| frame.control.items()[index].key.as_str().into());
+                let (at, item) = at?;
+                if frame.control.keyed && pointer.presses_primary() {
+                    self.held = Some((frame.control.items()[item].key.as_str().into(), *hit));
+                }
+                if pointer.button == Some(PointerButton::Secondary)
+                    && frame.control.presses.secondary
+                {
+                    return Some(Outcome::set(ControlAction::SecondaryActivate));
+                }
+                self.double = frame.control.presses.double
+                    && pointer.presses_primary()
+                    && self.clicks.register(at, Instant::now());
+            }
+            PointerPhase::Cancel | PointerPhase::Leave => self.double = false,
+            PointerPhase::Up | PointerPhase::DoubleClick if std::mem::take(&mut self.double) => {
+                return Some(Outcome::set(ControlAction::DoubleActivate));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn artwork_key(
+        &mut self,
+        frame: &ArtFrame,
+        input: Input<'_>,
+        has_focus: bool,
+        held: bool,
+    ) -> Option<Outcome<ControlAction>> {
+        let Input::KeyPressed { key, .. } = input else {
+            return None;
+        };
+        if !has_focus && self.focus.is_none() {
+            return None;
+        }
+        let action = frame.key_action(key, self.focus.as_deref())?;
+        if !held && let ControlAction::Text(key) = &action {
+            self.focus = Some(key.as_str().into());
+        }
+        Some(Outcome::set(action))
+    }
+
+    #[cfg(feature = "masonry")]
+    pub(crate) fn focused(&self, frame: &ArtFrame) -> Option<usize> {
+        frame.control.index_of(self.focus.as_deref()?)
+    }
+
     /// Records where the pointer is relative to the control, answering whether
     /// that changed the picture.
     pub(crate) fn hover(&mut self, hovered: bool) -> bool {
         std::mem::replace(&mut self.hovered, hovered) != hovered
+    }
+
+    pub(crate) fn indexed_visual(
+        &self,
+        index: &IndexPress,
+        frame: Option<&ArtFrame>,
+    ) -> IndexedVisual {
+        let (Some((key, hit)), Some(frame)) = (&self.held, frame) else {
+            return index.visual();
+        };
+        IndexedVisual {
+            pressed_origin: frame.control.index_of(key),
+            hovered: hit.inside().and_then(|at| frame.index_at(hit.area(), at)),
+        }
     }
 
     /// Follows the pointer's button through one input, answering whether that

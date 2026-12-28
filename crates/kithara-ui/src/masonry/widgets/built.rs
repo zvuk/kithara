@@ -377,7 +377,15 @@ fn show_node(
 ) -> bool {
     root.edit_widget(id, |mut widget| {
         let mut node = widget.downcast::<Node>();
+        let state = |node: &Node| {
+            node.artwork()
+                .map(|frame| (frame.control.clone(), frame.active, frame.disabled))
+        };
+        let before = state(node.widget);
         let (shown, relayout) = show(node.widget);
+        if shown && before != state(node.widget) {
+            node.ctx.request_accessibility_update();
+        }
         if shown && relayout {
             node.ctx.request_layout();
         } else if shown {

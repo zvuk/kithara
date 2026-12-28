@@ -1,3 +1,4 @@
+mod art;
 mod binding;
 mod color;
 mod doc;
@@ -9,6 +10,7 @@ mod style;
 
 pub(crate) use self::style::text_roles;
 pub use self::{
+    art::{ArtRef, ArtState, Segment, SegmentHit, StateArt},
     binding::{BindingRef, HintSource, ViewSet},
     color::ColorSource,
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},

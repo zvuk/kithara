@@ -259,6 +259,7 @@ impl Census {
         &mut self,
         site: ControlSite<'_>,
         origin: &SourceUri,
+        route: &str,
     ) -> Result<(), UiDocError> {
         if let Some(gesture) = unbound_gesture(site) {
             self.note_unbound(site.path.to_owned(), gesture, origin);
@@ -287,6 +288,10 @@ impl Census {
         let close = match site.shuts {
             Some(BindingRef::View { id, .. }) => Some(id.0.clone()),
             _ => None,
+        };
+        let site = ControlSite {
+            path: route,
+            ..site
         };
         for slot in write_slots(site) {
             let path = slot.child.map_or_else(

@@ -82,7 +82,7 @@ fn expand_with_text(
     let mut budget = Budget::new(Limits::default().max_nodes);
     let mut interner = Interner::new(64 * 1024);
     let mut shaders = ShaderCache::default();
-    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(None);
     let module = Expander::new(
         Limits::default().max_depth,
         &mut budget,
@@ -104,7 +104,7 @@ fn expand_with_depth(
     let mut budget = Budget::new(Limits::default().max_nodes);
     let mut interner = Interner::new(64 * 1024);
     let mut shaders = ShaderCache::default();
-    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(None);
     let module = Expander::new(
         max_depth,
         &mut budget,
@@ -303,7 +303,7 @@ fn undeclared_include_argument_reports_instance_path() {
     let mut budget = Budget::new(limits.max_nodes);
     let mut interner = Interner::new(64 * 1024);
     let mut shaders = ShaderCache::default();
-    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(None);
 
     let error = Expander::new(
         limits.max_depth,
@@ -524,7 +524,7 @@ fn module_title_resolves_an_at_key_without_dollar_substitution() {
     let mut budget = Budget::new(Limits::default().max_nodes);
     let mut interner = Interner::new(64 * 1024);
     let mut shaders = ShaderCache::default();
-    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(None);
 
     let module = Expander::new(
         Limits::default().max_depth,
@@ -590,7 +590,7 @@ fn row_side_parameter_reverses_children_and_preserves_include_addresses() {
     let mut budget = Budget::new(Limits::default().max_nodes);
     let mut interner = Interner::new(64 * 1024);
     let mut shaders = ShaderCache::default();
-    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(None);
 
     let module = Expander::new(
         Limits::default().max_depth,

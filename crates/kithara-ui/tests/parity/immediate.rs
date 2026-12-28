@@ -327,6 +327,10 @@ impl<'a, A: App> Immediate<'a, A> {
         self.deliver(Point::ORIGIN, &[]);
     }
 
+    pub(crate) fn show(&mut self, ui: &'a CompiledUi) {
+        self.ui = ui;
+    }
+
     /// The document is drawn in another skin from now on.
     pub(crate) fn wear(&mut self, skin: &'a Skin) {
         self.skin = skin;

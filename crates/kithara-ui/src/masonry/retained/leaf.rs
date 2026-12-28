@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role},
+    accesskit::{Node as AccessNode, Role, Toggled},
     core::{
         AccessCtx, BoxConstraints, ChildrenIds, CursorIcon, EventCtx, LayoutCtx, PaintCtx,
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, UpdateCtx, Widget,
@@ -16,7 +16,7 @@ use tracing::{Span, trace_span};
 
 use super::{
     MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer, custom::HostAction,
-    mount::NodeLayout, shader::ShaderLeaf, vis::VisLeaf,
+    mount::NodeLayout, node::ButtonAccess, shader::ShaderLeaf, vis::VisLeaf,
 };
 use crate::{
     backends::{VelloBackend, VelloImageBackend},
@@ -623,6 +623,46 @@ impl WindowLayerProgram for DragProgram {
                 WindowCommand::Drag,
             )],
         )
+    }
+}
+
+pub(super) fn describe(
+    node: &mut AccessNode,
+    layout: &NodeLayout,
+    button: Option<&ButtonAccess>,
+    hint: Option<&str>,
+    focused: bool,
+) {
+    if let NodeLayout::Leaf(leaf) = layout {
+        leaf.describe(node);
+    }
+    if let Some(button) = button {
+        node.set_role(Role::Button);
+        node.set_label(button.name.as_str());
+        if let Some(pressed) = button.pressed {
+            node.set_toggled(Toggled::from(pressed));
+        }
+    }
+    if let NodeLayout::Leaf(Leaf::Control(control)) = layout
+        && let Some(frame) = control.artwork()
+    {
+        let focus = if focused {
+            control.focused_item()
+        } else {
+            None
+        };
+        if let Some(label) = frame.label(focus.or(frame.active).unwrap_or(0)) {
+            node.set_label(label);
+        }
+        if frame.disabled {
+            node.set_disabled();
+        }
+    }
+    if let Some(hint) = hint {
+        if node.role() == Role::Slider && node.label().is_none() {
+            node.set_label(hint);
+        }
+        node.set_tooltip(hint);
     }
 }
 

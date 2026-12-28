@@ -426,6 +426,55 @@ where
     host.group(group, children)
 }
 
+fn mount_illustrated<H: Host>(
+    node: &ExpandedNode,
+    transform: Transform,
+    ctx: Ctx<'_, '_>,
+    host: &mut H,
+) -> Option<H::Output> {
+    let (path, occurrence, spec, about) = match node {
+        ExpandedNode::Control {
+            path,
+            art: Some(occurrence),
+            spec,
+            ..
+        } => (
+            *path,
+            *occurrence,
+            Some(spec),
+            About {
+                hint: spec.hint(),
+                ..About::default()
+            },
+        ),
+        ExpandedNode::Pressable {
+            path,
+            art: Some(occurrence),
+            button,
+            hint,
+            ..
+        } => (
+            *path,
+            *occurrence,
+            None,
+            About {
+                button: button.as_ref(),
+                hint: hint.clone(),
+            },
+        ),
+        _ => return None,
+    };
+    let frame = ctx.art_at(ctx.ui.resolve(path), occurrence)?;
+    let output = host.illustrated(
+        path,
+        frame,
+        spec,
+        effective_size(node, ctx.skin, &ctx),
+        transform,
+    )?;
+    Some(host.described(output, about))
+}
+
 fn mounted<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -437,6 +486,9 @@ where
     H: Host,
 {
     let snapshot: &dyn Snapshot = &ctx;
+    if let Some(output) = mount_illustrated(node, branch.transform, ctx, host) {
+        return output;
+    }
     match node {
         ExpandedNode::Optional { child, .. }
         | ExpandedNode::Placed { child, .. }

@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role, Toggled},
+    accesskit::{Node as AccessNode, Role},
     core::{
         AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
         LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
@@ -18,7 +18,7 @@ use tracing::{Span, trace_span};
 use super::{
     Repaint,
     custom::HostAction,
-    leaf::Leaf,
+    leaf::{self, Leaf},
     mount::NodeLayout,
     picker::{HostedEngine, local_ime_area, sync_ime_area},
     spot::Spot,
@@ -46,7 +46,7 @@ use crate::{
         shader::ShaderDeclaration,
         widgets::draw_rect,
     },
-    render::{ReadValue, document::Ctx},
+    render::{ArtFrame, ReadValue, document::Ctx},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -139,6 +139,13 @@ impl Node {
         self.engine.as_ref().is_some_and(|e| e.bubbles_press())
     }
 
+    pub(crate) fn artwork(&self) -> Option<&ArtFrame> {
+        let NodeLayout::Leaf(Leaf::Control(control)) = &self.layout else {
+            return None;
+        };
+        control.artwork()
+    }
+
     fn carry_spot(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.spot
             .as_mut()
@@ -229,6 +236,9 @@ impl Node {
         }
         if matches!(event, PointerEvent::Down(_)) && hit.over() {
             ctx.request_focus();
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
         }
         let captured = outcome.is_captured();
         match outcome.ownership() {
@@ -274,6 +284,9 @@ impl Node {
             ctx.submit_action::<HostAction>(action);
         }
         if captured {
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
             ctx.set_handled();
         }
         captured
@@ -689,35 +702,29 @@ impl Widget for Node {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut AccessNode,
     ) {
         if self.unavailable() {
             return;
         }
-        if let NodeLayout::Leaf(leaf) = &self.layout {
-            leaf.describe(node);
-        }
-        if let Some(button) = &self.button {
-            node.set_role(Role::Button);
-            node.set_label(button.name.as_str());
-            if let Some(pressed) = button.pressed {
-                node.set_toggled(Toggled::from(pressed));
-            }
-        }
-        if let Some(hint) = &self.hint {
-            if node.role() == Role::Slider && node.label().is_none() {
-                node.set_label(hint.as_str());
-            }
-            node.set_tooltip(hint.as_str());
-        }
+        leaf::describe(
+            node,
+            &self.layout,
+            self.button.as_ref(),
+            self.hint.as_deref(),
+            ctx.is_focus_target(),
+        );
         if let Some(focused) = self.engine.as_ref().and_then(|engine| engine.focused()) {
             node.set_active_descendant(focused.into());
         }
     }
 
     fn accessibility_role(&self) -> Role {
+        if self.artwork().is_some() {
+            return Role::Button;
+        }
         Role::GenericContainer
     }
 
@@ -742,7 +749,14 @@ impl Widget for Node {
         ctx: QueryCtx<'ctx>,
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
-        let at = local_hit(&ctx, pos).at()?;
+        let hit = local_hit(&ctx, pos);
+        let at = hit.at()?;
+        if self
+            .artwork()
+            .is_some_and(|frame| frame.index_at(hit.area(), at).is_none())
+        {
+            return None;
+        }
         if self
             .clear
             .as_ref()

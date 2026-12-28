@@ -42,12 +42,13 @@ pub(super) fn render_control<'a>(
     placed: Placed,
 ) -> Rendered<'a> {
     let value = read.and_then(|binding| ctx.read(binding));
+    let route = ctx.ui.route(path);
     let path = ctx.ui.resolve(path);
     let cx = Cx {
         owner: placed.owner,
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
-        path,
+        path: route,
         ctx,
         scope: ctx.scope(read),
         skin: skin.at(path),

@@ -8,6 +8,9 @@ use crate::ids::SourceUri;
 pub enum UiDocError {
     #[error("{origin}: one gesture at {path} has conflicting write targets")]
     ConflictingWrite { origin: SourceUri, path: String },
+    #[cfg(feature = "render")]
+    #[error(transparent)]
+    ControlArt(Box<crate::render::ArtError>),
     #[error("{origin}: required artwork {name:?} at {path} is not declared or built in")]
     UnknownArtwork {
         origin: SourceUri,

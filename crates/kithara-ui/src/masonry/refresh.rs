@@ -31,10 +31,19 @@ use crate::{
             knob::host::{Knob, sample},
         },
     },
-    render::{ReadValue, document::Ctx},
+    render::{ArtFrame, ReadValue, document::Ctx},
 };
 
 pub(crate) type DataRefresh<Data> = Box<dyn Fn(&mut Data, Ctx<'_, '_>) -> bool>;
+
+pub(crate) fn illustrated(path: String) -> DataRefresh<ArtFrame> {
+    Box::new(move |data, ctx| {
+        let next = data
+            .occurrence
+            .map_or_else(|| ctx.control_art(&path), |index| ctx.art_at(&path, index));
+        next.is_some_and(|frame| replace_if_changed(data, frame))
+    })
+}
 
 /// The half of a drawn control only a host that keeps its widgets needs.
 ///

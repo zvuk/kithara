@@ -56,7 +56,7 @@ pub struct Ui<'config, Application> {
     commands: Vec<WindowCommand>,
     view: ViewState,
     scale: f64,
-    built_from: (String, String),
+    built_from: (String, Skin),
 }
 
 impl<'config, Application> Ui<'config, Application>
@@ -81,23 +81,24 @@ where
         );
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
+        doc.art_backend = crate::render::ArtBackend::Vello;
         doc.custom_kinds = config
             .kinds
             .map_or_else(Default::default, CustomKinds::names);
         let clock = Clock::default();
         let view = ViewState::default();
-        let ui = compile_document(&app, &config, &doc, &view)?;
+        let built_from = (app.document().to_owned(), app.skin().clone());
+        let ui = compile_document(&built_from, &config, &doc, &view)?;
         let root = mount(
             &app,
             &config,
             &state,
-            &ui,
+            (&ui, &built_from.1),
             root_options(size, scale),
             clock,
             &view,
         )?;
         let screens = Screens::new(doc.screen_cache, ui);
-        let built_from = (app.document().to_owned(), app.skin().id().to_owned());
         Ok(Self {
             built_from,
             app,
@@ -122,7 +123,7 @@ where
     /// That is what makes a rounded corner a corner at all. A capture has no
     /// desktop behind it, so it stands the document on the skin's own page.
     pub fn background(&self) -> Rgba {
-        let skin = self.app.skin();
+        let skin = &self.built_from.1;
         skin.rgba(skin.layout.page_background)
     }
 
@@ -145,7 +146,7 @@ where
                 compiled,
                 reads,
                 &self.view,
-                self.app.skin().document(),
+                self.built_from.1.document(),
                 self.clock,
             );
             ctx.drop_zone_at(viewport, pt).map(str::to_owned)
@@ -231,7 +232,7 @@ where
             .redraw()
             .map_err(|error| RunError::Host(error.to_string()))?;
         if let Some((text, pill)) = self.hovered_hint() {
-            paint_hint(&mut scene, self.app.skin(), &text, pill);
+            paint_hint(&mut scene, &self.built_from.1, &text, pill);
         }
         let shaders = self.root.shader_declarations();
         let vis = self.root.vis_declarations();
@@ -349,7 +350,7 @@ where
     pub fn hovered_hint(&self) -> Option<(String, Rect)> {
         let (text, anchor) = self.root.hovered_hint(&self.state.hinted())?;
         let viewport = logical_viewport(self.size, self.scale);
-        let pill = hint_pill(self.app.skin(), &text, anchor, viewport);
+        let pill = hint_pill(&self.built_from.1, &text, anchor, viewport);
         Some((text, pill))
     }
 
@@ -457,23 +458,11 @@ where
     Application: App,
 {
     fn mount_shown(&mut self) -> Result<(), RunError> {
-        self.view.retain(self.screens.shown().views().named());
+        let shown = self.screens.shown();
+        self.view.retain(shown.views().named());
         self.app.turned(&self.view);
-        let held = self.root.modifiers();
-        self.root = mount(
-            &self.app,
-            &self.config,
-            &self.state,
-            self.screens.shown(),
-            root_options(self.size, self.scale),
-            self.clock,
-            &self.view,
-        )?;
-        self.root.tell_modifiers(held);
-        self.root
-            .handle_window_event(WindowEvent::Resize(self.size))
-            .map(|_| ())
-            .map_err(|error| RunError::Host(error.to_string()))
+        self.root = self.replacement(shown, &self.built_from.1, &self.state, &self.view)?;
+        Ok(())
     }
 
     fn refresh(&mut self) {
@@ -483,7 +472,7 @@ where
                 self.screens.shown(),
                 reads,
                 &self.view,
-                self.app.skin(),
+                &self.built_from.1,
                 &self.config,
                 self.clock,
                 viewport,
@@ -492,13 +481,40 @@ where
     }
 
     fn remount(&mut self) -> Result<(), RunError> {
-        self.built_from = (
-            self.app.document().to_owned(),
-            self.app.skin().id().to_owned(),
-        );
-        let ui = compile_document(&self.app, &self.config, &self.doc, &self.view)?;
+        let proposed = (self.app.document().to_owned(), self.app.skin().clone());
+        let ui = compile_document(&proposed, &self.config, &self.doc, &self.view)?;
+        let mut view = self.view.clone();
+        view.retain(ui.views().named());
+        let state = self.state.for_remount();
+        let root = self.replacement(&ui, &proposed.1, &state, &view)?;
         self.screens.reset(ui);
-        self.mount_shown()
+        self.built_from = proposed;
+        self.view = view;
+        self.state = state;
+        self.root = root;
+        Ok(())
+    }
+
+    fn replacement(
+        &self,
+        ui: &CompiledUi,
+        skin: &Skin,
+        state: &MasonryState,
+        view: &ViewState,
+    ) -> Result<MasonryRoot<Published>, RunError> {
+        let mut root = mount(
+            &self.app,
+            &self.config,
+            state,
+            (ui, skin),
+            root_options(self.size, self.scale),
+            self.clock,
+            view,
+        )?;
+        root.tell_modifiers(self.root.modifiers());
+        root.handle_window_event(WindowEvent::Resize(self.size))
+            .map_err(|error| RunError::Host(error.to_string()))?;
+        Ok(root)
     }
 
     /// Turns one flag the screen keeps for itself, and shows what that changed.
@@ -514,7 +530,7 @@ where
     pub fn set(&mut self, state: &str, set: ViewSet) -> Result<(), RunError> {
         if !self.screens.shown().views().named().contains(state) {
             return Err(UiDocError::UnknownState {
-                origin: SourceUri(self.app.document().to_owned()),
+                origin: SourceUri(self.built_from.0.clone()),
                 id: state.to_owned(),
             }
             .into());
@@ -564,7 +580,9 @@ where
             }
             self.app.update(event);
         }
-        if self.app.document() == self.built_from.0 && self.app.skin().id() == self.built_from.1 {
+        if self.app.document() == self.built_from.0
+            && self.app.skin().same_revision(&self.built_from.1)
+        {
             if !acted {
                 return;
             }
@@ -603,7 +621,7 @@ where
             .is_some_and(|at| at.offered.contains(page))
         {
             return Err(UiDocError::UnknownPage {
-                origin: SourceUri(self.app.document().to_owned()),
+                origin: SourceUri(self.built_from.0.clone()),
                 id: state.to_owned(),
                 page: page.to_owned(),
                 path: String::new(),
@@ -616,14 +634,14 @@ where
 
     fn turn(&mut self) -> Result<bool, RunError> {
         let Self {
-            app,
+            built_from,
             config,
             doc,
             screens,
             view,
             ..
         } = self;
-        if !screens.show(view, || compile_document(app, config, doc, view))? {
+        if !screens.show(view, || compile_document(built_from, config, doc, view))? {
             return Ok(false);
         }
         self.mount_shown().map(|()| true)
@@ -639,20 +657,17 @@ where
     }
 }
 
-fn compile_document<Application>(
-    app: &Application,
+fn compile_document(
+    (document, skin): &(String, Skin),
     config: &Config<'_>,
     doc: &UiConfig,
     view: &ViewState,
-) -> Result<CompiledUi, RunError>
-where
-    Application: App,
-{
+) -> Result<CompiledUi, RunError> {
     Ok(compile(
-        app.document(),
+        document,
         config.resolver,
         config.endpoints,
-        app.skin().document(),
+        skin.document(),
         config.text,
         doc,
         view,
@@ -676,7 +691,7 @@ fn mount<Application>(
     app: &Application,
     config: &Config<'_>,
     state: &MasonryState,
-    ui: &CompiledUi,
+    (ui, skin): (&CompiledUi, &Skin),
     options: RenderRootOptions,
     clock: Clock,
     view: &ViewState,
@@ -684,7 +699,6 @@ fn mount<Application>(
 where
     Application: App,
 {
-    let skin = app.skin();
     let viewport = logical_viewport(options.size, options.scale_factor);
     let node = app.reads(|reads| {
         let ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);

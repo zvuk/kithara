@@ -1,4 +1,4 @@
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use num_traits::cast::AsPrimitive;
 
 use super::Band;
@@ -8,7 +8,7 @@ use crate::{
     expand::{Binding, BindingKind, BlockSpec, ColorSpec, HintSpec},
     module::MeasureAxis,
     registry::SECONDS,
-    render::{DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
+    render::{ArtFrame, ControlArt, DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
     size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
     skin::{ColorRole, SkinDoc},
     solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
@@ -85,6 +85,39 @@ pub struct Ctx<'a: 'r, 'r> {
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
+    pub(crate) fn art_at(self, path: &str, occurrence: usize) -> Option<ArtFrame> {
+        let controls = self.ui.art.controls.get(path)?;
+        let control = controls.get(occurrence)?.as_ref()?;
+        Some(self.art_frame(control, (controls.len() > 1).then_some(occurrence)))
+    }
+
+    fn art_frame(self, control: &Arc<ControlArt>, occurrence: Option<usize>) -> ArtFrame {
+        let value = control.read.as_ref().and_then(|binding| self.read(binding));
+        let active = match value {
+            Some(ReadValue::Bool(true)) if !control.keyed => Some(0),
+            Some(ReadValue::Text(key)) => control.index_of(key),
+            _ => None,
+        };
+        ArtFrame {
+            library: Arc::clone(&self.ui.art),
+            occurrence,
+            control: Arc::clone(control),
+            active,
+            disabled: self.flag(control.disabled.as_ref()),
+            seconds: if self.ui.art.animates() {
+                self.clock.seconds()
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Reads one illustrated control if its path is unambiguous.
+    #[must_use]
+    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
+        Some(self.art_frame(self.ui.control_art(path)?, None))
+    }
+
     #[must_use]
     pub const fn new(
         ui: &'a CompiledUi,

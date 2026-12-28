@@ -22,12 +22,14 @@ use super::{
         ModalSkin, PopPatch, PopSkin, TablePatch, TableSkin, TelemetryPatch, TelemetrySkin,
         TreePatch, TreeSkin, WavePatch, WaveSkin,
     },
-    pictures::{PictureDoc, PicturePatch, rebase_sources},
+    pictures::{IconDoc, PictureDoc, PicturePatch, rebase_sources},
     primitives::{
         ChromePatch, ChromeSkin, LayoutPatch, LayoutSkin, ScrollPatch, ScrollSkin, WindowPatch,
         WindowSkin,
     },
 };
+#[cfg(feature = "render")]
+use crate::render::picture::library::ResolvedPictures;
 use crate::{
     doc::ron_io,
     envelope::{self, DocKind},
@@ -102,6 +104,13 @@ macro_rules! define_skin_doc {
             pub palette: PaletteDoc,
             #[skin(skip_frames, skip_roles)]
             pub pictures: PictureDoc,
+            #[cfg(feature = "render")]
+            #[serde(skip)]
+            #[skin(skip_frames, skip_roles)]
+            pub(crate) resolved: ResolvedPictures,
+            #[serde(default)]
+            #[skin(skip_frames, skip_roles)]
+            pub icons: BTreeMap<String, IconDoc>,
             /// Named Lottie JSON sources owned by this skin.
             #[serde(default)]
             #[skin(skip_frames, skip_roles)]
@@ -176,6 +185,8 @@ macro_rules! define_skin_doc {
             #[serde(default)]
             pub pictures: Option<PicturePatch>,
             #[serde(default)]
+            pub icons: Option<BTreeMap<String, IconDoc>>,
+            #[serde(default)]
             pub artworks: Option<BTreeMap<String, String>>,
             #[serde(default)]
             pub fonts: Option<BTreeMap<FontFamily, Vec<String>>>,
@@ -207,6 +218,9 @@ macro_rules! define_skin_doc {
                 }
                 if let Some(pictures) = patch.pictures {
                     self.pictures.patch(pictures);
+                }
+                if let Some(icons) = patch.icons {
+                    self.icons.extend(icons);
                 }
                 if let Some(artworks) = patch.artworks {
                     self.artworks.extend(artworks);
@@ -267,6 +281,10 @@ pub fn parse_skin_over(
 
 fn rebase_doc_sources(document: &mut SkinDoc, origin: &SourceUri) -> Result<(), UiDocError> {
     document.pictures.rebase(origin)?;
+    rebase_sources(
+        document.icons.values_mut().map(|icon| &mut icon.source),
+        origin,
+    )?;
     rebase_sources(document.artworks.values_mut(), origin)?;
     rebase_sources(document.fonts.values_mut().flatten(), origin)?;
     Ok(())
@@ -275,6 +293,9 @@ fn rebase_doc_sources(document: &mut SkinDoc, origin: &SourceUri) -> Result<(), 
 fn rebase_patch_sources(patch: &mut SkinPatch, origin: &SourceUri) -> Result<(), UiDocError> {
     if let Some(pictures) = patch.pictures.as_mut() {
         pictures.rebase(origin)?;
+    }
+    if let Some(icons) = patch.icons.as_mut() {
+        rebase_sources(icons.values_mut().map(|icon| &mut icon.source), origin)?;
     }
     if let Some(artworks) = patch.artworks.as_mut() {
         rebase_sources(artworks.values_mut(), origin)?;

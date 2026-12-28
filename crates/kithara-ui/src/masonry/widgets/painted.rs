@@ -175,7 +175,11 @@ where
     Painter: Retained,
 {
     fn accepts_input(&self) -> bool {
-        self.interaction.is_some()
+        self.interaction.is_some() && self.artwork().is_none_or(|frame| !frame.disabled)
+    }
+
+    fn artwork(&self) -> Option<&crate::render::ArtFrame> {
+        Painter::artwork(&self.data)
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
@@ -223,7 +227,8 @@ where
                 &mut self.text,
                 &self.data,
                 bounds,
-                self.index.visual(),
+                self.press
+                    .indexed_visual(&self.index, Painter::artwork(&self.data)),
             );
         } else {
             self.painter.draw_at_scale(
@@ -236,6 +241,10 @@ where
             );
         }
         list.finish()
+    }
+
+    fn focused_item(&self) -> Option<usize> {
+        self.press.focused(self.artwork()?)
     }
 
     fn hover(&mut self, hovered: bool) -> bool {
@@ -272,6 +281,12 @@ where
         let Some(interaction) = &mut self.interaction else {
             return Outcome::IGNORED;
         };
+        if let Some(frame) = Painter::artwork(&self.data)
+            && let Some(result) = self.press.artwork(frame, &mut self.index, input, hit, true)
+        {
+            return result
+                .map(|action| (interaction.map_event)(control_event(&interaction.path, action)));
+        }
         match &mut interaction.recognize {
             Recognize::Press => click::on_input(input, hit).map(|()| {
                 (interaction.map_event)(control_event(&interaction.path, ControlAction::Activate))

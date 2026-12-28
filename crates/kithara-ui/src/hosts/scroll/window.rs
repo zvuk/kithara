@@ -32,7 +32,7 @@ struct Grab {
 /// The host owns the offset, not the document. The document declares the
 /// window, and layout determines how far content can travel. Both hosts keep one
 /// instance so wheel distance and scrollbar drawing match.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Window {
     accum: f32,
     content: f32,

@@ -4,6 +4,7 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
+    art::{Segment, StateArt},
     binding::{BindingRef, HintSource},
     color::ColorSource,
     measure::{Measure, MeasureAxis, RowSide},
@@ -22,6 +23,10 @@ use crate::{
     size::SizeSpec,
     skin::{ColorRole, FontFamily, FontWeight},
 };
+
+const fn empty_items() -> Param<Vec<String>> {
+    Param::Fixed(Vec::new())
+}
 
 const fn default_framed() -> bool {
     true
@@ -210,6 +215,14 @@ pub enum ControlNode {
     /// Makes its child a click target that publishes on this node's path.
     Pressable {
         id: NodeId,
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        read: Option<BindingRef>,
         press: BindingRef,
         /// Written by a secondary press.
         #[serde(default)]
@@ -464,6 +477,10 @@ pub enum ControlNode {
     TabLarge {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
@@ -475,6 +492,10 @@ pub enum ControlNode {
     },
     Button {
         id: NodeId,
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
         #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
@@ -735,6 +756,12 @@ pub enum ControlNode {
     Toggle {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
@@ -753,12 +780,17 @@ pub enum ControlNode {
     Segmented {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
+        #[serde(default = "empty_items")]
         items: Param<Vec<String>>,
+        #[serde(default)]
+        segments: Vec<Segment>,
     },
     Select {
         id: NodeId,

@@ -12,11 +12,13 @@ use super::{
     measure::{Flex, Measured},
 };
 use crate::{
+    atoms::picture::illustrated::Illustrated,
     draw::Transform,
     engine::Presses,
     expand::{Binding, ControlSpec, ExpandedNode, header_path},
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
+        controls::{Gesture, Paint},
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
@@ -27,7 +29,7 @@ use crate::{
     layout::Axis,
     module::{MeasureAxis, TextAlign},
     render::{
-        ControlAction, InputOwner, Published, Skin,
+        ArtFrame, ControlAction, InputOwner, Published, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
@@ -99,7 +101,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         if let Some(surface) = group.surface() {
             flex = flex.height(size.1);
             flex.wheel = Some(WheelSurface {
-                path: self.ctx.ui.resolve(surface.path).to_owned(),
+                path: self.ctx.ui.route(surface.path).to_owned(),
                 entry: surface
                     .entry
                     .as_ref()
@@ -138,6 +140,22 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         host::host(child, node, self.ctx, self.skin)
     }
 
+    fn illustrated(
+        &mut self,
+        path: InternId,
+        frame: ArtFrame,
+        spec: Option<&ControlSpec>,
+        size: Option<SizeSpec>,
+        transform: Transform,
+    ) -> Option<Self::Output> {
+        let route = self.ctx.ui.route(path);
+        let skin = self.skin.at(self.ctx.ui.resolve(path));
+        let painter = Illustrated::new(skin, spec, size);
+        let (grip, event) = Illustrated::input(&frame);
+        let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
+        Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
+    }
+
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {
         let size = Size::new(
             Length::from(solve::over(plan.size.w, solve::Length::Fill)),
@@ -160,7 +178,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             content,
             modal.is_open(),
             crate::hosts::event::control_event(
-                self.ctx.ui.resolve(modal.path()),
+                self.ctx.ui.route(modal.path()),
                 ControlAction::Activate,
             ),
             self.skin,
@@ -220,7 +238,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
 
     fn placed(&mut self, placement: PlacedMount<'_>, child: Self::Output) -> Self::Output {
         placed(
-            self.ctx.ui.resolve(placement.path).to_owned(),
+            self.ctx.ui.route(placement.path).to_owned(),
             placement.at,
             placement.write.is_some(),
             placement.snap,
@@ -248,7 +266,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 align: popover.align(),
             },
             crate::hosts::event::control_event(
-                self.ctx.ui.resolve(popover.path()),
+                self.ctx.ui.route(popover.path()),
                 ControlAction::Activate,
             ),
             self.skin,
@@ -270,7 +288,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
-            let layout = HostedLayout::pressable(self.ctx.ui.resolve(path), presses);
+            let layout = HostedLayout::pressable(self.ctx.ui.route(path), presses);
             host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)
