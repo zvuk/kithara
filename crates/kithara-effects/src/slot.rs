@@ -4,8 +4,9 @@ use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
     DeckEffect, FxChoices, FxParamDescriptor, MasterFx, chorus::ChorusError,
-    glue_compressor::GlueCompressorError, phaser::PhaserError, reverb::ReverbError,
-    saturator::SaturatorError, spectral::SpectralDelayError, sub_mono::SubMonoError,
+    glue_compressor::GlueCompressorError, limiter::LimiterError, phaser::PhaserError,
+    reverb::ReverbError, saturator::SaturatorError, spectral::SpectralDelayError,
+    sub_mono::SubMonoError,
 };
 
 /// One declared parameter of a rack slot: its immutable domain and initial value.
@@ -124,6 +125,17 @@ pub enum FxPrepareError {
     GlueCompressor(#[from] GlueCompressorError),
     #[error(transparent)]
     SpectralDelay(SpectralDelayError),
+    #[error(transparent)]
+    Limiter(LimiterError),
+}
+
+impl From<LimiterError> for FxPrepareError {
+    fn from(error: LimiterError) -> Self {
+        match error {
+            LimiterError::Pool(pool) => Self::Pool(pool),
+            other => Self::Limiter(other),
+        }
+    }
 }
 
 impl From<SpectralDelayError> for FxPrepareError {

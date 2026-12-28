@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroU32;
-
 use criterion::{BenchmarkId, Criterion, Throughput};
 use kithara_effects::phaser::{Phaser, PhaserConfig};
+use serde_json::json;
+
+mod typed_support;
+
+use typed_support::probe::{BENCH_RATE, bench_switch_all, observe, switch_observation};
 
 struct Prepared {
+    frames: usize,
     effect: Phaser,
     input: Vec<f32>,
     left: Vec<f32>,
@@ -20,13 +24,10 @@ fn prepare(frames: usize) -> Prepared {
         .collect();
     let left = vec![0.0; frames];
     let right = left.clone();
-    let effect = Phaser::new(
-        NonZeroU32::new(48_000).expect("bench rate"),
-        NonZeroU32::new(48_000).expect("bench maximum rate"),
-        PhaserConfig::default(),
-    )
-    .expect("prepared phaser");
+    let effect =
+        Phaser::new(BENCH_RATE, BENCH_RATE, PhaserConfig::default()).expect("prepared phaser");
     Prepared {
+        frames,
         effect,
         input,
         left,
@@ -51,12 +52,28 @@ fn process(prepared: &mut Prepared) {
     std::hint::black_box((&prepared.left, &prepared.right));
 }
 
-#[metabench::benchmark(PHASER_STEREO, "phaser_process_48khz", "stereo", gungraun_setup = prepare)]
+#[metabench::benchmark(
+    PHASER_STEREO,
+    "phaser_process_48khz",
+    "stereo",
+    gungraun_setup = prepare,
+    gungraun_teardown = observe_timing
+)]
 #[bench::frames_128(128_usize)]
 #[bench::frames_512(512_usize)]
 fn stereo_case(mut prepared: Prepared) -> Prepared {
     process(&mut prepared);
     prepared
+}
+
+fn observe_timing(prepared: Prepared) {
+    let frames = prepared.frames;
+    let switch = switch_observation(PhaserConfig::default(), frames.max(512), 1e-4);
+    observe(
+        &format!("phaser_process_48khz/stereo/frames_{frames}"),
+        &json!({"switch": switch}),
+    );
+    drop(prepared);
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
@@ -74,6 +91,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
         );
     }
     group.finish();
+    bench_switch_all(c, "phaser_switch_512", 512, PhaserConfig::default());
 }
 
 metabench::main!(

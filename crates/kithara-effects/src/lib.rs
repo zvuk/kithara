@@ -41,7 +41,7 @@ pub use gain_db::GainDb;
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use limiter::{
     Ceiling, CeilingError, CeilingGlide, LimiterConfig, LimiterControls, LimiterError, LookaheadMs,
-    LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
+    LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError, TypedLimiter,
 };
 pub use master::{FxChoices, MasterFx, MasterSlot};
 pub use slot::{FxPrepareError, FxSlot, FxSlotParam, TypedSlot};

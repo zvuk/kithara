@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroU32;
-
 use criterion::{BenchmarkId, Criterion, Throughput};
 use kithara_effects::reverb::{Reverb, ReverbConfig};
 use kithara_test_utils::bufpool::pools;
+use serde_json::json;
+
+mod typed_support;
+
+use typed_support::probe::{BENCH_RATE, bench_switch_all, observe, switch_observation};
 
 struct Prepared {
+    frames: usize,
     effect: Reverb,
     input: Vec<f32>,
     left: Vec<f32>,
@@ -21,14 +25,10 @@ fn prepare(frames: usize) -> Prepared {
         .collect();
     let left = vec![0.0; frames];
     let right = left.clone();
-    let effect = Reverb::new(
-        NonZeroU32::new(48_000).expect("bench rate"),
-        NonZeroU32::new(48_000).expect("bench maximum rate"),
-        ReverbConfig::default(),
-        &pools(),
-    )
-    .expect("prepared network");
+    let effect = Reverb::new(BENCH_RATE, BENCH_RATE, ReverbConfig::default(), &pools())
+        .expect("prepared network");
     Prepared {
+        frames,
         effect,
         input,
         left,
@@ -53,12 +53,28 @@ fn process(prepared: &mut Prepared) {
     std::hint::black_box((&prepared.left, &prepared.right));
 }
 
-#[metabench::benchmark(REVERB_STEREO, "reverb_process_48khz", "stereo", gungraun_setup = prepare)]
+#[metabench::benchmark(
+    REVERB_STEREO,
+    "reverb_process_48khz",
+    "stereo",
+    gungraun_setup = prepare,
+    gungraun_teardown = observe_timing
+)]
 #[bench::frames_128(128_usize)]
 #[bench::frames_512(512_usize)]
 fn stereo_case(mut prepared: Prepared) -> Prepared {
     process(&mut prepared);
     prepared
+}
+
+fn observe_timing(prepared: Prepared) {
+    let frames = prepared.frames;
+    let switch = switch_observation(ReverbConfig::default(), frames.max(4096), 1e-4);
+    observe(
+        &format!("reverb_process_48khz/stereo/frames_{frames}"),
+        &json!({"switch": switch}),
+    );
+    drop(prepared);
 }
 
 fn scratch() {
@@ -88,6 +104,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
         }
         group.finish();
     }
+    bench_switch_all(c, "reverb_switch_512", 512, ReverbConfig::default());
     let mut scratch_group = c.benchmark_group("reverb");
     scratch_group.bench_function("scratch_zero_4kib", |b| b.iter(scratch));
     scratch_group.finish();

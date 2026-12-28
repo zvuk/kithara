@@ -538,17 +538,17 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     }
 }
 
-fn fade_of(drive: f64) -> f64 {
+pub(super) fn fade_of(drive: f64) -> f64 {
     if drive > 0.0 { 1.0 } else { 0.0 }
 }
 
-fn fade_step(rate: NonZeroU32) -> f64 {
+pub(super) fn fade_step(rate: NonZeroU32) -> f64 {
     (consts::SATURATOR_FADE_SECONDS * f64::from(rate.get()))
         .max(1.0)
         .recip()
 }
 
-fn blend_of(fade: f64) -> f64 {
+pub(super) fn blend_of(fade: f64) -> f64 {
     fade * fade * (-2.0_f64).mul_add(fade, 3.0)
 }
 
@@ -568,7 +568,7 @@ fn low_pass() -> Result<Biquad, FilterError> {
     Ok(filter)
 }
 
-fn parameter_domains() -> Result<[FxParamDescriptor; 1], SaturatorError> {
+pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 1], SaturatorError> {
     let Some(drive) = FxParamDescriptor::checked(
         f64::from(Drive::MIN)..=f64::from(Drive::MAX),
         FxParamUnit::Ratio,

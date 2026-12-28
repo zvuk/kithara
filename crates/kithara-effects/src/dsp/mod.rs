@@ -8,4 +8,4 @@ mod scale;
 
 pub(crate) use phase::{phase_increment, wrap_phase};
 pub(crate) use ring::Ring;
-pub(crate) use scale::{full_scale, residual};
+pub(crate) use scale::{F64Buf, WorkingHistory, full_scale, residual};

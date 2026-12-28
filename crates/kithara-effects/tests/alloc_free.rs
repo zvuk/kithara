@@ -4,12 +4,13 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use kithara_dsp::spectrum::FftLen;
 use kithara_effects::{
     Ceiling, DeckEffect, FxChoices, FxParamChange, FxSlot, GainDb, LimiterConfig, LimiterControls,
-    LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch, TypedSlot,
+    LookaheadMs, MasterFx, MasterSlot, PeakLimiter, Switch, TypedLimiter, TypedSlot,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     delay::Feedback,
-    eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    eq::{EqConfig, EqLayout, StereoEq, TypedIsolatorEq, TypedStereoEq, generate_log_spaced_bands},
     glue_compressor::{Amount, GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     graphic_eq::GraphicEqConfig,
     phaser::{self, Phaser, PhaserConfig},
@@ -757,4 +758,60 @@ fn working_reverb_retains_the_impulse_when_retuned() {
     assert!(!effect.tail_exhausted());
     effect.reset();
     assert!(effect.tail_exhausted());
+}
+
+fn typed_i64<C>(c: C) -> TypedSlot<i64, C> {
+    TypedSlot::new(c)
+}
+
+#[kithara::test(native)]
+fn typed_saturator_spectral_limiter_and_stereo_eq_never_allocate() {
+    let (rate, max, stereo, p) = (
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        NonZeroUsize::new(2).unwrap(),
+        pools(),
+    );
+    let sat_cfg = SaturatorConfig::builder().drive(Drive::MAX).build();
+    let mut sat = typed_i64(sat_cfg).prepare(rate, max, &p).unwrap();
+    let spectral = SpectralDelayConfig::builder()
+        .fft_len(FftLen::new(64).unwrap())
+        .max_delay(Longest::checked(0.01).unwrap())
+        .longest(Longest::checked(0.01).unwrap())
+        .build()
+        .unwrap();
+    let mut sd = typed_i64(spectral).prepare(rate, max, &p).unwrap();
+    let lim_cfg = LimiterConfig::builder()
+        .ceiling(Ceiling::try_from(0.5).unwrap())
+        .lookahead_ms(LookaheadMs::try_from(0.5).unwrap())
+        .build();
+    let mut lim = TypedLimiter::<i64>::try_new(rate, max, stereo, lim_cfg, &p).unwrap();
+    let eq_cfg = EqConfig::builder(p.clone()).build();
+    let layout =
+        TypedIsolatorEq::<i64>::try_new(&eq_cfg, &generate_log_spaced_bands(3), rate).unwrap();
+    let mut eq = TypedStereoEq::with_layout(&eq_cfg, rate, Box::new(layout));
+    let mut master = MasterSlot::<_, kithara_signal::Sample<i64>>::new(MasterFx::Sub)
+        .offer(MasterFx::Sub, typed_i64(SubMonoConfig::default()))
+        .offer(MasterFx::Tone, typed_i64(ToneConfig::default()))
+        .offer(MasterFx::Glue, typed_i64(GlueCompressorConfig::default()))
+        .offer(MasterFx::Drive, typed_i64(SaturatorConfig::default()))
+        .prepare(rate, max, &p)
+        .unwrap();
+    let (input, mut l, mut r) = ([1_i128 << 78; 128], [0_i128; 128], [0_i128; 128]);
+    assert_no_alloc(|| {
+        sat.process([&input, &input], [&mut l, &mut r]);
+        sd.process([&input, &input], [&mut l, &mut r]);
+        lim.process_planar(&mut [&mut l, &mut r], []);
+        eq.set_gain(1, GainDb::MAX);
+        eq.process(&mut l, &mut r);
+        master.set(FxParamChange {
+            index: FxChoices::ENABLED,
+            value: 1.0,
+        });
+        master.set(FxParamChange {
+            index: FxChoices::SELECTOR,
+            value: 4.0,
+        });
+        master.process([&input, &input], [&mut l, &mut r]);
+    });
 }
