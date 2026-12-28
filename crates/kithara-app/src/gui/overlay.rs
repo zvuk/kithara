@@ -1,6 +1,10 @@
-use kithara::{host::DeckId, platform::sync::Arc};
+use kithara::{
+    host::{DeckId, HostSettingsChange},
+    platform::sync::Arc,
+};
+use kithara_config::LiveConfig;
 
-use crate::engine::{Command, DeckCmd, DeckSnapshot, EngineSnapshot, MixCmd};
+use crate::engine::{AppCmd, Command, DeckCmd, DeckSnapshot, EngineSnapshot, MixCmd};
 
 #[derive(Default)]
 pub(crate) struct Overlay {
@@ -11,9 +15,14 @@ pub(crate) struct Overlay {
 enum Edit {
     Mix(MixCmd),
     Deck(DeckId, DeckCmd),
+    Host(HostSettingsChange),
 }
 
 impl Overlay {
+    pub(crate) fn forget(&mut self, seq: u64) {
+        self.pending.retain(|(pending, _)| *pending != seq);
+    }
+
     pub(crate) fn over(&self, snapshot: &Arc<EngineSnapshot>) -> Arc<EngineSnapshot> {
         if self.pending.is_empty() {
             return Arc::clone(snapshot);
@@ -32,13 +41,16 @@ impl Overlay {
                 deck,
                 cmd: cmd @ (DeckCmd::SetEqGain { .. } | DeckCmd::SetTempo(_)),
             } => Edit::Deck(*deck, cmd.clone()),
+            Command::App(AppCmd::Configure(change)) => Edit::Host(*change),
             Command::Deck { .. } | Command::LoadOntoDeck { .. } | Command::App(_) => return,
         };
         self.pending.push((seq, edit));
     }
 
-    pub(crate) fn retire(&mut self, applied_seq: u64) {
-        self.pending.retain(|(seq, _)| *seq > applied_seq);
+    /// Drops the edits `published` already shows or has refused.
+    pub(crate) fn retire(&mut self, published: &EngineSnapshot) {
+        self.pending
+            .retain(|(seq, _)| *seq > published.applied_seq || published.unsettled.contains(seq));
     }
 }
 
@@ -47,6 +59,7 @@ impl Edit {
         match self {
             Self::Mix(cmd) => lay_mix(*cmd, drawn),
             Self::Deck(id, cmd) => lay_deck(*id, cmd, drawn),
+            Self::Host(change) => drawn.host_settings.apply_change(*change),
         }
     }
 }
@@ -75,7 +88,10 @@ fn lay_mix(cmd: MixCmd, drawn: &mut EngineSnapshot) {
     match cmd {
         MixCmd::Crossfader(position) => drawn.mix.position = position,
         MixCmd::CrossfadeDuration(length) => drawn.mix.crossfade_length = length,
-        MixCmd::MasterVolume(volume) => drawn.mix.group_master = volume,
+        MixCmd::MasterVolume(volume) => {
+            let change = HostSettingsChange::MasterVolume(volume);
+            drawn.host_settings.apply_change(change);
+        }
         MixCmd::Gain(id, gain) => {
             if let Some(deck) = deck_mut(drawn, id) {
                 deck.strip.gain = gain;
@@ -91,12 +107,154 @@ fn lay_mix(cmd: MixCmd, drawn: &mut EngineSnapshot) {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
+    use std::{convert::Infallible, mem};
 
-    use ::kithara::ui::render::ControlAction;
+    use ::kithara::{
+        effects::Ceiling,
+        host::{HostSettingsChange, HostSettingsControl},
+        platform::{sync::Arc, tokio::sync::mpsc},
+        ui::render::ControlAction,
+    };
+    use kithara_config::LiveConfig;
     use kithara_test_utils::{kithara, off_thread::OffThread};
 
-    use crate::gui::rig::Rig;
+    use super::Overlay;
+    use crate::{
+        engine::{AppCmd, Command, EngineSnapshot, mock},
+        gui::rig::Rig,
+    };
+
+    fn ceiling(value: f32) -> HostSettingsChange {
+        HostSettingsChange::LimiterCeiling(Ceiling::try_from(value).expect("a ceiling in range"))
+    }
+
+    fn edit(rig: &mut Rig, change: HostSettingsChange) {
+        rig.ui.send(Command::App(AppCmd::Configure(change)));
+        rig.ui.refresh();
+    }
+
+    /// The ceiling the window draws and the one the engine published.
+    fn ceilings(rig: &Rig) -> [f32; 2] {
+        [&rig.ui.snapshot, &*rig.snapshots.load()]
+            .map(|snapshot| snapshot.host_settings.limiter_ceiling().into())
+    }
+
+    /// One engine tick; no block renders.
+    fn tick(rig: &mut Rig) {
+        rig.engine.tick();
+        rig.engine.publish();
+        rig.frame();
+    }
+
+    /// Renders enough blocks for the session to answer every edit in flight.
+    fn settle(rig: &mut Rig) {
+        crate::mock::render_rig(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+        tick(rig);
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn an_edit_on_an_idle_session_stays_drawn_until_a_block_confirms_it() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(|rig| {
+            let confirmed = f32::from(Ceiling::DEFAULT);
+            assert_eq!(ceilings(rig), [confirmed; 2]);
+
+            edit(rig, ceiling(0.5));
+            assert_eq!(ceilings(rig), [0.5, confirmed]);
+
+            assert_eq!(rig.apply().len(), 1);
+            for _ in 0..3 {
+                tick(rig);
+                assert_eq!(rig.applied_seq(), 1);
+                assert_eq!(ceilings(rig), [0.5, confirmed], "no block has answered");
+            }
+
+            settle(rig);
+            assert_eq!(ceilings(rig), [0.5; 2]);
+            assert!(rig.snapshots.load().unsettled.is_empty());
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn a_drag_draws_its_last_position_over_the_answers_to_the_earlier_ones() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(|rig| {
+            for value in [0.5, 0.7, 0.5, 0.7, 0.3] {
+                edit(rig, ceiling(value));
+                assert_eq!(ceilings(rig)[0], value);
+                rig.apply();
+                crate::mock::render_rig(rig, Rig::DEVICE_BLOCK_FRAMES.get().into());
+                tick(rig);
+                assert_eq!(ceilings(rig)[0], value);
+            }
+            settle(rig);
+            assert_eq!(ceilings(rig), [0.3; 2]);
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn an_edit_the_session_or_the_engine_never_took_shows_the_confirmed_value() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(|rig| {
+            let confirmed = f32::from(Ceiling::DEFAULT);
+            while mock::host(rig).set_limiter_enabled(true).is_ok() {}
+            edit(rig, ceiling(0.5));
+            assert_eq!(ceilings(rig), [0.5, confirmed]);
+            assert_eq!(rig.apply().len(), 1, "the full session refuses the edit");
+            tick(rig);
+            assert_eq!(ceilings(rig), [confirmed; 2]);
+
+            drop(mem::replace(&mut rig.commands, mpsc::unbounded_channel().1));
+            edit(rig, ceiling(0.5));
+            assert_eq!(ceilings(rig), [confirmed; 2]);
+        })
+        .await;
+        rig.close().await;
+    }
+
+    /// Edit 1 switches the limiter off, 2 and 3 move the ceiling to 0.6 and 0.7.
+    /// The engine publishes the limiter on with the ceiling at 0.4.
+    #[kithara::test]
+    #[case::none_dispatched(0, &[], false, 0.7)]
+    #[case::undispatched_edit_over_an_older_answer(2, &[], true, 0.7)]
+    #[case::unsettled_edit_over_an_older_answer(3, &[3], true, 0.7)]
+    #[case::future_edit_beside_two_settled_ones(3, &[1], false, 0.4)]
+    #[case::all_settled(3, &[], true, 0.4)]
+    fn an_edit_retires_on_its_own_answer(
+        #[case] applied_seq: u64,
+        #[case] unsettled: &[u64],
+        #[case] enabled: bool,
+        #[case] drawn: f32,
+    ) {
+        let mut overlay = Overlay::default();
+        for (seq, change) in (1..).zip([
+            HostSettingsChange::LimiterEnabled(false),
+            ceiling(0.6),
+            ceiling(0.7),
+        ]) {
+            overlay.record(seq, &Command::App(AppCmd::Configure(change)));
+        }
+        let mut published = EngineSnapshot::unpublished();
+        published.host_settings.apply_change(ceiling(0.4));
+        published.applied_seq = applied_seq;
+        published.unsettled = unsettled.to_vec();
+
+        overlay.retire(&published);
+
+        let settings = overlay.over(&Arc::new(published)).host_settings;
+        assert_eq!(settings.limiter_enabled(), enabled);
+        assert_eq!(f32::from(settings.limiter_ceiling()), drawn);
+    }
 
     #[kithara::test(native, tokio)]
     async fn crossfade_controls_keep_the_authored_unit_through_the_engine_echo() {

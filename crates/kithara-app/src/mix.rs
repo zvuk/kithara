@@ -77,7 +77,6 @@ impl MixStrip {
 pub struct MixState {
     /// Authored overlap length sent to both decks.
     pub crossfade_length: CrossfadeLength,
-    pub group_master: f32,
     pub position: f32,
 }
 
@@ -85,7 +84,6 @@ impl Default for MixState {
     fn default() -> Self {
         Self {
             crossfade_length: CrossfadeSettings::default().duration,
-            group_master: 1.0,
             position: 0.5,
         }
     }
@@ -93,7 +91,7 @@ impl Default for MixState {
 
 impl MixState {
     /// One strip's deck trim, its fader, and its crossfader gain
-    /// `mute * crossfader_gain(bus, position) * group_master`.
+    /// `mute * crossfader_gain(bus, position)`.
     ///
     /// # Errors
     /// See [`MixState::levels`].
@@ -105,7 +103,7 @@ impl MixState {
         let mute = if strip.muted { 0.0 } else { 1.0 };
         let trim = strip.gain.clamp(-GAIN_DB, GAIN_DB);
         let fader = strip.fader.clamp(0.0, 1.0);
-        let crossfader = (mute * gain * self.group_master).clamp(0.0, 1.0);
+        let crossfader = (mute * gain).clamp(0.0, 1.0);
 
         Ok((
             Trim::at_db(trim).ok_or(PlayError::MixLevel { level: trim })?,
@@ -173,19 +171,19 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn gain_fader_mute_and_group_master_fold_into_the_level() {
+    fn gain_fader_and_mute_fold_into_the_level() {
         let mut strips = two();
         let mix = MixState {
             position: 0.0,
-            group_master: 0.5,
             ..MixState::default()
         };
 
         strips[0].gain = -6.0;
+        strips[0].fader = 0.5;
         strips[1].muted = true;
 
         let levels = mix.levels(&strips).unwrap();
-        assert!((levels[0] - 0.501_187_2 * 0.5).abs() < 1e-6, "deck 0");
+        assert!((levels[0] - 0.501_187_2 * 0.25).abs() < 1e-6, "deck 0");
         assert_eq!(levels[1], 0.0, "deck 1");
     }
 
@@ -250,19 +248,18 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    #[case::gain(|_: &mut MixState, strips: &mut [MixStrip; 2]| strips[1].gain = f32::NAN)]
-    #[case::fader(|_: &mut MixState, strips: &mut [MixStrip; 2]| strips[1].fader = f32::NAN)]
-    #[case::group_master(|mix: &mut MixState, _: &mut [MixStrip; 2]| mix.group_master = f32::NAN)]
+    #[case::gain(|strips: &mut [MixStrip; 2]| strips[1].gain = f32::NAN)]
+    #[case::fader(|strips: &mut [MixStrip; 2]| strips[1].fader = f32::NAN)]
     fn a_level_that_is_not_a_number_is_refused_before_any_deck_takes_one(
-        #[case] spoil: fn(&mut MixState, &mut [MixStrip; 2]),
+        #[case] spoil: fn(&mut [MixStrip; 2]),
     ) {
         let mut strips = two();
-        let mut mix = MixState {
+        let mix = MixState {
             position: 0.0,
             ..MixState::default()
         };
 
-        spoil(&mut mix, &mut strips);
+        spoil(&mut strips);
 
         assert!(matches!(
             mix.levels(&strips),

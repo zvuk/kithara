@@ -256,6 +256,24 @@ mod tests {
     }
 
     #[kithara::test]
+    fn the_effect_unit_roles_carry_their_design_type() {
+        let skin = builtin::skin();
+
+        for (style, size, spacing, color) in [
+            (TextStyle::KnobCaption, 6.0, 0.1, ColorRole::Muted),
+            (TextStyle::Picker, 8.0, 0.08, ColorRole::TextDim),
+            (TextStyle::State, 7.0, 0.04, ColorRole::Disabled),
+        ] {
+            let role = skin.text_role(style, None, None, false);
+            assert_eq!(
+                (role.font, role.weight, role.size, role.spacing, role.color),
+                (FontFamily::Mono, FontWeight::Normal, size, spacing, color),
+                "{style:?}"
+            );
+        }
+    }
+
+    #[kithara::test]
     fn a_style_declaring_no_active_colour_ignores_the_flag() {
         let skin = builtin::skin();
 
@@ -271,6 +289,9 @@ mod tests {
             TextStyle::PivotTitle,
             TextStyle::PivotValue,
             TextStyle::Caption,
+            TextStyle::KnobCaption,
+            TextStyle::Picker,
+            TextStyle::State,
             TextStyle::VisFooter,
             TextStyle::VisMeta,
             TextStyle::VisTitle,

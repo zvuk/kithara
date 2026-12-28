@@ -77,7 +77,7 @@ fn resident_commands_cross_the_real_session_callback() {
     let closing = host.remove_sampler(&control).expect("release");
     assert!(matches!(
         closing.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
+        Ok(Ok(None))
     ));
     assert!(matches!(control.resume(), Err(SamplerError::Retired)));
 }

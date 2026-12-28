@@ -82,7 +82,7 @@ pub(super) async fn answer(ticket: Ticket<QueueError>) -> Result<(), FfiError> {
 }
 
 #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
-pub(in crate::web) async fn wait<E: From<PlayError>>(mut ticket: Ticket<E>) -> Result<(), E> {
+pub(in crate::web) async fn wait<E: From<PlayError>, T>(mut ticket: Ticket<E, T>) -> Result<T, E> {
     let seq = ticket.seq().get();
     loop {
         let now = Instant::now();

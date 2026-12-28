@@ -72,16 +72,12 @@ fn a_metronome_change_in_flight_at_an_idle_teardown_sounds_in_the_next_stream() 
 
     let mut state = test_state(start_route_loss_stream);
     let id = insert(&mut state);
-    assert!(matches!(
-        ask(
-            &mut state,
-            HostCommand::Configure(
-                HostSettingsChange::Metronome(MetronomeConfigChange::Enabled(true)),
-                When::Next
-            )
-        ),
-        Ok(())
-    ));
+    let configure =
+        |change| HostCommand::Configure(HostSettingsChange::Metronome(change), When::Next);
+    let edit = ask_for_seq(&mut state, configure(MetronomeConfigChange::Enabled(true)))
+        .expect("the Host accepts the change")
+        .expect("a render graph carries the change");
+    assert_eq!(state.root_view.unsettled(), [edit]);
     assert!(
         !state.settings.config().metronome().enabled(),
         "the change waits for a block that never renders"
@@ -92,6 +88,20 @@ fn a_metronome_change_in_flight_at_an_idle_teardown_sounds_in_the_next_stream() 
         state.settings.config().metronome().enabled(),
         "the teardown folds the change in flight into the settings"
     );
+    assert!(
+        state.root_view.unsettled().is_empty(),
+        "no edit outlives its channel"
+    );
+    assert!(matches!(
+        ask_for_seq(&mut state, configure(MetronomeConfigChange::Level(0.5))),
+        Ok(None)
+    ));
+    assert_eq!(
+        state.root_view.settings().metronome().level(),
+        0.5,
+        "without a channel the Host applies a change before it answers"
+    );
+    assert!(state.root_view.unsettled().is_empty());
 
     insert(&mut state);
     let block = render_block(&mut state, 0);

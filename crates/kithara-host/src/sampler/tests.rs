@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
+use kithara_command::{Outcome, Rejection, Seq, When};
 use kithara_config::Configure;
 use kithara_effects::{LimiterConfig, LookaheadMs};
 use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
@@ -33,6 +33,7 @@ use crate::{
     api::Tempo,
     session::{
         graph::install_sampler,
+        protocol::HostTicket,
         state::{OutputPhase, ensure_ctx},
         tests::{
             graph::GraphSession,
@@ -114,10 +115,10 @@ fn immediate(control: &mut HostedSampler) -> Result<Seq, SamplerError> {
     batch.submit_next()
 }
 
-fn wait_for(ticket: Ticket<PlayError>) {
+fn wait_for(ticket: HostTicket) {
     assert!(matches!(
         ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
+        Ok(Ok(None))
     ));
 }
 

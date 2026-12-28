@@ -454,6 +454,52 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     );
 }
 
+#[kithara::test]
+#[case::applied(false)]
+#[case::refused_late(true)]
+fn a_session_fx_batch_stays_unsettled_until_its_final_answer(#[case] late: bool) {
+    const FIRST: f64 = 12_345.0;
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    let rack: FxRack<TestPools> = vec![Arc::new(RateDelayProbe::new(rate, Arc::default()))];
+    let mut host = RackHost::with_rack_and_rates(44_100, 44_100, rack);
+    host.owner.prepare_offline().expect("prepare");
+    let mut position = 0;
+    let mut render = |host: &mut RackHost, blocks: u64| {
+        for _ in 0..blocks {
+            render_quiet(host, position);
+            position += u64::try_from(OFFLINE_BLOCK).expect("block");
+        }
+    };
+    render(&mut host, 1);
+    host.settle();
+    let before = host.owner.session.root_view.fx_snapshot().value(Rack(0), 0);
+
+    host.owner.begin_pass();
+    let clock = host.owner.clock().expect("a rendered session has a clock");
+    let edit = host
+        .owner
+        .apply(HostCommand::Fx {
+            at: When::At(clock.now + clock.delivery),
+            changes: vec![FxSlotChange::new(Rack(0), 0, FIRST)],
+        })
+        .expect("the Host accepts the batch")
+        .expect("a stream carries the batch");
+    assert_eq!(host.owner.session.root_view.unsettled(), [edit]);
+    if late {
+        render(&mut host, 4);
+    }
+    host.owner.pass();
+    assert_eq!(host.owner.session.root_view.unsettled(), [edit]);
+
+    render(&mut host, 4);
+    host.settle();
+    assert_eq!(
+        host.owner.session.root_view.fx_snapshot().value(Rack(0), 0),
+        if late { before } else { Some(FIRST) }
+    );
+    assert!(host.owner.session.root_view.unsettled().is_empty());
+}
+
 /// Each number is the upper bound of one parameter.
 struct SchemaProbe {
     declared: &'static [f64],

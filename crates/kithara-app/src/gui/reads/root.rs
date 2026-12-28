@@ -6,7 +6,7 @@ use super::{
     clock::ClockNode,
     deck::{DeckNode, DecksNode, EngineNode},
     library::{LibraryNode, SourcesNode},
-    mix::{MixNode, PlayerNode, StripsNode},
+    mix::{MasterNode, MixNode, PlayerNode, StripsNode},
     recording::RecordingNode,
     stage::{DeckTempo, TempoNode, VisNode},
     ui::UiNode,
@@ -23,6 +23,7 @@ pub(in crate::gui) struct ReadRoot<'a> {
     clock: ClockNode<'a>,
     engine: EngineNode,
     library: LibraryNode<'a>,
+    master: MasterNode,
     mix: MixNode<'a>,
     player: PlayerNode<'a>,
     mixer: StripsNode<'a>,
@@ -66,16 +67,21 @@ impl<'a> ReadRoot<'a> {
         Self {
             audio: AudioNode::new(snapshot),
             decks,
-            clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.tempo)),
+            clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.host_settings.tempo())),
             engine,
             library: LibraryNode::new(&state.library, !Kithara::PICKS_FOLDERS),
             settings: SettingsNode::new(&state.settings, snapshot),
             source: SourcesNode::new(&state.library, &snapshot.track_facts),
             broadcast: BroadcastNode::new(&snapshot.broadcast, Broadcaster::is_available()),
             recording: RecordingNode::new(&snapshot.recording),
+            master: MasterNode::new(snapshot),
             mix: MixNode::new(&snapshot.mix, &cache.crossfade_duration),
             mixer: StripsNode::new(snapshot),
-            player: PlayerNode::new(&snapshot.mix, &snapshot.decks),
+            player: PlayerNode::new(
+                &snapshot.mix,
+                &snapshot.decks,
+                snapshot.host_settings.master_volume(),
+            ),
             tempo: TempoNode::new(&tempos),
             vis: VisNode::new(&cache.stage, &tempos),
             ui: UiNode::new(
@@ -101,6 +107,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
             "library" => Box::new(&self.library),
             "deck" => Box::new(DecksNode::new(&self.decks)),
             "engine" => Box::new(self.engine),
+            "master" => Box::new(&self.master),
             "mix" => Box::new(self.mix),
             "mixer" => Box::new(self.mixer),
             "player" => Box::new(self.player),
@@ -123,12 +130,13 @@ mod tests {
         abr::AbrMode,
         analysis::{KeyEstimate, Mode, MusicalKey, PitchClass, TrackAnalysis},
         decode::TrackMetadata,
-        effects::GainDb,
+        effects::{Ceiling, GainDb},
+        host::HostSettingsChange,
         platform::{time::Duration, tokio::runtime::Handle},
         play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
         ui::{
             render::{
-                ReadValue::{self, Bool, Scalar, Text},
+                ReadValue::{self, Bool, Scalar, Stereo, Text},
                 Reads, TableCell, Walk, WaveBands, WaveBucket,
             },
             skin::ColorRole,
@@ -137,6 +145,7 @@ mod tests {
     };
     use iced::Size;
     use image::ImageFormat;
+    use kithara_config::LiveConfig;
     use kithara_test_utils::{kithara, wait_until};
 
     use super::*;
@@ -235,9 +244,14 @@ mod tests {
                 engine,
                 broadcast: BroadcastNode::new(&shown.broadcast, self.broadcast_available),
                 recording: RecordingNode::new(&shown.recording),
+                master: MasterNode::new(shown),
                 mix: MixNode::new(&self.mix, "1"),
                 mixer: StripsNode::new(shown),
-                player: PlayerNode::new(&self.mix, &shown.decks),
+                player: PlayerNode::new(
+                    &self.mix,
+                    &shown.decks,
+                    shown.host_settings.master_volume(),
+                ),
                 tempo: TempoNode::new(&tempos),
                 vis: VisNode::new(&self.stage, &tempos),
                 ui: UiNode::new(
@@ -245,7 +259,7 @@ mod tests {
                     &self.modules,
                     &self.window,
                     "",
-                    [crate::gui::ui::modules::Visibility::Shown; 4],
+                    Modules::ALL.map(|module| self.modules.state(module, module != "master")),
                     None,
                     &self.open_url,
                 ),
@@ -672,6 +686,119 @@ mod tests {
     }
 
     #[kithara::test]
+    #[case::factory(0.98, true, 0.0, 0.985_377, "\u{2212}0.2 dB", "\u{2212}0.2 dB")]
+    #[case::minus_one(0.891_251, true, 0.0, 0.916_667, "\u{2212}1.0 dB", "\u{2212}1.0 dB")]
+    #[case::full_scale(1.0, true, 0.0, 1.0, "0.0 dB", "0.0 dB")]
+    #[case::rounds_to_full_scale(0.998, true, 0.0, 0.998_551, "0.0 dB", "0.0 dB")]
+    #[case::below_the_travel(0.001, true, 0.0, 0.0, "\u{2212}60.0 dB", "\u{2212}60.0 dB")]
+    #[case::reducing(0.98, true, 2.4, 0.985_377, "\u{2212}2.4 dB", "\u{2212}0.2 dB")]
+    #[case::switched_off_over_an_old_sample(
+        0.98,
+        false,
+        2.4,
+        0.985_377,
+        "\u{2212}0.2 dB",
+        "\u{2212}0.2 dB"
+    )]
+    fn the_limiter_draws_its_ceiling_until_it_reduces(
+        #[case] ceiling: f32,
+        #[case] enabled: bool,
+        #[case] reduction: f32,
+        #[case] travel: f64,
+        #[case] caption: &str,
+        #[case] title: &str,
+    ) {
+        let fixture = Fixture::new(["+0.0%", "+0.0%"]);
+        let mut shown = fixture.shown();
+        for change in [
+            HostSettingsChange::LimiterCeiling(Ceiling::try_from(ceiling).expect("a ceiling")),
+            HostSettingsChange::LimiterEnabled(enabled),
+        ] {
+            shown.host_settings.apply_change(change);
+        }
+        shown.limiter_reduction = reduction;
+        let root = fixture.root(&shown);
+        let walk = Walk::new(&root);
+
+        assert!(
+            matches!(walk.get("master.limiter.ceiling"), Some(Scalar(at)) if (at - travel).abs() < 1e-5),
+            "{:?}",
+            walk.get("master.limiter.ceiling")
+        );
+        assert_eq!(walk.get("master.limiter.caption"), Some(Text(caption)));
+        assert_eq!(walk.get("master.limiter.enabled"), Some(Bool(enabled)));
+        let reducing = enabled && reduction > 0.0;
+        assert_eq!(walk.get("master.limiter.reducing"), Some(Bool(reducing)));
+        let [protection, protection_title] = if enabled {
+            ["ON", "The output is protected"]
+        } else {
+            ["OFF", "The output is not protected"]
+        };
+        let caption_title = if reducing {
+            "Gain reduction now"
+        } else {
+            "Ceiling"
+        };
+        let title = format!("Ceiling {title} \u{b7} double-click \u{2014} \u{2212}0.3 dB");
+        for (key, words) in [
+            ("protection", protection),
+            ("protection_title", protection_title),
+            ("caption_title", caption_title),
+            ("ceiling_title", &title),
+        ] {
+            assert_eq!(
+                walk.get(&format!("master.limiter.{key}")),
+                Some(Text(words))
+            );
+        }
+    }
+
+    #[kithara::test]
+    #[case::the_loudest_strip([-6.0, 0.0], [1.0, 0.5], 0.5, Some(0.250_593_6))]
+    #[case::muted([0.0, 0.0], [1.0, 1.0], 0.0, Some(0.0))]
+    #[case::an_invalid_strip([f32::NAN, 0.0], [1.0, 1.0], 0.5, None)]
+    fn the_bar_scales_the_loudest_strip_by_the_master_volume_once(
+        #[case] gains: [f32; 2],
+        #[case] faders: [f32; 2],
+        #[case] volume: f32,
+        #[case] passing: Option<f32>,
+    ) {
+        let fixture = Fixture::new(["+0.0%", "+0.0%"]);
+        let mut shown = fixture.shown();
+        let change = HostSettingsChange::MasterVolume(volume);
+        shown.host_settings.apply_change(change);
+        for ((deck, gain), fader) in shown.decks.iter_mut().zip(gains).zip(faders) {
+            deck.strip = MixStrip {
+                gain,
+                fader,
+                ..MixStrip::new(0, 1)
+            };
+        }
+        let levels = |shown: &EngineSnapshot| {
+            let root = fixture.root(shown);
+            let walk = Walk::new(&root);
+            assert_eq!(
+                walk.get("player.output.volume"),
+                Some(Scalar(f64::from(volume)))
+            );
+            match walk.get("player.output.levels") {
+                Some(Stereo(levels)) => Some([levels.l, levels.r, levels.volume]),
+                _ => None,
+            }
+        };
+        let near = |shown: Option<[f32; 3]>, passing: Option<f32>| match (shown, passing) {
+            (Some([l, r, at]), Some(passing)) => {
+                l == r && (l - passing).abs() < 1e-6 && at == volume
+            }
+            (shown, passing) => shown.is_none() && passing.is_none(),
+        };
+        assert!(near(levels(&shown), passing), "{:?}", levels(&shown));
+
+        shown.decks.clear();
+        assert!(near(levels(&shown), Some(0.0)), "{:?}", levels(&shown));
+    }
+
+    #[kithara::test]
     fn the_key_lock_hides_on_a_deck_that_cannot_hold_the_pitch() {
         let fixture = Fixture::new(["+0.0%", "+0.0%"]);
         let mut shown = fixture.shown();
@@ -697,7 +824,7 @@ mod tests {
             );
             assert_eq!(
                 walk.get("ui.window.caption@window=1"),
-                Some(Text("1280 \u{d7} 760 \u{b7} 4 MOD."))
+                Some(Text("1280 \u{d7} 760 \u{b7} 5 MOD."))
             );
             assert_eq!(walk.get("ui.window.active@window=1"), Some(Bool(true)));
             assert_eq!(
@@ -715,7 +842,7 @@ mod tests {
 
         assert_eq!(
             Walk::new(&root).get("ui.window.caption@window=1"),
-            Some(Text("1600 \u{d7} 900 \u{b7} 3 MOD.")),
+            Some(Text("1600 \u{d7} 900 \u{b7} 4 MOD.")),
         );
     }
 
@@ -733,7 +860,7 @@ mod tests {
                 "every module the app lays out starts on",
             );
             assert_eq!(walk.get("ui.module.hidden@module=ov"), Some(Bool(false)));
-            assert_eq!(walk.get("ui.modules.count"), Some(Text("4 OF 4")));
+            assert_eq!(walk.get("ui.modules.count"), Some(Text("5 OF 5")));
         }
 
         fixture.modules.toggle("ov");
@@ -743,7 +870,7 @@ mod tests {
 
         assert_eq!(walk.get("ui.module.on@module=ov"), Some(Bool(false)));
         assert_eq!(walk.get("ui.module.hidden@module=ov"), Some(Bool(true)));
-        assert_eq!(walk.get("ui.modules.count"), Some(Text("3 OF 4")));
+        assert_eq!(walk.get("ui.modules.count"), Some(Text("4 OF 5")));
         assert_eq!(
             walk.get("ui.module.on@module=mix"),
             Some(Bool(true)),

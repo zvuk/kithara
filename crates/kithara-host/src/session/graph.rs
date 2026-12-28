@@ -234,6 +234,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state.settings.abandon();
     let abandoned = state.timeline.abandon();
     state.settled.extend(abandoned);
+    state.unsettled.clear();
     state.retired_decks.clear();
     state
         .retired_contexts

@@ -70,7 +70,7 @@ fn a_pending_output_keeps_posts_in_the_same_mailbox_and_preserves_fifo() {
         preparation: Poll::Pending,
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let first = postbox.post(registration(id)).expect("first post");
     let second = postbox.post(registration(id)).expect("second post");
@@ -95,7 +95,7 @@ fn a_pending_output_keeps_posts_in_the_same_mailbox_and_preserves_fifo() {
         untouched,
         "pending preparation must not execute registration"
     );
-    assert!(matches!(first, Some(Ok(()))));
+    assert!(matches!(first, Some(Ok(None))));
     assert!(matches!(
         second,
         Some(Err(Refused::Owner(PlayError::Session(SessionError::DeckAttached(held))))) if held == id
@@ -112,7 +112,7 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
         )))),
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let first = postbox.post(registration(id)).expect("first post");
     let second = postbox.post(registration(id)).expect("second post");
@@ -136,7 +136,7 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
 fn an_empty_mailbox_does_not_prepare_an_idle_offline_output() {
     route_loss(RouteLossProbe::reset);
     let mut state = test_state(start_route_loss_stream);
-    let (_postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (_postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let mut posts = OwnerPosts::new();
     for _ in 0..4 {
         posts.drain(&mut state.owner, &mut mailbox);
@@ -172,7 +172,7 @@ fn a_started_offline_owner_executes_a_post_in_the_same_drain() {
         .is_some_and(|ctx| ctx.is_active() && ctx.stream_info().is_some())
         && state.session_output_node_id.is_some()
         && state.output_phase == OutputPhase::Running;
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let ticket = postbox
         .post(registration(id))
@@ -186,7 +186,7 @@ fn a_started_offline_owner_executes_a_post_in_the_same_drain() {
         actual,
         "SDK, output master and geometry must exist before the post"
     );
-    assert!(matches!(answer, Some(Ok(()))));
+    assert!(matches!(answer, Some(Ok(None))));
     assert_eq!(held, 1);
 }
 
@@ -199,7 +199,7 @@ fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
         preparation: Poll::Pending,
         blocked: Some(id),
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let first = postbox.post(registration(other)).expect("first post");
     let release = postbox.post(Command::Release(id)).expect("release post");
     let mut posts = OwnerPosts::new();
@@ -221,7 +221,7 @@ fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
         Some(Err(Refused::Owner(PlayError::NotReady)))
     ));
     assert!(held, "an ordinary post waits for the output");
-    assert!(matches!(applied, Some(Ok(()))));
+    assert!(matches!(applied, Some(Ok(None))));
 }
 
 #[kithara::test]
@@ -231,7 +231,7 @@ fn posts_arriving_across_pending_passes_apply_in_their_posted_order() {
         preparation: Poll::Pending,
         blocked: None,
     };
-    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let (postbox, mut mailbox) = answering_mailbox::<Command, PlayError, _>();
     let id = BeatGridId::allocate().expect("deck identity");
     let mut posts = OwnerPosts::new();
 
@@ -252,7 +252,7 @@ fn posts_arriving_across_pending_passes_apply_in_their_posted_order() {
     let held = owner.inner.deck_nodes.len();
     drop(owner);
     assert!(pending, "pending output must leave both posts unanswered");
-    assert!(matches!(first, Some(Ok(()))));
+    assert!(matches!(first, Some(Ok(None))));
     assert!(matches!(
         second,
         Some(Err(Refused::Owner(PlayError::Session(SessionError::DeckAttached(held))))) if held == id

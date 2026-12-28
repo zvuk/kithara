@@ -67,6 +67,7 @@ impl Fixture {
                 | "deck.eq.three_band"
                 | "deck.stream.quality_ready"
                 | "deck.stream.error_hidden"
+                | "master.limiter.enabled"
         )
     }
 }
@@ -134,6 +135,12 @@ impl Reads for Fixture {
         if endpoint == "ui.layout.selected@layout=1" {
             return Some(ReadValue::Bool(self.layout == DeckLayout::Single));
         }
+        if matches!(
+            endpoint,
+            "ui.module.hidden@module=ov" | "ui.band.selected@module=ov"
+        ) {
+            return Some(ReadValue::Bool(true));
+        }
 
         let (base, _) = Scope::split(endpoint);
         if base == "library.page" {
@@ -192,6 +199,12 @@ fn text(endpoint: &str) -> &'static str {
         "recording.elapsed" => "00:00:00",
         "recording.bytes" => "0",
         "clock.bpm" => "124.00",
+        "ui.band.front" => "ov",
+        "master.limiter.caption" => "\u{2212}6.0 dB",
+        "master.limiter.caption_title" => "Ceiling",
+        "master.limiter.ceiling_title" => "Ceiling \u{2212}6.0 dB",
+        "master.limiter.protection" => "ON",
+        "master.limiter.protection_title" => "The output is protected",
         _ => "Fixture",
     }
 }

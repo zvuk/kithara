@@ -662,6 +662,9 @@ where
         if hint.is_some() || button.is_some() {
             output.describe(self.ctx, hint, button);
         }
+        if let Some(role) = about.hover() {
+            output.set_hover_fill(self.skin.rgba(role));
+        }
         output
     }
 

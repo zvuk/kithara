@@ -1,4 +1,4 @@
-use kithara_command::{Mailbox, PostError, Postbox, Refused, Ticket};
+use kithara_command::{Mailbox, PostError, Postbox, Refused, Seq, Ticket};
 use kithara_platform::{
     maybe_send::{MaybeSend, MaybeSync},
     time::Instant,
@@ -56,8 +56,11 @@ pub(crate) type StartStreamFn<T> = Box<
         + Send
         + 'static,
 >;
-pub(crate) type HostPostbox<C> = Postbox<C, PlayError>;
-pub(crate) type HostMailbox<C> = Mailbox<C, PlayError>;
+/// The sequence of an admitted edit; `None` when nothing awaits a receipt.
+pub(crate) type Admitted = Option<Seq>;
+pub(crate) type HostPostbox<C> = Postbox<C, PlayError, Admitted>;
+pub(crate) type HostMailbox<C> = Mailbox<C, PlayError, Admitted>;
+pub(crate) type HostTicket = Ticket<PlayError, Admitted>;
 
 pub(crate) enum HostDispatchError {
     NotTaken(PlayError),
@@ -81,20 +84,20 @@ pub(crate) trait HostDispatcher<C>: MaybeSend + MaybeSync {
         true
     }
 
-    fn dispatch(&self, command: C) -> Result<Ticket<PlayError>, HostDispatchError>;
+    fn dispatch(&self, command: C) -> Result<HostTicket, HostDispatchError>;
     fn shutdown(&self);
 }
 
 pub(crate) fn ask<C, D: HostDispatcher<C> + ?Sized>(
     dispatcher: &D,
     command: C,
-) -> Result<(), HostDispatchError> {
+) -> Result<Admitted, HostDispatchError> {
     settle(dispatcher.dispatch(command)?)
 }
 
 /// Waits for the answer to a posted command.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(kithara_platform::time::Duration::from_secs(4)))]
-pub(crate) fn settle(mut ticket: Ticket<PlayError>) -> Result<(), HostDispatchError> {
+pub(crate) fn settle(mut ticket: HostTicket) -> Result<Admitted, HostDispatchError> {
     loop {
         hang_tick!(format!(
             "host command post {} has no owner answer",
@@ -121,7 +124,7 @@ pub(crate) fn not_taken(_: PostError) -> HostDispatchError {
 
 #[cfg(test)]
 mod tests {
-    use kithara_command::{Post, mailbox};
+    use kithara_command::{Post, answering_mailbox};
     use kithara_platform::sync::Mutex;
     use kithara_test_utils::{bufpool::TestPools, kithara};
 
@@ -135,11 +138,11 @@ mod tests {
     struct Session {
         postbox: HostPostbox<BaseCommand>,
         mailbox: Mutex<HostMailbox<BaseCommand>>,
-        outcome: fn() -> Option<Result<(), PlayError>>,
+        outcome: fn() -> Option<Result<Admitted, PlayError>>,
     }
 
     impl HostDispatcher<BaseCommand> for Session {
-        fn dispatch(&self, cmd: BaseCommand) -> Result<Ticket<PlayError>, HostDispatchError> {
+        fn dispatch(&self, cmd: BaseCommand) -> Result<HostTicket, HostDispatchError> {
             let ticket = self.postbox.post(cmd).map_err(not_taken)?;
             for Post { answer, .. } in self.mailbox.lock().drain() {
                 if let Some(outcome) = (self.outcome)() {
@@ -152,8 +155,8 @@ mod tests {
         fn shutdown(&self) {}
     }
 
-    fn session(outcome: fn() -> Option<Result<(), PlayError>>) -> Session {
-        let (postbox, mailbox) = mailbox();
+    fn session(outcome: fn() -> Option<Result<Admitted, PlayError>>) -> Session {
+        let (postbox, mailbox) = answering_mailbox();
         Session {
             postbox,
             mailbox: Mutex::new(mailbox),
@@ -189,17 +192,14 @@ mod tests {
         }
 
         impl HostDispatcher<BaseCommand> for StalledSession {
-            fn dispatch(
-                &self,
-                command: BaseCommand,
-            ) -> Result<Ticket<PlayError>, HostDispatchError> {
+            fn dispatch(&self, command: BaseCommand) -> Result<HostTicket, HostDispatchError> {
                 self.postbox.post(command).map_err(not_taken)
             }
 
             fn shutdown(&self) {}
         }
 
-        let (postbox, mailbox) = mailbox();
+        let (postbox, mailbox) = answering_mailbox();
         let dispatcher = StalledSession {
             postbox,
             _mailbox: Mutex::new(mailbox),

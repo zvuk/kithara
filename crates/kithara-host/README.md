@@ -60,8 +60,8 @@ the first `L` output frames are silent pre-roll.
 - `HostConfig` - realtime (device) or, with the `offline` feature, offline
   session: block size, deck limits, limiter, starting settings.
 - `HostOwned` - control handle of an inserted deck.
-- `HostSettings` - sample rate, session tempo, metronome, and ducking; they
-  change while the session runs.
+- `HostSettings` - sample rate, session tempo, metronome, master volume, and
+  ducking; they change while the session runs.
 
 ## Features
 

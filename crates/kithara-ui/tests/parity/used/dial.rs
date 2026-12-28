@@ -8,6 +8,7 @@ use iced::{
     },
     mouse::{
         Button::Right,
+        Cursor,
         Event::{ButtonPressed, ButtonReleased},
     },
 };
@@ -218,6 +219,7 @@ pub(super) fn retained<R>(
     let mut at = aim;
     for act in [Travel(0.0, 0.0)].iter().chain(acts) {
         play(&mut ui, &mut at, *act);
+        ui.scene().expect("the window draws after each act");
     }
     check(&mut ui, aim)
 }
@@ -312,6 +314,36 @@ fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Ev
     });
     let rebuilt = immediate(resolver, desk, aim, acts, |h| h.app().published.clone());
     [("retained", kept), ("immediate", rebuilt)]
+}
+
+/// Which of these colours each host paints after these acts, in paint order.
+pub(super) fn painted(
+    resolver: &MemResolver,
+    path: &str,
+    acts: &[Act],
+    inks: [ColorRole; 2],
+) -> [Vec<ColorRole>; 2] {
+    let palette = &builtin::skin().palette;
+    let (kept, aim) = retained(resolver, Desk::at(0.5), path, acts, |ui, aim| {
+        let word = |ink| paint_color(palette[ink]).premultiply().to_rgba8().to_u32();
+        let scene = ui.scene().expect("the retained host draws");
+        let drawn = scene.encoding().draw_data.iter();
+        let kept = drawn.filter_map(|drawn| inks.into_iter().find(|ink| word(*ink) == *drawn));
+        (kept.collect(), aim)
+    });
+    let at = acts.iter().fold(aim, |at, act| match *act {
+        Travel(across, up) => super::rack::pt(at.x + across, at.y - up),
+        _ => at,
+    });
+    let rebuilt = immediate(resolver, Desk::at(0.5), aim, acts, |host| {
+        let drawn = host.quads_at(Cursor::Available(at.into())).into_iter();
+        let find = |drawn| {
+            inks.into_iter()
+                .find(|ink| iced::Background::Color(palette[*ink].into()) == drawn)
+        };
+        drawn.filter_map(|(.., drawn)| find(drawn)).collect()
+    });
+    [kept, rebuilt]
 }
 
 pub(super) fn rings(resolver: &MemResolver, path: &str, acts: &[Act]) -> [usize; 2] {

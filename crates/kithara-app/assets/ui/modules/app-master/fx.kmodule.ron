@@ -1,0 +1,109 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-master-fx",
+    root: Row(
+        size: (w: Fill, h: Fill),
+        gap: 0.0,
+        children: [
+            Column(id: "slot-1", size: (w: Fill, h: Fill), children: []),
+            Column(id: "slot-2", size: (w: Fill, h: Fill), children: []),
+            Column(id: "slot-3", size: (w: Fill, h: Fill), children: []),
+            Column(id: "slot-4", size: (w: Fill, h: Fill), children: []),
+            Row(
+                id: "limiter",
+                size: (w: Fill, h: Fill),
+                gap: 0.0,
+                children: [
+                    Column(id: "limiter-edge", size: (w: Fixed(1.0), h: Fill), background: Line, children: []),
+                    Column(
+                        id: "limiter-face",
+                        size: (w: Fill, h: Fill),
+                        gap: 0.0,
+                        children: [
+                            Row(
+                                id: "limiter-head",
+                                size: (w: Fill, h: Fixed(20.0)),
+                                gap: 4.0,
+                                pad_x: 6.0,
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                frame_color: LineInner,
+                                children: [
+                                    Text(
+                                        id: "limiter-name",
+                                        size: (w: Fill, h: Shrink),
+                                        style: Picker,
+                                        label: "@master.limiter",
+                                        color: Text,
+                                        hint: "@master.limiter.title",
+                                    ),
+                                ],
+                            ),
+                            Row(
+                                id: "ceiling-face",
+                                size: (w: Fill, h: Fill),
+                                gap: 0.0,
+                                children: [
+                                    Column(
+                                        id: "ceiling-cell",
+                                        size: (w: Fill, h: Shrink),
+                                        gap: 1.0,
+                                        align: Center,
+                                        children: [
+                                            Knob(
+                                                id: "ceiling",
+                                                style: Small,
+                                                origin: Start,
+                                                hint: Telemetry(id: "master.limiter.ceiling_title"),
+                                                read: Parameter(id: "master.limiter.ceiling"),
+                                                write: Parameter(id: "master.limiter.ceiling"),
+                                                reset: Command(id: "master.limiter.ceiling_reset"),
+                                            ),
+                                            Text(
+                                                id: "caption",
+                                                size: (w: Fill, h: Fixed(7.0)),
+                                                style: KnobCaption,
+                                                align: Center,
+                                                read: Telemetry(id: "master.limiter.caption"),
+                                                active: Telemetry(id: "master.limiter.reducing"),
+                                                active_color: Warning,
+                                                hint: Telemetry(id: "master.limiter.caption_title"),
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                            Pressable(
+                                id: "protection",
+                                press: Command(id: "master.limiter.toggle"),
+                                button: Some((name: "@master.limiter.on", active: Telemetry(id: "master.limiter.enabled"))),
+                                hint: Telemetry(id: "master.limiter.protection_title"),
+                                child: Row(
+                                    id: "protection-face",
+                                    size: (w: Fill, h: Fixed(18.0)),
+                                    gap: 0.0,
+                                    frame: (top: true, right: false, bottom: false, left: false),
+                                    frame_color: LineInner,
+                                    active: Telemetry(id: "master.limiter.enabled"),
+                                    active_background: Accent,
+                                    children: [
+                                        Text(
+                                            id: "protection-state",
+                                            size: (w: Fill, h: Shrink),
+                                            style: MicroLabel,
+                                            align: Center,
+                                            read: Telemetry(id: "master.limiter.protection"),
+                                            color: Danger,
+                                            active: Telemetry(id: "master.limiter.enabled"),
+                                            active_color: Bg,
+                                        ),
+                                    ],
+                                ),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

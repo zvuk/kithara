@@ -161,6 +161,10 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     pub(crate) fn draw(&mut self) -> &mut iced_tiny_skia::Renderer {
+        self.draw_at(Cursor::Unavailable)
+    }
+
+    fn draw_at(&mut self, cursor: Cursor) -> &mut iced_tiny_skia::Renderer {
         let Self {
             app,
             cache,
@@ -188,7 +192,7 @@ impl<'a, A: App> Immediate<'a, A> {
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         drop(interface.update(
             &[],
-            Cursor::Unavailable,
+            cursor,
             renderer,
             &mut clipboard::Null,
             &mut Vec::<Published>::new(),
@@ -199,7 +203,7 @@ impl<'a, A: App> Immediate<'a, A> {
             &Style {
                 text_color: Color::WHITE,
             },
-            Cursor::Unavailable,
+            cursor,
         );
         *cache = interface.into_cache();
         let FallbackRenderer::Secondary(software) = renderer else {
@@ -209,7 +213,12 @@ impl<'a, A: App> Immediate<'a, A> {
     }
 
     pub(crate) fn quads(&mut self) -> Vec<(Rectangle, Quad, Background)> {
-        self.draw()
+        self.quads_at(Cursor::Unavailable)
+    }
+
+    /// The same picture with the pointer at this place.
+    pub(crate) fn quads_at(&mut self, cursor: Cursor) -> Vec<(Rectangle, Quad, Background)> {
+        self.draw_at(cursor)
             .layers()
             .iter()
             .flat_map(|layer| {

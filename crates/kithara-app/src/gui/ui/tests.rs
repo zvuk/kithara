@@ -38,6 +38,7 @@ use kithara_test_utils::kithara;
 use super::{
     cache::DeckLayout,
     compile::{AppUi, compile_package, compile_ui},
+    modules::Modules,
     translate,
 };
 use crate::{
@@ -237,7 +238,8 @@ fn hosted_engine_claims(ui: &CompiledUi) -> Vec<(&str, &'static str)> {
         let path = ui.resolve(*path);
         if (path.starts_with("deck-")
             || path.starts_with("mixer/")
-            || path.starts_with("overview/"))
+            || path.starts_with("overview/")
+            || path.starts_with("band/"))
             && let Some(kind) = engine_descriptor_kind(spec)
         {
             claims.push((path, kind));
@@ -554,10 +556,12 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
         let expected = match layout {
             DeckLayout::Single => vec![
                 ("overview", "ui.module.hidden@module=ov"),
+                ("band", "ui.module.hidden@module=master"),
                 ("library", "ui.module.hidden@module=lib"),
             ],
             DeckLayout::Dual => vec![
                 ("overview", "ui.module.hidden@module=ov"),
+                ("band", "ui.module.hidden@module=master"),
                 ("mixer", "ui.module.hidden@module=mix"),
                 ("library", "ui.module.hidden@module=lib"),
             ],
@@ -846,7 +850,9 @@ fn every_eq_bank_carries_its_pointer_menu() {
 
 #[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
-    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 8] = [
+    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 10] = [
+        ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/ov/a/wave", "wave"),
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -857,7 +863,10 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("overview/a/wave", "wave"),
     ];
 
-    const DUAL_HOSTED_CLAIMS: [(&str, &str); 35] = [
+    const DUAL_HOSTED_CLAIMS: [(&str, &str); 38] = [
+        ("band/front/master/body/fx/ceiling", "knob"),
+        ("band/front/ov/a/wave", "wave"),
+        ("band/front/ov/b/wave", "wave"),
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -1167,6 +1176,7 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             for path in [
                 format!("deck-{letter}/wave"),
                 format!("overview/{letter}/wave"),
+                format!("band/front/ov/{letter}/wave"),
             ] {
                 assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
             }
@@ -1183,6 +1193,7 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             let hidden = [
                 format!("deck-{letter}/"),
                 format!("overview/{letter}/"),
+                format!("band/front/ov/{letter}/"),
                 format!("mixer/{letter}/"),
             ];
             assert!(
@@ -1703,7 +1714,7 @@ fn every_module_cell_switches_the_pane_it_names() {
                 "{layout:?}: `{path}` must state the window through `{key}`",
             );
         }
-        for module in ["ov", "mix", "lib", "cpu"] {
+        for module in Modules::ALL {
             let path = format!("bar/menu/module-{module}/cell");
             let key = format!("ui.module.toggle@module={module}");
             assert!(
@@ -1719,7 +1730,12 @@ fn every_module_cell_switches_the_pane_it_names() {
         );
 
         let panes = optional_modules(&ui, "ui.module.hidden");
-        for (instance, module) in [("overview", "ov"), ("mixer", "mix"), ("library", "lib")] {
+        for (instance, module) in [
+            ("overview", "ov"),
+            ("band", "master"),
+            ("mixer", "mix"),
+            ("library", "lib"),
+        ] {
             if layout == DeckLayout::Single && module == "mix" {
                 assert!(panes.iter().all(|(instance, _)| *instance != "mixer"));
                 continue;
@@ -2371,24 +2387,28 @@ fn every_control_the_studio_draws_declares_the_write_it_makes() {
 }
 
 mod answered {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        convert::Infallible,
+    };
 
     use ::kithara::{
-        host::{OutputDeviceSelection, api::Tempo},
-        play::PitchStep,
+        host::{HostSettingsChange, HostSettingsControl, OutputDeviceSelection, api::Tempo},
+        play::{DeckMixSettings, PitchStep},
         ui::{
             expand::{Binding, BindingKind},
             geom::Pt,
             render::{Scope, WindowCommand},
         },
     };
-    use kithara_test_utils::kithara;
+    use kithara_test_utils::{kithara, off_thread::OffThread};
 
     use super::*;
     use crate::{
         deck::EqMode,
-        engine::{AppCmd, MixCmd},
+        engine::{AppCmd, MixCmd, mock},
         gui::{app::Kithara, deck::DeckMsg, message::Message, rig::Rig, ui::events::translate},
+        pools::AppQueueControl,
         state::AbrVariant,
     };
 
@@ -2550,6 +2570,7 @@ mod answered {
                 answer.is_none()
                     && module.map(|module| state.ui.cache.modules.is_on(module)) != shown
             }
+            "ui.band.select" => answer.is_none() && Some(state.ui.cache.modules.front()) == module,
             "ui.layout.apply" => matches!(answer, Some(Message::PauseHiddenDecks)),
             "ui.window.toggle_full_screen" => matches!(
                 answer,
@@ -2571,6 +2592,18 @@ mod answered {
                 Some(Message::AudioOutput(AppCmd::SetOutputDevice(
                     OutputDeviceSelection::Default
                 ))) if row == Some(0)
+            ),
+            "master.limiter.ceiling" | "master.limiter.ceiling_reset" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::Configure(
+                    HostSettingsChange::LimiterCeiling(_)
+                )))
+            ),
+            "master.limiter.toggle" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::Configure(
+                    HostSettingsChange::LimiterEnabled(false)
+                )))
             ),
             "clock.tempo" => {
                 matches!(answer, Some(Message::SetTempo(_) | Message::StepTempo(_)))
@@ -2665,6 +2698,134 @@ mod answered {
             matches!(answer, Some(Message::SetTempo(tempo)) if Tempo::new(128.5).ok() == Some(tempo)),
             "a number typed for the tempo must ask for that tempo: {answer:?}"
         );
+    }
+
+    /// The setting one limiter write asks the Host for.
+    fn limiter(rig: &mut Rig, key: &str, value: WriteValue) -> Option<HostSettingsChange> {
+        let event = UiEvent::Write {
+            value,
+            key: format!("master.limiter.{key}"),
+        };
+        match translate(&mut rig.ui, event)? {
+            Message::AudioOutput(AppCmd::Configure(change)) => Some(change),
+            other => panic!("{key} asks for {other:?}"),
+        }
+    }
+
+    #[kithara::test(native)]
+    fn a_ceiling_travel_asks_for_its_linear_amplitude() {
+        let mut rig = Rig::offline();
+        for (key, value, db) in [
+            ("ceiling", WriteValue::Scalar(1.0), 0.0),
+            ("ceiling", WriteValue::Scalar(0.5), -6.0),
+            ("ceiling", WriteValue::Scalar(0.0), -12.0),
+            ("ceiling", WriteValue::Scalar(1.5), 0.0),
+            ("ceiling_reset", WriteValue::Trigger, -0.3),
+        ] {
+            let asked = limiter(&mut rig, key, value.clone());
+            let Some(HostSettingsChange::LimiterCeiling(ceiling)) = asked else {
+                panic!("{key} {value:?} asks for {asked:?}");
+            };
+            let wanted = 10_f32.powf(db / 20.0);
+            assert!(
+                (f32::from(ceiling) - wanted).abs() < 1e-6,
+                "{key} {value:?} asks for {ceiling:?}, not {wanted}"
+            );
+        }
+        for travel in [f64::NAN, f64::INFINITY] {
+            assert!(limiter(&mut rig, "ceiling", WriteValue::Scalar(travel)).is_none());
+        }
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn the_limiter_controls_draw_an_edit_at_once_and_drop_a_refused_one() {
+        let rig = OffThread::spawn("engine", || Ok::<_, Infallible>(Rig::offline()))
+            .await
+            .expect("rig fixture is infallible");
+        rig.call(|rig| {
+            let ask = |rig: &mut Rig, key: &str, value: WriteValue| {
+                let change = limiter(rig, key, value).expect("the write asks for a setting");
+                rig.message(Message::AudioOutput(AppCmd::Configure(change)));
+            };
+            let drawn = |rig: &Rig| {
+                (
+                    rig.flag("master.limiter.enabled"),
+                    rig.text("master.limiter.caption").expect("a caption"),
+                )
+            };
+            let factory = (true, "\u{2212}0.2 dB".to_owned());
+            assert_eq!(drawn(rig), factory);
+
+            while mock::host(rig).set_limiter_enabled(true).is_ok() {}
+            ask(rig, "ceiling_reset", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (true, "\u{2212}0.3 dB".to_owned()));
+            assert!((rig.scalar("master.limiter.ceiling") - 0.975).abs() < 1e-6);
+            ask(rig, "toggle", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (false, "\u{2212}0.3 dB".to_owned()));
+            ask(rig, "toggle", WriteValue::Trigger);
+            assert_eq!(drawn(rig), (true, "\u{2212}0.3 dB".to_owned()));
+
+            assert_eq!(rig.apply().len(), 3, "one command per edit");
+            rig.engine.publish();
+            rig.frame();
+            assert_eq!(drawn(rig), factory, "the full session refused each edit");
+        })
+        .await;
+        rig.close().await;
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn the_master_volume_draws_at_once_and_reaches_the_host_alone() {
+        fn edit(rig: &mut Rig, volume: f64) {
+            let key = "player.output.volume".to_owned();
+            let value = WriteValue::Scalar(volume);
+            let message = translate(&mut rig.ui, UiEvent::Write { key, value });
+            rig.message(message.expect("the write asks for a volume"));
+        }
+
+        fn answer(rig: &mut Rig) {
+            rig.engine.publish();
+            rig.frame();
+        }
+
+        /// The volume the bar draws and the one the Host applied.
+        fn volumes(rig: &mut Rig) -> [f32; 2] {
+            let applied = mock::host(rig).master_volume();
+            let root = ReadRoot::new(&rig.ui);
+            let walk = Walk::new(&root);
+            let Some(ReadValue::Stereo(levels)) = walk.get("player.output.levels") else {
+                panic!("the bar draws its levels");
+            };
+            let volume = ReadValue::Scalar(levels.volume.into());
+            assert_eq!(walk.get("player.output.volume"), Some(volume));
+            [levels.volume, applied]
+        }
+
+        fn sent(rig: &Rig) -> Vec<DeckMixSettings> {
+            let queues = rig.queues.iter();
+            queues.map(AppQueueControl::mix_settings).collect()
+        }
+
+        let mut rig = Rig::offline();
+        let decks = sent(&rig);
+        assert_eq!(volumes(&mut rig), [1.0; 2]);
+
+        edit(&mut rig, 0.35);
+        assert_eq!(volumes(&mut rig), [0.35, 1.0]);
+        assert_eq!(rig.apply().len(), 1);
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35, 1.0], "no block has answered");
+        mock::render(&mut rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35; 2]);
+        assert_eq!(sent(&rig), decks, "no deck takes the volume");
+
+        while mock::host(&mut rig).set_limiter_enabled(true).is_ok() {}
+        edit(&mut rig, 0.5);
+        assert_eq!(volumes(&mut rig), [0.5, 0.35]);
+        assert_eq!(rig.apply().len(), 1);
+        answer(&mut rig);
+        assert_eq!(volumes(&mut rig), [0.35; 2], "the full session refused it");
     }
 
     #[kithara::test(native, timeout(Long))]
@@ -3642,16 +3803,18 @@ mod stage_visibility {
     use ::kithara::ui::{
         compile::{CompiledNode, CompiledUi},
         draw::Rect,
-        expand::{ControlSpec, ExpandedNode},
+        expand::{Binding, ControlSpec, ExpandedNode},
         module::{MeasureAxis, WaveStyle},
-        render::{Clock, Ctx, UiEvent, WriteValue},
+        render::{Clock, Ctx, ReadValue, Reads, UiEvent, Walk, WriteValue},
         view,
     };
     use kithara_test_utils::kithara;
 
     use super::{LAYOUTS, compile_ui, module_root};
     use crate::gui::{
+        app::Kithara,
         message::Message,
+        reads::ReadRoot,
         rig::Rig,
         ui::{
             cache::DeckLayout,
@@ -3669,10 +3832,10 @@ mod stage_visibility {
         }
     }
 
-    fn frame<'a>(ui: &'a CompiledUi, modules: &'a Modules, rect: Rect) -> Ctx<'a, 'a> {
+    fn frame<'a: 'r, 'r>(ui: &'a CompiledUi, reads: &'r dyn Reads, rect: Rect) -> Ctx<'a, 'r> {
         Ctx::new(
             ui,
-            modules,
+            reads,
             &view::EMPTY,
             ::kithara::ui::builtin::skin_doc(),
             Clock::default(),
@@ -3680,9 +3843,14 @@ mod stage_visibility {
         .with_viewport(Some(rect))
     }
 
+    fn window(state: &Kithara) -> Rect {
+        let size = state.ui.cache.window.size();
+        viewport(size.width, size.height)
+    }
+
     fn switches(mask: u8) -> Modules {
         let mut modules = Modules::default();
-        for (index, key) in ["ov", "mix", "lib", "cpu"].into_iter().enumerate() {
+        for (index, key) in Modules::ALL.into_iter().enumerate() {
             if mask & (1 << index) != 0 {
                 modules.toggle(key);
             }
@@ -3767,8 +3935,39 @@ mod stage_visibility {
         }
     }
 
-    fn check_stage(ui: &CompiledUi, layout: DeckLayout, modules: &Modules, rect: Rect) {
-        let ctx = frame(ui, modules, rect);
+    fn rail<'a>(ui: &'a CompiledUi, drawn: &[&'a ExpandedNode]) -> Vec<&'a str> {
+        drawn
+            .iter()
+            .filter_map(|node| match node {
+                ExpandedNode::Control {
+                    path,
+                    spec: ControlSpec::TabLarge { .. },
+                    ..
+                } => Some(ui.resolve(*path)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn check_menu(reads: &dyn Reads, module: &str, on_with_room: (bool, bool), diagnostic: &str) {
+        let expected = match on_with_room {
+            (false, _) => "off",
+            (true, true) => "shown",
+            (true, false) => "no room",
+        };
+        assert_eq!(
+            reads.get(&format!("ui.module.state@module={module}")),
+            Some(ReadValue::Text(expected)),
+            "{diagnostic}: menu state of {module}"
+        );
+    }
+
+    fn check_stage(ui: &CompiledUi, state: &Kithara) {
+        let (layout, modules) = (state.ui.cache.layout(), &state.ui.cache.modules);
+        let rect = window(state);
+        let root = ReadRoot::new(state);
+        let reads = Walk::new(&root);
+        let ctx = frame(ui, &reads, rect);
         let placed = ctx.modules_at(rect);
         let names: Vec<_> = placed.iter().map(|(name, _)| *name).collect();
         let diagnostic = format!("{layout:?} {}x{} {names:?}", rect.w, rect.h);
@@ -3776,30 +3975,46 @@ mod stage_visibility {
             .iter()
             .filter(|name| name.starts_with("deck-"))
             .count();
-        let full = match layout {
-            DeckLayout::Single => 451.0,
-            DeckLayout::Dual => 493.0,
+        let (full, plain) = match layout {
+            DeckLayout::Single => (451.0, 40.0),
+            DeckLayout::Dual => (493.0, 82.0),
         };
         let console = rect.h >= full;
+        let club = console && layout == DeckLayout::Dual && rect.w >= 1156.0;
+        let library = rect.h >= 252.0;
+        let master = rect.h >= 493.0 && rect.w >= 520.0;
+        for (module, room) in [
+            ("ov", console),
+            ("mix", club),
+            ("lib", library),
+            ("master", master),
+        ] {
+            check_menu(&reads, module, (modules.is_on(module), room), &diagnostic);
+        }
+        let overview = console && modules.is_on("ov");
+        let band = master && modules.is_on("master");
         for (name, expected) in [
             ("deck-a", console),
             ("bar", console),
-            ("overview", console && modules.is_on("ov")),
-            ("library", rect.h >= 252.0 && modules.is_on("lib")),
-            (
-                "deck-b",
-                console && layout == DeckLayout::Dual && rect.w >= 1156.0,
-            ),
-            (
-                "mixer",
-                console && layout == DeckLayout::Dual && rect.w >= 1156.0 && modules.is_on("mix"),
-            ),
+            ("overview", overview && !band),
+            ("band", band),
+            ("library", library && modules.is_on("lib")),
+            ("deck-b", club),
+            ("mixer", club && modules.is_on("mix")),
         ] {
             assert_eq!(
                 names.contains(&name),
                 expected,
                 "{diagnostic}: stage membership of {name}"
             );
+        }
+        if let Some((_, deck)) = placed.iter().find(|(name, _)| *name == "deck-a") {
+            let above = match (band, overview) {
+                (true, _) => 82.0,
+                (false, true) => plain,
+                (false, false) => 0.0,
+            };
+            assert_eq!(deck.y, 42.0 + above, "{diagnostic}: top of the console");
         }
 
         assert!(
@@ -3815,6 +4030,15 @@ mod stage_visibility {
         for (name, bounds) in &placed {
             controls(module_root(ui, name), ctx, bounds.w, &mut drawn);
         }
+        assert_eq!(
+            rail(ui, &drawn),
+            if band && overview {
+                vec!["band/rail/waves", "band/rail/master"]
+            } else {
+                Vec::new()
+            },
+            "{diagnostic}: tabs of the band"
+        );
         let mut views = BTreeMap::new();
         let mut play = false;
         let mut track = false;
@@ -3872,6 +4096,18 @@ mod stage_visibility {
                 );
             }
         }
+        if console {
+            let behind =
+                band && ctx.get("ui.band.selected@module=ov") != Some(ReadValue::Bool(true));
+            for letter in layout.letters() {
+                let wave = format!("deck.playback.waveform@deck={letter}");
+                assert_eq!(
+                    views.contains_key(&("overview", wave.as_str())),
+                    overview && !behind,
+                    "{diagnostic}: overview of deck {letter}"
+                );
+            }
+        }
         assert!(
             play && track && menu && window,
             "{diagnostic}: missing floor play={play} track={track} menu={menu} window={window}"
@@ -3880,21 +4116,136 @@ mod stage_visibility {
 
     #[kithara::test(timeout(Long))]
     fn every_layout_boundary_and_switch_combination_preserves_the_contract() {
+        let mut rig = Rig::offline();
         for layout in LAYOUTS {
             let ui = compile_ui(layout).unwrap();
-            let mut widths = vec![320.0, 420.0, 540.0, 640.0, 740.0, 860.0, 1120.0, 1250.0];
-            let mut heights = Vec::new();
+            let mut widths = vec![
+                320.0, 420.0, 520.0, 540.0, 640.0, 740.0, 860.0, 1120.0, 1250.0,
+            ];
+            let mut heights = vec![451.0, 493.0];
             layout_edges(&ui.root, &mut widths, &mut heights);
             let widths = boundaries(widths, ui.min.w.min());
             let heights = boundaries(heights, ui.min.h.min());
-            for mask in 0..16 {
-                let modules = switches(mask);
+            rig.ui.ui.cache.set_layout(layout);
+            for mask in 0..1 << Modules::ALL.len() {
+                rig.ui.ui.cache.modules = switches(mask);
                 for width in &widths {
                     for height in &heights {
-                        check_stage(&ui, layout, &modules, viewport(*width, *height));
+                        let size = iced::Size::new(*width, *height);
+                        rig.ui.ui.cache.window.set_size(size);
+                        check_stage(&ui, &rig.ui);
                     }
                 }
             }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Picture<'a> {
+        modules: Vec<(&'a str, Rect)>,
+        /// The path, the read and the write of each control.
+        controls: Vec<[&'a str; 3]>,
+    }
+
+    impl Picture<'_> {
+        fn draws(&self, prefix: &str) -> bool {
+            self.controls
+                .iter()
+                .any(|[path, ..]| path.starts_with(prefix))
+        }
+    }
+
+    fn picture<'a>(ui: &'a CompiledUi, state: &Kithara) -> Picture<'a> {
+        let rect = window(state);
+        let root = ReadRoot::new(state);
+        let reads = Walk::new(&root);
+        let ctx = frame(ui, &reads, rect);
+        let modules = ctx.modules_at(rect);
+        let mut drawn = Vec::new();
+        for (name, bounds) in &modules {
+            controls(module_root(ui, name), ctx, bounds.w, &mut drawn);
+        }
+        let key = |binding: &Option<Binding>| {
+            binding
+                .as_ref()
+                .map_or("", |binding| ui.resolve(binding.key))
+        };
+        let controls = drawn
+            .into_iter()
+            .filter_map(|node| match node {
+                ExpandedNode::Control {
+                    path, read, write, ..
+                } => Some([ui.resolve(*path), key(read), key(write)]),
+                _ => None,
+            })
+            .collect();
+        Picture { modules, controls }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn a_band_tab_changes_the_front_and_nothing_else() {
+        fn press(rig: &mut Rig, key: &str) {
+            let event = UiEvent::Write {
+                key: key.to_owned(),
+                value: WriteValue::Trigger,
+            };
+            assert!(translate(&mut rig.ui, event).is_none(), "{key} stays local");
+        }
+
+        fn resize(rig: &mut Rig, width: f32) {
+            let size = iced::Size::new(width, 760.0);
+            rig.ui.ui.cache.window.set_size(size);
+        }
+
+        let mut rig = Rig::offline();
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            rig.ui.ui.cache.set_layout(layout);
+            resize(&mut rig, 1280.0);
+            let waves = picture(&ui, &rig.ui);
+            let tab = |path: &str| {
+                let bound = waves.controls.iter().find(|bound| bound[0] == path);
+                let [_, read, write] = *bound.unwrap_or_else(|| panic!("{path} is drawn"));
+                (read, write)
+            };
+            let (waves_read, waves_press) = tab("band/rail/waves");
+            let (master_read, master_press) = tab("band/rail/master");
+            assert!(rig.flag(waves_read) && !rig.flag(master_read));
+
+            press(&mut rig, master_press);
+            assert!(!rig.flag(waves_read) && rig.flag(master_read));
+            let master = picture(&ui, &rig.ui);
+            assert_eq!(
+                master.modules, waves.modules,
+                "{layout:?}: a tab moves no module"
+            );
+            assert!(!master.draws("band/front/ov/"), "{layout:?}: {master:?}");
+            check_stage(&ui, &rig.ui);
+            press(&mut rig, master_press);
+            assert_eq!(picture(&ui, &rig.ui), master, "{layout:?}: a second press");
+
+            resize(&mut rig, 519.0);
+            let narrow = picture(&ui, &rig.ui);
+            assert!(narrow.modules.iter().any(|(name, _)| *name == "overview"));
+            resize(&mut rig, 1280.0);
+            assert_eq!(picture(&ui, &rig.ui), master, "{layout:?}: room returns");
+
+            for module in ["ov", "master"] {
+                let toggle = format!("ui.module.toggle@module={module}");
+                press(&mut rig, &toggle);
+                let sole = picture(&ui, &rig.ui);
+                assert!(!sole.draws("band/rail/"), "{layout:?}: {sole:?}");
+                press(&mut rig, &toggle);
+                assert_eq!(
+                    picture(&ui, &rig.ui),
+                    master,
+                    "{layout:?}: {module} returns"
+                );
+            }
+
+            press(&mut rig, waves_press);
+            press(&mut rig, waves_press);
+            assert_eq!(picture(&ui, &rig.ui), waves, "{layout:?}: the round trip");
         }
     }
 
@@ -3941,12 +4292,9 @@ mod stage_visibility {
                 _ => {}
             }
         }
-        check_stage(
-            &ui,
-            DeckLayout::Dual,
-            &Modules::default(),
-            viewport(1280.0, 760.0),
-        );
+        let mut rig = Rig::offline();
+        rig.ui.ui.cache.modules.toggle("master");
+        check_stage(&ui, &rig.ui);
     }
 
     #[kithara::test]
@@ -4268,18 +4616,20 @@ mod stage_visibility {
         let mut table = String::from(
             "<!-- Generated by stage_visibility::stage_table from the shipped documents. -->\n\n| Layout | Width | Height | Placed modules |\n| --- | ---: | ---: | --- |\n",
         );
+        let mut rig = Rig::offline();
         for layout in LAYOUTS {
             let ui = compile_ui(layout).unwrap();
-            let full = match layout {
-                DeckLayout::Single => 451.0,
-                DeckLayout::Dual => 493.0,
+            rig.ui.ui.cache.set_layout(layout);
+            let heights: &[f32] = match layout {
+                DeckLayout::Single => &[42.0, 252.0, 451.0, 493.0],
+                DeckLayout::Dual => &[42.0, 252.0, 493.0],
             };
-            for height in [42.0, 252.0, full] {
+            for height in heights {
                 for width in [280.0, 540.0, 1108.0] {
-                    let modules = Modules::default();
-                    let rect = viewport(width, height);
-                    let names: Vec<_> = frame(&ui, &modules, rect)
-                        .modules_at(rect)
+                    let size = iced::Size::new(width, *height);
+                    rig.ui.ui.cache.window.set_size(size);
+                    let names: Vec<_> = picture(&ui, &rig.ui)
+                        .modules
                         .into_iter()
                         .map(|(name, _)| name)
                         .collect();
@@ -4339,21 +4689,6 @@ mod stage_visibility {
             reads.get("ui.module.state@module=mix"),
             Some(ReadValue::Text("off"))
         );
-    }
-
-    #[kithara::test(native, timeout(Long))]
-    fn master_volume_write_reaches_the_mix_owner() {
-        let mut rig = Rig::offline();
-        let event = UiEvent::Write {
-            key: "player.output.volume".to_owned(),
-            value: WriteValue::Scalar(0.35),
-        };
-        let message = translate(&mut rig.ui, event).expect("master volume has a command");
-        assert!(matches!(message, Message::Mix(_)));
-        rig.message(message);
-        rig.pump();
-        rig.frame();
-        assert!((rig.ui.snapshot.mix.group_master - 0.35).abs() < f32::EPSILON);
     }
 
     #[kithara::test(native)]
@@ -4751,6 +5086,17 @@ mod size_stability {
         key: &'static str,
         transpose: &'static str,
         gain: f64,
+        front: &'static str,
+        limiter: Limiter,
+    }
+
+    #[derive(Clone)]
+    struct Limiter {
+        ceiling: f64,
+        caption: &'static str,
+        protection: &'static str,
+        enabled: bool,
+        reducing: bool,
     }
 
     impl LiveReads {
@@ -4782,6 +5128,14 @@ mod size_stability {
                 key: "",
                 transpose: "",
                 gain: 0.0,
+                front: "ov",
+                limiter: Limiter {
+                    ceiling: 1.0,
+                    caption: "0.0 dB",
+                    protection: "ON",
+                    enabled: true,
+                    reducing: false,
+                },
             }
         }
 
@@ -4813,13 +5167,21 @@ mod size_stability {
                 key: "11m",
                 transpose: "+12",
                 gain: 1.0,
+                front: "ov",
+                limiter: Limiter {
+                    ceiling: 0.0,
+                    caption: "\u{2212}60.0 dB",
+                    protection: "OFF",
+                    enabled: false,
+                    reducing: true,
+                },
             }
         }
     }
 
     impl Reads for LiveReads {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-            let (id, _) = ::kithara::ui::render::Scope::split(endpoint);
+            let (id, scope) = ::kithara::ui::render::Scope::split(endpoint);
             if id.ends_with(".hidden") || id == "ui.module.hidden" {
                 return Some(ReadValue::Bool(false));
             }
@@ -4930,6 +5292,15 @@ mod size_stability {
                 "broadcast.hint" => Some(ReadValue::Text(&self.hint)),
                 "ui.app.version" => Some(ReadValue::Text(&self.version)),
                 "ui.window.count" => Some(ReadValue::Text(&self.window_count)),
+                "ui.band.front" => Some(ReadValue::Text(self.front)),
+                "ui.band.selected" => {
+                    Some(ReadValue::Bool(scope.get("module") == Some(self.front)))
+                }
+                "master.limiter.ceiling" => Some(ReadValue::Scalar(self.limiter.ceiling)),
+                "master.limiter.caption" => Some(ReadValue::Text(self.limiter.caption)),
+                "master.limiter.protection" => Some(ReadValue::Text(self.limiter.protection)),
+                "master.limiter.enabled" => Some(ReadValue::Bool(self.limiter.enabled)),
+                "master.limiter.reducing" => Some(ReadValue::Bool(self.limiter.reducing)),
                 "ui.modules.count" => Some(ReadValue::Text(&self.modules_count)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
@@ -5733,6 +6104,73 @@ mod size_stability {
     }
 
     #[::kithara::test(native, tokio, timeout(Long))]
+    async fn the_band_keeps_its_rail_and_centres_a_single_overview() {
+        let renderer = renderer().await;
+        let bounds = Size::new(520.0, 82.0);
+        let box_at = |x, y, w, h| Rect { x, y, w, h };
+        for (layout, alone, drop) in [
+            (DeckLayout::Single, 40.0, 21.0),
+            (DeckLayout::Dual, 82.0, 0.0),
+        ] {
+            let ui = compile_ui(layout).unwrap();
+            let view = ViewState::new();
+            let lay_out = |instance, bounds| {
+                let reads = LiveReads::compact();
+                lay_out_module(&ui, &renderer, instance, bounds, &reads, &view)
+            };
+            let band = lay_out("band", bounds);
+            let overview = lay_out("overview", Size::new(499.0, alone));
+            assert_same_rect(band["tabs"], box_at(0.0, 0.0, 20.0, 82.0), "tabs");
+            assert_same_rect(band["front"], box_at(21.0, 0.0, 499.0, 82.0), "front");
+            for deck in layout.letters() {
+                let wave = overview[&format!("overview/{deck}/wave")];
+                assert_same_rect(
+                    band[&format!("band/front/ov/{deck}/wave")],
+                    box_at(wave.x + 21.0, wave.y + drop, wave.w, wave.h),
+                    &format!("{layout:?}: {deck}"),
+                );
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn master_size_stability_holds_when_the_limiter_reads_change() {
+        let renderer = renderer().await;
+        let bounds = Size::new(1177.0, 82.0);
+        let box_at = |x, y, w, h| Rect { x, y, w, h };
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let view = ViewState::new();
+            let [idle, limiting] = [LiveReads::compact(), LiveReads::wide()].map(|reads| {
+                let front = "master";
+                let reads = LiveReads { front, ..reads };
+                lay_out_module(&ui, &renderer, "band", bounds, &reads, &view)
+            });
+            for (name, rect) in [
+                ("head", box_at(21.0, 0.0, 103.0, 82.0)),
+                ("fx-track", box_at(21.0, 0.0, 103.0, 21.0)),
+                ("clock-track", box_at(21.0, 62.0, 103.0, 20.0)),
+                ("slot-1", box_at(125.0, 0.0, 210.0, 82.0)),
+                ("limiter-head", box_at(968.0, 0.0, 209.0, 20.0)),
+                (
+                    "band/front/master/body/fx/ceiling",
+                    box_at(1059.5, 25.0, 26.0, 26.0),
+                ),
+                (
+                    "band/front/master/body/fx/caption",
+                    box_at(968.0, 52.0, 209.0, 7.0),
+                ),
+                ("protection-face", box_at(968.0, 64.0, 209.0, 18.0)),
+            ] {
+                let laid = idle.get(name);
+                let laid = laid.unwrap_or_else(|| panic!("no `{name}` in {:?}", idle.keys()));
+                assert_same_rect(*laid, rect, name);
+            }
+            assert_same_boxes(&idle, &limiting, "master");
+        }
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn strip_size_stability_holds_when_live_strip_reads_change() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -5929,5 +6367,248 @@ mod size_stability {
         for reads in settings_updates() {
             assert_same_boxes(&before, &measure(&reads), "settings rows");
         }
+    }
+}
+
+#[cfg(all(feature = "masonry", not(target_arch = "wasm32")))]
+mod master_unit {
+    use std::{mem, slice};
+
+    use ::kithara::ui::{
+        app::{App, Ui},
+        geom::Pt,
+        interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase},
+        render::fonts::{SANS, load_once},
+    };
+    use iced::{
+        Event, Point, Renderer, Size,
+        advanced::{clipboard, renderer::Headless},
+        keyboard::{
+            self, Location,
+            key::{Code, Named, Physical},
+        },
+        mouse::{self, Button, Cursor},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::gui::{
+        retained::Studio,
+        rig::Rig,
+        test_fixture::retained::{laid, press, studio},
+        view::view as window,
+    };
+
+    const WINDOW: (u32, u32) = (1440, 900);
+    const FX: &str = "band/front/master/fx-name";
+    const NAME: &str = "band/front/master/body/fx/limiter-name";
+    const CEILING: &str = "band/front/master/body/fx/ceiling";
+    const STATE: &str = "band/front/master/body/fx/protection-state";
+
+    #[derive(Clone, Copy)]
+    enum Act {
+        /// Presses this far from the centre of a control.
+        Down(&'static str, f32, f32),
+        /// Moves the pointer up.
+        Rise(f32),
+        Up,
+        Enter,
+        Hide,
+        Show,
+    }
+
+    fn centre(ui: &mut Ui<'_, Studio>, path: &str) -> Pt {
+        let at = laid(ui, path).unwrap_or_else(|| panic!("`{path}` must be laid out"));
+        Pt {
+            x: at.x + at.w / 2.0,
+            y: at.y + at.h / 2.0,
+        }
+    }
+
+    /// Plays `acts` on the retained host and returns each pointer position.
+    fn play(ui: &mut Ui<'_, Studio>, acts: &[Act]) -> Vec<Pt> {
+        /// Too low for the band.
+        const LOW: (u32, u32) = (1440, 480);
+
+        press(ui, "band/rail/master");
+        let mut at = centre(ui, FX);
+        let mut trace = Vec::new();
+        for act in acts {
+            let pointer =
+                |phase, at| Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1));
+            let (key, modifiers) = (Key::Enter, Modifiers::default());
+            match *act {
+                Act::Down(path, right, down) => {
+                    let centre = centre(ui, path);
+                    at = Pt {
+                        x: centre.x + right,
+                        y: centre.y + down,
+                    };
+                    ui.input(pointer(PointerPhase::Move, at));
+                    ui.input(pointer(PointerPhase::Down, at));
+                }
+                Act::Rise(up) => {
+                    at.y -= up;
+                    ui.input(pointer(PointerPhase::Move, at));
+                }
+                Act::Up => drop(ui.input(pointer(PointerPhase::Up, at))),
+                Act::Enter => {
+                    ui.input(Input::KeyPressed {
+                        key,
+                        modifiers,
+                        text: None,
+                    });
+                    ui.input(Input::KeyReleased { key, modifiers });
+                }
+                Act::Hide => ui.resize(LOW, 1.0),
+                Act::Show => ui.resize(WINDOW, 1.0),
+            }
+            trace.push(at);
+        }
+        trace
+    }
+
+    fn enter() -> [Event; 2] {
+        let key = keyboard::Key::Named(Named::Enter);
+        let (location, modifiers) = (Location::Standard, keyboard::Modifiers::empty());
+        let physical_key = Physical::Code(Code::Enter);
+        [
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                location,
+                modifiers,
+                physical_key,
+                key: key.clone(),
+                modified_key: key.clone(),
+                text: None,
+                repeat: false,
+            }),
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                location,
+                modifiers,
+                physical_key,
+                key: key.clone(),
+                modified_key: key,
+            }),
+        ]
+    }
+
+    /// Plays `acts` on the immediate host along `trace` and returns the paths
+    /// that published a gesture.
+    fn replay(rig: &mut Rig, acts: &[Act], trace: &[Pt]) -> Vec<String> {
+        load_once().expect("toolkit fonts load");
+        let renderer = Renderer::new(SANS, 14.0.into(), Some("tiny-skia"));
+        let mut renderer = futures::executor::block_on(renderer)
+            .expect("the immediate host has its software renderer");
+        let mut cache = Cache::default();
+        let mut gestures = Vec::new();
+        rig.ui.ui.cache.modules.request_front("master");
+        for (act, at) in acts.iter().zip(trace) {
+            let at = Point::new(at.x, at.y);
+            let moved = Event::Mouse(mouse::Event::CursorMoved { position: at });
+            let events = match act {
+                Act::Down(..) => {
+                    vec![
+                        moved,
+                        Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
+                    ]
+                }
+                Act::Rise(_) => vec![moved],
+                Act::Up => vec![Event::Mouse(mouse::Event::ButtonReleased(Button::Left))],
+                Act::Enter => enter().into(),
+                Act::Hide | Act::Show => {
+                    let front = if matches!(act, Act::Show) {
+                        "master"
+                    } else {
+                        "ov"
+                    };
+                    rig.ui.ui.cache.modules.request_front(front);
+                    vec![moved]
+                }
+            };
+            for event in &events {
+                let mut messages = Vec::new();
+                let mut interface = UserInterface::build(
+                    window(&rig.ui, rig.ui.window_id),
+                    Size::new(1440.0, 900.0),
+                    mem::take(&mut cache),
+                    &mut renderer,
+                );
+                let _ = interface.update(
+                    slice::from_ref(event),
+                    Cursor::Available(at),
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                cache = interface.into_cache();
+                for message in messages {
+                    if let Message::Ui(Published::Gesture { path, .. }) = &message {
+                        gestures.push(path.clone());
+                    }
+                    rig.message(message);
+                }
+            }
+        }
+        gestures
+    }
+
+    fn limiter(reads: &dyn Reads) -> (bool, String) {
+        match (
+            reads.get("master.limiter.enabled"),
+            reads.get("master.limiter.caption"),
+        ) {
+            (Some(ReadValue::Bool(enabled)), Some(ReadValue::Text(caption))) => {
+                (enabled, caption.to_owned())
+            }
+            other => panic!("the limiter draws {other:?}"),
+        }
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_words_of_the_switch(&[Act::Down(STATE, 0.0, 0.0), Act::Up], (false, "\u{2212}0.2 dB"))]
+    #[case::a_key_on_the_switch(&[Act::Down(STATE, 0.0, 0.0), Act::Up, Act::Enter], (true, "\u{2212}0.2 dB"))]
+    #[case::a_key_after_the_dial(&[Act::Down(STATE, 0.0, 0.0), Act::Up, Act::Down(CEILING, 0.0, 0.0), Act::Up, Act::Enter], (false, "\u{2212}0.3 dB"))]
+    #[case::the_name_takes_no_press(&[Act::Down(NAME, 0.0, 0.0), Act::Up, Act::Enter], (true, "\u{2212}0.2 dB"))]
+    #[case::a_drag(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-14.0), Act::Up, Act::Rise(-28.0)], (true, "\u{2212}1.4 dB"))]
+    #[case::release_over_the_switch(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-35.0), Act::Up], (true, "\u{2212}3.2 dB"))]
+    #[case::hiding_ends_the_drag(&[Act::Down(CEILING, 0.0, 0.0), Act::Rise(-14.0), Act::Hide, Act::Rise(-28.0), Act::Show, Act::Rise(-28.0)], (true, "\u{2212}1.4 dB"))]
+    #[case::hiding_takes_the_keys(&[Act::Down(STATE, 0.0, 0.0), Act::Up, Act::Hide, Act::Enter, Act::Show, Act::Enter], (false, "\u{2212}0.2 dB"))]
+    fn both_hosts_drive_the_limiter_alike(#[case] acts: &[Act], #[case] drawn: (bool, &str)) {
+        let drawn = (drawn.0, drawn.1.to_owned());
+        let mut trace = Vec::new();
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, acts);
+            assert_eq!(ui.app().reads(limiter), drawn, "retained");
+        });
+        let mut rig = Rig::offline();
+        replay(&mut rig, acts, &trace);
+        let root = ReadRoot::new(&rig.ui);
+        assert_eq!(limiter(&Walk::new(&root)), drawn, "immediate");
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    #[case::the_words_of_fx(FX, 0.0, 0.0, true)]
+    #[case::the_rec_track(FX, 0.0, 20.5, false)]
+    #[case::the_live_track(FX, 0.0, 41.0, false)]
+    #[case::the_clock_track(FX, 0.0, 61.5, false)]
+    #[case::the_first_slot(NAME, -1052.0, 30.0, false)]
+    #[case::the_fourth_slot(NAME, -263.0, 30.0, false)]
+    fn only_the_fx_track_of_the_header_and_the_slots_answers(
+        #[case] path: &'static str,
+        #[case] right: f32,
+        #[case] down: f32,
+        #[case] answers: bool,
+    ) {
+        let acts = [Act::Down(path, right, down), Act::Up, Act::Enter];
+        let mut trace = Vec::new();
+        studio(Vec::new(), WINDOW, |ui| {
+            trace = play(ui, &acts);
+            let page = ui.view().page("band/block");
+            assert_eq!(page, answers.then_some("fx"), "retained");
+        });
+        let gestures = replay(&mut Rig::offline(), &acts, &trace);
+        let expected = vec!["band/front/master/fx"; if answers { 2 } else { 0 }];
+        assert_eq!(gestures, expected, "immediate");
     }
 }

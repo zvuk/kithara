@@ -459,7 +459,7 @@ where
     }
 
     pub async fn fx(&self, at: When<SessionFrame>, c: Vec<FxSlotChange>) -> Result<(), PlayError> {
-        self.call(move |state| state.host.fx(at, c)).await
+        self.call(move |state| state.host.fx(at, c).map(drop)).await
     }
 
     pub async fn fx_snapshot(&self) -> FxRackSnapshot {
@@ -654,6 +654,7 @@ where
                     .wait_until(Instant::now() + remaining)
                     .ok()
                     .expect("Host admission completes within its liveness budget")
+                    .map(drop)
                     .map_err(|refused| match refused {
                         Refused::Owner(error) => error,
                         Refused::Unanswered => PlayError::SessionGone {
@@ -671,7 +672,7 @@ where
     }
 
     pub async fn set_sample_rate(&self, sample_rate: NonZeroU32) -> Result<(), PlayError> {
-        self.call(move |state| state.host.set_sample_rate(sample_rate))
+        self.call(move |state| state.host.set_sample_rate(sample_rate).map(drop))
             .await
     }
 

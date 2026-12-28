@@ -1,7 +1,7 @@
 use std::{marker::PhantomData, ops::Deref};
 
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, Ticket, When};
+use kithara_command::{Live, Seq, When};
 use kithara_config::{ConfigOwner, Configure};
 use kithara_output::OutputGroup;
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
@@ -20,7 +20,10 @@ use crate::{
     HostSettingsChange,
     api::Tap,
     output_device::RealtimeStreamConfig,
-    session::{HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask},
+    session::{
+        HostDispatcher, HostRoot, RootView, SessionError, SessionSampleRate, ask,
+        protocol::{Admitted, HostTicket},
+    },
 };
 
 #[derive(fieldwork::Fieldwork)]
@@ -59,7 +62,7 @@ impl<C> HostPoster<C> {
     ///
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
-    pub fn send(&self, command: C) -> Result<Ticket<PlayError>, PlayError> {
+    pub fn send(&self, command: C) -> Result<HostTicket, PlayError> {
         self.dispatcher.dispatch(command).map_err(Into::into)
     }
 }
@@ -113,12 +116,13 @@ pub(in crate::host) struct SessionRoot {
 
 impl<S, O: HostOwner<S>> Host<S, O> {
     /// Posts an owner command and waits for its answer; the command names
-    /// itself if no answer comes.
+    /// itself if no answer comes. A queued edit answers its sequence, which
+    /// [`Self::unsettled`] holds until the edit has a final outcome.
     ///
     /// # Errors
     /// Returns the owner's refusal, or [`PlayError::SessionGone`] if the owner
     /// stops or drops the post.
-    pub fn ask<C: Into<O::Command>>(&self, command: C) -> Result<(), PlayError> {
+    pub fn ask<C: Into<O::Command>>(&self, command: C) -> Result<Admitted, PlayError> {
         ask(&*self.dispatcher, command.into()).map_err(Into::into)
     }
 
@@ -130,6 +134,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
         self.ask(HostCommand::AttachOutputs { tap, outputs })
+            .map(drop)
     }
 
     /// Allocates a fresh identity for a deck registered through this handle.
@@ -146,7 +151,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn detach_outputs(&self, tap: Tap) -> Result<(), PlayError> {
-        self.ask(HostCommand::DetachOutputs { tap })
+        self.ask(HostCommand::DetachOutputs { tap }).map(drop)
     }
 
     /// Sends a batch of session FX slot parameter changes to apply at `at`, whole or not at all.
@@ -154,7 +159,11 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Returns [`PlayError::FxSlot`] for failed slot or parameter checks, or [`PlayError::Late`]/[`PlayError::Untimed`] for bad timing.
     /// Returns [`PlayError::Session`] when full, or [`PlayError::SessionGone`] if the owner stops.
-    pub fn fx(&self, at: When<SessionFrame>, changes: Vec<FxSlotChange>) -> Result<(), PlayError> {
+    pub fn fx(
+        &self,
+        at: When<SessionFrame>,
+        changes: Vec<FxSlotChange>,
+    ) -> Result<Admitted, PlayError> {
         self.ask(HostCommand::Fx { at, changes })
     }
 
@@ -191,7 +200,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// if the owner stops or drops the post.
     pub fn invalidate_audio_route<R: Into<String>>(&self, reason: R) -> Result<(), PlayError> {
         tracing::debug!(reason = %reason.into(), "host route restart requested");
-        self.ask(HostCommand::Restart)
+        self.ask(HostCommand::Restart).map(drop)
     }
 
     /// Reopens the realtime route on the session owner's thread.
@@ -202,7 +211,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         &self,
         selection: crate::OutputDeviceSelection,
     ) -> Result<(), PlayError> {
-        self.ask(HostCommand::SetOutputDevice(selection))
+        self.ask(HostCommand::SetOutputDevice(selection)).map(drop)
     }
 
     #[must_use]
@@ -250,7 +259,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// the final deck. [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn remove<D: DeckControl>(&mut self, deck: &HostOwned<D>) -> Result<(), PlayError> {
         self.validate_removal(deck)?;
-        self.ask(HostCommand::Release(deck.id()))
+        self.ask(HostCommand::Release(deck.id())).map(drop)
     }
 
     /// Posts an owner command and retains its answer ticket.
@@ -259,7 +268,7 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     ///
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
-    pub fn send(&self, command: O::Command) -> Result<Ticket<PlayError>, PlayError> {
+    pub fn send(&self, command: O::Command) -> Result<HostTicket, PlayError> {
         self.dispatcher.dispatch(command).map_err(Into::into)
     }
 
@@ -295,6 +304,10 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             /// Zero when none applied, off, or silent. Each call starts the next interval.
             #[must_use]
             pub fn take_limiter_reduction(&self) -> f32;
+            /// Sequences of queued settings and FX edits without a final outcome.
+            /// Read them before the values: an edit absent here is already applied or refused.
+            #[must_use]
+            pub fn unsettled(&self) -> Vec<Seq>;
         }
     }
 }
@@ -395,11 +408,11 @@ impl<S, O: HostOwner<S>> Configure<HostSettingsChange> for Host<S, O> {
     type At = When<SessionFrame>;
     type Config = HostSettings;
     type Error = PlayError;
-    type Output = ();
+    type Output = Admitted;
 
     /// Answers after the owner accepts and sends the change.
     /// Settings remain confirmed state, published on the executor receipt.
-    fn configure(&self, change: HostSettingsChange, at: Self::At) -> Result<(), PlayError> {
+    fn configure(&self, change: HostSettingsChange, at: Self::At) -> Result<Admitted, PlayError> {
         self.ask(HostCommand::Configure(change, at))
     }
 

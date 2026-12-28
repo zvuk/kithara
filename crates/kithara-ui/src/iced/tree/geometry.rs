@@ -855,6 +855,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(ExpandedNode::Adaptive {
                 measure: MeasureSpec::Read(model(
                     interner.intern("deck.eq.bands", &origin).unwrap(),
@@ -927,6 +928,7 @@ mod tests {
             double: None,
             button: None,
             hint: None,
+            hover_background: None,
             child: Box::new(control(&mut interner, &origin, "cell", content)),
         };
 

@@ -1,0 +1,35 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-overview-band-rail",
+    chrome: Plain,
+    root: Row(
+        size: (w: Fixed(21.0), h: Fill),
+        gap: 0.0,
+        background: BgFooter,
+        children: [
+            Column(
+                id: "tabs",
+                size: (w: Fixed(20.0), h: Fill),
+                gap: 0.0,
+                children: [
+                    TabLarge(
+                        id: "waves",
+                        side: Left,
+                        label: "@band.waves",
+                        read: Model(id: "ui.band.selected", with: { "module": "ov" }),
+                        write: Command(id: "ui.band.select", with: { "module": "ov" }),
+                    ),
+                    TabLarge(
+                        id: "master",
+                        side: Left,
+                        label: "@menu.module.master",
+                        read: Model(id: "ui.band.selected", with: { "module": "master" }),
+                        write: Command(id: "ui.band.select", with: { "module": "master" }),
+                    ),
+                ],
+            ),
+            Column(id: "edge", size: (w: Fixed(1.0), h: Fill), background: Line, children: []),
+        ],
+    ),
+)

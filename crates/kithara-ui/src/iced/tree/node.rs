@@ -19,6 +19,7 @@ use crate::{
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         controls::{Gesture, Paint},
+        hover::hover_filled,
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
         },
@@ -81,6 +82,10 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     }
 
     fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        let output = match about.hover() {
+            Some(role) => hover_filled(output, self.skin.rgba(role).into()),
+            None => output,
+        };
         match about.hint() {
             Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
             None => output,

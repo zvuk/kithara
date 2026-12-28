@@ -451,6 +451,7 @@ fn mount_illustrated<H: Host>(
             art: Some(occurrence),
             button,
             hint,
+            hover_background,
             ..
         } => (
             *path,
@@ -459,6 +460,7 @@ fn mount_illustrated<H: Host>(
             About {
                 button: button.as_ref(),
                 hint: hint.clone(),
+                hover: *hover_background,
             },
         ),
         _ => return None,
@@ -625,6 +627,7 @@ where
         double,
         button,
         hint,
+        hover_background,
         child,
         ..
     } = node
@@ -649,6 +652,7 @@ where
         About {
             button: button.as_ref(),
             hint: hint.clone(),
+            hover: *hover_background,
         },
     )
 }

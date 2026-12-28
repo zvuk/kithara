@@ -1,7 +1,7 @@
 use kithara::{
     assets::OfflinePinKey,
     effects::GainDb,
-    host::{DeckId, api::Tempo},
+    host::{DeckId, HostSettingsChange},
     play::{CrossfadeLength, PitchStep},
     queue::TrackId,
 };
@@ -83,7 +83,7 @@ pub enum AppCmd {
     RefreshOutputDevices,
     SetEqMode(EqMode),
     ResetEqMode(EqMode),
-    SetTempo(Tempo),
+    Configure(HostSettingsChange),
     StepTempo(f32),
     BroadcastToggle,
     SetBroadcastBindMode(crate::broadcast::BroadcastBindMode),

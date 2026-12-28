@@ -10,7 +10,7 @@ use firewheel::{
         NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcessStatus,
     },
 };
-use kithara_command::{When, mailbox};
+use kithara_command::{When, answering_mailbox};
 use kithara_config::{Config, ConfigOwner};
 use kithara_output::OutputGroup;
 use kithara_platform::{
@@ -59,5 +59,6 @@ mod restored_identity;
 mod restored_lifecycle;
 mod restored_mix;
 mod settings;
+mod unsettled;
 
 use mock::*;

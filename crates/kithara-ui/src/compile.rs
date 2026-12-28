@@ -681,7 +681,9 @@ fn included_module(owner: InternId, include: ExpandedInclude) -> IncludedModule 
 pub(crate) fn compiled_node_size(node: &CompiledNode) -> SizeSpec {
     match node {
         CompiledNode::Optional { child, .. } => compiled_node_size(child),
-        CompiledNode::Split { size, composed, .. } => size.unwrap_or(*composed),
+        CompiledNode::Split { size, composed, .. } => size.map_or(*composed, |size| {
+            SizeSpec::new(size.w.or_content(composed.w), size.h.or_content(composed.h))
+        }),
         CompiledNode::Adaptive { size, .. } | CompiledNode::Module { size, .. } => *size,
     }
 }

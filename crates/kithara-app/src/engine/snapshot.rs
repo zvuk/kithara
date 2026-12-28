@@ -4,7 +4,7 @@ use kithara::{
     abr::AbrMode,
     analysis::MusicalKey,
     effects::GainDb,
-    host::{DeckId, OutputDeviceSnapshot, api::Tempo},
+    host::{DeckId, HostSettings, OutputDeviceSnapshot},
     platform::sync::Arc,
     play::{
         EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SignalPathSnapshot,
@@ -41,12 +41,16 @@ pub struct EngineSnapshot {
     pub(crate) output_devices: Vec<kithara::host::OutputDeviceInfo>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,
-    pub(crate) tempo: Tempo,
+    pub(crate) host_settings: HostSettings,
+    /// The deepest limiter reduction of the last tick, in positive decibels.
+    pub(crate) limiter_reduction: f32,
     pub(crate) decks: Vec<DeckSnapshot>,
     pub(crate) track_facts: Arc<BTreeMap<String, TrackFacts>>,
     /// Durable offline entries and their projected status.
     pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
+    /// Applied commands whose host edit has no final outcome yet.
+    pub(crate) unsettled: Vec<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) remote_seq: u64,
 }
@@ -68,11 +72,13 @@ impl EngineSnapshot {
             output_devices: Vec::new(),
             eq_mode: EqMode::default(),
             mix: MixState::default(),
-            tempo: Tempo::DEFAULT,
+            host_settings: HostSettings::default(),
+            limiter_reduction: 0.0,
             decks: Vec::new(),
             track_facts: Arc::new(BTreeMap::new()),
             offline: Vec::new(),
             applied_seq: 0,
+            unsettled: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             remote_seq: 0,
         }

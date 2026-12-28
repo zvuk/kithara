@@ -9,6 +9,7 @@ use crate::{
     module::{HitRegion, MeasureAxis},
     render::{ArtFrame, InputOwner},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// The presses a pressable declares besides its primary one.
@@ -26,6 +27,7 @@ pub struct Presses {
 pub struct About<'a> {
     pub(super) button: Option<&'a ButtonSpec>,
     pub(super) hint: Option<HintSpec>,
+    pub(super) hover: Option<ColorRole>,
 }
 
 impl<'a> About<'a> {
@@ -38,6 +40,12 @@ impl<'a> About<'a> {
     #[must_use]
     pub const fn hint(&self) -> Option<&HintSpec> {
         self.hint.as_ref()
+    }
+
+    /// The fill behind the node while the pointer is over it.
+    #[must_use]
+    pub const fn hover(&self) -> Option<ColorRole> {
+        self.hover
     }
 }
 

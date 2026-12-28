@@ -533,7 +533,10 @@ impl Fixture {
         &self,
         bpm: f64,
         at: usize,
-    ) -> (Ticket<PlayError>, kithara::command::Seq) {
+    ) -> (
+        Ticket<PlayError, Option<kithara::command::Seq>>,
+        kithara::command::Seq,
+    ) {
         let tempo = Tempo::new(bpm).expect("tempo target");
         let at_frame = frame(at);
         let ticket = self
@@ -704,14 +707,17 @@ impl Fixture {
         }
     }
 
-    async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
+    async fn wait_ticket(
+        &self,
+        ticket: Ticket<PlayError, Option<kithara::command::Seq>>,
+    ) -> Result<(), PlayError> {
         let remaining = Duration::from_secs(30);
         let answer = spawn_blocking(move || ticket.wait_until(Instant::now() + remaining))
             .await
             .expect("tempo ticket joins")
             .ok()
             .expect("tempo ticket answers");
-        answer.map_err(|refused| match refused {
+        answer.map(drop).map_err(|refused| match refused {
             Refused::Owner(error) => error,
             Refused::Unanswered => PlayError::SessionGone {
                 reason: "the owner dropped a tempo unanswered",
