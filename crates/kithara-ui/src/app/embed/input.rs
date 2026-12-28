@@ -1,0 +1,171 @@
+use kithara_platform::time::Duration;
+use kithara_ui_draw::Pt;
+use masonry::{
+    app::RenderRootSignal,
+    core::{CursorIcon, Handled, PointerEvent, TextEvent, WindowEvent},
+};
+
+use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
+use crate::{
+    interact::{Input, PointerInput, masonry::masonry_text_event},
+    render::{OsFileEvent, ScrollPosition},
+};
+
+impl<'config, Application> Ui<'config, Application>
+where
+    Application: App,
+{
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
+    }
+
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A missing pointer, or a point over ordinary content, names nothing.
+    #[must_use]
+    pub fn drop_zone_at(&self, at: Option<Pt>) -> Option<String> {
+        let pt = at?;
+        let viewport = logical_viewport(self.size, self.scale);
+        let compiled = self.screens.shown();
+        self.app.reads(|reads| {
+            let ctx = Ctx::new(
+                compiled,
+                reads,
+                &self.view,
+                self.app.skin().document(),
+                self.clock,
+            );
+            ctx.drop_zone_at(viewport, pt).map(str::to_owned)
+        })
+    }
+
+    /// Advances one frame's worth of animation.
+    ///
+    /// Advances the clock before ticking the app, so what this frame draws reflects the time this
+    /// frame stands at rather than the previous one.
+    pub fn frame(&mut self, elapsed: Duration) {
+        self.frame_with_input(elapsed, []);
+    }
+
+    /// Processes a batch at the end of the frame interval.
+    /// Motion precedes a hold at the same timestamp. Earlier deadlines fire first.
+    pub fn frame_with_input<'event, I>(&mut self, elapsed: Duration, inputs: I)
+    where
+        I: IntoIterator<Item = Input<'event>>,
+    {
+        self.clock = self.clock.advance(elapsed);
+        self.app.tick();
+        self.refresh();
+        if let Err(error) = self.root.scroll_frame(elapsed, false) {
+            tracing::error!(%error, "scroll frame");
+        }
+        for input in inputs {
+            self.input(input);
+        }
+        if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
+            self.root
+                .forward_window_event(WindowEvent::AnimFrame(elapsed))
+        }) {
+            tracing::error!(%error, "masonry frame");
+        }
+        self.settle();
+    }
+
+    /// Feeds one neutral input event in. Whatever the document publishes in
+    /// response is applied to the application before this returns.
+    pub fn input(&mut self, input: Input<'_>) -> Handled {
+        let handled = match input {
+            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
+                self.pointers.locate(pointer, self.scale);
+                Handled::Yes
+            }
+            Input::Pointer(pointer) => self
+                .pointers
+                .event(pointer, self.scale)
+                .map_or(Handled::No, |event| self.pointer_input(event)),
+            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
+            Input::KeyPressed { .. }
+            | Input::KeyReleased { .. }
+            | Input::InputMethod(_)
+            | Input::ModifiersChanged(_) => {
+                masonry_text_event(input).map_or(Handled::No, |event| self.text(event))
+            }
+        };
+        self.settle();
+        handled
+    }
+
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    pub(super) fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
+    }
+
+    /// Lights the drop zone under an OS file drag and hands the event to the application.
+    pub fn os_file(&mut self, event: OsFileEvent) {
+        match &event {
+            OsFileEvent::Hovered { at, .. } => {
+                let zone = self.drop_zone_at(*at);
+                self.root
+                    .light_zones(zone.as_deref().map(|z| format!("{z}/drop")).as_deref());
+            }
+            OsFileEvent::HoverLeft | OsFileEvent::Dropped { .. } => {
+                self.root.light_zones(None);
+            }
+        }
+        self.app.update(UiEvent::OsFile(event));
+    }
+
+    fn pointer_input(&mut self, event: PointerEvent) -> Handled {
+        self.root
+            .handle_pointer_event(event)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "masonry pointer");
+                Handled::Yes
+            })
+    }
+
+    pub(super) fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
+        self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
+            tracing::error!(%error, "scroll pointer");
+            true
+        })
+    }
+
+    fn text(&mut self, event: TextEvent) -> Handled {
+        self.root.handle_text_event(event).unwrap_or_else(|error| {
+            tracing::error!(%error, "masonry text");
+            Handled::Yes
+        })
+    }
+
+    delegate::delegate! {
+        to self.root {
+            /// Satisfies the redraw signals covered by a frame the host completed.
+            ///
+            /// Returns whether another frame is needed. Every unrelated
+            /// platform signal remains queued on the retained root.
+            pub fn complete_frame(&mut self) -> bool;
+            /// Whether the widget holding the keyboard takes text input, so a
+            /// paste the window reads belongs to it.
+            pub fn editing_text(&self) -> bool;
+            /// Takes requests for IME, clipboard and other external host actions.
+            pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal>;
+            /// Reports whether the next retained frame would change the picture.
+            pub fn needs_frame(&self) -> bool;
+            /// Returns an aligned viewport's current position in logical points.
+            pub fn scroll_position(&self, path: &str) -> Option<ScrollPosition>;
+            /// Takes the cursor the document last asked its window to show.
+            ///
+            /// A host that owns a window applies it; a host without one can
+            /// drop it, but takes it either way so the queue stays bounded.
+            pub fn take_cursor(&mut self) -> Option<CursorIcon>;
+        }
+    }
+}
