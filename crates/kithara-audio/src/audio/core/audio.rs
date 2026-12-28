@@ -216,7 +216,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     pub(super) fn discard_stale(&mut self) {
-        if self.cancel.is_cancelled() && self.failure.is_none() {
+        if self.is_cancelled() && self.failure.is_none() {
             self.source.cancel_source();
             self.failure = Some(crate::TrackFailureKind::SourceCancelled);
         } else if self.failure.is_none() {
@@ -293,6 +293,10 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 position: self.position(),
             }
         }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled() || self.source.is_cancelled()
     }
 
     #[cfg(feature = "symphonia")]
@@ -639,7 +643,7 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
         self.current_chunk
             .as_ref()
             .filter(|chunk| {
-                !self.cancel.is_cancelled()
+                !self.is_cancelled()
                     && self.failure.is_none()
                     && matches!(C::stale(chunk.info(), self.source.as_ref()), Ok(false))
             })
@@ -725,6 +729,10 @@ impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
     fn finish_segment(&mut self) {
         self.source.finish_segment();
         self.publish_final_progress();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        Self::is_cancelled(self)
     }
 
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {

@@ -20,6 +20,7 @@ where
 {
     playhead: Arc<dyn PlayheadWrite>,
     pending: Option<Duration>,
+    control: ReaderControl,
     stream: TypedStream<T, S>,
 }
 
@@ -45,10 +46,10 @@ where
         let child = cancel.child();
         let control = ReaderControl::new(Some(child.clone()));
         let input = input(control.clone());
-        let stream = TypedStream::<T, S>::open(input, pools, admission, None, 0, control)?;
+        let stream = TypedStream::<T, S>::open(input, pools, admission, None, 0, control.clone())?;
         let (spec, format) = (stream.spec(), stream.format());
         let playhead: Arc<dyn PlayheadWrite> = Arc::new(PlayheadState::new());
-        let source = Native::new(stream, playhead.clone());
+        let source = Native::new(stream, playhead.clone(), control);
         let mut audio = Self::with_cancel(source, spec, playhead, abr, child);
         audio.native = Some((admission, format));
         Ok(audio)
@@ -69,7 +70,13 @@ where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
     {
         self.discard_stale();
-        let Some((admission, _)) = self.native.filter(|_| self.failure.is_none()) else {
+        if let Some(failure) = self.failure {
+            return Err(AudioReadError::Stream {
+                what: "switch variant",
+                source: crate::FailureSource::ProducerAfterSeek { failure },
+            });
+        }
+        let Some((admission, _)) = self.native else {
             return Err(DecodeError::InvalidData {
                 detail: "no active typed decoder",
             }
@@ -80,17 +87,31 @@ where
         let input = input(control.clone());
         self.current_chunk = None;
         self.cursor.clear();
-        let stream =
-            TypedStream::<T, S>::open(input, pools, admission, Some(index), revision, control)
-                .inspect_err(|error| {
-                    self.failure = Some(TrackFailureKind::Decode {
-                        kind: map_decode_error_kind(error),
-                    });
-                    self.release_seek_lock();
-                })?;
+        let stream = TypedStream::<T, S>::open(
+            input,
+            pools,
+            admission,
+            Some(index),
+            revision,
+            control.clone(),
+        )
+        .inspect_err(|error| {
+            let failure = if matches!(error, DecodeError::Interrupted)
+                || self.cancel.is_cancelled()
+                || control.is_cancelled()
+            {
+                TrackFailureKind::SourceCancelled
+            } else {
+                TrackFailureKind::Decode {
+                    kind: map_decode_error_kind(error),
+                }
+            };
+            self.failure = Some(failure);
+            self.release_seek_lock();
+        })?;
         self.native = Some((admission, stream.format()));
         self.cursor.set_spec(stream.spec());
-        self.source = Box::new(Native::new(stream, self.playhead.clone()));
+        self.source = Box::new(Native::new(stream, self.playhead.clone(), control));
         self.seek_controlled(target, false)
     }
 }
@@ -100,10 +121,15 @@ where
     Sample<T>: Send,
     S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>>,
 {
-    fn new(stream: TypedStream<T, S>, playhead: Arc<dyn PlayheadWrite>) -> Self {
+    fn new(
+        stream: TypedStream<T, S>,
+        playhead: Arc<dyn PlayheadWrite>,
+        control: ReaderControl,
+    ) -> Self {
         let source = Self {
             playhead,
             pending: None,
+            control,
             stream,
         };
         source.publish_duration();
@@ -131,6 +157,10 @@ where
 {
     type Chunk = Chunk<T>;
 
+    fn cancel_source(&mut self) {
+        self.control.cancel();
+    }
+
     fn discontinuity(&self) -> Option<SourceDiscontinuity> {
         Some(SourceDiscontinuity::new(
             self.stream.revision(),
@@ -140,6 +170,10 @@ where
 
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(self.stream.spec().sample_rate)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.control.is_cancelled()
     }
 
     fn media_end(&self) -> Option<Duration> {

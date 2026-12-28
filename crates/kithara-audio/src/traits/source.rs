@@ -30,6 +30,10 @@ pub trait AudioSource: Send + 'static {
 
     fn host_sample_rate(&self) -> Option<NonZeroU32>;
 
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
     fn media_end(&self) -> Option<Duration> {
         None
     }

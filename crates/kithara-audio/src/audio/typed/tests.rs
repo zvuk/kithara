@@ -305,6 +305,7 @@ mod packets {
     }
 
     #[kithara::test(native, cfg(feature = "fdk-aac"))]
+    #[kithara::hang_watchdog]
     fn mp4_edit_trims_the_tail_once() {
         let mut bytes = kithara_test_fixtures::assets::signal_profile_m4a_aac_44100_2ch()
             .bytes()
@@ -322,10 +323,88 @@ mod packets {
         )
         .unwrap();
         assert_eq!(reader.duration(), Some(Duration::from_secs(3)));
+        let mut frames = 0u64;
+        loop {
+            hang_tick!();
+            match reader.next_chunk().unwrap() {
+                ChunkOutcome::Chunk(chunk) => {
+                    hang_reset!();
+                    frames += u64::from(chunk.meta().frames);
+                }
+                ChunkOutcome::Pending { .. } => yield_runnable(),
+                ChunkOutcome::Eof { .. } => break,
+            }
+        }
+        assert_eq!(frames, 3 * u64::from(reader.spec().sample_rate.get()));
         assert!(!matches!(
             reader.seek(Duration::from_millis(2990)).unwrap(),
             SeekOutcome::PastEof { .. }
         ));
+    }
+
+    #[kithara::test(native)]
+    #[kithara::hang_watchdog]
+    fn reader_control_cancellation_retires_unread_tail_across_generations() {
+        let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
+        for switched in [false, true] {
+            let scope = CancelScope::new(None);
+            let (abr, _state) = seek_abr(scope.token());
+            let mut control1 = None;
+            let mut reader = Audio::<(), Chunk<f32>>::open_typed(
+                |c| {
+                    control1 = Some(c);
+                    wave(32, 2, &data)
+                },
+                pools(),
+                Admission::Exact,
+                Some(abr.clone()),
+                scope.token(),
+            )
+            .unwrap();
+            let control1 = control1.unwrap();
+            let mut out = fill::<f32>(2);
+            if switched {
+                let mut control2 = None;
+                reader
+                    .switch_variant(
+                        |c| {
+                            control2 = Some(c);
+                            wave(32, 2, &data)
+                        },
+                        pools(),
+                        1,
+                        Duration::ZERO,
+                    )
+                    .unwrap();
+                let control2 = control2.unwrap();
+                while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
+                    hang_tick!();
+                    yield_runnable();
+                }
+                assert!(reader.decoded_frontier() > reader.position());
+                control1.cancel();
+                assert!(reader.decoded_frontier() > reader.position());
+                control2.cancel();
+            } else {
+                reader.seek(Duration::ZERO).unwrap();
+                assert!(abr.is_locked());
+                while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
+                    hang_tick!();
+                    yield_runnable();
+                }
+                assert!(reader.decoded_frontier() > reader.position());
+                control1.cancel();
+            }
+            assert_eq!(reader.decoded_frontier(), reader.position());
+            assert!(!scope.token().is_cancelled());
+            assert!(reader.next_chunk().is_err());
+            assert!(reader.read(&mut out).is_err());
+            assert!(!abr.is_locked());
+            assert!(matches!(
+                crate::AudioSource::step_track(&mut reader),
+                TrackStep::Failed(TrackFailureKind::SourceCancelled)
+            ));
+        }
     }
 
     #[kithara::test(native)]
