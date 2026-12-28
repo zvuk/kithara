@@ -348,12 +348,12 @@ impl PlayerImpl {
     }
 
     pub(super) fn settle_lane(&mut self) {
-        self.settle_scratch();
         self.accept_published_speed();
         let accepting = self.lane.sender().is_some();
         while let Some(receipt) = self.lane.receipt() {
             self.settle_lane_receipt(&receipt, accepting);
         }
+        self.settle_scratch();
         if !accepting {
             return;
         }
@@ -381,14 +381,36 @@ impl PlayerImpl {
         self.reserved_ready();
     }
 
+    fn jump_without_speed(&self, seq: Seq) -> bool {
+        let mut commands = self
+            .lane_commands
+            .operations()
+            .iter()
+            .filter(|op| op.seq == seq)
+            .map(|op| &op.command);
+        matches!(
+            (commands.next(), commands.next()),
+            (Some(LaneCommand::Jump { .. }), None)
+        )
+    }
+
     /// Settles one lane receipt. A candidate its votes published since the
     /// last check is accepted first, so the receipt finds its tracked change.
     pub(super) fn settle_lane_receipt(&mut self, receipt: &Receipt<LaneProtocol>, accepting: bool) {
         self.accept_published_speed();
-        if accepting {
-            self.settings.settle(receipt);
-        }
         let seq = receipt.seq();
+        if accepting {
+            let speed = self.settings.config().speed();
+            if let Some(change) = self.settings.settle(receipt)
+                && matches!(change.change, TrackSettingsChange::Speed(_))
+                && matches!(receipt.outcome(), Outcome::Applied { .. })
+                && self.jump_without_speed(seq)
+            {
+                self.settings
+                    .apply(TrackSettingsChange::Speed(speed))
+                    .expect("invariant: confirmed speed passed track validation");
+            }
+        }
         if !accepting || matches!(receipt.outcome(), Outcome::Rejected(_)) {
             self.reject_scratch_exit(seq);
         }

@@ -613,10 +613,11 @@ impl PlayerImpl {
         pending.sort_by_key(|&(seq, when, _)| (when, seq));
         let mut settings = *self.settings.config();
         for (seq, _, change) in pending {
-            if operations
-                .iter()
-                .any(|operation| operation.seq == seq && operation.is_projected(&current))
-            {
+            if operations.iter().any(|operation| {
+                operation.seq == seq
+                    && !matches!(operation.command, LaneCommand::Jump { .. })
+                    && operation.is_projected(&current)
+            }) {
                 settings.apply_change(change);
             }
         }

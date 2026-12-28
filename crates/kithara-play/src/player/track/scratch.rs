@@ -22,6 +22,7 @@ pub(super) struct ScratchLane {
     segment: SegmentId,
     state: ScratchSnapshot,
     grouped_retirement: bool,
+    start: Option<SessionFrame>,
     jumps: Vec<(Seq, SessionFrame)>,
 }
 
@@ -34,6 +35,7 @@ impl Drop for ScratchLane {
 impl ScratchLane {
     fn retire(&mut self, segment: SegmentId) {
         self.grouped_retirement = false;
+        self.start = None;
         self.jumps.clear();
         self.epoch.cancel();
         self.epoch = self.parent.child();
@@ -96,6 +98,7 @@ impl PlayerImpl {
             segment: self.segment.id,
             state: ScratchSnapshot::default(),
             grouped_retirement: false,
+            start: None,
             jumps: Vec::new(),
         });
         inbox
@@ -103,7 +106,7 @@ impl PlayerImpl {
 
     /// Consume executor receipts and report the last confirmed handoff.
     pub fn scratch_snapshot(&mut self) -> ScratchSnapshot {
-        self.settle_scratch();
+        self.settle_lane();
         self.scratch
             .as_ref()
             .map_or_else(ScratchSnapshot::default, |lane| lane.state)
@@ -119,11 +122,8 @@ impl PlayerImpl {
         };
         let mut later_speed = false;
         self.segment.speed = speed;
-        self.lane_commands.retain(|operation| {
-            if !operation.applied {
-                return true;
-            }
-            match operation.command {
+        self.lane_commands
+            .retain(|operation| match operation.command {
                 LaneCommand::SetSpeed(_) if operation.segment == segment => {
                     let start = lane
                         .jumps
@@ -134,14 +134,13 @@ impl PlayerImpl {
                             let frame = operation.frame_for(segment)?;
                             self.mark?.session_at(LaneFrame { segment, frame })
                         });
-                    let keep = start.is_some_and(|start| start >= at);
-                    later_speed |= keep;
+                    let keep = start.map_or(!operation.applied, |start| start >= at);
+                    later_speed |= keep && operation.applied;
                     keep
                 }
-                LaneCommand::Segment { id, .. } => id != segment,
+                LaneCommand::Segment { id, .. } => !operation.applied || id != segment,
                 _ => true,
-            }
-        });
+            });
         if !later_speed {
             self.settings
                 .apply(TrackSettingsChange::Speed(speed))
@@ -150,7 +149,10 @@ impl PlayerImpl {
     }
 
     pub(super) fn schedule_scratch_exit(&mut self, seq: Seq, at: SessionFrame) {
-        if let Some(lane) = self.scratch.as_mut().filter(|lane| lane.engaged()) {
+        if let Some(lane) = &mut self.scratch
+            && lane.engaged()
+            && lane.start.is_some_and(|start| start <= at)
+        {
             lane.jumps.push((seq, at));
         }
     }
@@ -236,7 +238,7 @@ impl PlayerImpl {
         if lane.epoch.is_cancelled() {
             return Err(ScratchRefusal::Retired.into());
         }
-        let exits = if lane.engaged() {
+        let exits = if lane.engaged() && lane.start.is_some_and(|start| start <= at) {
             if lane.jumps.iter().any(|&(_, landing)| at >= landing) {
                 return Err(PlayError::NotReady);
             }
@@ -260,6 +262,7 @@ impl PlayerImpl {
             SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
         })?;
         if let Some(exits) = exits {
+            lane.start = Some(at);
             lane.jumps = exits;
         }
         lane.state.pending += 1;

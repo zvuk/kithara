@@ -260,7 +260,16 @@ fn relocation_retires_only_on_confirmed_landing(#[case] align: bool, #[case] app
 }
 
 #[kithara::test]
-fn late_warp_receipt_preserves_the_later_align_speed_on_seek() {
+#[case::align_after_warp(60, true, false, 1.5)]
+#[case::align_before_warp(80, false, false, 1.25)]
+#[case::warp_before_align(60, false, false, 1.5)]
+#[case::late_align(80, false, true, 1.25)]
+fn seek_inherits_the_last_speed_by_frame(
+    #[case] warp_at: i64,
+    #[case] drain_align: bool,
+    #[case] drain_warp: bool,
+    #[case] expected: f32,
+) {
     let (mut player, mut lane) = playing_prepared(Position::ZERO);
     player.geometry.declick = FrameCount::new(32);
     let mut rig = rig();
@@ -272,10 +281,10 @@ fn late_warp_receipt_preserves_the_later_align_speed_on_seek() {
             speed: 1.25,
             zero: ZeroSpeedBehavior::Silence,
         },
-        60,
+        warp_at,
     );
     inbox.drain();
-    let warp = inbox.next_due(frame(60), 1).expect("Warp");
+    let warp = inbox.next_due(frame(warp_at), 1).expect("Warp");
     command_at_zero(
         &mut player,
         &mut rig,
@@ -290,13 +299,21 @@ fn late_warp_receipt_preserves_the_later_align_speed_on_seek() {
         segment: player.segment.id,
         frame: 68,
     };
-    lane.next_due(start, 1)
-        .expect("Align")
-        .apply(lane_applied(None, None));
+    let align = lane.next_due(start, 1).expect("Align");
+    if drain_warp {
+        warp.apply(80.25);
+        player.settle_lane();
+        assert_eq!(player.projected_settings().speed(), expected);
+        align.apply(lane_applied(None, None));
+    } else {
+        align.apply(lane_applied(None, None));
+        if drain_align {
+            player.settle_lane();
+        }
+        warp.apply(80.25);
+    }
     player.settle_lane();
-    warp.apply(80.25);
-    player.settle_lane();
-    assert_eq!(player.projected_settings().speed(), 1.5);
+    assert_eq!(player.projected_settings().speed(), expected);
     player.advance_scratch(frame(100));
     command_at_zero(
         &mut player,
@@ -307,7 +324,7 @@ fn late_warp_receipt_preserves_the_later_align_speed_on_seek() {
     );
     assert!(matches!(
         lane_commands(&mut lane).as_slice(),
-        [LaneCommand::Segment { speed: SpeedCurve::Constant(speed), .. }] if *speed == 1.5
+        [LaneCommand::Segment { speed: SpeedCurve::Constant(speed), .. }] if *speed == expected
     ));
 }
 
@@ -352,12 +369,22 @@ fn scratch_ends_at_the_first_effective_landing(#[case] second: i64, #[case] exit
 }
 
 #[kithara::test]
-#[case::before_landing(80, true)]
-#[case::after_landing(120, false)]
-fn gesture_observes_an_already_confirmed_jump(#[case] start: i64, #[case] cancelled: bool) {
+#[case::confirmed_before_landing(80, true, true)]
+#[case::confirmed_after_landing(120, true, false)]
+#[case::queued_before_landing(80, false, true)]
+#[case::queued_after_landing(120, false, false)]
+fn jump_only_retires_gestures_that_start_by_landing(
+    #[case] start: i64,
+    #[case] jump_first: bool,
+    #[case] cancelled: bool,
+) {
     let (mut player, mut lane) = playing_prepared(Position::ZERO);
     player.geometry.declick = FrameCount::new(32);
     let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    if !jump_first {
+        send_scratch(&mut player, &mut rig, platter(-1.0), start);
+    }
     command_at_zero(
         &mut player,
         &mut rig,
@@ -375,8 +402,11 @@ fn gesture_observes_an_already_confirmed_jump(#[case] start: i64, #[case] cancel
         .expect("jump")
         .apply(lane_applied(None, None));
     player.settle_lane();
-    let mut inbox = player.bind_scratch(&CancelToken::never());
-    send_scratch(&mut player, &mut rig, platter(-1.0), start);
+    if jump_first {
+        send_scratch(&mut player, &mut rig, platter(-1.0), start);
+    } else if start > 100 {
+        player.advance_scratch(frame(100));
+    }
     inbox.drain();
     let due = inbox.next_due(frame(start), 1).expect("platter");
     let token = due.commands().first().expect("request").cancel.clone();
