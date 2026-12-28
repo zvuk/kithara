@@ -2,6 +2,15 @@ use std::ops::Range;
 
 use num_traits::AsPrimitive as _;
 
+mod consts {
+    pub(super) const MAX_TONE_FACTOR: f64 = 2.0;
+    pub(super) const MIN_PERIOD: usize = 2;
+    pub(super) const PAIR_CENTER_OFFSET: f64 = 2.0;
+    pub(super) const PAIR_ORDER: usize = 4;
+    pub(super) const SECOND_ORDER: usize = 2;
+    pub(super) const TREND_FRAMES: usize = 6;
+}
+
 /// Sliding sums of squares. Each difference uses samples from one flank only.
 #[derive(Default)]
 pub(super) struct Envelope {
@@ -19,11 +28,12 @@ impl Envelope {
             if i + 1 < self.frames.end {
                 self.slope -= (pcm[i + 1] - pcm[i]).powi(2);
             }
-            if i + 2 < self.frames.end {
-                self.curvature -= (pcm[i + 2] - 2.0 * pcm[i + 1] + pcm[i]).powi(2);
+            let tail = &pcm[i..self.frames.end];
+            if let Some([a, b, c]) = tail.first_chunk::<3>() {
+                self.curvature -= (c - 2.0 * b + a).powi(2);
             }
-            if i + 5 < self.frames.end {
-                self.trend.update(&pcm[i..i + 6], -1.0);
+            if let Some(samples) = tail.first_chunk() {
+                self.trend.update(samples, -1.0);
             }
         }
         for i in next.start.max(self.frames.end)..next.end {
@@ -31,11 +41,12 @@ impl Envelope {
             if i > next.start {
                 self.slope += (pcm[i] - pcm[i - 1]).powi(2);
             }
-            if i > next.start + 1 {
-                self.curvature += (pcm[i] - 2.0 * pcm[i - 1] + pcm[i - 2]).powi(2);
+            let head = &pcm[next.start..=i];
+            if let Some([a, b, c]) = head.last_chunk::<3>() {
+                self.curvature += (c - 2.0 * b + a).powi(2);
             }
-            if i > next.start + 4 {
-                self.trend.update(&pcm[i - 5..=i], 1.0);
+            if let Some(samples) = head.last_chunk() {
+                self.trend.update(samples, 1.0);
             }
         }
         self.frames = next;
@@ -50,7 +61,10 @@ impl Envelope {
     }
 
     pub(super) fn curvature_rms(&self) -> f64 {
-        root_mean(self.curvature, self.frames.len().saturating_sub(2))
+        root_mean(
+            self.curvature,
+            self.frames.len().saturating_sub(consts::SECOND_ORDER),
+        )
     }
 
     pub(super) fn prediction(&self, pcm: &[f64]) -> Prediction {
@@ -75,10 +89,11 @@ struct Trend {
 }
 
 impl Trend {
-    fn update(&mut self, pcm: &[f64], weight: f64) {
-        let middle = pcm[3] - pcm[2];
-        let outer = (pcm[2] - pcm[1]) + (pcm[4] - pcm[3]);
-        let far = (pcm[1] - pcm[0]) + (pcm[5] - pcm[4]);
+    fn update(&mut self, pcm: &[f64; consts::TREND_FRAMES], weight: f64) {
+        let [left, left_mid, left_inner, right_inner, right_mid, right] = *pcm;
+        let middle = right_inner - left_inner;
+        let outer = (left_inner - left_mid) + (right_mid - right_inner);
+        let far = (left_mid - left) + (right - right_mid);
         self.power += weight * middle * middle;
         self.cross += weight * middle * outer;
         self.outer += weight * outer * outer;
@@ -88,7 +103,7 @@ impl Trend {
     }
 
     fn prediction(&self, pcm: &[f64]) -> Prediction {
-        let count = pcm.len().saturating_sub(5);
+        let count = pcm.len().saturating_sub(consts::TREND_FRAMES - 1);
         if count == 0 || self.power <= 0.0 {
             return Prediction {
                 model: Model::Constant,
@@ -99,7 +114,7 @@ impl Trend {
         let residual = self.outer - ratio * self.cross;
         if residual <= f64::from(f32::EPSILON) * self.power {
             return Prediction {
-                model: Model::Tone(ratio.clamp(-2.0, 2.0)),
+                model: Model::Tone(ratio.clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR)),
                 noise: root_mean(residual, count),
             };
         }
@@ -110,12 +125,14 @@ impl Trend {
             };
         }
         let sum = (self.far_outer - ratio * self.far_center) / residual;
-        let product = sum * ratio - self.far_center / self.power - 2.0;
+        let product = sum * ratio - self.far_center / self.power - consts::PAIR_CENTER_OFFSET;
         let separation = (sum * sum - 4.0 * product).max(0.0).sqrt();
-        let high = ((sum + separation) * 0.5).clamp(-2.0, 2.0);
-        let low = ((sum - separation) * 0.5).clamp(-2.0, 2.0);
+        let high =
+            ((sum + separation) * 0.5).clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR);
+        let low =
+            ((sum - separation) * 0.5).clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR);
         let outer = high + low;
-        let center = -2.0 - high * low;
+        let center = -consts::PAIR_CENTER_OFFSET - high * low;
         let error = self.far_power
             + center * (center * self.power - 2.0 * self.far_center)
             + outer * (outer * self.outer + 2.0 * (center * self.cross - self.far_outer));
@@ -128,7 +145,7 @@ impl Trend {
 
 /// A measured period needs at least two cycles that agree to PCM precision.
 fn repeated_period(pcm: &[f64]) -> Option<usize> {
-    (2..=pcm.len() / 2).find(|&lag| {
+    (consts::MIN_PERIOD..=pcm.len() / 2).find(|&lag| {
         pcm.iter()
             .zip(&pcm[lag..])
             .all(|(a, b)| (a - b).abs() <= f64::from(f32::EPSILON))
@@ -151,7 +168,7 @@ pub(super) struct Prediction {
 impl Prediction {
     pub(super) fn fit(pcm: &[f64]) -> Self {
         let mut trend = Trend::default();
-        for samples in pcm.windows(6) {
+        for samples in pcm.array_windows() {
             trend.update(samples, 1.0);
         }
         trend.prediction(pcm)
@@ -161,8 +178,11 @@ impl Prediction {
         match self.model {
             Model::Constant => 0.0,
             Model::Cycle(period) => lag(period),
-            Model::Tone(factor) => factor * lag(1) - lag(2),
-            Model::Pair { outer, center } => outer * (lag(3) + lag(1)) + center * lag(2) - lag(4),
+            Model::Tone(factor) => factor * lag(1) - lag(consts::SECOND_ORDER),
+            Model::Pair { outer, center } => {
+                let mid = consts::PAIR_ORDER / 2;
+                outer * (lag(mid + 1) + lag(mid - 1)) + center * lag(mid) - lag(consts::PAIR_ORDER)
+            }
         }
     }
 
@@ -189,8 +209,13 @@ impl Prediction {
         let mut pairs = [-second, -first, first, second];
         (0..frames)
             .map(|_| {
-                let value = pairs[2];
-                pairs = [pairs[1], pairs[2], pairs[3], self.slope(|i| pairs[4 - i])];
+                let [_, previous, value, next] = pairs;
+                pairs = [
+                    previous,
+                    value,
+                    next,
+                    self.slope(|i| pairs[pairs.len() - i]),
+                ];
                 value
             })
             .sum()

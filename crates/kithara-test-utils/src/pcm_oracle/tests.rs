@@ -102,9 +102,7 @@ fn two_tones_cannot_mask_an_impulse_or_dc_edge() {
 #[kithara::test]
 fn whole_cycles_preserve_the_measured_dc_shift() {
     let pcm: Vec<f32> = (0..2 * SEAM)
-        .map(|frame| {
-            (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_()
-        })
+        .map(|frame| (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_())
         .collect();
     check_carrier(&pcm);
 }
@@ -188,6 +186,17 @@ fn curvature_localizes_a_small_impulse_relative_to_its_flanks() {
 }
 
 #[kithara::test]
+fn final_frame_needs_no_lookahead_to_report_a_step() {
+    let pcm = [0.0, 0.125, -0.5];
+    ContinuityOracle::check(STRICT, &pcm[..1], 1, RATE).assert_clean("single frame");
+    ContinuityOracle::check(STRICT, &pcm[..2], 1, RATE).assert_clean("step at floor");
+    let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
+    let step = matching(&report, ContinuityArtifactKind::StepClick, 2, 0);
+    assert_eq!(report.artifacts.len(), 1);
+    assert!((step.magnitude - 0.75).abs() < f64::EPSILON);
+}
+
+#[kithara::test]
 fn dc_step_starts_at_the_first_shifted_sample() {
     let mut pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (0.5 * tone(frame, 500.0, RATE)).as_())
@@ -211,6 +220,33 @@ fn dc_means_need_each_complete_configured_window() {
     config.dc_window_ms = 5;
     let report = ContinuityOracle::check(config, &pcm, 1, RATE);
     matching(&report, ContinuityArtifactKind::DcJump, 240, 0);
+}
+
+#[kithara::test]
+fn fractional_dc_windows_round_up_on_both_sides() {
+    let mut config = OracleConfig::from(STRICT);
+    config.dc_window_ms = 5;
+    let mut pcm = [0.25; 442];
+    pcm[221..].fill(0.5);
+    for clipped in [&pcm[1..], &pcm[..441]] {
+        ContinuityOracle::check(config, clipped, 1, 44_100).assert_clean("short DC flank");
+    }
+    let report = ContinuityOracle::check(config, &pcm, 1, 44_100);
+    let jump = matching(&report, ContinuityArtifactKind::DcJump, 221, 0);
+    assert_eq!(report.artifacts.len(), 1);
+    assert!((jump.magnitude - 0.25).abs() < f64::EPSILON);
+    assert!((jump.rms_before - 0.25).abs() < f64::EPSILON);
+    assert!((jump.rms_after - 0.5).abs() < f64::EPSILON);
+}
+
+#[kithara::test]
+fn dc_shift_must_exceed_the_threshold() {
+    let mut pcm = [0.25; 960];
+    pcm[480..].fill(0.375);
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("exact DC threshold");
+    pcm[480..].fill(0.375_f32.next_up());
+    let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
+    matching(&report, ContinuityArtifactKind::DcJump, 480, 0);
 }
 
 fn audio_with_gap(rate: u32, length: usize) -> Vec<f32> {
@@ -273,8 +309,49 @@ fn two_ms_dropout_in_one_channel_uses_strict_silence_amplitude() {
 }
 
 #[kithara::test]
+fn one_sample_at_the_silence_limit_splits_two_short_runs() {
+    let mut pcm = vec![0.03125; 2 * CONTEXT + 95];
+    pcm[CONTEXT..CONTEXT + 95].fill(-0.5e-7);
+    for limit in [-1e-7, 1e-7] {
+        pcm[CONTEXT + 47] = limit;
+        ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("two 47-frame runs");
+    }
+    pcm[CONTEXT + 47] = 0.0;
+    let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
+    let gap = matching(&report, ContinuityArtifactKind::DigitalDropout, CONTEXT, 0);
+    assert_eq!(report.artifacts.len(), 1);
+    assert!((gap.magnitude - f64::from(0.5e-7_f32)).abs() < f64::EPSILON);
+    assert!((gap.duration_ms - 95.0 / 48.0).abs() < 1e-9);
+}
+
+#[kithara::test]
+fn report_orders_simultaneous_and_staggered_dropouts_by_frame_then_channel() {
+    let mut pcm = vec![0.03125; 3 * (2 * CONTEXT + 144)];
+    for (channel, start) in [(0, CONTEXT + 72), (1, CONTEXT + 72), (2, CONTEXT)] {
+        for frame in pcm.chunks_exact_mut(3).skip(start).take(72) {
+            frame[channel] = 0.0;
+        }
+    }
+    let report = ContinuityOracle::check(STREAMING, &pcm, 3, RATE);
+    let hits: Vec<_> = report
+        .artifacts
+        .iter()
+        .map(|hit| (hit.frame, hit.channel, hit.kind))
+        .collect();
+    let gap = ContinuityArtifactKind::DigitalDropout;
+    assert_eq!(
+        hits,
+        [
+            (CONTEXT, 2, gap),
+            (CONTEXT + 72, 0, gap),
+            (CONTEXT + 72, 1, gap)
+        ]
+    );
+}
+
+#[kithara::test]
 fn dropout_needs_two_complete_active_windows() {
-    let mut pcm = vec![0.02; 2 * CONTEXT + 48];
+    let mut pcm = vec![0.017_782_8; 2 * CONTEXT + 48];
     pcm[CONTEXT..CONTEXT + 48].fill(0.0);
     let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
     matching(&report, ContinuityArtifactKind::DigitalDropout, CONTEXT, 0);
@@ -288,7 +365,7 @@ fn dropout_needs_two_complete_active_windows() {
     }
     for start in [0, CONTEXT + 48] {
         let mut quiet = pcm.clone();
-        quiet[start..start + CONTEXT].fill(0.017);
+        quiet[start..start + CONTEXT].fill(0.017_782_79);
         ContinuityOracle::check(STRICT, &quiet, 1, RATE).assert_clean("one quiet flank");
     }
 }
@@ -338,6 +415,48 @@ fn bass_sweep_and_percussion_are_continuous(#[case] rate: u32) {
     for (label, pcm) in [("bass", bass), ("sweep", sweep), ("percussion", hit)] {
         ContinuityOracle::check(STRICT, &pcm, 1, rate).assert_clean(label);
     }
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "empty PCM capture")]
+fn empty_capture_cannot_pass_as_clean() {
+    ContinuityOracle::check(STRICT, &[], 1, RATE).assert_clean("empty");
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "invalid PCM format")]
+fn zero_channels_are_rejected_before_frame_alignment() {
+    ContinuityOracle::check(STRICT, &[0.0], 0, RATE).assert_clean("zero channels");
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "invalid PCM format")]
+fn zero_sample_rate_cannot_disable_time_windows() {
+    ContinuityOracle::check(STRICT, &[0.0], 1, 0).assert_clean("zero rate");
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "empty DC window")]
+fn zero_dc_window_is_invalid() {
+    let mut config = OracleConfig::from(STRICT);
+    config.dc_window_ms = 0;
+    ContinuityOracle::check(config, &[0.0], 1, RATE).assert_clean("zero DC window");
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "invalid step bound")]
+fn infinite_step_floor_cannot_hide_clicks() {
+    let mut config = OracleConfig::from(STRICT);
+    config.step_floor = f64::INFINITY;
+    ContinuityOracle::check(config, &[0.0, 0.5], 1, RATE).assert_clean("infinite floor");
+}
+
+#[kithara::test(native)]
+#[should_panic(expected = "invalid step bound")]
+fn zero_envelope_ratio_is_invalid() {
+    let mut config = OracleConfig::from(STRICT);
+    config.envelope_ratio = 0.0;
+    ContinuityOracle::check(config, &[0.0], 1, RATE).assert_clean("zero ratio");
 }
 
 #[kithara::test(native)]

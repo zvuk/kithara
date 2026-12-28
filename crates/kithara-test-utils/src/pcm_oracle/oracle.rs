@@ -5,13 +5,23 @@ use super::{
     envelope::{Envelope, Prediction},
 };
 
-/// Linear RMS at -35 dBFS.
-const ACTIVE_RMS: f64 = 0.017_782_794_100_389_23;
-const DC_THRESHOLD: f64 = 0.125;
-/// Compare each difference to its own RMS to admit continuous high frequencies.
-const DIFFERENCE_RATIO: f64 = 3.0;
-const MAX_CLICK_FRAMES: usize = 5;
-const SILENCE: f64 = 1e-7;
+mod consts {
+    /// Linear RMS at -35 dBFS.
+    pub(super) const ACTIVE_RMS: f64 = 0.017_782_794_100_389_23;
+    pub(super) const CONTEXT_US: u32 = 30_000;
+    pub(super) const DC_THRESHOLD: f64 = 0.125;
+    pub(super) const DEFAULT_DC_WINDOW_MS: u8 = 10;
+    pub(super) const DEFAULT_ENVELOPE_RATIO: f64 = 0.9;
+    pub(super) const DEFAULT_STEP_FLOOR: f64 = 0.125;
+    /// Compare each difference to its own RMS to admit continuous high frequencies.
+    pub(super) const DIFFERENCE_RATIO: f64 = 3.0;
+    pub(super) const MAX_CLICK_FRAMES: usize = 5;
+    pub(super) const MICROS_PER_MS: u32 = 1_000;
+    pub(super) const MICROS_PER_SECOND: u64 = 1_000_000;
+    pub(super) const MS_PER_SECOND: f64 = 1_000.0;
+    pub(super) const SILENCE: f64 = 1e-7;
+    pub(super) const STREAMING_GAP_US: u32 = 1_500;
+}
 
 /// Minimum duration of digital silence in active audio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,15 +49,16 @@ pub struct OracleConfig {
 impl From<OracleProfile> for OracleConfig {
     fn from(profile: OracleProfile) -> Self {
         Self {
-            dc_window_ms: 10,
-            envelope_ratio: 0.9,
+            dc_window_ms: consts::DEFAULT_DC_WINDOW_MS,
+            envelope_ratio: consts::DEFAULT_ENVELOPE_RATIO,
             profile,
-            step_floor: 0.125,
+            step_floor: consts::DEFAULT_STEP_FLOOR,
         }
     }
 }
 
 /// Offline continuity checks for interleaved PCM.
+#[non_exhaustive]
 pub struct ContinuityOracle {
     config: OracleConfig,
     context: usize,
@@ -104,26 +115,26 @@ impl ContinuityOracle {
         }
         let frames = |micros: u32| -> usize {
             (u64::from(sample_rate) * u64::from(micros))
-                .div_ceil(1_000_000)
+                .div_ceil(consts::MICROS_PER_SECOND)
                 .as_()
         };
         let min_gap = match config.profile {
-            OracleProfile::StrictUnit => frames(1_000),
-            OracleProfile::StreamingRealworld => frames(1_500),
+            OracleProfile::StrictUnit => frames(consts::MICROS_PER_MS),
+            OracleProfile::StreamingRealworld => frames(consts::STREAMING_GAP_US),
         };
         Self {
             config,
-            context: frames(30_000),
-            dc_window: frames(u32::from(config.dc_window_ms) * 1_000),
+            context: frames(consts::CONTEXT_US),
+            dc_window: frames(u32::from(config.dc_window_ms) * consts::MICROS_PER_MS),
             min_gap,
             sample_rate,
-            step_window: frames(1_000),
+            step_window: frames(consts::MICROS_PER_MS),
         }
     }
 
     fn duration_ms(&self, frames: usize) -> f64 {
         let count: f64 = frames.as_();
-        count * 1_000.0 / f64::from(self.sample_rate)
+        count * consts::MS_PER_SECOND / f64::from(self.sample_rate)
     }
 
     fn edges(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
@@ -132,33 +143,34 @@ impl ContinuityOracle {
         let mut last_click = None;
         for frame in 1..pcm.len() {
             let end = frame - 1;
-            let start = (frame + MAX_CLICK_FRAMES + 1).min(pcm.len());
+            let start = (frame + consts::MAX_CLICK_FRAMES + 1).min(pcm.len());
             before.slide(pcm, end.saturating_sub(self.step_window)..end);
             after.slide(pcm, start..(start + self.step_window).min(pcm.len()));
 
             let delta = pcm[frame] - pcm[frame - 1];
             let first = delta.abs();
-            let second = if frame >= 2 {
-                (delta - (pcm[frame - 1] - pcm[frame - 2])).abs()
-            } else {
-                0.0
-            };
+            let second = pcm[..frame]
+                .last_chunk::<2>()
+                .map_or(0.0, |[a, b]| (delta - (b - a)).abs());
             let past = before.prediction(pcm);
             let forward = delta - past.slope(preceding(&pcm[..frame]));
-            if first.max(second).max(forward.abs()) <= self.config.step_floor.min(DC_THRESHOLD) {
+            if first.max(second).max(forward.abs())
+                <= self.config.step_floor.min(consts::DC_THRESHOLD)
+            {
                 continue;
             }
             let rms_before = before.rms();
             let rms_after = after.rms();
             let level = rms_before.max(rms_after);
-            let slope = DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
-            let curvature = DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
+            let slope = consts::DIFFERENCE_RATIO * before.slope_rms().max(after.slope_rms());
+            let curvature =
+                consts::DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
             let bound = self
                 .config
                 .step_floor
                 .max(level * self.config.envelope_ratio);
             let future = after.prediction(pcm);
-            let noise = DIFFERENCE_RATIO * past.noise.max(future.noise);
+            let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
             let pulse = if forward.abs() > bound.max(noise) {
                 pulse_height(&pcm[frame..], forward, &future)
             } else {
@@ -187,7 +199,7 @@ impl ContinuityOracle {
                 }
                 last_click = Some(frame);
             }
-            if forward.abs() > DC_THRESHOLD.max(noise)
+            if forward.abs() > consts::DC_THRESHOLD.max(noise)
                 && let Some(jump) = self.dc_jump(pcm, channel, frame, delta)
             {
                 artifacts.push(jump);
@@ -209,7 +221,7 @@ impl ContinuityOracle {
         let left = preceding(before);
         let right = following(after);
         let edge = common_shift(delta - past.slope(&left), delta - future.slope(&right));
-        if edge.abs() <= DC_THRESHOLD {
+        if edge.abs() <= consts::DC_THRESHOLD {
             return None;
         }
         let difference = after.iter().sum::<f64>() - before.iter().sum::<f64>();
@@ -222,7 +234,7 @@ impl ContinuityOracle {
                 difference - future.ac_sum(right, self.dc_window),
             ) / count
         };
-        if shift.abs() <= DC_THRESHOLD || shift.signum() != edge.signum() {
+        if shift.abs() <= consts::DC_THRESHOLD || shift.signum() != edge.signum() {
             return None;
         }
         Some(ContinuityArtifact {
@@ -239,13 +251,13 @@ impl ContinuityOracle {
     fn dropouts(&self, pcm: &[f64], channel: usize, artifacts: &mut Vec<ContinuityArtifact>) {
         let mut frame = 0;
         while frame < pcm.len() {
-            if pcm[frame].abs() >= SILENCE {
+            if pcm[frame].abs() >= consts::SILENCE {
                 frame += 1;
                 continue;
             }
             let start = frame;
             let mut peak = 0.0_f64;
-            while frame < pcm.len() && pcm[frame].abs() < SILENCE {
+            while frame < pcm.len() && pcm[frame].abs() < consts::SILENCE {
                 peak = peak.max(pcm[frame].abs());
                 frame += 1;
             }
@@ -255,7 +267,7 @@ impl ContinuityOracle {
             }
             let rms_before = rms(&pcm[start - self.context..start]);
             let rms_after = rms(&pcm[frame..frame + self.context]);
-            if rms_before > ACTIVE_RMS && rms_after > ACTIVE_RMS {
+            if rms_before > consts::ACTIVE_RMS && rms_after > consts::ACTIVE_RMS {
                 artifacts.push(ContinuityArtifact {
                     channel,
                     duration_ms: self.duration_ms(length),
@@ -273,7 +285,7 @@ impl ContinuityOracle {
 /// Aligned flanks cancel the AC signal in the measured means. A short pulse can affect one flank.
 fn same_phase(before: &[f64], after: &[f64]) -> bool {
     let middle = before.len() / 2;
-    if middle <= MAX_CLICK_FRAMES {
+    if middle <= consts::MAX_CLICK_FRAMES {
         return false;
     }
     let offset = after[middle] - before[middle];
@@ -281,9 +293,9 @@ fn same_phase(before: &[f64], after: &[f64]) -> bool {
         .iter()
         .zip(after)
         .filter(|&(a, b)| (b - a - offset).abs() > 2.0 * f64::from(f32::EPSILON))
-        .take(MAX_CLICK_FRAMES + 1)
+        .take(consts::MAX_CLICK_FRAMES + 1)
         .count()
-        <= MAX_CLICK_FRAMES
+        <= consts::MAX_CLICK_FRAMES
 }
 
 fn preceding(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
@@ -295,7 +307,7 @@ fn following(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
 }
 
 fn pulse_height(pcm: &[f64], forward: f64, future: &Prediction) -> f64 {
-    (1..=MAX_CLICK_FRAMES.min(pcm.len() - 1))
+    (1..=consts::MAX_CLICK_FRAMES.min(pcm.len() - 1))
         .map(|width| {
             let expected = future.slope(following(&pcm[width..]));
             common_shift(forward, pcm[width - 1] - pcm[width] + expected).abs()
