@@ -767,10 +767,11 @@ where
     fn popover(
         &mut self,
         popover: Popover<'_>,
-        anchor: Self::Output,
+        mut anchor: Self::Output,
         content: &mut dyn FnMut(&mut Self) -> Self::Output,
     ) -> Self::Output {
         let content = content(self);
+        anchor.host_engine(Rc::clone(&self.map_event), self.skin);
         let size = popover.size().map_or_else(|| anchor.declared(), declared);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, size, vec![anchor], false, None, None);

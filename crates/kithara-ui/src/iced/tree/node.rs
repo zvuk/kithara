@@ -122,7 +122,16 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             size,
             self.skin,
         );
-        apply_size(Rendered::leading(element), group.size())
+        let surface = if group.surface().is_some() {
+            let bounds = Space::new().width(Length::Fill).height(Length::Fill);
+            Stack::from_vec(vec![element, bounds.into()])
+                .width(size.0)
+                .height(size.1)
+                .into()
+        } else {
+            element
+        };
+        apply_size(Rendered::leading(surface), group.size())
     }
 
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {

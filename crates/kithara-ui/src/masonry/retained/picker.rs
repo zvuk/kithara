@@ -333,7 +333,7 @@ impl HostedEngine {
             self.pointer.set(point);
         }
         let targets = self.targets(&engine, point);
-        engine.reconcile(descriptors(self.standing()));
+        engine.reconcile(descriptors(self.mounted()));
         for target in &targets {
             engine.set_scroll_viewport(target.path, target.hit.area());
         }
@@ -386,19 +386,29 @@ impl HostedEngine {
         let open = self.has_open_picker();
         self.engine
             .borrow_mut()
-            .reconcile(descriptors(self.standing().filter(|_| shown)));
+            .reconcile(descriptors(self.mounted().filter(|_| shown)));
         if self.has_open_picker() != open {
             self.menu_changed.set(true);
         }
     }
 
-    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
+    fn mounted(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets
             .iter()
-            .filter(|target| {
-                target.within.shown() && target.item.stood.area.get() != MasonryRect::ZERO
-            })
+            .filter(|target| target.within.shown())
             .map(|target| &target.item)
+            .filter(|target| {
+                target.stood.area.get() != MasonryRect::ZERO
+                    || matches!(
+                        target.plan,
+                        HostedControlPlan::Table(_) | HostedControlPlan::Tree(_)
+                    )
+            })
+    }
+
+    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
+        self.mounted()
+            .filter(|target| target.stood.area.get() != MasonryRect::ZERO)
     }
 
     /// The layer to repaint, once, because the menu it draws has changed or
@@ -496,7 +506,7 @@ impl EngineProjection {
         if let Some(host) = self.host.upgrade() {
             host.engine
                 .borrow_mut()
-                .reconcile(descriptors(host.standing()));
+                .reconcile(descriptors(host.mounted()));
         }
     }
 }

@@ -229,6 +229,15 @@ pub(crate) struct PopoverRegistration {
 }
 
 impl PopoverRegistration {
+    pub(crate) fn owns_press(&self, root: &RenderRoot, point: Point, anchor: MasonryRect) -> bool {
+        self.state.surface().contains(point)
+            && (!anchor.contains(point)
+                || root
+                    .get_widget(self.layer)
+                    .and_then(|layer| layer.find_widget_under_pointer(point))
+                    .is_some_and(|hit| hit.id() != self.layer))
+    }
+
     /// Whether `node` stands in this surface.
     pub(crate) fn holds(&self, root: &RenderRoot, node: WidgetId) -> bool {
         root.get_widget(self.layer)

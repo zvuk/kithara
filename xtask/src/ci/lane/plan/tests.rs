@@ -149,6 +149,30 @@ fn equivalent_review_events_resolve_one_normalized_contract() {
 }
 
 #[test]
+fn android_and_ffi_changes_require_the_android_build_in_review() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    let policy = policy(&catalog, &request);
+    for (path, expected) in [
+        ("android/settings.gradle.kts", true),
+        ("crates/kithara-ffi/src/lib.rs", true),
+        ("crates/kithara-audio/src/lib.rs", false),
+    ] {
+        request.changed_paths = Some(vec![path.to_owned()]);
+        let plan = resolve(&catalog, &ext.ci, request.clone(), &policy).unwrap();
+        let gitlab =
+            super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+                .unwrap();
+        assert_eq!(
+            gitlab["admission"][".gitlab/ci/android.yml::android:build"], expected,
+            "{path}"
+        );
+        assert_eq!(gitlab["variables"]["KITHARA_ADMIT_APPLE_LINT"], "1");
+    }
+}
+
+#[test]
 fn placement_and_pool_changes_do_not_rewrite_logical_contracts() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
