@@ -1,6 +1,5 @@
 use std::{
     f64::consts::PI,
-    fmt,
     marker::PhantomData,
     mem,
     num::{NonZeroU32, NonZeroUsize},
@@ -113,16 +112,6 @@ pub struct TypedLimiter<T: StatefulSample> {
     quiet: usize,
     parameters: [FxParamDescriptor; 1],
     sample: PhantomData<fn() -> T>,
-}
-
-impl<T: StatefulSample> fmt::Debug for TypedLimiter<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TypedLimiter")
-            .field("latency", &self.latency)
-            .field("channels", &self.channels)
-            .field("envelope", &self.envelope)
-            .finish_non_exhaustive()
-    }
 }
 
 impl<T: StatefulSample> TypedLimiter<T>

@@ -63,6 +63,24 @@ fn bits(wet: &[f64]) -> Vec<u64> {
 fn i64_in(code: i64) -> i128 {
     i64::input(Sample::<i64>::new(code).unwrap()).unwrap()
 }
+fn sat_max() -> SaturatorConfig {
+    SaturatorConfig::builder().drive(Drive::MAX).build()
+}
+fn lim_cfg(ceiling: f32, ms: f32) -> LimiterConfig {
+    LimiterConfig::builder()
+        .ceiling(Ceiling::try_from(ceiling).unwrap())
+        .lookahead_ms(LookaheadMs::try_from(ms).unwrap())
+        .build()
+}
+fn spec_cfg(len: usize, delay: f64) -> SpectralDelayConfig {
+    let longest = Longest::checked(delay).unwrap();
+    SpectralDelayConfig::builder()
+        .fft_len(FftLen::new(len).unwrap())
+        .max_delay(longest)
+        .longest(longest)
+        .build()
+        .unwrap()
+}
 
 fn exercise<T>(pos: T::Raw, neg: T::Raw)
 where
@@ -80,11 +98,8 @@ where
 {
     let samples = [pos, neg].map(|raw| T::input(Sample::<T>::new(raw).unwrap()).unwrap());
     check_partitions::<T>(samples[0]);
-    let (input, transition, region) = (
-        samples.repeat(FRAMES / 2),
-        samples.repeat(FADE / 2),
-        pools(),
-    );
+    let [input, transition] = [FRAMES / 2, FADE / 2].map(|n| samples.repeat(n));
+    let region = pools();
     let slot = || typed::<T, _>(GraphicEqConfig::default());
     let prepare = || prep::<T, _>(GraphicEqConfig::default(), RATE, FAST);
     let mut switch = Switch::new(slot()).prepare(RATE, FAST, &region).unwrap();
@@ -124,18 +139,8 @@ where
         let narrowed = T::input(packed).unwrap();
         assert_ne!(chained[0], T::weighted(&[narrowed], &[gain]).unwrap());
     }
-    let mut sat = prep::<T, _>(
-        SaturatorConfig::builder().drive(Drive::MAX).build(),
-        RATE,
-        FAST,
-    );
-    let mut lim = prep::<T, _>(
-        LimiterConfig::builder()
-            .ceiling(Ceiling::try_from(0.25).unwrap())
-            .build(),
-        RATE,
-        FAST,
-    );
+    let mut sat = prep::<T, _>(sat_max(), RATE, FAST);
+    let mut lim = prep::<T, _>(lim_cfg(0.25, 0.0), RATE, FAST);
     let shaped = render(sat.as_mut(), &chained);
     let limited = render(lim.as_mut(), &shaped);
     assert_ne!(shaped, chained);
@@ -148,10 +153,8 @@ where
     for (idx, val) in [(BAND, 13.0), (BAND, f64::NAN), (99, 0.0)] {
         set(edited.as_mut(), idx, val);
     }
-    assert_eq!(
-        render(kept.as_mut(), &input),
-        render(edited.as_mut(), &input)
-    );
+    let kept_out = render(kept.as_mut(), &input);
+    assert_eq!(kept_out, render(edited.as_mut(), &input));
     kept.update_sample_rate(FAST);
     edited.update_sample_rate(FAST);
     let retuned = render(edited.as_mut(), &input);
@@ -179,17 +182,6 @@ where
         + num_traits::ToBytes
         + num_traits::FromBytes<Bytes: Default>,
 {
-    let sat = SaturatorConfig::builder().drive(Drive::MAX).build();
-    let lim_cfg = LimiterConfig::builder()
-        .ceiling(Ceiling::try_from(0.25).unwrap())
-        .lookahead_ms(LookaheadMs::try_from(0.5).unwrap())
-        .build();
-    let spec = SpectralDelayConfig::builder()
-        .fft_len(FftLen::new(64).unwrap())
-        .max_delay(Longest::checked(0.01).unwrap())
-        .longest(Longest::checked(0.01).unwrap())
-        .build()
-        .unwrap();
     let glue = GlueCompressorConfig::builder().amount(Amount::MAX).build();
     let slots: [(&dyn FxSlot<TestPools, Sample<T>>, Option<f64>); 10] = [
         (&typed::<T, _>(delay(3.0, 8, 0.25, 1000.0)), None),
@@ -199,9 +191,9 @@ where
         (&typed::<T, _>(ReverbConfig::default()), None),
         (&typed::<T, _>(SubMonoConfig::default()), None),
         (&typed::<T, _>(FilterSettings::default()), Some(-0.5)),
-        (&typed::<T, _>(sat), None),
-        (&typed::<T, _>(spec), None),
-        (&typed::<T, _>(lim_cfg), None),
+        (&typed::<T, _>(sat_max()), None),
+        (&typed::<T, _>(spec_cfg(64, 0.01)), None),
+        (&typed::<T, _>(lim_cfg(0.25, 0.5)), None),
     ];
     let (region, input, silent) = (pools(), vec![sample; 2048], vec![T::ZERO; 2048]);
     for (slot, knob) in slots {
@@ -263,11 +255,8 @@ fn integer_low_pass_keeps_stored_energy_and_retires_fixed_points() {
     };
     let mut low = prepare(FilterSettings::default(), FAST);
     let _ = render(low.as_mut(), &[127 << 16; 5]);
-    assert!(
-        render(low.as_mut(), &[0; 1024])
-            .iter()
-            .any(|&x| x > 1 << 15)
-    );
+    let low_out = render(low.as_mut(), &[0; 1024]);
+    assert!(low_out.iter().any(|&x| x > 1 << 15));
     let cutoff = 48_000.0 * 0.1_f64.atan() / std::f64::consts::PI;
     let settings = FilterSettings::builder()
         .low_extreme(Cutoff::checked(cutoff).unwrap())
@@ -453,12 +442,8 @@ fn sub_mono_keeps_the_live_tail_at_a_lower_rate() {
     let _ = render(sub.as_mut(), &[1.0]);
     let _ = render(sub.as_mut(), &[0.0; 2000]);
     sub.update_sample_rate(NonZeroU32::new(8000).unwrap());
-    assert!(
-        !sub.tail_exhausted()
-            && render(sub.as_mut(), &[0.0; FRAMES])
-                .iter()
-                .any(|&v| v != 0.0)
-    );
+    let tail = render(sub.as_mut(), &[0.0; FRAMES]);
+    assert!(!sub.tail_exhausted() && tail.iter().any(|&v| v != 0.0));
     let _ = render(sub.as_mut(), &[0.0; 4000]);
     assert!(sub.tail_exhausted());
 }
@@ -473,11 +458,8 @@ fn saturator_bypass_preserves_bits_and_active_tail_retires() {
     let fdry = [f64::MAX, 0.0, -0.0, 1.0_f64.next_up()];
     assert_eq!(bits(&render(f64_fx.as_mut(), &fdry)), bits(&fdry));
     set(f64_fx.as_mut(), 0, 1.0);
-    assert!(
-        render(f64_fx.as_mut(), &[0.5, f64::NAN, f64::INFINITY, -0.5])
-            .iter()
-            .all(|v| v.is_finite())
-    );
+    let wet = render(f64_fx.as_mut(), &[0.5, f64::NAN, f64::INFINITY, -0.5]);
+    assert!(wet.iter().all(|v| v.is_finite()));
     assert!(!f64_fx.tail_exhausted());
     f64_fx.update_sample_rate(FAST);
     set(f64_fx.as_mut(), 0, 0.0);
@@ -489,13 +471,7 @@ fn saturator_bypass_preserves_bits_and_active_tail_retires() {
 fn spectral_delay_reconstructs_radices_and_obeys_budget() {
     let rate = NonZeroU32::new(8_000).unwrap();
     for len in [64, 48, 80, 240] {
-        let cfg = SpectralDelayConfig::builder()
-            .fft_len(FftLen::new(len).unwrap())
-            .max_delay(Longest::MIN)
-            .longest(Longest::MIN)
-            .build()
-            .unwrap();
-        let mut fx = prep::<f64, _>(cfg, rate, rate);
+        let mut fx = prep::<f64, _>(spec_cfg(len, f64::from(Longest::MIN)), rate, rate);
         let input: Vec<f64> = (0..len * 3)
             .map(|i| (f64::from(u32::try_from(i).unwrap()) * 0.13).sin() * 0.4)
             .collect();
@@ -514,11 +490,7 @@ fn spectral_delay_reconstructs_radices_and_obeys_budget() {
 
 #[kithara::test]
 fn typed_limiter_bypass_lookahead_controls_and_budget() {
-    let cfg = LimiterConfig::builder()
-        .ceiling(Ceiling::try_from(0.5).unwrap())
-        .lookahead_ms(LookaheadMs::try_from(0.5).unwrap())
-        .build();
-    let stereo = NonZeroUsize::new(2).unwrap();
+    let (cfg, stereo) = (lim_cfg(0.5, 0.5), NonZeroUsize::new(2).unwrap());
     let f64_new = |c| TypedLimiter::<f64>::try_new(RATE, FAST, stereo, c, &pools()).unwrap();
     let mut lim = TypedLimiter::<i64>::try_new(RATE, FAST, stereo, cfg, &pools()).unwrap();
     assert_eq!(lim.latency(), 24);
@@ -562,24 +534,15 @@ fn typed_limiter_bypass_lookahead_controls_and_budget() {
         }
         l
     };
-    let z_cfg = LimiterConfig::builder()
-        .ceiling(Ceiling::try_from(0.5).unwrap())
-        .build();
-    let mut imp = [0.0; 17];
+    let (mut imp, z_cfg) = ([0.0; 17], lim_cfg(0.5, 0.0));
     imp[0] = 1.0;
     let (iw, is) = (run_split(z_cfg, &imp, &[]), run_split(z_cfg, &imp, &[1]));
     assert!(bits(&is) == bits(&iw) && (iw[0] - 0.5).abs() < 1e-12);
-    let alt: Vec<f64> = (0..64)
-        .map(|i| if i % 2 == 0 { 0.9 } else { -0.9 })
-        .collect();
-    assert_eq!(
-        bits(&run_split(cfg, &alt, &[1, 7])),
-        bits(&run_split(cfg, &alt, &[]))
-    );
+    let alt = [0.9, -0.9].repeat(32);
+    let (aw, a_split) = (run_split(cfg, &alt, &[]), run_split(cfg, &alt, &[1, 7]));
+    assert_eq!(bits(&a_split), bits(&aw));
     let s = std::f64::consts::FRAC_1_SQRT_2;
-    let qtr: Vec<f64> = (0..64)
-        .map(|i| if (i / 2) % 2 == 0 { s } else { -s })
-        .collect();
+    let qtr = [s, s, -s, -s].repeat(16);
     let (qw, qs) = (run_split(cfg, &qtr, &[]), run_split(cfg, &qtr, &[1, 7]));
     assert!(bits(&qs) == bits(&qw) && qw[36..56].iter().all(|v| v.abs() < 0.40));
 }
@@ -609,4 +572,36 @@ fn typed_stereo_eq_bypass_kill_shaping_and_crossfade() {
     assert_ne!(xl[2047], dry[0] / 4);
     eq.update_sample_rate(FAST);
     eq.reset_gains();
+    let make_f64 = || Box::new(TypedIsolatorEq::<f64>::try_new(&config, &bands, RATE).unwrap());
+    let mut feq = TypedStereoEq::with_layout(&config, RATE, make_f64());
+    let step = std::f64::consts::TAU * 250.0 / f64::from(RATE.get());
+    let tone: Vec<f64> = (0..2112_u32)
+        .map(|i| (f64::from(i) * step).sin() * 0.2)
+        .collect();
+    let (mut fl, mut fr) = (tone.clone(), tone.clone());
+    feq.process(&mut fl[..64], &mut fr[..64]);
+    assert_eq!(bits(&fl[..64]), bits(&tone[..64]));
+    feq.set_gain(0, GainDb::MAX);
+    feq.process(&mut fl[64..1088], &mut fr[64..1088]);
+    feq.set_gain(0, GainDb::DEFAULT);
+    feq.process(&mut fl[1088..], &mut fr[1088..]);
+    let max = fl
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f64::max);
+    assert!(max < 0.05 && bits(&fl[2096..]) == bits(&tone[2096..]));
+    let [mut ew, mut es] = std::array::from_fn(|_| {
+        let mut e = TypedStereoEq::with_layout(&config, RATE, make_f64());
+        let _ = e.take_layout(make_f64());
+        e.process(&mut vec![0.2; 100], &mut vec![0.2; 100]);
+        let _ = e.take_layout(make_f64());
+        e.set_gain(0, GainDb::MAX);
+        e
+    });
+    let [mut wl, mut wr, mut sl, mut sr] = std::array::from_fn(|_| vec![0.2; 1024]);
+    ew.process(&mut wl, &mut wr);
+    for r in [0..1, 1..400, 400..1024] {
+        es.process(&mut sl[r.clone()], &mut sr[r]);
+    }
+    assert_eq!(bits(&wl), bits(&sl));
 }

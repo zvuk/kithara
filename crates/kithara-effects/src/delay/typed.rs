@@ -114,6 +114,12 @@ where
         }
     }
 
+    fn filters_active(&self) -> bool {
+        let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
+        let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
+        self.filters.iter().any(|f| f.has_energy(above))
+    }
+
     fn frame(&mut self, dry: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
         let mut wet = self.ring.read(self.time)?;
         if let Some((from, done)) = self.cross.filter(|&(_, done)| done + 1 < self.ramp) {
@@ -144,10 +150,12 @@ where
             self.quiet.saturating_add(1)
         };
         self.advance(1);
-        if self.quiet != usize::MAX && self.quiet >= self.window && self.cross.is_none() {
-            let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
-            let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
-            if !self.filters.iter().any(|f| f.has_energy(above)) {
+        if self.quiet != usize::MAX && self.cross.is_none() {
+            if self.gains[1] == T::ZERO {
+                if self.quiet >= self.ring.capacity() {
+                    self.quiet = usize::MAX;
+                }
+            } else if self.quiet >= self.window && !self.filters_active() {
                 self.reset();
             }
         }
@@ -190,7 +198,15 @@ where
         match DelayParam::try_from(change.index) {
             Ok(DelayParam::Time) => self.retime(value),
             Ok(DelayParam::Feedback) => {
-                self.gains[1] = T::coefficient(value).unwrap_or(self.gains[1]);
+                let next = T::coefficient(value).unwrap_or(self.gains[1]);
+                if self.gains[1] == T::ZERO
+                    && next != T::ZERO
+                    && self.quiet == usize::MAX
+                    && self.filters_active()
+                {
+                    self.quiet = 0;
+                }
+                self.gains[1] = next;
             }
             Ok(DelayParam::HighPass) => self.tune(self.rate, value),
             Err(()) => {}

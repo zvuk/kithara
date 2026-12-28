@@ -98,11 +98,8 @@ impl RealFft64 {
         }
         for r in 0..odd * extra {
             for s in 0..pow2 {
-                tw(
-                    &mut fft.tw_mix,
-                    r * pow2 + s,
-                    -TAU * unit(r * s) / unit(half),
-                );
+                let a = -TAU * unit(r * s) / unit(half);
+                tw(&mut fft.tw_mix, r * pow2 + s, a);
             }
             for q in 0..odd {
                 tw(&mut fft.tw_odd, q * odd + r, -TAU * unit(q * r) / unit(odd));
@@ -220,14 +217,14 @@ struct Channel64 {
 impl Channel64 {
     fn try_new<S: HasPool<u8>>(
         len: FftLen,
-        plane: usize,
+        hist_len: usize,
         pools: &PoolRegion<S>,
     ) -> Result<Self, SpectralDelayError> {
         let n = len.get();
         Ok(Self {
             input: F64Buf::try_new(n, pools)?,
             output: F64Buf::try_new(n, pools)?,
-            hist: F64Buf::try_new(plane * 2, pools)?,
+            hist: F64Buf::try_new(hist_len, pools)?,
             write: 0,
             valid: 0,
             cursor: 0,
@@ -295,12 +292,13 @@ impl Channel64 {
     fn reset(&mut self, len: usize) {
         self.input.fill_zero();
         self.output.fill_zero();
-        self.hist.fill_zero();
-        self.write = 0;
-        self.valid = 0;
-        self.cursor = 0;
-        self.until_hop = len / 4;
-        self.warmup = len;
+        (
+            self.write,
+            self.valid,
+            self.cursor,
+            self.until_hop,
+            self.warmup,
+        ) = (0, 0, 0, len / 4, len);
     }
 }
 
@@ -372,6 +370,7 @@ where
         let plane = hops
             .get()
             .checked_mul(bins)
+            .and_then(|p| p.checked_mul(STEREO.get()))
             .ok_or(SpectralDelayError::Geometry(max_rate))?;
         let mut analysis = F64Buf::try_new(len, pools)?;
         for i in 0..len {
@@ -384,10 +383,8 @@ where
             spec: F64Buf::try_new(bins * 2, pools)?,
             depth: F64Buf::try_new(bins, pools)?,
         };
-        let channels = [
-            Channel64::try_new(fft_len, plane, pools)?,
-            Channel64::try_new(fft_len, plane, pools)?,
-        ];
+        let ch = || Channel64::try_new(fft_len, plane, pools);
+        let channels = [ch()?, ch()?];
         let mut d = Self {
             work,
             channels,
@@ -513,8 +510,6 @@ where
     }
     fn reset(&mut self) {
         let len = self.fft_len.get();
-        self.work.frame.fill_zero();
-        self.work.spec.fill_zero();
         self.channels.iter_mut().for_each(|c| c.reset(len));
         self.tail_age = self.tail_bound;
     }

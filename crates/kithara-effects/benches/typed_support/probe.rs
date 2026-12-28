@@ -15,9 +15,6 @@ use serde_json::{Value, json};
 pub(crate) const BENCH_RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("bench rate");
 const IMPULSE_I128: i128 = 1_i128 << 78;
 
-fn sw<C>(c: C) -> Switch<C> {
-    Switch::new(c)
-}
 fn typed_sw<T, C>(c: C) -> Switch<TypedSlot<T, C>> {
     Switch::new(TypedSlot::new(c))
 }
@@ -92,16 +89,10 @@ where
     TypedSlot<f64, C>: FxSlot<TestPools, Sample<f64>>,
     TypedSlot<i64, C>: FxSlot<TestPools, Sample<i64>>,
 {
-    let mut r = [vec![0.0; len], vec![0.0; len]];
-    let f32_o = probe(sw(config), 0.5_f32, &mut r, true, tolerance);
+    let (mut r, i64_s) = ([vec![0.0; len], vec![0.0; len]], typed_sw::<i64, _>(config));
+    let f32_o = probe(Switch::new(config), 0.5_f32, &mut r, true, tolerance);
     let f64_o = probe(typed_sw::<f64, _>(config), 0.5, &mut r, false, tolerance);
-    let i64_o = probe(
-        typed_sw::<i64, _>(config),
-        IMPULSE_I128,
-        &mut r,
-        false,
-        tolerance,
-    );
+    let i64_o = probe(i64_s, IMPULSE_I128, &mut r, false, tolerance);
     json!({"frames": len, "f32": f32_o, "f64": f64_o, "i64": i64_o})
 }
 
@@ -118,10 +109,7 @@ fn pair<W: EffectFormat, S: FxSlot<TestPools, W>>(
         .prepare(BENCH_RATE, BENCH_RATE, &pools())
         .expect("prepared effect");
     let input = vec![sample; frames];
-    let (mut left, mut right) = (
-        vec![W::Plane::default(); frames],
-        vec![W::Plane::default(); frames],
-    );
+    let [mut left, mut right] = std::array::from_fn(|_| vec![W::Plane::default(); frames]);
     let enabled = fx.parameters().len() - 1;
     for (mode, value) in [("bypass", 0.0), ("active", 1.0)] {
         fx.set(FxParamChange {
@@ -147,17 +135,10 @@ where
     TypedSlot<i64, C>: FxSlot<TestPools, Sample<i64>>,
 {
     let mut group = c.benchmark_group(group_name);
-    group.throughput(Throughput::Elements(
-        u64::try_from(frames).expect("bench frames"),
-    ));
-    pair(&mut group, "f32", frames, sw(config), 0.5_f32);
+    let i64_s = typed_sw::<i64, _>(config);
+    group.throughput(Throughput::Elements(u64::try_from(frames).expect("bench")));
+    pair(&mut group, "f32", frames, Switch::new(config), 0.5_f32);
     pair(&mut group, "f64", frames, typed_sw::<f64, _>(config), 0.5);
-    pair(
-        &mut group,
-        "i64",
-        frames,
-        typed_sw::<i64, _>(config),
-        IMPULSE_I128,
-    );
+    pair(&mut group, "i64", frames, i64_s, IMPULSE_I128);
     group.finish();
 }

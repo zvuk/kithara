@@ -40,14 +40,15 @@ struct BandGain {
     smoother: SmoothedParam64,
 }
 
-impl BandGain {
-    fn step(&mut self) -> f64 {
-        if !self.smoother.has_settled() {
-            self.smoother.next_smoothed();
-            self.smoother.settle();
-        }
-        self.smoother.current_value()
+fn step_smoother(s: &mut SmoothedParam64) -> f64 {
+    if !s.has_settled() {
+        s.next_smoothed();
+        s.settle();
     }
+    s.current_value()
+}
+
+impl BandGain {
     fn set_kill(&mut self, on: bool) {
         self.killed = on;
         self.smoother.set_value(if on {
@@ -64,6 +65,7 @@ pub struct TypedIsolatorEq<T: StatefulSample> {
     crossovers: Box<[f64]>,
     splits: Box<[Split<T>]>,
     gains: Box<[BandGain]>,
+    bypass: SmoothedParam64,
     active_splits: usize,
     rate: NonZeroU32,
 }
@@ -107,10 +109,12 @@ where
                 smoother: SmoothedParam64::new(f64::from(b.gain_db().linear()), span, sm, rate),
             })
             .collect();
+        let init = f64::from(bands.iter().any(|b| b.gain_db() != GainDb::DEFAULT));
         let mut iso = Self {
             crossovers,
             splits,
             gains,
+            bypass: SmoothedParam64::new(init, 1.0, sm, rate),
             active_splits: 0,
             rate,
         };
@@ -143,11 +147,19 @@ where
     pub const fn band_count(&self) -> usize {
         self.gains.len()
     }
+    fn sync_bypass(&mut self) {
+        let active = self
+            .gains
+            .iter()
+            .any(|g| g.killed || g.target != GainDb::DEFAULT);
+        self.bypass.set_value(f64::from(active));
+    }
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if self.rate == rate {
             return;
         }
         self.rate = rate;
+        self.bypass.update_sample_rate(rate);
         self.gains
             .iter_mut()
             .for_each(|g| g.smoother.update_sample_rate(rate));
@@ -155,7 +167,9 @@ where
     }
     fn is_tail_exhausted(&self) -> bool {
         let rest = |s: &Split<T>| s.stages.iter().chain(&s.allpass).all(Section::is_reset);
-        self.gains.iter().all(|g| g.smoother.has_settled()) && self.splits.iter().all(rest)
+        self.bypass.has_settled()
+            && self.gains.iter().all(|g| g.smoother.has_settled())
+            && self.splits.iter().all(rest)
     }
     fn frame_or_reset(&mut self, dry: [T::History; 2]) -> [T::History; 2] {
         self.step_frame(dry).unwrap_or_else(|_| {
@@ -164,23 +178,21 @@ where
         })
     }
     fn step_frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
-        if self.gains.iter().all(|g| g.smoother.has_settled()) {
-            let neutral = self
-                .gains
-                .iter()
-                .all(|g| !g.killed && g.target == GainDb::DEFAULT);
+        let wet_mix = step_smoother(&mut self.bypass);
+        let settled = self.gains.iter().all(|g| g.smoother.has_settled());
+        if self.bypass.has_settled() && settled {
+            if wet_mix == 0.0 {
+                self.splits.iter_mut().for_each(Split::reset);
+                return Ok(input);
+            }
             let killed = !self.gains.is_empty()
                 && self
                     .gains
                     .iter()
                     .all(|g| g.killed || g.target == GainDb::MIN);
-            if neutral || killed {
+            if wet_mix == 1.0 && killed {
                 self.splits.iter_mut().for_each(Split::reset);
-                return Ok(if neutral {
-                    input
-                } else {
-                    [T::ZERO; STEREO.get()]
-                });
+                return Ok([T::ZERO; STEREO.get()]);
             }
         }
         let (unity, active) = (T::coefficient(1.0)?, self.active_splits);
@@ -197,10 +209,15 @@ where
             for s in split.allpass.iter_mut().take(active.saturating_sub(i + 1)) {
                 band = s.frame(band)?;
             }
-            add_weighted::<T>(&mut sum, band, self.gains[i].step(), unity)?;
+            add_weighted::<T>(
+                &mut sum,
+                band,
+                step_smoother(&mut self.gains[i].smoother),
+                unity,
+            )?;
         }
         if let Some(last) = self.gains.get_mut(active) {
-            let gain = last.step();
+            let gain = step_smoother(&mut last.smoother);
             if gain == 1.0 && active == 0 {
                 sum = rem;
             } else {
@@ -209,8 +226,14 @@ where
         }
         if let Some(above) = self.gains.get_mut(active.saturating_add(1)..) {
             above.iter_mut().for_each(|g| {
-                let _ = g.step();
+                let _ = step_smoother(&mut g.smoother);
             });
+        }
+        if wet_mix < 1.0 {
+            return Ok([
+                T::lerp(input[0], sum[0], wet_mix)?,
+                T::lerp(input[1], sum[1], wet_mix)?,
+            ]);
         }
         Ok(sum)
     }
@@ -232,7 +255,7 @@ fn add_weighted<T: StatefulSample>(
 }
 
 fn fade_steps(rate: NonZeroU32, smoothing: SmootherConfig) -> usize {
-    (f64::from(rate.get()) * smoothing.smooth_seconds)
+    (f64::from(rate.get()) * f64::from(smoothing.smooth_seconds.max(0.0)))
         .ceil()
         .to_usize()
         .unwrap_or(1)
@@ -293,17 +316,20 @@ where
     }
     /// Processes the common prefix of `left` and `right` in place without float staging.
     pub fn process(&mut self, left: &mut [T::History], right: &mut [T::History]) {
-        if self.fade_step >= self.fade_steps
-            && let Some(next) = self.pending.take()
-        {
-            self.retired = self.retiring.take();
-            self.retiring = self.active.replace(next);
-            self.fade_step = 0;
-        }
-        let Some(active) = self.active.as_deref_mut() else {
+        if self.active.is_none() && self.pending.is_none() {
             return;
-        };
+        }
         for (l, r) in left.iter_mut().zip(right) {
+            if self.fade_step >= self.fade_steps
+                && let Some(next) = self.pending.take()
+            {
+                self.retired = self.retiring.take();
+                self.retiring = self.active.replace(next);
+                self.fade_step = 0;
+            }
+            let Some(active) = self.active.as_deref_mut() else {
+                continue;
+            };
             let dry = [*l, *r];
             let mut wet = active.frame_or_reset(dry);
             if self.fade_step < self.fade_steps {
@@ -344,17 +370,23 @@ where
     }
     /// Sets the target gain of `band` in the command-addressable layout.
     pub fn set_gain(&mut self, band: usize, gain_db: GainDb) {
-        if let Some(g) = self.target_mut().and_then(|l| l.gains.get_mut(band)) {
+        if let Some(l) = self.target_mut()
+            && let Some(g) = l.gains.get_mut(band)
+        {
             g.target = gain_db;
             if !g.killed {
                 g.smoother.set_value(f64::from(gain_db.linear()));
             }
+            l.sync_bypass();
         }
     }
     /// Sets kill state of `band` in the command-addressable layout.
     pub fn set_kill(&mut self, band: usize, on: bool) {
-        if let Some(g) = self.target_mut().and_then(|l| l.gains.get_mut(band)) {
+        if let Some(l) = self.target_mut()
+            && let Some(g) = l.gains.get_mut(band)
+        {
             g.set_kill(on);
+            l.sync_bypass();
         }
     }
     /// Resets every band of the command-addressable layout to neutral gain with kill off.
@@ -364,6 +396,7 @@ where
                 g.target = GainDb::DEFAULT;
                 g.set_kill(false);
             }
+            l.sync_bypass();
         }
     }
     /// Stages `layout` to crossfade in once the active fade settles.
@@ -377,6 +410,7 @@ where
             .iter_mut()
             .filter(|g| g.killed)
             .for_each(|g| g.set_kill(false));
+        layout.sync_bypass();
         self.pending.replace(layout).or_else(|| self.retired.take())
     }
     /// Retunes every held layout and fade timer to `rate` without allocating.
