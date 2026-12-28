@@ -328,66 +328,78 @@ fn support(signal: &[f64], step: usize, profile: Percussion) -> Vec<Range<usize>
     spans
 }
 
-fn continues(
+fn bridge_left(
     signal: &[f64],
-    previous: Range<usize>,
-    next: Range<usize>,
+    at: usize,
+    end: usize,
+    floor: usize,
     step: usize,
     profile: Percussion,
-) -> bool {
-    let Some(gap) = next.start.checked_sub(previous.end) else {
-        return false;
-    };
+) -> usize {
+    let start = at + usize::from(at < end && signal[at] == 0.0 && end - at > ORDER + 1);
     let tail = step / 4;
-    if tail == 0 {
-        return false;
+    let max_ext = (3 * step).min(start.saturating_sub(floor));
+    if tail == 0 || end.saturating_sub(start) <= ORDER || max_ext == 0 {
+        return at;
     }
-    let Some(max_skip) = tail.checked_sub(gap) else {
-        return false;
-    };
-    let avail = max_skip + tail;
-    if previous.len() < avail || next.len() <= ORDER {
-        return false;
-    }
-    let training = &signal[next.start..next.end.min(next.start + 2 * step)];
+    let training = &signal[start..end.min(start + 2 * step)];
     let model = Predictor::fit(training, false);
+    let coeffs = &model.coefficients;
     let limit = 4.0 * model.prediction_limit(training, profile);
     let mut state = [0.0; ORDER];
-    state.copy_from_slice(&signal[next.start..next.start + ORDER]);
-    let mut step_back = || {
-        let predicted: f64 = model
-            .coefficients
-            .iter()
-            .zip(&state)
-            .map(|(a, x)| a * x)
-            .sum();
+    state.copy_from_slice(&signal[start..start + ORDER]);
+    let (mut bad, mut dipped, mut matched, mut best) = (0, false, 0_usize, at);
+    let (mut err_sq, mut pred_sq, mut act_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for k in 1..=max_ext {
+        let cur = start - k;
+        let pred: f64 = coeffs.iter().zip(&state).map(|(a, x)| a * x).sum();
+        if !pred.is_finite() {
+            break;
+        }
+        let actual = signal[cur];
+        let err = (actual - pred).abs();
+        let next = if err <= limit && (dipped || actual != 0.0) {
+            if bad > 0 {
+                dipped = true;
+                bad = 0;
+            }
+            matched += 1;
+            err_sq += err * err;
+            pred_sq += pred * pred;
+            act_sq += actual * actual;
+            best = cur;
+            actual
+        } else if !dipped && bad < tail {
+            bad += 1;
+            pred
+        } else {
+            break;
+        };
         state.copy_within(..ORDER - 1, 1);
-        state[0] = predicted;
-        predicted
-    };
-    for _ in 0..gap {
-        if !step_back().is_finite() {
-            return false;
-        }
+        state[0] = next;
     }
-    let mut predicted = Vec::with_capacity(avail);
-    let mut actual = Vec::with_capacity(avail);
-    for k in 0..avail {
-        let value = step_back();
-        if !value.is_finite() {
-            return false;
-        }
-        predicted.push(value);
-        actual.push(signal[previous.end - 1 - k]);
+    let ref_sq = pred_sq.max(act_sq);
+    let ok = matched > 0
+        && ref_sq > 0.0
+        && err_sq < 0.25 * ref_sq
+        && (err_sq / matched as f64).sqrt() <= limit;
+    if ok { best.min(at) } else { at }
+}
+
+fn bridge_right(
+    signal: &[f64],
+    at: usize,
+    end: usize,
+    ceil: usize,
+    step: usize,
+    profile: Percussion,
+) -> usize {
+    let max_ext = (3 * step).min(ceil.saturating_sub(end));
+    if max_ext == 0 || end.saturating_sub(at) <= ORDER {
+        return end;
     }
-    (0..=max_skip).any(|skip| {
-        let (pred, act) = (&predicted[skip..skip + tail], &actual[skip..skip + tail]);
-        let error: f64 = pred.iter().zip(act).map(|(p, a)| (a - p).powi(2)).sum();
-        let pred_energy: f64 = pred.iter().map(|p| p * p).sum();
-        let act_energy: f64 = act.iter().map(|a| a * a).sum();
-        let reference = pred_energy.max(act_energy);
-        reference > 0.0 && error < 0.25 * reference && (error / tail as f64).sqrt() <= limit
-    })
+    let rev: Vec<_> = signal[at..end + max_ext].iter().copied().rev().collect();
+    end + (max_ext - bridge_left(&rev, max_ext, rev.len(), 0, step, profile))
 }
 
 impl Percussion {
@@ -397,13 +409,19 @@ impl Percussion {
             return false;
         }
         let interior = signal.len() - step / 4;
-        let spectrum = Predictor::fit(&signal[..interior.min(12 * step)], true);
-        match self {
-            Self::Kick => spectrum.peak(rate, 35, 160, 5),
-            Self::Backbeat => {
-                spectrum.peak(rate, 800, 1800, 50) && spectrum.peak(rate, 2000, 4500, 50)
+        let has_peaks = |slice: &[f64]| {
+            let spectrum = Predictor::fit(slice, true);
+            match self {
+                Self::Kick => spectrum.peak(rate, 35, 160, 5),
+                Self::Backbeat => {
+                    spectrum.peak(rate, 800, 1800, 50) && spectrum.peak(rate, 2000, 4500, 50)
+                }
             }
-        }
+        };
+        has_peaks(&signal[..interior.min(12 * step)])
+            || signal.len() >= 2 * step
+                && (has_peaks(&signal[..(signal.len() - step).min(12 * step)])
+                    || has_peaks(&signal[step..interior.min(13 * step)]))
     }
 
     fn detect(self, pcm: &[[f32; 2]], rate: u32) -> (Vec<usize>, Option<Vec<f64>>) {
@@ -421,11 +439,11 @@ impl Percussion {
         for region in flux_regions(&band[pad..pad + signal.len()], step, guard) {
             let context = region.start.saturating_sub(step);
             for span in support(&signal[context..region.end], step, self) {
-                let at = context + span.start;
+                let mut at = context + span.start;
                 if at < region.start {
                     continue;
                 }
-                let end = context + span.end;
+                let mut end = context + span.end;
                 if at + 7 * step > signal.len() {
                     hits.push(at..end);
                     continue;
@@ -433,12 +451,21 @@ impl Percussion {
                 if !self.corroborates(&signal[at..end], rate) {
                     continue;
                 }
+                if end - at < 3 * step {
+                    let floor = hits
+                        .last()
+                        .filter(|hit| hit.len() >= 3 * step)
+                        .map_or(region.start, |hit| hit.end);
+                    at = bridge_left(&signal, at, end, floor, step, self);
+                    if end - at < 3 * step {
+                        end = bridge_right(&signal, at, end, region.end, step, self);
+                    }
+                }
                 if let Some(last) = hits.last_mut()
-                    && last.len() < 3 * step
-                    && end - at < 3 * step
-                    && continues(&signal, last.clone(), at..end, step, self)
+                    && at < last.end
                 {
-                    last.end = end;
+                    last.start = last.start.min(at);
+                    last.end = last.end.max(end);
                 } else {
                     hits.push(at..end);
                 }
@@ -1041,17 +1068,21 @@ mod regression {
         assert_eq!(observed(Percussion::Backbeat, &pcm), [960, 1201]);
     }
 
-    fn kick_pair(first: usize, edit: impl FnOnce(&mut [[f32; 2]])) -> [PhaseReport; 2] {
-        let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
-        let attacks: Vec<_> = beats[first..16]
-            .iter()
-            .step_by(2)
-            .map(|&host| Attack {
+    fn kick_attacks(beats: &[i64], first: usize) -> Vec<Attack> {
+        let mut attacks = Vec::new();
+        for &host in beats[first..16].iter().step_by(2) {
+            attacks.push(Attack {
                 source: host as u64,
                 host,
                 consumed: Some(host),
-            })
-            .collect();
+            });
+        }
+        attacks
+    }
+
+    fn kick_pair(first: usize, edit: impl FnOnce(&mut [[f32; 2]])) -> [PhaseReport; 2] {
+        let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
+        let attacks = kick_attacks(&beats, first);
         let mut reference = vec![[0.0; 2]; 384_000];
         for attack in &attacks {
             kick(&mut reference[attack.host as usize..], 0);
@@ -1079,25 +1110,26 @@ mod regression {
             pcm[..1920].fill([0.0; 2]);
             kick(pcm, 640);
         });
-        assert!(!original.complete);
         assert!(original.windows[0].sides[1].offsets.is_empty());
-        assert!(!original.discriminates_20ms(&twin));
+        assert!(!original.complete && !original.discriminates_20ms(&twin));
     }
 
     #[kithara::test(native)]
     fn real_music_phase_kick_dropout() {
-        let [original, twin] = kick_pair(1, |pcm| {
-            for at in (48_000..pcm.len()).step_by(48_000) {
-                kick(&mut pcm[at..], 0);
-                pcm[at + 119] = [0.0; 2];
-                pcm[at + 240..at + 1920].fill([0.0; 2]);
+        for (len, dip) in [(240, 119), (168, 30), (168, 137), (168, 10)] {
+            let [original, twin] = kick_pair(1, |pcm| {
+                for at in (48_000..pcm.len()).step_by(48_000) {
+                    kick(&mut pcm[at..], 0);
+                    pcm[at + dip] = [0.0; 2];
+                    pcm[at + len..at + 1920].fill([0.0; 2]);
+                }
+            });
+            for report in [&original, &twin] {
+                assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
+                assert!(!report.complete);
             }
-        });
-        for report in [&original, &twin] {
-            assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
-            assert!(!report.complete);
+            assert!(!original.discriminates_20ms(&twin));
         }
-        assert!(!original.discriminates_20ms(&twin));
     }
 
     #[kithara::test(native)]
@@ -1109,43 +1141,27 @@ mod regression {
                     *frame = [frame[0] * gain; 2];
                 }
             });
-            assert_eq!(original.windows[0].mutual_p95, Some(320));
-            assert!(
-                original.windows[0]
-                    .min_kick_host_correlation
-                    .is_some_and(|corr| corr < -0.9)
-            );
-            assert!(!original.complete);
-            assert!(!original.discriminates_20ms(&twin));
+            let w = &original.windows[0];
+            assert_eq!(w.mutual_p95, Some(320));
+            assert!(w.min_kick_host_correlation.is_some_and(|c| c < -0.9));
+            assert!(!original.complete && !original.discriminates_20ms(&twin));
         }
     }
 
     #[kithara::test(native)]
     fn real_music_phase_precursor_cannot_claim_kick() {
         let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
-        let attacks: Vec<_> = beats[1..16]
-            .iter()
-            .step_by(2)
-            .map(|&host| Attack {
-                source: host as u64,
-                host,
-                consumed: Some(host),
-            })
-            .collect();
+        let attacks = kick_attacks(&beats, 1);
         for (gain, main_len) in [(0.05_f32, 1920_usize), (0.3, 1920), (0.05, 120)] {
             let mut pcm = vec![[0.0; 2]; 384_000];
             for attack in &attacks {
                 let base = attack.host as usize;
-                for (i, frame) in pcm[base + 288..base + 407].iter_mut().enumerate() {
-                    let t = i as f32 / 48_000.0;
-                    *frame = [gain * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
-                }
-                for (i, frame) in pcm[base + 408..base + 408 + main_len]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let t = i as f32 / 48_000.0;
-                    *frame = [0.3 * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+                for (offset, len, amp) in [(288, 119, gain), (408, main_len, 0.3)] {
+                    let dst = &mut pcm[base + offset..base + offset + len];
+                    for (i, f) in dst.iter_mut().enumerate() {
+                        let t = i as f32 / 48_000.0;
+                        *f = [amp * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+                    }
                 }
             }
             let deck = Deck {
@@ -1154,12 +1170,11 @@ mod regression {
                 attacks: &attacks,
             };
             let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
-            assert!(!original.complete);
+            assert!(!original.complete && !original.discriminates_20ms(&twin));
             if main_len == 1920 {
-                assert_eq!(original.windows[0].sides[0].offsets, vec![408; 8]);
-                assert_eq!(original.windows[0].sides[1].offsets, vec![408; 8]);
+                let sides = &original.windows[0].sides;
+                assert_eq!([&sides[0].offsets, &sides[1].offsets], [&vec![408; 8]; 2]);
             }
-            assert!(!original.discriminates_20ms(&twin));
         }
     }
 
@@ -1173,14 +1188,10 @@ mod regression {
                     *frame = [gain * frame[0]; 2];
                 }
             });
-            assert_eq!(inverted.windows[0].mutual_p95, Some(0));
-            assert!(
-                inverted.windows[0]
-                    .min_kick_correlation
-                    .is_some_and(|value| value < -0.99)
-            );
-            assert!(!inverted.complete);
-            assert!(!inverted.discriminates_20ms(&twin));
+            let w = &inverted.windows[0];
+            assert_eq!(w.mutual_p95, Some(0));
+            assert!(w.min_kick_correlation.is_some_and(|v| v < -0.99));
+            assert!(!inverted.complete && !inverted.discriminates_20ms(&twin));
         }
     }
 
