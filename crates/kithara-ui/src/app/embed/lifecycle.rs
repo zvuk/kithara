@@ -194,14 +194,11 @@ where
             self.clock,
             &self.view,
         )?;
-        self.install(next)
+        self.install(next)?;
+        self.restore_access_tree()
     }
 
     fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
-        if self.access_tree {
-            next.handle_window_event(WindowEvent::EnableAccessTree)
-                .map_err(|error| RunError::Host(error.to_string()))?;
-        }
         next.handle_window_event(WindowEvent::Resize(self.size))
             .map_err(|error| RunError::Host(error.to_string()))?;
         self.root.replace_with(next)?;
@@ -245,6 +242,13 @@ where
         self.built_from = proposed;
         self.view = view;
         self.state = state;
+        self.restore_access_tree()
+    }
+
+    fn restore_access_tree(&mut self) -> Result<(), RunError> {
+        if self.access_tree {
+            self.set_access_tree(true)?;
+        }
         Ok(())
     }
 
