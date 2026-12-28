@@ -8,7 +8,7 @@ use kithara_stream::AudioCodec;
 use symphonia_core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia_core::{
     audio::GenericAudioBufferRef,
-    codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions},
+    codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder},
 };
 
 use crate::{
@@ -42,8 +42,8 @@ pub(crate) struct TypedDecoder<T: SampleRepr> {
     codec: super::SymphoniaCodec,
 }
 
-fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, u16) {
-    fn format<T: SampleRepr>() -> (TypeId, SampleDomain, u16) {
+const fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, u16) {
+    const fn format<T: SampleRepr>() -> (TypeId, SampleDomain, u16) {
         (TypeId::of::<T>(), T::DOMAIN, T::BIT_DEPTH)
     }
 
@@ -59,25 +59,6 @@ fn native_format(decoded: &GenericAudioBufferRef<'_>) -> (TypeId, SampleDomain, 
         GenericAudioBufferRef::F32(_) => format::<f32>(),
         GenericAudioBufferRef::F64(_) => format::<f64>(),
     }
-}
-
-#[cfg(feature = "opus")]
-fn open_opus_integer<T: SampleRepr>(
-    params: &AudioCodecParameters,
-) -> DecodeResult<Option<Box<dyn AudioDecoder>>> {
-    if params.codec == CODEC_ID_OPUS && TypeId::of::<T>() == TypeId::of::<i16>() {
-        return Ok(Some(Box::new(
-            super::opus::OpusDecoder::integer(params).map_err(DecodeError::backend)?,
-        )));
-    }
-    Ok(None)
-}
-
-#[cfg(not(feature = "opus"))]
-fn open_opus_integer<T: SampleRepr>(
-    _: &AudioCodecParameters,
-) -> DecodeResult<Option<Box<dyn AudioDecoder>>> {
-    Ok(None)
 }
 
 impl<T: SampleRepr> TypedDecoder<T> {
@@ -104,7 +85,7 @@ impl<T: SampleRepr> TypedDecoder<T> {
             Some(width) if width * 8 == native_bits => params
                 .bits_per_coded_sample
                 .or(params.bits_per_sample)
-                .or(Some(u32::from(native_bits))),
+                .or_else(|| Some(u32::from(native_bits))),
             None if matches!(origin, AudioCodec::Flac | AudioCodec::Alac) => params.bits_per_sample,
             _ => None,
         };
@@ -149,13 +130,19 @@ impl<T: SampleRepr> TypedDecoder<T> {
         Ok(DecodedPacket::new(frames, block.metadata))
     }
 
+    #[cfg(feature = "opus")]
     fn open(params: &AudioCodecParameters) -> DecodeResult<Box<dyn AudioDecoder>> {
-        if let Some(decoder) = open_opus_integer::<T>(params)? {
-            return Ok(decoder);
+        if params.codec == CODEC_ID_OPUS && TypeId::of::<T>() == TypeId::of::<i16>() {
+            return Ok(Box::new(
+                super::opus::OpusDecoder::integer(params).map_err(DecodeError::backend)?,
+            ));
         }
-        super::registry::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .map_err(DecodeError::backend)
+        super::SymphoniaCodec::make_native_decoder(params)
+    }
+
+    #[cfg(not(feature = "opus"))]
+    fn open(params: &AudioCodecParameters) -> DecodeResult<Box<dyn AudioDecoder>> {
+        super::SymphoniaCodec::make_native_decoder(params)
     }
 }
 

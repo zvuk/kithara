@@ -10,7 +10,12 @@ use symphonia_core::{
 
 pub use crate::traits::DecoderMock;
 #[cfg(feature = "symphonia")]
-use crate::{Admission, DecodeResult, codec::FrameCodec, demuxer::Frame, symphonia::TypedDecoder};
+use crate::{
+    Admission, DecodeResult,
+    codec::FrameCodec,
+    demuxer::{Frame, PacketMetadata},
+    symphonia::TypedDecoder,
+};
 
 pub type Key<T> = VecKey<Sample<T>, 8>;
 
@@ -55,7 +60,7 @@ pub fn reversed_stereo(mut meta: AudioChunkInfo, codes: [i32; 6]) -> DecodeResul
         pts: meta.timestamp,
         duration: meta.end_timestamp - meta.timestamp,
     };
-    codec.decode_frame(frame, Default::default(), &mut samples)?;
+    codec.decode_frame(frame, PacketMetadata::default(), &mut samples)?;
     meta.spec = codec.spec();
     Ok(Chunk::new(meta, samples)?)
 }

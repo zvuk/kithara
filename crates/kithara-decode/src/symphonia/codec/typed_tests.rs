@@ -23,7 +23,7 @@ fn params(codec: AudioCodecId) -> AudioCodecParameters {
     params
 }
 
-fn packet(data: &[u8]) -> Frame<'_> {
+const fn packet(data: &[u8]) -> Frame<'_> {
     Frame {
         data,
         packet_desc: &[],

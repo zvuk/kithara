@@ -13,7 +13,7 @@ use crate::{
     mock::scripted_chunks,
 };
 
-fn spec() -> AudioSpec {
+const fn spec() -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"))
 }
 
@@ -59,7 +59,7 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
         ))
     };
     let steps = [pcm(spec(), &[0.5, -0.5]), pcm(mono, &[0.25])];
-    let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), steps);
+    let mut reader = scripted_chunks(&CancelScope::new(None).token(), spec(), steps);
     let mut out = [0.0; 4];
     assert!(
         matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2)
@@ -74,7 +74,7 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
         spec().sample_rate,
     );
     let mut bad = scripted_chunks(
-        CancelScope::new(None).token(),
+        &CancelScope::new(None).token(),
         spec(),
         [pcm(invalid, &[1.0])],
     );
@@ -89,7 +89,8 @@ fn malformed_float_storage_is_terminal_before_any_frame_is_returned() {
     for len in [2, 3, 5, 6] {
         let samples = crate::test_pools::sample_buffer(&pools, &[1.0; 6][..len]);
         let chunk = kithara_signal::AudioChunk::new(meta(spec(), 2), samples);
-        let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(chunk)]);
+        let mut reader =
+            scripted_chunks(&CancelScope::new(None).token(), spec(), [produced(chunk)]);
         let mut out = [0.0; 2];
         assert!(reader.read(&mut out).is_err());
         assert_eq!(out, [0.0; 2]);
@@ -106,7 +107,7 @@ fn malformed_float_storage_is_terminal_before_any_frame_is_returned() {
 fn wrong_format_in_the_live_revision_is_terminal_across_interfaces() {
     let mono = AudioSpec::mono(spec().sample_rate);
     let bad = chunk::<i16>(meta(mono, 1), &[7]);
-    let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(bad)]);
+    let mut reader = scripted_chunks(&CancelScope::new(None).token(), spec(), [produced(bad)]);
     assert!(matches!(
         crate::AudioSource::step_track(&mut reader),
         TrackStep::Failed(_)
@@ -119,7 +120,7 @@ fn wrong_format_in_the_live_revision_is_terminal_across_interfaces() {
 fn direct_cancellation_retires_the_unread_tail() {
     let scope = CancelScope::new(None);
     let packet = chunk::<i64>(meta(spec(), 2), &[1, -1, 2, -2]);
-    let mut reader = scripted_chunks(scope.token(), spec(), [produced(packet)]);
+    let mut reader = scripted_chunks(&scope.token(), spec(), [produced(packet)]);
     reader.read(&mut fill::<i64>(2)).unwrap();
     assert!(reader.decoded_frontier() > reader.position());
     scope.cancel();
@@ -144,7 +145,7 @@ fn seek_and_variant_discard_partial_and_in_flight_pcm() {
         ..meta(spec(), 1)
     };
     let mut audio = scripted_chunks(
-        CancelScope::new(None).token(),
+        &CancelScope::new(None).token(),
         spec(),
         [
             old(),
@@ -198,7 +199,7 @@ where
     T::Raw: PartialEq,
     Chunk<T>: Send,
 {
-    let mut audio = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(input)]);
+    let mut audio = scripted_chunks(&CancelScope::new(None).token(), spec(), [produced(input)]);
     let reader: &mut dyn AudioRead<Chunk<T>> = &mut audio;
     let mut interleaved = fill::<T>(2);
     reader.read(&mut interleaved).unwrap();
@@ -319,7 +320,7 @@ mod packets {
             pools(),
             Admission::Exact,
             None,
-            CancelScope::new(None).token(),
+            &CancelScope::new(None).token(),
         )
         .unwrap();
         assert_eq!(reader.duration(), Some(Duration::from_secs(3)));
@@ -358,7 +359,7 @@ mod packets {
                 pools(),
                 Admission::Exact,
                 Some(abr.clone()),
-                scope.token(),
+                &scope.token(),
             )
             .unwrap();
             let control1 = control1.unwrap();
@@ -431,7 +432,7 @@ mod packets {
                 pools(),
                 Admission::Exact,
                 Some(abr.clone()),
-                scope.token(),
+                &scope.token(),
             )
             .unwrap();
             let control = control.unwrap();
@@ -490,7 +491,7 @@ mod packets {
                 pools.clone(),
                 policy,
                 Some(abr.clone()),
-                cancel,
+                &cancel,
             )
             .unwrap();
             let mut out = fill::<f64>(2);

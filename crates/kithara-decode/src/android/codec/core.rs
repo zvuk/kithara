@@ -19,8 +19,8 @@ use kithara_stream::AudioCodec;
 
 use crate::{
     android::output_spec,
-    codec::{CodecPriming, FrameCodec},
-    demuxer::TrackInfo,
+    codec::{CodecPriming, DecodedPacket, FrameCodec},
+    demuxer::{Frame, PacketMetadata, TrackInfo},
     error::{DecodeError, DecodeResult},
     gapless::DeclaredGapless,
     types::DecoderTrackInfo,
@@ -140,11 +140,11 @@ impl AndroidCodec {
 
     fn decode_into(
         &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
         out: &mut impl AndroidOutput,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
-        let crate::demuxer::Frame {
+    ) -> DecodeResult<DecodedPacket> {
+        let Frame {
             data: frame_data,
             pts,
             packet_desc: _packet_desc,
@@ -152,7 +152,7 @@ impl AndroidCodec {
         } = frame;
         out.clear_pcm();
         if matches!(self.drain, DrainState::Finished) {
-            return Ok(crate::codec::DecodedPacket::new(0, metadata));
+            return Ok(DecodedPacket::new(0, metadata));
         }
         if matches!(self.drain, DrainState::Feeding) {
             let mut buf = self.await_input_buffer(out)?;
@@ -184,7 +184,7 @@ impl AndroidCodec {
             consts::OUTPUT_DEQUEUE_TIMEOUT_US
         };
         self.read_output(out, timeout)
-            .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
+            .map(|frames| DecodedPacket::new(frames, metadata))
     }
 
     /// Configure a frame codec from the demuxer's track metadata, retaining
@@ -372,10 +372,10 @@ impl AndroidCodec {
 impl FrameCodec for AndroidCodec {
     fn decode_frame(
         &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
         out: &mut SampleBuffer,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
+    ) -> DecodeResult<DecodedPacket> {
         self.decode_into(frame, metadata, out)
     }
 
@@ -488,11 +488,11 @@ fn build_format(
     Ok(format)
 }
 
-/// MediaCodec access units with exact signed PCM16 delivery.
+/// `MediaCodec` access units with exact signed PCM16 delivery.
 pub struct AndroidPcm16Decoder(AndroidCodec);
 
 impl AndroidPcm16Decoder {
-    /// Configure MediaCodec for one source epoch.
+    /// Configure `MediaCodec` for one source epoch.
     /// # Errors
     /// Rejects unsupported codecs or non-PCM16 output.
     pub fn new(codec: AudioCodec, input: AudioSpec, extra_data: Vec<u8>) -> DecodeResult<Self> {
@@ -522,7 +522,7 @@ impl AndroidPcm16Decoder {
         pts: Duration,
         out: &mut PooledVec<Sample<i16>, 8>,
     ) -> DecodeResult<u32> {
-        let frame = crate::demuxer::Frame {
+        let frame = Frame {
             data,
             packet_desc: &[],
             pts,
@@ -530,7 +530,7 @@ impl AndroidPcm16Decoder {
         };
         let packet = self
             .0
-            .decode_into(frame, Default::default(), out)
+            .decode_into(frame, PacketMetadata::default(), out)
             .inspect_err(|_| out.clear())?;
         if !out
             .len()
@@ -546,15 +546,20 @@ impl AndroidPcm16Decoder {
 
     delegate::delegate! {
         to self.0 {
-            pub fn spec(&self) -> AudioSpec;
+            #[must_use]
+            #[expr(self.0.spec)]
+            pub const fn spec(&self) -> AudioSpec;
+            #[must_use]
             #[expr(self.0.decoded_pts)]
-            pub fn decoded_pts(&self) -> Duration;
+            pub const fn decoded_pts(&self) -> Duration;
+            #[must_use]
             #[expr(self.0.input_codec)]
-            pub fn codec(&self) -> AudioCodec;
+            pub const fn codec(&self) -> AudioCodec;
+            #[must_use]
             #[expr(matches!(self.0.drain, DrainState::Finished))]
-            pub fn finished(&self) -> bool;
+            pub const fn finished(&self) -> bool;
             /// # Errors
-            /// Returns a MediaCodec flush or format failure.
+            /// Returns a `MediaCodec` flush or format failure.
             #[call(flush)]
             pub fn reset(&mut self) -> DecodeResult<()>;
         }
@@ -639,7 +644,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        demuxer::{Frame, PacketMetadata},
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };

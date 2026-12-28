@@ -93,10 +93,11 @@ impl AudioDecoder for OpusDecoder {
         if let Some(error) = self.reset_error.take() {
             return Err(error);
         }
-        let mut decoder = self.decoder.lock();
         match &mut self.output {
             Output::Integer(output, pcm) => {
-                let frames = decoder
+                let frames = self
+                    .decoder
+                    .lock()
                     .decode(packet.data, pcm, false)
                     .map_err(|_| Error::DecodeError("opus: invalid audio packet"))?;
                 output.clear();
@@ -105,7 +106,9 @@ impl AudioDecoder for OpusDecoder {
                 Ok(output.as_generic_audio_buffer_ref())
             }
             Output::Float(output, pcm) => {
-                let frames = decoder
+                let frames = self
+                    .decoder
+                    .lock()
                     .decode_float(packet.data, pcm, false)
                     .map_err(|_| Error::DecodeError("opus: invalid audio packet"))?;
                 output.clear();

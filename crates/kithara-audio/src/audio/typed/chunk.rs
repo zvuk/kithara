@@ -52,8 +52,8 @@ pub trait ReadChunk: Sized + Send + 'static {
 }
 
 fn float_view(chunk: &AudioChunk) -> Result<InterleavedView<'_>, SignalError> {
-    let frames = FrameCount::new(chunk.meta.frames as usize);
-    InterleavedView::new(&chunk.samples, chunk.spec(), frames)
+    let frames = usize::try_from(chunk.meta.frames).map_err(|_| SignalError::ChunkMetadata)?;
+    InterleavedView::new(&chunk.samples, chunk.spec(), FrameCount::new(frames))
 }
 
 impl ReadChunk for AudioChunk {

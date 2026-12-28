@@ -11,12 +11,12 @@ use super::{
 use crate::{
     Admission, DecodeError, DecodeResult, DecoderChunkOutcome as Output, DecoderConfig,
     DecoderDuration, DecoderInput, DecoderSeekOutcome as Seek, GaplessOutput, GaplessProfile,
-    PcmFormat, PrepareWait,
+    PcmFormat, PcmOrigin, PrepareWait,
     codec::FrameCodec,
     demuxer::Demuxer,
     factory::software::open_file_demuxer,
     gapless::trimmer::buffer::{BufferedChunks, Tail},
-    probe::{probe_source_hint, resolve_codec_container},
+    probe::{ProbeHint, probe_source_hint, resolve_codec_container},
     symphonia::{SymphoniaDemuxer, TypedDecoder},
     traits::BoxedSource,
 };
@@ -155,8 +155,8 @@ where
 
     /// # Errors
     /// Returns a probe, codec or precision error.
-    pub fn open(
-        source: impl DecoderInput + 'static,
+    pub fn open<I: DecoderInput + 'static>(
+        source: I,
         pools: PoolRegion<S>,
         admission: Admission,
         variant: Option<usize>,
@@ -164,7 +164,7 @@ where
         control: ReaderControl,
     ) -> DecodeResult<Self> {
         let mut source: BoxedSource = Box::new(source);
-        let hint = probe_source_hint(&mut source, &Default::default(), &pools)?;
+        let hint = probe_source_hint(&mut source, &ProbeHint::default(), &pools)?;
         let (codec, container) = resolve_codec_container(&hint)?;
         let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, S>::builder()
             .pools(pools)
@@ -199,14 +199,16 @@ where
         }
     }
 
+    #[must_use]
     pub fn profile(&self) -> GaplessProfile {
         GaplessProfile::new(self.inner.spec, self.inner.codec.track_info().gapless, None)
     }
 
+    #[must_use]
     pub fn raw_origin(&self) -> Duration {
         self.inner
             .initial_pcm_origin()
-            .map_or(Duration::ZERO, |p| p.position())
+            .map_or(Duration::ZERO, PcmOrigin::position)
     }
 
     /// Poll the same target or replace it with a new seek.
@@ -236,13 +238,18 @@ where
 
     delegate::delegate! {
         to self.inner {
+            #[must_use]
             #[expr(self.inner.codec.format)]
             pub const fn format(&self) -> PcmFormat;
+            #[must_use]
             #[expr(self.inner.spec)]
             pub const fn spec(&self) -> AudioSpec;
+            #[must_use]
             #[expr(self.inner.source_revision)]
             pub const fn revision(&self) -> u64;
+            #[must_use]
             pub fn duration(&self) -> Option<DecoderDuration>;
+            #[must_use]
             #[call(source_media_origin)]
             pub fn media_origin(&self) -> Option<Duration>;
         }

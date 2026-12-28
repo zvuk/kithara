@@ -81,7 +81,7 @@ impl SymphoniaCodec {
         self.take_aac_output(Some(order))
     }
 
-    fn copy_float(&self, block: Block, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
+    fn copy_float(&self, block: &Block, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
         if block.range.is_empty() {
             out.clear();
         } else {
@@ -139,7 +139,7 @@ impl SymphoniaCodec {
         &mut self,
         error: SymphoniaError,
         strict: bool,
-        metadata: crate::demuxer::PacketMetadata,
+        metadata: PacketMetadata,
     ) -> DecodeResult<Block> {
         if strict {
             return Err(DecodeError::backend(error));
@@ -171,6 +171,14 @@ impl SymphoniaCodec {
         }
     }
 
+    pub(super) fn make_native_decoder(
+        params: &AudioCodecParameters,
+    ) -> DecodeResult<Box<dyn AudioDecoder>> {
+        super::registry::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())
+            .map_err(DecodeError::backend)
+    }
+
     /// Build a [`SymphoniaCodec`] from native Symphonia codec
     /// parameters. Used by the factory when wiring a
     /// [`crate::symphonia::SymphoniaDemuxer`] for PCM/ADPCM tracks where
@@ -182,13 +190,7 @@ impl SymphoniaCodec {
     /// Returns [`DecodeError::Backend`] when the Symphonia codec
     /// registry cannot build a decoder for the supplied parameters.
     pub(crate) fn open_native(params: &AudioCodecParameters) -> DecodeResult<Self> {
-        let registry: &CodecRegistry = super::registry::get_codecs();
-        let opts = AudioDecoderOptions::default();
-        let decoder = registry
-            .make_audio_decoder(params, &opts)
-            .map_err(DecodeError::backend)?;
-
-        Self::from_decoder(decoder, None, None)
+        Self::from_decoder(Self::make_native_decoder(params)?, None, None)
     }
 
     /// Build a [`SymphoniaCodec`] from `TrackInfo` with extra options
@@ -275,7 +277,7 @@ impl SymphoniaCodec {
                 detail: "buffered codec output must be consumed before another packet",
             });
         }
-        let crate::demuxer::Frame {
+        let Frame {
             pts,
             packet_desc: _packet_desc,
             ..
@@ -431,12 +433,12 @@ fn copy_decoded(
     decoded: &GenericAudioBufferRef<'_>,
     out: &mut SampleBuffer,
     order: Option<&ChannelOrder>,
-    metadata: crate::demuxer::PacketMetadata,
-) -> DecodeResult<crate::codec::DecodedPacket> {
+    metadata: PacketMetadata,
+) -> DecodeResult<DecodedPacket> {
     let num_samples = decoded.samples_interleaved();
     if num_samples == 0 {
         out.clear();
-        return Ok(crate::codec::DecodedPacket::new(0, metadata));
+        return Ok(DecodedPacket::new(0, metadata));
     }
 
     let order = order.ok_or(DecodeError::InvalidChannelLayout {
@@ -447,7 +449,7 @@ fn copy_decoded(
     out.truncate(num_samples);
     let frames = u32::try_from(decoded.frames()).unwrap_or(u32::MAX);
     out.truncate(usize::try_from(frames)? * usize::from(order.layout.channels()));
-    Ok(crate::codec::DecodedPacket::new(frames, metadata))
+    Ok(DecodedPacket::new(frames, metadata))
 }
 
 impl FrameCodec for SymphoniaCodec {
@@ -458,7 +460,7 @@ impl FrameCodec for SymphoniaCodec {
         out: &mut SampleBuffer,
     ) -> DecodeResult<DecodedPacket> {
         let block = self.submit(frame, metadata, false)?;
-        self.copy_float(block, out)
+        self.copy_float(&block, out)
     }
 
     fn decoded_codec(&self) -> Option<AudioCodec> {
@@ -538,9 +540,9 @@ impl FrameCodec for SymphoniaCodec {
         self.spec
     }
 
-    fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<crate::codec::DecodedPacket> {
+    fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
         let block = self.buffered()?;
-        self.copy_float(block, out)
+        self.copy_float(&block, out)
     }
 
     fn track_info(&self) -> DecoderTrackInfo {

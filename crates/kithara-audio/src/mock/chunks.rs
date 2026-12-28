@@ -17,11 +17,11 @@ struct ScriptedChunks<C> {
 
 /// Replay prepared chunks. Each seek and state change starts the next revision.
 #[must_use]
-pub fn scripted_chunks<C: ReadChunk>(
-    cancel: CancelToken,
-    spec: AudioSpec,
-    steps: impl IntoIterator<Item = TrackStep<C>>,
-) -> Audio<(), C> {
+pub fn scripted_chunks<C, I>(cancel: &CancelToken, spec: AudioSpec, steps: I) -> Audio<(), C>
+where
+    C: ReadChunk,
+    I: IntoIterator<Item = TrackStep<C>>,
+{
     let playhead = Arc::new(PlayheadState::new());
     let source = ScriptedChunks {
         playhead: Arc::clone(&playhead),

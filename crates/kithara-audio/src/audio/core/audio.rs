@@ -47,8 +47,8 @@ pub struct Audio<S, C: ReadChunk = AudioChunk> {
 }
 
 impl<C: ReadChunk> Audio<(), C> {
-    pub(super) fn with_cancel(
-        source: impl AudioSource<Chunk = C>,
+    pub(super) fn with_cancel<A: AudioSource<Chunk = C>>(
+        source: A,
         spec: AudioSpec,
         playhead: Arc<dyn PlayheadWrite>,
         abr: Option<kithara_abr::AbrHandle>,
@@ -74,12 +74,12 @@ impl<C: ReadChunk> Audio<(), C> {
     /// The source must update this playhead at seek settlement.
     /// Typed sources must report the current revision and format through `discontinuity`.
     #[must_use]
-    pub fn with_source(
-        source: impl AudioSource<Chunk = C>,
+    pub fn with_source<A: AudioSource<Chunk = C>>(
+        source: A,
         spec: AudioSpec,
         playhead: Arc<dyn PlayheadWrite>,
         abr: Option<kithara_abr::AbrHandle>,
-        cancel: CancelToken,
+        cancel: &CancelToken,
     ) -> Self {
         Self::with_cancel(source, spec, playhead, abr, cancel.child())
     }

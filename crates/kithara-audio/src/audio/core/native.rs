@@ -33,15 +33,17 @@ where
     /// Resumable inputs must notify the supplied control when bytes become available.
     /// # Errors
     /// Returns an input, codec or precision failure.
-    pub fn open_typed<S, I: DecoderInput + 'static>(
-        input: impl FnOnce(ReaderControl) -> I,
+    pub fn open_typed<S, I, F>(
+        input: F,
         pools: PoolRegion<S>,
         admission: Admission,
         abr: Option<kithara_abr::AbrHandle>,
-        cancel: CancelToken,
+        cancel: &CancelToken,
     ) -> Result<Self, AudioReadError>
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
+        I: DecoderInput + 'static,
+        F: FnOnce(ReaderControl) -> I,
     {
         let child = cancel.child();
         let control = ReaderControl::new(Some(child.clone()));
@@ -59,15 +61,17 @@ where
     /// The new input must use its own supplied control for readiness notifications.
     /// # Errors
     /// An incompatible variant ends delivery before any new PCM can advance the cursor.
-    pub fn switch_variant<S, I: DecoderInput + 'static>(
+    pub fn switch_variant<S, I, F>(
         &mut self,
-        input: impl FnOnce(ReaderControl) -> I,
+        input: F,
         pools: PoolRegion<S>,
         index: usize,
         target: Duration,
     ) -> Result<SeekOutcome, AudioReadError>
     where
         S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>> + Send + Sync + 'static,
+        I: DecoderInput + 'static,
+        F: FnOnce(ReaderControl) -> I,
     {
         self.discard_stale();
         if let Some(failure) = self.failure {
