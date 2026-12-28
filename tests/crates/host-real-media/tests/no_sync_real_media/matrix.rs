@@ -265,6 +265,7 @@ pub(super) struct CapturedAudio {
     serial,
     timeout(Heavy),
     flash(false),
+    platform = [default, android],
     ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::mp3_one_44100(&CASES[0])]
