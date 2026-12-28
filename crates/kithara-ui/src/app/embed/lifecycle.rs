@@ -7,7 +7,10 @@ use super::{
     UiEvent, ViewState, WindowCommand,
     mount::{compile_document, frame_ctx, logical_viewport, mount, root_options},
 };
-use crate::error::UiDocError;
+use crate::{
+    error::UiDocError,
+    layout::{GeometryError, Insets},
+};
 
 /// One mounted document, driven by whoever owns the window.
 #[derive(fieldwork::Fieldwork)]
@@ -49,11 +52,10 @@ where
         size: (u32, u32),
         scale: f64,
     ) -> Result<Self, RunError> {
+        GeometryError::scale(scale)?;
         let size = PhysicalSize::new(size.0, size.1);
-        app.resized(
-            logical_viewport(size, scale).w,
-            logical_viewport(size, scale).h,
-        );
+        let viewport = logical_viewport(size, scale);
+        app.resized(viewport.w, viewport.h);
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
         doc.custom_kinds = config
@@ -93,25 +95,35 @@ where
 
     /// Tells the UI how big its rectangle is now, in physical pixels.
     pub fn resize(&mut self, size: (u32, u32), scale: f64) {
-        let scale_changed = self.scale != scale;
-        self.size = PhysicalSize::new(size.0, size.1);
+        if let Err(error) = self.try_resize(size, scale) {
+            tracing::error!(%error,"surface resize");
+        }
+    }
+
+    /// Applies logical safe-area and keyboard insets to the design.
+    ///
+    /// # Errors
+    /// Reports invalid geometry or a failed host update.
+    pub fn set_insets(&mut self, safe_area: Insets, keyboard: Insets) -> Result<(), RunError> {
+        self.root.set_insets(safe_area, keyboard)?;
+        self.settle();
+        Ok(())
+    }
+
+    /// Replaces physical surface bounds and pixel scale.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry before it reaches layout.
+    pub fn try_resize(&mut self, size: (u32, u32), scale: f64) -> Result<(), RunError> {
+        let size = PhysicalSize::new(size.0, size.1);
+        self.root.resize(size, scale)?;
+        self.size = size;
         self.scale = scale;
-        let viewport = logical_viewport(self.size, self.scale);
+        let viewport = logical_viewport(size, scale);
         self.app.resized(viewport.w, viewport.h);
-        if scale_changed
-            && let Err(error) = self
-                .root
-                .handle_window_event(WindowEvent::Rescale(self.scale))
-        {
-            tracing::error!(%error, "masonry rescale");
-        }
-        if let Err(error) = self
-            .root
-            .handle_window_event(WindowEvent::Resize(self.size))
-        {
-            tracing::error!(%error, "masonry resize");
-        }
+        self.settle();
         self.refresh();
+        Ok(())
     }
 
     /// Enables or disables `AccessKit` updates on rendered frames.
@@ -172,8 +184,7 @@ where
         self.apply_actions();
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
-        let held = self.root.modifiers();
-        self.root = mount(
+        let next = mount(
             &self.app,
             &self.config,
             &self.state,
@@ -182,7 +193,7 @@ where
             self.clock,
             &self.view,
         )?;
-        self.root.tell_modifiers(held);
+        self.root.replace_with(next)?;
         if self.access_tree {
             self.set_access_tree(true)?;
         }
@@ -271,6 +282,9 @@ where
                     tracing::error!(%error, "page did not follow the state that turns it");
                 }
             }
+        }
+        if self.root.take_pointer_reset() {
+            self.pointers = Pointers::default();
         }
         self.app.turned(&self.view);
     }

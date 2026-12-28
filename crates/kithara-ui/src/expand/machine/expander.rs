@@ -21,8 +21,8 @@ use crate::{
     error::UiDocError,
     ids::{Interner, NodeId, SourceUri},
     module::{
-        AdaptiveStep, BindingRef, ControlNode, Magnet, Measure, Motion, PopoverAlign, PopoverAt,
-        PopoverDismiss, Pose, TableColumn,
+        AdaptiveStep, BindingRef, ControlNode, HitRegion, Magnet, Measure, Motion, PopoverAlign,
+        PopoverAt, PopoverDismiss, Pose, TableColumn,
     },
     param::Param,
     registry::EndpointRegistry,
@@ -624,6 +624,8 @@ fn intern_button(
 /// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
+    hit_region: Option<&'a HitRegion>,
+    decorative: bool,
     pose: &'a Pose,
     motion: Option<&'a Motion<BindingRef>>,
     phase: Option<&'a BindingRef>,
@@ -661,6 +663,9 @@ fn expand_object(
         None => (driver, None),
     };
     Ok(ExpandedNode::Object {
+        path: machine.interner.intern(&path, &context.origin)?,
+        hit_region: track.hit_region.cloned().map(Box::new),
+        decorative: track.decorative,
         phase,
         motion,
         pose: *track.pose,
@@ -853,6 +858,8 @@ pub(in crate::expand) fn walk(
         }
         ControlNode::Object {
             id,
+            hit_region,
+            decorative,
             transform,
             to,
             phase,
@@ -863,6 +870,8 @@ pub(in crate::expand) fn walk(
             node,
             id,
             Track {
+                hit_region: hit_region.as_deref(),
+                decorative: *decorative,
                 pose: transform,
                 to: to.as_ref(),
                 phase: phase.as_ref(),

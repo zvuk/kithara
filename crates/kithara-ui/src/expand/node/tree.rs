@@ -8,9 +8,9 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobOrigin, KnobStyle, MeasureAxis,
-        Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn, TableFrame,
-        TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        DeckSummaryStyle, FaderStyle, GlyphStyle, HitRegion, IconName, KnobOrigin, KnobStyle,
+        MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn,
+        TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
         WindowControlsStyle,
     },
     resolve::Filled,
@@ -66,12 +66,11 @@ pub enum ExpandedNode {
         size: Option<SizeSpec>,
         child: Box<Self>,
     },
-    /// Offsets what its subtree draws, and nothing else.
-    ///
-    /// The pose is resolved per frame rather than at compile time, because the
-    /// endpoint behind it can move it between one frame and the next. Layout,
-    /// addresses, and pointer regions are the child's alone.
+    /// A local pose and input policy for the subtree.
     Object {
+        path: InternId,
+        hit_region: Option<Box<HitRegion>>,
+        decorative: bool,
         pose: Pose,
         to: Option<Pose>,
         phase: Option<Binding>,

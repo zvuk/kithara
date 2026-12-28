@@ -2,13 +2,14 @@ use std::{cell::RefCell, rc::Rc};
 
 use masonry::{
     core::{BoxConstraints, LayoutCtx, WidgetPod},
-    kurbo::{Point, Rect, Size as MasonrySize},
+    kurbo::{Affine, Point, Rect, Size as MasonrySize},
 };
 use num_traits::cast::AsPrimitive;
 
 use super::built::StageSize;
 use crate::{
     atoms::painter::ControlPainter,
+    backends::affine,
     draw::{DrawListBuilder, Pt, Rect as DrawRect},
     expand::{Binding, BindingKind, ControlSpec},
     hosts::{
@@ -19,6 +20,7 @@ use crate::{
         window::{controls::ControlsProgram, title::TitleProgram},
     },
     interact::{CursorShape, Hit, Input, Outcome},
+    layout::{FittedViewport, Viewport as DesignViewport},
     masonry::{
         custom::Respoken,
         hosted::MasonryHostedState,
@@ -296,7 +298,60 @@ impl Viewport {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Design {
+    pub(crate) viewport: DesignViewport,
+    pub(crate) fit: Option<FittedViewport>,
+}
+
+impl Design {
+    fn layout(
+        self,
+        ctx: &mut LayoutCtx<'_>,
+        children: &mut [WidgetPod<Node>],
+        limits: Limits,
+    ) -> Size {
+        let size = limits.max();
+        let Some(child) = children.first_mut() else {
+            return size;
+        };
+        ctx.set_stashed(child, self.fit.is_none());
+        let Some(fit) = self.fit else {
+            ctx.set_clip_path(Rect::ZERO);
+            return size;
+        };
+        let (width, height) = self.viewport.design_size;
+        let design = Size::new(width, height);
+        let inner = Limits::new(design, design);
+        Node::set_child_limits(ctx, child, inner);
+        ctx.get_raw_mut(child)
+            .1
+            .set_transform(affine(fit.transform()));
+        ctx.run_layout(child, &box_constraints(inner));
+        ctx.place_child(child, Point::ORIGIN);
+        let clip = fit.bounds();
+        ctx.set_clip_path(Rect::from_origin_size(
+            Point::new(clip.x.into(), clip.y.into()),
+            MasonrySize::new(clip.w.into(), clip.h.into()),
+        ));
+        size
+    }
+}
+
+pub(crate) fn local_point(map: Affine, window: Point) -> Option<Pt> {
+    if !map.determinant().is_normal() {
+        return None;
+    }
+    let local = map.inverse() * window;
+    let point = Pt {
+        x: local.x.as_(),
+        y: local.y.as_(),
+    };
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+
 pub(crate) enum NodeLayout {
+    Design(Design),
     Leaf(Leaf),
     Flex(Flex),
     Measured(Measured),
@@ -322,7 +377,12 @@ impl NodeLayout {
     pub(crate) fn indicate(&self, bounds: DrawRect, over: bool, list: &mut DrawListBuilder) {
         match self {
             Self::Scroll(viewport) => viewport.indicate(bounds, over, list),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {}
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => {}
         }
     }
 
@@ -344,6 +404,7 @@ impl NodeLayout {
             }
             Self::Measured(plan) => measured(plan, ctx, children, limits, declared),
             Self::Scroll(viewport) => viewport.layout(ctx, children, limits, declared),
+            Self::Design(design) => design.layout(ctx, children, limits),
             Self::Stack => stack(ctx, children, limits, declared),
             Self::Stage(size) => stage(ctx, children, size, limits),
         }
@@ -352,9 +413,12 @@ impl NodeLayout {
     pub(crate) const fn leaf(&mut self) -> Option<&mut Leaf> {
         match self {
             Self::Leaf(leaf) => Some(leaf),
-            Self::Flex(_) | Self::Measured(_) | Self::Scroll(_) | Self::Stack | Self::Stage(_) => {
-                None
-            }
+            Self::Flex(_)
+            | Self::Measured(_)
+            | Self::Scroll(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => None,
         }
     }
 
@@ -366,9 +430,12 @@ impl NodeLayout {
     pub(crate) fn scroll(&mut self, input: Input<'_>, hit: &Hit) -> Outcome<f32> {
         match self {
             Self::Scroll(viewport) => viewport.input(input, hit),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                Outcome::IGNORED
-            }
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => Outcome::IGNORED,
         }
     }
 
@@ -377,9 +444,12 @@ impl NodeLayout {
     pub(crate) fn thumb_animating(&self) -> Option<bool> {
         match self {
             Self::Scroll(viewport) => Some(viewport.animating()),
-            Self::Flex(_) | Self::Leaf(_) | Self::Measured(_) | Self::Stack | Self::Stage(_) => {
-                None
-            }
+            Self::Flex(_)
+            | Self::Leaf(_)
+            | Self::Measured(_)
+            | Self::Design(_)
+            | Self::Stage(_)
+            | Self::Stack => None,
         }
     }
 }

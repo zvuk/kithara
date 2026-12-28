@@ -44,7 +44,7 @@ where
         }
         match picker::pointing(event, &mut false, scale) {
             Some((Input::Pointer(pointer), _)) => self.scroll_pointer(pointer),
-            Some((input @ Input::Wheel(_), Some(at))) => {
+            Some((input @ Input::Wheel(_), Some(at))) if !self.has_contact() => {
                 let Some((index, _)) = self.scroll_at(at) else {
                     return Ok(false);
                 };
@@ -141,6 +141,29 @@ where
         self.dispatch_scroll_pointer(pointer, owner)
     }
 
+    fn scroll_target(&self, at: Pt) -> Option<WidgetId> {
+        if self.engines.iter().any(|e| e.item.has_open_picker()) {
+            return None;
+        }
+        let point = Point::new(at.x.into(), at.y.into());
+        if self.window_owns(point) {
+            return None;
+        }
+        let layer = if let Some(index) = self.covering_surface(Some(at)) {
+            self.root.get_widget(self.popovers[index].item.layer)?
+        } else {
+            if self
+                .popovers
+                .iter()
+                .any(|surface| surface.item.state.standing().is_some())
+            {
+                return None;
+            }
+            self.root.get_layer_root(0)
+        };
+        Some(layer.find_widget_under_pointer(point)?.id())
+    }
+
     fn cancel_scroll_contacts(&mut self, pointer: PointerInput) -> Result<bool, MasonryRootError> {
         for index in 0..self.aligned.len() {
             let owner = self.aligned[index].view.borrow().contact();
@@ -159,10 +182,11 @@ where
         let (index, slot) = if let Some(owner) = owner {
             (owner, None)
         } else if pointer.presses_primary()
+            && !self.owns_contact(pointer.id)
             && let Some(at) = pointer.at
             && let Some(index) = self.scroll_at(at)
         {
-            self.focus_viewport(at);
+            self.focus_viewport(at, self.aligned[index.0].target.node);
             index
         } else {
             return Ok(false);

@@ -46,6 +46,12 @@ pub(super) fn frame_ctx<'a, 'r>(
     clock: Clock,
     viewport: Rect,
 ) -> Ctx<'a, 'r> {
+    let viewport = ui.viewport.map_or(viewport, |design| Rect {
+        x: 0.0,
+        y: 0.0,
+        w: design.design_size.0,
+        h: design.design_size.1,
+    });
     let ctx = Ctx::new(ui, reads, view, skin.document(), clock).with_viewport(Some(viewport));
     config.kinds.map_or(ctx, |kinds| ctx.with_kinds(kinds))
 }
@@ -71,7 +77,7 @@ where
     });
     MasonryRoot::new(node, options)
         .map(|root| root.with_animates(ui.animates))
-        .map_err(|error| RunError::Host(error.to_string()))
+        .map_err(RunError::from)
 }
 
 pub(super) fn logical_viewport(size: PhysicalSize<u32>, scale: f64) -> Rect {

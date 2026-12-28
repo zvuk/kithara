@@ -5,7 +5,7 @@ use masonry::{
     core::{CursorIcon, Handled, PointerEvent, TextEvent, WindowEvent},
 };
 
-use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
+use super::{super::pointer::Pointers, App, Ctx, Ui, UiEvent, mount::logical_viewport};
 use crate::{
     interact::{Input, PointerInput, masonry::masonry_text_event},
     render::{OsFileEvent, ScrollPosition},
@@ -27,8 +27,12 @@ where
     /// A missing pointer, or a point over ordinary content, names nothing.
     #[must_use]
     pub fn drop_zone_at(&self, at: Option<Pt>) -> Option<String> {
-        let pt = at?;
-        let viewport = logical_viewport(self.size, self.scale);
+        let mut pt = at?;
+        let mut viewport = logical_viewport(self.size, self.scale);
+        if let Some(design) = self.root.design() {
+            pt = design.fit?.local(pt)?;
+            (viewport.w, viewport.h) = design.viewport.design_size;
+        }
         let compiled = self.screens.shown();
         self.app.reads(|reads| {
             let ctx = Ctx::new(
@@ -77,6 +81,12 @@ where
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
+        if self.root.suspended() {
+            return Handled::No;
+        }
+        if self.root.take_pointer_reset() {
+            self.pointers = Pointers::default();
+        }
         let handled = match input {
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
                 self.pointers.locate(pointer, self.scale);

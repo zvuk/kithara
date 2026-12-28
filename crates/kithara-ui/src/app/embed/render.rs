@@ -1,12 +1,17 @@
 use kithara_ui_draw::{DrawListBuilder, PoolStats, Pt, Rect, Rgba, Transform, replay};
 use kithara_ui_shaping::TextContext;
-use masonry::{core::WidgetId, kurbo::Affine, vello::Scene};
+use masonry::{
+    core::WidgetId,
+    kurbo::{Affine, Point},
+    vello::Scene,
+};
 use num_traits::cast::AsPrimitive;
 
 use super::{super::Frame, App, RunError, Skin, Ui, mount::logical_viewport};
 use crate::{
     backends::VelloBackend,
     consts,
+    masonry::retained::mount::local_point,
     render::geometry::{LayoutGeometry, PlacedArea},
 };
 
@@ -109,14 +114,22 @@ where
     /// of this source layout, so it is left out. [`crate::render::LayoutPreview`]
     /// draws what this answers.
     pub fn layout_geometry(&self) -> LayoutGeometry {
-        let width: f32 = self.size.width.as_();
-        let height: f32 = self.size.height.as_();
-        let scale: f32 = self.scale.as_();
-        let viewport = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: width / scale,
-            h: height / scale,
+        let viewport = match self.root.design() {
+            None => logical_viewport(self.size, self.scale),
+            Some(design) => {
+                let Some(fit) = design.fit else {
+                    return LayoutGeometry::new(
+                        Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 0.0,
+                            h: 0.0,
+                        },
+                        Vec::new(),
+                    );
+                };
+                fit.bounds()
+            }
         };
         let areas = self
             .state
@@ -124,7 +137,10 @@ where
             .into_iter()
             .filter_map(|(kind, id)| {
                 let widget = self.root.root().get_widget(id)?;
-                let bounds = widget.ctx().bounding_rect();
+                let ctx = widget.ctx();
+                let bounds = ctx
+                    .window_transform()
+                    .transform_rect_bbox(ctx.size().to_rect());
                 (!widget.ctx().is_stashed()).then(|| {
                     PlacedArea::new(
                         kind,
@@ -139,6 +155,17 @@ where
             })
             .collect();
         LayoutGeometry::new(viewport, areas)
+    }
+
+    /// Maps a logical window point to the displayed control's local space.
+    #[must_use]
+    pub fn local_point(&self, path: &str, at: Pt) -> Option<Pt> {
+        let widget = self.root.root().get_widget(self.visible_widget_id(path)?)?;
+        let ctx = widget.ctx();
+        if ctx.is_stashed() {
+            return None;
+        }
+        local_point(ctx.window_transform(), Point::new(at.x.into(), at.y.into()))
     }
 
     /// Resolves one control's document path to the rect its layout gave it, in

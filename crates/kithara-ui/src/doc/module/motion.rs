@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Pt, Transform};
+use crate::{
+    consts,
+    geom::{Pt, Transform},
+    layout::GeometryError,
+};
 
 /// How an object is offset from the box its container placed it in.
 ///
@@ -8,8 +12,7 @@ use crate::geom::{Pt, Transform};
 /// `translate(-anchor)`, read right to left. Rotation pivots on the anchor
 /// measured from the box corner. Defaults leave the object unchanged.
 ///
-/// The offset reaches the picture and nothing else: not the layout the
-/// container computed, and not the region that answers the pointer.
+/// A pose moves the picture and its input mask together.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -73,11 +76,28 @@ impl Pose {
             x: self.scale.0,
             y: self.scale.1,
         }))
-        .then(Transform::rotate(self.rotation.to_radians()))
+        .then(self.turn())
         .then(Transform::translate(Pt {
             x: self.position.0 + self.anchor.0,
             y: self.position.1 + self.anchor.1,
         }))
+    }
+
+    fn turn(&self) -> Transform {
+        let (sin, cos) = match self.rotation.rem_euclid(consts::FULL_TURN) {
+            0.0 => return Transform::IDENTITY,
+            consts::QUARTER_TURN => (1.0, 0.0),
+            consts::HALF_TURN => (0.0, -1.0),
+            consts::THREE_QUARTER_TURN => (-1.0, 0.0),
+            _ => return Transform::rotate(self.rotation.to_radians()),
+        };
+        Transform {
+            xx: cos,
+            xy: -sin,
+            yx: sin,
+            yy: cos,
+            ..Transform::IDENTITY
+        }
     }
 
     /// Whether this does anything but move its object.
@@ -88,6 +108,39 @@ impl Pose {
     #[must_use]
     pub fn turns(&self) -> bool {
         self.rotation != 0.0 || self.scale != (1.0, 1.0)
+    }
+
+    fn validate(self, interactive: bool) -> Result<(), GeometryError> {
+        for (value, field) in [
+            (self.anchor.0, "transform.anchor.x"),
+            (self.anchor.1, "transform.anchor.y"),
+            (self.position.0, "transform.position.x"),
+            (self.position.1, "transform.position.y"),
+            (self.rotation, "transform.rotation"),
+        ] {
+            GeometryError::check(value.is_finite(), field)?;
+        }
+        let valid = |scale: f32| scale.is_finite() && (!interactive || scale != 0.0);
+        GeometryError::check(valid(self.scale.0), "transform.scale.x")?;
+        GeometryError::check(valid(self.scale.1), "transform.scale.y")?;
+        GeometryError::check(!interactive || self.matrix().is_invertible(), "transform")
+    }
+
+    pub(crate) fn validate_track(
+        self,
+        to: Option<&Self>,
+        interactive: bool,
+    ) -> Result<(), GeometryError> {
+        self.validate(interactive)?;
+        if let Some(to) = to {
+            to.validate(interactive)?;
+            if interactive {
+                let same_side = |a: f32, b: f32| a.is_sign_negative() == b.is_sign_negative();
+                GeometryError::check(same_side(self.scale.0, to.scale.0), "transform.scale.x")?;
+                GeometryError::check(same_side(self.scale.1, to.scale.1), "transform.scale.y")?;
+            }
+        }
+        Ok(())
     }
 }
 

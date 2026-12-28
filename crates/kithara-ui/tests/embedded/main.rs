@@ -7,6 +7,7 @@ mod custom_frames;
 mod custom_route;
 mod external_image;
 mod snap;
+mod viewport;
 
 use std::sync::LazyLock;
 

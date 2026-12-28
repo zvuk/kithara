@@ -5,8 +5,8 @@ use crate::{
     draw::Transform,
     expand::{Binding, ButtonSpec, ControlSpec, ExpandedNode, HintSpec},
     ids::InternId,
-    layout::Axis,
-    module::MeasureAxis,
+    layout::{Axis, GeometryError},
+    module::{HitRegion, MeasureAxis},
     render::InputOwner,
     size::SizeSpec,
 };
@@ -84,6 +84,23 @@ pub trait Host {
     /// A group with `measure` shows only children whose band fits the
     /// measured room. Other children stay mounted and hidden.
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
+
+    /// Constrains pointer selection before the subtree takes input.
+    fn hit_region(
+        &mut self,
+        child: Self::Output,
+        _path: InternId,
+        _transform: Transform,
+        _region: Option<&HitRegion>,
+        _decorative: bool,
+    ) -> Self::Output {
+        child
+    }
+
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
+        child
+    }
 
     /// Mounts the retained interaction owner around one produced subtree.
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output;

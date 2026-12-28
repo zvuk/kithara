@@ -1,13 +1,19 @@
 use ron::error::SpannedError;
 use thiserror::Error;
 
-use crate::ids::SourceUri;
+use crate::{ids::SourceUri, layout::GeometryError};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UiDocError {
     #[error("{origin}: one gesture at {path} has conflicting write targets")]
     ConflictingWrite { origin: SourceUri, path: String },
+    #[error("{origin}: {path}: {source}")]
+    Geometry {
+        origin: SourceUri,
+        path: String,
+        source: GeometryError,
+    },
     #[error("{origin}: required artwork {name:?} at {path} is not declared or built in")]
     UnknownArtwork {
         origin: SourceUri,
