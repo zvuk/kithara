@@ -425,7 +425,7 @@ impl PlayerImpl {
         start: SessionFrame,
     ) -> Result<Vec<(Seq, SessionFrame)>, PlayError> {
         let changes = self.lane_changes(false)?;
-        let mut exits = Vec::new();
+        let mut exits: Vec<(Seq, SessionFrame)> = Vec::new();
         for (frame, seq, change) in changes.iter() {
             if !matches!(change, PlannedChange::Jump(_)) {
                 continue;

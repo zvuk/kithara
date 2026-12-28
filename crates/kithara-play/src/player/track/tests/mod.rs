@@ -29,16 +29,24 @@ use kithara_render::{
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use num_traits::ToPrimitive;
 
-use self::core::*;
+use self::core::{
+    A, Answer, Arc, AssetStore, AudioChunkInfo, AudioObserverSlot, AudioSpec, B, ChannelConfig,
+    DeckEvent, DeckMixSettings, DeckMixerConfig, DeckRig, DispatcherCommand, Inbox, LaneFrame,
+    LoadRefusal, Pitch, Player, Port, ResourceConfig, ResourceSrc, Rig, SlotSnapshot, SpeedCurve,
+    StretchKind, TestPools, TestTempDir, Track, answer_next, answer_track, arm_playing, channel,
+    command_at_zero, frame, in_deck_pass, in_pass, item, kithara, lane, lane_applied,
+    lane_commands, load, loaded, mock, opened_fixture, playing_mark, playing_prepared, pools,
+    prepared_track, projecting_track, replace_lane_sender, rig, seated, settle, track, with_mixer,
+};
 use super::{
     super::{
         outbox::{Outbox, Settled, TrackReceipt},
         settings::{PlayerConfig, TrackSettings, TrackSettingsChange},
     },
-    geometry::*,
+    PlayerImpl, Position, TrackCommand, TrackStatus,
+    geometry::curve_speed,
     seat::Seat,
     segment::Segment,
-    state::*,
-    *,
+    state::{Lane, PlaybackAction, PlaybackOperation},
 };
-use crate::{OpenedTrack, PlayError, ResourceLoad};
+use crate::{OpenedTrack, PlayError, ResourceLoad, player::Track as _};

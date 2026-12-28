@@ -145,7 +145,7 @@ impl PlayerImpl {
         if !later_speed {
             self.settings
                 .apply(TrackSettingsChange::Speed(speed))
-                .expect("Warp routes contain a finite speed at or above the floor");
+                .expect("invariant: Warp speed is finite and at or above the floor");
         }
     }
 
@@ -211,7 +211,7 @@ impl PlayerImpl {
         at: SessionFrame,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        let route = command.route()?;
+        let route = ScratchRoute::try_from(command)?;
         self.observe(out);
         self.settle_lane();
         if let Some(failure) = self.preparation_failure() {
