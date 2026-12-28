@@ -25,6 +25,7 @@ use crate::{
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
         controls::{Draws, declared_box},
+        event::control_event,
         hosted::{HostedControlPlan, Resolving},
         scroll::{Bar, Window},
         solve::{self, Alignment, Length, Padding, Size, declared},
@@ -108,13 +109,7 @@ impl MasonryState {
         self.placed.borrow_mut().push((kind, id));
     }
 
-    /// The window one scroll of the document looks through.
-    ///
-    /// Where a window scrolls belongs to the host, not the document. This
-    /// host builds a new tree when the application turns to a new document.
-    /// Keeping scroll state only in the tree resets the list to the top on
-    /// every swap, throwing the hand back to the first row. The gesture does
-    /// not carry over, because a new tree captures no pointer.
+    /// Reuse the scroll offset across rebuilds and release the old gesture.
     fn window(&self, path: &str) -> Rc<RefCell<Window>> {
         let window = Rc::clone(
             self.windows
@@ -131,11 +126,7 @@ impl MasonryState {
             #[expr($?.last().copied())]
             #[call(get)]
             pub(crate) fn widget_id(&self, path: &str) -> Option<WidgetId>;
-            /// Every widget the document tagged with one path, in mount order.
-            ///
-            /// Adaptive block branches repeat the paths of shared controls. Only
-            /// the branch that fits the room is laid out, so one path can name
-            /// more than one widget.
+            /// Adaptive branches can share a path. Return all matches in mount order.
             #[expr($.cloned().unwrap_or_default())]
             #[call(get)]
             pub(crate) fn widget_ids(&self, path: &str) -> Vec<WidgetId>;
@@ -211,12 +202,11 @@ where
     ) where
         Program: crate::hosts::layer::WindowLayerProgram + 'static,
     {
-        let geometry = output.geometry();
         let pointer = Rc::clone(&self.state.pointer);
         let layer = WindowLeafLayer::new(
             program,
             output.widget_id(),
-            geometry,
+            output.geometry(),
             Rc::clone(&pointer),
             Rc::clone(&self.map_event),
         );
@@ -238,7 +228,7 @@ where
     }
 
     fn control_action(&self, path: String, action: ControlAction) -> Box<dyn Fn() -> HostAction> {
-        self.event(move || crate::hosts::event::control_event(&path, action.clone()))
+        self.event(move || control_event(&path, action.clone()))
     }
 
     /// Dress custom leaves at mount. Installed paths have no skin kind.
@@ -299,10 +289,11 @@ where
     ) {
         let path = self.ctx.ui.resolve(path).to_owned();
         let state = self.state.popover(&path, open, kind);
-        let dismiss = self.shared_control_action(path.clone(), ControlAction::Activate);
         let (content, declared, layers, registrations, boxes, native, window) =
             LayerParts::from(content);
         self.state.tag_path(&path, content.id());
+        let map = Rc::clone(&self.map_event);
+        let dismiss = Rc::new(move || map(control_event(&path, ControlAction::Activate)));
         let layer = layer(content, declared, Rc::clone(&state));
         let held = registrations
             .engines
@@ -426,8 +417,7 @@ where
         output
     }
 
-    /// Gives a control its own click gesture only where the document says the
-    /// leaf owns input; an engine-owned control is painted and left alone.
+    /// Install a click gesture only on a leaf that owns input.
     pub(crate) fn owned<Control>(
         &self,
         control: Control,
@@ -455,15 +445,6 @@ where
             None,
             None,
         )
-    }
-
-    fn shared_control_action(
-        &self,
-        path: String,
-        action: ControlAction,
-    ) -> Rc<dyn Fn() -> HostAction> {
-        let map = Rc::clone(&self.map_event);
-        Rc::new(move || map(crate::hosts::event::control_event(&path, action.clone())))
     }
 
     /// Retain the text style so the host can read it on refresh.
@@ -694,12 +675,8 @@ where
         region: Option<&HitRegion>,
         decorative: bool,
     ) -> Self::Output {
-        child.constrain_input(
-            region,
-            decorative,
-            transform,
-            self.ctx.ui.driven.then_some(path),
-        );
+        let driven = self.ctx.ui.driven.then_some(path);
+        child.constrain_input(region, decorative, transform, driven);
         child
     }
 

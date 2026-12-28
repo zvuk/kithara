@@ -29,19 +29,14 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     fn bank_pointer(&self, event: &PointerEvent) {
-        let PointerEvent::Down(button) = event else {
+        let Some(point) = press_point(event) else {
             return;
         };
-        if self
+        let open = self
             .popovers
             .iter()
-            .any(|popover| popover.item.state.standing().is_some())
-        {
-            return;
-        }
-        let position = button.state.logical_position();
-        let point = Point::new(position.x, position.y);
-        if self.window_owns(point) {
+            .any(|p| p.item.state.standing().is_some());
+        if open || self.window_owns(point) {
             return;
         }
         for popover in &self.popovers {
@@ -72,7 +67,7 @@ where
     }
 
     fn dismisses_popover(&mut self, event: &PointerEvent) -> Result<bool, MasonryRootError> {
-        let PointerEvent::Down(button) = event else {
+        let Some(point) = press_point(event) else {
             return Ok(false);
         };
         let Some((popover, anchor)) = self
@@ -86,8 +81,6 @@ where
         if matches!(popover.state.kind(), SurfaceKind::Modal) {
             return Ok(false);
         }
-        let position = button.state.logical_position();
-        let point = Point::new(position.x, position.y);
         if self.window_owns(point) || popover.owns_press(&self.root, point, anchor) {
             return Ok(false);
         }
@@ -98,22 +91,7 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        let at = picker::at(&event);
-        let covered = self.covering_surface(at);
-        let held = self.has_contact();
-        let window_first = !held && self.window_answers_first(&event);
-        let press = picker::pressed_at(&event);
-        let pick = self.window.is_some() || !self.engines.is_empty() || press.is_some();
-        let picked = if held || window_first || !pick {
-            None
-        } else {
-            at.and_then(|point| self.picked(point, covered))
-        };
-        self.observe_pointer(&event, picked);
-        if !held && let Some(point) = press {
-            let over = covered.map(|index| &self.popovers[index].item);
-            self.racks.press(&self.root, point, over, picked);
-        }
+        let (window_first, picked) = self.prepare_pointer(&event);
         if self.root.pointer_capture_target().is_some() || window_first {
             return self.route_root_pointer(event);
         }
@@ -125,19 +103,7 @@ where
             return Ok(Handled::Yes);
         }
         self.bank_pointer(&event);
-        let handled = if !self.engines.is_empty() && self.route_engines(&event, picked)? {
-            self.sync()?;
-            Handled::Yes
-        } else {
-            self.route_root_pointer(event)?
-        };
-        if let Some(point) = at
-            && !self.engines.is_empty()
-            && !self.has_contact()
-        {
-            self.show_cursor(point);
-        }
-        Ok(handled)
+        self.route_pointer(event, picked)
     }
 
     fn follow_drag(
@@ -264,6 +230,26 @@ where
             .map(|node| node.ctx().widget_id())
     }
 
+    fn prepare_pointer(&mut self, event: &PointerEvent) -> (bool, Option<WidgetId>) {
+        let at = picker::at(event);
+        let covered = self.covering_surface(at);
+        let held = self.has_contact();
+        let window_first = !held && press_point(event).is_some_and(|point| self.window_owns(point));
+        let press = picker::pressed_at(event);
+        let pick = self.window.is_some() || !self.engines.is_empty() || press.is_some();
+        let picked = if held || window_first || !pick {
+            None
+        } else {
+            at.and_then(|point| self.picked(point, covered))
+        };
+        self.observe_pointer(event, picked);
+        if !held && let Some(point) = press {
+            let over = covered.map(|index| &self.popovers[index].item);
+            self.racks.press(&self.root, point, over, picked);
+        }
+        (window_first, picked)
+    }
+
     fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
         covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
@@ -320,6 +306,29 @@ where
             }
         }
         Ok(false)
+    }
+
+    fn route_pointer(
+        &mut self,
+        event: PointerEvent,
+        picked: Option<WidgetId>,
+    ) -> Result<Handled, MasonryRootError> {
+        if self.engines.is_empty() {
+            return self.route_root_pointer(event);
+        }
+        let at = picker::at(&event);
+        let handled = if self.route_engines(&event, picked)? {
+            self.sync()?;
+            Handled::Yes
+        } else {
+            self.route_root_pointer(event)?
+        };
+        if let Some(point) = at
+            && !self.has_contact()
+        {
+            self.show_cursor(point);
+        }
+        Ok(handled)
     }
 
     fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
@@ -394,14 +403,6 @@ where
         std::mem::take(&mut self.reset_pointers)
     }
 
-    fn window_answers_first(&self, event: &PointerEvent) -> bool {
-        let PointerEvent::Down(button) = event else {
-            return false;
-        };
-        let position = button.state.logical_position();
-        self.window_owns(Point::new(position.x, position.y))
-    }
-
     fn window_owns(&self, point: Point) -> bool {
         let Some(layer) = self.window.as_ref().and_then(|window| window.layer) else {
             return false;
@@ -411,6 +412,14 @@ where
             .and_then(|layer| layer.find_widget_under_pointer(point))
             .is_some()
     }
+}
+
+fn press_point(event: &PointerEvent) -> Option<Point> {
+    let PointerEvent::Down(button) = event else {
+        return None;
+    };
+    let position = button.state.logical_position();
+    Some(Point::new(position.x, position.y))
 }
 
 fn contains_zone(widget: WidgetRef<'_, dyn Widget>, target: WidgetId, pos: Point) -> bool {
