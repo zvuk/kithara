@@ -53,6 +53,7 @@ struct Page {
 impl Reads for Page {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
+            "fixture.reverse" => Some(ReadValue::Scalar(1.0 - self.phase)),
             "fixture.phase" => Some(ReadValue::Scalar(self.phase)),
             "fixture.flag" => Some(ReadValue::Bool(false)),
             "fixture.level" => Some(ReadValue::Scalar(0.5)),
@@ -173,6 +174,28 @@ struct Fixture {
 impl Fixture {
     fn new(engine: bool) -> Self {
         Self::layers(engine.then_some("VuStereo"))
+    }
+
+    fn animated(engine: bool) -> Self {
+        let mut fixture = Self::new(engine);
+        for (category, key) in [
+            (EndpointCategory::Model, "fixture.phase"),
+            (EndpointCategory::Model, "fixture.reverse"),
+            (EndpointCategory::Model, "fixture.level"),
+            (EndpointCategory::Parameter, "fixture.level"),
+        ] {
+            fixture
+                .endpoints
+                .insert(category, key, EndpointDesc::new(ValueKind::Scalar));
+        }
+        fixture
+    }
+
+    fn assert_release(&self, id: &str) {
+        let trace = self.trace.borrow();
+        assert_eq!(trace.len(), 2);
+        assert_eq!((trace[0].0, trace[0].1), (id, PointerPhase::Down));
+        assert_eq!((trace[1].0, trace[1].1), (id, PointerPhase::Up));
     }
 
     fn layers(meter: Option<&str>) -> Self {
@@ -541,20 +564,34 @@ fn both_routes_clip_the_same_physical_pixels_after_occlusion() {
 }
 
 #[kithara::test]
+fn a_singular_frame_preserves_the_last_valid_map_and_capture() {
+    let mut fixture = Fixture::animated(false);
+    let track =
+        r#"transform:(scale:(1e-25,1.0)),to:(scale:(1.0,1.0)),phase:Model(id:"fixture.reverse")"#;
+    fixture.resolver.insert(
+        "one.kmodule.ron",
+        &format!(
+            r#"(schema:"kithara.module",version:1,id:"plain",chrome:Plain,
+        root:Object(id:"outer",{track},child:Object(id:"inner",{track},
+            child:Custom(id:"base",kind:"base",size:(w:Fill,h:Fill)))))"#
+        ),
+    );
+    let mut ui = fixture.mount(2);
+    let at = window(50.0, 50.0);
+    let before = ui.rect_of("demo/base").unwrap();
+    assert_eq!(send(&mut ui, PointerPhase::Down, at), Handled::Yes);
+    ui.frame(Duration::from_millis(16));
+    assert_eq!(ui.rect_of("demo/base"), Some(before));
+    send(&mut ui, PointerPhase::Up, at);
+    fixture.assert_release("base");
+}
+
+#[kithara::test]
 #[case::retained(false, true)]
 #[case::engine(true, true)]
 #[case::sibling(false, false)]
 fn only_an_ancestor_mask_cancels_a_stationary_leaf(#[case] engine: bool, #[case] ancestor: bool) {
-    let mut fixture = Fixture::new(engine);
-    for (category, key) in [
-        (EndpointCategory::Model, "fixture.phase"),
-        (EndpointCategory::Model, "fixture.level"),
-        (EndpointCategory::Parameter, "fixture.level"),
-    ] {
-        fixture
-            .endpoints
-            .insert(category, key, EndpointDesc::new(ValueKind::Scalar));
-    }
+    let mut fixture = Fixture::animated(engine);
     let leaf = if engine {
         r#"Fader(id:"level",size:(w:Fixed(100.0),h:Fixed(100.0)),read:Model(id:"fixture.level"),write:Parameter(id:"fixture.level"))"#
     } else {
@@ -589,13 +626,7 @@ fn only_an_ancestor_mask_cancels_a_stationary_leaf(#[case] engine: bool, #[case]
     assert_eq!(ui.rect_of("demo/level"), Some(before));
     if !ancestor {
         send(&mut ui, PointerPhase::Up, at);
-        assert!(matches!(
-            fixture.trace.borrow().as_slice(),
-            [
-                ("disk", PointerPhase::Down, _),
-                ("disk", PointerPhase::Up, _)
-            ]
-        ));
+        fixture.assert_release("disk");
         return;
     }
     if !engine {
@@ -614,14 +645,7 @@ fn only_an_ancestor_mask_cancels_a_stationary_leaf(#[case] engine: bool, #[case]
 
 #[kithara::test]
 fn the_engine_tracks_a_rotated_drag_through_a_hole_until_the_fit_changes() {
-    let mut fixture = Fixture::new(true);
-    for category in [EndpointCategory::Model, EndpointCategory::Parameter] {
-        fixture.endpoints.insert(
-            category,
-            "fixture.level",
-            EndpointDesc::new(ValueKind::Scalar),
-        );
-    }
+    let mut fixture = Fixture::animated(true);
     fixture.resolver.insert("one.kmodule.ron",r#"(schema:"kithara.module",version:1,id:"gallery-knobs",chrome:Plain,
         root:Stage(id:"stage",size:(w:Fill,h:Fill),children:[
             Object(id:"rotated", transform:(position:(50.0,0.0),anchor:(50.0,50.0),rotation:90.0),
@@ -669,13 +693,7 @@ fn an_invalid_or_unchanged_inset_does_not_replace_the_map() {
         }))
     ));
     send(&mut ui, PointerPhase::Up, at);
-    assert!(matches!(
-        fixture.trace.borrow().as_slice(),
-        [
-            ("disk", PointerPhase::Down, _),
-            ("disk", PointerPhase::Up, _)
-        ]
-    ));
+    fixture.assert_release("disk");
 }
 
 fn caret(ui: &mut Ui<'_, Page>) -> [f64; 4] {

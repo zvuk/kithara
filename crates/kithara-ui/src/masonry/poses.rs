@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    compile::CompiledNode,
     draw::Transform,
     engine::Presses,
     expand::{Binding, ControlSpec, ExpandedNode},
     ids::InternId,
-    layout::Axis,
+    layout::{Axis, GeometryError},
     module::{HitRegion, MeasureAxis},
     render::{
         InputOwner,
@@ -18,26 +17,21 @@ use crate::{
     size::SizeSpec,
 };
 
-/// Where this frame puts every control the document shows.
-///
-/// A host that rebuilds its output each frame learns this from the mount
-/// itself. Retained hosts re-read endpoints into existing widgets. The document
-/// walk computes object poses, so a non-mounting walk pushes them into the
-/// existing tree.
-///
-/// Reuses the mount walk and [`crate::render::document::facade`] arithmetic.
-/// Implementing [`Host`] avoids maintaining a second traversal.
-#[must_use]
-pub(crate) fn placements(node: &CompiledNode, ctx: Ctx<'_, '_>) -> BTreeMap<InternId, Transform> {
-    let mut poses = Poses {
-        placed: BTreeMap::new(),
-    };
-    let () = render(node, ctx, &mut poses);
-    poses.placed
+pub(super) type Placements = BTreeMap<InternId, Transform>;
+
+/// Collects one complete revision before the retained tree changes.
+pub(super) fn placements(ctx: Ctx<'_, '_>) -> Result<Placements, GeometryError> {
+    let mut poses = Poses::default();
+    if ctx.ui.driven {
+        let () = render(&ctx.ui.root, ctx, &mut poses);
+    }
+    poses.error.map_or(Ok(poses.placed), Err)
 }
 
+#[derive(Default)]
 struct Poses {
-    placed: BTreeMap<InternId, Transform>,
+    placed: Placements,
+    error: Option<GeometryError>,
 }
 
 impl Host for &mut Poses {
@@ -71,6 +65,10 @@ impl Host for &mut Poses {
     }
 
     fn hosted(&mut self, _node: &ExpandedNode, _child: Self::Output) {}
+
+    fn invalid_geometry(&mut self, (): (), error: GeometryError) {
+        self.error = Some(error);
+    }
 
     fn measured(&mut self, _plan: Measured, _branches: Vec<Self::Output>) {}
 

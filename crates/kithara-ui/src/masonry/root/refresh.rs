@@ -10,8 +10,9 @@ use crate::{
     expand::ExpandedNode,
     hosts::drag::DragSession,
     ids::InternId,
+    layout::GeometryError,
     masonry::{
-        poses::placements,
+        poses::{Placements, placements},
         retained::{node::Node, picker, popover::SurfaceKind},
         widgets::{
             built::{BlockRegistration, Watched, Within},
@@ -116,11 +117,7 @@ where
         !changed.is_empty()
     }
 
-    fn place_objects(&mut self, ctx: Ctx<'_, '_>) -> bool {
-        if !ctx.ui.driven {
-            return false;
-        }
-        let placed = placements(&ctx.ui.root, ctx);
+    fn place_objects(&mut self, ctx: Ctx<'_, '_>, placed: &Placements) -> bool {
         if let Some(owner) = self.contact_owner()
             && let Some(path) = self.watched.iter().find_map(|entry| match &entry.item {
                 Watched::Placed { id, path } if *id == owner => Some(*path),
@@ -173,8 +170,19 @@ where
         moved
     }
 
-    /// Updates mounted values. Cancels a held target before its geometry changes.
+    /// Keeps the last valid revision if the new geometry fails admission.
     pub fn refresh(&mut self, ctx: Ctx<'_, '_>) {
+        if let Err(error) = self.try_refresh(ctx) {
+            tracing::error!(%error, "rejected geometry update");
+        }
+    }
+
+    /// Updates mounted values and cancels capture before geometry changes.
+    ///
+    /// # Errors
+    /// Returns the invalid transform field before applying any changes.
+    pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
+        let poses = placements(ctx)?;
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))
@@ -184,7 +192,7 @@ where
         let blocks = self.stand_blocks(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
-        let placed = self.place_objects(ctx);
+        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
         let surfaces = self.open_surfaces(ctx);
         self.sync_outlines();
         let carried = self.carry_ghost();
@@ -194,6 +202,7 @@ where
             self.sync_boxes();
             self.sync_menus();
         }
+        Ok(())
     }
 
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
