@@ -11,22 +11,6 @@ use sha2::{Digest, Sha256};
 /// Maximum bytes read from one cache observation.
 pub const INPUT_LIMIT: usize = 8 * 1024 * 1024;
 
-const KACHE_ENV_NAMES: &[&str] = &[
-    "KACHE_AUTO_GC",
-    "KACHE_CACHE_DIR",
-    "KACHE_CONFIG",
-    "KACHE_DAEMON_IDLE_TIMEOUT",
-    "KACHE_FALLBACK",
-    "KACHE_HOST_CONFIG",
-    "KACHE_INDEX_AUTO_COMPACT",
-    "KACHE_LOCAL_ONLY",
-    "KACHE_MAX_SIZE",
-    "KACHE_PREFETCH_ENABLED",
-    "KACHE_RUNTIME_DIR",
-    "KACHE_SCHEDULER",
-    "KACHE_SOCKET_PATH",
-];
-
 /// Parse one bounded JSON observation; unavailable data remains unknown.
 #[must_use]
 pub fn parse(input: Option<&str>) -> Option<Value> {
@@ -99,6 +83,22 @@ pub fn write<F>(root: &Path, lane: &str, environment: F, mut report: Value) -> i
 where
     F: Fn(&str) -> Option<OsString>,
 {
+    const KACHE_ENV_NAMES: &[&str] = &[
+        "KACHE_AUTO_GC",
+        "KACHE_CACHE_DIR",
+        "KACHE_CONFIG",
+        "KACHE_DAEMON_IDLE_TIMEOUT",
+        "KACHE_FALLBACK",
+        "KACHE_HOST_CONFIG",
+        "KACHE_INDEX_AUTO_COMPACT",
+        "KACHE_LOCAL_ONLY",
+        "KACHE_MAX_SIZE",
+        "KACHE_PREFETCH_ENABLED",
+        "KACHE_RUNTIME_DIR",
+        "KACHE_SCHEDULER",
+        "KACHE_SOCKET_PATH",
+    ];
+
     let destination = path(root, lane, &environment)?;
     let var = |name| {
         environment(name)
