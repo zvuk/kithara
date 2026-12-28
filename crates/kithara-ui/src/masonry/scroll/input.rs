@@ -112,13 +112,7 @@ where
             return Ok(false);
         }
         if pointer.id == PointerInput::cancel_every().id {
-            for index in 0..self.aligned.len() {
-                let owner = self.aligned[index].view.borrow().contact();
-                if let Some(id) = owner {
-                    self.scroll_input(index, Input::Pointer(PointerInput { id, ..pointer }), None)?;
-                }
-            }
-            return Ok(false);
+            return self.cancel_scroll_contacts(pointer);
         }
         let mut hidden = None;
         let owner = self.aligned.iter().enumerate().find_map(|(index, item)| {
@@ -144,6 +138,24 @@ where
                 return Ok(true);
             }
         }
+        self.dispatch_scroll_pointer(pointer, owner)
+    }
+
+    fn cancel_scroll_contacts(&mut self, pointer: PointerInput) -> Result<bool, MasonryRootError> {
+        for index in 0..self.aligned.len() {
+            let owner = self.aligned[index].view.borrow().contact();
+            if let Some(id) = owner {
+                self.scroll_input(index, Input::Pointer(PointerInput { id, ..pointer }), None)?;
+            }
+        }
+        Ok(false)
+    }
+
+    fn dispatch_scroll_pointer(
+        &mut self,
+        pointer: PointerInput,
+        owner: Option<usize>,
+    ) -> Result<bool, MasonryRootError> {
         let (index, slot) = if let Some(owner) = owner {
             (owner, None)
         } else if pointer.presses_primary()
