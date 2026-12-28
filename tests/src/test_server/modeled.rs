@@ -209,7 +209,8 @@ mod tests {
             .get_range(fixture.segment_url(0, 0), range, None)
             .await
             .unwrap();
-        assert!(real_range.is_partial() && modeled_range.is_partial());
+        assert!(real_range.headers.get("content-range").is_some());
+        assert!(modeled_range.headers.get("content-range").is_some());
         assert_metadata(&real_range.headers, &modeled_range.headers);
         assert_eq!(
             real_range.try_collect::<Vec<_>>().await.unwrap().concat(),

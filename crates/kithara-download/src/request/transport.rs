@@ -105,7 +105,7 @@ impl<'a> RequestContext<'a> {
             r = fetch => r?,
         };
 
-        if needs_interval && !byte_stream.is_partial() {
+        if needs_interval && byte_stream.headers.get("content-range").is_none() {
             return Err(NetError::Decode(
                 "cannot return a suffix with full response headers".to_owned(),
             ));

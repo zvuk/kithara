@@ -2108,9 +2108,13 @@ fn stalled_response(scenario: ResumeScenario, headers: &HeaderMap) -> Response {
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_RANGE, "bytes 3-5/6")
             .body(Body::from("def")),
-        (ResumeScenario::BeforeFirstByte, None) => response
-            .header(header::CONTENT_LENGTH, 6)
-            .body(Body::from_stream(stream::pending::<Result<Bytes, Infallible>>())),
+        (ResumeScenario::BeforeFirstByte, None) => {
+            response
+                .header(header::CONTENT_LENGTH, 6)
+                .body(Body::from_stream(stream::pending::<
+                    Result<Bytes, Infallible>,
+                >()))
+        }
         (ResumeScenario::BeforeFirstByte, Some("bytes=0-")) => response.body(Body::from("abcdef")),
         _ => response.status(StatusCode::BAD_REQUEST).body(Body::empty()),
     }

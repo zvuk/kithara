@@ -62,7 +62,7 @@ impl State {
         if let Some(observer) = self.observer.as_ref() {
             observer
                 .0
-                .body_resumed(self.resumes, self.consumed, resumed.is_partial());
+                .body_resumed(self.resumes, self.consumed, resumed.response.span.is_some());
         }
         self.to_skip = resumed.prefix_len();
         self.span_remaining = resumed.response.span;

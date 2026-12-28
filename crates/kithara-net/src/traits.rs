@@ -48,14 +48,8 @@ impl ByteStream {
         self.inner
     }
 
-    /// True if the server returned a partial response.
-    #[must_use]
-    pub const fn is_partial(&self) -> bool {
-        self.response.span.is_some()
-    }
-
     pub(crate) const fn prefix_len(&self) -> u64 {
-        if self.is_partial() {
+        if self.response.span.is_some() {
             0
         } else {
             self.response.resume.start
