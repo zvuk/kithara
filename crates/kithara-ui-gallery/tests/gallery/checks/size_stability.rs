@@ -126,7 +126,6 @@ impl Snapshot {
         spec: &ControlSpec,
     ) {
         self.rects.insert(path.to_owned(), bounds_rect(layout));
-        self.target(path, layout);
         if let Some(owner) = &self.enclosing {
             self.owners.insert(path.to_owned(), owner.clone());
         }
@@ -166,7 +165,6 @@ impl Snapshot {
             ControlSpec::Knob { .. }
             | ControlSpec::Fader { .. }
             | ControlSpec::Crossfader { .. }
-            | ControlSpec::Range
             | ControlSpec::VuStereo { .. }
             | ControlSpec::VuVertical { .. } => {
                 self.drags.insert(path.to_owned());
@@ -194,6 +192,25 @@ impl Snapshot {
         let children = children(layout);
         for (index, child) in children.into_iter().enumerate() {
             self.overlay(&format!("{path}/{index}"), child);
+        }
+    }
+
+    fn range_targets(&mut self, path: &str, layout: Layout<'_>, value: Option<ReadValue<'_>>) {
+        let Some(ReadValue::Range(range)) = value else {
+            panic!("missing range fixture for {path}");
+        };
+        let bounds = layout.bounds();
+        assert!(
+            bounds.width >= 1.0 && bounds.height > 0.0,
+            "{path}: {bounds:?}"
+        );
+        let y = bounds.center().y;
+        for (edge, value) in [("min", range.min), ("max", range.max)] {
+            let x = bounds.x + (bounds.width * value).clamp(0.5, bounds.width - 0.5);
+            let handle = format!("{path}/{edge}");
+            self.interactive.insert(handle.clone());
+            self.drags.insert(handle.clone());
+            self.targets.insert((x.to_bits(), y.to_bits(), handle));
         }
     }
 
@@ -729,8 +746,18 @@ fn walk_expanded(
         ExpandedNode::Control {
             path, read, spec, ..
         } => {
-            out.mark(ui.resolve(*path), spec, ctx);
-            out.control(ui, ui.resolve(*path), layout, read.as_ref(), spec);
+            let path = ui.resolve(*path);
+            out.mark(path, spec, ctx);
+            if matches!(spec, ControlSpec::Range) {
+                out.range_targets(
+                    path,
+                    layout,
+                    read.as_ref().and_then(|binding| ctx.read(binding)),
+                );
+            } else {
+                out.target(path, layout);
+            }
+            out.control(ui, path, layout, read.as_ref(), spec);
         }
         ExpandedNode::Modal { path, .. } => {
             out.rects
@@ -739,7 +766,12 @@ fn walk_expanded(
         ExpandedNode::Popover { path, anchor, .. } => {
             out.rects
                 .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
-            walk_expanded(anchor, ui, ctx, layout, parent, position, out);
+            let content = if boxed(node) {
+                first_child(layout, ui.resolve(*path))
+            } else {
+                layout
+            };
+            walk_expanded(anchor, ui, ctx, content, parent, position, out);
         }
         ExpandedNode::Pressable { path, child, .. } => {
             out.interactive.insert(ui.resolve(*path).to_owned());

@@ -4708,7 +4708,7 @@ mod size_stability {
         module::{ChromeStyle, ViewSet},
         registry::EndpointDesc,
         render::{
-            StereoLevels,
+            StereoLevels, TableCell, TableRow,
             fonts::{SANS, load_once},
         },
     };
@@ -4744,6 +4744,7 @@ mod size_stability {
         signal_path: String,
         on_air: bool,
         playing: bool,
+        devices: [TableRow<'static>; 1],
         setting: &'static str,
         refusal: &'static str,
         pending: bool,
@@ -4771,6 +4772,10 @@ mod size_stability {
                 signal_path: "SHARED".to_owned(),
                 on_air: false,
                 playing: false,
+                devices: [TableRow::new(
+                    vec![TableCell::text("name", "System Default")],
+                    true,
+                )],
                 setting: "A",
                 refusal: "",
                 pending: false,
@@ -4798,6 +4803,10 @@ mod size_stability {
                 signal_path: "BIT-PERFECT".to_owned(),
                 on_air: true,
                 playing: true,
+                devices: [TableRow::new(
+                    vec![TableCell::text("name", "Scarlett 4i4 USB")],
+                    true,
+                )],
                 setting: "/Music/Live recordings/Long session name that exceeds the available value column/Take 001.wav",
                 refusal: "",
                 pending: true,
@@ -4820,6 +4829,35 @@ mod size_stability {
                     (DeckLayout::Single, "ui.layout.selected@layout=1")
                         | (DeckLayout::Dual, "ui.layout.selected@layout=2")
                 ))),
+                "audio.rows" => Some(ReadValue::Table(&self.devices)),
+                "audio.diagnostic" => Some(ReadValue::Text(if self.playing {
+                    "Output changed"
+                } else {
+                    ""
+                })),
+                "settings.value.app.sample_rate" | "settings.value.queue.action_at_item_end" => {
+                    Some(ReadValue::Scalar(if self.playing { 2.0 } else { 0.0 }))
+                }
+                "settings.value.app.output_block_frames" => {
+                    Some(ReadValue::Scalar(if self.playing { 5.0 } else { 0.0 }))
+                }
+                "settings.value.app.waveform_fold"
+                | "settings.value.queue.max_concurrent_loads"
+                | "mix.crossfade_duration_value" => {
+                    Some(ReadValue::Scalar(if self.playing { 2.0 } else { 1.0 }))
+                }
+                "settings.text.app.waveform_fold"
+                | "settings.text.queue.max_concurrent_loads"
+                | "mix.crossfade_duration_text" => {
+                    Some(ReadValue::Text(if self.playing { "2" } else { "1" }))
+                }
+                "settings.value.queue.max_history_size" => {
+                    Some(ReadValue::Scalar(if self.playing { 250.0 } else { 10.0 }))
+                }
+                "settings.text.queue.max_history_size" => {
+                    Some(ReadValue::Text(if self.playing { "250" } else { "10" }))
+                }
+                "settings.plugin_label_hidden" => Some(ReadValue::Bool(true)),
                 "settings.restart_pending_hidden" => Some(ReadValue::Bool(!self.pending)),
                 key if key.starts_with("settings.text.") || key == "settings.value.sample.path" => {
                     Some(ReadValue::Text(self.setting))
@@ -4897,8 +4935,7 @@ mod size_stability {
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
                 "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
-                "settings.value.queue.action_at_item_end"
-                | "settings.value.queue.playback_order"
+                "settings.value.queue.playback_order"
                 | "settings.value.app.eq_bands"
                 | "recording.gain"
                 | "mix.crossfade_duration_unit_index"
