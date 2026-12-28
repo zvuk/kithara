@@ -343,6 +343,7 @@ impl Percussion {
         let limit = 4.0 * model.prediction_limit(training, self);
         let mut state = [0.0; ORDER];
         state.copy_from_slice(&signal[start..start + ORDER]);
+        let mut dropout = matches!(self, Self::Kick);
         let (mut bad, mut dipped, mut matched, mut best) = (0, false, 0_usize, at);
         let (mut err_sq, mut pred_sq, mut act_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
         for k in 1..=max_ext {
@@ -365,6 +366,7 @@ impl Percussion {
                 best = cur;
                 actual
             } else if !dipped && bad < tail {
+                dropout &= matched == 0 && 2.0 * actual.abs() < pred.abs();
                 bad += 1;
                 pred
             } else {
@@ -374,7 +376,10 @@ impl Percussion {
             state[0] = next;
         }
         let ref_sq = pred_sq.max(act_sq);
-        let ok = matched >= tail
+        let before = &signal[best.saturating_sub(tail)..best];
+        let isolated = dropout && dipped && signal[best] != 0.0 && before.iter().all(|&x| x == 0.0);
+        let short = end - at < 3 * step;
+        let ok = (short && matched >= tail || isolated && (short || matched > 1))
             && ref_sq > 0.0
             && err_sq < 0.25 * ref_sq
             && (err_sq / matched as f64).sqrt() <= limit;
@@ -441,7 +446,7 @@ impl Percussion {
                     continue;
                 }
                 let raw_len = end - at;
-                if raw_len < 3 * step {
+                if raw_len < 3 * step || matches!(self, Self::Kick) {
                     let floor = hits
                         .last()
                         .filter(|hit| hit.len() >= 3 * step)
@@ -949,13 +954,7 @@ mod regression {
         for (i, frame) in pcm[348..384 + 1920].iter_mut().enumerate() {
             *frame = [carrier[i % carrier.len()]; 2];
         }
-        for (i, frame) in pcm[384..384 + 1920].iter_mut().enumerate() {
-            let time = i as f32 / 48_000.0;
-            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
-        }
-        assert_eq!(observed(Percussion::Kick, &pcm), [384]);
-        pcm.rotate_right(960);
-        assert_eq!(observed(Percussion::Kick, &pcm), [1344]);
+        check_delayed_kick(&mut pcm, 384);
     }
 
     #[kithara::test(native)]
@@ -978,13 +977,21 @@ mod regression {
             let wave = [gain, -gain, 0.0, 0.0, 0.0];
             *frame = [wave[i % wave.len()] * (-decay * i as f32 / 48_000.0).exp(); 2];
         }
+        check_delayed_kick(&mut pcm, at);
+    }
+
+    fn kick_sample(i: f32, gain: f32) -> f32 {
+        let time = i / 48_000.0;
+        gain * (TAU * 75.0 * time).cos() * (-90.0 * time).exp()
+    }
+
+    fn check_delayed_kick(pcm: &mut [[f32; 2]], at: usize) {
         for (i, frame) in pcm[at..at + 1920].iter_mut().enumerate() {
-            let time = i as f32 / 48_000.0;
-            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
+            *frame = [frame[0] + kick_sample(i as f32, 0.05); 2];
         }
-        assert_eq!(observed(Percussion::Kick, &pcm), [at as i64]);
+        assert_eq!(observed(Percussion::Kick, pcm), [at as i64]);
         pcm.rotate_right(960);
-        assert_eq!(observed(Percussion::Kick, &pcm), [at as i64 + 960]);
+        assert_eq!(observed(Percussion::Kick, pcm), [at as i64 + 960]);
     }
 
     #[kithara::test(native)]
@@ -994,24 +1001,14 @@ mod regression {
         for (i, frame) in pcm[..2880].iter_mut().enumerate() {
             *frame = [carrier[i % carrier.len()]; 2];
         }
-        for (i, frame) in pcm[960..2880].iter_mut().enumerate() {
-            let time = i as f32 / 48_000.0;
-            *frame = [frame[0] + 0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(); 2];
-        }
-        assert_eq!(observed(Percussion::Kick, &pcm), [960]);
-        pcm.rotate_right(960);
-        assert_eq!(observed(Percussion::Kick, &pcm), [1920]);
+        check_delayed_kick(&mut pcm, 960);
     }
 
     #[kithara::test(native)]
     fn real_music_phase_masked_double_tempo_kick() {
         let carrier = [0.8, 0.0, -0.8, 0.0, 0.0, 0.0, 0.0, 0.0];
         check_masked(Percussion::Kick, 1920, |i| {
-            let time = i as f32 / 48_000.0;
-            (
-                0.05 * (TAU * 75.0 * time).cos() * (-90.0 * time).exp(),
-                carrier[i % carrier.len()],
-            )
+            (kick_sample(i as f32, 0.05), carrier[i % carrier.len()])
         });
     }
 
@@ -1097,8 +1094,7 @@ mod regression {
 
     fn kick(pcm: &mut [[f32; 2]], skip: usize) {
         for (i, frame) in pcm[..1920 - skip].iter_mut().enumerate() {
-            let t = (i + skip) as f32 / 48_000.0;
-            *frame = [0.3 * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+            *frame = [kick_sample((i + skip) as f32, 0.3); 2];
         }
     }
 
@@ -1114,7 +1110,7 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_kick_dropout() {
-        for (len, dip) in [(240, 119), (168, 30), (168, 137), (168, 10)] {
+        for (len, dip) in [(240, 119), (168, 30), (168, 137), (168, 10), (153, 10)] {
             let [original, twin] = kick_pair(1, |pcm| {
                 for at in (48_000..pcm.len()).step_by(48_000) {
                     kick(&mut pcm[at..], 0);
@@ -1122,8 +1118,10 @@ mod regression {
                     pcm[at + len..at + 1920].fill([0.0; 2]);
                 }
             });
-            for report in [&original, &twin] {
-                assert_eq!(report.windows[0].sides[1].candidates.len(), 15);
+            for (report, delay) in [(&original, 0), (&twin, 960)] {
+                let expected: Vec<i64> = (1..=15).map(|i| i * 24_000 + delay).collect();
+                let candidates = &report.windows[0].sides[1].candidates;
+                assert_eq!(candidates, &expected, "{len}/{dip}");
                 assert!(!report.complete);
             }
             assert!(!original.discriminates_20ms(&twin));
@@ -1150,16 +1148,16 @@ mod regression {
     fn real_music_phase_precursor_cannot_claim_kick() {
         let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
         let attacks = kick_attacks(&beats, 1);
-        for gain in [0.05_f32, 0.3, 0.9817] {
+        let crossing = kick_sample(-2.0, 0.3);
+        for (prefix, gain) in [(119, 0.05), (119, 0.3), (119, 0.9817), (1, crossing)] {
             for main_len in [1920, 120, 137] {
                 let mut pcm = vec![[0.0; 2]; 384_000];
                 for attack in &attacks {
                     let base = attack.host as usize;
-                    for (offset, len, amp) in [(288, 119, gain), (408, main_len, 0.3)] {
+                    for (offset, len, amp) in [(407 - prefix, prefix, gain), (408, main_len, 0.3)] {
                         let dst = &mut pcm[base + offset..base + offset + len];
                         for (i, f) in dst.iter_mut().enumerate() {
-                            let t = i as f32 / 48_000.0;
-                            *f = [amp * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+                            *f = [kick_sample(i as f32, amp); 2];
                         }
                     }
                 }
