@@ -19,6 +19,7 @@ where
     }
 }
 
+#[must_use]
 pub(crate) fn typed_pools<T, P, const N: usize>(budget: usize) -> PoolRegion<TypedPools<T, P, N>>
 where
     T: SampleRepr,

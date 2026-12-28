@@ -2,6 +2,7 @@ use std::{hint::black_box, num::NonZeroU32};
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use kithara_bufpool::{HasPool, OverallBudget, PoolConfig, PoolRegion, PoolSlot, VecKey};
+use kithara_sample::RawLayoutRepr;
 use kithara_signal::{
     AudioChunkInfo, AudioSpec, ChannelLayout, Chunk, Finite, FrameCount, I24, Interleaved,
     InterleavedView, Planar, Sample, SampleRepr, SampleSliceMut, U24, sanitize_sample,
@@ -15,7 +16,8 @@ const FIXTURES: &[(usize, u64)] = &[
 
 fn fixture_hash(data: &[f32]) -> u64 {
     data.iter()
-        .flat_map(|x| x.to_bits().to_le_bytes())
+        .copied()
+        .flat_map(f32::to_le_bytes)
         .fold(0xcbf2_9ce4_8422_2325_u64, |a, b| {
             (a ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         })
@@ -29,7 +31,7 @@ fn bench_signal_sample_path(c: &mut Criterion) {
     );
     for &(frames, expected) in FIXTURES {
         let raw: Vec<f32> = (0..frames * 2)
-            .map(|i| (f32::from(u8::try_from(i % 23).unwrap_or(0)) - 11.0) * 0.05)
+            .map(|i| (f32::from(u8::try_from(i % 23).expect("remainder below 23")) - 11.0) * 0.05)
             .collect();
         assert_eq!(fixture_hash(&raw), expected);
         let range = 1..frames;
@@ -99,11 +101,8 @@ where
     }
 }
 
-fn storage_path<T: kithara_sample::RawLayoutRepr>(
-    c: &mut Criterion,
-    name: &str,
-    values: [T::Raw; 2],
-) where
+fn storage_path<T: RawLayoutRepr>(c: &mut Criterion, name: &str, values: [T::Raw; 2])
+where
     Sample<T>: Send,
     T::Raw: PartialEq,
 {
