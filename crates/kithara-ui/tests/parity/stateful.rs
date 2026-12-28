@@ -618,7 +618,7 @@ fn a_held_sector_keeps_its_key_when_the_slot_changes() {
         );
         ui.hover_at(SOUTH);
         assert!(ui.press_at(SOUTH));
-        ui.show(&next);
+        ui.show(&next).unwrap();
         ui.hover_at(point);
         assert!(ui.app().events.is_empty());
         ui.release_at(point);
@@ -638,7 +638,7 @@ fn keyboard_focus_follows_the_key_across_a_live_reorder() {
         (WIDTH, HEIGHT),
     );
     assert!(ui.click_at(SOUTH));
-    ui.show(&next);
+    ui.show(&next).unwrap();
     ui.hover_at(CENTER);
     assert_eq!(ui.app().events, selections(&["south"]));
     assert!(ui.key_at(CENTER, keyboard::Key::Named(Named::Enter), Code::Enter));
@@ -1047,20 +1047,22 @@ fn disabled_requires_control_artwork(#[case] control: &str) {
 fn iced_refuses_a_vello_only_revision_before_mount() {
     let mut fixture = Fixture::new();
     let compatible = fixture.compile(ArtBackend::Vello).unwrap();
-    assert!(
-        tree::try_render(
-            &compatible.root,
-            fixture.ctx(&compatible),
-            &fixture.panel.skin
-        )
-        .is_ok()
-    );
+    let live = fixture.panel.clone();
     fixture.radial();
     let compiled = fixture.compile(ArtBackend::Vello).unwrap();
+    let mut ui = Immediate::mount(live.clone(), &compatible, &live.skin, (WIDTH, HEIGHT));
+    assert!(ui.press_at(CENTER));
+    assert!(ui.app().active);
     assert!(matches!(
         tree::try_render(&compiled.root, fixture.ctx(&compiled), &fixture.panel.skin),
         Err(Unsupported::RadialGradient)
     ));
+    assert_eq!(ui.show(&compiled), Err(Unsupported::RadialGradient));
+    assert!(std::ptr::eq(ui.ui(), &compatible));
+    ui.release_at(CENTER);
+    assert!(ui.click_at(CENTER));
+    assert_eq!(ui.app().events.len(), 2);
+    assert!(!ui.app().active);
 }
 
 #[kithara::test(timeout(Long))]
@@ -1258,7 +1260,11 @@ fn adaptive_container_dispatches_its_own_step(#[case] group: &str) {
 #[case::button(true)]
 fn illustrated_pressable_keyboard_activation(#[case] button: bool) {
     let mut fixture = Fixture::new();
-    let role = if button { r#"button:(name:"Go"),"# } else { "" };
+    let role = if button {
+        r#"button:(name:"Launch"),"#
+    } else {
+        ""
+    };
     fixture.root(&format!(
         r#"Pressable(id:"go",label:"Go",press:Command(id:"switch"),{role}
         art:(normal:Icon(Play)),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#
@@ -1278,10 +1284,9 @@ fn illustrated_pressable_keyboard_activation(#[case] button: bool) {
     root.handle_pointer_event(PointerEvent::Up(south_button()))
         .unwrap();
     let update = root.redraw().unwrap().1.unwrap();
-    let focused = update
-        .nodes
-        .iter()
-        .any(|(id, node)| *id == update.focus && node.label() == Some("Go"));
+    let focused = update.nodes.iter().any(|(id, node)| {
+        *id == update.focus && node.label() == Some(if button { "Launch" } else { "Go" })
+    });
     assert_eq!(root.take_actions().len(), 1);
     assert!(iced.click_at(SOUTH));
     assert_eq!(iced.app().events.len(), 1);
@@ -1437,4 +1442,40 @@ fn illustrated_pressable_accepts_a_fresh_press_after_blur(
             "{key:?} after {before:?}"
         );
     }
+}
+
+#[kithara::test(timeout(Long), cfg(feature = "capture"))]
+#[case::cancel(false)]
+#[case::keyboard(true)]
+fn illustrated_pressable_breaks_the_click_sequence(#[case] keyboard: bool) {
+    let mut fixture = Fixture::new();
+    fixture.endpoints.insert(
+        EndpointCategory::Command,
+        "reset",
+        EndpointDesc::new(ValueKind::Trigger),
+    );
+    fixture.root(
+        r#"Pressable(id:"go",label:"Go",button:(name:"Launch"),
+        press:Command(id:"switch"),double:Command(id:"reset"),
+        art:(normal:Icon(Play)),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#,
+    );
+    let compiled = fixture.compile(ArtBackend::Iced).unwrap();
+    let mut ui = Immediate::mount(
+        fixture.panel.clone(),
+        &compiled,
+        &fixture.panel.skin,
+        (WIDTH, HEIGHT),
+    );
+    if keyboard {
+        assert!(ui.click_at(SOUTH));
+        assert!(ui.key_at(SOUTH, keyboard::Key::Named(Named::Enter), Code::Enter));
+    } else {
+        assert!(ui.finger_at(1, PointerPhase::Down, SOUTH));
+        ui.finger_at(1, PointerPhase::Cancel, SOUTH);
+    }
+    assert!(ui.click_at(SOUTH));
+    assert_eq!(ui.app().events.len(), if keyboard { 3 } else { 2 });
+    assert!(ui.app().events.iter().all(|event| matches!(
+        event, UiEvent::Write { key, value: WriteValue::Trigger } if key == "switch"
+    )));
 }

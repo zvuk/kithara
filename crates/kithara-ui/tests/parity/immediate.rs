@@ -23,7 +23,7 @@ use iced_runtime::{
 use kithara_ui::{
     app::App,
     compile::CompiledUi,
-    draw::Pt,
+    draw::{Pt, Unsupported},
     interact::PointerPhase,
     render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
     view::ViewState,
@@ -35,6 +35,7 @@ use crate::shared::renderer;
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct Immediate<'a, A> {
+    #[field(get(copy), vis = "pub(crate)")]
     ui: &'a CompiledUi,
     skin: &'a Skin,
     #[field(get, vis = "pub(crate)")]
@@ -306,6 +307,7 @@ impl<'a, A: App> Immediate<'a, A> {
 
 impl<'a, A: App> Immediate<'a, A> {
     pub(crate) fn mount(app: A, ui: &'a CompiledUi, skin: &'a Skin, size: (u32, u32)) -> Self {
+        tree::admit(ui).expect("the initial fixture fits Iced");
         load_once().expect("load toolkit fonts");
         Self {
             app,
@@ -327,8 +329,10 @@ impl<'a, A: App> Immediate<'a, A> {
         self.deliver(Point::ORIGIN, &[]);
     }
 
-    pub(crate) fn show(&mut self, ui: &'a CompiledUi) {
+    pub(crate) fn show(&mut self, ui: &'a CompiledUi) -> Result<(), Unsupported> {
+        tree::admit(ui)?;
         self.ui = ui;
+        Ok(())
     }
 
     /// The document is drawn in another skin from now on.

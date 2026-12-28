@@ -4,7 +4,7 @@ use super::IndexPress;
 use crate::{
     atoms::{button::VisualState, painter::IndexedVisual},
     interact::{
-        Hit, Input, Key, Outcome, PointerButton, PointerOwnership, PointerPhase,
+        Hit, Input, Key, Outcome, PointerButton, PointerInput, PointerOwnership, PointerPhase,
         recognizers::{DoubleClick, HeldKeys, click},
     },
     render::{ArtFrame, ControlAction},
@@ -52,6 +52,9 @@ impl Press {
         let Input::Pointer(pointer) = input else {
             return self.artwork_key(frame, input, has_focus, held);
         };
+        if pointer.phase == PointerPhase::Cancel {
+            self.reset_clicks();
+        }
         if let Some((key, position)) = &mut self.held {
             *position = *hit;
             index.pressed_origin = frame.control.index_of(key);
@@ -70,29 +73,37 @@ impl Press {
         }
         match pointer.phase {
             PointerPhase::Down => {
-                let at = hit
-                    .inside()
-                    .and_then(|at| frame.index_at(hit.area(), at).map(|index| (at, index)));
-                self.focus_item(frame, at.map(|(_, index)| index));
-                let (at, item) = at?;
-                if frame.control.keyed && pointer.presses_primary() {
-                    self.held = Some((frame.control.items()[item].key.as_str().into(), *hit));
-                }
-                if pointer.button == Some(PointerButton::Secondary)
-                    && frame.control.presses.secondary
-                {
-                    return Some(Outcome::set(ControlAction::SecondaryActivate));
-                }
-                self.double = frame.control.presses.double
-                    && pointer.presses_primary()
-                    && self.clicks.register(at, Instant::now());
+                return self.artwork_down(frame, pointer, hit);
             }
-            PointerPhase::Cancel | PointerPhase::Leave => self.double = false,
+            PointerPhase::Leave => self.double = false,
             PointerPhase::Up | PointerPhase::DoubleClick if std::mem::take(&mut self.double) => {
                 return Some(Outcome::set(ControlAction::DoubleActivate));
             }
             _ => {}
         }
+        None
+    }
+
+    fn artwork_down(
+        &mut self,
+        frame: &ArtFrame,
+        pointer: PointerInput,
+        hit: &Hit,
+    ) -> Option<Outcome<ControlAction>> {
+        let at = hit
+            .inside()
+            .and_then(|at| frame.index_at(hit.area(), at).map(|index| (at, index)));
+        self.focus_item(frame, at.map(|(_, index)| index));
+        let (at, item) = at?;
+        if frame.control.keyed && pointer.presses_primary() {
+            self.held = Some((frame.control.items()[item].key.as_str().into(), *hit));
+        }
+        if pointer.button == Some(PointerButton::Secondary) && frame.control.presses.secondary {
+            return Some(Outcome::set(ControlAction::SecondaryActivate));
+        }
+        self.double = frame.control.presses.double
+            && pointer.presses_primary()
+            && self.clicks.register(at, Instant::now());
         None
     }
 
@@ -117,10 +128,16 @@ impl Press {
             return Some(Outcome::captured());
         }
         let action = frame.key_action(key, self.focus.as_deref())?;
+        self.reset_clicks();
         if !held && let ControlAction::Text(key) = &action {
             self.focus = Some(key.as_str().into());
         }
         Some(Outcome::set(action))
+    }
+
+    fn reset_clicks(&mut self) {
+        self.double = false;
+        self.clicks = DoubleClick::default();
     }
 
     pub(crate) fn clear_focus(&mut self) {

@@ -652,13 +652,6 @@ pub(super) fn describe(
     if let NodeLayout::Leaf(leaf) = layout {
         leaf.describe(node);
     }
-    if let Some(button) = button {
-        node.set_role(Role::Button);
-        node.set_label(button.name.as_str());
-        if let Some(pressed) = button.pressed {
-            node.set_toggled(Toggled::from(pressed));
-        }
-    }
     if let NodeLayout::Leaf(Leaf::Control(control)) = layout
         && let Some(frame) = control.artwork()
     {
@@ -672,6 +665,13 @@ pub(super) fn describe(
         }
         if frame.disabled {
             node.set_disabled();
+        }
+    }
+    if let Some(button) = button {
+        node.set_role(Role::Button);
+        node.set_label(button.name.as_str());
+        if let Some(pressed) = button.pressed {
+            node.set_toggled(Toggled::from(pressed));
         }
     }
     if let Some(hint) = hint {

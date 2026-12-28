@@ -16,11 +16,23 @@ use crate::{
     },
 };
 
-/// Draws one frame using the host's document context, including its viewport.
+/// Checks a candidate before the host replaces its live document.
+///
+/// # Errors
+/// Returns the first image operation that Iced cannot draw.
+pub fn admit(ui: &CompiledUi) -> Result<(), Unsupported> {
+    match ui.art.assets.iced_refusal {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// Draws the installed document or reports an initial mount failure.
+/// Hosts must call [`admit`] before replacing a live revision.
 #[must_use]
 pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Element<'a, Published> {
     try_render(node, ctx, skin).unwrap_or_else(|error| {
-        tracing::error!(%error, "Iced refused the document");
+        tracing::error!(%error, "Iced refused the initial document");
         widget::text(error.to_string()).into()
     })
 }
@@ -34,9 +46,7 @@ pub fn try_render<'a>(
     ctx: Ctx<'a, '_>,
     skin: &'a Skin,
 ) -> Result<Element<'a, Published>, Unsupported> {
-    if let Some(reason) = ctx.ui.art.assets.iced_refusal {
-        return Err(reason);
-    }
+    admit(ctx.ui)?;
     Ok(drag_root(
         document::render(node, ctx, IcedHost::new(ctx, skin)),
         skin,
