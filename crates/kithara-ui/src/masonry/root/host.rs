@@ -103,8 +103,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`MasonryRootError`] if a foreign widget emits an action that
-    /// cannot be recovered as the declared host action.
+    /// Rejects invalid geometry and incompatible widget actions.
     pub fn new(
         node: MasonryNode<Action>,
         options: RenderRootOptions,
@@ -119,6 +118,9 @@ where
                 reserved,
             )?;
             base.widget.set_design(design);
+        }
+        if let Some(error) = registrations.invalid {
+            return Err(error.into());
         }
         let Registrations {
             watched,
@@ -172,10 +174,7 @@ where
         Ok(this)
     }
 
-    /// Satisfies the redraw signals covered by a completed frame.
-    ///
-    /// Returns whether an animation frame, rather than an ordinary redraw, was
-    /// requested. Every unrelated platform signal remains queued in order.
+    /// Consumes redraw signals and reports pending animation.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
         animation || self.animates || std::mem::take(&mut self.moved)
@@ -275,11 +274,7 @@ where
         self.read_widget(id, Node::ink)
     }
 
-    /// Repaints what the application installed at `path` with
-    /// [`MasonryHost::with_custom`](crate::render::masonry::MasonryHost::with_custom) after it
-    /// changed state the host cannot see, which such a widget otherwise idles
-    /// on. One redraw follows, and frames only while its `repaint` asks for
-    /// them; it is not measured again. Returns whether anything is installed.
+    /// Repaints a custom widget without measuring it again.
     ///
     /// # Errors
     ///
@@ -407,11 +402,7 @@ where
         Ok(())
     }
 
-    /// Repaints the layer of every engine whose menu has changed.
-    ///
-    /// The menu is drawn above the tree by a layer of its own. The widget that
-    /// routed the press cannot mark that layer. From Masonry's side, a press
-    /// that opens a menu is a press that changed nothing on screen.
+    /// Repaints changed engine menus on their own layers.
     pub(super) fn sync_menus(&mut self) {
         let changed: Vec<WidgetId> = self
             .engines
@@ -430,15 +421,7 @@ where
         std::mem::take(&mut self.actions)
     }
 
-    /// Takes the cursor the tree last asked its window to show, if it asked.
-    ///
-    /// Every cursor the tree resolves reaches a host this way. That includes
-    /// the shape a widget answers a hover with, the resize edge, the text
-    /// caret, and the shape [`Self::show_cursor`] takes from a router. A host
-    /// that never reads them shows one cursor for the life of its window. It
-    /// also keeps them queued forever, so a window runner takes them here. Only
-    /// the last one is worth showing. Every other platform signal is left where
-    /// it stands.
+    /// Returns the last requested cursor and preserves other signals.
     pub fn take_cursor(&mut self) -> Option<CursorIcon> {
         let mut cursor = None;
         self.platform.retain(|signal| {

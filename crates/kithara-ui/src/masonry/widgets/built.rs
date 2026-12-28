@@ -19,7 +19,7 @@ use crate::{
         solve,
     },
     ids::InternId,
-    layout::{FrameCorners, FrameSides},
+    layout::{FrameCorners, FrameSides, GeometryError},
     masonry::{
         hosted::MasonryHostedState,
         retained::{
@@ -147,6 +147,7 @@ impl<T> From<T> for Within<T> {
 /// What the root reads again on every refresh, registered as the tree is built.
 #[derive(Default)]
 pub(crate) struct Registrations {
+    pub(crate) invalid: Option<GeometryError>,
     pub(crate) watched: Vec<Within<Watched>>,
     pub(crate) blocks: Vec<Within<BlockRegistration>>,
     pub(crate) popovers: Vec<Within<PopoverRegistration>>,
@@ -159,6 +160,7 @@ pub(crate) struct Registrations {
 
 impl Registrations {
     pub(crate) fn extend(&mut self, other: Self) {
+        self.invalid = self.invalid.or(other.invalid);
         self.watched.extend(other.watched);
         self.blocks.extend(other.blocks);
         self.popovers.extend(other.popovers);
@@ -808,6 +810,12 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn widget_id(&self) -> WidgetId {
         self.widget.id()
     }
+}
+
+impl<Action> MasonryNode<Action> {
+    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
+        self.registrations.invalid = Some(error);
+    }
 
     delegate::delegate! {
         to self.widget.widget {
@@ -831,9 +839,7 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
         }
     }
-}
 
-impl<Action> MasonryNode<Action> {
     /// Takes over the boxes of a surface that hangs on this node.
     pub(crate) fn append_floating(&mut self, boxes: Vec<Rc<NodeBox>>) {
         for stood in &boxes {

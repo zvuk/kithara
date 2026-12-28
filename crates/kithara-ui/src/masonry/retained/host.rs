@@ -32,7 +32,7 @@ use crate::{
         window::DragGhost,
     },
     ids::InternId,
-    layout::{Axis, FrameSides},
+    layout::{Axis, FrameSides, GeometryError},
     module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount,
     mount::label::text::host::Text,
@@ -545,6 +545,23 @@ where
         leaf.register_vis();
         leaf
     }
+
+    fn fit_window(&self, mut content: MasonryNode<Action>) -> MasonryNode<Action> {
+        if let Some(viewport) = self.ctx.ui.viewport {
+            content = MasonryNode::document(
+                NodeLayout::Design(Design {
+                    viewport,
+                    fit: None,
+                }),
+                Size::new(Length::Fill, Length::Fill),
+                vec![content],
+                false,
+                None,
+                None,
+            );
+        }
+        content
+    }
 }
 
 impl<Action> Host for MasonryHost<'_, Action>
@@ -553,8 +570,7 @@ where
 {
     type Output = MasonryNode<Action>;
 
-    /// A retained tree mounts a hidden block and hides it in the flow
-    /// above. A block left out of the tree cannot return without a rebuild.
+    /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
 
     fn control(
@@ -687,6 +703,11 @@ where
         child
     }
 
+    fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
+        child.reject_geometry(error);
+        child
+    }
+
     fn hosted(&mut self, _node: &ExpandedNode, mut child: Self::Output) -> Self::Output {
         child.host_engine(Rc::clone(&self.map_event), self.skin);
         child
@@ -810,8 +831,7 @@ where
         output
     }
 
-    /// The window is the declared box and the child keeps its own height, so
-    /// the retained viewport has something to travel over.
+    /// Preserve the child's height inside the scroll viewport.
     fn scroll(
         &mut self,
         id: InternId,
@@ -910,19 +930,7 @@ where
     }
 
     fn window(&mut self, mut content: Self::Output, resize_edges: bool) -> Self::Output {
-        if let Some(viewport) = self.ctx.ui.viewport {
-            content = MasonryNode::document(
-                NodeLayout::Design(Design {
-                    viewport,
-                    fit: None,
-                }),
-                Size::new(Length::Fill, Length::Fill),
-                vec![content],
-                false,
-                None,
-                None,
-            );
-        }
+        content = self.fit_window(content);
         let drops = content.drops();
         if !resize_edges && !drops {
             return content;

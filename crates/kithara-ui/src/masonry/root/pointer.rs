@@ -98,14 +98,23 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        self.observe_pointer(&event);
-        if let Some(at) = picker::pressed_at(&event) {
-            let over = self
-                .covering_surface(Some(at))
-                .map(|index| &self.popovers[index].item);
-            self.racks.press(&self.root, at, over);
+        let at = picker::at(&event);
+        let covered = self.covering_surface(at);
+        let held = self.has_contact();
+        let window_first = !held && self.window_answers_first(&event);
+        let press = picker::pressed_at(&event);
+        let pick = self.window.is_some() || !self.engines.is_empty() || press.is_some();
+        let picked = if held || window_first || !pick {
+            None
+        } else {
+            at.and_then(|point| self.picked(point, covered))
+        };
+        self.observe_pointer(&event, picked);
+        if !held && let Some(point) = press {
+            let over = covered.map(|index| &self.popovers[index].item);
+            self.racks.press(&self.root, point, over, picked);
         }
-        if self.root.pointer_capture_target().is_some() || self.window_answers_first(&event) {
+        if self.root.pointer_capture_target().is_some() || window_first {
             return self.route_root_pointer(event);
         }
         let menu = self
@@ -116,8 +125,7 @@ where
             return Ok(Handled::Yes);
         }
         self.bank_pointer(&event);
-        let at = picker::at(&event);
-        let handled = if !self.engines.is_empty() && self.route_engines(&event)? {
+        let handled = if !self.engines.is_empty() && self.route_engines(&event, picked)? {
             self.sync()?;
             Handled::Yes
         } else {
@@ -221,17 +229,11 @@ where
         }
     }
 
-    fn observe_pointer(&mut self, event: &PointerEvent) {
+    fn observe_pointer(&mut self, event: &PointerEvent, owner: Option<WidgetId>) {
         if let Some(window) = &self.window {
-            let at = picker::at(event);
-            window.pointer.set(at.map(|at| PointerLocation {
-                at,
-                owner: if self.has_contact() {
-                    None
-                } else {
-                    self.picked(at, self.covering_surface(Some(at)))
-                },
-            }));
+            window
+                .pointer
+                .set(picker::at(event).map(|at| PointerLocation { at, owner }));
             if window.carrying
                 && matches!(
                     event,
@@ -266,22 +268,17 @@ where
         covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
-    /// Routes topmost-first and reports whether a router took the event outright.
-    /// An existing or newly taken pointer capture ends the walk, including its release
-    /// event, so a double click ending a drag reaches the dragged control. A router
-    /// that only observes leaves the event for lower routers and the tree, allowing
-    /// the destination module to observe a carried item above it.
-    fn route_engines(&mut self, event: &PointerEvent) -> Result<bool, MasonryRootError> {
+    /// Routes captured input to its owner and other input in reverse paint order.
+    fn route_engines(
+        &mut self,
+        event: &PointerEvent,
+        picked: Option<WidgetId>,
+    ) -> Result<bool, MasonryRootError> {
         let Some((input, at)) = picker::pointing(event, &mut self.double_click, self.scale) else {
             return Ok(false);
         };
         let covered = self.covering_surface(at);
         let held = self.has_contact();
-        let picked = if held {
-            None
-        } else {
-            at.and_then(|point| self.picked(point, covered))
-        };
         for engine in self.routers(covered) {
             if held && !engine.captures_pointer() {
                 continue;

@@ -458,6 +458,20 @@ fn invalid_fields_are_refused_before_mount() {
             matches!(fixture.start(2),Err(RunError::Document(UiDocError::Geometry{source,..})) if source.field == field)
         );
     }
+    fixture.resolver.insert(
+        "one.kmodule.ron",
+        r#"(schema:"kithara.module",version:1,id:"plain",chrome:Plain,
+        root:Object(id:"outer",transform:(scale:(1e-25,1.0)),
+            child:Object(id:"inner",transform:(scale:(1e-25,1.0)),
+            child:Custom(id:"base",kind:"base",size:(w:Fill,h:Fill)))))"#,
+    );
+    assert!(matches!(
+        fixture.start(2),
+        Err(RunError::Geometry(GeometryError {
+            field: "transform",
+            ..
+        }))
+    ));
     fixture.resolver.insert("one.klayout.ron",r#"(schema:"kithara.layout",version:1,id:"bad",viewport:(design_size:(0.0,100.0)),root:Module(instance:"demo",source:"one.kmodule.ron"))"#);
     assert!(
         matches!(fixture.start(2),Err(RunError::Document(UiDocError::Geometry{source,..})) if source.field == "design_size.width")
@@ -944,15 +958,15 @@ fn a_cutout_does_not_hover_rows(#[case] rows: &str) {
     }
 }
 
-fn rack_fixture() -> Fixture {
+fn rack_fixture(policy: &str) -> Fixture {
     let mut fixture = Fixture::new(false);
     fixture.resolver.insert(
         "one.kmodule.ron",
-        r#"(schema:"kithara.module",version:1,id:"plain",chrome:Plain,
-        root:Scroll(id:"rack",size:(w:Fill,h:Fill),child:Column(gap:0.0,pad:0.0,children:[
+        &format!(r#"(schema:"kithara.module",version:1,id:"plain",chrome:Plain,
+        root:Object(id:"mask",{policy}child:Scroll(id:"rack",size:(w:Fill,h:Fill),child:Column(gap:0.0,pad:0.0,children:[
             Custom(id:"base",kind:"base",size:(w:Fill,h:Fixed(100.0))),
             Spacer(id:"rest",size:(w:Fill,h:Fixed(200.0)))
-        ])))"#,
+        ]))))"#),
     );
     fixture
 }
@@ -975,7 +989,7 @@ fn mount_rack(fixture: &Fixture) -> Ui<'_, Page> {
 
 #[kithara::test]
 fn cancellation_preserves_the_next_uncaptured_lead_and_wheel_position() {
-    let fixture = rack_fixture();
+    let fixture = rack_fixture("");
     let mut ui = mount_rack(&fixture);
     let at = window(50.0, 50.0);
     let outside = Pt { x: 250.0, y: 30.0 };
@@ -1004,8 +1018,32 @@ fn cancellation_preserves_the_next_uncaptured_lead_and_wheel_position() {
 }
 
 #[kithara::test]
+#[case::decorative("decorative:true,")]
+#[case::hole(
+    "hit_region:AnnularSector(center:(100.0,50.0),inner:25.0,outer:45.0,start:0.0,end:180.0),"
+)]
+fn an_excluded_rack_cannot_take_page_down(#[case] policy: &str) {
+    let fixture = rack_fixture(policy);
+    let mut ui = mount_rack(&fixture);
+    let before = ui.rect_of("demo/base").unwrap();
+    let at = Pt {
+        x: 250.0,
+        y: before.y + 125.0,
+    };
+    send(&mut ui, PointerPhase::Down, at);
+    send(&mut ui, PointerPhase::Up, at);
+    assert!(fixture.trace.borrow().is_empty());
+    ui.input(Input::KeyPressed {
+        key: Key::PageDown,
+        modifiers: Modifiers::default(),
+        text: None,
+    });
+    assert_eq!(ui.rect_of("demo/base"), Some(before));
+}
+
+#[kithara::test]
 fn page_down_cancels_the_held_rack_child_before_relayout() {
-    let fixture = rack_fixture();
+    let fixture = rack_fixture("");
     let mut ui = mount_rack(&fixture);
     let before = ui.rect_of("demo/base").unwrap();
     let at = Pt {

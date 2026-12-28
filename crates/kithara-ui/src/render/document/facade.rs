@@ -9,7 +9,7 @@ use crate::{
     draw::{Pt, Transform},
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
-    layout::{Axis, FrameCorners, FrameSides},
+    layout::{Axis, FrameCorners, FrameSides, GeometryError},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
@@ -136,6 +136,7 @@ where
                     root,
                     &Address::Root,
                     Branch {
+                        decorative: false,
                         owner: *instance,
                         input_owner: if content_hosted {
                             InputOwner::Engine
@@ -178,9 +179,7 @@ where
 
 #[derive(Clone, Copy)]
 struct Branch {
-    /// The window corners the node this branch mounts stands at. Only a
-    /// module's own root ever carries any: everything under it is inside the
-    /// window, not at its edge.
+    decorative: bool,
     round: FrameCorners,
     input_owner: InputOwner,
     owner: InternId,
@@ -531,26 +530,7 @@ where
                 .collect();
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
-        ExpandedNode::Object {
-            path,
-            hit_region,
-            decorative,
-            pose,
-            to,
-            phase,
-            motion,
-            child,
-        } => {
-            let track = Track {
-                from: *pose,
-                to: to.as_ref(),
-                phase: phase.as_ref(),
-                motion: motion.as_ref(),
-            };
-            let (output, transform) = mount_object(track, child, address, branch, ctx, host);
-            let region = hit_region.as_deref();
-            host.hit_region(output, *path, transform, region, *decorative)
-        }
+        ExpandedNode::Object { .. } => mount_object(node, address, branch, ctx, host),
         ExpandedNode::Control {
             path, spec, read, ..
         } => {
@@ -741,29 +721,47 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
 }
 
 /// The child and this object's hit region share the same composed pose.
-fn mount_object<H>(
-    track: Track<'_>,
-    child: &ExpandedNode,
+fn mount_object<H: Host>(
+    node: &ExpandedNode,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
-) -> (H::Output, Transform)
-where
-    H: Host,
-{
-    let transform = track.resolve(ctx).matrix().then(branch.transform);
-    let output = expanded(
+) -> H::Output {
+    let ExpandedNode::Object {
+        path,
+        hit_region,
+        decorative,
+        pose,
+        to,
+        phase,
+        motion,
         child,
-        &address.child(0),
-        Branch {
-            transform,
-            ..branch
-        },
-        ctx,
-        host,
+    } = node
+    else {
+        unreachable!("only objects have a track")
+    };
+    let track = Track {
+        from: *pose,
+        to: to.as_ref(),
+        phase: phase.as_ref(),
+        motion: motion.as_ref(),
+    };
+    branch.transform = track.resolve(ctx).matrix().then(branch.transform);
+    branch.decorative |= *decorative;
+    let output = expanded(child, &address.child(0), branch, ctx, host);
+    let output = host.hit_region(
+        output,
+        *path,
+        branch.transform,
+        hit_region.as_deref(),
+        *decorative,
     );
-    (output, transform)
+    if branch.decorative || branch.transform.is_invertible() {
+        output
+    } else {
+        host.invalid_geometry(output, GeometryError { field: "transform" })
+    }
 }
 
 /// Where every placement of one stage stands this frame.

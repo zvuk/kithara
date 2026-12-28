@@ -5,7 +5,7 @@ use crate::{
     draw::Transform,
     expand::{Binding, ButtonSpec, ControlSpec, ExpandedNode, HintSpec},
     ids::InternId,
-    layout::Axis,
+    layout::{Axis, GeometryError},
     module::{HitRegion, MeasureAxis},
     render::InputOwner,
     size::SizeSpec,
@@ -94,6 +94,11 @@ pub trait Host {
         _region: Option<&HitRegion>,
         _decorative: bool,
     ) -> Self::Output {
+        child
+    }
+
+    /// Carries a rejected transform to the host admission boundary.
+    fn invalid_geometry(&mut self, child: Self::Output, _error: GeometryError) -> Self::Output {
         child
     }
 
