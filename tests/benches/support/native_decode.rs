@@ -150,7 +150,10 @@ pub(crate) fn execute_admitted(
     admission: Option<(&Yuby, u64)>,
 ) -> Result<Value> {
     let (sdk, expected) = admission.unzip();
-    ensure!(sdk.is_none() || matches!(work, Workload::Yuby), "unexpected SDK");
+    ensure!(
+        sdk.is_none() || matches!(work, Workload::Yuby),
+        "unexpected SDK"
+    );
     if matches!(work, Workload::Yuby) && sdk.is_none() {
         let mut entry = work.inventory();
         entry["status"] = json!("unavailable");
@@ -409,7 +412,8 @@ impl Yuby {
         ensure!(digest == expected, "Yuby SDK hash mismatch");
         let descriptor = CString::new(format!("/dev/fd/{}", file.as_raw_fd()))?;
         // SAFETY: Load the authorized image through the same open file used for hashing.
-        let handle = unsafe { libc::dlopen(descriptor.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        let handle =
+            unsafe { libc::dlopen(descriptor.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         let library = Library(NonNull::new(handle).context("cannot load Yuby SDK")?);
         // SAFETY: The handle is live and the versioned symbol is NUL-terminated.
         let symbol = unsafe { libc::dlsym(handle, c"kithara_yuby_v2".as_ptr()) };
@@ -431,7 +435,10 @@ impl Yuby {
         );
         // SAFETY: The pinned v2 table is live and linked takes no arguments.
         let linked = unsafe { (api.as_ref().linked)() };
-        ensure!(linked, "Yuby SDK must be statically linked into the adapter");
+        ensure!(
+            linked,
+            "Yuby SDK must be statically linked into the adapter"
+        );
         Ok(Self {
             _library: library,
             api,

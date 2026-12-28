@@ -48,7 +48,10 @@ impl Record {
             return Ok(());
         }
         let sdk = arm.sdk.as_ref().context("missing Yuby SDK")?;
-        let counts = self.frames_created.as_deref().context("missing Yuby counts")?;
+        let counts = self
+            .frames_created
+            .as_deref()
+            .context("missing Yuby counts")?;
         let (eof, useful) = counts.split_last().context("missing Yuby EOF")?;
         ensure!(
             self.sdk_sha256.as_ref() == Some(&sdk.sha256)
@@ -57,7 +60,9 @@ impl Record {
                 && self.calls == u64::try_from(counts.len())?
                 && *eof == -1
                 && useful.iter().all(|n| (1..=8192).contains(n))
-                && useful.iter().try_fold(0_u64, |sum, &n| sum.checked_add(u64::try_from(n).ok()?))
+                && useful
+                    .iter()
+                    .try_fold(0_u64, |sum, &n| sum.checked_add(u64::try_from(n).ok()?))
                     == Some(self.frames),
             "Yuby SDK or per-call work mismatch"
         );

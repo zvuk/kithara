@@ -135,7 +135,9 @@ fn invocation(f: &Fixture, name: &str, candidate: bool, capture: bool) {
         record["precision"] = json!("s16");
         record["frames_created"] = json!([2, -1]);
         record["sdk_sha256"] = f.declaration["cases"][0][arm]["sdk"]["sha256"].clone();
-        record["pcm_sha256"] = json!(sha256(&fs::read(f.run.join("case-000/candidate.pcm")).unwrap()));
+        record["pcm_sha256"] = json!(sha256(
+            &fs::read(f.run.join("case-000/candidate.pcm")).unwrap()
+        ));
     }
     fs::create_dir_all(&path).unwrap();
     let stdout = serde_json::to_vec(&record).unwrap();
