@@ -7,6 +7,8 @@ mod custom_frames;
 mod custom_route;
 mod external_image;
 mod snap;
+#[path = "../fixtures/two_axis_pager.rs"]
+mod two_axis_pager;
 mod viewport;
 
 use std::sync::LazyLock;

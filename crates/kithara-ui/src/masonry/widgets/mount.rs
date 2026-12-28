@@ -140,10 +140,13 @@ impl NodeControl for Custom {
         A: std::fmt::Debug + Send + 'static,
     {
         let kind = host.ctx.ui.resolve(self.kind);
-        let Some(widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
+        let Some(mut widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
             tracing::error!(kind, path = cx.path, "no registered widget for this kind");
             return MasonryNode::empty(cx.declared);
         };
+        if let Some(axes) = host.previous_axes(cx.path) {
+            widget.restore_axes(axes);
+        }
         let map = Rc::clone(&host.map_event);
         host.custom_leaf(
             Box::new(Respoken::new(widget, move |event| map(event))),

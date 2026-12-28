@@ -22,7 +22,9 @@ use kithara_ui::{
     module::Pose,
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{
-        CustomSkin, Published, ReadValue, Reads, Skin, document,
+        CustomSkin, Published, ReadValue, Reads, Skin,
+        custom::{PairAction, Surface, TwoAxis},
+        document,
         document::{Clock, Ctx},
         masonry::{
             CustomWidget, MasonryHost, MasonryRoot, Repaint, Size2, SizeLimits, TextMeasurer,
@@ -47,6 +49,7 @@ const INSIDE: (f64, f64) = (10.0, 50.0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Probe {
+    Pair(PairAction),
     Pressed { by: PointerId, label: String },
     Held { by: PointerId, label: String },
 }
@@ -231,12 +234,19 @@ pub(super) fn mounted<Widget>(
 where
     Widget: CustomWidget<Action = Probe>,
 {
+    mount_with(ui, skin, reads, widget, Out::Probe)
+}
+
+fn mount_with<Widget: CustomWidget>(
+    ui: &CompiledUi,
+    skin: &Skin,
+    reads: &Squash,
+    widget: Widget,
+    map: impl Fn(Widget::Action) -> Out + 'static,
+) -> MasonryRoot<Out> {
     let ctx = ctx(ui, reads);
-    let host = MasonryHost::map_actions(ctx, skin, Out::Document).with_custom(
-        "demo/custom",
-        widget,
-        Out::Probe,
-    );
+    let host =
+        MasonryHost::map_actions(ctx, skin, Out::Document).with_custom("demo/custom", widget, map);
     let node = document::render(&ui.root, ctx, host);
     let mut root = MasonryRoot::new(
         node,
@@ -649,3 +659,67 @@ fn replacing_a_held_map_cancels_before_the_next_pointer_event() {
     assert_eq!(identities(&seen), expected);
     assert!(root.take_actions().is_empty());
 }
+
+#[kithara::test]
+#[case::primary(Some(MasonryButton::Primary), Some(MasonryButton::Primary))]
+#[case::buttonless_release(Some(MasonryButton::Primary), None)]
+#[case::buttonless_press(None, Some(MasonryButton::Primary))]
+fn translated_scaled_pair_commits_once_and_returns_to_idle(
+    #[case] press: Option<MasonryButton>,
+    #[case] release: Option<MasonryButton>,
+) {
+    let transform = pose((20.0, 5.0), (0.0, 0.0), (2.0, 1.5), 0.0);
+    let ui = document(&posed(&transform));
+    let area =
+        Surface::rectangle(Size2::new(40.0, 40.0), [3.0; 4], Size2::new(4.0, 4.0)).expect("area");
+    let control = TwoAxis::new(9, ["X", "Y"], [0.5, 0.5], 0.1, area).expect("control");
+    let mut root = mount_with(&ui, &skin(), &Squash::default(), control, |action| {
+        Out::Probe(Probe::Pair(action))
+    });
+    let at = |n| {
+        let p = transform.matrix().apply(Pt { x: n, y: n });
+        (f64::from(ORIGIN.x + p.x), f64::from(ORIGIN.y + p.y))
+    };
+    send(
+        &mut root,
+        [
+            PointerEvent::Down(PointerButtonEvent {
+                state: state(at(5.0), press, 1),
+                button: press,
+                pointer: info(1),
+            }),
+            moved(1, at(20.0)),
+            down(1, at(20.0), MasonryButton::Secondary, 1),
+            up(1, at(20.0), MasonryButton::Secondary, 1),
+            down(1, at(20.0), MasonryButton::Auxiliary, 1),
+            up(1, at(20.0), MasonryButton::Auxiliary, 1),
+            moved(1, at(80.0)),
+            PointerEvent::Up(PointerButtonEvent {
+                state: state(at(80.0), None, 1),
+                button: release,
+                pointer: info(1),
+            }),
+        ],
+    );
+    assert_eq!(
+        root.take_actions(),
+        [
+            PairAction::Preview(9, [0.0, 0.0]),
+            PairAction::Preview(9, [0.5, 0.5]),
+            PairAction::Preview(9, [1.0, 1.0]),
+            PairAction::Commit(9, [1.0, 1.0])
+        ]
+        .map(|action| Out::Probe(Probe::Pair(action)))
+    );
+    assert!(super::custom_frames::run(&mut root) <= 2);
+    assert!(!root.needs_frame());
+    assert!(root.root().pointer_capture_target().is_none());
+    send(&mut root, [down(2, at(20.0), MasonryButton::Primary, 1)]);
+    assert_eq!(
+        root.take_actions(),
+        [Out::Probe(Probe::Pair(PairAction::Preview(9, [0.5, 0.5])))]
+    );
+}
+
+#[path = "../fixtures/mounted_pair.rs"]
+mod mounted_pair;

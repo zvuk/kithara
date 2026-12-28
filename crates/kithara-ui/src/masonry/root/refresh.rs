@@ -32,50 +32,6 @@ where
         }
     }
 
-    pub(in crate::masonry) fn surface_shuts_out(
-        &self,
-        target: Option<WidgetId>,
-        include_popovers: bool,
-    ) -> bool {
-        self.popovers
-            .iter()
-            .rev()
-            .find(|p| {
-                p.item.state.standing().is_some()
-                    && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
-            })
-            .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
-    }
-
-    pub(super) fn sync_surface_input(&mut self, opened: bool) {
-        if opened {
-            self.drag = DragSession::default();
-            self.double_click = false;
-            for engine in &self.engines {
-                engine.item.retain_visible_input(&[]);
-            }
-            if self.root.pointer_capture_target().is_some() {
-                self.root.handle_pointer_event(picker::cancel());
-            }
-        }
-        if self.surface_shuts_out(self.root.focused_widget(), true) {
-            self.root.focus_on(None);
-        }
-    }
-
-    pub(super) fn sync_outlines(&mut self) {
-        let moved = self
-            .engines
-            .iter()
-            .filter(|entry| entry.item.take_moved_outline());
-        for Within { item, .. } in moved {
-            self.root.edit_widget(item.owner(), |mut owner| {
-                owner.ctx.request_render();
-                owner.ctx.request_accessibility_update();
-            });
-        }
-    }
-
     fn carry_ghost(&mut self) -> bool {
         let Some(window) = &mut self.window else {
             return false;
@@ -177,35 +133,6 @@ where
         }
     }
 
-    /// Updates mounted values and cancels capture before geometry changes.
-    ///
-    /// # Errors
-    /// Returns the invalid transform field before applying any changes.
-    pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
-        let poses = placements(ctx)?;
-        if self
-            .contact_owner()
-            .is_some_and(|owner| self.replaces_contact(ctx, owner))
-        {
-            self.cancel_for_layout();
-        }
-        let blocks = self.stand_blocks(ctx);
-        self.refresh_scrolls(ctx);
-        let shown = self.show_values(ctx);
-        self.reread_plans(ctx);
-        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
-        let surfaces = self.open_surfaces(ctx);
-        self.sync_outlines();
-        let carried = self.carry_ghost();
-        self.moved = shown || placed || carried;
-        if placed || shown || blocks || surfaces {
-            self.sync_popovers();
-            self.sync_boxes();
-            self.sync_menus();
-        }
-        Ok(())
-    }
-
     fn replaces_contact(&self, ctx: Ctx<'_, '_>, owner: WidgetId) -> bool {
         let covers = |id| {
             self.root
@@ -270,6 +197,80 @@ where
         for engine in &self.engines {
             engine.item.stand(engine.within.shown());
         }
+    }
+
+    pub(in crate::masonry) fn surface_shuts_out(
+        &self,
+        target: Option<WidgetId>,
+        include_popovers: bool,
+    ) -> bool {
+        self.popovers
+            .iter()
+            .rev()
+            .find(|p| {
+                p.item.state.standing().is_some()
+                    && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
+            })
+            .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
+    }
+
+    pub(super) fn sync_outlines(&mut self) {
+        let moved = self
+            .engines
+            .iter()
+            .filter(|entry| entry.item.take_moved_outline());
+        for Within { item, .. } in moved {
+            self.root.edit_widget(item.owner(), |mut owner| {
+                owner.ctx.request_render();
+                owner.ctx.request_accessibility_update();
+            });
+        }
+    }
+
+    pub(super) fn sync_surface_input(&mut self, opened: bool) {
+        if opened {
+            self.reset_pointers = true;
+            self.drag = DragSession::default();
+            self.double_click = false;
+            for engine in &self.engines {
+                engine.item.retain_visible_input(&[]);
+            }
+            if self.root.pointer_capture_target().is_some() {
+                self.root.handle_pointer_event(picker::cancel());
+            }
+        }
+        if self.surface_shuts_out(self.root.focused_widget(), true) {
+            self.root.focus_on(None);
+        }
+    }
+
+    /// Updates mounted values and cancels capture before geometry changes.
+    ///
+    /// # Errors
+    /// Returns the invalid transform field before applying any changes.
+    pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
+        let poses = placements(ctx)?;
+        if self
+            .contact_owner()
+            .is_some_and(|owner| self.replaces_contact(ctx, owner))
+        {
+            self.cancel_for_layout();
+        }
+        let blocks = self.stand_blocks(ctx);
+        self.refresh_scrolls(ctx);
+        let shown = self.show_values(ctx);
+        self.reread_plans(ctx);
+        let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
+        let surfaces = self.open_surfaces(ctx);
+        self.sync_outlines();
+        let carried = self.carry_ghost();
+        self.moved = shown || placed || carried;
+        if placed || shown || blocks || surfaces {
+            self.sync_popovers();
+            self.sync_boxes();
+            self.sync_menus();
+        }
+        Ok(())
     }
 }
 

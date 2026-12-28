@@ -165,7 +165,11 @@ impl ViewControl for Shader<'_> {
 
 impl ViewControl for mount::panel::custom::host::Custom {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
-        Rendered::leading(Custom::new(cx.ctx.ui.resolve(self.kind), cx.ctx.kinds, cx.skin).into())
+        Rendered::leading(
+            Custom::new(cx.ctx.ui.resolve(self.kind), cx.ctx.kinds, cx.skin)
+                .posed(cx.path, cx.transform)
+                .into(),
+        )
     }
 }
 

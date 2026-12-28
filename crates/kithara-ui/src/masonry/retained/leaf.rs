@@ -3,6 +3,7 @@ use std::{cell::Cell, rc::Rc};
 use kithara_platform::time::Duration;
 use masonry::{
     accesskit::{Node as AccessNode, Role, Toggled},
+    app::RenderRoot,
     core::{
         AccessCtx, BoxConstraints, ChildrenIds, CursorIcon, EventCtx, LayoutCtx, PaintCtx,
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, UpdateCtx, Widget,
@@ -15,8 +16,13 @@ use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
 use super::{
-    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer, custom::HostAction,
-    mount::NodeLayout, node::ButtonAccess, picker::SharedPointer, shader::ShaderLeaf, vis::VisLeaf,
+    MasonryControl, MasonryNode, Repaint, Size2, SizeLimits, TextMeasurer,
+    custom::HostAction,
+    mount::NodeLayout,
+    node::{ButtonAccess, Node, own_box},
+    picker::SharedPointer,
+    shader::ShaderLeaf,
+    vis::VisLeaf,
 };
 use crate::{
     backends::{VelloBackend, VelloImageBackend},
@@ -27,7 +33,7 @@ use crate::{
     },
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
-        masonry::{cursor_icon, pointer_button, portable_pointer_id},
+        masonry::{cursor_icon, pointer_button, pointer_info, portable_pointer_id},
     },
     masonry::{
         external::ExternalImageDeclaration,
@@ -112,6 +118,152 @@ impl NodeLayout {
     pub(super) fn clear_control_focus(&mut self) {
         if let Self::Leaf(Leaf::Control(control)) = self {
             control.clear_focus();
+        }
+    }
+}
+
+impl Node {
+    pub(super) fn cancel_leaf(&mut self, ctx: &mut UpdateCtx<'_>) {
+        if self.leaf_holds.take().is_some()
+            && let Some(leaf) = self.layout.leaf()
+            && let Some(action) = leaf
+                .input(
+                    Input::Pointer(PointerInput::cancel_every()),
+                    Hit::new(None, own_box(ctx.size())),
+                )
+                .value()
+        {
+            ctx.submit_action::<HostAction>(action);
+        }
+    }
+
+    pub(super) fn leaf_input(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        event: &PointerEvent,
+        input: Input<'_>,
+        hit: Hit,
+    ) -> bool {
+        let Some(leaf) = self.layout.leaf() else {
+            return false;
+        };
+        let retained = self.leaf_holds.is_some();
+        let outcome = leaf.input(input, hit);
+        if !matches!(leaf.repaint(), Repaint::None) {
+            ctx.request_anim_frame();
+            ctx.request_render();
+        }
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
+            ctx.request_focus();
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
+        }
+        let captured = outcome.is_captured();
+        match outcome.ownership() {
+            PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {
+                ctx.capture_pointer();
+                if let Input::Pointer(press) = input {
+                    self.leaf_holds = Some(press);
+                }
+            }
+            PointerOwnership::Release => self.release_leaf(ctx),
+            PointerOwnership::Unchanged | PointerOwnership::Claim => {}
+        }
+        if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
+            ctx.submit_action::<HostAction>(action);
+        }
+        let exclusive = captured || retained;
+        if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+            self.release_leaf(ctx);
+        }
+        if exclusive {
+            ctx.set_handled();
+        }
+        exclusive
+    }
+
+    pub(super) fn leaf_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
+        let Some(leaf) = self.layout.leaf() else {
+            return false;
+        };
+        if matches!(leaf, Leaf::Custom { .. }) && !ctx.is_focus_target() {
+            return false;
+        }
+        let size = ctx.size();
+        let outcome = leaf.input(input, Hit::new(None, own_box(size)));
+        if !matches!(leaf.repaint(), Repaint::None) {
+            ctx.request_anim_frame();
+            ctx.request_render();
+        }
+        if outcome.ownership() == PointerOwnership::Release {
+            self.release_leaf(ctx);
+        }
+        let captured = outcome.is_captured();
+        if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
+            ctx.submit_action::<HostAction>(action);
+        }
+        if captured {
+            ctx.request_accessibility_update();
+            ctx.set_handled();
+        }
+        captured
+    }
+
+    /// A pose with no inverse leaves no point of this node's picture under
+    /// the pointer, so the leaf is handed none. A gesture it was holding ends
+    /// as cancelled, the one thing it can still be told truthfully.
+    pub(super) fn refuse_pointer(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
+        tracing::warn!(
+            widget = ctx.widget_id().to_raw(),
+            "pointer input refused: the pose has no inverse"
+        );
+        if self.leaf_holds.is_none() {
+            return;
+        }
+        let cancel = PointerEvent::Cancel(*pointer_info(event));
+        let input = Input::Pointer(PointerInput::new(
+            portable_pointer_id(event),
+            None,
+            PointerPhase::Cancel,
+            None,
+            0,
+        ));
+        let size = ctx.size();
+        let area = own_box(size);
+        self.leaf_input(ctx, &cancel, input, Hit::new(None, area));
+    }
+
+    /// Masonry releases capture on any button up. Filter other buttons before dispatch.
+    pub(crate) fn rejects_button(root: &RenderRoot, event: &PointerEvent) -> bool {
+        let (phase, button) = match event {
+            PointerEvent::Down(button) => (PointerPhase::Down, button),
+            PointerEvent::Up(button) => (PointerPhase::Up, button),
+            _ => return false,
+        };
+        root.pointer_capture_target()
+            .and_then(|id| root.get_widget(id))
+            .and_then(|widget| widget.downcast::<Self>())
+            .filter(|node| matches!(node.layout, NodeLayout::Leaf(Leaf::Custom { .. })))
+            .and_then(|node| node.leaf_holds)
+            .is_some_and(|press| {
+                !press.owns(PointerInput::new(
+                    portable_pointer_id(event),
+                    button.button.map(pointer_button),
+                    phase,
+                    None,
+                    button.state.count,
+                ))
+            })
+    }
+
+    fn release_leaf(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.leaf_holds.take().is_some() {
+            ctx.release_pointer();
         }
     }
 }

@@ -7,7 +7,8 @@ use iced::{
         layout::{self, Layout, Node},
         renderer,
         widget::{
-            Tree,
+            Id, Operation, Tree,
+            operation::Focusable,
             tree::{State, Tag},
         },
     },
@@ -18,9 +19,9 @@ use iced::{
 
 use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
-    draw::{DrawList, DrawListBuilder, Rect},
+    draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
     iced::controls::{PaintState, Probe, snapped},
-    interact::iced as iced_interact,
+    interact::{Hit, Input, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact},
     render::{
         Published, Skin,
         custom::{CustomKinds, CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
@@ -33,6 +34,8 @@ use crate::{
 /// Each frame rebuilds the list and drops geometry only on change. Retained
 /// hosts do the same.
 pub(crate) struct Custom<'a> {
+    path: &'a str,
+    transform: Transform,
     skin: &'a Skin,
     kind: &'a str,
     kinds: Option<&'a CustomKinds>,
@@ -40,7 +43,19 @@ pub(crate) struct Custom<'a> {
 
 impl<'a> Custom<'a> {
     pub(crate) const fn new(kind: &'a str, kinds: Option<&'a CustomKinds>, skin: &'a Skin) -> Self {
-        Self { skin, kind, kinds }
+        Self {
+            skin,
+            kind,
+            kinds,
+            path: kind,
+            transform: Transform::IDENTITY,
+        }
+    }
+
+    pub(crate) const fn posed(mut self, path: &'a str, transform: Transform) -> Self {
+        self.path = path;
+        self.transform = transform;
+        self
     }
 }
 
@@ -60,7 +75,23 @@ impl Probe for Redrawn {
     fn keep(self) -> Self::Key {}
 }
 
+impl Focusable for CustomState {
+    fn focus(&mut self) {
+        self.focused = true;
+    }
+
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn unfocus(&mut self) {
+        self.focused = false;
+    }
+}
+
 struct CustomState {
+    key_ownership: PointerOwnership,
+    focused: bool,
     drawn: Option<IcedInstant>,
     paint: PaintState<()>,
     widget: RefCell<Option<Box<dyn CustomWidget<Action = Published>>>>,
@@ -74,10 +105,29 @@ impl CustomState {
             tracing::error!(kind, "no registered widget for this kind");
         }
         Self {
+            key_ownership: PointerOwnership::Unchanged,
+            focused: false,
             kind: kind.to_owned(),
             widget: RefCell::new(widget),
             paint: PaintState::default(),
             drawn: None,
+        }
+    }
+
+    fn redraw(&mut self, now: IcedInstant, shell: &mut Shell<'_, Published>) {
+        let elapsed = self.drawn.replace(now).map(|last| now.duration_since(last));
+        let asked = self.repaint();
+        if let Some(elapsed) = elapsed
+            && let Some(published) = self
+                .widget
+                .get_mut()
+                .as_mut()
+                .and_then(|widget| widget.frame(elapsed))
+        {
+            shell.publish(published);
+        }
+        if asked != Repaint::None || self.repaint() == Repaint::Continuous {
+            shell.request_redraw();
         }
     }
 
@@ -90,18 +140,44 @@ impl CustomState {
 }
 
 impl Custom<'_> {
+    fn hit(&self, layout: Layout<'_>, input: Input<'_>, cursor: Cursor) -> Hit {
+        let bounds = snapped(layout.bounds());
+        let at = match input {
+            Input::Pointer(pointer) => pointer.at,
+            Input::Wheel(_) => cursor.position().map(Into::into),
+            _ => None,
+        };
+        let local = at.and_then(|point| {
+            self.transform.unapply(Pt {
+                x: point.x - bounds.x,
+                y: point.y - bounds.y,
+            })
+        });
+        Hit::new(
+            local,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: bounds.width,
+                h: bounds.height,
+            },
+        )
+    }
+
     fn list(&self, state: &CustomState, bounds: Rect) -> DrawList {
         let mut list = DrawListBuilder::default();
         state
             .paint
             .shaped(self.skin.text_resources.as_ref(), |text| {
                 if let Some(widget) = state.widget.borrow_mut().as_mut() {
-                    widget.paint(
-                        &mut list,
-                        &mut TextMeasurer::new(text),
-                        bounds,
-                        self.skin.custom(&state.kind),
-                    );
+                    list.transformed(self.transform, |list| {
+                        widget.paint(
+                            list,
+                            &mut TextMeasurer::new(text),
+                            bounds,
+                            self.skin.custom(&state.kind),
+                        );
+                    });
                 }
             });
         list.finish()
@@ -167,6 +243,45 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         ))
     }
 
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let state = self.state_for(tree);
+        if state.key_ownership == PointerOwnership::Release {
+            operation.custom(None, layout.bounds(), &mut state.key_ownership);
+        }
+        let Some(axes) = state
+            .widget
+            .get_mut()
+            .as_ref()
+            .and_then(|widget| widget.axes())
+        else {
+            return;
+        };
+        let focused = state.focused;
+        let mut selected = None;
+        for mut axis in axes {
+            let id = Id::from(format!("{}/{:?}", self.path, axis.axis));
+            state.focused = focused && axis.focused;
+            operation.focusable(Some(&id), layout.bounds(), state);
+            axis.focused = state.focused;
+            operation.custom(Some(&id), layout.bounds(), &mut axis);
+            if axis.focused {
+                selected = Some(axis.axis);
+            }
+        }
+        state.focused = selected.is_some();
+        if let Some(axis) = selected
+            && let Some(widget) = state.widget.get_mut().as_mut()
+        {
+            widget.focus_axis(axis);
+        }
+    }
+
     fn size(&self) -> IcedSize<Length> {
         IcedSize::new(Length::Fill, Length::Fill)
     }
@@ -188,46 +303,52 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Published>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let state = self.state_for(tree);
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            let elapsed = state
-                .drawn
-                .replace(*now)
-                .map(|last| now.duration_since(last));
-            let asked = state.repaint();
-            if let Some(elapsed) = elapsed
-                && let Some(published) = state
-                    .widget
-                    .borrow_mut()
-                    .as_mut()
-                    .and_then(|widget| widget.frame(elapsed))
-            {
-                shell.publish(published);
-            }
-            if asked != Repaint::None || state.repaint() == Repaint::Continuous {
-                shell.request_redraw();
-            }
+            state.redraw(*now, shell);
             return;
         }
-        let Some(input) = iced_interact::input(event) else {
+        let Some(mut input) = iced_interact::input_at(event, cursor) else {
             return;
         };
-        let hit = iced_interact::hit(layout.bounds(), cursor);
-        let Some(outcome) = state
-            .widget
-            .borrow_mut()
-            .as_mut()
-            .map(|widget| widget.input(input, hit))
-        else {
+        let Some(widget) = state.widget.get_mut().as_mut() else {
             return;
         };
+        if !self.transform.is_invertible() {
+            input = Input::Pointer(PointerInput::cancel_every());
+        }
+        let hit = self.hit(layout, input, cursor);
+        match input {
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
+                let admitted = pointer
+                    .at
+                    .is_some_and(|point| viewport.contains(point.into()))
+                    && widget.hit_test(hit);
+                if pointer.presses_primary() {
+                    state.focused = admitted;
+                }
+                if !admitted {
+                    return;
+                }
+            }
+            Input::Pointer(pointer) if pointer == PointerInput::cancel_every() => {
+                state.focused = false;
+            }
+            Input::KeyPressed { .. } | Input::KeyReleased { .. } if !state.focused => return,
+            _ => {}
+        }
+        let outcome = widget.input(input, hit);
+        if matches!(input, Input::KeyPressed { .. }) {
+            state.key_ownership = outcome.ownership();
+        }
         let captured = outcome.is_captured();
         if let Some(published) = outcome.value() {
             shell.publish(published);
         }
         if captured {
+            shell.request_redraw();
             shell.capture_event();
         }
         if state.repaint() != Repaint::None {
@@ -244,6 +365,8 @@ impl<'a> From<Custom<'a>> for Element<'a, Published> {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+
     use iced::{
         Pixels, Point, Size,
         advanced::{
@@ -251,7 +374,12 @@ mod tests {
             layout::{Layout, Limits},
             widget::Tree,
         },
+        keyboard::{
+            self, Key as IcedKey, Location, Modifiers,
+            key::{Code, Named, Physical},
+        },
         mouse::Button,
+        touch::{Event as Touch, Finger},
     };
     use iced_renderer::fallback::Renderer as FallbackRenderer;
     use iced_tiny_skia::Renderer as TinySkiaRenderer;
@@ -261,11 +389,14 @@ mod tests {
     use super::*;
     use crate::{
         builtin,
-        draw::Rgba,
+        draw::{DrawCmd, Geom, Rgba},
         iced::fonts::SANS,
         ids::SourceUri,
         interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
-        render::{CustomSkin, UiEvent, WindowCommand, custom::CustomWidget},
+        render::{
+            CustomSkin, UiEvent, WindowCommand,
+            custom::{Axis, AxisValue, CustomWidget, PairAction, Surface, TwoAxis},
+        },
         skin::parse_skin_over,
     };
 
@@ -285,6 +416,10 @@ mod tests {
 
     impl CustomWidget for PressExtension {
         type Action = ();
+
+        fn hit_test(&self, hit: Hit) -> bool {
+            hit.inside().is_some_and(|point| point.x < 20.0)
+        }
 
         fn input(&mut self, input: Input<'_>, hit: Hit) -> Outcome<Self::Action> {
             let Input::Pointer(pointer) = input else {
@@ -379,6 +514,28 @@ mod tests {
     /// One press delivered to a mounted extension, with what the host published
     /// and whether it kept the event to itself.
     fn press(kinds: &CustomKinds) -> (Vec<Published>, bool) {
+        deliver(
+            kinds,
+            &Event::Mouse(iced::mouse::Event::ButtonPressed(Button::Left)),
+            Cursor::Available(Point::new(10.0, 10.0)),
+        )
+    }
+
+    #[kithara::test]
+    fn unavailable_cursor_does_not_hide_touch() {
+        let (events, captured) = deliver(
+            &kinds(Repaint::None),
+            &Event::Touch(Touch::FingerPressed {
+                id: Finger(1),
+                position: Point::new(10.0, 10.0),
+            }),
+            Cursor::Unavailable,
+        );
+        assert!(captured);
+        assert_eq!(events, [Published::window(WindowCommand::Minimize)]);
+    }
+
+    fn deliver(kinds: &CustomKinds, event: &Event, cursor: Cursor) -> (Vec<Published>, bool) {
         let mut element: Element<'_, Published> =
             Custom::new(consts::KIND, Some(kinds), builtin::skin()).into();
         let renderer = renderer();
@@ -393,9 +550,9 @@ mod tests {
         let mut shell = Shell::new(&mut messages);
         element.as_widget_mut().update(
             &mut tree,
-            &Event::Mouse(iced::mouse::Event::ButtonPressed(Button::Left)),
+            event,
             Layout::new(&node),
-            Cursor::Available(Point::new(10.0, 10.0)),
+            cursor,
             &renderer,
             &mut clipboard,
             &mut shell,
@@ -465,6 +622,219 @@ mod tests {
         assert_ne!(
             after_a_frame(&kinds(Repaint::None)),
             window::RedrawRequest::NextFrame,
+        );
+    }
+
+    #[derive(Default)]
+    struct Readings(Vec<AxisValue>);
+
+    impl Operation for Readings {
+        fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Any) {
+            if let Some(axis) = state.downcast_ref::<AxisValue>() {
+                self.0.push(*axis);
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    fn key(named: Named) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: IcedKey::Named(named),
+            modified_key: IcedKey::Named(named),
+            physical_key: Physical::Code(Code::ArrowRight),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[kithara::test]
+    fn custom_hit_test_can_decline_a_press_inside_the_layout() {
+        let event = Event::Mouse(iced::mouse::Event::ButtonPressed(Button::Left));
+        let result = deliver(
+            &kinds(Repaint::None),
+            &event,
+            Cursor::Available(Point::new(30.0, 10.0)),
+        );
+        assert_eq!(result, (Vec::new(), false));
+    }
+
+    #[kithara::test(timeout(Long))]
+    fn transformed_touch_paints_and_steps_only_the_focused_pair() {
+        let kinds = CustomKinds::default().with(
+            "pad",
+            || {
+                let surface =
+                    Surface::rectangle(Size2::new(200.0, 120.0), [5.0; 4], Size2::new(10.0, 10.0))
+                        .expect("surface");
+                TwoAxis::new(7, ["Width", "Height"], [0.5; 2], 0.25, surface).expect("pair")
+            },
+            |action| match action {
+                PairAction::Preview(_, [x, y])
+                | PairAction::Cancel(_, [x, y])
+                | PairAction::Commit(_, [x, y]) => UiEvent::Write {
+                    key: "pair".into(),
+                    value: crate::render::WriteValue::Point(Pt { x, y }),
+                },
+                _ => panic!("unexpected action"),
+            },
+        );
+        let renderer = renderer();
+        let pose = Transform::scale(Pt { x: 0.5, y: 0.5 })
+            .then(Transform::translate(Pt { x: 20.0, y: 10.0 }));
+        let mut mounted = [("one", 0.0), ("two", 200.0)].map(|(name, x)| {
+            let mut custom = Custom::new("pad", Some(&kinds), builtin::skin()).posed(name, pose);
+            let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
+            let node = custom
+                .layout(
+                    &mut tree,
+                    &renderer,
+                    &Limits::new(Size::ZERO, consts::VIEWPORT),
+                )
+                .move_to(Point::new(x, 0.0));
+            (custom, tree, node)
+        });
+        let mut messages = Vec::new();
+        let id = Finger(1);
+        let start = Point::new(270.0, 40.0);
+        let mut pictures = Vec::new();
+        let outside = Point::new(500.0, 200.0);
+        for event in [
+            Event::Touch(Touch::FingerPressed {
+                id,
+                position: start,
+            }),
+            Event::Touch(Touch::FingerMoved {
+                id,
+                position: outside,
+            }),
+            Event::Touch(Touch::FingerLifted {
+                id,
+                position: outside,
+            }),
+            key(Named::Space),
+            key(Named::ArrowUp),
+            Event::Touch(Touch::FingerPressed {
+                id,
+                position: start,
+            }),
+            key(Named::Escape),
+        ] {
+            for (custom, tree, node) in &mut mounted {
+                custom.update(
+                    tree,
+                    &event,
+                    Layout::new(node),
+                    Cursor::Unavailable,
+                    &renderer,
+                    &mut clipboard::Null,
+                    &mut Shell::new(&mut messages),
+                    &Rectangle::with_size(Size::new(400.0, 120.0)),
+                );
+            }
+            let (custom, tree, node) = &mut mounted[1];
+            let (values, second) = [
+                ([0.5, 0.5], false),
+                ([1.0, 1.0], false),
+                ([1.0, 1.0], false),
+                ([1.0, 1.0], true),
+                ([1.0, 0.75], true),
+                ([0.5, 0.5], true),
+                ([1.0, 0.75], true),
+            ][pictures.len()];
+            let mut readings = Readings::default();
+            custom.operate(tree, Layout::new(node), &renderer, &mut readings);
+            assert_eq!(
+                readings
+                    .0
+                    .iter()
+                    .map(|axis| (axis.value, axis.focused))
+                    .collect::<Vec<_>>(),
+                [(values[0], !second), (values[1], second)]
+            );
+            let state = tree.state.downcast_mut::<CustomState>();
+            assert_eq!(state.repaint(), Repaint::NextFrame);
+            pictures.push(custom.list(state, Rectangle::with_size(consts::VIEWPORT).into()));
+            let commands = pictures.last().expect("picture").commands();
+            let [
+                ..,
+                DrawCmd::Fill {
+                    geom: Geom::RoundedRect { rect, .. },
+                    ..
+                },
+                DrawCmd::Fill {
+                    geom: Geom::Rect(mark),
+                    ..
+                },
+            ] = commands
+            else {
+                panic!("marker")
+            };
+            let x = 25.0 + 90.0 * values[0];
+            let y = 15.0 + 50.0 * values[1];
+            assert_eq!(
+                *rect,
+                Rect {
+                    x: x - 2.5,
+                    y: y - 2.5,
+                    w: 5.0,
+                    h: 5.0
+                }
+            );
+            let (w, h) = if second { (1.0, 3.0) } else { (3.0, 1.0) };
+            assert_eq!(
+                *mark,
+                Rect {
+                    x: x - w * 0.5,
+                    y: y - h * 0.5,
+                    w,
+                    h
+                }
+            );
+            let now = IcedInstant::now();
+            state.drawn.get_or_insert(now);
+            state.redraw(now, &mut Shell::new(&mut messages));
+            let mut idle = Shell::new(&mut messages);
+            state.redraw(now, &mut idle);
+            assert_ne!(idle.redraw_request(), window::RedrawRequest::NextFrame);
+            assert_eq!(state.repaint(), Repaint::None);
+        }
+        assert_ne!(pictures[0], pictures[1]);
+        assert_eq!(pictures[1], pictures[2]);
+        assert_ne!(pictures[2], pictures[3]);
+        assert_ne!(pictures[3], pictures[4]);
+        assert_ne!(pictures[4], pictures[5]);
+        assert_eq!(pictures[4], pictures[6]);
+        let mut readings = Readings::default();
+        for (custom, tree, node) in &mut mounted {
+            custom.operate(tree, Layout::new(node), &renderer, &mut readings);
+        }
+        assert_eq!(readings.0.len(), 4);
+        let focused: Vec<_> = readings.0.iter().filter(|axis| axis.focused).collect();
+        assert_eq!(focused.len(), 1);
+        let axis = focused[0];
+        assert_eq!(
+            (axis.axis, axis.name, axis.value, axis.step),
+            (Axis::Second, "Height", 0.75, 0.25)
+        );
+        assert_eq!(
+            messages,
+            [
+                [0.5, 0.5],
+                [1.0, 1.0],
+                [1.0, 1.0],
+                [1.0, 0.75],
+                [0.5, 0.5],
+                [1.0, 0.75]
+            ]
+            .map(|[x, y]| Published::Host(UiEvent::Write {
+                key: "pair".into(),
+                value: crate::render::WriteValue::Point(Pt { x, y })
+            }))
         );
     }
 }

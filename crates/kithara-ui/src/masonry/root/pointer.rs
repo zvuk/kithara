@@ -92,7 +92,7 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        if self.scroll_event(&event, self.scale)? {
+        if Node::rejects_button(&self.root, &event) || self.scroll_event(&event, self.scale)? {
             return Ok(Handled::Yes);
         }
         let (window_first, picked) = self.prepare_pointer(&event);
@@ -169,9 +169,7 @@ where
             }
         }
         let result = self.dispatch_pointer(event);
-        if !self.has_contact() {
-            self.contact = None;
-        } else if pressed && self.contact.is_none() {
+        if pressed && self.contact.is_none() {
             self.contact = self.capture(info);
         }
         result

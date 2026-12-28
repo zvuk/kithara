@@ -5714,4 +5714,272 @@ mod tests {
             "the window draws the ghost with the dragged row's title while the row is carried"
         );
     }
+
+    mod two_axis {
+        use iced::{
+            touch::{Event as Touch, Finger},
+            widget::{Row, button},
+        };
+
+        use super::*;
+        use crate::{
+            iced::{
+                immediate::{Custom, Modal, Viewport},
+                tree::drag::drag_root,
+            },
+            render::{
+                ScrollSnap, SnapMode, UiEvent, WriteValue,
+                custom::{CustomKinds, PairAction, Size2, Surface, TwoAxis},
+            },
+        };
+
+        fn pads() -> CustomKinds {
+            CustomKinds::default().with(
+                "pad",
+                || {
+                    let area = Surface::rectangle(
+                        Size2::new(100.0, 100.0),
+                        [5.0; 4],
+                        Size2::new(10.0, 10.0),
+                    )
+                    .expect("area");
+                    TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair")
+                },
+                |action| {
+                    let (key, [x, y]) = match action {
+                        PairAction::Preview(_, pair) => ("preview", pair),
+                        PairAction::Commit(_, pair) => ("commit", pair),
+                        PairAction::Cancel(_, pair) => ("cancel", pair),
+                        _ => panic!("unexpected action"),
+                    };
+                    UiEvent::Write {
+                        key: key.into(),
+                        value: WriteValue::Point(Pt { x, y }),
+                    }
+                },
+            )
+        }
+
+        fn pad(kinds: &CustomKinds) -> Element<'_, Published> {
+            container(Custom::new("pad", Some(kinds), builtin::skin()))
+                .width(100)
+                .height(100)
+                .into()
+        }
+
+        #[kithara::test(timeout(Long))]
+        #[case::escape(false, false)]
+        #[case::blur(true, false)]
+        #[case::modal(false, true)]
+        fn cancellation_releases_the_lead_once(#[case] blur: bool, #[case] modal: bool) {
+            let kinds = pads();
+            let skin = builtin::skin();
+            let view = |open| {
+                let close = Published::Host(UiEvent::Write {
+                    key: "close".into(),
+                    value: WriteValue::Trigger,
+                });
+                let veil = Modal::new(pad(&kinds), open, close, skin);
+                drag_root(Row::new().push(pad(&kinds)).push(veil).into(), skin)
+            };
+            let mut root = view(false);
+            let renderer = headless_renderer();
+            let size = Size::new(100.0, 100.0);
+            let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
+            let position = Point::new(50.0, 50.0);
+            let down = |id| {
+                Event::Touch(Touch::FingerPressed {
+                    id: Finger(id),
+                    position,
+                })
+            };
+            let up = |id| {
+                Event::Touch(Touch::FingerLifted {
+                    id: Finger(id),
+                    position,
+                })
+            };
+            let mut trace = dispatch(
+                &mut root,
+                &mut tree,
+                &node,
+                &renderer,
+                size,
+                &down(1),
+                position,
+            )
+            .0;
+            if modal {
+                root = view(true);
+                tree.diff(root.as_widget());
+                node = root.as_widget_mut().layout(
+                    &mut tree,
+                    &renderer,
+                    &Limits::new(Size::ZERO, size),
+                );
+            } else {
+                let event = if blur {
+                    Event::Window(window::Event::Unfocused)
+                } else {
+                    key_event(Named::Escape, Code::Escape)
+                };
+                trace.extend(
+                    dispatch(
+                        &mut root, &mut tree, &node, &renderer, size, &event, position,
+                    )
+                    .0,
+                );
+            }
+            for event in [down(2), up(2), up(1)] {
+                trace.extend(
+                    dispatch(
+                        &mut root, &mut tree, &node, &renderer, size, &event, position,
+                    )
+                    .0,
+                );
+            }
+            let keys = trace
+                .iter()
+                .map(|message| match message {
+                    Published::Host(UiEvent::Write { key, .. }) => key.as_str(),
+                    _ => panic!("unexpected message"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(keys, ["preview", "cancel", "preview", "commit"]);
+        }
+
+        #[kithara::test]
+        fn clipped_touch_cannot_start_but_can_finish_a_drag() {
+            let kinds = pads();
+            let skin = builtin::skin();
+            let scroll =
+                Viewport::new(pad(&kinds), Length::Fixed(100.0), Length::Fixed(60.0), skin);
+            let mut root = drag_root(scroll.into(), skin);
+            let renderer = headless_renderer();
+            let size = Size::new(100.0, 100.0);
+            let (mut tree, node) = layout_tree(&mut root, &renderer, size);
+            let mut send = |event, point| {
+                dispatch(
+                    &mut root,
+                    &mut tree,
+                    &node,
+                    &renderer,
+                    size,
+                    &Event::Touch(event),
+                    point,
+                )
+            };
+            let hidden = Point::new(50.0, 80.0);
+            let visible = Point::new(50.0, 40.0);
+            let id = Finger(1);
+            assert_eq!(
+                send(
+                    Touch::FingerPressed {
+                        id,
+                        position: hidden
+                    },
+                    hidden
+                ),
+                (vec![], false)
+            );
+            send(
+                Touch::FingerLifted {
+                    id,
+                    position: hidden,
+                },
+                hidden,
+            );
+            for (event, at, expected) in [
+                (
+                    Touch::FingerPressed {
+                        id,
+                        position: visible,
+                    },
+                    visible,
+                    "preview",
+                ),
+                (
+                    Touch::FingerMoved {
+                        id,
+                        position: hidden,
+                    },
+                    hidden,
+                    "preview",
+                ),
+                (
+                    Touch::FingerLifted {
+                        id,
+                        position: hidden,
+                    },
+                    hidden,
+                    "commit",
+                ),
+            ] {
+                let (messages, captured) = send(event, at);
+                assert!(captured);
+                assert!(
+                    matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
+                );
+            }
+        }
+
+        #[kithara::test]
+        fn only_the_pressed_pad_keeps_keys_until_a_button_takes_focus() {
+            let kinds = pads();
+            let skin = builtin::skin();
+            let snap = ScrollSnap::builder()
+                .axis(ScrollAxis::Horizontal)
+                .snap(SnapMode::Page)
+                .keys(vec![1, 2])
+                .build();
+            let scroll = Viewport::new(
+                pad(&kinds),
+                Length::Fixed(100.0),
+                Length::Fixed(100.0),
+                skin,
+            )
+            .bind("pages", Some(&snap));
+            let row = Row::new()
+                .push(Space::new().width(100))
+                .push(scroll)
+                .push(pad(&kinds));
+            let action = || Published::window(WindowCommand::Minimize);
+            let top = button(Space::new()).width(80).height(80).on_press(action());
+            let mut root = drag_root(Stack::new().push(row).push(top).into(), skin);
+            let renderer = headless_renderer();
+            let size = Size::new(300.0, 100.0);
+            let (mut tree, node) = layout_tree(&mut root, &renderer, size);
+            for x in [150.0, 250.0, 50.0] {
+                let mut send = |event| {
+                    dispatch(
+                        &mut root,
+                        &mut tree,
+                        &node,
+                        &renderer,
+                        size,
+                        &event,
+                        Point::new(x, 50.0),
+                    )
+                };
+                send(Event::Mouse(mouse::Event::ButtonPressed(Button::Left)));
+                let released = send(Event::Mouse(mouse::Event::ButtonReleased(Button::Left)));
+                let space = send(key_event(Named::Space, Code::Space));
+                let arrow = send(key_event(Named::ArrowDown, Code::ArrowDown));
+                if x == 50.0 {
+                    assert_eq!(released.0, [action()]);
+                    assert_eq!(space, (vec![], false));
+                    assert_eq!(arrow, (vec![], false));
+                } else {
+                    assert_eq!(space, (vec![], true));
+                    assert_eq!(
+                        arrow.0,
+                        [Published::Host(UiEvent::Write {
+                            key: "commit".into(),
+                            value: WriteValue::Point(Pt { x: 0.5, y: 0.75 })
+                        })]
+                    );
+                }
+            }
+        }
+    }
 }

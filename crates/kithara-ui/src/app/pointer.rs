@@ -32,7 +32,15 @@ impl Pointers {
     /// The pointer leaving the window ends every hover beneath it; without this the control it left
     /// would keep drawing itself lit.
     pub(super) fn event(&mut self, input: PointerInput, scale: f64) -> Option<PointerEvent> {
-        if !self.lead.admits(input) {
+        if matches!(input.button, Some(PointerButton::Other(_)))
+            && matches!(
+                input.phase,
+                PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+            )
+        {
+            return None;
+        }
+        if !self.lead.routes(input) {
             return None;
         }
         let at = self.locate(input, scale);
@@ -85,6 +93,11 @@ impl Pointers {
             self.mouse = at;
         }
         at
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.lead = LeadPointer::default();
+        self.buttons = PointerButtons::new();
     }
 
     /// The wheel, turned where the mouse stands.

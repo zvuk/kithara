@@ -2011,3 +2011,22 @@ mod tests {
         }
     }
 }
+
+#[path = "../../../kithara-ui/tests/fixtures/gallery_pair.rs"]
+mod gallery_pair;
+
+#[kithara_test_utils::kithara::test]
+fn gallery_matches_external_pair_bounds_and_actions() {
+    gallery_pair::compare(
+        &custom::kinds(),
+        include_str!("../../assets/modules/tabs/custom.kmodule.ron"),
+    );
+}
+
+#[kithara_test_utils::kithara::test(timeout(Long))]
+fn gallery_repaints_each_pair_change_then_goes_idle() {
+    gallery_pair::visuals(
+        &custom::kinds(),
+        include_str!("../../assets/modules/tabs/custom.kmodule.ron"),
+    );
+}
