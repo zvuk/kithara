@@ -282,7 +282,7 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
     Ok(())
 }
 
-/// Keep static symbols until UniFFI generates Kotlin. Without them the
+/// Keep static symbols until `UniFFI` generates Kotlin. Without them the
 /// generator can succeed with no output. Gradle strips the AAR libraries.
 pub(crate) fn run_build(
     profile: BuildProfile,

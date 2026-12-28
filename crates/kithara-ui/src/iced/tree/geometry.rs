@@ -601,7 +601,7 @@ fn append_targets<'a>(
         } => {
             let path = surfaced.as_deref().or_else(|| painted.then_some(""));
             targets.extend(native(path, layout.bounds(), cursor));
-            let Some(layout) = group_children(layout, *sized, *framed) else {
+            let Some(layout) = group_children(layout, *sized, surfaced.is_some(), *framed) else {
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
@@ -692,9 +692,13 @@ pub(super) fn tree_input_layouts(
 pub(super) fn group_children(
     mut layout: Layout<'_>,
     sized: bool,
+    surfaced: bool,
     framed: bool,
 ) -> Option<Layout<'_>> {
     if sized {
+        layout = first_child(layout)?;
+    }
+    if surfaced {
         layout = first_child(layout)?;
     }
     if framed {

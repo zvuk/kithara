@@ -524,23 +524,23 @@ where
         let PointerEvent::Down(button) = event else {
             return Ok(false);
         };
-        let Some(popover) = self
+        let Some((popover, anchor)) = self
             .popovers
             .iter()
             .rev()
-            .find(|popover| popover.item.state.standing().is_some())
+            .find_map(|p| p.item.state.standing().map(|anchor| (&p.item, anchor)))
         else {
             return Ok(false);
         };
-        if matches!(popover.item.state.kind(), SurfaceKind::Modal) {
+        if matches!(popover.state.kind(), SurfaceKind::Modal) {
             return Ok(false);
         }
         let position = button.state.logical_position();
         let point = Point::new(position.x, position.y);
-        if self.window_owns(point) || popover.item.state.surface().contains(point) {
+        if self.window_owns(point) || popover.owns_press(&self.root, point, anchor) {
             return Ok(false);
         }
-        let action = (popover.item.dismiss)();
+        let action = (popover.dismiss)();
         self.root.focus_on(None);
         self.push_action(Box::new(action))?;
         Ok(true)

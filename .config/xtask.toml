@@ -5639,7 +5639,7 @@ kinds_gitlab = ["weekly"]
 kinds_github = []
 timeout_minutes = 120
 
-# Run the native build on Android and FFI changes. Device tests keep their
+# Export AARs on Android and FFI changes. Device tests keep their
 # separate runner and platform selection.
 [ext.ci.lanes.android-build]
 gitlab = { platform = ".platform-android", offer_review = true }
@@ -5660,8 +5660,8 @@ steps = [
   { args = [
     "platform",
     "android",
-    "build",
-  ], label = "Android native build" },
+    "aar",
+  ], label = "Android AAR export" },
 ]
 role = "platforms"
 kinds_gitlab = ["merge-request", "quarantine", "platforms", "main", "weekly"]

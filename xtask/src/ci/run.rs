@@ -1192,7 +1192,7 @@ mod tests {
                 .collect();
             assert_eq!(commands.len(), 2);
             assert_eq!(*commands[0], ["platform", "android", "clippy"]);
-            assert_eq!(*commands[1], ["platform", "android", "build"]);
+            assert_eq!(*commands[1], ["platform", "android", "aar"]);
         }
     }
 
