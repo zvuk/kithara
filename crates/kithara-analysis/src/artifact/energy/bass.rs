@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use kithara_beat::BeatGridState;
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
@@ -10,8 +11,8 @@ use crate::{BeatSnapshot, EnergyMap, TrackAnalysis, WeightedPower};
 pub type BassBarOccupancy = (Range<u64>, Option<f64>);
 
 /// Low-band windows of one [`EnergyMap`], clipped to measured coverage.
-struct BassWindows<'a> {
-    map: &'a EnergyMap,
+struct BassWindows<'map> {
+    map: &'map EnergyMap,
     query: Range<u64>,
     bin: usize,
     last: usize,
@@ -139,6 +140,9 @@ impl TrackAnalysis {
     /// Source-frame bars from confirmed meter, listed downbeats, and media origin.
     fn source_bars(&self) -> Option<(u64, Vec<Range<u64>>)> {
         let grid = self.grid()?;
+        if grid.as_raw().state != BeatGridState::Final {
+            return None;
+        }
         let meter = grid.as_raw().meter?;
         let origin = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate())
             .frame_at(self.media_origin()?)
