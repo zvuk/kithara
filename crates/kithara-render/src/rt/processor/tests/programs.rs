@@ -684,7 +684,7 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
     #[case] taken: DeckParameter,
     #[case] moving: DeckParameter,
 ) {
-    for level in [1.0_f32, 0.5] {
+    for (level, next) in [(1.0_f32, 1.0), (0.5, 0.5), (1.0, 0.5), (0.0, 0.5)] {
         let mut reference = kithara_dsp::param::SmoothedParam::new(
             1.0,
             crate::consts::GAIN_SPAN,
@@ -700,7 +700,11 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
         let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
         let (mut mixer, mut ends) = mixer_with_config(config, 64);
         start_dc(&mut mixer, &mut ends, &[A]);
-        send(&mut ends, at(BLOCK), vec![channel_mix(moving, 0.0)]);
+        let mut writes = vec![channel_mix(moving, 0.0)];
+        if next != level {
+            writes.insert(0, channel_mix(taken, next));
+        }
+        send(&mut ends, at(BLOCK), writes);
         let first = render_frames(&mut mixer, BLOCK, 1);
         assert_eq!(
             first,

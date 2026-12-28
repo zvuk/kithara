@@ -21,7 +21,8 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum OutputFactor {
-    Combined,
+    /// Retain the single-control gain if the other control leaves the combined ramp.
+    Combined(f32),
     Program(Seq),
     Takeover(SmoothedParam),
     /// Keep a settled manual factor outside a moving output ramp.
@@ -30,7 +31,7 @@ enum OutputFactor {
 
 impl OutputFactor {
     fn separate(&self) -> bool {
-        !matches!(self, Self::Combined)
+        !matches!(self, Self::Combined(_))
     }
 
     fn manual_factor(&self) -> bool {
@@ -44,8 +45,6 @@ pub(crate) struct RenderPass {
     trim_value: f32,
     trim_takeover: bool,
     mix: DeckMixSettings,
-    /// Keep the starting factors until the combined gain settles.
-    ramp_origin: Option<DeckMixSettings>,
     trim: SmoothedParam,
     control_buffers: [SampleBuffer; DeckParameter::CHANNELS],
     eq: StereoEq,
@@ -90,11 +89,14 @@ impl RenderPass {
             trim_value: f32::from(mix.trim()),
             trim_takeover: false,
             mix,
-            ramp_origin: None,
             trim: smoothed(f32::from(mix.trim()), shape.sample_rate),
             output: smoothed(mix.output_gain(), shape.sample_rate),
             output_current: mix.output_gain(),
-            output_factors: [OutputFactor::Combined; DeckParameter::CHANNELS],
+            output_factors: [
+                OutputFactor::Combined(1.0),
+                OutputFactor::Combined(manual_amplitude(mix, DeckParameter::VOLUME)),
+                OutputFactor::Combined(manual_amplitude(mix, DeckParameter::CROSSFADER)),
+            ],
             eq,
             units: Box::default(),
             fx: FxBuffers {
@@ -170,9 +172,10 @@ impl RenderPass {
         self.trim_takeover = false;
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
-        for factor in &mut self.output_factors {
-            if factor.manual_factor() {
-                *factor = OutputFactor::Combined;
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            if !matches!(self.output_factors[index], OutputFactor::Program(_)) {
+                self.output_factors[index] =
+                    OutputFactor::Combined(manual_amplitude(self.mix, index));
             }
         }
         self.snap_output(output_target(self.mix, &self.output_factors));
@@ -194,6 +197,11 @@ impl RenderPass {
         }
         let target = output_target(self.mix, &self.output_factors);
         if entering {
+            for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+                if let OutputFactor::Combined(current) = &mut self.output_factors[index] {
+                    *current = manual_amplitude(self.mix, index);
+                }
+            }
             self.snap_output(target);
         } else {
             self.output.set_value(target);
@@ -201,7 +209,7 @@ impl RenderPass {
     }
 
     fn release_output(&mut self, index: usize) {
-        self.output_factors[index] = OutputFactor::Combined;
+        self.output_factors[index] = OutputFactor::Combined(manual_amplitude(self.mix, index));
         let (volume, cross) = if index == DeckParameter::VOLUME {
             (f32::from(self.mix.volume()), 1.0)
         } else {
@@ -233,7 +241,7 @@ impl RenderPass {
         ] {
             let output = &mut self.control_buffers[index][..frames];
             match &mut self.output_factors[index] {
-                OutputFactor::Combined => output.fill(1.0),
+                OutputFactor::Combined(_) => output.fill(1.0),
                 OutputFactor::Fixed => output.fill(value),
                 OutputFactor::Takeover(glide) => write_takeover(glide, output),
                 OutputFactor::Program(_) => {
@@ -292,6 +300,7 @@ impl RenderPass {
                 .process(planes, 0..frames)
                 .expect("stereo planes");
         }
+        self.advance_combined(frames);
         let separate = self.output_factors.iter().any(OutputFactor::separate);
         let manual = separate && self.output_factors.iter().any(OutputFactor::manual_factor);
         if separate {
@@ -308,7 +317,6 @@ impl RenderPass {
         };
         if self.output.has_settled() {
             self.output_current = self.output.target_value();
-            self.ramp_origin = None;
         } else if let Some(value) = value {
             self.output_current = value;
         }
@@ -362,32 +370,47 @@ impl RenderPass {
     }
 
     pub(in crate::rt) fn take_channel(&mut self, parameter: DeckParameter, value: f64) {
-        let prior = self.mix;
-        let before = self.ramp_origin.unwrap_or(prior);
         self.seed_channel(parameter, value);
-        let index = match parameter {
+        let (index, other) = match parameter {
             DeckParameter::Trim => {
                 self.trim_takeover = true;
                 return;
             }
-            DeckParameter::Volume => DeckParameter::VOLUME,
-            DeckParameter::Crossfader => DeckParameter::CROSSFADER,
+            DeckParameter::Volume => (DeckParameter::VOLUME, DeckParameter::CROSSFADER),
+            DeckParameter::Crossfader => (DeckParameter::CROSSFADER, DeckParameter::VOLUME),
             _ => return,
         };
         let entering = !self.output_factors[index].separate();
         self.start_output_glide(index);
         if entering {
-            let factor = output_amplitude(before, index);
-            let remainder = output_target(before, &self.output_factors);
-            let current = if factor > 0.0
-                && factor == output_amplitude(prior, index)
-                && self.output_current != factor * remainder
-            {
-                (self.output_current / factor).min(1.0)
-            } else {
-                remainder
+            let current = match self.output_factors[other] {
+                OutputFactor::Combined(gain) => gain,
+                _ => output_target(self.mix, &self.output_factors),
             };
             self.snap_output(current);
+        }
+    }
+
+    fn advance_combined(&mut self, frames: usize) {
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+                continue;
+            };
+            let target = manual_amplitude(self.mix, index);
+            if *current == target {
+                continue;
+            }
+            let mut glide = self.output;
+            glide.set_value(*current);
+            glide.reset_to_target();
+            glide.set_value(target);
+            for _ in 0..frames {
+                *current = glide.next_smoothed();
+                if glide.settle() {
+                    *current = target;
+                    break;
+                }
+            }
         }
     }
 
@@ -399,7 +422,6 @@ impl RenderPass {
     }
 
     fn snap_output(&mut self, value: f32) {
-        self.ramp_origin = None;
         self.output.set_value(value);
         self.output.reset_to_target();
         self.output_current = value;
@@ -415,10 +437,9 @@ impl RenderPass {
             match self.output_factors[index] {
                 OutputFactor::Program(_) => self.release_output(index),
                 OutputFactor::Fixed => self.start_output_glide(index),
-                OutputFactor::Combined | OutputFactor::Takeover(_) => {}
+                OutputFactor::Combined(_) | OutputFactor::Takeover(_) => {}
             }
         }
-        self.ramp_origin.get_or_insert(self.mix);
         self.mix.apply_change(change);
         if let Some(index) = index
             && let OutputFactor::Takeover(glide) = &mut self.output_factors[index]
@@ -482,6 +503,14 @@ impl RenderPass {
             #[call(knob)]
             pub(crate) fn filter_knob(&self) -> f64;
         }
+    }
+}
+
+fn manual_amplitude(mix: DeckMixSettings, index: usize) -> f32 {
+    if mix.muted() {
+        0.0
+    } else {
+        output_amplitude(mix, index)
     }
 }
 
