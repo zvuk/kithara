@@ -13,9 +13,18 @@ pub(crate) struct ParserCursor {
     #[deref]
     position: AtomicU64,
     pub(super) pending_seek: AtomicU64,
+    rebuilding: AtomicBool,
 }
 
 impl ParserCursor {
+    #[cfg(feature = "symphonia")]
+    pub(super) fn rebuild<T>(&self, rebuild: impl FnOnce() -> T) -> T {
+        self.rebuilding.store(true, Ordering::Release);
+        let result = rebuild();
+        self.rebuilding.store(false, Ordering::Release);
+        result
+    }
+
     pub(super) fn new(position: u64) -> Self {
         Self {
             position: AtomicU64::new(position),
@@ -185,7 +194,9 @@ impl<R: Read> Read for ReadSeekAdapter<R> {
                 .control
                 .as_ref()
                 .map(|control| (control, control.revision()));
-            if self.byte_pos.pending_seek.load(Ordering::Acquire) != 0 {
+            if self.byte_pos.pending_seek.load(Ordering::Acquire) != 0
+                && !self.byte_pos.rebuilding.load(Ordering::Acquire)
+            {
                 if read == 0 {
                     return Err(ErrorKind::WouldBlock.into());
                 }
@@ -435,6 +446,28 @@ mod tests {
         cursor.pending_seek.store(0, Ordering::Release);
         adapter.seek(SeekFrom::Start(0)).unwrap();
         assert_eq!(adapter.read(&mut [0; 3]).unwrap(), 3);
+    }
+
+    #[kithara::test(native, cfg(feature = "symphonia"))]
+    fn superseding_seek_preserves_rebuild_input_and_the_latest_generation() {
+        let mut adapter = prefix_error_adapter(true, false);
+        adapter.seek(SeekFrom::Start(3)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        adapter.inner.pending_read = Some(tx);
+        let cursor = adapter.byte_pos_handle();
+        let control = adapter.control.clone().unwrap();
+        std::thread::scope(|scope| {
+            let read = scope.spawn(|| cursor.rebuild(|| adapter.read(&mut [0; 3])));
+            assert_eq!(rx.recv().unwrap(), Err(ErrorKind::WouldBlock));
+            cursor.pending_seek.store(2, Ordering::Release);
+            control.notify();
+            assert_eq!(read.join().unwrap().unwrap(), 3);
+        });
+        assert_eq!(cursor.pending_seek.load(Ordering::Acquire), 2);
+        assert_eq!(
+            adapter.read(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
     }
 
     #[kithara::test(native)]

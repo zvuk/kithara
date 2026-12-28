@@ -336,7 +336,16 @@ impl<S, C: ReadChunk> Audio<S, C> {
         if let TrackStep::Produced(Fetch::Data { data, source_end }) = step {
             let stale = self
                 .failure
-                .map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err);
+                .map_or_else(|| C::stale(data.info(), self.source.as_ref()), Err)
+                .and_then(|stale| {
+                    if !stale {
+                        data.interleaved()
+                            .map_err(|error| crate::TrackFailureKind::Decode {
+                                kind: crate::map_decode_error_kind(&error),
+                            })?;
+                    }
+                    Ok(stale)
+                });
             if matches!(stale, Ok(false)) {
                 return TrackStep::Produced(Fetch::Data { data, source_end });
             }

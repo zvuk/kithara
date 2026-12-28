@@ -833,6 +833,18 @@ impl Worker<'_> {
     }
 
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
+        #[cfg(feature = "symphonia")]
+        if let Err(error) = isomp4::rewind_if_needed(
+            &mut self.reader,
+            &mut self.exhausted_isomp4,
+            self.byte_pos_handle.as_deref(),
+        ) {
+            return BatchStop::Fail(Reply::Seek {
+                generation,
+                result: Err(error),
+                byte_pos: None,
+            });
+        }
         if let Some(cursor) = &self.byte_pos_handle
             && cursor
                 .pending_seek
@@ -840,14 +852,6 @@ impl Worker<'_> {
                 .is_err()
         {
             return BatchStop::Continue;
-        }
-        #[cfg(feature = "symphonia")]
-        if let Err(error) = isomp4::rewind_if_needed(&mut self.reader, &mut self.exhausted_isomp4) {
-            return BatchStop::Fail(Reply::Seek {
-                generation,
-                result: Err(error),
-                byte_pos: None,
-            });
         }
         let Some(reader) = self.reader.as_deref_mut() else {
             return BatchStop::Exit;
@@ -896,6 +900,7 @@ mod isomp4 {
     pub(super) fn rewind_if_needed(
         reader: &mut Option<Box<dyn FormatReader>>,
         exhausted: &mut bool,
+        cursor: Option<&super::ParserCursor>,
     ) -> Result<()> {
         if !std::mem::take(exhausted) {
             return Ok(());
@@ -903,10 +908,15 @@ mod isomp4 {
         let Some(owned) = reader.take() else {
             return Ok(());
         };
-        let mut stream = owned.into_inner();
-        stream.seek(SeekFrom::Start(0))?;
-        let rebuilt =
-            symphonia::default::formats::IsoMp4Reader::try_new(stream, FormatOptions::default())?;
+        let rebuild = || {
+            let mut stream = owned.into_inner();
+            stream.seek(SeekFrom::Start(0))?;
+            symphonia::default::formats::IsoMp4Reader::try_new(stream, FormatOptions::default())
+        };
+        let rebuilt = match cursor {
+            Some(cursor) => cursor.rebuild(rebuild),
+            None => rebuild(),
+        }?;
         *reader = Some(Box::new(rebuilt));
         Ok(())
     }

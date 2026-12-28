@@ -84,6 +84,25 @@ fn read_ahead_publishes_the_format_of_the_returned_samples() {
 }
 
 #[kithara::test]
+fn malformed_float_storage_is_terminal_before_any_frame_is_returned() {
+    let pools = crate::test_pools::pools();
+    for len in [2, 3, 5, 6] {
+        let samples = crate::test_pools::sample_buffer(&pools, &[1.0; 6][..len]);
+        let chunk = kithara_signal::AudioChunk::new(meta(spec(), 2), samples);
+        let mut reader = scripted_chunks(CancelScope::new(None).token(), spec(), [produced(chunk)]);
+        let mut out = [0.0; 2];
+        assert!(reader.read(&mut out).is_err());
+        assert_eq!(out, [0.0; 2]);
+        assert!(reader.next_chunk().is_err());
+        assert!(matches!(
+            crate::AudioSource::step_track(&mut reader),
+            TrackStep::Failed(_)
+        ));
+        assert_eq!(reader.position(), Duration::ZERO);
+    }
+}
+
+#[kithara::test]
 fn wrong_format_in_the_live_revision_is_terminal_across_interfaces() {
     let mono = AudioSpec::mono(spec().sample_rate);
     let bad = chunk::<i16>(meta(mono, 1), &[7]);

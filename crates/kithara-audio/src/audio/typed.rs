@@ -51,6 +51,11 @@ pub trait ReadChunk: Sized + Send + 'static {
     ) -> Result<(), SignalError>;
 }
 
+fn float_view(chunk: &AudioChunk) -> Result<InterleavedView<'_>, SignalError> {
+    let frames = FrameCount::new(chunk.meta.frames as usize);
+    InterleavedView::new(&chunk.samples, chunk.spec(), frames)
+}
+
 impl ReadChunk for AudioChunk {
     type Element = f32;
 
@@ -67,7 +72,7 @@ impl ReadChunk for AudioChunk {
     }
 
     fn interleaved(&self) -> DecodeResult<impl Deref<Target = [f32]> + '_> {
-        Ok(&self.samples[..])
+        Ok(float_view(self)?.samples())
     }
 
     fn planar(
@@ -76,9 +81,7 @@ impl ReadChunk for AudioChunk {
         planes: &mut [&mut [f32]],
         offset: usize,
     ) -> Result<(), SignalError> {
-        let view =
-            InterleavedView::new(&self.samples, self.spec(), FrameCount::new(self.frames()))?;
-        deinterleave_channels_into_at(view.range(frames)?, planes, offset)
+        deinterleave_channels_into_at(float_view(self)?.range(frames)?, planes, offset)
     }
 }
 
