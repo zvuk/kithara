@@ -2,9 +2,7 @@ use kithara_platform::CancelToken;
 use kithara_render::LaneCommand;
 
 use super::*;
-use crate::player::scratch::{
-    ScratchCommand, ScratchRefusal, ScratchRoute, ZeroSpeedBehavior,
-};
+use crate::player::scratch::{ScratchCommand, ScratchRefusal, ScratchRoute, ZeroSpeedBehavior};
 
 fn platter(speed: f32) -> ScratchCommand {
     ScratchCommand::Platter {
@@ -14,8 +12,10 @@ fn platter(speed: f32) -> ScratchCommand {
 }
 
 fn send_scratch(player: &mut Track, rig: &mut Rig, command: ScratchCommand, at: i64) {
-    in_pass(rig, frame(0), |out| player.apply_scratch(command, frame(at), out))
-        .expect("valid scratch edit");
+    in_pass(rig, frame(0), |out| {
+        player.apply_scratch(command, frame(at), out)
+    })
+    .expect("valid scratch edit");
 }
 
 fn playing() -> Track {
@@ -30,8 +30,13 @@ fn no_reader_preserves_warp() {
     let mut player = playing();
     let mut rig = rig();
     let before = player.snapshot();
-    let result = in_pass(&mut rig, frame(0), |out| player.apply_scratch(platter(-1.0), frame(12), out));
-    assert!(matches!(result, Err(PlayError::Scratch(ScratchRefusal::Uncached))));
+    let result = in_pass(&mut rig, frame(0), |out| {
+        player.apply_scratch(platter(-1.0), frame(12), out)
+    });
+    assert!(matches!(
+        result,
+        Err(PlayError::Scratch(ScratchRefusal::Uncached))
+    ));
     assert_eq!(player.snapshot().speed, before.speed);
     assert_eq!(player.snapshot().status, before.status);
 }
@@ -48,10 +53,13 @@ fn platter_uses_the_session_clock_and_only_receipts_move_the_cursor() {
     let request = due.commands().first().expect("one platter command");
     assert_eq!(request.item, player.item);
     assert_eq!(request.segment, player.segment.id);
-    assert_eq!(request.route, ScratchRoute::Vinyl {
-        speed: -1.25,
-        zero: ZeroSpeedBehavior::DronePad,
-    });
+    assert_eq!(
+        request.route,
+        ScratchRoute::Vinyl {
+            speed: -1.25,
+            zero: ZeroSpeedBehavior::DronePad,
+        }
+    );
     assert!(player.scratch_snapshot().applied.is_none());
     due.apply(100.25);
     let state = player.scratch_snapshot();
@@ -68,7 +76,9 @@ fn platter_uses_the_session_clock_and_only_receipts_move_the_cursor() {
     );
     inbox.drain();
     let due = inbox.next_due(frame(13), 8).expect("return to Warp");
-    assert!(matches!(due.commands(), [request] if matches!(request.route, ScratchRoute::Warp { .. })));
+    assert!(
+        matches!(due.commands(), [request] if matches!(request.route, ScratchRoute::Warp { .. }))
+    );
     due.apply(90.25);
     let applied = player.scratch_snapshot().applied.expect("anchor");
     assert_eq!(applied.cursor_frames, 90.25);
@@ -90,10 +100,16 @@ fn cancelled_receipt_cannot_replace_a_new_request() {
     assert!(player.scratch_snapshot().applied.is_none());
     assert_eq!(player.scratch_snapshot().pending, 1);
     inbox.drain();
-    inbox.next_due(frame(0), 16).expect("replacement").refuse(ScratchRefusal::Uncached);
+    inbox
+        .next_due(frame(0), 16)
+        .expect("replacement")
+        .refuse(ScratchRefusal::Uncached);
     let state = player.scratch_snapshot();
     assert_eq!(state.pending, 0);
-    assert_eq!(state.rejected, Some(Rejection::Refused(ScratchRefusal::Uncached)));
+    assert_eq!(
+        state.rejected,
+        Some(Rejection::Refused(ScratchRefusal::Uncached))
+    );
     assert!(state.applied.is_none());
 }
 
@@ -121,7 +137,10 @@ fn parent_cancellation_retires_scrub_and_refuses_new_motion() {
     let result = in_pass(&mut rig, frame(0), |out| {
         player.apply_scratch(platter(0.5), frame(22), out)
     });
-    assert!(matches!(result, Err(PlayError::Scratch(ScratchRefusal::Retired))));
+    assert!(matches!(
+        result,
+        Err(PlayError::Scratch(ScratchRefusal::Retired))
+    ));
 }
 
 #[kithara::test]
@@ -154,7 +173,9 @@ fn wide_crosses_the_floor_without_an_intermediate_receipt() {
     command_at_zero(
         &mut player,
         &mut rig,
-        TrackCommand::Seek { to: Position::from_secs(2) },
+        TrackCommand::Seek {
+            to: Position::from_secs(2),
+        },
     );
     assert!(matches!(
         lane_commands(&mut lane).as_slice(),
@@ -180,7 +201,9 @@ fn terminal_events_retire_the_current_gesture() {
         send_scratch(&mut player, &mut rig, platter(-1.0), 12);
         inbox.drain();
         let due = inbox.next_due(frame(12), 1).expect("platter");
-        in_pass(&mut rig, at, |out| player.settle(TrackReceipt::Event(event), out));
+        in_pass(&mut rig, at, |out| {
+            player.settle(TrackReceipt::Event(event), out)
+        });
         assert!(due.commands().iter().all(|edit| edit.cancel.is_cancelled()));
         due.apply(18.5);
         assert_eq!(player.scratch_snapshot(), crate::ScratchSnapshot::default());
@@ -204,14 +227,21 @@ fn relocation_retires_only_on_confirmed_landing(#[case] align: bool, #[case] app
     let at = frame(96_000);
     let to = Position::from_secs(1);
     let command = if align {
-        TrackCommand::Align { to, speed: SpeedCurve::Constant(1.5), at }
+        TrackCommand::Align {
+            to,
+            speed: SpeedCurve::Constant(1.5),
+            at,
+        }
     } else {
         TrackCommand::Jump { to, at }
     };
     command_at_zero(&mut player, &mut rig, command);
     assert!(!token.is_cancelled());
     lane.drain();
-    let start = LaneFrame { segment: player.segment.id, frame: 0 };
+    let start = LaneFrame {
+        segment: player.segment.id,
+        frame: 0,
+    };
     let due = lane.next_due(start, 96_001).expect("relocation");
     if applied {
         due.apply(lane_applied(None, None));

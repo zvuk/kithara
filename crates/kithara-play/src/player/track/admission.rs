@@ -427,7 +427,10 @@ impl PlayerImpl {
         changes.iter().any(|(_, seq, change)| {
             matches!(change, PlannedChange::Jump(_))
                 && jumps.iter().any(|&(queued, at)| queued == seq && at <= now)
-                && changes.operations.iter().any(|op| op.seq == seq && op.applied)
+                && changes
+                    .operations
+                    .iter()
+                    .any(|op| op.seq == seq && op.applied)
         })
     }
 

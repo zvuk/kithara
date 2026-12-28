@@ -78,9 +78,10 @@ impl ScratchLane {
 
     fn engaged(&self) -> bool {
         self.state.pending != 0
-            || self.state.applied.is_some_and(|edit| {
-                !matches!(edit.route, ScratchRoute::Warp { .. })
-            })
+            || self
+                .state
+                .applied
+                .is_some_and(|edit| !matches!(edit.route, ScratchRoute::Warp { .. }))
     }
 }
 
@@ -124,7 +125,9 @@ impl PlayerImpl {
             }
             match operation.command {
                 LaneCommand::SetSpeed(_) if operation.segment == segment => {
-                    let start = lane.jumps.iter()
+                    let start = lane
+                        .jumps
+                        .iter()
                         .find(|(seq, _)| *seq == operation.seq)
                         .map(|(_, landing)| *landing - self.geometry.declick)
                         .or_else(|| {

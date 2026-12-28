@@ -19,25 +19,42 @@ pub enum ScratchCommand {
     /// Nonnegative deck speed. Return to Warp at its speed floor.
     Wide { speed: f32, zero: ZeroSpeedBehavior },
     /// Move the center of the stationary analysis window.
-    Scrub { cursor_frames: f64, zero: ZeroSpeedBehavior },
+    Scrub {
+        cursor_frames: f64,
+        zero: ZeroSpeedBehavior,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScratchRoute {
-    Vinyl { speed: f32, zero: ZeroSpeedBehavior },
-    Scrub { cursor_frames: f64, zero: ZeroSpeedBehavior },
+    Vinyl {
+        speed: f32,
+        zero: ZeroSpeedBehavior,
+    },
+    Scrub {
+        cursor_frames: f64,
+        zero: ZeroSpeedBehavior,
+    },
     /// Anchor Warp at the current fractional cursor before the return fade.
-    Warp { speed: f32 },
+    Warp {
+        speed: f32,
+    },
 }
 
 impl ScratchCommand {
     pub(super) fn route(self) -> Result<ScratchRoute, ScratchRefusal> {
         match self {
-            Self::Scrub { cursor_frames, zero } => {
+            Self::Scrub {
+                cursor_frames,
+                zero,
+            } => {
                 if !cursor_frames.is_finite() || cursor_frames < 0.0 {
                     return Err(ScratchRefusal::InvalidCursor);
                 }
-                Ok(ScratchRoute::Scrub { cursor_frames, zero })
+                Ok(ScratchRoute::Scrub {
+                    cursor_frames,
+                    zero,
+                })
             }
             Self::Wide { speed, .. } if (MIN_SPEED..=4.0).contains(&speed) => {
                 Ok(ScratchRoute::Warp { speed })
@@ -141,7 +158,11 @@ mod tests {
             }
             for cursor_frames in [f64::NAN, f64::INFINITY, -1.0] {
                 assert_eq!(
-                    ScratchCommand::Scrub { cursor_frames, zero }.route(),
+                    ScratchCommand::Scrub {
+                        cursor_frames,
+                        zero
+                    }
+                    .route(),
                     Err(ScratchRefusal::InvalidCursor)
                 );
             }

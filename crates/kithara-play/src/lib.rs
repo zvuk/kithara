@@ -73,15 +73,15 @@ pub use kithara_warp::{
 pub use offline::{
     OfflineDownloadManager, OfflineDownloadStatus, OfflinePinEntry, OfflinePinRequest,
 };
-pub use player::scratch::{
-    ScratchApplied, ScratchCommand, ScratchProtocol, ScratchRefusal, ScratchRequest, ScratchRoute,
-    ScratchSnapshot, ZeroSpeedBehavior,
-};
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,
     PlayerImpl, Position, SeekBatch, Settled, TempoBounds, TempoProposal, Track, TrackCommand,
     TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSettingsPatch,
     TrackSettingsPatchError, TrackSnapshot, TrackStatus,
+    scratch::{
+        ScratchApplied, ScratchCommand, ScratchProtocol, ScratchRefusal, ScratchRequest,
+        ScratchRoute, ScratchSnapshot, ZeroSpeedBehavior,
+    },
 };
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
