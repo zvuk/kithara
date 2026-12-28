@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     draw::Transform,
-    expand::{Binding, ControlSpec, ExpandedNode},
+    expand::{Binding, ButtonSpec, ControlSpec, ExpandedNode, HintSpec},
     ids::InternId,
     layout::Axis,
     module::MeasureAxis,
@@ -16,6 +16,29 @@ use crate::{
 pub struct Presses {
     pub secondary: bool,
     pub double: bool,
+    /// Whether it takes the focus, so that Enter and Space press it.
+    pub keys: bool,
+}
+
+/// What a mounted node says about itself. A host uses the parts it can show.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct About<'a> {
+    pub(super) button: Option<&'a ButtonSpec>,
+    pub(super) hint: Option<HintSpec>,
+}
+
+impl<'a> About<'a> {
+    /// The name and the state of a node that is a button.
+    #[must_use]
+    pub const fn button(&self) -> Option<&'a ButtonSpec> {
+        self.button
+    }
+
+    #[must_use]
+    pub const fn hint(&self) -> Option<&HintSpec> {
+        self.hint.as_ref()
+    }
 }
 
 /// Mounts the toolkit-neutral document walk into one host's output tree.
@@ -49,6 +72,12 @@ pub trait Host {
         size: Option<SizeSpec>,
         transform: Transform,
     ) -> Self::Output;
+
+    /// Gives a mounted node its hover title and, in a host that builds an
+    /// accessibility tree, its name and its state.
+    fn described(&mut self, output: Self::Output, _about: About<'_>) -> Self::Output {
+        output
+    }
 
     /// Mounts a row or column around its already-produced visible children.
     ///

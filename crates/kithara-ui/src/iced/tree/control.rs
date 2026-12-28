@@ -3,7 +3,8 @@ use std::rc::Rc;
 use iced::advanced::{layout::Layout, mouse};
 
 use super::{
-    geometry::{Rendered, tree_input_layouts},
+    geometry::{HostedLayout, Rendered, tree_input_layouts},
+    host,
     mount::{Cx, ViewControl, painted},
     table::TableHost,
 };
@@ -44,6 +45,7 @@ pub(super) fn render_control<'a>(
     let path = ctx.ui.resolve(path);
     let cx = Cx {
         owner: placed.owner,
+        takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path,
         ctx,
@@ -52,11 +54,17 @@ pub(super) fn render_control<'a>(
         value: value.as_ref(),
     };
     let rendered = mount::controls!(host: spec, Mount { cx: &cx });
-    if let ControlSpec::NavItem {
-        hint: Some(hint), ..
-    } = spec
-    {
-        return rendered.with_hint(ctx.ui.resolve(*hint), skin);
+    if placed.owner == InputOwner::Leaf && spec.takes_focus() {
+        let control = HostedControl::new(
+            path,
+            spec,
+            value,
+            read,
+            ctx.scope(read),
+            Resolving { skin, ctx },
+        );
+        let layout = HostedLayout::SelfMeasuredControl(control);
+        return rendered.map(|element| host::hosted(element, layout, skin));
     }
     rendered
 }
@@ -173,12 +181,6 @@ impl HostedControl {
             _ => None,
         }
     }
-
-    delegate::delegate! {
-        to self.plan {
-            fn path(&self) -> &str;
-        }
-    }
 }
 
 pub(super) fn append_control_targets<'a>(
@@ -221,13 +223,9 @@ pub(super) fn append_control_targets<'a>(
         };
         table.append_targets(layout, cursor, engine, plan, targets);
     } else {
-        targets.push(Target::new(
-            control.path(),
-            Hit::new(
-                cursor.position().map(Into::into),
-                control.input_bounds(layout.bounds().into()),
-            ),
-        ));
+        let bounds = control.input_bounds(layout.bounds().into());
+        let hit = Hit::new(cursor.position().map(Into::into), bounds);
+        targets.push(control.plan.target(hit));
     }
 }
 

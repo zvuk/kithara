@@ -32,8 +32,8 @@ use crate::{
     draw::{Pt, Rect},
     hosts::drag::DragSession,
     interact::{
-        CursorShape, Input,
-        masonry::{changes_modifiers, cursor_icon, portable_text_input},
+        CursorShape, Input, Modifiers, PointerInput,
+        masonry::{changes_modifiers, cursor_icon, portable_modifiers, portable_text_input},
     },
     masonry::{
         external::ExternalImageDeclaration, poses::placements, rack::Racks,
@@ -59,19 +59,12 @@ pub struct MasonryRoot<Action> {
     popovers: Vec<Within<PopoverRegistration>>,
     racks: Racks,
     watched: Vec<Within<Watched>>,
-    /// The document this root holds draws a different picture at a later
-    /// moment, so a frame it finished has to be followed by another.
-    ///
-    /// The tree answers for the widgets it owns: a leaf that repaints of its own
-    /// accord asks for the next frame through it. What the tree cannot answer
-    /// is the document, whose values are read afresh against a clock the host
-    /// advances. The tree is only ever told what this frame turned out to be.
-    /// It is never told that the next one will differ. So the document says so
-    /// here, or it is drawn once and then only when something unrelated wakes
-    /// the window.
+    /// The document clock can require another frame even when all widgets are idle.
     #[field(with, vis = "pub")]
     animates: bool,
     drag: DragSession,
+    #[field(get(copy), vis = "pub(crate)")]
+    modifiers: Modifiers,
     double_click: bool,
     moved: bool,
     scale: f64,
@@ -138,6 +131,7 @@ where
             moved: false,
             platform: Vec::new(),
             racks: Racks::new(racks),
+            modifiers: Modifiers::default(),
             double_click: false,
             drag: DragSession::default(),
         };
@@ -155,10 +149,7 @@ where
         (!widget.ctx().is_stashed()).then(|| widget.ctx().bounding_rect())
     }
 
-    /// Satisfies the redraw signals covered by a completed frame.
-    ///
-    /// Returns whether an animation frame, rather than an ordinary redraw, was
-    /// requested. Every unrelated platform signal remains queued in order.
+    /// Complete the frame and return whether it requested animation. Keep other signals in order.
     pub fn complete_frame(&mut self) -> bool {
         let animation = complete_frame_signals(&mut self.platform);
         animation || self.animates || std::mem::take(&mut self.moved)
@@ -193,6 +184,16 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
+        if let TextEvent::Keyboard(key) = &event {
+            self.tell_modifiers(portable_modifiers(key.modifiers));
+        } else if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.modifiers = Modifiers::default();
+            self.drag = DragSession::default();
+            let cancel = Input::Pointer(PointerInput::cancel_every());
+            for engine in &self.engines {
+                engine.item.route(cancel, None);
+            }
+        }
         let dismiss = matches!(
             &event,
             TextEvent::Keyboard(event)
@@ -200,13 +201,14 @@ where
         );
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
-            && self.modal_shuts_out(self.root.focused_widget());
+            && self.surface_shuts_out(self.root.focused_widget(), true);
+        let key = matches!(event, TextEvent::Keyboard(_)).then(|| event.clone());
         let mut handled = if kept {
             Handled::No
         } else {
-            self.root.handle_text_event(event.clone())
+            self.root.handle_text_event(event)
         };
-        if handled == Handled::No && self.offer_rack(&event) {
+        if handled == Handled::No && key.as_ref().is_some_and(|key| self.offer_rack(key)) {
             handled = Handled::Yes;
         }
         self.sync_popovers();
@@ -268,31 +270,17 @@ where
         self.read_widget(id, Node::ink)
     }
 
-    /// Whether a modal stands and `target` is not in it, so a key for that
-    /// widget is the modal's.
-    fn modal_shuts_out(&self, target: Option<WidgetId>) -> bool {
-        let Some(modal) = self.popovers.iter().rev().find(|popover| {
-            matches!(popover.item.state.kind(), SurfaceKind::Modal)
-                && popover.item.state.standing().is_some()
-        }) else {
-            return false;
-        };
-        !target.is_some_and(|target| modal.item.holds(&self.root, target))
-    }
-
     /// Reports whether Masonry requested another paint or animation frame.
     pub fn needs_frame(&self) -> bool {
         frame_requested(&self.platform) || self.animates || self.moved
     }
 
-    /// Offers a key to the rack that holds the keys, and answers whether the
-    /// rack took it.
     fn offer_rack(&mut self, event: &TextEvent) -> bool {
         let Some(key @ Input::KeyPressed { .. }) = portable_text_input(event) else {
             return false;
         };
         let rack = self.racks.holder();
-        if self.modal_shuts_out(rack) {
+        if self.surface_shuts_out(rack, false) {
             return false;
         }
         rack.is_some_and(|rack| {
@@ -350,9 +338,21 @@ where
             .collect()
     }
 
+    fn surface_shuts_out(&self, target: Option<WidgetId>, include_popovers: bool) -> bool {
+        self.popovers
+            .iter()
+            .rev()
+            .find(|p| {
+                p.item.state.standing().is_some()
+                    && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
+            })
+            .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
+    }
+
     fn sync(&mut self) -> Result<(), MasonryRootError> {
         self.sync_boxes();
         self.sync_menus();
+        self.sync_outlines();
         loop {
             let pending = {
                 let mut signals = self.signals.borrow_mut();
@@ -378,26 +378,20 @@ where
         Ok(())
     }
 
-    /// Re-reads the box every mounted surface that answers a hand stands in.
-    ///
-    /// A control an engine drives answers the pointer against a box. That box
-    /// moves without the control being told. Masonry recomputes a whole subtree
-    /// itself when a window above it scrolls, and it calls no widget back. So
-    /// the boxes are read out of the tree here, after every event, the same way
-    /// a popover reads its anchor.
+    /// Refresh hit boxes after layout or scroll moves the controls.
     fn sync_boxes(&self) {
+        let mut changed = false;
         for stood in &self.boxes {
-            stood
-                .area
-                .set(self.anchor_box(stood.node).unwrap_or(MasonryRect::ZERO));
+            let area = self.anchor_box(stood.node).unwrap_or(MasonryRect::ZERO);
+            let previous = stood.area.replace(area);
+            changed |= (previous == MasonryRect::ZERO) != (area == MasonryRect::ZERO);
+        }
+        if changed {
+            self.stand_engines();
         }
     }
 
-    /// Repaints the layer of every engine whose menu has changed.
-    ///
-    /// The menu is drawn above the tree by a layer of its own. The widget that
-    /// routed the press cannot mark that layer. From Masonry's side, a press
-    /// that opens a menu is a press that changed nothing on screen.
+    /// Repaint changed menus on their own layers.
     fn sync_menus(&mut self) {
         let changed: Vec<WidgetId> = self
             .engines
@@ -411,15 +405,41 @@ where
         }
     }
 
-    /// Hangs every surface on where its anchor stands now. A surface whose
-    /// anchor moved, for example in a rack that scrolled, is placed again.
     fn sync_popovers(&mut self) {
+        let mut opened = false;
         for Within { item: surface, .. } in &self.popovers {
+            let was_visible = surface.state.standing().is_some();
             let moved = surface.state.set_anchor(self.anchor_box(surface.anchor));
+            let visible = surface.state.standing().is_some();
+            opened |= !was_visible && visible;
             if moved && self.root.has_widget(surface.layer) {
-                self.root
-                    .edit_widget(surface.layer, |mut layer| layer.ctx.request_compose());
+                self.root.edit_widget(surface.layer, |mut layer| {
+                    if was_visible != visible {
+                        layer.ctx.request_layout();
+                    } else {
+                        layer.ctx.request_compose();
+                    }
+                });
             }
+        }
+        if opened {
+            self.sync_surface_input(opened);
+        }
+    }
+
+    fn sync_surface_input(&mut self, opened: bool) {
+        if opened {
+            self.drag = DragSession::default();
+            self.double_click = false;
+            for engine in &self.engines {
+                engine.item.retain_visible_input(&[]);
+            }
+            if self.root.pointer_capture_target().is_some() {
+                self.root.handle_pointer_event(picker::cancel());
+            }
+        }
+        if self.surface_shuts_out(self.root.focused_widget(), true) {
+            self.root.focus_on(None);
         }
     }
 
@@ -429,14 +449,6 @@ where
     }
 
     /// Takes the cursor the tree last asked its window to show, if it asked.
-    ///
-    /// Every cursor the tree resolves reaches a host this way. That includes
-    /// the shape a widget answers a hover with, the resize edge, the text
-    /// caret, and the shape [`Self::show_cursor`] takes from a router. A host
-    /// that never reads them shows one cursor for the life of its window. It
-    /// also keeps them queued forever, so a window runner takes them here. Only
-    /// the last one is worth showing. Every other platform signal is left where
-    /// it stands.
     pub fn take_cursor(&mut self) -> Option<CursorIcon> {
         let mut cursor = None;
         self.platform.retain(|signal| {
@@ -529,6 +541,7 @@ where
             return Ok(false);
         }
         let action = (popover.item.dismiss)();
+        self.root.focus_on(None);
         self.push_action(Box::new(action))?;
         Ok(true)
     }
@@ -622,8 +635,7 @@ where
             self.root.edit_widget(*id, |mut widget| {
                 let mut node = widget.downcast::<Node>();
                 if node.widget.light(on) {
-                    node.ctx.request_paint_only();
-                    node.ctx.request_post_paint();
+                    node.ctx.request_render();
                 }
             });
         }
@@ -646,28 +658,27 @@ where
     }
 
     fn reaches(&self, engine: &HostedEngine, covered: Option<usize>) -> bool {
-        engine.captures_pointer()
-            || covered
-                .is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
+        covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
-    /// Routes topmost-first and reports whether a router took the event outright.
-    /// An existing or newly taken pointer capture ends the walk, including its release
-    /// event, so a double click ending a drag reaches the dragged control. A router
-    /// that only observes leaves the event for lower routers and the tree, allowing
-    /// the destination module to observe a carried item above it.
+    /// Route front to back. Capture stops routing through release. Observation permits drop targets.
     fn route_engines(&mut self, event: &PointerEvent) -> Result<bool, MasonryRootError> {
         let Some((input, at)) = picker::pointing(event, &mut self.double_click, self.scale) else {
             return Ok(false);
         };
         let covered = self.covering_surface(at);
-        for engine in self.routers() {
+        for engine in self.routers(covered) {
             let owner = engine.owner();
             let held = engine.captures_pointer();
-            if !self.reaches(&engine, covered) {
-                continue;
+            if matches!(event, PointerEvent::Down(_) | PointerEvent::Scroll(_))
+                && engine.defers_press(at)
+            {
+                if matches!(event, PointerEvent::Down(_)) {
+                    engine.clear_focus();
+                }
+                return Ok(false);
             }
-            let routed = engine.route(input, at);
+            let routed = engine.route(input, at.filter(|_| self.reaches(&engine, covered)));
             for node in &routed.repaint {
                 self.root.edit_widget(*node, Node::invalidate);
             }
@@ -698,13 +709,23 @@ where
         Ok(handled)
     }
 
-    fn routers(&self) -> Vec<Rc<HostedEngine>> {
-        self.engines
+    fn routers(&self, covered: Option<usize>) -> Vec<Rc<HostedEngine>> {
+        let mut routers: Vec<_> = self
+            .engines
             .iter()
             .rev()
             .filter(|engine| engine.within.shown())
             .map(|engine| Rc::clone(&engine.item))
-            .collect()
+            .filter(|engine| engine.captures_pointer() || self.reaches(engine, covered))
+            .collect();
+        if let Some(index) = routers
+            .iter()
+            .position(|engine| engine.captures_pointer())
+            .or_else(|| routers.iter().position(|engine| engine.has_open_picker()))
+        {
+            routers[..=index].rotate_right(1);
+        }
+        routers
     }
 
     fn show_carried(&mut self, label: Option<&str>) {
@@ -726,9 +747,8 @@ where
     fn show_cursor(&mut self, point: Pt) {
         let covered = self.covering_surface(Some(point));
         let shape = self
-            .routers()
+            .routers(covered)
             .into_iter()
-            .filter(|engine| self.reaches(engine, covered))
             .map(|engine| engine.cursor(point))
             .find(|shape| *shape != CursorShape::None);
         if let Some(shape) = shape {
@@ -738,7 +758,9 @@ where
     }
 
     fn sync_picker_focus(&mut self, owner: WidgetId, focused: bool) {
-        if focused {
+        if focused && self.root.focused_widget() == Some(owner) {
+            self.root.edit_widget(owner, Node::close_entry);
+        } else if focused {
             self.root.focus_on(Some(owner));
         } else if self.root.focused_widget() == Some(owner) {
             self.root.focus_on(None);
@@ -787,11 +809,7 @@ where
         })
     }
 
-    /// Repaints what the application installed at `path` with
-    /// [`MasonryHost::with_custom`](super::MasonryHost::with_custom) after it
-    /// changed state the host cannot see, which such a widget otherwise idles
-    /// on. One redraw follows, and frames only while its `repaint` asks for
-    /// them; it is not measured again. Returns whether anything is installed.
+    /// Redraw the installed widget at this path without layout. Return false for an empty slot.
     ///
     /// # Errors
     ///
@@ -806,18 +824,19 @@ where
     }
 
     fn open_surfaces(&mut self, ctx: Ctx<'_, '_>) {
-        let changed: Vec<WidgetId> = self
-            .popovers
-            .iter()
-            .filter(|popover| {
-                let open = popover.within.shown() && ctx.flag(Some(&popover.item.flag));
-                open != popover.item.state.is_open()
-            })
-            .map(|popover| {
-                popover.item.state.latch(!popover.item.state.is_open());
-                popover.item.layer
-            })
-            .collect();
+        let mut opened = false;
+        let mut changed: Vec<WidgetId> = Vec::new();
+        for Within { item, within } in &self.popovers {
+            let open = within.shown() && ctx.flag(Some(&item.flag));
+            if open != item.state.is_open() {
+                item.state.latch(open);
+                opened |= item.state.standing().is_some();
+                changed.push(item.layer);
+            }
+        }
+        if !changed.is_empty() {
+            self.sync_surface_input(opened);
+        }
         for layer in changed {
             self.root.edit_widget(layer, |mut layer| {
                 layer.ctx.request_layout();
@@ -854,16 +873,14 @@ where
         moved
     }
 
-    /// Refreshes mounted values and poses without rebuilding, preserving in-flight
-    /// gestures and pointer capture while updating every control sharing an endpoint.
-    /// Values are re-read per control; surrounding objects determine poses through
-    /// one document walk. Blocks stand first so hidden content remains unread.
+    /// Refresh visible controls in place. Resolve visibility before reading child values.
     pub fn refresh(&mut self, ctx: Ctx<'_, '_>) {
         self.stand_blocks(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
         let placed = self.place_objects(ctx);
         self.open_surfaces(ctx);
+        self.sync_outlines();
         let carried = self.carry_ghost();
         self.moved = shown || placed || carried;
     }
@@ -885,7 +902,18 @@ where
     fn stand_blocks(&mut self, ctx: Ctx<'_, '_>) {
         let mut changed: Vec<WidgetId> = Vec::new();
         for block in self.blocks.iter().rev() {
-            if block.within.shown() && block.item.state.latch(ctx.flag(Some(&block.item.hidden))) {
+            if !block.within.shown() {
+                continue;
+            }
+            let hidden = if block.item.requires_bool {
+                !matches!(
+                    ctx.read(&block.item.hidden),
+                    Some(crate::render::ReadValue::Bool(_))
+                )
+            } else {
+                ctx.flag(Some(&block.item.hidden))
+            };
+            if block.item.state.latch(hidden) {
                 changed.push(block.item.flow);
             }
         }
@@ -893,6 +921,7 @@ where
             return;
         }
         self.stand_engines();
+        self.sync_menus();
         for flow in changed {
             self.root.edit_widget(flow, |mut flow| {
                 flow.ctx.request_layout();
@@ -900,11 +929,35 @@ where
         }
     }
 
-    fn stand_engines(&mut self) {
+    fn stand_engines(&self) {
         for engine in &self.engines {
             engine.item.stand(engine.within.shown());
         }
-        self.sync_menus();
+    }
+}
+
+impl<Action> MasonryRoot<Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn sync_outlines(&mut self) {
+        for Within { item, .. } in &self.engines {
+            if item.take_moved_outline() {
+                self.root.edit_widget(item.owner(), |mut owner| {
+                    owner.ctx.request_render();
+                    owner.ctx.request_accessibility_update();
+                });
+            }
+        }
+    }
+
+    /// Send modifiers to all engines, including those without focus.
+    pub(crate) fn tell_modifiers(&mut self, held: Modifiers) {
+        if std::mem::replace(&mut self.modifiers, held) != held {
+            for engine in &self.engines {
+                engine.item.route(Input::ModifiersChanged(held), None);
+            }
+        }
     }
 }
 

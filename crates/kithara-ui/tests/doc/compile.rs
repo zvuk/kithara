@@ -1938,7 +1938,7 @@ fn one_template_carries_a_different_glyph_per_include() {
     r#""label": "INCLUDED TEXT", "font": "Mono", "weight": "Bold",
         "active": "ui.prefs.mono""#,
     |ui: &CompiledUi, spec: &ControlSpec| {
-        let ControlSpec::Text { style, label, color, active_color, active, align, font, weight, elide } = spec else {
+        let ControlSpec::Text { style, label, color, active_color, active, align, font, weight, elide, hint: None } = spec else {
             panic!("expected text, got {spec:?}");
         };
         assert_eq!(*elide, Some(kithara_ui_shaping::Elision::End));

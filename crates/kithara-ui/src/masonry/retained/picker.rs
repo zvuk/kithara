@@ -7,6 +7,7 @@ use kithara_platform::time::Instant;
 use masonry::{
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
+    ui_events::pointer::{PointerInfo, PointerType},
 };
 use num_traits::cast::AsPrimitive;
 
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::{
     atoms::{bar::context::Context, table::face::Drawn},
-    draw::{Pt, Rect},
+    draw::{Pt, Rect, Rgba},
     engine::{Descriptor, Engine, PickerSnapshot, Target, TextInputSnapshot},
     hosts::{
         drag::Carried,
@@ -40,6 +41,7 @@ use crate::{
 /// The box is a carrier, not a source of truth. The tree owns node
 /// positions, and the root fills the box after every event.
 pub(crate) struct EngineTarget {
+    pub(crate) parent: Option<String>,
     pub(crate) plan: HostedControlPlan<MasonryHostedState>,
     /// The box of the widget that draws this control. It matches the engine
     /// node only for self-hosted controls. A module owns one engine above all
@@ -48,11 +50,24 @@ pub(crate) struct EngineTarget {
 }
 
 impl EngineTarget {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         stood: Rc<NodeBox>,
         plan: HostedControlPlan<MasonryHostedState>,
-    ) -> Option<Self> {
-        (!plan.descriptors().is_empty()).then_some(Self { plan, stood })
+    ) -> Self {
+        Self {
+            plan,
+            stood,
+            parent: None,
+        }
+    }
+
+    fn open_snapshot(&self, engine: &Engine) -> Option<PickerSnapshot> {
+        let HostedControlPlan::Picker { path, .. } = &self.plan else {
+            return None;
+        };
+        engine
+            .picker_snapshot(path)
+            .filter(|snapshot| snapshot.open)
     }
 }
 
@@ -93,6 +108,8 @@ pub(crate) struct HostedEngine {
     /// Where that layer drew the menu last.
     menu_anchor: Cell<Option<Rect>>,
     menu_changed: Cell<bool>,
+    outlined: Cell<Option<MasonryRect>>,
+    focus_color: Rgba,
     engine: Rc<RefCell<Engine>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
     pointer: Rc<Cell<Option<Pt>>>,
@@ -105,11 +122,20 @@ pub(crate) struct HostedEngine {
     text_input: bool,
 }
 
+fn descriptors<'a>(targets: impl Iterator<Item = &'a EngineTarget>) -> Vec<Descriptor> {
+    let mut plans = Vec::with_capacity(targets.size_hint().0);
+    for target in targets {
+        target.plan.append_descriptors(&mut plans);
+    }
+    plans
+}
+
 impl HostedEngine {
     pub(crate) fn new(
         owner: WidgetId,
         targets: Vec<Within<EngineTarget>>,
         map_event: Rc<dyn Fn(Published) -> HostAction>,
+        focus_color: Rgba,
     ) -> Rc<Self> {
         let text_input = targets.iter().any(|target| {
             matches!(
@@ -118,11 +144,7 @@ impl HostedEngine {
             )
         });
         let mut engine = Engine::default();
-        engine.reconcile(
-            targets
-                .iter()
-                .flat_map(|target| target.item.plan.descriptors()),
-        );
+        engine.reconcile(descriptors(targets.iter().map(|target| &target.item)));
         let engine = Rc::new(RefCell::new(engine));
         let pointer = Rc::new(Cell::new(None));
         Rc::new_cyclic(|host| {
@@ -150,7 +172,9 @@ impl HostedEngine {
                 owner,
                 targets,
                 text_input,
+                focus_color,
                 engine: Rc::clone(&engine),
+                outlined: Cell::new(None),
                 menu: Cell::new(None),
                 menu_anchor: Cell::new(None),
                 menu_changed: Cell::new(false),
@@ -164,8 +188,20 @@ impl HostedEngine {
         (self.map_event)(event)
     }
 
+    fn activation(&self) -> Option<&str> {
+        let target = &self.targets.first()?.item;
+        let HostedControlPlan::Activation { path, .. } = &target.plan else {
+            return None;
+        };
+        (target.stood.node == self.owner).then_some(path)
+    }
+
     fn all(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets.iter().map(|target| &target.item)
+    }
+
+    pub(crate) fn bubbles_press(&self) -> bool {
+        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     /// Whether this engine holds the pointer, so the event is its alone.
@@ -188,6 +224,16 @@ impl HostedEngine {
         let engine = self.engine.borrow();
         let targets = self.targets(&engine, Some(point));
         engine.cursor(&targets)
+    }
+
+    pub(crate) fn defers_press(&self, point: Option<Pt>) -> bool {
+        if self.captures_pointer() || self.has_open_picker() {
+            return false;
+        }
+        let engine = self.engine.borrow();
+        engine
+            .active_hit(&self.targets(&engine, point))
+            .is_some_and(|hit| hit.native || Some(hit.path) == self.activation())
     }
 
     fn faces(&self, engine: &Engine, point: Option<Pt>) -> Vec<Face> {
@@ -217,8 +263,19 @@ impl HostedEngine {
             .collect()
     }
 
+    pub(crate) fn focused(&self) -> Option<WidgetId> {
+        let engine = self.engine.borrow();
+        let path = engine.focused_path()?;
+        self.standing()
+            .find(|target| target.plan.path() == path)
+            .map(|target| target.stood.node)
+            .filter(|id| *id != self.owner)
+    }
+
     pub(crate) fn has_open_picker(&self) -> bool {
-        self.open_picker().is_some()
+        let engine = self.engine.borrow();
+        self.standing()
+            .any(|target| target.open_snapshot(&engine).is_some())
     }
 
     pub(crate) fn input_method_area(&self) -> Option<Rect> {
@@ -234,15 +291,12 @@ impl HostedEngine {
     /// time, so the first open one is the answer.
     pub(crate) fn open_picker(&self) -> Option<OpenPicker> {
         let engine = self.engine.borrow();
-        self.all().find_map(|target| {
-            let HostedControlPlan::Picker {
-                path, items, face, ..
-            } = &target.plan
-            else {
+        self.standing().find_map(|target| {
+            let HostedControlPlan::Picker { items, face, .. } = &target.plan else {
                 return None;
             };
-            let snapshot = engine.picker_snapshot(path)?;
-            snapshot.open.then(|| OpenPicker {
+            let snapshot = target.open_snapshot(&engine)?;
+            Some(OpenPicker {
                 anchor: Context::placed(*face, target_bounds(target)),
                 highlighted: snapshot.highlighted,
                 items: items.clone(),
@@ -250,14 +304,25 @@ impl HostedEngine {
         })
     }
 
-    /// Re-reads every plan this engine drives against the frame just read.
-    ///
-    /// The tree persists between frames, so a build-time plan goes stale
-    /// for later gestures. Nothing reconciles here because descriptors
-    /// rebuild from these plans on the next event.
+    /// Return the focus bounds only for a fully visible control.
+    pub(crate) fn outline(&self) -> Option<(MasonryRect, Rgba)> {
+        let engine = self.engine.borrow();
+        let path = engine.outlined_path()?;
+        let stood = &self
+            .standing()
+            .find(|target| target.plan.path() == path)?
+            .stood;
+        let area = stood.area.get();
+        (stood.shown() == area).then_some((area, self.focus_color))
+    }
+
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
-        for target in self.standing() {
-            target.plan.reread(ctx);
+        let mut turned = false;
+        for target in self.targets.iter().filter(|target| target.within.shown()) {
+            turned |= target.item.plan.reread(ctx);
+        }
+        if turned {
+            self.stand(true);
         }
     }
 
@@ -268,11 +333,7 @@ impl HostedEngine {
             self.pointer.set(point);
         }
         let targets = self.targets(&engine, point);
-        let descriptors = self
-            .standing()
-            .flat_map(|target| target.plan.descriptors())
-            .collect::<Vec<Descriptor>>();
-        engine.reconcile(descriptors);
+        engine.reconcile(descriptors(self.standing()));
         for target in &targets {
             engine.set_scroll_viewport(target.path, target.hit.area());
         }
@@ -323,14 +384,9 @@ impl HostedEngine {
 
     pub(crate) fn stand(&self, shown: bool) {
         let open = self.has_open_picker();
-        let descriptors: Vec<Descriptor> = if shown {
-            self.standing()
-                .flat_map(|target| target.plan.descriptors())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.engine.borrow_mut().reconcile(descriptors);
+        self.engine
+            .borrow_mut()
+            .reconcile(descriptors(self.standing().filter(|_| shown)));
         if self.has_open_picker() != open {
             self.menu_changed.set(true);
         }
@@ -339,7 +395,9 @@ impl HostedEngine {
     fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets
             .iter()
-            .filter(|target| target.within.shown())
+            .filter(|target| {
+                target.within.shown() && target.item.stood.area.get() != MasonryRect::ZERO
+            })
             .map(|target| &target.item)
     }
 
@@ -352,21 +410,36 @@ impl HostedEngine {
         (changed || moved).then(|| self.menu.get())?
     }
 
-    /// The controls in target order. A control hears the point only where its
-    /// windows show it, except while a gesture holds it or its menu is open.
-    /// The menu stands in a layer of its own.
+    pub(crate) fn take_moved_outline(&self) -> bool {
+        let area = self.outline().map(|(area, _)| area);
+        self.outlined.replace(area) != area
+    }
+
+    /// Clip control hits to their windows. The open menu has its own layer.
     fn targets<'a>(&'a self, engine: &Engine, point: Option<Pt>) -> Vec<Target<'a>> {
-        let held = engine.captures_pointer();
         let mut targets = Vec::new();
+        let mut menu = None;
         for target in self.standing() {
-            let open = matches!(&target.plan, HostedControlPlan::Picker { path, .. }
-                if engine.picker_snapshot(path).is_some_and(|picker| picker.open));
+            if target.open_snapshot(engine).is_some() {
+                menu = Some(target);
+                continue;
+            }
+            let start = targets.len();
             target.plan.append_targets(
                 target_bounds(target),
-                point.filter(|at| held || open || target.stood.shows(*at)),
+                point.filter(|at| target.stood.shows(*at)),
                 Some(engine),
                 &mut targets,
             );
+            Target::layer(&mut targets[start..]);
+            if let Some(native) = targets.get_mut(start) {
+                native.parent = target.parent.as_deref();
+            }
+        }
+        if let Some(target) = menu {
+            target
+                .plan
+                .append_targets(target_bounds(target), point, Some(engine), &mut targets);
         }
         targets
     }
@@ -374,6 +447,7 @@ impl HostedEngine {
     delegate::delegate! {
         to self.engine.borrow_mut() {
             pub(crate) fn clear_focus(&self);
+            pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }
     }
 }
@@ -422,7 +496,7 @@ impl EngineProjection {
         if let Some(host) = self.host.upgrade() {
             host.engine
                 .borrow_mut()
-                .reconcile(host.standing().flat_map(|target| target.plan.descriptors()));
+                .reconcile(descriptors(host.standing()));
         }
     }
 }
@@ -477,6 +551,14 @@ pub(crate) fn pressed_at(event: &PointerEvent) -> Option<Pt> {
         return None;
     };
     matches!(button.button, Some(PointerButton::Primary) | None).then(|| at(event))?
+}
+
+pub(super) fn cancel() -> PointerEvent {
+    PointerEvent::Cancel(PointerInfo {
+        pointer_id: None,
+        persistent_device_id: None,
+        pointer_type: PointerType::Unknown,
+    })
 }
 
 /// One pointer event in the neutral vocabulary, and where the hand was when

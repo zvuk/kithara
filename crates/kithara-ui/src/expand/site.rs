@@ -4,7 +4,7 @@ use super::{SlotWrites, machine::Context};
 use crate::{
     error::UiDocError,
     ids::NodeId,
-    module::{BindingRef, ColorSource, ControlNode, CrossfaderSide},
+    module::{BindingRef, ColorSource, ControlNode, CrossfaderSide, HintSource},
     param::Param,
     size::SizeSpec,
 };
@@ -22,6 +22,8 @@ pub(super) struct ExtraBindings {
     pub(super) active: Option<BindingRef>,
     pub(super) color: Option<ColorSource>,
     pub(super) columns_state: Option<BindingRef>,
+    pub(super) disabled: Option<BindingRef>,
+    pub(super) hint: Option<HintSource>,
     pub(super) master: Option<BindingRef>,
     pub(super) query: Option<BindingRef>,
     pub(super) scope: Option<BindingRef>,
@@ -38,6 +40,7 @@ pub(super) struct ExtraWrites {
     pub(super) loop_end: Option<BindingRef>,
     pub(super) loop_start: Option<BindingRef>,
     pub(super) query: Option<BindingRef>,
+    pub(super) reset: Option<BindingRef>,
     pub(super) toggle: Option<BindingRef>,
     pub(super) width: Option<BindingRef>,
     pub(super) zoom: Option<BindingRef>,
@@ -48,6 +51,8 @@ pub(super) struct ExtraBindingRefs<'a> {
     pub(super) active: Option<&'a BindingRef>,
     pub(super) columns_state: Option<&'a BindingRef>,
     pub(super) color_read: Option<&'a BindingRef>,
+    pub(super) disabled: Option<&'a BindingRef>,
+    pub(super) hint: Option<&'a BindingRef>,
     pub(super) master: Option<&'a BindingRef>,
     pub(super) query: Option<&'a BindingRef>,
     pub(super) scope: Option<&'a BindingRef>,
@@ -64,6 +69,8 @@ impl ExtraBindings {
             active: self.active.as_ref(),
             columns_state: self.columns_state.as_ref(),
             color_read: self.color.as_ref().and_then(ColorSource::binding),
+            disabled: self.disabled.as_ref(),
+            hint: hint_read(self.hint.as_ref()),
             master: self.master.as_ref(),
             query: self.query.as_ref(),
             scope: self.scope.as_ref(),
@@ -75,6 +82,7 @@ impl ExtraBindings {
                 loop_start: writes.loop_start.as_ref(),
                 loop_end: writes.loop_end.as_ref(),
                 query: writes.query.as_ref(),
+                reset: writes.reset.as_ref(),
                 width: writes.width.as_ref(),
                 toggle: writes.toggle.as_ref(),
                 ..SlotWrites::default()
@@ -87,7 +95,10 @@ impl ExtraBindings {
         control: &ControlNode,
         path: &str,
     ) -> Result<Self, UiDocError> {
-        let mut extra = Self::default();
+        let mut extra = Self {
+            hint: substitute_hint(control, context, path)?,
+            ..Self::default()
+        };
         if !extra.substitute_panel(context, control, path)? {
             extra.substitute_display(context, control, path)?;
         }
@@ -103,6 +114,16 @@ impl ExtraBindings {
         match control {
             ControlNode::Text { active, color, .. } => {
                 self.substitute_text(context, active.as_ref(), color.as_ref(), path)?;
+            }
+            ControlNode::Pressable { button, .. } => {
+                let active = button.as_ref().and_then(|button| button.active.as_ref());
+                self.active = substituted(active, context, path)?;
+            }
+            ControlNode::Knob {
+                reset, disabled, ..
+            } => {
+                self.writes.reset = substituted(reset.as_ref(), context, path)?;
+                self.disabled = substituted(disabled.as_ref(), context, path)?;
             }
             ControlNode::Glyph { active, color, .. } => {
                 self.substitute_glyph(context, active.as_ref(), color.as_ref(), path)?;
@@ -265,6 +286,32 @@ pub(in crate::expand) fn substitute_color(
     path: &str,
 ) -> Result<ColorSource, UiDocError> {
     source.try_map(|read| context.substitute(read, path))
+}
+
+fn substitute_hint(
+    control: &ControlNode,
+    context: &Context<'_>,
+    path: &str,
+) -> Result<Option<HintSource>, UiDocError> {
+    let (ControlNode::Knob { hint, .. }
+    | ControlNode::Pressable { hint, .. }
+    | ControlNode::Text { hint, .. }) = control
+    else {
+        return Ok(None);
+    };
+    hint.as_ref()
+        .map(|hint| match hint {
+            HintSource::Text(text) => Ok(HintSource::Text(text.clone())),
+            HintSource::Read(read) => context.substitute(read, path).map(HintSource::Read),
+        })
+        .transpose()
+}
+
+const fn hint_read(hint: Option<&HintSource>) -> Option<&BindingRef> {
+    match hint {
+        Some(HintSource::Read(read)) => Some(read),
+        Some(HintSource::Text(_)) | None => None,
+    }
 }
 
 fn substitute_uniforms(

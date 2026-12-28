@@ -6,6 +6,7 @@ use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     draw::{Pt, Rect, Rgba},
+    error::UiDocError,
     ids::EndpointId,
     interact::{
         Input, InputMethod, Key, MOUSE, Modifiers, PointerId, PointerInput, PointerPhase, Scroll,
@@ -38,6 +39,10 @@ const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, child
 ])"#;
 
 pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolver {
+    chrome_page(module_id, root, resize_edges, "Plain")
+}
+
+pub(super) fn chrome_page(id: &str, root: &str, resize_edges: bool, chrome: &str) -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "page.klayout.ron",
@@ -49,7 +54,7 @@ pub(super) fn page(module_id: &str, root: &str, resize_edges: bool) -> MemResolv
     resolver.insert(
         "page.kmodule.ron",
         &format!(
-            r#"(schema: "kithara.module", version: 1, id: "{module_id}", chrome: Plain,
+            r#"(schema: "kithara.module", version: 1, id: "{id}", chrome: {chrome},
                 root: {root})"#
         ),
     );
@@ -450,16 +455,23 @@ pub(super) fn play_retained(ui: &mut Ui<'_, Page>, steps: &[Step]) {
 }
 
 pub(super) fn compiled(resolver: &MemResolver) -> CompiledUi {
+    compile_page(resolver, &Endpoints::default())
+        .unwrap_or_else(|error| panic!("the page must compile: {error}"))
+}
+
+pub(super) fn compile_page(
+    resolver: &MemResolver,
+    endpoints: &dyn EndpointRegistry,
+) -> Result<CompiledUi, UiDocError> {
     compile(
         "page.klayout.ron",
         resolver,
-        &Endpoints::default(),
+        endpoints,
         builtin::skin_doc(),
         builtin::text_doc(),
         &UiConfig::default(),
         &view::EMPTY,
     )
-    .unwrap_or_else(|error| panic!("the page must compile: {error}"))
 }
 
 fn play_immediate(resolver: &MemResolver, app: Page, steps: &[Step]) -> Vec<UiEvent> {
@@ -617,14 +629,14 @@ fn covers(outer: Rect, inner: Rect) -> bool {
 }
 
 fn surface_quad(quads: &[(Rectangle, Quad, Background)], surface: Rect) -> (Rect, Quad) {
-    quads
+    let (layer, quad, _) = quads
         .iter()
         .find(|(_, quad, background)| {
             Rect::from(quad.bounds) == surface
                 && *background == Background::Color(role(ColorRole::BgPanel).into())
         })
-        .map(|(layer, quad, _)| (Rect::from(*layer), *quad))
-        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"))
+        .unwrap_or_else(|| panic!("no surface quad at {surface:?} in {quads:#?}"));
+    (Rect::from(*layer), *quad)
 }
 
 fn assert_immediate_draws(holds: Holds, surface: Rect, shadow_fits_window: bool) {
@@ -1018,11 +1030,11 @@ fn laid_boxes(resolver: &MemResolver, open: bool) -> [[Rect; 2]; 2] {
     )
     .quads();
     let filled_with = |role_: ColorRole| {
-        quads
+        let (_, quad, _) = quads
             .iter()
             .find(|(_, _, background)| *background == Background::Color(role(role_).into()))
-            .map(|(_, quad, _)| Rect::from(quad.bounds))
-            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"))
+            .unwrap_or_else(|| panic!("no box filled with {role_:?} in {quads:#?}"));
+        Rect::from(quad.bounds)
     };
     let immediate = [
         filled_with(ColorRole::Danger),

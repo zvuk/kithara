@@ -205,7 +205,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             tree,
             layout,
             renderer,
-            viewport,
+            &layout.bounds().intersection(viewport).unwrap_or_default(),
             translation,
         )
     }
@@ -342,6 +342,8 @@ impl Operation for Pressed {
             self.at = self.at.filter(|at| bounds.contains(*at));
             held.focused = self.at.is_some();
             held.window.let_go();
+        } else if let Some(anchor) = state.downcast_mut::<super::anchored::State>() {
+            anchor.press = self.at.filter(|at| bounds.contains(*at));
         }
     }
 }

@@ -14,7 +14,7 @@ use super::{
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
     modal::ModalLayer,
-    mount::{Cx, NodeControl, NodeLayout, Viewport, activates, alignment, painted, pointer_owner},
+    mount::{Cx, NodeControl, NodeLayout, Viewport, alignment, painted, pointer_owner},
     node::{Detent, Face, Faces, Node},
     popover::{PopoverLayer, PopoverState, SurfaceKind},
     shader::ShaderLeaf,
@@ -28,7 +28,7 @@ use crate::{
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
         controls::{Draws, declared_box},
-        hosted::HostedControlPlan,
+        hosted::{HostedControlPlan, Resolving},
         scroll::{Bar, Window},
         solve::{self, Alignment, Length, Padding, Size, declared},
         surface::entry_value,
@@ -36,14 +36,13 @@ use crate::{
     },
     ids::InternId,
     layout::{Axis, FrameSides},
-    masonry::hosted::hosted_control_plan,
-    module::{MeasureAxis, TextStyle},
+    module::{MeasureAxis, TabSide, TextStyle},
     mount,
     mount::label::text::host::Text,
     render::{
         ControlAction, CustomSkin, InputOwner, Published, ReadValue, Skin,
         document::{
-            Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
+            About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
         },
         geometry::AreaKind,
@@ -340,8 +339,10 @@ where
         )
         .rounded(group.round(), self.skin.chrome.frame.radius);
         if let Some(surface) = group.surface() {
+            let path = self.ctx.ui.resolve(surface.path);
+            output.add_engine_control(HostedControlPlan::native(path), true);
             output.set_detent(Detent::new(
-                self.ctx.ui.resolve(surface.path).to_owned(),
+                path.to_owned(),
                 Rc::clone(&self.map_event),
                 surface
                     .entry
@@ -350,6 +351,12 @@ where
             ));
             if let Some(entry) = &surface.entry {
                 output.watch(entry);
+            }
+        } else if alpha > 0.0 {
+            if idle.background.is_some() {
+                output.add_engine_control(HostedControlPlan::native(""), true);
+            } else if lit.is_some_and(|(_, face)| face.background.is_some()) {
+                output.add_active_background(shown);
             }
         }
         if let Some((flag, lit)) = lit {
@@ -579,13 +586,29 @@ where
         transform: Transform,
     ) -> Self::Output {
         let declared = declared_box(spec, size, self.skin);
-        let plan = hosted_control_plan(path, spec, read, self.ctx, self.skin);
         let path_id = path;
-        let path = self.ctx.ui.resolve(path);
+        let ctx = self.ctx;
+        let path = ctx.ui.resolve(path);
+        let rail = matches!(
+            spec,
+            ControlSpec::TabLarge {
+                side: TabSide::Left,
+                ..
+            }
+        );
+        let sample = read.and_then(|binding| ctx.read(binding));
+        let missing = rail && read.is_some() && !matches!(sample, Some(ReadValue::Bool(_)));
+        let value = missing.then_some(ReadValue::Bool(false)).or(sample);
+        let resolve = Resolving {
+            ctx,
+            skin: self.skin,
+        };
+        let plan = HostedControlPlan::resolved(path, spec, value, read, ctx.scope(read), resolve);
         let owns_pointer = pointer_owner(owner, spec);
         let custom = self.custom.remove(path);
         let custom_installed = custom.is_some();
         let cx = Cx {
+            value,
             declared,
             owner: owns_pointer,
             path,
@@ -606,18 +629,12 @@ where
             |widget| self.installed(widget, path, declared),
         );
         output.place(path, transform);
-        if let ControlSpec::NavItem {
-            hint: Some(hint), ..
-        } = spec
-        {
-            output.set_hint(self.ctx.ui.resolve(*hint).to_owned());
-            self.state.tag_hint(output.widget_id());
-        }
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
         }
         self.state.tag_path(path, output.widget_id());
         if custom_installed {
+            output.add_engine_control(HostedControlPlan::native(path), false);
             return output;
         }
         if matches!(
@@ -632,6 +649,9 @@ where
             output.watch(read);
         }
         if owns_pointer == InputOwner::Leaf {
+            if let Some(plan @ HostedControlPlan::Native { .. }) = plan {
+                output.add_engine_control(plan, false);
+            }
             return output;
         }
         output = mount::controls!(
@@ -644,11 +664,23 @@ where
         );
         if let Some(plan) = plan {
             output.add_engine_control(plan, false);
+            if rail && let Some(binding) = read {
+                output.require_bool(binding, missing);
+            }
             if owner == InputOwner::Leaf {
                 output.host_engine(Rc::clone(&self.map_event), self.skin);
             }
-        } else if activates(spec) {
-            output.set_primary(self.control_action(path.to_owned(), ControlAction::Activate));
+        }
+        output
+    }
+
+    fn described(&mut self, mut output: Self::Output, about: About<'_>) -> Self::Output {
+        let (hint, button) = (about.hint(), about.button());
+        if hint.is_some() {
+            self.state.tag_hint(output.widget_id());
+        }
+        if hint.is_some() || button.is_some() {
+            output.describe(self.ctx, hint, button);
         }
         output
     }
@@ -721,11 +753,9 @@ where
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
         let grip = placement.write.map(|_| {
-            Grip::new(
-                self.ctx.ui.resolve(placement.path).to_owned(),
-                placement.snap.clone(),
-                Rc::clone(&self.map_event),
-            )
+            let path = self.ctx.ui.resolve(placement.path).to_owned();
+            output.add_engine_control(HostedControlPlan::Native { path: path.clone() }, true);
+            Grip::new(path, placement.snap.clone(), Rc::clone(&self.map_event))
         });
         output.set_spot(Spot::new(placement.at, grip));
         if let Some(read) = placement.read {
@@ -763,7 +793,7 @@ where
         &mut self,
         path: InternId,
         presses: Presses,
-        _owner: InputOwner,
+        owner: InputOwner,
         child: Self::Output,
         size: Option<SizeSpec>,
     ) -> Self::Output {
@@ -778,7 +808,9 @@ where
             },
             true,
         );
-        output.host_engine(Rc::clone(&self.map_event), self.skin);
+        if owner == InputOwner::Leaf {
+            output.host_engine(Rc::clone(&self.map_event), self.skin);
+        }
         output
     }
 

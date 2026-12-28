@@ -119,7 +119,7 @@ impl Leaf {
 
     pub(crate) fn animate(&self, ctx: &mut UpdateCtx<'_>, repaint: Repaint) {
         if repaint != Repaint::None {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         if self.repaint() == Repaint::Continuous {
             ctx.request_anim_frame();
@@ -134,6 +134,12 @@ impl Leaf {
             | Self::Custom { .. }
             | Self::Shader(_)
             | Self::Vis(_) => CursorShape::None,
+        }
+    }
+
+    pub(crate) fn describe(&self, node: &mut AccessNode) {
+        if let Self::Control(control) = self {
+            control.describe(node);
         }
     }
 
@@ -573,7 +579,7 @@ where
             self.program
                 .update(&mut self.state, input, &layer, self.pointer.get());
         if redraw {
-            ctx.request_paint_only();
+            ctx.request_render();
         }
         match outcome.ownership() {
             PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {
@@ -631,7 +637,7 @@ mod tests {
         draw::{DrawBuffers, Rect},
         hosts::solve::{Limits, Size},
         masonry::retained::Painted,
-        module::TextAlign,
+        module::{TabSide, TextAlign},
     };
 
     #[kithara::test]
@@ -656,7 +662,7 @@ mod tests {
     fn a_mounted_tab_measures_its_own_word() {
         let skin = builtin::skin();
         let mut leaf = Leaf::Control(Box::new(Painted::pooled(
-            TabLarge::new(skin),
+            TabLarge::new(TabSide::Top, skin),
             Labelled {
                 active: true,
                 label: "DECK MICRO".to_owned(),

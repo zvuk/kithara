@@ -5,13 +5,14 @@ use crate::{
     engine::model::{EngineEvent, Kind, Press, Presses},
     interact::{
         CursorShape, Hit, Hover, Input, Outcome, PointerButton, PointerPhase,
-        recognizers::DoubleClick,
+        recognizers::{DoubleClick, HeldKeys, click},
     },
 };
 
 pub(crate) struct ActivationComponent {
     clicks: DoubleClick,
     double: bool,
+    held: HeldKeys,
     hover: Hover,
     path: String,
     press: Press,
@@ -24,6 +25,7 @@ impl ActivationComponent {
             press,
             clicks: DoubleClick::default(),
             double: false,
+            held: HeldKeys::default(),
             hover: Hover::new(CursorShape::Pointer),
         }
     }
@@ -76,12 +78,25 @@ impl ActivationComponent {
 }
 
 impl Component for ActivationComponent {
+    fn blur(&mut self) {
+        self.held = HeldKeys::default();
+    }
+
+    fn cancel_pointer(&mut self) {
+        self.double = false;
+        self.clicks = DoubleClick::default();
+    }
+
     fn captures_pointer(&self) -> bool {
         false
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
         self.hover.cursor(false, hit)
+    }
+
+    fn focusable(&self) -> bool {
+        matches!(&self.press, Press::Activate(presses) if presses.keys)
     }
 
     fn handle(
@@ -100,7 +115,7 @@ impl Component for ActivationComponent {
                 Outcome::set(EngineEvent::DoubleActivate)
             }
             PointerPhase::Cancel => {
-                self.double = false;
+                self.cancel_pointer();
                 Outcome::IGNORED
             }
             PointerPhase::Up
@@ -111,6 +126,18 @@ impl Component for ActivationComponent {
             | PointerPhase::MoveLongPress => Outcome::IGNORED,
         };
         (outcome, None)
+    }
+
+    fn handle_key(&mut self, input: Input<'_>) -> (Outcome<EngineEvent>, Option<&'static str>) {
+        let repeats = self.held.repeats(input);
+        if !click::is_key(input) {
+            return (Outcome::IGNORED, None);
+        }
+        if repeats {
+            return (Outcome::captured(), None);
+        }
+        self.clicks = DoubleClick::default();
+        (Outcome::set(EngineEvent::Activate), None)
     }
 
     fn kind(&self) -> Kind {
@@ -130,7 +157,7 @@ mod tests {
     use super::*;
     use crate::{
         draw::{Pt, Rect},
-        interact::{MOUSE, PointerButton, PointerInput, PointerPhase},
+        interact::{Key, MOUSE, Modifiers, PointerButton, PointerInput, PointerPhase},
     };
 
     fn inside() -> Hit {
@@ -151,6 +178,7 @@ mod tests {
             Press::Activate(Presses {
                 secondary: true,
                 double: true,
+                ..Presses::default()
             }),
         )
     }
@@ -251,5 +279,57 @@ mod tests {
         ));
 
         assert_eq!(events, [EngineEvent::Activate, EngineEvent::Activate]);
+    }
+
+    fn button(double: bool) -> ActivationComponent {
+        let presses = Presses {
+            keys: true,
+            double,
+            ..Presses::default()
+        };
+        ActivationComponent::new("demo/limiter".to_owned(), Press::Activate(presses))
+    }
+
+    fn key_down(key: Key<'static>, modifiers: Modifiers) -> Input<'static> {
+        Input::KeyPressed {
+            key,
+            modifiers,
+            text: None,
+        }
+    }
+
+    #[kithara::test]
+    fn a_held_key_presses_a_button_once() {
+        let plain = Modifiers::default();
+        let space = key_down(Key::Space, plain);
+        let enter = key_down(Key::Enter, plain);
+        let shortcut = key_down(Key::Space, Modifiers::new(false, true, false, false));
+        let up = |key| Input::KeyReleased {
+            key,
+            modifiers: plain,
+        };
+        for (keys, presses) in [
+            (&[space, space, up(Key::Space), space][..], 2),
+            (&[space, up(Key::Other), space], 1),
+            (&[space, enter, up(Key::Enter), space], 2),
+            (&[shortcut, space], 0),
+        ] {
+            let mut button = button(false);
+            let events = keys
+                .iter()
+                .filter_map(|input| button.handle_key(*input).0.value())
+                .collect::<Vec<_>>();
+            assert_eq!(events, vec![EngineEvent::Activate; presses], "{keys:?}");
+        }
+    }
+
+    #[kithara::test]
+    fn a_key_press_between_two_clicks_leaves_two_single_clicks() {
+        let mut button = button(true);
+        let now = Instant::now();
+        let first = click(&mut button, now);
+        let _ = button.handle_key(key_down(Key::Enter, Modifiers::default()));
+        assert_eq!(first, [EngineEvent::Activate]);
+        assert_eq!(click(&mut button, now), [EngineEvent::Activate]);
     }
 }

@@ -1,7 +1,7 @@
 use num_traits::cast::AsPrimitive;
 
 use super::{
-    Band, Ctx, Group, GroupMount, Host, Lit, Measured, Modal, Module, PlacedMount, Popover,
+    About, Band, Ctx, Group, GroupMount, Host, Lit, Measured, Modal, Module, PlacedMount, Popover,
     Presses, Snap, SplitMount, StageMount,
 };
 use crate::{
@@ -271,7 +271,16 @@ fn expanded<H>(
 where
     H: Host,
 {
-    if branch.input_owner == InputOwner::Leaf && hosts_engine(ctx.ui, branch.owner, address) {
+    let layered = match node {
+        ExpandedNode::Stage { .. } => true,
+        ExpandedNode::Row { surface, .. } | ExpandedNode::Column { surface, .. } => {
+            surface.is_some()
+        }
+        _ => false,
+    };
+    if branch.input_owner == InputOwner::Leaf
+        && (layered || hosts_engine(ctx.ui, branch.owner, address))
+    {
         let child = expanded(
             node,
             address,
@@ -491,26 +500,7 @@ where
                 &mut |host| expand_overlay(host, content, &content_address, (branch, ctx)),
             )
         }
-        ExpandedNode::Pressable {
-            path,
-            secondary,
-            double,
-            child,
-            ..
-        } => {
-            let child = expanded(child, &address.child(0), branch, ctx, host);
-            let presses = Presses {
-                secondary: secondary.is_some(),
-                double: double.is_some(),
-            };
-            host.pressable(
-                *path,
-                presses,
-                branch.input_owner,
-                child,
-                effective_size(node, ctx.skin, snapshot),
-            )
-        }
+        ExpandedNode::Pressable { .. } => mount_pressable(node, address, branch, ctx, host),
         ExpandedNode::Scroll { id, child, .. } => {
             let child = expanded(child, &address.child(0), branch, ctx, host);
             host.scroll(*id, child, effective_size(node, ctx.skin, snapshot))
@@ -558,15 +548,72 @@ where
         }
         ExpandedNode::Control {
             path, spec, read, ..
-        } => host.control(
-            *path,
-            spec,
-            read.as_ref(),
-            branch.input_owner,
-            effective_size(node, ctx.skin, snapshot),
-            branch.transform,
-        ),
+        } => {
+            let output = host.control(
+                *path,
+                spec,
+                read.as_ref(),
+                if spec.owns_gesture() {
+                    InputOwner::Leaf
+                } else {
+                    branch.input_owner
+                },
+                effective_size(node, ctx.skin, snapshot),
+                branch.transform,
+            );
+            host.described(
+                output,
+                About {
+                    hint: spec.hint(),
+                    ..About::default()
+                },
+            )
+        }
     }
+}
+
+fn mount_pressable<H>(
+    node: &ExpandedNode,
+    address: &Address<'_>,
+    branch: Branch,
+    ctx: Ctx<'_, '_>,
+    host: &mut H,
+) -> H::Output
+where
+    H: Host,
+{
+    let ExpandedNode::Pressable {
+        path,
+        secondary,
+        double,
+        button,
+        hint,
+        child,
+        ..
+    } = node
+    else {
+        unreachable!("mount_pressable is called only for a pressable");
+    };
+    let child = expanded(child, &address.child(0), branch, ctx, host);
+    let presses = Presses {
+        secondary: secondary.is_some(),
+        double: double.is_some(),
+        keys: button.is_some(),
+    };
+    let output = host.pressable(
+        *path,
+        presses,
+        branch.input_owner,
+        child,
+        effective_size(node, ctx.skin, &ctx),
+    );
+    host.described(
+        output,
+        About {
+            button: button.as_ref(),
+            hint: hint.clone(),
+        },
+    )
 }
 
 fn mount_popover<H>(

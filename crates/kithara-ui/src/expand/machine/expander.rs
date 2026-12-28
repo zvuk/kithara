@@ -4,14 +4,14 @@ use serde::de::DeserializeOwned;
 
 use super::{
     super::{
-        BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
+        BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
         ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
-            resolve_optional_param, resolve_param, substitute_binding,
+            intern_text, resolve_optional_param, resolve_param, substitute_binding,
         },
         site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
-        spec::control_spec,
+        spec::{control_spec, intern_hint},
         structural::{expand_include, walk_child, walk_children},
     },
     container::{expand_column, expand_row},
@@ -315,6 +315,8 @@ fn finish_control(
             read: read.as_ref(),
             write: write.as_ref(),
             columns_state: extra.columns_state,
+            disabled: extra.disabled,
+            hint: extra.hint,
             status: extra.status,
             query: extra.query,
             scope: extra.scope,
@@ -560,6 +562,7 @@ struct Presses<'a> {
     press: &'a BindingRef,
     secondary: Option<&'a BindingRef>,
     double: Option<&'a BindingRef>,
+    name: Option<&'a str>,
 }
 
 fn expand_pressable(
@@ -575,8 +578,12 @@ fn expand_pressable(
     let press = context.substitute(declared.press, &path)?;
     let secondary = substituted(declared.secondary, context, &path)?;
     let double = substituted(declared.double, context, &path)?;
+    let extra = ExtraBindings::substitute(context, node, &path)?;
+    let ExtraBindingRefs { active, hint, .. } = extra.as_refs();
     machine.visit(
         ControlSite {
+            active,
+            hint,
             write: Some(&press),
             writes: SlotWrites {
                 secondary: secondary.as_ref(),
@@ -592,8 +599,26 @@ fn expand_pressable(
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
+        button: intern_button(context, machine, declared.name, active, &path)?,
+        hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
         child: boxed_child(context, child, depth, machine)?,
     })
+}
+
+fn intern_button(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    name: Option<&str>,
+    active: Option<&BindingRef>,
+    path: &str,
+) -> Result<Option<ButtonSpec>, UiDocError> {
+    name.map(|name| {
+        Ok(ButtonSpec {
+            active: intern_optional_binding(machine.interner, active, &context.origin)?,
+            name: intern_text(context, machine.interner, name, path, &context.origin)?,
+        })
+    })
+    .transpose()
 }
 
 /// Where an object starts, where it ends, and what carries it between them.
@@ -814,12 +839,15 @@ pub(in crate::expand) fn walk(
             press,
             secondary,
             double,
+            button,
             child,
+            ..
         } => {
             let declared = Presses {
                 press,
                 secondary: secondary.as_ref(),
                 double: double.as_ref(),
+                name: button.as_ref().map(|button| button.name.as_str()),
             };
             expand_pressable(context, node, id, &declared, child, depth, machine)
         }

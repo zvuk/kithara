@@ -10,8 +10,8 @@ pub use binding_subst::scoped_key;
 pub(crate) use binding_subst::{intern_binding, scoped_state, substitute_binding, substitute_map};
 pub(crate) use machine::Expander;
 pub use node::{
-    Binding, BindingKind, BlockSpec, ColorSpec, ControlSpec, CrossfaderSide, ExpandedNode,
-    MagnetSpec, MeasureSpec, SurfaceSpec,
+    Binding, BindingKind, BlockSpec, ButtonSpec, ColorSpec, ControlSpec, CrossfaderSide,
+    ExpandedNode, HintSpec, MagnetSpec, MeasureSpec, SurfaceSpec,
 };
 pub(crate) use node::{
     Budget, ControlSite, ControlVisitor, ExpandedInclude, ExpandedModule, SlotWrites, Unprompted,

@@ -16,8 +16,11 @@ use super::{mount::NodeLayout, spot::Spot};
 use crate::{
     backends::affine,
     draw::{Pt, Rgba, Transform},
-    expand::{Binding, ColorSpec},
-    hosts::{hosted::HostedControlPlan, solve},
+    expand::{Binding, ButtonSpec, ColorSpec, HintSpec},
+    hosts::{
+        hosted::HostedControlPlan::{self, Activation, Crossing, Knob, Native},
+        solve,
+    },
     ids::InternId,
     layout::{FrameCorners, FrameSides},
     masonry::{
@@ -25,13 +28,14 @@ use crate::{
         retained::{
             custom::HostAction,
             menu::PickerLayer,
-            node::{Detent, Face, Faces, Node},
+            node::{ButtonAccess, Detent, Face, Faces, Node},
             picker::{EngineTarget, HostedEngine},
             popover::{PopoverState, SurfaceKind},
         },
     },
     render::{Published, Skin, document::Ctx, theme::RenderPalette},
     size::SizeSpec,
+    skin::ColorRole,
 };
 
 /// Whether the document hides one block right now.
@@ -170,6 +174,7 @@ impl Registrations {
                     hidden,
                     state,
                     flow,
+                    requires_bool: false,
                 }
                 .into()
             }));
@@ -199,6 +204,7 @@ impl Registrations {
 }
 
 pub(crate) struct BlockRegistration {
+    pub(crate) requires_bool: bool,
     pub(crate) hidden: Binding,
     pub(crate) state: Rc<BlockState>,
     /// The flow that hides it, which is the node whose layout has to run again
@@ -216,13 +222,7 @@ pub(crate) struct PopoverRegistration {
     pub(crate) flag: Binding,
     pub(crate) dismiss: Rc<dyn Fn() -> HostAction>,
     pub(crate) state: Rc<PopoverState>,
-    /// The engine-driven controls the open surface answers for: the anchor it
-    /// opens from, and everything the surface itself holds.
-    ///
-    /// Engines hit-test their own box without seeing overlapping surfaces
-    /// laid over siblings. The surface lists the controls it covers. That
-    /// includes its anchor, because a wide surface can cover the control
-    /// that closes it.
+    /// Only engines in the surface content receive hits inside its bounds.
     pub(crate) controls: Vec<WidgetId>,
     pub(crate) anchor: WidgetId,
     pub(crate) layer: WidgetId,
@@ -284,22 +284,23 @@ pub(crate) enum Watched {
     Snapshot {
         id: WidgetId,
     },
+    About {
+        id: WidgetId,
+        hint: Option<HintSpec>,
+        pressed: Option<Binding>,
+    },
     /// A leaf some object places. Its pose comes from the document walk rather
     /// than from an endpoint of its own, so it is re-read by path.
     Placed {
         id: WidgetId,
         path: InternId,
     },
-    /// A placement of a stage whose point an endpoint answers. The point moves
-    /// the box the child stands in, so the answer is a layout rather than a
-    /// repaint.
+    /// Placement changes require layout.
     Spot {
         id: WidgetId,
         binding: Binding,
     },
-    /// A flow or a run of text that shows another face while the flag it names
-    /// reads true. What a flag lights is a value, so the face is swapped into
-    /// the node standing rather than settled where the tree is built.
+    /// Update the face when the flag changes.
     Lit {
         id: WidgetId,
         flag: Binding,
@@ -345,6 +346,15 @@ impl Watched {
             Self::Color { id, appearance } => {
                 show_node(root, *id, |node| (appearance.apply(ctx, node), false))
             }
+            Self::About { id, hint, pressed } => show_node(root, *id, |node| {
+                let hinted = hint
+                    .as_ref()
+                    .is_some_and(|hint| node.set_hint(ctx.hint(Some(hint)).map(str::to_owned)));
+                let turned = pressed
+                    .as_ref()
+                    .is_some_and(|flag| node.set_pressed(ctx.flag(Some(flag))));
+                (hinted || turned, false)
+            }),
             Self::Custom { .. } | Self::Placed { .. } | Self::Zone { .. } => false,
         }
     }
@@ -362,17 +372,16 @@ fn show_node(
         if shown && relayout {
             node.ctx.request_layout();
         } else if shown {
-            node.ctx.request_paint_only();
+            node.ctx.request_render();
+        }
+        if shown {
+            node.ctx.request_accessibility_update();
         }
         shown
     })
 }
 
-/// Where one node stands, as the root reads it out of the tree.
-///
-/// Engine controls and window layers need their node's box, which can
-/// move without notice. Masonry shifts scrolled subtrees with no widget
-/// callback. Each node carries a cell that the root fills.
+/// The root updates this shared box after scrolling because Masonry sends no widget callback.
 pub(crate) struct NodeBox {
     pub(crate) area: Rc<Cell<MasonryRect>>,
     pub(crate) node: WidgetId,
@@ -380,7 +389,7 @@ pub(crate) struct NodeBox {
     floats: Cell<bool>,
     /// The viewports the node stands in, each with the width of its rails. A
     /// viewport hides what is outside its box and under its rails.
-    viewports: RefCell<Vec<(Rc<Cell<MasonryRect>>, f64)>>,
+    viewports: RefCell<Vec<ViewportClip>>,
 }
 
 impl NodeBox {
@@ -409,6 +418,7 @@ impl NodeBox {
     }
 }
 
+type ViewportClip = (Rc<Cell<MasonryRect>>, f64);
 pub(crate) type LayerParts = (
     NewWidget<Node>,
     solve::Size<solve::Length>,
@@ -438,9 +448,7 @@ pub struct MasonryNode<Action> {
     layers: Vec<NewWidget<dyn Widget>>,
     registrations: Registrations,
     block: Option<(Binding, Rc<BlockState>)>,
-    /// The cell holding this node's box, allocated on first ask. Only
-    /// interactive nodes need one. One node can back many surfaces, so they
-    /// share the cell once created.
+    /// Interactive surfaces on the same node share this box.
     geometry: Option<Rc<NodeBox>>,
     boxes: Vec<Rc<NodeBox>>,
     native: Vec<WidgetId>,
@@ -448,17 +456,32 @@ pub struct MasonryNode<Action> {
 }
 
 impl<Action> MasonryNode<Action> {
+    pub(crate) fn add_active_background(&mut self, shown: bool) {
+        let gate = Rc::new(BlockState::default());
+        gate.latch(!shown);
+        self.widget.widget.background_gate = Some(Rc::clone(&gate));
+        let within = self.add_engine_control(HostedControlPlan::native(""), true);
+        within.0.push(gate);
+    }
+
     pub(crate) fn add_engine_control(
         &mut self,
         plan: HostedControlPlan<MasonryHostedState>,
         prepend: bool,
-    ) {
-        let Some(target) = EngineTarget::new(self.node_box(), plan) else {
-            return;
-        };
+    ) -> &mut Enclosing {
+        self.widget.widget.pointer_target |= !matches!(plan, Native { .. } | Crossing { .. });
+        let target = EngineTarget::new(self.node_box(), plan);
         let targets = &mut self.registrations.engine_targets;
+        if let Activation { path, .. } = &target.plan {
+            for child in targets.iter_mut() {
+                if matches!(child.item.plan, Native { .. } | Knob(_)) {
+                    child.item.parent.get_or_insert_with(|| path.clone());
+                }
+            }
+        }
         let index = if prepend { 0 } else { targets.len() };
         targets.insert(index, target.into());
+        &mut targets[index].within
     }
 
     pub(crate) fn add_popover(
@@ -467,15 +490,8 @@ impl<Action> MasonryNode<Action> {
         flag: &Binding,
         state: Rc<PopoverState>,
         dismiss: Rc<dyn Fn() -> HostAction>,
-        held: Vec<WidgetId>,
+        controls: Vec<WidgetId>,
     ) {
-        let mut controls: Vec<WidgetId> = self
-            .registrations
-            .engines
-            .iter()
-            .map(|engine| engine.item.owner())
-            .collect();
-        controls.extend(held);
         self.registrations.popovers.push(
             PopoverRegistration {
                 layer,
@@ -555,6 +571,32 @@ impl<Action> MasonryNode<Action> {
         self.natural.now()
     }
 
+    pub(crate) fn describe(
+        &mut self,
+        ctx: Ctx<'_, '_>,
+        hint: Option<&HintSpec>,
+        button: Option<&ButtonSpec>,
+    ) {
+        let node = &mut self.widget.widget;
+        node.pointer_target |= hint.is_some();
+        node.set_hint(ctx.hint(hint).map(str::to_owned));
+        let pressed = button.and_then(|button| button.active.as_ref());
+        if let Some(button) = button {
+            node.button = Some(ButtonAccess {
+                name: ctx.ui.resolve(button.name).to_owned(),
+                pressed: pressed.map(|flag| ctx.flag(Some(flag))),
+            });
+        }
+        let hint = hint.filter(|hint| matches!(hint, HintSpec::Read(_)));
+        if hint.is_some() || pressed.is_some() {
+            self.registrations.watch(Watched::About {
+                hint: hint.cloned(),
+                id: self.widget.id(),
+                pressed: pressed.cloned(),
+            });
+        }
+    }
+
     /// A node standing for one node of the document.
     ///
     /// Announced at build time with whether its children are document
@@ -586,19 +628,7 @@ impl<Action> MasonryNode<Action> {
         declared: solve::Size<solve::Length>,
         background: Option<Rgba>,
     ) -> Self {
-        let widget = NewWidget::new(Node::new(layout, declared, Vec::new(), background, None));
-        Self {
-            widget,
-            natural: Natural::Fixed(declared),
-            action: PhantomData,
-            layers: Vec::new(),
-            registrations: Registrations::default(),
-            block: None,
-            geometry: None,
-            boxes: Vec::new(),
-            native: Vec::new(),
-            window: None,
-        }
+        Self::chrome(layout, declared, Vec::new(), background, None)
     }
 
     pub(crate) fn hidden_by(&mut self, hidden: Binding, state: &Rc<BlockState>) {
@@ -618,13 +648,20 @@ impl<Action> MasonryNode<Action> {
         let raises_menu = targets
             .iter()
             .any(|target| matches!(target.item.plan, HostedControlPlan::Picker { .. }));
-        let engine = HostedEngine::new(self.widget.id(), targets, map_event);
+        let engine = HostedEngine::new(
+            self.widget.id(),
+            targets,
+            map_event,
+            skin.rgba(ColorRole::AccentStrong),
+        );
         if raises_menu {
             let layer = NewWidget::new(PickerLayer::new(Rc::clone(&engine), skin));
             engine.set_menu_layer(layer.id());
             self.layers.push(layer.erased());
         }
-        self.registrations.engines.push(Rc::clone(&engine).into());
+        self.registrations
+            .engines
+            .insert(0, Rc::clone(&engine).into());
         self.widget.widget.set_engine(engine);
     }
 
@@ -649,11 +686,7 @@ impl<Action> MasonryNode<Action> {
         self.widget.widget.place(transform);
     }
 
-    /// Rounds the corners of this node's own box that the layout says are the
-    /// window's own.
-    ///
-    /// The shape belongs to the painting node. It is set after build
-    /// instead of threading through constructors that never round corners.
+    /// Round the corners that touch the window.
     pub(crate) fn rounded(mut self, round: FrameCorners, radius: f32) -> Self {
         self.widget.widget.set_round(round, radius);
         self
@@ -790,7 +823,6 @@ impl<Action> MasonryNode<Action> {
             pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
             pub(crate) fn set_detent(&mut self, detent: Detent);
             pub(crate) fn set_faces(&mut self, faces: Faces);
-            pub(crate) fn set_hint(&mut self, hint: String);
             pub(crate) fn set_spot(&mut self, spot: Spot);
         }
         to self.layers {
@@ -854,6 +886,22 @@ impl<Action> MasonryNode<Action> {
     pub(crate) fn hold_keys(&mut self) {
         let rack = self.node_box();
         self.registrations.racks.push(rack);
+    }
+
+    pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
+        let state = Rc::new(BlockState::default());
+        state.latch(missing);
+        self.registrations.stands_in(&state);
+        self.widget.widget.availability = Some(Rc::clone(&state));
+        self.registrations.blocks.push(
+            BlockRegistration {
+                hidden: binding.clone(),
+                state,
+                flow: self.widget.id(),
+                requires_bool: true,
+            }
+            .into(),
+        );
     }
 }
 

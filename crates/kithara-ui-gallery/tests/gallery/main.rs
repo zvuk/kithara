@@ -237,10 +237,12 @@ mod tests {
         "knobs",
         |path| path.contains("/knobs/"),
         &[
+            ("atoms/knobs/disabled-26", "knob"),
             ("atoms/knobs/size-26", "knob"),
             ("atoms/knobs/size-28", "knob"),
             ("atoms/knobs/size-34", "knob"),
             ("atoms/knobs/size-38", "knob"),
+            ("atoms/knobs/start-26", "knob"),
         ],
     )]
     #[case::toggles(

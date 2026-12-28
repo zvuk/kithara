@@ -47,13 +47,11 @@ impl Span {
 
 /// A scalar drag, described rather than built.
 ///
-/// A host that rebuilds its tree each frame can keep the recognizer because the
-/// start value is fresh. A retained host cannot. It receives the new value and
-/// rebuilds the recognizer from this description.
+/// Only a host that rebuilds its tree each frame mounts one, because the start
+/// value is fresh there. A retained host leaves a drag to its engine.
 #[derive(Clone, Copy, bon::Builder)]
 pub(crate) struct Drag {
     pub(crate) cursor: CursorShape,
-    pub(crate) reset: Option<f32>,
     /// What the published value is rounded to while the hand is on it. A fader
     /// walks in steps the skin names; every other control publishes what the
     /// pointer says.
@@ -72,7 +70,6 @@ impl Drag {
         Scalar::builder()
             .track(self.track)
             .hover(Hover::new(self.cursor))
-            .maybe_reset(self.reset)
             .maybe_wheel(self.wheel)
             .build()
     }

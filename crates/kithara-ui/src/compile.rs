@@ -485,11 +485,10 @@ impl Compiler<'_> {
         let artworks = &self.skin.artworks;
         let states = &mut *self.states;
         let mut visitor = |site: ControlSite<'_>, origin: &SourceUri| {
-            states.note_site(site, origin);
             validate::check_controls(site, origin, endpoints, kinds)?;
             #[cfg(feature = "render")]
             validate::check_artworks(site, origin, artworks)?;
-            Ok(())
+            states.note_site(site, origin)
         };
         let document = set.def(&module_uri)?;
         validate::check_module_bindings(document, &module_uri, self.endpoints)?;
@@ -503,21 +502,23 @@ impl Compiler<'_> {
             &mut visitor,
         )
         .expand_module(&set, &module_uri, &args, &at.instance.0)?;
-        if let Some(collapse) = &document.collapse {
-            let header = header_path(&at.instance.0);
-            let collapse =
-                substitute_binding(&args, &module_uri, collapse, &header, &at.instance.0)?;
-            self.states.note_write(
-                header,
-                &collapse,
-                WriteAt::plain(Gesture::Press, &module_uri),
-            );
-        }
-        if let Some(drop) = &document.drop {
-            let zone = drop_path(&at.instance.0);
-            let write = substitute_binding(&args, &module_uri, &drop.write, &zone, &at.instance.0)?;
+        let instance = &at.instance.0;
+        let header = document
+            .collapse
+            .as_ref()
+            .map(|binding| (header_path(instance), binding, Gesture::Press));
+        if expanded.chrome == ChromeStyle::Full && header.is_none() {
             self.states
-                .note_write(zone, &write, WriteAt::plain(Gesture::Record, &module_uri));
+                .note_unbound(header_path(instance), Gesture::Press, &module_uri);
+        }
+        let zone = document
+            .drop
+            .as_ref()
+            .map(|drop| (drop_path(instance), &drop.write, Gesture::Record));
+        for (path, binding, gesture) in [header, zone].into_iter().flatten() {
+            let write = substitute_binding(&args, &module_uri, binding, &path, instance)?;
+            self.states
+                .note_write(path, &write, WriteAt::plain(gesture, &module_uri))?;
         }
         room::check_module(&expanded.root, self.skin, &module_uri)?;
         let declared = at.size;

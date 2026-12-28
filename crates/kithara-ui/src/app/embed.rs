@@ -81,7 +81,9 @@ where
         );
         let state = MasonryState::default();
         let mut doc = config.settings.cloned().unwrap_or_default();
-        doc.custom_kinds = config.kinds.map(CustomKinds::names).unwrap_or_default();
+        doc.custom_kinds = config
+            .kinds
+            .map_or_else(Default::default, CustomKinds::names);
         let clock = Clock::default();
         let view = ViewState::default();
         let ui = compile_document(&app, &config, &doc, &view)?;
@@ -282,7 +284,9 @@ where
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
     }
+}
 
+impl<Application: App> Ui<'_, Application> {
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
@@ -388,7 +392,9 @@ where
             ..corner
         })
     }
+}
 
+impl<Application: App> Ui<'_, Application> {
     /// The solved geometry of the mounted document: the viewport this host was
     /// given, and the split and module rectangles its layout stands in.
     ///
@@ -453,6 +459,7 @@ where
     fn mount_shown(&mut self) -> Result<(), RunError> {
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
+        let held = self.root.modifiers();
         self.root = mount(
             &self.app,
             &self.config,
@@ -462,6 +469,7 @@ where
             self.clock,
             &self.view,
         )?;
+        self.root.tell_modifiers(held);
         self.root
             .handle_window_event(WindowEvent::Resize(self.size))
             .map(|_| ())

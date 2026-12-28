@@ -1,18 +1,20 @@
 use iced::{
     Alignment, Element, Length, Size,
+    mouse::Interaction,
+    widget,
     widget::{Space, Stack, container},
 };
 
 use super::{
     control::{Placed, render_control},
-    geometry::{Rendered, apply_box, apply_size, bordered, filled, padding},
+    geometry::{HostedLayout, Rendered, apply_box, apply_size, bordered, filled, hinted, padding},
     host,
     measure::{Flex, Measured},
 };
 use crate::{
     draw::Transform,
     engine::Presses,
-    expand::{Binding, ControlSpec, ExpandedNode, SurfaceSpec, header_path},
+    expand::{Binding, ControlSpec, ExpandedNode, header_path},
     hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         immediate::{
@@ -20,7 +22,6 @@ use crate::{
         },
         layer::window_layers,
         placed::placed,
-        tree::Widget,
     },
     ids::InternId,
     layout::Axis,
@@ -28,7 +29,7 @@ use crate::{
     render::{
         ControlAction, InputOwner, Published, Skin,
         document::{
-            Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
+            About, Ctx, Group, GroupMount, Host as DocumentHost, Measured as MeasuredPlan,
             Modal as DocumentModal, Module as DocumentModule, PlacedMount,
             Popover as DocumentPopover, SplitMount, StageMount,
         },
@@ -72,9 +73,16 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         )
     }
 
+    fn described(&mut self, output: Self::Output, about: About<'_>) -> Self::Output {
+        match about.hint() {
+            Some(hint) => hinted(output, self.ctx.hint(Some(hint)), self.skin),
+            None => output,
+        }
+    }
+
     fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output {
         let size = content_size(group.size());
-        let flex = match group.axis() {
+        let mut flex = match group.axis() {
             Axis::Horizontal => Flex::row(children)
                 .spacing(group.gap())
                 .align(column_alignment(group.alignment()))
@@ -88,26 +96,30 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         .measure(group.measure())
         .padding(padding(group.padding_x(), group.padding_y()));
         let lit = group.lit().filter(|lit| self.ctx.flag(Some(lit.flag())));
-        let element = wheeled(
-            bordered(
-                filled(
-                    container(flex).width(size.0).height(size.1),
-                    lit.map_or_else(|| group.background(), |lit| lit.background()),
-                    group.background_alpha(),
-                    group.round(),
-                    self.skin,
-                ),
-                group.frame(),
-                (
-                    lit.map_or_else(|| group.frame_color(), |lit| lit.frame_color()),
-                    group.frame_width(),
-                ),
-                size,
+        if let Some(surface) = group.surface() {
+            flex = flex.height(size.1);
+            flex.wheel = Some(WheelSurface {
+                path: self.ctx.ui.resolve(surface.path).to_owned(),
+                entry: surface
+                    .entry
+                    .as_ref()
+                    .map(|e| (entry_value(self.ctx, e), self.skin)),
+            });
+        }
+        let element = bordered(
+            filled(
+                container(flex).width(size.0).height(size.1),
+                lit.map_or_else(|| group.background(), |lit| lit.background()),
+                group.background_alpha(),
+                group.round(),
                 self.skin,
             ),
-            group.surface(),
+            group.frame(),
+            (
+                lit.map_or_else(|| group.frame_color(), |lit| lit.frame_color()),
+                group.frame_width(),
+            ),
             size,
-            self.ctx,
             self.skin,
         );
         apply_size(Rendered::leading(element), group.size())
@@ -245,9 +257,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let element = if owner == InputOwner::Engine {
-            child
+            widget::mouse_area(child)
+                .interaction(Interaction::Pointer)
+                .into()
         } else {
-            host::pressable(child, self.ctx.ui.resolve(path), presses)
+            let layout = HostedLayout::pressable(self.ctx.ui.resolve(path), presses);
+            host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)
     }
@@ -352,13 +367,20 @@ fn stage<'a>(
         .map(|child| child.output);
     let size = match (size, bare) {
         (Some(size), _) => size,
-        (None, false) => return Stack::with_children(children).into(),
+        (None, false) => {
+            let layers: Vec<_> = children.collect();
+            let hint = layers[0].as_widget().size_hint();
+            return Stack::from_vec(layers)
+                .width(hint.width)
+                .height(hint.height)
+                .into();
+        }
         (None, true) => SizeSpec::FILL,
     };
     let mut layers: Vec<Element<'a, Published>> = Vec::with_capacity(count + 1);
     layers.push(Element::from(Space::new()));
     layers.extend(children);
-    Stack::with_children(layers)
+    Stack::from_vec(layers)
         .width(Length::from(solve::over(size.w, solve::Length::Shrink)))
         .height(Length::from(solve::over(size.h, solve::Length::Shrink)))
         .into()
@@ -371,32 +393,6 @@ fn content_size(size: Option<SizeSpec>) -> (Length, Length) {
             Length::from(solve::over(size.h, solve::Length::Fill)),
         )
     })
-}
-
-fn wheeled<'a>(
-    element: Element<'a, Published>,
-    surface: Option<&SurfaceSpec>,
-    size: (Length, Length),
-    ctx: Ctx<'a, '_>,
-    skin: &'a Skin,
-) -> Element<'a, Published> {
-    let Some(surface) = surface else {
-        return element;
-    };
-    let wheel = WheelSurface::builder()
-        .path(ctx.ui.resolve(surface.path))
-        .maybe_entry(
-            surface
-                .entry
-                .as_ref()
-                .map(|entry| (entry_value(ctx, entry), skin)),
-        )
-        .build()
-        .view();
-    Stack::with_children([element, wheel])
-        .width(size.0)
-        .height(size.1)
-        .into()
 }
 
 const fn column_alignment(align: TextAlign) -> Alignment {
