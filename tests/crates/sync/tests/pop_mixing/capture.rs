@@ -532,9 +532,8 @@ async fn drive(
         "start_frames":starts, "outgoing_end_frame":terminal, "frames":host.position(),
         "measurement_block_frames":BLOCK,
         "incoming_first":voices[1].first, "outgoing_last":voices[0].last,
-        "skipped_intro_s":voices[1].first.map(|point| point.media_s),
-        "skipped_outro_s":models[0].as_raw().duration.zip(voices[0].last)
-            .map(|(duration, last)| (duration - last.media_s).max(0.0)),
+        "skipped_intro_s":null, "skipped_outro_s":null,
+        "skipped_audio_unavailable":"consumed marks describe block boundaries",
         "overlap_s":overlap.as_secs_f64(),
         "speed_bounds":voices.map(|v| [v.min_speed, v.max_speed]),
         "target_speed_ratios":models.map(|model| TARGET_BPM / model.as_raw().bpm),

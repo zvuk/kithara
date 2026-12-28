@@ -18,6 +18,8 @@ Offline analysis disables playback gapless trimming and keeps the decoder's raw 
 The reported media origin maps that axis to track-media seconds.
 The default analysis includes waveform, beat and musical key.
 
+## Usage
+
 Inspect the built analyzer's CLI without reading media or loading a model:
 
 ```sh,doctest
@@ -59,6 +61,13 @@ without no-replace rename, publication uses a hard link and removes the
 temporary name. Cleanup errors can leave an extra temporary hard link to the
 completed file.
 
+### Pop mixing baseline
+
+The [pop mixing guide](docs/pop-mixing.md) describes the public controls,
+private corpus, and independent scoring receipts.
+
+## Key Types
+
 Complete and incomplete records include `id`, `src`, `status`, `tool_version`,
 `decoder_backend`, `fingerprint`, `source`, `coverage`, and `missing`.
 Artifact fields include `beat`, `grid`, `grid_unavailable`, `grid_support`,
@@ -88,6 +97,8 @@ tracks without records.
 Exit codes are 0 for complete/incomplete records, 1 for failure or cancellation,
 and 2 for invalid input or options.
 
+## Features
+
 Default features are `beat-nn-small`, `symphonia` and `fdk-aac`. Alternative beat
 features are `beat-nn-full`, `beat-nn-full-int8` and `beat-dsp`. A server build
 selects the full model explicitly:
@@ -98,76 +109,7 @@ cargo build -p kithara-analyze --release --no-default-features --features beat-n
 
 The beat fingerprint identifies the selected model.
 
+## Integration
+
 The [kithara-analysis contract](https://github.com/zvuk/kithara/wiki/kithara-analysis)
 owns analysis snapshots, fingerprints and terminal outcomes.
-
-## Pop mixing baseline
-
-The native `pop_mixing_matrix` test target runs public WAV controls. It prints
-`not run` for the private matrix when `KITHARA_POP_ROOT` is absent. A green
-test without private inputs gives no commercial acceptance evidence.
-
-Run the registered analyzer target with the pinned model and decoder.
-
-```sh
-just test run --flash=off --net-backend=none --no-default-features --features beat-nn-full,symphonia --narrow='binary_id(=kithara-analyze::pop_mixing_matrix)' --success-output immediate
-```
-
-For private runs, add `--profile stress -E 'test(=private_baseline)'`.
-For the scoring pass, use `--profile stress -E 'test(=independent_receipts)'`.
-
-Keep the private directory outside Git. Store each delivered rendition as
-`<id>.mp3`. Freeze `corpus.json` as an ordered array of entries with these fields.
-
-- `id` is the decimal Zvuk ID as a string. `sha256` is the lowercase digest
-  of the delivered MP3. Both must be unique.
-- `split` is `dev` or `heldout`. The 48 original IDs use the listening-audited
-  `class` value `techno` or `pop`. New recordings use `dance`, `backbeat`,
-  `halftime`, `kickless` or `syncopated`. Each new class needs at least four
-  recordings and both splits. The additions span 80 through 150 BPM.
-- `reference` contains independent `bpm`, nullable `beats_per_bar`, and sorted
-  `beats_s`, `downbeats_s`, `backbeats_s` arrays in media seconds. Use null
-  for a reference with no provable meter. Never derive labels from CLI output.
-- `sections` contains `body_start_s`, `outro_start_s`, nullable
-  `first_mix_in_bar` and `last_mix_out_bar`, and `ambiguous_s` as an array
-  of half-open time pairs. Times before the body mark the intro.
-
-Select one split with `KITHARA_POP_SPLIT` and a new alphanumeric or hyphenated
-run name with `KITHARA_POP_REPORT`. The runner creates
-`<run>-<split>.json` once. Freeze settings before the held-out run.
-Compare runs only with identical corpus digests and splits.
-
-Include missing files, incomplete records, and unknown meters in track counts.
-The false confirmation rate counts only confirmed meters. Count a false
-confirmation if the reference has no meter or the bar widths differ.
-Also count one if the absolute downbeat p95 is absent or at least half a
-reference beat. Count each track once.
-
-Phase errors use the nearest published markers without a fitted offset.
-Half and double tempo tags use a relative tolerance of two percent.
-
-Both passes select Symphonia with gapless trimming disabled. The Host uses
-120 BPM and a ten-second crossfade.
-The report records the queue advance reason and the consumed source marks
-relative to the media origin. It samples speed and overlap every 512 frames.
-Captured Master PCM uses 48 kHz stereo interleaved little-endian floats in
-`<pcm_sha256>.f32le` beside the report. Keep these files private.
-
-Run `independent_receipts` with `KITHARA_POP_BASELINE` set to the baseline
-path and `KITHARA_POP_RECEIPTS` set to the path of a private JSON array.
-This writes a separate `.scored.json` report without a second render.
-Each scoring pass uses only the supplied receipts. For each omitted pair,
-it resets PCM to indeterminate and clears the listening ID and clash count.
-
-Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
-`capture_sha256` from the measured pair. Each element of `windows` contains
-`start_bar`, `left_ms`, and `right_ms`. Use the independent phase oracle
-to supply signed PCM residuals for both sides in beat order.
-
-Count Host bars from zero. Start at the first bar boundary at or after the
-incoming start. Supply all complete non-overlapping four-bar windows up to
-the outgoing end, including sparse windows. Empty evidence is indeterminate.
-
-Use a separate `listening_id` and `vocal_clashes` count,
-both nullable. A missing listening receipt cannot attest zero clashes.
-No baseline result authorizes publication or proves a post-fix improvement.

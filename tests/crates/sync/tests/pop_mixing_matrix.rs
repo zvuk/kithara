@@ -420,6 +420,26 @@ async fn asymmetric_queue_controls() {
     }
 }
 
+#[kithara::test(native, tokio, multi_thread, flash(false), timeout(Heavy))]
+async fn unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
+    let root = tempfile::tempdir().expect("unity controls");
+    let path = root.path().join("unity.wav");
+    fs::write(&path, controls::wav("dance", 120)).expect("120 BPM");
+    let grid = control_grid(120);
+    let observed = capture::capture([&path, &path], [&grid, &grid], true, root.path()).await;
+    assert_eq!(observed["status"], "captured", "{observed}");
+    verify_master(&observed, root.path());
+    assert_eq!(observed["target_speed_ratios"], json!([1.0, 1.0]));
+    assert!(observed["incoming_first"]["media_s"].is_number());
+    assert!(observed["outgoing_last"]["media_s"].is_number());
+    assert!(observed["skipped_intro_s"].is_null());
+    assert!(observed["skipped_outro_s"].is_null());
+    assert_eq!(
+        observed["skipped_audio_unavailable"],
+        "consumed marks describe block boundaries"
+    );
+}
+
 #[kithara::test]
 fn legacy_and_enrichment_form_a_disjoint_partition() {
     let source: Value = serde_json::from_str(LEGACY).expect("legacy");
