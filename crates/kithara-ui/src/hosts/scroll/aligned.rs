@@ -48,8 +48,9 @@ struct Contact {
     child: PressTarget,
     start: f32,
     origin: f32,
-    age: Duration,
-    armed: bool,
+    sample_age: Duration,
+    hold_age: Duration,
+    hold_armed: bool,
     velocity: f32,
     moved: bool,
 }
@@ -123,14 +124,16 @@ impl Alignment {
         } = self.motion
         else {
             if let Motion::Contact(contact) = &mut self.motion {
-                if !contact.armed {
-                    contact.armed = true;
+                contact.sample_age = contact.sample_age.saturating_add(step);
+                if !contact.hold_armed {
+                    contact.hold_armed = true;
                     return None;
                 }
-                contact.age = contact.age.saturating_add(step);
-                if let Some(key) = contact
-                    .child
-                    .hold(contact.age, self.binding.hold, inclusive)
+                contact.hold_age = contact.hold_age.saturating_add(step);
+                if let Some(key) =
+                    contact
+                        .child
+                        .hold(contact.hold_age, self.binding.hold, inclusive)
                 {
                     return self.event(*offset, ScrollPhase::Hold { key }).value();
                 }
@@ -204,8 +207,9 @@ impl Alignment {
                 id: pointer.id,
                 start: *offset,
                 origin,
-                age: Duration::ZERO,
-                armed: key.is_none() || self.binding.hold.is_none(),
+                sample_age: Duration::ZERO,
+                hold_age: Duration::ZERO,
+                hold_armed: key.is_none() || self.binding.hold.is_none(),
                 child: key.map_or(PressTarget::Free, PressTarget::Pending),
                 velocity: 0.0,
                 moved: false,
@@ -241,6 +245,7 @@ impl Alignment {
                 {
                     return Outcome::captured();
                 }
+                self.anchor = None;
                 let cancelled = contact.child.take();
                 let next = (contact.start + distance).clamp(0.0, self.aligned(self.last()));
                 if next == *offset {
@@ -249,13 +254,12 @@ impl Alignment {
                         self.event(next, ScrollPhase::Cancel { key })
                     });
                 }
-                contact.velocity = if contact.age.is_zero() {
+                contact.velocity = if contact.sample_age.is_zero() {
                     0.0
                 } else {
-                    (next - *offset) / contact.age.as_secs_f32()
+                    (next - *offset) / contact.sample_age.as_secs_f32()
                 };
-                contact.age = Duration::ZERO;
-                contact.armed = true;
+                contact.sample_age = Duration::ZERO;
                 contact.moved = true;
                 self.motion = Motion::Contact(contact);
                 *offset = next;
@@ -297,14 +301,17 @@ impl Alignment {
                     elapsed: Duration::ZERO,
                 }
             };
-            if let Some(key) = contact.child.hold(contact.age, self.binding.hold, true) {
+            if let Some(key) = contact
+                .child
+                .hold(contact.hold_age, self.binding.hold, true)
+            {
                 return self.event(offset, ScrollPhase::Hold { key });
             }
             return contact.child.take().map_or_else(Outcome::captured, |key| {
                 self.event(offset, ScrollPhase::Tap { key })
             });
         }
-        let velocity = if contact.age >= consts::STOP_TIME {
+        let velocity = if contact.sample_age >= consts::STOP_TIME {
             0.0
         } else {
             contact.velocity

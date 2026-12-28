@@ -219,7 +219,6 @@ where
     /// document cannot see.
     fn lose_pointer(&mut self) {
         let lost = PointerInput::cancel_every();
-        self.scroll_pointer(lost);
         if let Some(event) = self.pointers.event(lost, self.scale) {
             self.pointer_input(event);
         }
@@ -495,6 +494,7 @@ where
             };
             if let UiEvent::Window(command) = event {
                 if command.takes_pointer() {
+                    self.scroll_pointer(PointerInput::cancel_every());
                     self.lose_pointer();
                 }
                 self.commands.push(command);

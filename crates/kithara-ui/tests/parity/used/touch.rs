@@ -6,6 +6,7 @@ use kithara_ui::{
     draw::Pt,
     interact::{Input, PointerPhase, Scroll, ScrollAxis},
     render::{ScrollPhase, ScrollSnap, SnapMode, UiEvent, WindowCommand, WindowEdge, WriteValue},
+    skin::ScrollStyle,
     source::MemResolver,
 };
 
@@ -168,6 +169,21 @@ fn keyed_controls_defer_activation_and_give_a_drag_to_the_viewport() {
         host.app().published.is_empty(),
         "time before the press cannot trigger a hold"
     );
+    let mut skin = builtin::skin().clone();
+    skin.scroll.style = ScrollStyle::Rack;
+    host.wear(&skin);
+    host.finger_at(1, PointerPhase::Up, at);
+    assert!(
+        matches!(
+            host.app().published.as_slice(),
+            [UiEvent::Scroll {
+                phase: ScrollPhase::Cancel { key: 7 },
+                ..
+            }]
+        ),
+        "{:?}",
+        host.app().published
+    );
 }
 
 const fn down(finger: u64, at: Pt) -> Step {
@@ -249,10 +265,8 @@ fn a_knob_in_a_rack_turns_in_place() {
     }
 }
 
-/// A finger on a number turns the number and leaves the rack where it stands.
 #[kithara::test]
 fn a_number_in_a_rack_turns_in_place() {
-    /// A window over a number and a row.
     const NUMBERED: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
     child: Column(gap: 0.0, pad: 0.0, children: [
         Column(id: "number", size: (w: Fill, h: Fixed(36.0)),

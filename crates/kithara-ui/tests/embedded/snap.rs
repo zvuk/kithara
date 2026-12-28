@@ -635,6 +635,25 @@ fn a_stationary_lift_at_the_deadline_completes_the_hold_once() {
 }
 
 #[kithara::test]
+fn snap_uses_the_first_interval_after_down_for_inertia() {
+    run(NESTED, nested(), |ui| {
+        touch(ui, 3, PointerPhase::Down, 90.0, 80.0);
+        advance(ui, 120);
+        touch(ui, 3, PointerPhase::Move, 90.0, 40.0);
+        touch(ui, 3, PointerPhase::Up, 90.0, 40.0);
+        advance(ui, 240);
+        assert_eq!(phases(ui).first(), Some(&ScrollPhase::Cancel { key: 0 }));
+        assert_eq!(
+            selections(ui),
+            [
+                ("demo/strip", 1, ScrollPhase::Release { changed: true }),
+                ("demo/strip", 2, ScrollPhase::Rest { changed: true }),
+            ]
+        );
+    });
+}
+
+#[kithara::test]
 fn idle_before_down_does_not_count_toward_a_hold() {
     run(NESTED, nested(), |ui| {
         for id in [3, 4] {
@@ -658,11 +677,12 @@ fn idle_before_down_does_not_count_toward_a_hold() {
 }
 
 #[kithara::test]
-fn recycling_another_slot_preserves_press_drag_and_coast() {
+fn recycling_slots_preserves_press_drag_and_coast() {
     run(NESTED, nested(), |ui| {
         let recycle = |ui: &mut Ui<'_, Board>, key, ms| {
             let mut snap = nested();
-            snap.slots.insert("demo/tail".to_owned(), key);
+            let path = if key == 1 { "demo/tail" } else { "demo/tile" };
+            snap.slots.insert(path.to_owned(), key);
             ui.app().replace.set(Some(snap));
             advance(ui, ms);
         };

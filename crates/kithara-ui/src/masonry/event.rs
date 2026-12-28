@@ -28,7 +28,7 @@ where
     ///
     /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
     pub fn handle_text_event(&mut self, event: TextEvent) -> Result<Handled, MasonryRootError> {
-        self.track_keyboard(&event);
+        self.track_keyboard(&event)?;
         let dismiss = matches!(
             &event,
             TextEvent::Keyboard(event)
@@ -79,17 +79,20 @@ where
         }
     }
 
-    fn track_keyboard(&mut self, event: &TextEvent) {
+    fn track_keyboard(&mut self, event: &TextEvent) -> Result<(), MasonryRootError> {
         if let TextEvent::Keyboard(key) = event {
             self.tell_modifiers(portable_modifiers(key.modifiers));
         } else if matches!(event, TextEvent::WindowFocusChange(false)) {
             self.modifiers = Modifiers::default();
             self.drag = DragSession::default();
-            let cancel = Input::Pointer(PointerInput::cancel_every());
+            let lost = PointerInput::cancel_every();
+            self.scroll_pointer(lost)?;
+            let cancel = Input::Pointer(lost);
             for engine in &self.engines {
                 engine.item.route(cancel, None);
             }
         }
+        Ok(())
     }
 
     fn viewport_key(&mut self, id: WidgetId, event: &TextEvent) -> Result<bool, MasonryRootError> {

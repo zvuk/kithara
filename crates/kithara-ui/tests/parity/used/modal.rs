@@ -114,9 +114,6 @@ impl Holds {
     const SMALL: Self = Self::Modal(100.0, 60.0);
 
     pub(super) fn documents(self) -> MemResolver {
-        /// The page: a knob and a search field in a strip along the top and a
-        /// pressable filling the rest. `{modal}` stands first, so a modal that took
-        /// room would push them all down.
         const PAGE: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     {modal}
     Row(size: (w: Fill, h: Fixed(60.0)), gap: 0.0, pad: 0.0, children: [

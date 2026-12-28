@@ -30,11 +30,14 @@ use crate::{
         iced as iced_interact,
     },
     render::{ControlAction, Published, ScrollSnap, Skin},
+    skin::ScrollSkin,
 };
 
 /// The window a viewport keeps between frames, and whether the last press
 /// landed inside it. Keys reach a rack only after such a press.
 struct Held {
+    skin_id: String,
+    scroll: ScrollSkin,
     retired: Option<Published>,
     last_frame: Option<Instant>,
     focused: bool,
@@ -76,6 +79,19 @@ impl<'a> Viewport<'a> {
     }
 
     fn reconcile(&self, held: &mut Held) {
+        if held.skin_id != self.skin.id() || held.scroll != self.skin.scroll {
+            self.skin.id().clone_into(&mut held.skin_id);
+            held.scroll = self.skin.scroll;
+            held.focused = false;
+            held.window.let_go();
+            if let Some(id) = held.window.contact() {
+                let cancel = PointerInput {
+                    id,
+                    ..PointerInput::cancel_every()
+                };
+                held.retired = held.window.snap_input(Input::Pointer(cancel), None).value();
+            }
+        }
         let (path, binding) = self
             .snap
             .as_ref()
@@ -257,6 +273,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
 
     fn state(&self) -> State {
         let mut held = Held {
+            skin_id: self.skin.id().to_owned(),
+            scroll: self.skin.scroll,
             retired: None,
             focused: false,
             last_frame: None,
@@ -431,7 +449,8 @@ impl Held {
     }
 
     fn frame(&mut self, now: Instant, shell: &mut Shell<'_, Published>) {
-        let last = self.last_frame.replace(now).unwrap_or(now);
+        let last = self.last_frame.unwrap_or(now);
+        self.last_frame = Some(now.max(last));
         if let Some(event) = self
             .window
             .advance(now.saturating_duration_since(last), true)
@@ -499,9 +518,6 @@ impl Held {
     ) {
         let input = match input {
             Input::Pointer(mut pointer) => {
-                if pointer.presses_primary() && self.window.contact().is_none() {
-                    self.last_frame = None;
-                }
                 if let Some(at) = &mut pointer.at {
                     at.x -= bounds.x;
                     at.y -= bounds.y;
@@ -510,8 +526,19 @@ impl Held {
             }
             other => other,
         };
+        let down = matches!(input, Input::Pointer(p) if p.presses_primary() && self.window.contact().is_none());
+        if let Input::Pointer(pointer) = input
+            && self.window.has_contact(pointer.id)
+            && matches!(pointer.phase, PointerPhase::Move | PointerPhase::Up)
+        {
+            self.frame(Instant::now(), shell);
+        }
         let before = self.window.position();
         let outcome = self.window.snap_input(input, slot);
+        if down && outcome.is_captured() {
+            self.last_frame = None;
+            self.frame(Instant::now(), shell);
+        }
         if outcome.is_captured() {
             shell.capture_event();
             shell.request_redraw();
@@ -653,10 +680,17 @@ mod tests {
         mouse::{Cursor, ScrollDelta},
         widget::Space,
     };
+    use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{builtin, iced::testing::headless_renderer, skin::ScrollStyle};
+    use crate::{
+        builtin,
+        iced::testing::headless_renderer,
+        interact::{PointerId, ScrollAxis},
+        render::SnapMode,
+        skin::ScrollStyle,
+    };
 
     mod consts {
         use iced::Point;
@@ -764,6 +798,50 @@ mod tests {
             );
             self.layout();
         }
+    }
+
+    #[kithara::test]
+    fn snap_uses_the_first_interval_after_down_for_inertia() {
+        let binding = ScrollSnap::builder()
+            .axis(ScrollAxis::Vertical)
+            .snap(SnapMode::Item {
+                extent: 40.0,
+                band: 0.5,
+            })
+            .keys(vec![0, 1, 2, 3])
+            .max_coast(Duration::from_millis(240))
+            .hold(Duration::from_millis(500))
+            .slots([("tile".to_owned(), 0)].into())
+            .build();
+        let viewport = Viewport::new(space(300.0), Length::Fill, Length::Fill, builtin::skin())
+            .bind("list", Some(&binding));
+        let mut state = viewport.state();
+        let held = state.downcast_mut::<Held>();
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+        let pointer = |phase, y| {
+            Input::Pointer(PointerInput::new(
+                PointerId::finger(1),
+                None,
+                phase,
+                Some(Pt { y, x: 50.0 }),
+                1,
+            ))
+        };
+        held.frame(Instant::now() - Duration::from_secs(5), &mut shell);
+        held.snap(
+            pointer(PointerPhase::Down, 80.0),
+            bounds,
+            Some("tile".into()),
+            &mut shell,
+        );
+        let first = held.last_frame.unwrap_or_else(Instant::now) + Duration::from_millis(120);
+        held.frame(first, &mut shell);
+        held.snap(pointer(PointerPhase::Move, 40.0), bounds, None, &mut shell);
+        held.snap(pointer(PointerPhase::Up, 40.0), bounds, None, &mut shell);
+        held.frame(first + binding.max_coast, &mut shell);
+        assert_eq!(held.window.position().map(|p| p.key), Some(2));
     }
 
     fn racked() -> Skin {
