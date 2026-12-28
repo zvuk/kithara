@@ -72,6 +72,7 @@ where
         + std::fmt::Debug
         + Send
         + num_traits::ToPrimitive
+        + num_traits::FromPrimitive
         + num_traits::ToBytes
         + num_traits::FromBytes<Bytes: Default>,
     Switch<TypedSlot<T, GraphicEqConfig>>: FxSlot<TestPools, Sample<T>>,
@@ -174,6 +175,7 @@ where
         + std::fmt::Debug
         + Send
         + num_traits::ToPrimitive
+        + num_traits::FromPrimitive
         + num_traits::ToBytes
         + num_traits::FromBytes<Bytes: Default>,
 {
@@ -326,6 +328,8 @@ fn bypass_and_pure_delay_preserve_extreme_values_and_signed_zero_at_nyquist() {
     let dry = [f64::MAX, 0.0, -0.0, 1.0_f64.next_up(), 0.0];
     assert_eq!(bits(&render(bypass.as_mut(), &dry)), bits(&dry));
     assert_eq!(bits(&render(echo.as_mut(), &dry)[1..]), bits(&dry[..4]));
+    let _ = render(echo.as_mut(), &[-0.0; FRAMES]);
+    assert!(echo.tail_exhausted());
 }
 
 #[kithara::test]
@@ -548,6 +552,36 @@ fn typed_limiter_bypass_lookahead_controls_and_budget() {
         TypedLimiter::<i64>::try_new(RATE, FAST, stereo, cfg, &pools_with_budget(16)),
         Err(kithara_effects::LimiterError::Pool(_))
     ));
+    let run_split = |c, data: &[f64], cuts: &[usize]| {
+        let mut fx = f64_new(c);
+        let (mut l, mut r) = (data.to_vec(), data.to_vec());
+        let mut pos = 0;
+        for &end in cuts.iter().chain(&[data.len()]) {
+            fx.process_planar(&mut [&mut l[pos..end], &mut r[pos..end]], []);
+            pos = end;
+        }
+        l
+    };
+    let z_cfg = LimiterConfig::builder()
+        .ceiling(Ceiling::try_from(0.5).unwrap())
+        .build();
+    let mut imp = [0.0; 17];
+    imp[0] = 1.0;
+    let (iw, is) = (run_split(z_cfg, &imp, &[]), run_split(z_cfg, &imp, &[1]));
+    assert!(bits(&is) == bits(&iw) && (iw[0] - 0.5).abs() < 1e-12);
+    let alt: Vec<f64> = (0..64)
+        .map(|i| if i % 2 == 0 { 0.9 } else { -0.9 })
+        .collect();
+    assert_eq!(
+        bits(&run_split(cfg, &alt, &[1, 7])),
+        bits(&run_split(cfg, &alt, &[]))
+    );
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let qtr: Vec<f64> = (0..64)
+        .map(|i| if (i / 2) % 2 == 0 { s } else { -s })
+        .collect();
+    let (qw, qs) = (run_split(cfg, &qtr, &[]), run_split(cfg, &qtr, &[1, 7]));
+    assert!(bits(&qs) == bits(&qw) && qw[36..56].iter().all(|v| v.abs() < 0.40));
 }
 
 #[kithara::test]

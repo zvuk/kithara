@@ -3,6 +3,7 @@ use std::{marker::PhantomData, num::NonZeroU32};
 use kithara_bufpool::PoolRegion;
 use kithara_dsp::{StatefulSample, filter::StatefulError, param::SmoothedParam64};
 use kithara_signal::Sample;
+use num_traits::{FromPrimitive, ToPrimitive};
 
 use super::{
     Drive, SaturatorConfig,
@@ -19,7 +20,7 @@ use crate::{
         SATURATOR_SMOOTHING as SMOOTHING, SECTION_INTEGRATORS as INTEGRATORS,
         SECTION_QUIET_FRAMES as QUIET_FRAMES, STEREO,
     },
-    dsp::{WorkingHistory, full_scale},
+    dsp::{from_unit_f64, full_scale, to_unit_f64},
 };
 
 struct EllipticLowPass {
@@ -98,7 +99,7 @@ struct WorkingSaturator<T: StatefulSample> {
 impl<S, T> FxSlot<S, Sample<T>> for TypedSlot<T, SaturatorConfig>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn parameters(&self) -> Vec<FxSlotParam> {
         FxSlot::<S>::parameters(&self.config)
@@ -133,7 +134,7 @@ where
 
 impl<T: StatefulSample> WorkingSaturator<T>
 where
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn avg(&mut self, input: [f64; 2]) -> [f64; 2] {
         let feed = 1.0 - self.decay;
@@ -172,7 +173,11 @@ where
             return Ok([T::ZERO; STEREO.get()]);
         }
         let (scale, limit) = (full_scale::<T>(), f64::from(INPUT_LIMIT));
-        let dry_clean = dry.map(|x| x.to_unit_f64(scale).unwrap_or(0.0).clamp(-limit, limit));
+        let dry_clean = dry.map(|x| {
+            to_unit_f64::<T>(x, scale)
+                .unwrap_or(0.0)
+                .clamp(-limit, limit)
+        });
         let (gain, pre_gain) = (f64::from(OS_GAIN), DRIVE_GAIN.powf(drive));
         let (mut in_pow, mut sh_pow) = (f64::from(POWER_FLOOR), f64::from(POWER_FLOOR));
         let mut wet = [0.0; STEREO.get()];
@@ -205,8 +210,8 @@ where
             }
         }
         Ok([
-            T::History::from_unit_f64(out[0], scale)?,
-            T::History::from_unit_f64(out[1], scale)?,
+            from_unit_f64::<T>(out[0], scale)?,
+            from_unit_f64::<T>(out[1], scale)?,
         ])
     }
     fn bypassed(&self) -> bool {
@@ -225,7 +230,7 @@ where
 impl<T> DeckEffect<Sample<T>> for WorkingSaturator<T>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters

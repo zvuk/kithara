@@ -1,22 +1,22 @@
 use kithara_bufpool::{ByteBuffer, HasPool, PoolError, PoolRegion};
-use kithara_dsp::filter::StatefulError;
-use kithara_signal::SampleError;
-use num_traits::ToPrimitive;
+use kithara_dsp::{StatefulSample, filter::StatefulError};
+use kithara_signal::{SampleDomain, SampleError};
+use num_traits::{FromPrimitive, ToPrimitive};
 
 use crate::consts::{self, HISTORY_FRACTION_BITS};
 
 /// Scale for level detectors. Integer histories contain 16 fractional bits.
-pub(crate) fn full_scale<T: kithara_dsp::StatefulSample>() -> f64 {
+pub(crate) fn full_scale<T: StatefulSample>() -> f64 {
     match T::DOMAIN {
-        kithara_signal::SampleDomain::Float => 1.0,
+        SampleDomain::Float => 1.0,
         _ => f64::from(f64::RADIX).powi(i32::from(T::BIT_DEPTH) - 1 + HISTORY_FRACTION_BITS),
     }
 }
 
 /// Integer recurrences can retain a sub-code residual after rounding.
-pub(crate) fn residual<T: kithara_dsp::StatefulSample>(level: f64, units: f64) -> f64 {
+pub(crate) fn residual<T: StatefulSample>(level: f64, units: f64) -> f64 {
     match T::DOMAIN {
-        kithara_signal::SampleDomain::Float => level,
+        SampleDomain::Float => level,
         _ => (full_scale::<T>() * level).max(units),
     }
 }
@@ -25,44 +25,50 @@ fn overflow() -> StatefulError {
     StatefulError::Sample(SampleError::ArithmeticOverflow)
 }
 
-/// Bridges unpacked working histories to unit-scaled `f64` nonlinear math.
-pub(crate) trait WorkingHistory: Copy + Send + 'static {
-    fn to_unit_f64(self, scale: f64) -> Option<f64>;
-    fn from_unit_f64(value: f64, scale: f64) -> Result<Self, StatefulError>;
-    fn sanitize_working(self) -> Self;
-}
-
-impl WorkingHistory for f64 {
-    fn to_unit_f64(self, _: f64) -> Option<f64> {
-        self.is_finite().then_some(self)
-    }
-    fn from_unit_f64(value: f64, _: f64) -> Result<Self, StatefulError> {
-        if !value.is_finite() {
-            return Err(overflow());
-        }
-        Ok(if value.is_subnormal() { 0.0 } else { value })
-    }
-    fn sanitize_working(self) -> Self {
-        if self.is_finite() { self } else { 0.0 }
+pub(crate) fn to_unit_f64<T: StatefulSample>(sample: T::History, scale: f64) -> Option<f64>
+where
+    T::History: ToPrimitive,
+{
+    let v = sample.to_f64()?;
+    match T::DOMAIN {
+        SampleDomain::Float => v.is_finite().then_some(v),
+        _ => Some(v / scale),
     }
 }
 
-impl WorkingHistory for i128 {
-    fn to_unit_f64(self, scale: f64) -> Option<f64> {
-        self.to_f64().map(|value| value / scale)
+pub(crate) fn from_unit_f64<T: StatefulSample>(
+    value: f64,
+    scale: f64,
+) -> Result<T::History, StatefulError>
+where
+    T::History: FromPrimitive,
+{
+    if !value.is_finite() {
+        return Err(overflow());
     }
-    fn from_unit_f64(value: f64, scale: f64) -> Result<Self, StatefulError> {
-        if !value.is_finite() {
-            return Err(overflow());
+    match T::DOMAIN {
+        SampleDomain::Float => {
+            let clean = if value.is_subnormal() { 0.0 } else { value };
+            T::History::from_f64(clean).ok_or_else(overflow)
         }
-        let raw = (value * scale).round().to_i128().ok_or_else(overflow)?;
-        if raw.unsigned_abs() > consts::WORKING_STATE_LIMIT {
-            return Err(overflow());
+        _ => {
+            let raw = (value * scale).round().to_i128().ok_or_else(overflow)?;
+            if raw.unsigned_abs() > consts::WORKING_STATE_LIMIT {
+                return Err(overflow());
+            }
+            T::History::from_i128(raw).ok_or_else(overflow)
         }
-        Ok(raw)
     }
-    fn sanitize_working(self) -> Self {
-        self
+}
+
+pub(crate) fn sanitize_working<T: StatefulSample>(sample: T::History) -> T::History
+where
+    T::History: ToPrimitive,
+{
+    if sample.to_f64().is_some_and(f64::is_finite) {
+        sample
+    } else {
+        T::ZERO
     }
 }
 

@@ -12,7 +12,7 @@ use kithara_test_utils::{
 use num_traits::ToPrimitive;
 use serde_json::{Value, json};
 
-pub(super) const BENCH_RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("bench rate");
+pub(crate) const BENCH_RATE: NonZeroU32 = NonZeroU32::new(48_000).expect("bench rate");
 const IMPULSE_I128: i128 = 1_i128 << 78;
 
 fn sw<C>(c: C) -> Switch<C> {
@@ -22,7 +22,7 @@ fn typed_sw<T, C>(c: C) -> Switch<TypedSlot<T, C>> {
     Switch::new(TypedSlot::new(c))
 }
 
-pub(super) fn observe(identity: &str, observation: &Value) {
+pub(crate) fn observe(identity: &str, observation: &Value) {
     let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
         return;
     };
@@ -86,7 +86,7 @@ where
     json!({"bypass_ns": nanos[0], "active_ns": nanos[1], "max_abs_error": peak})
 }
 
-pub(super) fn switch_observation<C>(config: C, len: usize, tolerance: f64) -> Value
+pub(crate) fn switch_observation<C>(config: C, len: usize, tolerance: f64) -> Value
 where
     C: Copy + FxSlot<TestPools>,
     TypedSlot<f64, C>: FxSlot<TestPools, Sample<f64>>,
@@ -140,7 +140,7 @@ fn pair<W: EffectFormat, S: FxSlot<TestPools, W>>(
     }
 }
 
-pub(super) fn bench_switch_all<C>(c: &mut Criterion, group_name: &str, frames: usize, config: C)
+pub(crate) fn bench_switch_all<C>(c: &mut Criterion, group_name: &str, frames: usize, config: C)
 where
     C: Copy + FxSlot<TestPools>,
     TypedSlot<f64, C>: FxSlot<TestPools, Sample<f64>>,

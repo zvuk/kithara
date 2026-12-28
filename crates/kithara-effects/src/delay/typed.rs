@@ -134,9 +134,7 @@ where
         }
         self.ring.write(write);
         let floor = self.floor.max(self.filters[0].floor);
-        let loud = dry
-            .iter()
-            .any(|x| x.to_f64().is_none_or(|x| x.to_bits() != 0))
+        let loud = dry.iter().any(|x| x.to_f64().is_none_or(|v| v != 0.0))
             || write
                 .iter()
                 .any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
@@ -146,7 +144,7 @@ where
             self.quiet.saturating_add(1)
         };
         self.advance(1);
-        if self.quiet >= self.window && self.cross.is_none() {
+        if self.quiet != usize::MAX && self.quiet >= self.window && self.cross.is_none() {
             let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
             let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
             if !self.filters.iter().any(|f| f.has_energy(above)) {

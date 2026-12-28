@@ -24,7 +24,7 @@ use crate::{
         STEREO,
     },
     deck_effect::stereo_frame_count,
-    dsp::{Ring, WorkingHistory, full_scale},
+    dsp::{Ring, full_scale, sanitize_working, to_unit_f64},
 };
 
 #[derive(Debug)]
@@ -98,9 +98,7 @@ impl MaxWindow {
 pub struct TypedLimiter<T: StatefulSample> {
     config: LimiterConfig,
     taps: [[f64; TAPS]; PHASES - 1],
-    history: [[f64; HALF + 1]; CH],
-    shared_peak: [f64; CH],
-    shared_valid: bool,
+    history: [[f64; TAPS]; CH],
     envelope: f64,
     release: f64,
     channels: usize,
@@ -129,7 +127,7 @@ impl<T: StatefulSample> fmt::Debug for TypedLimiter<T> {
 
 impl<T: StatefulSample> TypedLimiter<T>
 where
-    T::History: WorkingHistory + Send + ToBytes + FromBytes<Bytes: Default>,
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
 {
     /// Builds a limiter for `channels` at `sample_rate` with storage for `max_rate`.
     /// # Errors
@@ -166,9 +164,7 @@ where
         Ok(Self {
             config,
             taps: detector_taps(),
-            history: [[0.0; HALF + 1]; CH],
-            shared_peak: [0.0; CH],
-            shared_valid: false,
+            history: [[0.0; TAPS]; CH],
             envelope: 1.0,
             release: release_coeff(config, sample_rate),
             channels: channels.get(),
@@ -180,7 +176,7 @@ where
             bypass: SmoothedParam64::new(0.0, 1.0, LIMITER_TRANSITION, sample_rate),
             lowest: 1.0,
             restarted: false,
-            quiet: latency + HALF + 1,
+            quiet: latency + TAPS,
             parameters: [parameter_domains()],
             sample: PhantomData,
         })
@@ -213,7 +209,6 @@ where
         let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         let scale = full_scale::<T>();
         let mut controls = controls.into_iter().peekable();
-        self.shared_valid = false;
         for frame in 0..frames {
             while let Some(c) = controls.next_if(|c| c.from <= frame) {
                 self.set_ceiling(c.ceiling);
@@ -246,12 +241,8 @@ where
     }
     /// Clears detector, delay, window and envelope, then snaps controls.
     pub fn reset(&mut self) {
-        (
-            self.envelope,
-            self.history,
-            self.shared_peak,
-            self.shared_valid,
-        ) = (1.0, [[0.0; HALF + 1]; CH], [0.0; CH], false);
+        self.envelope = 1.0;
+        self.history = [[0.0; TAPS]; CH];
         if let Some(delay) = &mut self.delay {
             delay.reset();
         }
@@ -259,7 +250,7 @@ where
         self.glide.finish();
         self.bypass.reset_to_target();
         self.end_interval_if_off();
-        self.quiet = self.latency + HALF + 1;
+        self.quiet = self.latency + TAPS;
     }
     /// Frames the output trails the input at the current rate.
     #[must_use]
@@ -272,7 +263,7 @@ where
         self.envelope == 1.0
             && self.glide.settled_f64().is_some()
             && self.bypass.has_settled()
-            && self.quiet >= self.latency + HALF + 1
+            && self.quiet >= self.latency + TAPS
     }
     fn end_interval_if_off(&mut self) {
         if self.bypass.has_settled() && self.bypass.current_value() == 1.0 {
@@ -283,18 +274,14 @@ where
         let count = channels.len().min(self.channels);
         let (mut inputs, mut peak) = ([T::ZERO; CH], 0.0_f64);
         for (i, ch) in channels.iter_mut().enumerate().take(count) {
-            let x = ch[frame].sanitize_working();
+            let x = sanitize_working::<T>(ch[frame]);
             ch[frame] = x;
             inputs[i] = x;
-            peak = peak
-                .max(unit(x, scale).abs())
-                .max(self.advance_detector(ch, i, frame, scale));
-        }
-        for (i, &x) in inputs.iter().enumerate().take(count) {
+            let u = to_unit_f64::<T>(x, scale).unwrap_or(0.0);
             self.history[i].copy_within(1.., 0);
-            self.history[i][HALF] = unit(x, scale);
+            self.history[i][TAPS - 1] = u;
+            peak = peak.max(u.abs()).max(self.isp(i));
         }
-        self.shared_valid = true;
         let window_peak = self.window.push(peak);
         if self.latency > 0
             && let Some(delay) = &mut self.delay
@@ -345,38 +332,13 @@ where
             (1.0 - self.envelope).mul_add(share, self.envelope)
         }
     }
-    fn advance_detector(
-        &mut self,
-        block: &[T::History],
-        ch: usize,
-        frame: usize,
-        scale: f64,
-    ) -> f64 {
-        let ahead = self.isp(block, ch, frame, 0, scale);
-        let behind = if self.shared_valid {
-            self.shared_peak[ch]
-        } else {
-            self.isp(block, ch, frame, 1, scale)
-        };
-        self.shared_peak[ch] = ahead;
-        ahead.max(behind)
-    }
-    fn isp(&self, block: &[T::History], ch: usize, frame: usize, shift: usize, scale: f64) -> f64 {
+    fn isp(&self, ch: usize) -> f64 {
         let history = &self.history[ch];
         self.taps.iter().fold(0.0, |peak, branch| {
-            let sum = branch.iter().enumerate().fold(0.0, |s, (tap, coeff)| {
-                let sample = if tap < HALF + shift {
-                    history.get(tap + 1 - shift).copied().unwrap_or(0.0)
-                } else {
-                    let idx = frame.saturating_add(tap - HALF - shift);
-                    block
-                        .get(idx)
-                        .or_else(|| block.last())
-                        .copied()
-                        .map_or(0.0, |v| unit(v, scale))
-                };
-                coeff.mul_add(sample, s)
-            });
+            let sum = branch
+                .iter()
+                .zip(history)
+                .fold(0.0, |s, (&coeff, &sample)| coeff.mul_add(sample, s));
             peak.max(sum.abs())
         })
     }
@@ -385,7 +347,7 @@ where
 impl<T> DeckEffect<Sample<T>> for TypedLimiter<T>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + Send + ToBytes + FromBytes<Bytes: Default>,
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
@@ -425,7 +387,7 @@ where
 impl<S: HasPool<u8>, T> FxSlot<S, Sample<T>> for TypedSlot<T, LimiterConfig>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + Send + ToBytes + FromBytes<Bytes: Default>,
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
 {
     fn parameters(&self) -> Vec<FxSlotParam> {
         FxSlotParam::from_domains(
@@ -467,11 +429,4 @@ fn detector_taps() -> [[f64; TAPS]; PHASES - 1] {
             arg.sin() / arg * (0.5 * (1.0 + (arg / half).cos()))
         })
     })
-}
-
-fn unit<H: WorkingHistory>(sample: H, scale: f64) -> f64 {
-    sample
-        .to_unit_f64(scale)
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
 }

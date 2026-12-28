@@ -8,7 +8,7 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{StatefulSample, filter::StatefulError, spectrum::FftLen};
 use kithara_signal::Sample;
-use num_traits::ToPrimitive;
+use num_traits::{FromPrimitive, ToPrimitive};
 
 use super::{
     Longest, SpectralDelayConfig, SpectralDelayError, Tilt,
@@ -20,7 +20,7 @@ use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
     consts::{SPECTRAL_MAX_ODD_RADIX as MAX_ODD, SPECTRAL_SYNTHESIS_SCALE as SYN_SCALE, STEREO},
     delay::Feedback,
-    dsp::{F64Buf, WorkingHistory, full_scale},
+    dsp::{F64Buf, from_unit_f64, full_scale, sanitize_working, to_unit_f64},
 };
 
 fn unit(n: usize) -> f64 {
@@ -116,8 +116,8 @@ impl RealFft64 {
             for i in 0..self.pow2 {
                 let j = brev(i, bits);
                 if j > i {
-                    let p = cg(&self.z, i);
-                    cs(&mut self.z, i, cg(&self.z, j));
+                    let (p, q) = (cg(&self.z, i), cg(&self.z, j));
+                    cs(&mut self.z, i, q);
                     cs(&mut self.z, j, p);
                 }
             }
@@ -304,7 +304,7 @@ impl Channel64 {
     }
 }
 
-/// Stereo spectral delay running STFT in `f64` after [`WorkingHistory`] conversion.
+/// Stereo spectral delay running STFT in `f64` on unpacked working histories.
 struct WorkingSpectralDelay<T: StatefulSample> {
     work: SharedWork,
     channels: [Channel64; 2],
@@ -325,7 +325,7 @@ struct WorkingSpectralDelay<T: StatefulSample> {
 impl<S: HasPool<u8>, T> FxSlot<S, Sample<T>> for TypedSlot<T, SpectralDelayConfig>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn parameters(&self) -> Vec<FxSlotParam> {
         let d = parameter_domains(self.config.max_delay()).expect("invariant: valid domains");
@@ -353,7 +353,7 @@ where
 
 impl<T: StatefulSample> WorkingSpectralDelay<T>
 where
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn try_new<S: HasPool<u8>>(
         rate: NonZeroU32,
@@ -480,12 +480,13 @@ where
         }
         let fb = f64::from(f32::from(self.feedback));
         let (scale, hops) = (full_scale::<T>(), self.hops.get());
-        let to_unit = |s: T::History| s.sanitize_working().to_unit_f64(scale).unwrap_or(0.0);
+        let to_unit =
+            |s: T::History| to_unit_f64::<T>(sanitize_working::<T>(s), scale).unwrap_or(0.0);
         let wl = self.channels[0].tick(&mut self.work, hops, to_unit(dl), fb);
         let wr = self.channels[1].tick(&mut self.work, hops, to_unit(dr), fb);
         let out = [
-            T::History::from_unit_f64(wl, scale)?,
-            T::History::from_unit_f64(wr, scale)?,
+            from_unit_f64::<T>(wl, scale)?,
+            from_unit_f64::<T>(wr, scale)?,
         ];
         self.tail_age = if silent {
             self.tail_age.saturating_add(1)
@@ -502,7 +503,7 @@ where
 impl<T> DeckEffect<Sample<T>> for WorkingSpectralDelay<T>
 where
     T: StatefulSample,
-    T::History: WorkingHistory + PartialEq,
+    T::History: Send + PartialEq + ToPrimitive + FromPrimitive,
 {
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
