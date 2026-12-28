@@ -34,7 +34,7 @@ use crate::{
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::SizeSpec,
+    size::{Dim, SizeSpec},
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -61,13 +61,18 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         transform: Transform,
     ) -> Self::Output {
         apply_box(
+            self.ctx.ui.resolve(path),
             render_control(
                 path,
                 spec,
                 read,
                 self.ctx,
                 self.skin,
-                Placed { owner, transform },
+                Placed {
+                    owner,
+                    transform,
+                    stretch: size.is_some_and(|size| !matches!(size.w, Dim::Shrink)),
+                },
             ),
             size.map(|size| declared_box(spec, Some(size), self.skin)),
         )

@@ -1,5 +1,7 @@
 use crate::{
     draw::{DrawListBuilder, Pt, Rect, Transform},
+    module::TextAlign,
+    mount::label::text::host::text_x,
     render::Skin,
     shaping::TextContext,
     skin::TextRoleSkin,
@@ -40,7 +42,13 @@ impl<'data, 'skin> Text<'data, 'skin> {
         (width + self.padding_x * 2.0, height)
     }
 
-    pub(crate) fn paint(&self, list: &mut DrawListBuilder, text: &mut TextContext, bounds: Rect) {
+    pub(crate) fn paint(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        bounds: Rect,
+        align: TextAlign,
+    ) {
         if self.content.is_empty() {
             return;
         }
@@ -51,7 +59,7 @@ impl<'data, 'skin> Text<'data, 'skin> {
             &run,
             &content,
             Transform::translate(Pt {
-                x: bounds.x + self.padding_x,
+                x: text_x(align, bounds, run.width(), self.padding_x),
                 y: bounds.y + (bounds.h - run.height()) / 2.0,
             }),
             self.skin.rgba(self.role.color),
@@ -123,6 +131,7 @@ mod tests {
                 x: 4.0,
                 y: 8.0,
             },
+            TextAlign::Start,
         );
 
         assert!(list.finish().commands().is_empty());
@@ -146,7 +155,12 @@ mod tests {
             x: 4.0,
             y: 8.0,
         };
-        Text::new("TEXT", skin.text.body, 6.0, &skin).paint(&mut list, &mut text, bounds);
+        Text::new("TEXT", skin.text.body, 6.0, &skin).paint(
+            &mut list,
+            &mut text,
+            bounds,
+            TextAlign::Start,
+        );
         let list = list.finish();
 
         let [DrawCmd::Text { run, transform, .. }] = list.commands() else {

@@ -135,6 +135,13 @@ impl Node {
         }
     }
 
+    pub(crate) fn accessible_value(&self) -> Option<&str> {
+        match &self.layout {
+            NodeLayout::Leaf(Leaf::Control(control)) => control.accessible_value(),
+            _ => None,
+        }
+    }
+
     fn bubbles_press(&self) -> bool {
         self.engine.as_ref().is_some_and(|e| e.bubbles_press())
     }
@@ -706,6 +713,9 @@ impl Widget for Node {
                 node.set_toggled(Toggled::from(pressed));
             }
         }
+        if let Some(value) = self.accessible_value() {
+            node.set_value(value);
+        }
         if let Some(hint) = &self.hint {
             if node.role() == Role::Slider && node.label().is_none() {
                 node.set_label(hint.as_str());
@@ -718,7 +728,11 @@ impl Widget for Node {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
+        if self.accessible_value().is_some() {
+            Role::ComboBox
+        } else {
+            Role::GenericContainer
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -980,6 +994,14 @@ fn own_box(size: MasonrySize) -> Rect {
         w: size.width.as_(),
         h: size.height.as_(),
     }
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn mounted_text(node: &Node) -> &str {
+    let NodeLayout::Leaf(Leaf::Text { content, .. }) = &node.layout else {
+        panic!("expected a mounted text leaf")
+    };
+    content
 }
 
 #[cfg(test)]

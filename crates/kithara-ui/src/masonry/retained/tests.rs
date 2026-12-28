@@ -31,7 +31,10 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     CustomWidget, MasonryHost, MasonryNode, MasonryRoot, MasonryState, Repaint, Size2, SizeLimits,
-    TextMeasurer, built::RootParts, leaf::DragProgram,
+    TextMeasurer,
+    built::RootParts,
+    leaf::DragProgram,
+    node::{Node, mounted_text},
 };
 use crate::{
     atoms::bar::context::Context,
@@ -5308,4 +5311,162 @@ fn scroll_pan_is_cancelled_on_window_focus_loss() {
         root.scroll_position("demo/strip").map(|p| p.offset),
         Some(0.0)
     );
+}
+
+struct SettingsRows {
+    list: &'static str,
+    path: &'static str,
+    pending: bool,
+    refusal: &'static str,
+}
+
+impl Reads for SettingsRows {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        match endpoint.split('@').next()? {
+            "settings.text.sample.list" => Some(ReadValue::Text(self.list)),
+            "settings.text.sample.path" | "settings.value.sample.path" => {
+                Some(ReadValue::Text(self.path))
+            }
+            "settings.restart_pending_hidden" => Some(ReadValue::Bool(!self.pending)),
+            "settings.refusal" => Some(ReadValue::Text(self.refusal)),
+            _ => None,
+        }
+    }
+}
+
+fn settings_rows_ui() -> CompiledUi {
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (
+            EndpointCategory::Telemetry,
+            "settings.text.sample.list",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Telemetry,
+            "settings.text.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Command,
+            "settings.set.sample.list",
+            ValueKind::Index,
+        ),
+        (
+            EndpointCategory::Command,
+            "settings.set.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Model,
+            "settings.value.sample.path",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Model,
+            "settings.restart_pending_hidden",
+            ValueKind::Bool,
+        ),
+        (EndpointCategory::Model, "settings.refusal", ValueKind::Text),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind).with_scope("key"));
+    }
+    let mut resolver = builtin::resolver();
+    resolver.insert("rows.klayout.ron", r#"(schema: "kithara.layout", version: 1, id: "rows",
+        root: Module(instance: "rows", source: "modules/rows.kmodule.ron", size: (w: Fill, h: Fill)))"#);
+    resolver.insert(
+        "modules/rows.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "rows", chrome: Plain,
+        root: Column(size: (w: Fill, h: Fill), children: [
+            Include(id: "list", source: "settings/list.kmodule.ron", with: {
+                "key": "sample.list", "label": "List", "options": "[\"A\", \"B\"]" }),
+            Include(id: "path", source: "settings/path.kmodule.ron", with: {
+                "key": "sample.path", "label": "Path" }),
+        ]))"#,
+    );
+    compile(
+        "rows.klayout.ron",
+        &resolver,
+        &registry,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+    .expect("settings rows compile")
+}
+
+#[kithara::test(timeout(Long))]
+fn settings_list_and_path_keep_mounted_text_and_geometry_in_sync() {
+    let clear = SettingsRows {
+        list: "A",
+        path: "/a",
+        pending: false,
+        refusal: "",
+    };
+    let pending = SettingsRows {
+        list: "A long list item that exceeds the available value column",
+        path: "/Music/Live recordings/Long session name that exceeds the available value column/Take 001.wav",
+        pending: true,
+        refusal: "",
+    };
+    let denied = SettingsRows {
+        refusal: "DENIED",
+        ..clear
+    };
+    let refused = SettingsRows {
+        pending: false,
+        refusal: "VALUE REFUSED BECAUSE THE DESTINATION IS NOT AVAILABLE",
+        ..pending
+    };
+    let ui = settings_rows_ui();
+    let state = MasonryState::default();
+    let output = document::render(
+        &ui.root,
+        ctx(&ui, &clear),
+        MasonryHost::new(ctx(&ui, &clear), builtin::skin()).with_state(state.clone()),
+    );
+    let mut root = masonry_root(output, 720, 120);
+    let mut baseline = BTreeMap::new();
+    for reads in [&clear, &pending, &clear, &denied, &refused] {
+        root.refresh(ctx(&ui, reads));
+        root.redraw().expect("settings frame renders");
+        for (row, value) in [("list", reads.list), ("path", reads.path)] {
+            for slot in ["label", "value", "reason", "notice-text", "control", "icon"] {
+                if slot == "icon" && row == "list" {
+                    continue;
+                }
+                let path = format!("rows/{row}/{slot}");
+                let id = state
+                    .widget_id(&path)
+                    .unwrap_or_else(|| panic!("missing {path}"));
+                let widget = root
+                    .root()
+                    .get_widget(id)
+                    .expect("mounted row widget")
+                    .downcast::<Node>()
+                    .expect("retained node");
+                let bounds = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().size().to_rect());
+                assert!(bounds.width() > 0.0 && bounds.height() > 0.0, "{path}");
+                assert_eq!(
+                    *baseline.entry(path.clone()).or_insert(bounds),
+                    bounds,
+                    "{path}"
+                );
+                match slot {
+                    "value" => assert_eq!(mounted_text(widget.inner()), value, "{path}"),
+                    "reason" => assert_eq!(mounted_text(widget.inner()), reads.refusal, "{path}"),
+                    "notice-text" => assert_eq!(
+                        widget.inner().ink().expect("notice ink").a > 0.0,
+                        reads.pending,
+                        "{path}"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
 }

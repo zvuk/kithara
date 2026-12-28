@@ -411,10 +411,11 @@ where
             let role = skin
                 .text_role(style, base_color, spec.active_color, active)
                 .faced(spec.font, spec.weight, spec.elide);
-            TextFace {
-                role,
-                color: skin.rgba(role.color),
+            let mut color = skin.rgba(role.color);
+            if active && spec.hide_when_active {
+                color.a = 0.0;
             }
+            TextFace { color, role }
         };
         let idle = face(false);
         let lit = spec.active.map(|flag| (flag, face(true)));
@@ -450,7 +451,7 @@ where
                 spec.active,
                 skin,
                 ColorTarget::Text {
-                    active_uses_base: spec.active_color.is_none(),
+                    active_uses_base: spec.active_color.is_none() && !spec.hide_when_active,
                 },
             );
         } else if let Some((flag, _)) = lit {

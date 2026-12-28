@@ -186,6 +186,7 @@ pub enum ControlSpec {
         label: Option<InternId>,
         color: Option<ColorSpec>,
         active_color: Option<ColorRole>,
+        hide_when_active: bool,
         active: Option<Binding>,
         align: TextAlign,
         font: Option<FontFamily>,
