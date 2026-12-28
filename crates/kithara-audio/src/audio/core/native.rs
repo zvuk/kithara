@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion, VecKey};
 use kithara_decode::{
-    Admission, DecoderChunkOutcome as Output, DecoderInput, DecoderSeekOutcome as Seek,
+    Admission, DecoderChunkOutcome as Output, DecoderInput, DecoderSeekOutcome as Seek, ErrorClass,
     GaplessMode::MediaOnly, TypedStream,
 };
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
@@ -96,9 +96,8 @@ where
             control.clone(),
         )
         .inspect_err(|error| {
-            let failure = if matches!(error, DecodeError::Interrupted)
+            let failure = if matches!(error.classify(), ErrorClass::Interrupted)
                 || self.cancel.is_cancelled()
-                || control.is_cancelled()
             {
                 TrackFailureKind::SourceCancelled
             } else {

@@ -346,7 +346,7 @@ mod packets {
     #[kithara::hang_watchdog]
     fn reader_control_cancellation_retires_unread_tail_across_generations() {
         let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
-        for switched in [false, true] {
+        for mode in [0u8, 1, 2] {
             let scope = CancelScope::new(None);
             let (abr, _state) = seek_abr(scope.token());
             let mut control1 = None;
@@ -363,43 +363,51 @@ mod packets {
             .unwrap();
             let control1 = control1.unwrap();
             let mut out = fill::<f32>(2);
-            if switched {
-                let mut control2 = None;
-                reader
-                    .switch_variant(
-                        |c| {
-                            control2 = Some(c);
-                            wave(32, 2, &data)
-                        },
-                        pools(),
-                        1,
-                        Duration::ZERO,
-                    )
-                    .unwrap();
-                let control2 = control2.unwrap();
-                while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
-                    hang_tick!();
-                    yield_runnable();
+            match mode {
+                0 => {
+                    reader.seek(Duration::ZERO).unwrap();
+                    assert!(abr.is_locked());
+                    while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
+                        hang_tick!();
+                        yield_runnable();
+                    }
+                    assert!(reader.decoded_frontier() > reader.position());
+                    control1.cancel();
                 }
-                assert!(reader.decoded_frontier() > reader.position());
-                control1.cancel();
-                assert!(reader.decoded_frontier() > reader.position());
-                control2.cancel();
-            } else {
-                reader.seek(Duration::ZERO).unwrap();
-                assert!(abr.is_locked());
-                while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
-                    hang_tick!();
-                    yield_runnable();
+                1 => {
+                    let mut control2 = None;
+                    reader
+                        .switch_variant(
+                            |c| {
+                                control2 = Some(c);
+                                wave(32, 2, &data)
+                            },
+                            pools(),
+                            1,
+                            Duration::ZERO,
+                        )
+                        .unwrap();
+                    let control2 = control2.unwrap();
+                    while matches!(reader.read(&mut out).unwrap(), ReadOutcome::Pending { .. }) {
+                        hang_tick!();
+                        yield_runnable();
+                    }
+                    assert!(reader.decoded_frontier() > reader.position());
+                    control1.cancel();
+                    assert!(reader.decoded_frontier() > reader.position());
+                    control2.cancel();
                 }
-                assert!(reader.decoded_frontier() > reader.position());
-                control1.cancel();
+                _ => {
+                    reader.seek(Duration::ZERO).unwrap();
+                    assert!(abr.is_locked());
+                    control1.cancel();
+                }
             }
             assert_eq!(reader.decoded_frontier(), reader.position());
             assert!(!scope.token().is_cancelled());
             assert!(reader.next_chunk().is_err());
-            assert!(reader.read(&mut out).is_err());
             assert!(!abr.is_locked());
+            assert!(reader.read(&mut out).is_err());
             assert!(matches!(
                 crate::AudioSource::step_track(&mut reader),
                 TrackStep::Failed(TrackFailureKind::SourceCancelled)
@@ -508,6 +516,23 @@ mod packets {
                 assert!(reader.read(&mut out).is_err());
                 assert!(reader.next_chunk().is_err());
                 assert_eq!(reader.position(), position);
+                assert!(matches!(
+                    crate::AudioSource::step_track(&mut reader),
+                    TrackStep::Failed(TrackFailureKind::Decode {
+                        kind: crate::DecodeErrorKind::InvalidData
+                    })
+                ));
+                assert!(matches!(
+                    reader.switch_variant(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO),
+                    Err(crate::AudioReadError::Stream {
+                        source: crate::FailureSource::ProducerAfterSeek {
+                            failure: TrackFailureKind::Decode {
+                                kind: crate::DecodeErrorKind::InvalidData
+                            }
+                        },
+                        ..
+                    })
+                ));
                 continue;
             }
             switch.unwrap();
