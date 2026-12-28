@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 use crate::{
-    Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer,
+    Decoder, Error, Limits, LoadError, PackLoader, PackPin, ReadyPack, Writer,
     loader::{Completion, Waiter},
     transfer::Stage,
 };
@@ -516,6 +516,15 @@ async fn directories_cannot_supply_a_local_snapshot() {
     ));
 }
 
+fn assert_entry_bytes(pack: &ReadyPack<TestPools>, expected: &[u8]) {
+    let mut buf = vec![0; expected.len()];
+    pack.entry("asset")
+        .expect("entry")
+        .read_at(0, &mut buf)
+        .expect("bytes");
+    assert_eq!(buf.as_slice(), expected);
+}
+
 #[kithara::test(tokio, flash(false), timeout(Long))]
 async fn http_cold_warm_concurrent_and_independent_versions() {
     let (v1_bytes, v1_pin) = archive(b"ver1");
@@ -531,13 +540,12 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         let release = release.clone();
         move || {
             let current_call = calls.fetch_add(1, Ordering::SeqCst);
-            let current_phase = phase.load(Ordering::SeqCst);
-            let release = release.clone();
-            let body = if current_phase == 0 {
+            let body = if phase.load(Ordering::SeqCst) == 0 {
                 v1_bytes.clone()
             } else {
                 v2_bytes.clone()
             };
+            let release = release.clone();
             if current_call == 0 {
                 started.notify_one();
             }
@@ -577,19 +585,8 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let first_path = first_pack.reader.path().expect("disk path").to_owned();
     assert_eq!(second_pack.reader.path(), Some(first_path.as_path()));
-    let mut buf = [0; 4];
-    first_pack
-        .entry("asset")
-        .expect("v1 entry")
-        .read_at(0, &mut buf)
-        .expect("v1 bytes");
-    assert_eq!(&buf, b"ver1");
-    second_pack
-        .entry("asset")
-        .expect("joined entry")
-        .read_at(0, &mut buf)
-        .expect("joined bytes");
-    assert_eq!(&buf, b"ver1");
+    assert_entry_bytes(&first_pack, b"ver1");
+    assert_entry_bytes(&second_pack, b"ver1");
     let warm = first_loader
         .remote(
             &downloader,
@@ -602,11 +599,7 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         .await
         .expect("warm open");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    warm.entry("asset")
-        .expect("warm entry")
-        .read_at(0, &mut buf)
-        .expect("warm bytes");
-    assert_eq!(&buf, b"ver1");
+    assert_entry_bytes(&warm, b"ver1");
     drop(warm);
     drop(second_pack);
     first_loader.store.checkpoint().expect("checkpoint");
@@ -623,12 +616,7 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         .await
         .expect("reopened v1");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    reopened_v1
-        .entry("asset")
-        .expect("reopened v1 entry")
-        .read_at(0, &mut buf)
-        .expect("reopened v1 bytes");
-    assert_eq!(&buf, b"ver1");
+    assert_entry_bytes(&reopened_v1, b"ver1");
     phase.store(1, Ordering::SeqCst);
     let v2 = reopened
         .remote(
@@ -642,18 +630,9 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         .await
         .expect("v2 open");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    v2.entry("asset")
-        .expect("v2 entry")
-        .read_at(0, &mut buf)
-        .expect("v2 bytes");
-    assert_eq!(&buf, b"ver2");
-    first_pack
-        .entry("asset")
-        .expect("retained v1 entry")
-        .read_at(0, &mut buf)
-        .expect("retained v1 bytes");
-    assert_eq!(&buf, b"ver1");
-    reopened
+    assert_entry_bytes(&v2, b"ver2");
+    assert_entry_bytes(&first_pack, b"ver1");
+    let cached_v1 = reopened
         .remote(
             &downloader,
             server.url("/pack?sig=still-v1"),
@@ -663,14 +642,10 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
             cancel_token(),
         )
         .await
-        .expect("v1 stays cached")
-        .entry("asset")
-        .expect("cached v1 entry")
-        .read_at(0, &mut buf)
-        .expect("cached v1 bytes");
-    assert_eq!(&buf, b"ver1");
+        .expect("v1 stays cached");
+    assert_entry_bytes(&cached_v1, b"ver1");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    reopened
+    let tenant_v2 = reopened
         .remote(
             &downloader,
             server.url("/pack?sig=tenant"),
@@ -680,12 +655,8 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
             cancel_token(),
         )
         .await
-        .expect("distinct security namespace")
-        .entry("asset")
-        .expect("tenant v2 entry")
-        .read_at(0, &mut buf)
-        .expect("tenant v2 bytes");
-    assert_eq!(&buf, b"ver2");
+        .expect("distinct security namespace");
+    assert_entry_bytes(&tenant_v2, b"ver2");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
@@ -713,7 +684,7 @@ impl HttpTransport for DeclaredTooLargeTransport {
 }
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
-async fn rejects_missing_and_wrong_content_lengths_without_publishing() {
+async fn chunked_responses_enforce_exact_pin_without_publishing() {
     let (bytes, pin) = archive(b"chunked-body");
     let downloader = downloader();
     let loader = loader(StorageBackend::Memory);
@@ -749,13 +720,7 @@ async fn rejects_missing_and_wrong_content_lengths_without_publishing() {
         )
         .await
         .expect("chunked valid pack");
-    let mut valid_buf = [0; 12];
-    valid_ready
-        .entry("asset")
-        .expect("chunked entry")
-        .read_at(0, &mut valid_buf)
-        .expect("chunked bytes");
-    assert_eq!(&valid_buf, b"chunked-body");
+    assert_entry_bytes(&valid_ready, b"chunked-body");
     assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
     let truncated = bytes.slice(..bytes.len() - 1);
     let oversized = Bytes::from([bytes.as_ref(), &[1; 512]].concat());
@@ -790,7 +755,14 @@ async fn rejects_missing_and_wrong_content_lengths_without_publishing() {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(loader.store.final_len(&key), None);
     }
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn declared_oversized_content_length_rejects_before_body_and_without_publishing() {
+    let (_, pin) = archive(b"chunked-body");
     let declared_len = pin.byte_length + 512;
+    let downloader = downloader();
+    let loader = loader(StorageBackend::Memory);
     let declared_calls = Arc::new(AtomicUsize::new(0));
     let declared_server = TestHttpServer::new(Router::new().route(
         "/pack",
@@ -853,7 +825,7 @@ async fn rejects_missing_and_wrong_content_lengths_without_publishing() {
             .runtime(Handle::current())
             .build(),
     );
-    let transport_url = valid_server.url("/declared-too-large");
+    let transport_url = declared_server.url("/declared-too-large");
     let transport_key = loader
         .key(
             &AssetSource::Remote {

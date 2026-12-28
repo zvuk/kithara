@@ -1,12 +1,12 @@
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::atomic::AtomicU64;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs::OpenOptions,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
+use std::{marker::PhantomData, sync::atomic::AtomicU64};
 
 use futures::{
     FutureExt,
@@ -85,10 +85,10 @@ pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
     pools: PoolRegion<S>,
 }
 
-enum Source {
-    Remote(Downloader, Url),
+enum Source<S: HasPool<u8> + Send + Sync + 'static> {
+    Remote(Downloader, Url, PhantomData<fn() -> S>),
     #[cfg(not(target_arch = "wasm32"))]
-    Local(PathBuf),
+    Local(PathBuf, PoolRegion<S>),
 }
 
 /// Keep the transfer alive until concurrent callers finish attachment.
@@ -132,7 +132,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     async fn attach(
         &self,
         key: &ResourceKey,
-        source: Source,
+        source: Source<S>,
         pin: PackPin,
         decoder: Decoder,
         cancel: &CancelToken,
@@ -170,9 +170,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         let (reader, lease, writer) = attachment.into();
         let transfer = if let Some(writer) = writer {
-            let loader = Self::new(self.store.clone(), self.pools.clone());
             let transfer = async move {
-                let result = loader.transfer(source, pin, decoder, &writer).await;
+                let result = Self::transfer(source, pin, decoder, &writer).await;
                 drop(writer);
                 drop(lease);
                 result
@@ -245,14 +244,20 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         cancel: CancelToken,
     ) -> Result<ReadyPack<S>, LoadError> {
         let identity = AssetSource::Local { path: path.into() };
-        self.open(identity, Source::Local(path.into()), pin, limits, cancel)
-            .await
+        self.open(
+            identity,
+            Source::Local(path.into(), self.pools.clone()),
+            pin,
+            limits,
+            cancel,
+        )
+        .await
     }
 
     async fn open(
         &self,
         identity: AssetSource,
-        source: Source,
+        source: Source<S>,
         pin: PackPin,
         limits: Limits,
         cancel: CancelToken,
@@ -340,7 +345,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         self.open(
             identity,
-            Source::Remote(downloader.clone(), url),
+            Source::Remote(downloader.clone(), url, PhantomData),
             pin,
             limits,
             cancel,
@@ -387,8 +392,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     }
 
     async fn transfer(
-        &self,
-        source: Source,
+        source: Source<S>,
         pin: PackPin,
         decoder: Decoder,
         writer: &WriterHandle<S>,
@@ -397,36 +401,33 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let stage = Stage::new(decoder, Some(writer.epoch()));
         let cancel = writer.writer_cancel();
         let verified = match source {
-            Source::Remote(downloader, url) => stage.fetch(&downloader, url, pin, cancel).await,
+            Source::Remote(downloader, url, _) => stage.fetch(&downloader, url, pin, cancel).await,
             #[cfg(not(target_arch = "wasm32"))]
-            Source::Local(path) => {
-                let pools = self.pools.clone();
-                spawn_sync(move || {
-                    if !path.metadata().map_err(StorageError::from)?.is_file() {
-                        return Err(Error::Invalid("source must be a regular file").into());
-                    }
-                    let mut options = OpenOptions::new();
-                    options.read(true);
-                    #[cfg(unix)]
-                    options.custom_flags(libc::O_NONBLOCK);
-                    let mut file = options.open(path).map_err(StorageError::from)?;
-                    let metadata = file.metadata().map_err(StorageError::from)?;
-                    if !metadata.is_file() || metadata.len() != pin.byte_length {
-                        return Err(Error::Integrity.into());
-                    }
-                    let directory = Self::read_chunks(&pools, pin, &cancel, stage, |_, buffer| {
-                        file.read(buffer).map_err(StorageError::from)
-                    })?;
-                    if file.read(&mut [0]).map_err(StorageError::from)? != 0
-                        || file.metadata().map_err(StorageError::from)?.len() != pin.byte_length
-                    {
-                        return Err(Error::Integrity.into());
-                    }
-                    Ok(directory)
-                })
-                .await
-                .unwrap_or(Err(LoadError::Interrupted))
-            }
+            Source::Local(path, pools) => spawn_sync(move || {
+                if !path.metadata().map_err(StorageError::from)?.is_file() {
+                    return Err(Error::Invalid("source must be a regular file").into());
+                }
+                let mut options = OpenOptions::new();
+                options.read(true);
+                #[cfg(unix)]
+                options.custom_flags(libc::O_NONBLOCK);
+                let mut file = options.open(path).map_err(StorageError::from)?;
+                let metadata = file.metadata().map_err(StorageError::from)?;
+                if !metadata.is_file() || metadata.len() != pin.byte_length {
+                    return Err(Error::Integrity.into());
+                }
+                let directory = Self::read_chunks(&pools, pin, &cancel, stage, |_, buffer| {
+                    file.read(buffer).map_err(StorageError::from)
+                })?;
+                if file.read(&mut [0]).map_err(StorageError::from)? != 0
+                    || file.metadata().map_err(StorageError::from)?.len() != pin.byte_length
+                {
+                    return Err(Error::Integrity.into());
+                }
+                Ok(directory)
+            })
+            .await
+            .unwrap_or(Err(LoadError::Interrupted)),
         };
         match verified {
             Ok(directory) => {
