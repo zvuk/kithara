@@ -232,13 +232,19 @@ impl PlayerImpl {
         {
             return Err(PlayError::NotReady);
         }
-        let lane = self.scratch.as_mut().ok_or(ScratchRefusal::Uncached)?;
-        if !lane.jumps.is_empty() {
-            return Err(PlayError::NotReady);
-        }
+        let lane = self.scratch.as_ref().ok_or(ScratchRefusal::Uncached)?;
         if lane.epoch.is_cancelled() {
             return Err(ScratchRefusal::Retired.into());
         }
+        let exits = if lane.engaged() {
+            if lane.jumps.iter().any(|&(_, landing)| at >= landing) {
+                return Err(PlayError::NotReady);
+            }
+            None
+        } else {
+            Some(self.confirmed_scratch_exits(at)?)
+        };
+        let lane = self.scratch.as_mut().ok_or(ScratchRefusal::Uncached)?;
         let request = ScratchRequest {
             item: self.item,
             segment: self.segment.id,
@@ -253,6 +259,9 @@ impl PlayerImpl {
             SendError::Full(_) => PlayError::Full("scratch"),
             SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
         })?;
+        if let Some(exits) = exits {
+            lane.jumps = exits;
+        }
         lane.state.pending += 1;
         Ok(Some(seq))
     }

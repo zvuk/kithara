@@ -346,3 +346,40 @@ fn scratch_ends_at_the_first_effective_landing(#[case] second: i64, #[case] exit
     player.advance_scratch(frame(exit));
     assert!(token.is_cancelled());
 }
+
+#[kithara::test]
+#[case::before_landing(80, true)]
+#[case::after_landing(120, false)]
+fn gesture_observes_an_already_confirmed_jump(#[case] start: i64, #[case] cancelled: bool) {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    player.geometry.declick = FrameCount::new(32);
+    let mut rig = rig();
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Jump {
+            to: Position::from_secs(1),
+            at: frame(100),
+        },
+    );
+    lane.drain();
+    let from = LaneFrame {
+        segment: player.segment.id,
+        frame: 68,
+    };
+    lane.next_due(from, 1)
+        .expect("jump")
+        .apply(lane_applied(None, None));
+    player.settle_lane();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    send_scratch(&mut player, &mut rig, platter(-1.0), start);
+    inbox.drain();
+    let due = inbox.next_due(frame(start), 1).expect("platter");
+    let token = due.commands().first().expect("request").cancel.clone();
+    due.apply(20.0);
+    player.settle_lane();
+    player.advance_scratch(frame(start));
+    assert!(!token.is_cancelled());
+    player.advance_scratch(frame(start.max(100)));
+    assert_eq!(token.is_cancelled(), cancelled);
+}

@@ -420,6 +420,32 @@ impl PlayerImpl {
             .ok_or(PlayError::Untimed)
     }
 
+    pub(super) fn confirmed_scratch_exits(
+        &self,
+        start: SessionFrame,
+    ) -> Result<Vec<(Seq, SessionFrame)>, PlayError> {
+        let changes = self.lane_changes(false)?;
+        let mut exits = Vec::new();
+        for (frame, seq, change) in changes.iter() {
+            if !matches!(change, PlannedChange::Jump(_)) {
+                continue;
+            }
+            let at = self
+                .mark
+                .and_then(|mark| {
+                    mark.session_at(LaneFrame {
+                        segment: self.segment.id,
+                        frame,
+                    })
+                })
+                .ok_or(PlayError::Untimed)?;
+            if at >= start {
+                exits.push((seq, at));
+            }
+        }
+        Ok(exits)
+    }
+
     pub(super) fn scratch_landed(&self, jumps: &[(Seq, SessionFrame)], now: SessionFrame) -> bool {
         let Ok(changes) = self.lane_changes(false) else {
             return false;
