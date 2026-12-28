@@ -173,6 +173,58 @@ fn android_and_ffi_changes_require_the_android_build_in_review() {
 }
 
 #[test]
+fn merge_request_paths_project_android_and_ios_simulator_entrypoints() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    let policy = policy(&catalog, &request);
+    for (path, android, ios) in [
+        ("android/settings.gradle.kts", true, false),
+        ("apple/Sources/Kithara/KitharaPlayer.swift", false, true),
+        ("crates/kithara-ffi/src/lib.rs", true, true),
+        ("docs/README.md", false, false),
+    ] {
+        request.changed_paths = Some(vec![path.to_owned()]);
+        let plan = resolve(&catalog, &ext.ci, request.clone(), &policy).unwrap();
+        let gitlab =
+            super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None, false)
+                .unwrap();
+        let admit = |selected: bool| if selected { "1" } else { "0" };
+        assert_eq!(
+            gitlab["admission"][".gitlab/ci/android.yml::android:build"], android,
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["admission"][".gitlab/ci/android.yml::android:test"], android,
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["variables"]["KITHARA_ADMIT_ANDROID_BUILD"],
+            admit(android),
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["variables"]["KITHARA_ADMIT_ANDROID_TEST"],
+            admit(android),
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["admission"][".gitlab/ci/apple.yml::apple:ios-test-build"], ios,
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["admission"][".gitlab/ci/apple.yml::apple:ios-test"], ios,
+            "{path}"
+        );
+        assert_eq!(
+            gitlab["variables"]["KITHARA_ADMIT_APPLE_IOS_TEST"],
+            admit(ios),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn placement_and_pool_changes_do_not_rewrite_logical_contracts() {
     let ext = KitharaExt::load(&root()).unwrap();
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();

@@ -67,6 +67,10 @@ pub(super) fn resolve(
     let mut builds = Vec::<ResolvedLane>::new();
     for package in &selected.cargo.packages {
         let mut query = args.clone();
+        // The real-clock matrix ignores itself under Flash, so its package resolves without it.
+        if package == "kithara-host-real-media-tests" {
+            query.push("--flash=off".into());
+        }
         let package_filter = format!("package(={package})");
         let narrow = filter.map_or_else(
             || package_filter.clone(),
@@ -337,6 +341,48 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn real_clock_package_resolves_without_flash() {
+        let (directory, mut config, product) = workspace();
+        let root = directory.path();
+        fs::write(
+            root.join("suite/Cargo.toml"),
+            "[package]\nname=\"kithara-host-real-media-tests\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[features]\nflash=[]\n[dependencies]\nruntime={path=\"../runtime\"}\nkithara-test-utils={path=\"../support\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("runtime/Cargo.toml"),
+            "[package]\nname=\"runtime\"\nversion=\"0.0.0\"\nedition=\"2024\"\n[features]\nandroid=[]\nmandatory=[]\nflash=[]\n[dependencies]\nkithara-test-utils={path=\"../support\"}\n",
+        )
+        .unwrap();
+        let lane = config.test.lanes.get_mut("android").unwrap();
+        lane.default_flash = Some(true);
+        lane.cargo.packages = vec!["kithara-host-real-media-tests".into()];
+        let (lanes, extra) =
+            resolve(root, &config, "aarch64-linux-android", &product, None).unwrap();
+        let real = lanes
+            .iter()
+            .find(|lane| lane.cargo.packages == ["kithara-host-real-media-tests"])
+            .unwrap();
+        assert!(!real.features.iter().any(|feature| feature == "flash"));
+        let other = lanes
+            .iter()
+            .find(|lane| lane.cargo.packages != ["kithara-host-real-media-tests"])
+            .unwrap();
+        assert!(other.features.iter().any(|feature| feature == "flash"));
+        assert!(!extra.iter().any(|arg| arg.starts_with("--flash")));
+        let (lanes, _) = resolve(
+            root,
+            &config,
+            "aarch64-linux-android",
+            &product,
+            Some("package(=kithara-host-real-media-tests)"),
+        )
+        .unwrap();
+        assert_eq!(lanes.len(), 1);
+        assert!(!lanes[0].features.iter().any(|feature| feature == "flash"));
     }
 
     fn inventory() -> Value {

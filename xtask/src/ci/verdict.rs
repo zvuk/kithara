@@ -20,7 +20,7 @@ use kithara_devtools::{
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::{environment::process_var, partial, run::PipelineKind};
+use super::{environment::process_var, lane::plan::admission_variable, partial, run::PipelineKind};
 use crate::{
     config::{AfterDraft, CiLaneConfig, CiProjectConfig},
     consts,
@@ -483,10 +483,37 @@ fn required_checks(
     }) {
         checks.insert("android-test".to_owned());
     }
+    if env_utf8("KITHARA_PLAN_VERIFIED", var)?.as_deref() == Some("1")
+        && env_utf8("KITHARA_PLAN_GENERATION", var)?
+            .is_some_and(|generation| !generation.is_empty())
+    {
+        for name in ["android-test", "apple-ios-test"] {
+            if !declared_reports(ci, name)?.is_empty() {
+                require_admitted_report(name, &mut checks, var)?;
+            }
+        }
+    }
     if let Some(repeated) = repeated_checks(ci, part_jobs) {
         checks.retain(|check| repeated.contains(check.as_str()));
     }
     Ok(checks)
+}
+
+fn require_admitted_report(
+    name: &str,
+    checks: &mut BTreeSet<String>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<()> {
+    let variable = admission_variable(name);
+    match env_utf8(&variable, var)?.as_deref() {
+        Some("1") => {
+            checks.insert(name.to_owned());
+        }
+        Some("0") => {}
+        Some(_) => bail!("{variable} is not 0 or 1"),
+        None => bail!("{variable} is missing"),
+    }
+    Ok(())
 }
 
 fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a BTreeSet<String>> {
@@ -1782,6 +1809,19 @@ mod tests {
             judge(common, (kind, &part), &ci, &test, Some("current"))
         }
 
+        fn verified_plan_env() -> Vec<(&'static str, &'static str)> {
+            vec![
+                ("KITHARA_PLAN_VERIFIED", "1"),
+                ("KITHARA_PLAN_GENERATION", "1"),
+                ("KITHARA_ADMIT_ANDROID_TEST", "0"),
+                ("KITHARA_ADMIT_APPLE_IOS_TEST", "0"),
+            ]
+        }
+
+        fn set_plan_env(env: &mut [(&'static str, &'static str)], key: &str, value: &'static str) {
+            env.iter_mut().find(|(name, _)| *name == key).unwrap().1 = value;
+        }
+
         fn seeded_passing(files: &[&str]) -> (TempDir, Common) {
             let (directory, common) = fixture(&[]);
             snapshot(&common, true);
@@ -1875,6 +1915,64 @@ mod tests {
                     &[("KITHARA_REQUIRED_CHECKS", "android-test,apple-ios-test")],
                 )
                 .is_err()
+            );
+        }
+
+        #[test]
+        fn verified_admission_flags_require_declared_mobile_reports() {
+            let (_dir, common) = seeded_passing(&[]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "1");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(format!("{err:#}").contains("android-test"), "{err:#}");
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test.xml"]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test-rust.xml"]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&[
+                "android-test.xml",
+                "apple-ios-test.xml",
+                "apple-ios-test-rust.xml",
+            ]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "1");
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap();
+
+            fs::remove_file(common.reports.join("android-test.xml")).unwrap();
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&[]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &verified_plan_env(),
+            )
+            .unwrap();
+
+            let (_dir, common) = seeded_passing(&[]);
+            let mut env = verified_plan_env();
+            env.retain(|(key, _)| *key != "KITHARA_ADMIT_ANDROID_TEST");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("KITHARA_ADMIT_ANDROID_TEST"),
+                "{err:#}"
+            );
+
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "yes");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("KITHARA_ADMIT_ANDROID_TEST"),
+                "{err:#}"
             );
         }
 
