@@ -417,3 +417,132 @@ fn jump_only_retires_gestures_that_start_by_landing(
     player.advance_scratch(frame(start.max(100)));
     assert_eq!(token.is_cancelled(), cancelled);
 }
+
+#[kithara::test]
+#[case::warp_then_platter(true, false)]
+#[case::platter_then_platter(false, false)]
+#[case::reverse_submission(true, true)]
+fn jump_retires_only_the_gesture_before_landing(#[case] warp: bool, #[case] reverse: bool) {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    player.geometry.declick = FrameCount::new(32);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    let first = if warp {
+        ScratchCommand::Wide {
+            speed: 1.25,
+            zero: ZeroSpeedBehavior::Silence,
+        }
+    } else {
+        platter(-1.0)
+    };
+    let mut edits = [(first, 60), (platter(0.5), 120)];
+    if reverse {
+        edits.reverse();
+    }
+    for (command, at) in edits {
+        send_scratch(&mut player, &mut rig, command, at);
+    }
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Jump {
+            to: Position::from_secs(1),
+            at: frame(100),
+        },
+    );
+    inbox.drain();
+    let early = inbox.next_due(frame(60), 1).expect("first edit");
+    let token = early.commands().first().expect("request").cancel.clone();
+    early.apply(24.5);
+    lane.drain();
+    let from = LaneFrame {
+        segment: player.segment.id,
+        frame: 68,
+    };
+    lane.next_due(from, 1)
+        .expect("jump")
+        .apply(lane_applied(None, None));
+    player.settle_lane();
+    player.advance_scratch(frame(99));
+    assert!(!token.is_cancelled());
+    player.advance_scratch(frame(100));
+    assert!(token.is_cancelled());
+    let state = player.scratch_snapshot();
+    assert_eq!(state.pending, 1);
+    assert!(state.applied.is_none());
+    let later = inbox.next_due(frame(120), 1).expect("future platter");
+    assert!(
+        later
+            .commands()
+            .iter()
+            .all(|edit| !edit.cancel.is_cancelled())
+    );
+    later.apply(87.5);
+    let state = player.scratch_snapshot();
+    assert_eq!(state.pending, 0);
+    assert_eq!(state.applied.expect("platter").at, frame(120));
+}
+
+#[kithara::test]
+fn late_receipt_before_jump_cannot_consume_a_future_scrub() {
+    let (mut player, mut lane) = playing_prepared(Position::ZERO);
+    player.geometry.declick = FrameCount::new(32);
+    let mut rig = rig();
+    let mut inbox = player.bind_scratch(&CancelToken::never());
+    send_scratch(&mut player, &mut rig, platter(0.0), 60);
+    send_scratch(
+        &mut player,
+        &mut rig,
+        ScratchCommand::Scrub {
+            cursor_frames: 500.5,
+            zero: ZeroSpeedBehavior::DronePad,
+        },
+        120,
+    );
+    command_at_zero(
+        &mut player,
+        &mut rig,
+        TrackCommand::Jump {
+            to: Position::from_secs(1),
+            at: frame(100),
+        },
+    );
+    inbox.drain();
+    let early = inbox.next_due(frame(60), 1).expect("held receipt");
+    lane.drain();
+    let from = LaneFrame {
+        segment: player.segment.id,
+        frame: 68,
+    };
+    lane.next_due(from, 1)
+        .expect("jump")
+        .apply(lane_applied(None, None));
+    player.settle_lane();
+    player.advance_scratch(frame(100));
+    assert!(
+        early
+            .commands()
+            .iter()
+            .all(|edit| edit.cancel.is_cancelled())
+    );
+    early.apply(12.5);
+    let state = player.scratch_snapshot();
+    assert_eq!(state.pending, 1);
+    assert!(state.answered.is_none());
+    let scrub = inbox.next_due(frame(120), 1).expect("scrub");
+    assert!(
+        scrub
+            .commands()
+            .iter()
+            .all(|edit| !edit.cancel.is_cancelled())
+    );
+    scrub.apply(500.5);
+    assert_eq!(
+        player
+            .scratch_snapshot()
+            .applied
+            .expect("scrub")
+            .cursor_frames,
+        500.5
+    );
+}

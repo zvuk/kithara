@@ -1,5 +1,5 @@
 use kithara_command::{
-    Batch, ChannelConfig, Inbox, Outcome, SendError, Sender, Seq, When, channel,
+    Batch, ChannelConfig, Inbox, Outcome, Rejection, SendError, Sender, Seq, When, channel,
 };
 use kithara_platform::CancelToken;
 use kithara_render::{LaneCommand, LaneFrame};
@@ -15,75 +15,121 @@ use crate::{
     },
 };
 
+struct Gesture {
+    seq: Seq,
+    start: SessionFrame,
+    cancel: CancelToken,
+}
+
+impl Drop for Gesture {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+struct Answer {
+    seq: Seq,
+    start: SessionFrame,
+    rejected: Option<Rejection<ScratchRefusal>>,
+}
+
 pub(super) struct ScratchLane {
     sender: Sender<ScratchProtocol>,
     parent: CancelToken,
-    epoch: CancelToken,
     segment: SegmentId,
-    state: ScratchSnapshot,
+    pending: Vec<Gesture>,
+    active: Option<(Gesture, ScratchApplied)>,
+    answer: Option<Answer>,
     grouped_retirement: bool,
-    start: Option<SessionFrame>,
     jumps: Vec<(Seq, SessionFrame)>,
-}
-
-impl Drop for ScratchLane {
-    fn drop(&mut self) {
-        self.epoch.cancel();
-    }
 }
 
 impl ScratchLane {
     fn retire(&mut self, segment: SegmentId) {
         self.grouped_retirement = false;
-        self.start = None;
         self.jumps.clear();
-        self.epoch.cancel();
-        self.epoch = self.parent.child();
+        self.pending.clear();
+        self.active = None;
+        self.answer = None;
         self.segment = segment;
-        self.state = ScratchSnapshot::default();
+    }
+
+    fn retire_through(&mut self, landing: SessionFrame) {
+        self.pending.retain(|edit| edit.start > landing);
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(edit, _)| edit.start <= landing)
+        {
+            self.active = None;
+        }
+        if self
+            .answer
+            .as_ref()
+            .is_some_and(|answer| answer.start <= landing)
+        {
+            self.answer = None;
+        }
+        self.jumps.retain(|&(_, at)| at > landing);
+    }
+
+    fn snapshot(&self) -> ScratchSnapshot {
+        ScratchSnapshot {
+            pending: self.pending.len(),
+            applied: self.active.as_ref().map(|(_, applied)| *applied),
+            answered: self.answer.as_ref().map(|answer| answer.seq),
+            rejected: self.answer.as_ref().and_then(|answer| answer.rejected),
+        }
     }
 
     fn settle(&mut self, segment: SegmentId) -> Option<(SessionFrame, f32)> {
         let mut warp = None;
-        if self.segment != segment {
+        if self.segment != segment || self.parent.is_cancelled() {
             self.retire(segment);
         }
-        if self.parent.is_cancelled() {
-            self.state = ScratchSnapshot::default();
-        }
         for receipt in self.sender.receipts() {
+            let seq = receipt.seq();
+            let Some(index) = self.pending.iter().position(|edit| edit.seq == seq) else {
+                continue;
+            };
+            let edit = self.pending.swap_remove(index);
             let [request] = receipt.batch().commands.as_slice() else {
                 continue;
             };
-            if request.cancel.is_cancelled() || request.segment != segment {
+            if edit.cancel.is_cancelled() || request.segment != segment {
                 continue;
             }
-            self.state.answered = Some(receipt.seq());
-            self.state.pending = self.state.pending.saturating_sub(1);
-            match receipt.outcome() {
+            let start = edit.start;
+            let rejected = match receipt.outcome() {
                 Outcome::Applied { at, data } => {
                     if let ScratchRoute::Warp { speed } = request.route {
                         warp = Some((*at, speed));
                     }
-                    self.state.applied = Some(ScratchApplied {
+                    let applied = ScratchApplied {
                         at: *at,
                         cursor_frames: *data,
                         route: request.route,
-                    });
-                    self.state.rejected = None;
+                    };
+                    self.active = Some((edit, applied));
+                    None
                 }
-                Outcome::Rejected(reason) => self.state.rejected = Some(*reason),
-            }
+                Outcome::Rejected(reason) => Some(*reason),
+            };
+            self.answer = Some(Answer {
+                seq,
+                start,
+                rejected,
+            });
         }
         warp
     }
 
     fn engaged(&self) -> bool {
-        self.state.pending != 0
+        !self.pending.is_empty()
             || self
-                .state
-                .applied
-                .is_some_and(|edit| !matches!(edit.route, ScratchRoute::Warp { .. }))
+                .active
+                .as_ref()
+                .is_some_and(|(_, edit)| !matches!(edit.route, ScratchRoute::Warp { .. }))
     }
 }
 
@@ -94,11 +140,11 @@ impl PlayerImpl {
         self.scratch = Some(ScratchLane {
             sender,
             parent: parent.clone(),
-            epoch: parent.child(),
             segment: self.segment.id,
-            state: ScratchSnapshot::default(),
+            pending: Vec::new(),
+            active: None,
+            answer: None,
             grouped_retirement: false,
-            start: None,
             jumps: Vec::new(),
         });
         inbox
@@ -109,7 +155,7 @@ impl PlayerImpl {
         self.settle_lane();
         self.scratch
             .as_ref()
-            .map_or_else(ScratchSnapshot::default, |lane| lane.state)
+            .map_or_else(ScratchSnapshot::default, ScratchLane::snapshot)
     }
 
     pub(super) fn settle_scratch(&mut self) {
@@ -151,7 +197,6 @@ impl PlayerImpl {
     pub(super) fn schedule_scratch_exit(&mut self, seq: Seq, at: SessionFrame) {
         if let Some(lane) = &mut self.scratch
             && lane.engaged()
-            && lane.start.is_some_and(|start| start <= at)
         {
             lane.jumps.push((seq, at));
         }
@@ -164,11 +209,14 @@ impl PlayerImpl {
     }
 
     pub(super) fn advance_scratch(&mut self, now: SessionFrame) {
-        if let Some(lane) = &self.scratch
-            && !lane.jumps.is_empty()
-            && self.scratch_landed(&lane.jumps, now)
+        let Some(lane) = &self.scratch else {
+            return;
+        };
+        if !lane.jumps.is_empty()
+            && let Some(landing) = self.scratch_landing(&lane.jumps, now)
+            && let Some(lane) = &mut self.scratch
         {
-            self.retire_scratch();
+            lane.retire_through(landing);
         }
     }
 
@@ -235,23 +283,17 @@ impl PlayerImpl {
             return Err(PlayError::NotReady);
         }
         let lane = self.scratch.as_ref().ok_or(ScratchRefusal::Uncached)?;
-        if lane.epoch.is_cancelled() {
+        if lane.parent.is_cancelled() {
             return Err(ScratchRefusal::Retired.into());
         }
-        let exits = if lane.engaged() && lane.start.is_some_and(|start| start <= at) {
-            if lane.jumps.iter().any(|&(_, landing)| at >= landing) {
-                return Err(PlayError::NotReady);
-            }
-            None
-        } else {
-            Some(self.confirmed_scratch_exits(at)?)
-        };
+        let mut exits = self.confirmed_scratch_exits(at)?;
         let lane = self.scratch.as_mut().ok_or(ScratchRefusal::Uncached)?;
+        let cancel = lane.parent.child();
         let request = ScratchRequest {
             item: self.item,
             segment: self.segment.id,
             route,
-            cancel: lane.epoch.clone(),
+            cancel: cancel.clone(),
         };
         let batch = Batch {
             basis: Vec::new(),
@@ -261,11 +303,13 @@ impl PlayerImpl {
             SendError::Full(_) => PlayError::Full("scratch"),
             SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
         })?;
-        if let Some(exits) = exits {
-            lane.start = Some(at);
-            lane.jumps = exits;
-        }
-        lane.state.pending += 1;
+        exits.retain(|exit| !lane.jumps.contains(exit));
+        lane.jumps.extend(exits);
+        lane.pending.push(Gesture {
+            seq,
+            start: at,
+            cancel,
+        });
         Ok(Some(seq))
     }
 }

@@ -446,18 +446,28 @@ impl PlayerImpl {
         Ok(exits)
     }
 
-    pub(super) fn scratch_landed(&self, jumps: &[(Seq, SessionFrame)], now: SessionFrame) -> bool {
-        let Ok(changes) = self.lane_changes(false) else {
-            return false;
-        };
-        changes.iter().any(|(_, seq, change)| {
-            matches!(change, PlannedChange::Jump(_))
-                && jumps.iter().any(|&(queued, at)| queued == seq && at <= now)
-                && changes
-                    .operations
+    pub(super) fn scratch_landing(
+        &self,
+        jumps: &[(Seq, SessionFrame)],
+        now: SessionFrame,
+    ) -> Option<SessionFrame> {
+        let changes = self.lane_changes(false).ok()?;
+        changes
+            .iter()
+            .filter_map(|(_, seq, change)| {
+                if !matches!(change, PlannedChange::Jump(_))
+                    || !changes
+                        .operations
+                        .iter()
+                        .any(|op| op.seq == seq && op.applied)
+                {
+                    return None;
+                }
+                jumps
                     .iter()
-                    .any(|op| op.seq == seq && op.applied)
-        })
+                    .find_map(|&(queued, at)| (queued == seq && at <= now).then_some(at))
+            })
+            .max()
     }
 
     fn lane_changes(&self, future: bool) -> Result<LaneChanges<'_>, PlayError> {
@@ -612,14 +622,15 @@ impl PlayerImpl {
         let mut pending: Vec<_> = self.settings.pending().collect();
         pending.sort_by_key(|&(seq, when, _)| (when, seq));
         let mut settings = *self.settings.config();
-        for (seq, _, change) in pending {
-            if operations.iter().any(|operation| {
+        let projected = pending.into_iter().filter(|&(seq, _, _)| {
+            operations.iter().any(|operation| {
                 operation.seq == seq
                     && !matches!(operation.command, LaneCommand::Jump { .. })
                     && operation.is_projected(&current)
-            }) {
-                settings.apply_change(change);
-            }
+            })
+        });
+        for (_, _, change) in projected {
+            settings.apply_change(change);
         }
         if let Some((_, target)) = self
             .loading
