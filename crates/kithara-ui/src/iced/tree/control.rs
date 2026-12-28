@@ -45,7 +45,8 @@ pub(super) fn render_control<'a>(
     let value = read.and_then(|binding| ctx.read(binding));
     let path = ctx.ui.resolve(path);
     let cx = Cx {
-        stretch: placed.stretch,
+        stretch: placed.stretch
+            && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
         owner: placed.owner,
         takes_focus: spec.takes_focus(),
         transform: placed.transform,

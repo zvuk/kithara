@@ -58,6 +58,7 @@ where
     data: Painter::Data,
     pools: Option<DrawBuffers>,
     painter: Painter,
+    stretch: bool,
     transform: Transform,
 }
 
@@ -329,7 +330,12 @@ where
 
     fn length(&self) -> (Length, Length) {
         let size = PainterLength::length(&self.painter);
-        (size.width.into(), size.height.into())
+        let width = if self.stretch {
+            Length::Fill
+        } else {
+            size.width.into()
+        };
+        (width, size.height.into())
     }
 
     fn node(&self, state: &ControlState<Painter>, limits: &layout::Limits) -> Node {
@@ -380,6 +386,7 @@ where
             data,
             painter,
             pools: Some(pools.clone()),
+            stretch: false,
             text_resources: skin.text_resources.as_ref(),
             transform: Transform::IDENTITY,
         }
@@ -390,6 +397,12 @@ where
     #[must_use]
     pub(crate) const fn posed(mut self, transform: Transform) -> Self {
         self.transform = transform;
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
         self
     }
 
@@ -2103,12 +2116,13 @@ mod lengths {
     use crate::{
         atoms::{
             button::{Button, ButtonConfig, ButtonLabel},
+            label::Telemetry,
             painter::{ButtonData, Labelled},
             tab::TabLarge,
         },
         builtin,
         iced::testing::headless_renderer,
-        module::{ButtonStyle, TabSide},
+        module::{ButtonStyle, ScalarFormat, TabSide},
     };
 
     fn paint(style: ButtonStyle, skin: &Skin) -> Paint<'_, Button> {
@@ -2160,6 +2174,39 @@ mod lengths {
             paint(ButtonStyle::Default, builtin::skin()).length().0,
             Length::Fill
         );
+    }
+
+    #[kithara::test]
+    fn bare_scalar_fills_only_an_assigned_width() {
+        const COLUMN_WIDTH: f32 = 96.0;
+        const ROW_HEIGHT: f32 = 36.0;
+        const SHORT_VALUE: f64 = 10.0;
+        const LONG_VALUE: f64 = 250.0;
+
+        let skin = builtin::skin();
+        let renderer = headless_renderer();
+        let limits = Limits::new(IcedSize::ZERO, IcedSize::new(COLUMN_WIDTH, ROW_HEIGHT));
+        let width = |value, stretch| {
+            let mut element = Paint::pooled(
+                Telemetry::new(ScalarFormat::Default, false, skin),
+                value,
+                skin,
+                &DrawBuffers::default(),
+            )
+            .stretch(stretch)
+            .view();
+            let mut tree = Tree::new(element.as_widget());
+            element
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &limits)
+                .size()
+                .width
+        };
+
+        assert!(width(SHORT_VALUE, false) < width(LONG_VALUE, false));
+        for value in [SHORT_VALUE, LONG_VALUE] {
+            assert_eq!(width(value, true), COLUMN_WIDTH);
+        }
     }
 
     #[kithara::test]

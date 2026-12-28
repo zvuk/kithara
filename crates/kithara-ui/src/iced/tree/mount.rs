@@ -224,6 +224,7 @@ where
         cx.skin,
         &cx.ctx.ui.draw_buffers,
     )
+    .stretch(cx.stretch)
     .posed(cx.transform);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)
