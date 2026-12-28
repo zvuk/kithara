@@ -6,7 +6,6 @@ mod consts {
     pub(super) const CHANNELS: u16 = 1;
     pub(super) const HAT_BURST: usize = 661;
     pub(super) const HAT_HZ: f64 = 8_000.0;
-    pub(super) const HEADER: usize = 44;
     pub(super) const KICK_BURST: usize = 1_764;
     pub(super) const KICK_HZ: f64 = 55.0;
     pub(super) const SAMPLE_RATE: u32 = 44_100;
@@ -151,12 +150,16 @@ fn scale(sample: i16, numer: i16, denom: i16) -> i16 {
 mod tests {
     use super::{beat_frames, consts, wav};
 
+    const HEADER: usize = 44;
     const WINDOW: usize = 512;
 
     fn decode(bytes: &[u8]) -> Vec<i16> {
         assert_eq!(&bytes[..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
-        assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().expect("fmt")), 1);
+        assert_eq!(
+            u16::from_le_bytes(bytes[20..22].try_into().expect("fmt")),
+            1
+        );
         assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().expect("ch")), 1);
         assert_eq!(
             u32::from_le_bytes(bytes[24..28].try_into().expect("rate")),
@@ -166,7 +169,13 @@ mod tests {
             u16::from_le_bytes(bytes[34..36].try_into().expect("bits")),
             16
         );
-        bytes[consts::HEADER..]
+        let declared = u32::from_le_bytes(bytes[40..44].try_into().expect("data length"));
+        assert_eq!(
+            usize::try_from(declared).expect("data size"),
+            bytes.len() - HEADER
+        );
+        assert!(declared.is_multiple_of(2));
+        bytes[HEADER..]
             .as_chunks::<2>()
             .0
             .iter()
@@ -217,7 +226,7 @@ mod tests {
             let samples = decode(&bytes);
             let beat = beat_frames(bpm);
             assert_eq!(samples.len(), beat * consts::BARS * consts::BEATS_PER_BAR);
-            assert_eq!(bytes.len(), consts::HEADER + samples.len() * 2);
+            assert_eq!(bytes.len(), HEADER + samples.len() * 2);
             assert!(peak(at(&samples, 0)) > 0, "{class} beat 0");
         }
     }

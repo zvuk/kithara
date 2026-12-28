@@ -59,13 +59,18 @@ without no-replace rename, publication uses a hard link and removes the
 temporary name. Cleanup errors can leave an extra temporary hard link to the
 completed file.
 
-Analysis records contain `id`, `src`, `status`, `tool_version`, artifact
-`fingerprint` tags, `source`, `coverage`, `missing`, `beat`, `grid`,
-`grid_unavailable`, `key`, and `waveform`. Markers use source frames; the grid
-uses media seconds. Waveform records include the bucket span and four companded
-band heights per side: low, low_mid, high_mid, and high. Each bucket is
-`[left, right]` with four heights in band order; at 48 kHz a column spans 64
-frames. Absent artifacts are null.
+Complete and incomplete records include `id`, `src`, `status`, `tool_version`,
+`decoder_backend`, `fingerprint`, `source`, `coverage`, and `missing`.
+Artifact fields include `beat`, `grid`, `grid_unavailable`, `grid_support`,
+`key`, and `waveform`. Absent artifacts are null.
+
+Markers and half-open `grid_support.clean_spans` use raw source frames.
+The grid uses media seconds. Without a complete drift window,
+`grid_support.phase_drift_seconds` is null.
+
+Waveform records include the bucket span and four companded heights per side.
+Each `[left, right]` bucket lists low, low_mid, high_mid, and high in order.
+At 48 kHz a column spans 64 frames.
 
 Failed records carry `id`, `src`, `status: "failed"` and `error`. Cancelled
 records carry `id`, `src` and `status: "cancelled"`.
@@ -130,13 +135,16 @@ Keep the private directory outside Git. Store each delivered rendition as
 Select one split with `KITHARA_POP_SPLIT` and a new alphanumeric or hyphenated
 run name with `KITHARA_POP_REPORT`. The runner creates
 `<run>-<split>.json` once. Freeze settings before the held-out run.
-Compare runs only with identical corpus digests and splits. Keep missing
-files, incomplete records, and unknown meters in the denominator of track
-counts. False confirmation rate uses only confirmed meters. A confirmation
-is false if the reference lacks a meter, the bar widths differ, or the
-downbeat absolute p95 is absent or at least half a reference beat. Phase errors
-use nearest published markers without a fitted offset. Half and double
-tempo tags use a relative tolerance of two percent around each ratio.
+Compare runs only with identical corpus digests and splits.
+
+Include missing files, incomplete records, and unknown meters in track counts.
+The false confirmation rate counts only confirmed meters. Count a false
+confirmation if the reference has no meter or the bar widths differ.
+Also count one if the absolute downbeat p95 is absent or at least half a
+reference beat. Count each track once.
+
+Phase errors use the nearest published markers without a fitted offset.
+Half and double tempo tags use a relative tolerance of two percent.
 
 Both passes select Symphonia with gapless trimming disabled. The Host uses
 120 BPM and a ten-second crossfade.
@@ -150,13 +158,16 @@ path and `KITHARA_POP_RECEIPTS` set to the path of a private JSON array.
 This writes a separate `.scored.json` report without a second render.
 Each scoring pass uses only the supplied receipts. For each omitted pair,
 it resets PCM to indeterminate and clears the listening ID and clash count.
+
 Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
-`capture_sha256` from the measured pair. Each element
-of `windows` contains `start_bar` and two signed PCM residual arrays
-`left_ms` and `right_ms` from the independent phase oracle, in beat order.
+`capture_sha256` from the measured pair. Each element of `windows` contains
+`start_bar`, `left_ms`, and `right_ms`. Use the independent phase oracle
+to supply signed PCM residuals for both sides in beat order.
+
 Count Host bars from zero. Start at the first bar boundary at or after the
 incoming start. Supply all complete non-overlapping four-bar windows up to
-the outgoing end, including sparse windows. Empty evidence is
-indeterminate. Use a separate `listening_id` and `vocal_clashes` count,
+the outgoing end, including sparse windows. Empty evidence is indeterminate.
+
+Use a separate `listening_id` and `vocal_clashes` count,
 both nullable. A missing listening receipt cannot attest zero clashes.
 No baseline result authorizes publication or proves a post-fix improvement.

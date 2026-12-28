@@ -1,4 +1,4 @@
-use std::num::NonZeroUsize;
+use std::{io, num::NonZeroUsize};
 
 use kithara::{
     analysis::{
@@ -36,10 +36,13 @@ pub(crate) struct Engine {
 }
 
 impl Engine {
+    #[cfg(feature = "symphonia")]
     pub(crate) fn decoder_backend() -> DecoderBackend {
-        #[cfg(feature = "symphonia")]
-        return DecoderBackend::Symphonia;
-        #[cfg(not(feature = "symphonia"))]
+        DecoderBackend::Symphonia
+    }
+
+    #[cfg(not(feature = "symphonia"))]
+    pub(crate) fn decoder_backend() -> DecoderBackend {
         DecoderBackend::default()
     }
 
@@ -139,6 +142,6 @@ pub(crate) fn jobs(args: &Args) -> Result<NonZeroUsize, RunError> {
 }
 
 fn available_parallelism() -> Result<NonZeroUsize, RunError> {
-    Ok(thread::available_parallelism()
-        .ok_or_else(|| std::io::Error::other("processor count unavailable"))?)
+    thread::available_parallelism()
+        .ok_or_else(|| io::Error::other("processor count unavailable").into())
 }

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const BEATS_PER_WINDOW: usize = 16;
 const SIDE_LIMIT_MS: f64 = 7.5;
@@ -25,7 +25,7 @@ impl Scores {
     }
 }
 
-fn p95(errors: impl Iterator<Item = f64>) -> f64 {
+fn p95<I: Iterator<Item = f64>>(errors: I) -> f64 {
     let mut errors: Vec<f64> = errors.map(f64::abs).collect();
     errors.sort_by(f64::total_cmp);
     let rank = (errors.len() * 95).div_ceil(100);
@@ -50,7 +50,12 @@ fn measure_window(window: &Window) -> Result<Scores, &'static str> {
     if window.left_ms.len() != BEATS_PER_WINDOW || window.right_ms.len() != BEATS_PER_WINDOW {
         return Err("not_four_bars");
     }
-    if window.left_ms.iter().chain(&window.right_ms).any(|v| !v.is_finite()) {
+    if window
+        .left_ms
+        .iter()
+        .chain(&window.right_ms)
+        .any(|v| !v.is_finite())
+    {
         return Err("nonfinite");
     }
     Ok(measure(&window.left_ms, &window.right_ms))
@@ -95,7 +100,11 @@ pub(super) fn score(windows: &[Window]) -> Value {
         receipts.push(receipt);
     }
     let pooled = if left.is_empty() {
-        Err(if windows.is_empty() { "empty" } else { "invalid_windows" })
+        Err(if windows.is_empty() {
+            "empty"
+        } else {
+            "invalid_windows"
+        })
     } else {
         Ok(measure(&left, &right))
     };
@@ -111,7 +120,7 @@ pub(super) fn score(windows: &[Window]) -> Value {
     aggregate["scored_window_count"] = json!(left.len() / BEATS_PER_WINDOW);
     aggregate["beat_count"] = json!(left.len());
     json!({
-        "status": aggregate["status"].clone(),
+        "status": aggregate["status"],
         "criteria": {
             "bars": 4,
             "beats_per_bar": 4,
@@ -129,11 +138,16 @@ pub(super) fn score(windows: &[Window]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{score, Window};
-    use serde_json::from_value;
+    use serde_json::{Value, from_value};
+
+    use super::{Window, score};
 
     fn window(start_bar: u32, left: f64, right: f64) -> Window {
-        Window { start_bar, left_ms: vec![left; 16], right_ms: vec![right; 16] }
+        Window {
+            start_bar,
+            left_ms: vec![left; 16],
+            right_ms: vec![right; 16],
+        }
     }
 
     #[kithara::test]
@@ -148,7 +162,10 @@ mod tests {
         assert_eq!(receipt["aggregate"]["mutual_abs_p95_ms"], 15.0);
         let serialized = serde_json::to_value(&windows[0]).expect("Window serializes");
         let decoded: Window = from_value(serialized.clone()).expect("Window deserializes");
-        assert_eq!(serde_json::to_value(decoded).expect("Window serializes"), serialized);
+        assert_eq!(
+            serde_json::to_value(decoded).expect("Window serializes"),
+            serialized
+        );
     }
 
     #[kithara::test]
@@ -168,7 +185,11 @@ mod tests {
         let empty = score(&[]);
         assert_eq!(empty["status"], "indeterminate");
         assert_eq!(empty["aggregate"]["reason"], "empty");
-        let empty_window = Window { start_bar: 1, left_ms: vec![], right_ms: vec![] };
+        let empty_window = Window {
+            start_bar: 1,
+            left_ms: vec![],
+            right_ms: vec![],
+        };
         assert_eq!(score(&[empty_window])["windows"][0]["reason"], "empty");
         let mut sparse = window(1, 0.0, 0.0);
         sparse.left_ms.truncate(15);
@@ -177,10 +198,13 @@ mod tests {
         let nonfinite = window(9, f64::NAN, f64::INFINITY);
         let receipt = score(&[sparse, surplus, nonfinite]);
         assert_eq!(receipt["status"], "indeterminate");
-        assert_eq!(receipt["aggregate"]["reason"], "sparse, not_four_bars, nonfinite");
+        assert_eq!(
+            receipt["aggregate"]["reason"],
+            "sparse, not_four_bars, nonfinite"
+        );
         for (index, reason) in ["sparse", "not_four_bars", "nonfinite"].iter().enumerate() {
             assert_eq!(receipt["windows"][index]["reason"], *reason);
-            assert_eq!(receipt["windows"][index]["left_abs_p95_ms"], serde_json::Value::Null);
+            assert_eq!(receipt["windows"][index]["left_abs_p95_ms"], Value::Null);
         }
     }
 
@@ -193,5 +217,17 @@ mod tests {
         assert_eq!(receipt["windows"][0]["status"], "failed");
         assert_eq!(receipt["aggregate"]["scored_window_count"], 1);
         assert_eq!(receipt["aggregate"]["beat_count"], 16);
+    }
+
+    #[kithara::test]
+    fn a_failed_window_survives_a_passing_pooled_percentile() {
+        let mut windows = [window(0, 0.0, 0.0), window(4, 0.0, 0.0)];
+        windows[1].right_ms[15] = -16.0;
+        let receipt = score(&windows);
+        assert_eq!(receipt["windows"][0]["status"], "passed");
+        assert_eq!(receipt["windows"][1]["mutual_abs_p95_ms"], 16.0);
+        assert_eq!(receipt["aggregate"]["mutual_abs_p95_ms"], 0.0);
+        assert_eq!(receipt["aggregate"]["scored_window_count"], 2);
+        assert_eq!(receipt["status"], "failed");
     }
 }

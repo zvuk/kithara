@@ -1,5 +1,6 @@
 use std::{
-    io::Write,
+    fs,
+    io::{ErrorKind, Write},
     num::{NonZeroU32, NonZeroUsize},
     path::Path,
 };
@@ -9,7 +10,7 @@ use kithara::{
     audio::AudioDecoderConfig,
     command::Seq,
     decode::{DecoderBackend, GaplessMode},
-    events::TrackId,
+    events::{EventReceiver, TrackId},
     host::{HostConfig, HostSettings, Tap, api::Tempo},
     link::{
         GridAnswer, LinkedConfig, LinkedFactory, LinkedHost, LinkedHostCommand, LinkedHostConfig,
@@ -20,12 +21,15 @@ use kithara::{
         time::Duration,
         tokio::sync::broadcast::error::TryRecvError,
     },
-    play::{DeckMixerConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
+    play::{
+        DeckMixerConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc,
+    },
     queue::{
         AdvanceReason, CrossfadeLength, CrossfadeSettings, Queue, QueueConfig, QueueError,
         QueueEvent, QueueSettings, TrackSource, TrackStatus, Transition,
     },
     render::bridge::{SlotSnapshot, SlotState},
+    signal::AudioSpec,
     stretch::StretchKind,
     warp::WarpConfig,
 };
@@ -34,14 +38,18 @@ use kithara_integration_tests::{
     event::TestEvent,
     memory_asset_store,
     offline::{
-        OfflineHostHarness,
-        linked::{LinkCapture, LinkObservation, LinkVerdict, LinkedOwner, LinkedQueueHandle, ObservedFactory},
+        OfflineHostHarness, TapProbe,
+        linked::{
+            LinkCapture, LinkObservation, LinkVerdict, LinkedOwner, LinkedQueueHandle,
+            ObservedFactory,
+        },
     },
     waits::wait_for_loader_done_event,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
 
 const BLOCK: usize = 512;
 const RATE: u32 = 48_000;
@@ -66,6 +74,7 @@ fn boundary(slot: &SlotSnapshot) -> Option<Boundary> {
     let source = slot.source?;
     let origin = source.media_origin?;
     if slot.state != SlotState::Playing
+        || !slot.gain.is_finite()
         || slot.gain <= 0.0
         || mark.lane.frame == 0
         || mark.lane.segment != source.segment
@@ -87,7 +96,10 @@ fn boundary(slot: &SlotSnapshot) -> Option<Boundary> {
         segment: mark.lane.segment.get(),
         raw_s: mark.position.as_secs_f64(),
         media_origin_s: origin.as_secs_f64(),
-        media_s: source.spec.elapsed_since(origin, mark.position).as_secs_f64(),
+        media_s: source
+            .spec
+            .elapsed_since(origin, mark.position)
+            .as_secs_f64(),
     })
 }
 
@@ -115,7 +127,9 @@ fn failure(stage: &str) -> Value {
 fn queue_error(error: QueueError) -> Value {
     match error {
         QueueError::NotReady(_) => json!({"status":"refused", "kind":"QueueError::NotReady"}),
-        QueueError::Play(error) => json!({"status":"refused", "kind":"QueueError::Play", "detail":error.to_string()}),
+        QueueError::Play(error) => {
+            json!({"status":"refused", "kind":"QueueError::Play", "detail":error.to_string()})
+        }
         _ => failure("queue"),
     }
 }
@@ -124,7 +138,7 @@ pub(super) async fn capture(
     paths: [&Path; 2],
     models: [&BeatGridModel; 2],
     manual: bool,
-    destination: Option<&Path>,
+    destination: &Path,
 ) -> Value {
     let pools = pools();
     let rate = NonZeroU32::new(RATE).expect("positive sample rate");
@@ -133,8 +147,9 @@ pub(super) async fn capture(
         .tempo(Tempo::new(TARGET_BPM).expect("fixed session tempo"))
         .build();
     let trajectory = settings.trajectory();
+    let block = u32::try_from(BLOCK).expect("block fits u32");
     let config = HostConfig::offline(pools.clone())
-        .max_block_frames(NonZeroU32::new(512).expect("block"))
+        .max_block_frames(NonZeroU32::new(block).expect("positive block size"))
         .settings(settings)
         .build();
     let host = Host::layered(config, None, |core| {
@@ -172,7 +187,7 @@ pub(super) async fn capture(
         .preload_lead(Duration::from_secs(14))
         .prep(
             ResourcePrep::builder()
-                .worker(worker.clone())
+                .worker(worker)
                 .gapless_mode(GaplessMode::Disabled)
                 .block_on_underrun(true)
                 .warp(warp)
@@ -182,8 +197,20 @@ pub(super) async fn capture(
         .should_autoplay(false)
         .build(),
     );
-    let deck = host.insert_linked(queue, observation.clone()).await.expect("linked deck");
-    let result = drive(&host, &deck, paths, models, manual, destination, &observation).await;
+    let deck = host
+        .insert_linked(queue, observation.clone())
+        .await
+        .expect("linked deck");
+    let result = drive(
+        &host,
+        &deck,
+        paths,
+        models,
+        manual,
+        destination,
+        &observation,
+    )
+    .await;
     host.close().await;
     match result {
         Ok(report) | Err(report) => report,
@@ -213,16 +240,29 @@ async fn deliver(
     answered: &mut Vec<(TrackId, Seq)>,
 ) -> Result<(), Value> {
     let loads = deck.observe(|observation| {
-        observation.loads.iter().copied().filter(|(item, seq)| {
-            observation.dispatcher.contains(&(*seq, LinkVerdict::Applied))
-                && !answered.contains(&(*item, *seq))
-        }).collect::<Vec<_>>()
+        observation
+            .loads
+            .iter()
+            .copied()
+            .filter(|(item, seq)| {
+                observation
+                    .dispatcher
+                    .contains(&(*seq, LinkVerdict::Applied))
+                    && !answered.contains(&(*item, *seq))
+            })
+            .collect::<Vec<_>>()
     });
     for (item, seq) in loads {
-        let index = items.iter().position(|&id| id == item).expect("loaded pair member");
+        let index = items
+            .iter()
+            .position(|&id| id == item)
+            .expect("loaded pair member");
         host.send(LinkedHostCommand::Grid {
             deck: deck.id(),
-            answer: GridAnswer { item, model: Ok(models[index].clone()) },
+            answer: GridAnswer {
+                item,
+                model: Ok(models[index].clone()),
+            },
         })
         .await
         .map_err(|_| failure("grid delivery"))?;
@@ -231,59 +271,185 @@ async fn deliver(
     Ok(())
 }
 
+async fn observe_voices(
+    deck: &Deck,
+    items: [TrackId; 2],
+    voices: &mut [Voice; 2],
+) -> Result<[bool; 2], Value> {
+    let snapshot = deck.read_snapshot().await;
+    let mut playing = [false; 2];
+    for (track, slot) in snapshot {
+        let Some(i) = items.iter().position(|&id| id == track.track.item) else {
+            continue;
+        };
+        if track.sync == SyncStatus::Unsyncable {
+            return Err(json!({"status":"refused","kind":"SyncStatus::Unsyncable","side":i}));
+        }
+        if boundary(&slot).is_some() {
+            if !track.track.speed.is_finite() || track.track.speed <= 0.0 {
+                return Err(failure("invalid playback speed"));
+            }
+            playing[i] = true;
+            voices[i].observe(track.track.speed, track.sync);
+        }
+    }
+    Ok(playing)
+}
+
+fn consume(
+    observed: &mut LinkObservation,
+    items: [TrackId; 2],
+    voices: &mut [Voice; 2],
+) -> Result<Option<i64>, Value> {
+    let capture = observed.capture.as_mut().expect("native queue capture");
+    for (_, owner, _, slot) in capture.consumed.drain(..) {
+        if let Some(point) = boundary(&slot) {
+            let index = items
+                .iter()
+                .position(|&id| id == owner)
+                .expect("pair owner");
+            voices[index].first.get_or_insert(point);
+            voices[index].last = Some(point);
+        }
+    }
+    if !capture.faults.is_empty() {
+        return Err(failure("deck fault or underrun"));
+    }
+    Ok(capture
+        .faded
+        .iter()
+        .chain(&capture.ended)
+        .find(|(id, ..)| *id == items[0])
+        .map(|(_, _, frame)| i64::from(*frame)))
+}
+
+fn read_advance(
+    events: &mut EventReceiver<TestEvent>,
+    incoming: TrackId,
+    advance: &mut Option<AdvanceReason>,
+) -> Result<(), Value> {
+    loop {
+        match events.try_recv() {
+            Ok(envelope) => {
+                if let TestEvent::Queue(QueueEvent::CurrentTrackAdvance {
+                    id: Some(id),
+                    reason,
+                }) = envelope.event
+                    && id == incoming
+                    && advance.replace(reason).is_some()
+                {
+                    return Err(failure("duplicate incoming advance"));
+                }
+            }
+            Err(TryRecvError::Empty) => return Ok(()),
+            Err(_) => return Err(failure("queue event stream lost")),
+        }
+    }
+}
+
+struct MasterCapture {
+    file: NamedTempFile,
+    digest: Sha256,
+    bytes: Vec<u8>,
+    signal: bool,
+}
+
+impl MasterCapture {
+    fn new(destination: &Path) -> Self {
+        Self {
+            file: NamedTempFile::new_in(destination).expect("Master PCM"),
+            digest: Sha256::new(),
+            bytes: Vec::with_capacity(BLOCK * 8),
+            signal: false,
+        }
+    }
+
+    fn record(&mut self, master: &mut TapProbe) -> Result<(), Value> {
+        let samples = master.drain();
+        if master.drops() != 0 || samples.len() != BLOCK * 2 {
+            return Err(failure("Master tap dropped frames"));
+        }
+        self.bytes.clear();
+        for sample in samples {
+            if !sample.is_finite() {
+                return Err(failure("nonfinite PCM"));
+            }
+            self.signal |= sample != 0.0;
+            self.bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        self.digest.update(&self.bytes);
+        self.file.write_all(&self.bytes).expect("write Master PCM");
+        Ok(())
+    }
+
+    fn finish(self) -> String {
+        let hash = hex::encode(self.digest.finalize());
+        let target = self.file.path().with_file_name(format!("{hash}.f32le"));
+        if let Err(error) = self.file.persist_noclobber(&target) {
+            assert_eq!(error.error.kind(), ErrorKind::AlreadyExists);
+            assert_eq!(
+                super::digest(&fs::read(target).expect("existing PCM")),
+                hash
+            );
+        }
+        hash
+    }
+}
+
 async fn drive(
     host: &Host,
     deck: &Deck,
     paths: [&Path; 2],
     models: [&BeatGridModel; 2],
     manual: bool,
-    destination: Option<&Path>,
-    observation: &Arc<Mutex<LinkObservation>>,
+    destination: &Path,
+    observation: &Mutex<LinkObservation>,
 ) -> Result<Value, Value> {
-    let mut master = host.attach_tap(Tap::Master, BLOCK * 8).await.expect("Master tap");
-    host.send(LinkedHostCommand::Sync { deck: deck.id(), on: true })
+    let mut master = host
+        .attach_tap(Tap::Master, BLOCK * 8)
         .await
-        .map_err(|_| failure("enable sync"))?;
-    let items = [append(host, deck, paths[0]).await?, append(host, deck, paths[1]).await?];
+        .expect("Master tap");
+    host.send(LinkedHostCommand::Sync {
+        deck: deck.id(),
+        on: true,
+    })
+    .await
+    .map_err(|_| failure("enable sync"))?;
+    let items = [
+        append(host, deck, paths[0]).await?,
+        append(host, deck, paths[1]).await?,
+    ];
     let mut events = deck.control().subscribe();
-    let mut pcm = destination.map(|dir| tempfile::NamedTempFile::new_in(dir).expect("private PCM"));
-    let mut digest = Sha256::new();
-    let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let mut pcm = MasterCapture::new(destination);
     let mut voices = [Voice::default(), Voice::default()];
     let mut answered = Vec::new();
     let mut play_sent = false;
     let mut next_frame = None;
     let mut advance = None;
     let mut overlap_blocks = 0_u32;
-    let mut signal = false;
     let mut terminal = None;
     let mut settled = false;
     let duration = models[0].as_raw().duration.unwrap_or(600.0);
     let limit = duration * (models[0].as_raw().bpm / TARGET_BPM).max(1.0) + 32.0;
-    while host.position() as f64 / f64::from(RATE) < limit {
+    let spec = AudioSpec::stereo(NonZeroU32::new(RATE).expect("positive sample rate"));
+    let block_frames = u64::try_from(BLOCK).expect("block frames");
+    let limit_frames = spec
+        .frame_at(Duration::from_secs_f64(limit))
+        .expect("render limit");
+    while host.position() < limit_frames {
         let control = deck.control().clone();
         let (_, _, tick) = host.render_timed(BLOCK, move |_| control.tick()).await;
         tick.map_err(queue_error)?;
-        let samples = master.drain();
-        if master.drops() != 0 || samples.len() != BLOCK * 2 {
-            return Err(failure("Master tap dropped frames"));
-        }
-        bytes.clear();
-        for sample in samples {
-            if !sample.is_finite() {
-                return Err(failure("nonfinite PCM"));
-            }
-            signal |= sample != 0.0;
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        digest.update(&bytes);
-        if let Some(file) = &mut pcm {
-            file.write_all(&bytes).expect("write Master PCM");
-        }
-        if host.position() == u64::try_from(BLOCK).expect("block frames") {
-            wait_for_loader_done_event(&mut events, deck.control(), items[0], Duration::from_secs(15))
-                .await
-                .map_err(|_| failure("outgoing load"))?;
+        pcm.record(&mut master)?;
+        if host.position() == block_frames {
+            wait_for_loader_done_event(
+                &mut events,
+                deck.control(),
+                items[0],
+                Duration::from_secs(15),
+            )
+            .await
+            .map_err(|_| failure("outgoing load"))?;
         }
         deliver(host, deck, items, models, &mut answered).await?;
         if !play_sent && answered.iter().any(|&(item, _)| item == items[0]) {
@@ -291,63 +457,26 @@ async fn drive(
             host.run(move || control.play()).await;
             play_sent = true;
         }
-        let snapshot = deck.read_snapshot().await;
-        let mut playing = [false; 2];
-        for (track, slot) in snapshot {
-            let Some(i) = items.iter().position(|&id| id == track.track.item) else {
-                continue;
-            };
-            if track.sync == SyncStatus::Unsyncable {
-                return Err(json!({"status":"refused","kind":"SyncStatus::Unsyncable","side":i}));
-            }
-            if boundary(&slot).is_some() {
-                playing[i] = true;
-                voices[i].observe(track.track.speed, track.sync);
-            }
-        }
-        {
-            let mut observed = observation.lock();
-            let capture = observed.capture.as_mut().expect("native queue capture");
-            for (_, owner, _, slot) in capture.consumed.drain(..) {
-                if let Some(point) = boundary(&slot) {
-                    let index = items.iter().position(|&id| id == owner).expect("pair owner");
-                    voices[index].first.get_or_insert(point);
-                    voices[index].last = Some(point);
-                }
-            }
-            if !capture.faults.is_empty() {
-                return Err(failure("deck fault or underrun"));
-            }
-            terminal = capture.faded.iter().chain(&capture.ended)
-                .find(|(id, ..)| *id == items[0]).map(|(_, _, frame)| i64::from(*frame));
-        }
-        loop {
-            match events.try_recv() {
-                Ok(envelope) => {
-                    if let TestEvent::Queue(QueueEvent::CurrentTrackAdvance {
-                        id: Some(id), reason,
-                    }) = envelope.event
-                        && id == items[1]
-                        && advance.replace(reason).is_some()
-                    {
-                        return Err(failure("duplicate incoming advance"));
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(_) => return Err(failure("queue event stream lost")),
-            }
-        }
+        let playing = observe_voices(deck, items, &mut voices).await?;
+        terminal = consume(&mut observation.lock(), items, &mut voices)?;
+        read_advance(&mut events, items[1], &mut advance)?;
         for item in items {
             if let Some(TrackStatus::Failed(reason)) = deck.track(item).map(|t| t.status) {
-                return Err(json!({"status":"failed","stage":"load","kind":format!("{:?}", reason.kind)}));
+                return Err(
+                    json!({"status":"failed","stage":"load","kind":format!("{:?}", reason.kind)}),
+                );
             }
         }
-        if manual && next_frame.is_none() && playing[0]
+        if manual
+            && next_frame.is_none()
+            && playing[0]
             && voices[0].last.is_some_and(|point| point.media_s >= 2.0)
             && deck.current().is_some_and(|t| t.id == items[0])
         {
             let control = deck.control().clone();
-            host.run(move || control.next(Transition::Crossfade)).await.map_err(queue_error)?;
+            host.run(move || control.next(Transition::Crossfade))
+                .await
+                .map_err(queue_error)?;
             next_frame = Some(host.position());
         }
         if playing == [true, true] {
@@ -360,27 +489,41 @@ async fn drive(
     }
     let starts = deck.observe(|o| {
         let capture = o.capture.as_ref().expect("native starts");
-        items.map(|id| capture.starts.iter().find(|(owner, ..)| *owner == id)
-            .map(|(_, _, at, _)| i64::from(*at)))
+        items.map(|id| {
+            capture
+                .starts
+                .iter()
+                .find(|(owner, ..)| *owner == id)
+                .map(|(_, _, at, _)| i64::from(*at))
+        })
     });
-    let expected = if manual { AdvanceReason::UserNext } else { AdvanceReason::NaturalEof };
+    let expected = if manual {
+        AdvanceReason::UserNext
+    } else {
+        AdvanceReason::NaturalEof
+    };
     if advance != Some(expected) {
-        return Err(json!({"status":"failed","stage":"incoming advance","reason":format!("{advance:?}")}));
+        return Err(
+            json!({"status":"failed","stage":"incoming advance","reason":format!("{advance:?}")}),
+        );
     }
-    if !settled || !signal || manual != next_frame.is_some() || starts.contains(&None)
-        || voices.iter().any(|v| v.first.is_none() || v.min_speed.is_none() || v.unsynced)
-        || !items.iter().all(|id| answered.iter().any(|(item, _)| item == id))
+    if !settled
+        || !pcm.signal
+        || manual != next_frame.is_some()
+        || starts.contains(&None)
+        || voices
+            .iter()
+            .any(|v| v.first.is_none() || v.min_speed.is_none() || v.unsynced)
+        || !items
+            .iter()
+            .all(|id| answered.iter().any(|(item, _)| item == id))
     {
         return Err(failure("incomplete synchronized handover"));
     }
-    let hash = hex::encode(digest.finalize());
-    if let Some(file) = pcm {
-        let target = destination.expect("PCM directory").join(format!("{hash}.f32le"));
-        if let Err(error) = file.persist_noclobber(&target) {
-            assert_eq!(error.error.kind(), std::io::ErrorKind::AlreadyExists);
-            assert_eq!(super::digest(&std::fs::read(target).expect("existing PCM")), hash);
-        }
-    }
+    let overlap = spec
+        .duration_for(u64::from(overlap_blocks) * block_frames)
+        .expect("overlap");
+    let hash = pcm.finish();
     Ok(json!({
         "status":"captured", "sample_rate": RATE, "channels":2, "pcm_sha256":hash,
         "decoder_backend": DecoderBackend::Symphonia.to_string(),
@@ -392,7 +535,7 @@ async fn drive(
         "skipped_intro_s":voices[1].first.map(|point| point.media_s),
         "skipped_outro_s":models[0].as_raw().duration.zip(voices[0].last)
             .map(|(duration, last)| (duration - last.media_s).max(0.0)),
-        "overlap_s":f64::from(overlap_blocks) * 512.0 / f64::from(RATE),
+        "overlap_s":overlap.as_secs_f64(),
         "speed_bounds":voices.map(|v| [v.min_speed, v.max_speed]),
         "target_speed_ratios":models.map(|model| TARGET_BPM / model.as_raw().bpm),
     }))
@@ -437,6 +580,9 @@ fn consumed_mark_uses_the_matching_source_clock() {
     let consumed = boundary(&slot).expect("matched mark");
     assert_eq!(consumed.session_frame, 72_000);
     assert_eq!(consumed.media_s, 1.0);
+    for gain in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(boundary(&SlotSnapshot { gain, ..slot }).is_none());
+    }
     let mut end = slot;
     let mark = end.mark.as_mut().expect("mark");
     mark.lane.frame = source.lane_frame + 512;

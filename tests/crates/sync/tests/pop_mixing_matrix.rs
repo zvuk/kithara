@@ -4,7 +4,8 @@
 use std::{
     collections::{BTreeSet, HashSet},
     env, fs,
-    io::Write,
+    io::{ErrorKind, Write},
+    panic::catch_unwind,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -24,10 +25,11 @@ mod score;
 mod windows;
 
 const CLASSES: [&str; 5] = ["dance", "backbeat", "halftime", "kickless", "syncopated"];
-const LEGACY: &str = include_str!("../../../../apple/Examples/KitharaDemo/Resources/MixPlaylist/playlist.json");
+const LEGACY: &str =
+    include_str!("../../../../apple/Examples/KitharaDemo/Resources/MixPlaylist/playlist.json");
 const MODEL: &str = "beat_this_full_v1";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 struct Reference {
     bpm: f64,
     beats_per_bar: Option<u16>,
@@ -87,13 +89,26 @@ fn validate(tracks: &[Track]) {
         assert!(!track.id.is_empty() && track.id.bytes().all(|c| c.is_ascii_digit()));
         assert!(ids.insert(&track.id) && hashes.insert(&track.sha256));
         assert_eq!(track.sha256.len(), 64);
-        assert!(track.sha256.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            track
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert!(matches!(track.split.as_str(), "dev" | "heldout"));
         let reference = &track.reference;
-        assert!(reference.bpm > 0.0 && !reference.beats_s.is_empty());
-        assert!(reference.beats_per_bar.is_none_or(|n| n > 0 && !reference.downbeats_s.is_empty()));
-        for markers in [&reference.beats_s, &reference.downbeats_s, &reference.backbeats_s] {
-            assert!(markers.iter().all(|&at| at >= 0.0));
+        assert!(reference.bpm.is_finite() && reference.bpm > 0.0 && !reference.beats_s.is_empty());
+        assert!(
+            reference
+                .beats_per_bar
+                .is_none_or(|n| n > 0 && !reference.downbeats_s.is_empty())
+        );
+        for markers in [
+            &reference.beats_s,
+            &reference.downbeats_s,
+            &reference.backbeats_s,
+        ] {
+            assert!(markers.iter().all(|&at| at.is_finite() && at >= 0.0));
             assert!(markers.windows(2).all(|pair| pair[0] < pair[1]));
         }
         let sections = &track.sections;
@@ -121,7 +136,14 @@ fn validate(tracks: &[Track]) {
 
 fn analyze(path: &Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_kithara-analyze"))
-        .args(["--jobs", "1", "--artifacts", "waveform,beat,key", "--format", "json"])
+        .args([
+            "--jobs",
+            "1",
+            "--artifacts",
+            "waveform,beat,key",
+            "--format",
+            "json",
+        ])
         .arg(path)
         .output()
         .expect("launch analyzer");
@@ -137,8 +159,8 @@ fn analyze(path: &Path) -> Value {
     record
 }
 
-struct Row<'a> {
-    track: &'a Track,
+struct Row<'track> {
+    track: &'track Track,
     path: PathBuf,
     model: Option<BeatGridModel>,
     metrics: Value,
@@ -152,12 +174,14 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
             let record = analyze(&path);
             if matches!(record["status"].as_str(), Some("complete" | "incomplete")) {
                 assert_eq!(record["decoder_backend"], "symphonia");
-                let fingerprint = record["fingerprint"]["beat"].as_str().expect("beat fingerprint");
+                let fingerprint = record["fingerprint"]["beat"]
+                    .as_str()
+                    .expect("beat fingerprint");
                 assert_eq!(fingerprint.split(':').next(), Some(MODEL));
             }
             record
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             json!({"status":"not run","grid_unavailable":"missing MP3"})
         }
         Err(error) => panic!("cannot read private audio: {}", error.kind()),
@@ -168,18 +192,31 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
     } else {
         None
     };
-    Row { track, path, metrics, model }
+    Row {
+        track,
+        path,
+        metrics,
+        model,
+    }
 }
 
 fn pairs(rows: &[Row<'_>]) -> BTreeSet<(usize, usize)> {
     let mut pairs = BTreeSet::new();
     for techno in [false, true] {
-        let mut indices: Vec<_> = rows.iter().enumerate()
+        let mut indices: Vec<_> = rows
+            .iter()
+            .enumerate()
             .filter(|(_, row)| (row.track.class == "techno") == techno)
             .map(|(index, _)| index)
             .collect();
         pairs.extend(indices.windows(2).map(|p| (p[0], p[1])));
-        indices.sort_by(|&a, &b| rows[a].track.reference.bpm.total_cmp(&rows[b].track.reference.bpm));
+        indices.sort_by(|&a, &b| {
+            rows[a]
+                .track
+                .reference
+                .bpm
+                .total_cmp(&rows[b].track.reference.bpm)
+        });
         if indices.len() > 1 {
             let first = indices[0];
             let last = indices[indices.len() - 1];
@@ -225,10 +262,18 @@ async fn private_baseline() {
     assert!(cfg!(all(
         feature = "beat-nn-full",
         feature = "symphonia",
-        not(any(feature = "fdk-aac", feature = "beat-dsp", feature = "beat-nn-small",
-            feature = "beat-nn-full-int8", feature = "flash", feature = "client-wreq"))
+        not(any(
+            feature = "fdk-aac",
+            feature = "beat-dsp",
+            feature = "beat-nn-small",
+            feature = "beat-nn-full-int8",
+            feature = "flash",
+            feature = "client-wreq"
+        ))
     )));
-    let root = PathBuf::from(directory).canonicalize().expect("private root");
+    let root = PathBuf::from(directory)
+        .canonicalize()
+        .expect("private root");
     let split = env::var("KITHARA_POP_SPLIT").expect("explicit split");
     assert!(matches!(split.as_str(), "dev" | "heldout"));
     let name = env::var("KITHARA_POP_REPORT").expect("new report name");
@@ -238,8 +283,11 @@ async fn private_baseline() {
     let bytes = fs::read(root.join("corpus.json")).expect("private manifest");
     let tracks: Vec<Track> = serde_json::from_slice(&bytes).expect("annotations");
     validate(&tracks);
-    let rows: Vec<_> = tracks.iter().filter(|t| t.split == split)
-        .map(|t| measure(&root, t)).collect();
+    let rows: Vec<_> = tracks
+        .iter()
+        .filter(|t| t.split == split)
+        .map(|t| measure(&root, t))
+        .collect();
     let mut result = report(&rows, &root).await;
     result["corpus_sha256"] = json!(digest(&bytes));
     result["split"] = json!(split);
@@ -249,7 +297,8 @@ async fn private_baseline() {
         "tool_version":env!("CARGO_PKG_VERSION"), "artifacts":["waveform","beat","key"]
     });
     let mut file = fs::File::create_new(output).expect("immutable report");
-    file.write_all(&serde_json::to_vec_pretty(&result).expect("report")).expect("private output");
+    file.write_all(&serde_json::to_vec_pretty(&result).expect("report"))
+        .expect("private output");
 }
 
 #[kithara::test(native, flash(false), timeout(Heavy))]
@@ -259,7 +308,10 @@ fn public_controls() {
         let path = root.path().join(format!("{class}.wav"));
         fs::write(&path, controls::wav(class, bpm)).expect("control");
         let record = analyze(&path);
-        assert!(matches!(record["status"].as_str(), Some("complete" | "incomplete")));
+        assert!(matches!(
+            record["status"].as_str(),
+            Some("complete" | "incomplete")
+        ));
         assert_eq!(record["decoder_backend"], "symphonia");
         assert!(record["grid_support"]["clean_spans"].is_array());
         let period = 60.0 / f64::from(bpm);
@@ -268,21 +320,37 @@ fn public_controls() {
             bpm: f64::from(bpm),
             beats_per_bar: Some(4),
             beats_s: active.clone().map(|i| f64::from(i) * period).collect(),
-            downbeats_s: active.clone().step_by(4).map(|i| f64::from(i) * period).collect(),
+            downbeats_s: active
+                .clone()
+                .step_by(4)
+                .map(|i| f64::from(i) * period)
+                .collect(),
             backbeats_s: active
-                .filter(|i| if class == "halftime" { i % 4 == 2 } else { i % 2 == 1 })
+                .filter(|i| {
+                    if class == "halftime" {
+                        i % 4 == 2
+                    } else {
+                        i % 2 == 1
+                    }
+                })
                 .map(|i| f64::from(i) * period)
                 .collect(),
         };
         let row = score::track(&reference, &record);
-        assert!(row["clean_fraction"].as_f64().is_some_and(|x| (0.0..=1.0).contains(&x)));
+        assert!(
+            row["clean_fraction"]
+                .as_f64()
+                .is_some_and(|x| (0.0..=1.0).contains(&x))
+        );
         eprintln!("{class} {row}");
     }
 }
 
 #[kithara::test(native, tokio)]
 async fn missing_renditions_preserve_pairs_and_split_denominators() {
-    let tracks: Vec<_> = [80.0, 120.0, 150.0].into_iter().enumerate()
+    let tracks: Vec<_> = [80.0, 120.0, 150.0]
+        .into_iter()
+        .enumerate()
         .map(|(index, bpm)| control_track(&index.to_string(), "dance", "heldout", bpm))
         .collect();
     let dir = tempfile::tempdir().expect("empty corpus");
@@ -299,9 +367,10 @@ async fn missing_renditions_preserve_pairs_and_split_denominators() {
         assert!(pair["vocal_clashes"].is_null());
     }
     for mode in ["next", "natural"] {
-        let extreme = pairs.iter().find(|row| {
-            row["mode"] == mode && row["from"] == "0" && row["to"] == "2"
-        }).expect("80 to 150");
+        let extreme = pairs
+            .iter()
+            .find(|row| row["mode"] == mode && row["from"] == "0" && row["to"] == "2")
+            .expect("80 to 150");
         assert_eq!(extreme["fixed_120_target_ratios"], json!([1.5, 0.8]));
     }
 }
@@ -311,7 +380,8 @@ fn control_grid(bpm: u32) -> BeatGridModel {
     serde_json::from_value(json!({
         "v":1, "state":"final", "model":"synthetic-clock", "rev":1,
         "bpm":bpm, "dur":64.0 * period, "meter":[4,0], "beats":[[0,0.0,period,64]]
-    })).expect("control grid")
+    }))
+    .expect("control grid")
 }
 
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Heavy))]
@@ -324,16 +394,25 @@ async fn asymmetric_queue_controls() {
     let first = control_grid(80);
     let second = control_grid(150);
     for manual in [true, false] {
-        let observed = capture::capture([&slow, &fast], [&first, &second], manual, None).await;
+        let observed =
+            capture::capture([&slow, &fast], [&first, &second], manual, root.path()).await;
         assert_eq!(observed["status"], "captured", "{observed}");
+        verify_master(&observed, root.path());
         assert_eq!(observed["decoder_backend"], "symphonia");
-        assert_eq!(observed["advance_reason"], if manual { "UserNext" } else { "NaturalEof" });
+        assert_eq!(
+            observed["advance_reason"],
+            if manual { "UserNext" } else { "NaturalEof" }
+        );
         assert_eq!(observed["next_frame"].is_number(), manual);
         assert!(observed["overlap_s"].as_f64().expect("overlap") > 0.0);
         assert_eq!(observed["target_speed_ratios"], json!([1.5, 0.8]));
         for (side, expected) in [1.5, 0.8].into_iter().enumerate() {
-            for bound in 0..2 {
-                let speed = observed["speed_bounds"][side][bound].as_f64().expect("speed");
+            let bounds = observed["speed_bounds"][side]
+                .as_array()
+                .expect("speed bounds");
+            assert_eq!(bounds.len(), 2);
+            for bound in bounds {
+                let speed = bound.as_f64().expect("speed");
                 assert!((speed - expected).abs() < 1e-4, "{observed}");
             }
         }
@@ -345,28 +424,43 @@ async fn asymmetric_queue_controls() {
 fn legacy_and_enrichment_form_a_disjoint_partition() {
     let source: Value = serde_json::from_str(LEGACY).expect("legacy");
     let mut tracks = Vec::new();
-    for (index, row) in source["tracks"].as_array().expect("tracks").iter().enumerate() {
+    for (index, row) in source["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .enumerate()
+    {
         let class = if [2, 3, 4, 5, 6, 11, 12, 14, 18, 19, 27, 29, 35].contains(&(index + 1)) {
             "techno"
         } else {
             "pop"
         };
-        tracks.push(control_track(row["id"].as_str().expect("id"), class, "dev", 120.0));
+        tracks.push(control_track(
+            row["id"].as_str().expect("id"),
+            class,
+            "dev",
+            120.0,
+        ));
     }
     for (index, class) in CLASSES.iter().enumerate() {
-        for slot in 0..4 {
+        for (slot, bpm) in [80.0, 100.0, 120.0, 150.0].into_iter().enumerate() {
             let id = (index * 4 + slot).to_string();
             let split = if slot == 3 { "heldout" } else { "dev" };
-            let bpm = [80.0, 100.0, 120.0, 150.0][slot];
             tracks.push(control_track(&id, class, split, bpm));
         }
     }
     validate(&tracks);
-    assert_eq!(tracks.iter().filter(|row| row.class == "techno").count(), 13);
+    assert_eq!(
+        tracks.iter().filter(|row| row.class == "techno").count(),
+        13
+    );
     assert_eq!(tracks.iter().filter(|row| row.class == "pop").count(), 35);
-    let mut duplicate = tracks;
-    duplicate[51].sha256 = duplicate[48].sha256.clone();
-    assert!(std::panic::catch_unwind(|| validate(&duplicate)).is_err());
+    assert!(catch_unwind(|| validate(&tracks[1..])).is_err());
+    tracks[51].split = "dev".into();
+    assert!(catch_unwind(|| validate(&tracks)).is_err());
+    tracks[51].split = "heldout".into();
+    tracks[51].sha256 = tracks[48].sha256.clone();
+    assert!(catch_unwind(|| validate(&tracks)).is_err());
 }
 
 fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
@@ -394,16 +488,15 @@ fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
 
 async fn transition(a: &Row<'_>, b: &Row<'_>, manual: bool, root: &Path) -> Value {
     let mode = if manual { "next" } else { "natural" };
-    let observed = match (&a.model, &b.model) {
-        (Some(left), Some(right)) => {
-            capture::capture([&a.path, &b.path], [left, right], manual, Some(root)).await
-        }
-        _ => json!({"status":"not run","reason":"missing audio or complete final grid"}),
+    let observed = if let (Some(left), Some(right)) = (&a.model, &b.model) {
+        capture::capture([&a.path, &b.path], [left, right], manual, root).await
+    } else {
+        json!({"status":"not run","reason":"missing audio or complete final grid"})
     };
     let grid_hashes = [a, b].map(|row| {
-        row.model.as_ref().map(|model| {
-            digest(&serde_json::to_vec(model).expect("grid"))
-        })
+        row.model
+            .as_ref()
+            .map(|model| digest(&serde_json::to_vec(model).expect("grid")))
     });
     let mut pair = json!({
         "from": a.track.id, "to": b.track.id, "mode": mode,
@@ -439,7 +532,7 @@ fn verify_master(host: &Value, root: &Path) {
     let outgoing = host["start_frames"][0].as_u64().expect("outgoing start");
     let incoming = host["start_frames"][1].as_u64().expect("incoming start");
     let end = host["outgoing_end_frame"].as_u64().expect("outgoing end");
-    assert!(outgoing < incoming && incoming < frames && outgoing < end && end <= frames);
+    assert!(outgoing < incoming && incoming < end && end <= frames);
     let hash = host["pcm_sha256"].as_str().expect("PCM digest");
     assert!(hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()));
     let pcm = fs::read(root.join(format!("{hash}.f32le"))).expect("original capture");
@@ -450,9 +543,10 @@ fn verify_master(host: &Value, root: &Path) {
 
 fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
     for pair in report["pairs"].as_array_mut().expect("pair rows") {
-        let Some(index) = receipts.iter().position(|r| {
-            pair["from"] == r.from && pair["to"] == r.to && pair["mode"] == r.mode
-        }) else {
+        let Some(index) = receipts
+            .iter()
+            .position(|r| pair["from"] == r.from && pair["to"] == r.to && pair["mode"] == r.mode)
+        else {
             clear_evidence(pair);
             continue;
         };
@@ -461,7 +555,12 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
         assert_eq!(pair["capture_sha256"], capture_id(pair));
         assert_eq!(pair["capture_sha256"], receipt.capture_sha256);
         verify_master(host, root);
-        assert!(receipt.listening_id.as_ref().is_none_or(|id| !id.is_empty()));
+        assert!(
+            receipt
+                .listening_id
+                .as_ref()
+                .is_none_or(|id| !id.trim().is_empty())
+        );
         assert!(receipt.vocal_clashes.is_none() || receipt.listening_id.is_some());
         if !receipt.windows.is_empty() {
             let rate = host["sample_rate"].as_u64().expect("sample rate");
@@ -470,7 +569,10 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
             let first_bar = first.div_ceil(rate * 2);
             let last_bar = end / (rate * 2);
             let expected = last_bar.saturating_sub(first_bar) / 4;
-            assert_eq!(u64::try_from(receipt.windows.len()).expect("window count"), expected);
+            assert_eq!(
+                u64::try_from(receipt.windows.len()).expect("window count"),
+                expected
+            );
             for (window, bar) in receipt.windows.iter().zip((first_bar..last_bar).step_by(4)) {
                 assert_eq!(u64::from(window.start_bar), bar);
             }
@@ -492,13 +594,20 @@ fn independent_receipts() {
     let root = source.parent().expect("baseline directory");
     let bytes = fs::read(&source).expect("immutable baseline");
     let mut baseline: Value = serde_json::from_slice(&bytes).expect("baseline");
-    assert_eq!(baseline["corpus_sha256"], digest(&fs::read(root.join("corpus.json")).expect("corpus")));
-    let receipts: Vec<Receipt> = serde_json::from_slice(&fs::read(path).expect("receipts")).expect("receipt array");
+    assert_eq!(
+        baseline["corpus_sha256"],
+        digest(&fs::read(root.join("corpus.json")).expect("corpus"))
+    );
+    let receipts: Vec<Receipt> =
+        serde_json::from_slice(&fs::read(path).expect("receipts")).expect("receipt array");
     assert!(!receipts.is_empty());
     attach(&mut baseline, receipts, root);
     baseline["baseline_sha256"] = json!(digest(&bytes));
-    let mut output = fs::File::create_new(source.with_extension("scored.json")).expect("new scored report");
-    output.write_all(&serde_json::to_vec_pretty(&baseline).expect("scored report")).expect("private output");
+    let mut output =
+        fs::File::create_new(source.with_extension("scored.json")).expect("new scored report");
+    output
+        .write_all(&serde_json::to_vec_pretty(&baseline).expect("scored report"))
+        .expect("private output");
 }
 
 #[kithara::test(native, flash(false), timeout(Long))]
@@ -544,21 +653,39 @@ fn independent_evidence_binds_to_the_recorded_master() {
     assert_eq!(omitted["pcm"], windows::score(&[]));
     assert!(omitted["listening_id"].is_null());
     assert!(omitted["vocal_clashes"].is_null());
-    let rejects = |mut changed: Value| {
-        let evidence = receipt();
+    let rejects = |mut changed: Value, evidence: Vec<Receipt>| {
         let root = dir.path();
-        assert!(std::panic::catch_unwind(move || {
-            attach(&mut changed, vec![evidence], root);
-        }).is_err());
+        assert!(
+            catch_unwind(move || {
+                attach(&mut changed, evidence, root);
+            })
+            .is_err()
+        );
     };
     let mut changed = baseline.clone();
     changed["pairs"][0]["host"]["start_frames"][1] = json!(95_999);
-    rejects(changed);
+    rejects(changed, vec![receipt()]);
+    rejects(baseline.clone(), vec![receipt(), receipt()]);
+    let mut shifted = receipt();
+    shifted.windows[0].start_bar = 0;
+    rejects(baseline.clone(), vec![shifted]);
+    let mut missing_audit = receipt();
+    missing_audit.listening_id = None;
+    rejects(baseline.clone(), vec![missing_audit]);
+    let mut listening_only = receipt();
+    listening_only.windows.clear();
+    let mut rescored = baseline.clone();
+    attach(&mut rescored, vec![listening_only], dir.path());
+    assert_eq!(rescored["pairs"][0]["pcm"]["status"], "indeterminate");
+    assert_eq!(rescored["pairs"][0]["listening_id"], "audit");
+    let mut disjoint = pair["host"].clone();
+    disjoint["outgoing_end_frame"] = json!(96_000);
+    assert!(catch_unwind(|| verify_master(&disjoint, dir.path())).is_err());
     let mut short = pair["host"].clone();
     let hash = digest(&[0_u8; 8]);
     fs::write(dir.path().join(format!("{hash}.f32le")), [0_u8; 8]).expect("short PCM");
     short["pcm_sha256"] = json!(hash);
-    assert!(std::panic::catch_unwind(|| verify_master(&short, dir.path())).is_err());
+    assert!(catch_unwind(|| verify_master(&short, dir.path())).is_err());
     fs::write(path, vec![1_u8; 480_000 * 8]).expect("replace test PCM");
-    rejects(baseline);
+    rejects(baseline, vec![receipt()]);
 }

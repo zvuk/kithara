@@ -1,5 +1,5 @@
 use kithara::analysis::BeatGridModel;
-use serde_json::{Value, json};
+use serde_json::{Number, Value, json};
 
 use super::Reference;
 
@@ -25,8 +25,9 @@ fn phase(reference: &[f64], detected: &[f64]) -> Value {
 }
 
 fn coverage(record: &Value) -> Option<f64> {
-    let extent = record["source"]["extent_frames"].as_u64()?;
-    if extent == 0 {
+    let extent = &record["source"]["extent_frames"];
+    let frames = extent.as_u64()?;
+    if frames == 0 {
         return None;
     }
     let mut end = 0;
@@ -34,17 +35,17 @@ fn coverage(record: &Value) -> Option<f64> {
     for span in record["grid_support"]["clean_spans"].as_array()? {
         let start = span[0].as_u64()?;
         let stop = span[1].as_u64()?;
-        assert!(end <= start && start < stop && stop <= extent);
+        assert!(end <= start && start < stop && stop <= frames);
         total += stop - start;
         end = stop;
     }
-    Some(total as f64 / extent as f64)
+    Some(Number::from(total).as_f64()? / extent.as_f64()?)
 }
 
 fn octave(ratio: f64) -> &'static str {
-    if (ratio - 0.5).abs() <= 0.01 {
+    if (0.49..=0.51).contains(&ratio) {
         "half"
-    } else if (ratio - 2.0).abs() <= 0.04 {
+    } else if (1.96..=2.04).contains(&ratio) {
         "double"
     } else {
         "neither"
@@ -66,7 +67,9 @@ pub(super) fn track(reference: &Reference, record: &Value) -> Value {
             }
         }
     }
-    let bpm = raw.map(|grid| grid.bpm).or_else(|| record["beat"]["bpm"].as_f64());
+    let bpm = raw
+        .map(|grid| grid.bpm)
+        .or_else(|| record["beat"]["bpm"].as_f64());
     let width = meter.map(|m| m.beats_per_bar.get());
     let downbeat = phase(&reference.downbeats_s, &downbeats);
     let false_confirmation = width.map(|value| {
@@ -136,5 +139,29 @@ fn phase_detects_common_shift_and_wrong_bar_origin() {
     assert!(failure["clean_fraction"].is_null());
     assert!(failure["beat"].is_null());
     assert!(failure["false_confirmation"].is_null());
-    assert_eq!(octave(0.5), "half");
+}
+
+#[kithara::test]
+fn octave_tolerance_includes_both_two_percent_boundaries() {
+    for ratio in [0.49, 0.50, 0.51] {
+        assert_eq!(octave(ratio), "half");
+    }
+    for ratio in [1.96, 2.0, 2.04] {
+        assert_eq!(octave(ratio), "double");
+    }
+    for ratio in [0.489, 0.511, 1.0, 1.959, 2.041] {
+        assert_eq!(octave(ratio), "neither");
+    }
+}
+
+#[kithara::test]
+fn coverage_distinguishes_unavailable_support_from_zero_support() {
+    let mut record = json!({"source":{"extent_frames":100}});
+    assert_eq!(coverage(&record), None);
+    record["grid_support"] = json!({"clean_spans":[]});
+    assert_eq!(coverage(&record), Some(0.0));
+    record["grid_support"]["clean_spans"] = json!([[0, 25], [25, 100]]);
+    assert_eq!(coverage(&record), Some(1.0));
+    record["source"]["extent_frames"] = json!(0);
+    assert_eq!(coverage(&record), None);
 }

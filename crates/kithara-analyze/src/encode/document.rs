@@ -103,22 +103,22 @@ fn range_pair(range: &Range<u64>) -> [u64; 2] {
 }
 
 #[derive(Serialize)]
-struct Failure<'a> {
-    id: &'a str,
-    src: &'a str,
+struct Failure<'track> {
+    id: &'track str,
+    src: &'track str,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 #[derive(Serialize)]
-struct Document<'a> {
-    id: &'a str,
-    src: &'a str,
+struct Document<'record> {
+    id: &'record str,
+    src: &'record str,
     status: &'static str,
     tool_version: &'static str,
     decoder_backend: String,
-    fingerprint: Fingerprint<'a>,
+    fingerprint: Fingerprint<'record>,
     beat: Option<Beat>,
     grid: Option<RawBeatGrid>,
     grid_unavailable: Option<String>,
@@ -137,13 +137,13 @@ struct Support {
 }
 
 #[derive(Serialize)]
-struct Fingerprint<'a> {
+struct Fingerprint<'analysis> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    beat: Option<&'a str>,
+    beat: Option<&'analysis str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<&'a str>,
+    key: Option<&'analysis str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    waveform: Option<&'a str>,
+    waveform: Option<&'analysis str>,
 }
 
 #[derive(Serialize)]
