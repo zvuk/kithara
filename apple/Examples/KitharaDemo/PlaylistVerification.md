@@ -1,50 +1,85 @@
-# iOS playlist verification
+# iOS playlist checks
 
 Run from the demo directory after project generation. Set `DESTINATION`
-to an iPhone simulator destination and `DD` to an absolute DerivedData
-path outside Git. Keep the same path for all builds.
+to an iPhone simulator destination. Use one Render run for all steps.
+Check that the run directory and the system disk use different devices.
+
+```sh
+set -eu
+B=$("$HOME/.local/bin/build-temp" ios-playlists)
+B=$(cd "$B" && pwd -P)
+case "$B" in /Volumes/Render/*) ;; *) exit 1 ;; esac
+test "$(stat -f %d "$B")" != "$(stat -f %d /System/Volumes/Data)"
+export TMPDIR="$B/tmp/"
+DD="$B/derived-data"
+clear_playlists() {
+  unset KITHARA_DEMO_PLAYLIST_URLS KITHARA_DEMO_PLAYLIST_SHA256S
+  unset KITHARA_DEMO_PLAYLIST_STAGED_DIR KITHARA_PLAYLIST_EXPECTATIONS
+}
+```
 
 ## Selector and queue
 
-Unset the playlist environment variables. Run the four UI classes.
-Check the result bundle for executed tests in each class and four screenshots.
+Run all four classes. Check that each test passes. Reject skipped tests.
+Check the four tab screenshots in the result bundle.
 
 ```sh
+clear_playlists
 xcodebuild test -project KitharaDemo.xcodeproj -scheme KitharaDemoUITests_iOS \
   -destination "$DESTINATION" -derivedDataPath "$DD" \
+  -resultBundlePath "$B/selector.xcresult" \
   -only-testing:KitharaDemoUITests_iOS/PlayerComparison \
   -only-testing:KitharaDemoUITests_iOS/PlayerScreenshots \
   -only-testing:KitharaDemoUITests_iOS/PlaylistSelector \
   -only-testing:PlaylistSwitchUITests_iOS/PlaylistSwitch
+git status --short
 ```
 
 ## Configured apps
 
-The configured tests require the open catalog cutover. Export
-`KITHARA_DEMO_PLAYLIST_URLS` with the Techno and Pop manifest URLs.
-Set `KITHARA_PLAYLIST_EXPECTATIONS` to the absolute path of a JSON file
-outside Git. Use keys `open`, `techno` and `pop`. Each value must contain
-`title` and `firstTrack` strings from the approved catalog. Use distinct
-catalog titles. Include no URLs or credentials. Keep test results private.
+Use the approved open catalog. Export `KITHARA_DEMO_PLAYLIST_URLS` as
+a JSON array with the Techno and Pop manifest URLs in that order.
+Set `KITHARA_PLAYLIST_EXPECTATIONS` to an absolute JSON file path outside Git.
+Use keys `open`, `techno` and `pop`. Each object must contain three strings.
+
+| Key | Approved manifest field |
+| --- | --- |
+| `title` | `title` |
+| `firstTrack` | `tracks[0].title` |
+| `firstTrackId` | `tracks[0].id` |
+
+Use distinct catalog titles. Exclude URLs and credentials from this file.
+Keep the results private. Run the schemes in sequence.
 
 ```sh
 for scheme in ConfiguredPlaylists_iOS ConfiguredPlaylistsRx_iOS; do
   xcodebuild test -project KitharaDemo.xcodeproj -scheme "$scheme" \
     -destination "$DESTINATION" -derivedDataPath "$DD" \
-    KITHARA_PLAYLIST_EXPECTATIONS="$KITHARA_PLAYLIST_EXPECTATIONS" || exit 1
+    -resultBundlePath "$B/$scheme.xcresult" \
+    KITHARA_PLAYLIST_EXPECTATIONS="$KITHARA_PLAYLIST_EXPECTATIONS"
+  git status --short
 done
 ```
 
-Confirm that both runs pass `testOpenTechnoPopRoundTrip`. Check the
-packaged catalog IDs and order separately. The test checks the selector
-and first track after each switch. It does not measure audio playback.
+Check that both runs pass `testOpenTechnoPopRoundTrip`. Check the packaged
+catalog IDs and order separately. The test checks the selector, the first
+queue entry and the paused state. It does not measure audio playback.
 
 ## Public rebuild
 
-After OSS task 2.2, unset `KITHARA_DEMO_PLAYLIST_URLS`,
-`KITHARA_DEMO_PLAYLIST_SHA256S`, `KITHARA_DEMO_PLAYLIST_STAGED_DIR`
-and `KITHARA_PLAYLIST_EXPECTATIONS`. Rebuild both apps without cleaning.
-Inspect each public app for one open catalog in `DemoPlaylists.json`,
-no raw `MixPlaylist` folder and no private data. Check the hosted test
-app and macOS app too. Check Git status after each build. Run the OSS
-checks on tracked resources, public bundles and logs before release.
+After OSS task 2.2, rebuild both apps without cleaning DerivedData.
+
+```sh
+clear_playlists
+for scheme in KitharaDemo_iOS KitharaDemoRx_iOS; do
+  xcodebuild build -project KitharaDemo.xcodeproj -scheme "$scheme" \
+    -configuration Debug -destination "$DESTINATION" -derivedDataPath "$DD"
+  git status --short
+done
+```
+
+Check each public app, the hosted test app and the macOS app.
+Require one open catalog in `DemoPlaylists.json`. Reject raw `MixPlaylist`
+folders, private catalogs and secrets. Check that Git shows no downloads.
+Check for stale `Sources/Generated/Secrets.swift`. Run the OSS checks on
+tracked resources, public bundles and logs before release.

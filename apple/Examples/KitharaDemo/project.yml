@@ -99,7 +99,11 @@ targetTemplates:
         script: |
           set -eu
           mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
-          cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          if [ ! -f "${SCRIPT_INPUT_FILE_0:-}" ] || [ ! -s "$SCRIPT_INPUT_FILE_0" ]; then
+            echo "error: Set KITHARA_PLAYLIST_EXPECTATIONS to a nonempty JSON file." >&2
+            exit 1
+          fi
+          /usr/bin/plutil -convert json -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
         inputFiles:
           - $(KITHARA_PLAYLIST_EXPECTATIONS)
         outputFiles:
@@ -171,6 +175,16 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.uitests
         TEST_TARGET_NAME: KitharaDemo_iOS
+    preBuildScripts:
+      - name: Read the tracked playlist title
+        script: |
+          set -eu
+          mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          /usr/bin/plutil -extract title raw -n -o "$SCRIPT_OUTPUT_FILE_0" "$SCRIPT_INPUT_FILE_0"
+        inputFiles:
+          - $(SRCROOT)/Resources/MixPlaylist/playlist.json
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ExpectedPlaylistTitle.txt
   PlaylistHost_iOS:
     templates:
       - DemoSources
