@@ -160,6 +160,12 @@ impl PointerInput {
         Self::new(PointerId::EVERY, None, PointerPhase::Cancel, None, 0)
     }
 
+    /// Whether this event is about a button that is not the primary one.
+    #[must_use]
+    pub const fn is_other_button(&self) -> bool {
+        !matches!(self.button, Some(PointerButton::Primary) | None)
+    }
+
     /// Whether this event presses the primary button. A host that reports no
     /// button presses the primary one.
     #[must_use]

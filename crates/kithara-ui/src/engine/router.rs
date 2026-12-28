@@ -35,6 +35,18 @@ impl Router {
         }
     }
 
+    /// What the control that holds the pointer writes when it loses the hand.
+    fn cancel_captured(
+        components: &mut [RetainedComponent],
+        input: Input<'_>,
+        now: Instant,
+    ) -> Option<Emission> {
+        let component = components.iter_mut().find(|c| c.captures_pointer())?;
+        let (outcome, child) = component.handle(input, &Hit::NOWHERE, None, now);
+        emission(component.event_path().to_owned(), child, outcome)
+            .filter(|emission| emission.outcome.has_value())
+    }
+
     pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
         self.blur(components);
         self.focus = None;
@@ -110,12 +122,13 @@ impl Router {
             return self.handle_key(components, input);
         }
         if matches!(input, Input::Pointer(pointer) if pointer == PointerInput::cancel_every()) {
+            let given_back = Self::cancel_captured(components, input, now);
             self.blur(components);
             self.modifiers = Modifiers::default();
             for component in components {
                 component.cancel_pointer();
             }
-            return None;
+            return given_back;
         }
         if let Input::ModifiersChanged(modifiers) = input {
             self.modifiers = modifiers;

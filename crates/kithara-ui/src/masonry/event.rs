@@ -103,8 +103,11 @@ where
             let lost = PointerInput::cancel_every();
             self.scroll_pointer(lost)?;
             let cancel = Input::Pointer(lost);
-            for engine in &self.engines {
-                engine.item.route(cancel, None, None, None);
+            for index in 0..self.engines.len() {
+                let routed = self.engines[index].item.route(cancel, None, None, None);
+                if let Some(action) = routed.outcome.value() {
+                    self.push_action(Box::new(action))?;
+                }
             }
         }
         Ok(())

@@ -128,6 +128,13 @@ pub(crate) const ROWS: &[Row] = &[
             .union(Gestures::WHEEL),
     },
     Row {
+        name: "BipolarKnob",
+        gestures: Gestures::DRAG
+            .union(Gestures::DOUBLE_CLICK)
+            .union(Gestures::KEYBOARD)
+            .union(Gestures::WHEEL),
+    },
+    Row {
         name: "Chip",
         gestures: Gestures::PRESS,
     },

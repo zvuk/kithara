@@ -141,6 +141,17 @@ pub struct Hit {
 }
 
 impl Hit {
+    /// Input on a control but on no point: a key, or the loss of a hand.
+    pub const NOWHERE: Self = Self::new(
+        None,
+        Rect {
+            h: 0.0,
+            w: 0.0,
+            x: 0.0,
+            y: 0.0,
+        },
+    );
+
     #[must_use]
     pub const fn new(at: Option<Pt>, area: Rect) -> Self {
         Self { at, area }

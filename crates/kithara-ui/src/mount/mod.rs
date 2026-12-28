@@ -8,7 +8,7 @@ pub(crate) use panel::{
 };
 pub(crate) use press::{Button, Chip, NavItem, Segmented, Settings, Tab};
 pub(crate) use registry::controls;
-pub(crate) use scalar::{Crossfader, Fader, Knob, Meter, Range, VuStereo, VuVertical};
+pub(crate) use scalar::{BipolarKnob, Crossfader, Fader, Knob, Meter, Range, VuStereo, VuVertical};
 pub(crate) use switch::{Checkbox, Toggle};
 pub(crate) use window::{Controls, Drag, TitleBar};
 

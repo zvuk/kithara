@@ -19,7 +19,7 @@ use crate::{
             select::Select, status_dot::StatusDot, swatch::Swatch,
         },
         icon::glyph::Glyph,
-        knob::Knob,
+        knob::{BipolarKnob, Knob},
         label::Telemetry,
         nav_item::NavItem,
         painter::{ControlPainter, Labelled},
@@ -471,6 +471,28 @@ impl Retained for Knob {
         node.set_min_numeric_value(0.0);
         node.set_max_numeric_value(PERCENT);
         node.set_numeric_value((f64::from(value) * PERCENT).round());
+        if data.disabled {
+            node.set_disabled();
+        }
+    }
+}
+
+impl Retained for BipolarKnob {
+    fn describe(&self, data: &Self::Data, node: &mut AccessNode) {
+        const PERCENT: f64 = 100.0;
+
+        node.set_role(Role::Slider);
+        if let Some(label) = &data.label {
+            node.set_label(label.as_str());
+        }
+        node.set_min_numeric_value(-PERCENT);
+        node.set_max_numeric_value(PERCENT);
+        if let Some(position) = data.position {
+            node.set_numeric_value((f64::from(position) * PERCENT).round());
+        }
+        if let Some(words) = self.words(data) {
+            node.set_value(words);
+        }
         if data.disabled {
             node.set_disabled();
         }

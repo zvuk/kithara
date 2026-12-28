@@ -113,9 +113,9 @@ impl Engine {
         self.components = descriptors
             .into_iter()
             .map(|descriptor| {
-                let retained_index = retained.iter().position(|component| {
-                    component.path() == descriptor.path() && component.kind() == descriptor.kind()
-                });
+                let retained_index = retained
+                    .iter()
+                    .position(|component| component.continues(&descriptor));
                 match retained_index {
                     Some(index) => retained.remove(index).reconcile(descriptor),
                     None => descriptor.into(),

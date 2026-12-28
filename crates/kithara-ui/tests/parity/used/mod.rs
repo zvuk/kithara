@@ -1,4 +1,5 @@
 mod bars;
+mod bipolar;
 mod blocks;
 mod dial;
 mod extension;

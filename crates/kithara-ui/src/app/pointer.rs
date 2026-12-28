@@ -35,7 +35,7 @@ impl Pointers {
         }
         let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
-        let button = pointer_button(input.button);
+        let button = Some(pointer_button(input.button)?);
         let state = || {
             let mut buttons = PointerButtons::new();
             for held in self.lead.held() {

@@ -135,6 +135,11 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         r#"Knob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
     ),
     (
+        "BipolarKnob",
+        Paints::Yes,
+        r#"BipolarKnob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+    ),
+    (
         "Chip",
         Paints::Yes,
         r#"Chip(id: "control", label: "A", read: Model(id: "ui.menu.open"), write: Command(id: "ui.menu.toggle"))"#,

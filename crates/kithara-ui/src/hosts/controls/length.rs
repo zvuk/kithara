@@ -11,7 +11,7 @@ use crate::{
             select::Select, status_dot::StatusDot, swatch::Swatch,
         },
         icon::glyph::Glyph,
-        knob::Knob,
+        knob::{BipolarKnob, Knob},
         label::Telemetry,
         nav_item::NavItem,
         painter::ControlPainter,
@@ -70,6 +70,8 @@ impl PainterLength for Clock {}
 impl PainterLength for Tempo {}
 
 impl PainterLength for Cell {}
+
+impl PainterLength for BipolarKnob {}
 
 impl PainterLength for Crossfader {}
 

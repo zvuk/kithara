@@ -20,7 +20,7 @@ use super::{
     custom::HostAction,
     leaf::{self, Leaf},
     mount::{NodeLayout, local_point},
-    picker::{HostedEngine, local_ime_area, sync_ime_area},
+    picker::{HostedEngine, local_ime_area, portable, sync_ime_area},
     spot::Spot,
 };
 pub(crate) use crate::masonry::widgets::detent::Detent;
@@ -32,8 +32,8 @@ use crate::{
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{
-            cursor_icon, pointer_button, pointer_info, pointer_position, portable_modifiers,
-            portable_pointer_id, portable_scroll, portable_text_input,
+            cursor_icon, pointer_info, pointer_position, portable_modifiers, portable_pointer_id,
+            portable_text_input,
         },
     },
     layout::{FrameCorners, FrameSides},
@@ -215,6 +215,16 @@ impl Node {
         }
     }
 
+    fn focus_leaf(&self, ctx: &mut EventCtx<'_>) {
+        if !self.accepts_focus() {
+            return;
+        }
+        ctx.request_focus();
+        if self.artwork().is_some() {
+            ctx.request_accessibility_update();
+        }
+    }
+
     #[cfg(feature = "capture")]
     pub(crate) fn ink(&self) -> Option<Rgba> {
         match &self.layout {
@@ -244,11 +254,8 @@ impl Node {
             ctx.request_anim_frame();
             ctx.request_render();
         }
-        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
-            ctx.request_focus();
-            if self.artwork().is_some() {
-                ctx.request_accessibility_update();
-            }
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && leaf.accepts_input() {
+            self.focus_leaf(ctx);
         }
         let captured = outcome.is_captured();
         match outcome.ownership() {
@@ -351,28 +358,6 @@ impl Node {
                 },
             ));
         }
-        let pointer = match event {
-            PointerEvent::Down(button) => {
-                self.double_click = button.state.count >= 2;
-                Some((
-                    PointerPhase::Down,
-                    button.button.map(pointer_button),
-                    button.state.count,
-                ))
-            }
-            PointerEvent::Move(update) => Some((PointerPhase::Move, None, update.current.count)),
-            PointerEvent::Up(button) => {
-                let phase = if std::mem::take(&mut self.double_click) {
-                    PointerPhase::DoubleClick
-                } else {
-                    PointerPhase::Up
-                };
-                Some((phase, button.button.map(pointer_button), button.state.count))
-            }
-            PointerEvent::Leave(_) => Some((PointerPhase::Leave, None, 0)),
-            PointerEvent::Cancel(_) => Some((PointerPhase::Cancel, None, 0)),
-            PointerEvent::Enter(_) | PointerEvent::Scroll(_) | PointerEvent::Gesture(_) => None,
-        };
         let (window, local) = if matches!(event, PointerEvent::Leave(_) | PointerEvent::Cancel(_)) {
             (None, None)
         } else {
@@ -380,19 +365,12 @@ impl Node {
         };
         let size = ctx.size();
         let hit = Hit::new(local, own_box(size));
-        let input = match (pointer, event) {
-            (Some((phase, button, clicks)), _) => Input::Pointer(PointerInput::new(
-                portable_pointer_id(event),
-                button,
-                phase,
-                window,
-                clicks,
-            )),
-            (None, PointerEvent::Scroll(scroll)) => {
-                Input::Wheel(portable_scroll(scroll.delta, ctx.get_scale_factor())?)
-            }
-            (None, _) => return None,
-        };
+        let input = portable(
+            event,
+            &mut self.double_click,
+            window,
+            ctx.get_scale_factor(),
+        )?;
         Some((input, hit))
     }
 

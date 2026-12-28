@@ -23,6 +23,7 @@ use super::{
         menu::{ContextState, MenuState},
         mixer::MixerState,
         pivot::PivotState,
+        routing::RoutingState,
         scene::SceneState,
         stress::StressState,
         transport::DeckTransport,
@@ -78,6 +79,7 @@ pub struct DemoReads {
     showing: Page,
     pivot: PivotState,
     quality: QualityState,
+    routing: RoutingState,
     scene: SceneState,
     snap: ScrollSnap,
     stress: StressState,
@@ -173,6 +175,7 @@ impl Default for DemoReads {
             pivot: PivotState::default(),
             mixer: MixerState::default(),
             quality: QualityState::default(),
+            routing: RoutingState::default(),
             scene: SceneState::default(),
             snap: ScrollSnap::builder()
                 .axis(ScrollAxis::Vertical)
@@ -520,6 +523,7 @@ impl DemoReads {
             (Some("deck"), Some("stream")) => self.quality.write(id, scope, &value),
             (Some("deck"), _) => self.transport.write(id, &value),
             (Some("gallery"), Some("menu")) => self.context.write(id, scope, &value),
+            (Some("gallery"), Some("routing")) => self.routing.write(id, scope, &value),
             (Some("gallery"), Some("scene")) => self.scene.write(id, &value),
             (Some("gallery"), _) => self.gallery_write(id, scope, value),
             (Some("library"), _) => self.library_write(id, value),
@@ -542,6 +546,7 @@ impl Reads for DemoReads {
             .or_else(|| self.quality.get(endpoint))
             .or_else(|| self.clock.get(endpoint))
             .or_else(|| self.pivot.get(endpoint))
+            .or_else(|| self.routing.get(endpoint))
             .or_else(|| self.scene.get(endpoint))
             .or_else(|| self.mixer.get(endpoint))
         {

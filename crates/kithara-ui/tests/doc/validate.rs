@@ -727,6 +727,68 @@ fn a_small_knob_takes_no_label() {
     accepted(module_root(r#"Knob(id: "eq", label: "EQ")"#));
 }
 
+const SIGNED: &str = r#"read: Parameter(id: "deck.tempo.rate"),
+    write: Parameter(id: "deck.tempo.rate")"#;
+
+#[kithara::test]
+fn a_signed_dial_compiles_with_its_press_and_its_codes() {
+    for fields in [
+        "",
+        r#", press: Command(id: "ui.press"), label: "SEND", dot: true, codes: ("LP", "BYP", "HP")"#,
+        ", codes: None, size: (w: Fixed(28.0), h: Fixed(28.0))",
+    ] {
+        accepted(module_root(&format!(
+            r#"BipolarKnob(id: "route", {SIGNED}{fields})"#
+        )));
+    }
+}
+
+#[kithara::test]
+#[case::no_read(r#"write: Parameter(id: "deck.tempo.rate")"#, "read")]
+#[case::no_write(r#"read: Parameter(id: "deck.tempo.rate")"#, "write")]
+fn a_signed_dial_names_the_binding_it_misses(#[case] fields: &str, #[case] missing: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {fields})"#
+    )));
+
+    assert!(
+        matches!(&error, UiDocError::MissingBinding { path, field, .. }
+            if path == "demo/route" && *field == missing),
+        "{error:?}"
+    );
+}
+
+#[kithara::test]
+#[case::text_read(
+    r#"read: Model(id: "library.breadcrumb"), write: Parameter(id: "deck.tempo.rate")"#
+)]
+#[case::trigger_write(r#"read: Parameter(id: "deck.tempo.rate"), write: Command(id: "ui.press")"#)]
+#[case::scalar_press(
+    r#"read: Parameter(id: "deck.tempo.rate"), write: Parameter(id: "deck.tempo.rate"),
+        press: Parameter(id: "player.output.volume")"#
+)]
+fn a_signed_dial_refuses_an_endpoint_of_another_kind(#[case] fields: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {fields})"#
+    )));
+
+    assert!(
+        matches!(&error, UiDocError::BindingType { path, .. } if path == "demo/route"),
+        "{error:?}"
+    );
+}
+
+#[kithara::test]
+#[case::second_amount(r#"amount: Parameter(id: "deck.tempo.rate")"#)]
+#[case::two_codes(r#"codes: ("SND", "INS")"#)]
+fn a_signed_dial_refuses_a_field_it_does_not_know(#[case] field: &str) {
+    let error = refused(module_root(&format!(
+        r#"BipolarKnob(id: "route", {SIGNED}, {field})"#
+    )));
+
+    assert!(matches!(&error, UiDocError::Syntax { .. }), "{error:?}");
+}
+
 #[kithara::test]
 fn context_scope_items_require_scope_binding() {
     let error = refused(module_as(

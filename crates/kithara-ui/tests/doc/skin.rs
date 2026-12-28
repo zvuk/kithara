@@ -176,7 +176,8 @@ fn rack_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fie
     .filter(|kept| !kept.starts_with(name))
     .collect::<Vec<_>>()
     .join(", ");
-    refuse_scroll(
+    refuse(
+        "scroll",
         &format!("rack: (thumb: Line, tick: LineInner, {rest}, {line})"),
         field,
     );
@@ -188,16 +189,74 @@ fn rack_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fie
 #[case::negative_inset("inset: -1.0", "scroll.inset")]
 #[case::negative_length("min_length: -8.0", "scroll.min_length")]
 fn bar_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] field: &str) {
-    refuse_scroll(line, field);
+    refuse("scroll", line, field);
 }
 
-/// The skin and an override both refuse this line of a scroll section.
-fn refuse_scroll(line: &str, field: &str) {
+/// A signed dial keeps `0 < detent < floor < 1`, and one step leaves the detent.
+#[kithara::test]
+#[case::no_detent("detent: 0.0", "bipolar_knob.detent")]
+#[case::unknown_detent("detent: NaN", "bipolar_knob.detent")]
+#[case::floor_on_the_detent("floor: 0.04", "bipolar_knob.floor")]
+#[case::floor_at_full_travel("floor: 1.0", "bipolar_knob.floor")]
+#[case::step_inside_the_detent("step: 0.04", "bipolar_knob.step")]
+#[case::endless_step("step: inf", "bipolar_knob.step")]
+#[case::no_travel("drag_range: 0.0", "bipolar_knob.drag_range")]
+#[case::negative_tick("tick_length: -1.0", "bipolar_knob.tick_length")]
+#[case::pointer_past_the_rim("coded_indicator_start: 1.0", "bipolar_knob.coded_indicator_start")]
+#[case::negative_side("size: (w: Fixed(-42.0), h: Fixed(42.0))", "bipolar_knob.size")]
+#[case::negative_least(
+    "size: (w: Range(min: -10.0, max: Some(5.0)), h: Fill)",
+    "bipolar_knob.size"
+)]
+#[case::unknown_code(
+    "code_text: (font: Mono, weight: Normal, size: NaN, spacing: 0.0, color: Text)",
+    "bipolar_knob.code_text"
+)]
+#[case::negative_amount(
+    "amount_text: (font: Mono, weight: Normal, size: -7.0, spacing: 0.0, color: Text)",
+    "bipolar_knob.amount_text"
+)]
+fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
+    refuse("bipolar_knob", line, field);
+}
+
+/// The shared dial gives a signed dial its arc, its body and its fine drag.
+#[kithara::test]
+#[case::unknown_fine_drag("fine_drag: NaN", "knob.fine_drag")]
+#[case::body_past_the_arc("body_ratio: 2.0", "knob.body_ratio")]
+#[case::arc_past_a_turn("sweep_angle: 7.0", "knob.sweep_angle")]
+#[case::negative_ring("track_width: -2.0", "knob.track_width")]
+#[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
+fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
+    refuse("knob", line, field);
+}
+
+/// A theme sets the font of every text, so the texts are not compared.
+#[kithara::test]
+fn every_shipped_skin_inherits_the_signed_dial() {
+    let [dark, themes @ ..] = builtin::skins() else {
+        panic!("the crate must ship a dark skin")
+    };
+
+    assert_eq!(
+        (dark.bipolar_knob.detent, dark.bipolar_knob.floor),
+        (0.04, 0.1)
+    );
+    for theme in themes {
+        let mut dial = theme.bipolar_knob;
+        dial.code_text = dark.bipolar_knob.code_text;
+        dial.amount_text = dark.bipolar_knob.amount_text;
+        assert_eq!(dial, dark.bipolar_knob, "{}", theme.id());
+    }
+}
+
+/// The skin and an override both refuse this line of a section.
+fn refuse(section: &str, line: &str, field: &str) {
     for text in [
-        format!(r#"(schema: "kithara.skin", version: 1, id: "bad", scroll: ({line}))"#),
+        format!(r#"(schema: "kithara.skin", version: 1, id: "bad", {section}: ({line}))"#),
         format!(
             r#"(schema: "kithara.skin", version: 1, id: "bad",
-                overrides: {{"demo/fx": (scroll: ({line}))}})"#
+                overrides: {{"demo/fx": ({section}: ({line}))}})"#
         ),
     ] {
         let Err(error) = parse_skin_over(builtin::skin_doc(), &text, &origin()) else {

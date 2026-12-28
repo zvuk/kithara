@@ -1,0 +1,208 @@
+use kithara_test_utils::kithara;
+use kithara_ui::{
+    interact::PointerPhase,
+    render::{UiEvent, WriteValue},
+};
+
+use super::{
+    dial::{
+        Act, CLICK, DIAL, Desk, END, ENTER, HOME, LEFT, MODULES, SPACE, UP, WIDE, adaptive,
+        documents, published,
+    },
+    modal::{Step, centre, laid, page, with_retained},
+    press::trigger,
+    rack::{app, assert_both, pt},
+};
+
+/// What each host writes for one signed dial, in each module.
+fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]) {
+    for module in MODULES {
+        let resolver = documents(
+            module,
+            &format!(
+                r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 30.0, children: [
+                    BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+                        write: Parameter(id: "fixture.dial"), {fields}),
+                ])"#
+            ),
+        );
+        for (host, events) in published(&resolver, Desk::at(start), DIAL, acts) {
+            let same = events.len() == expected.len()
+                && events
+                    .iter()
+                    .zip(expected)
+                    .all(|(event, expected)| match (event, expected) {
+                        (
+                            UiEvent::Write {
+                                key,
+                                value: WriteValue::Scalar(value),
+                            },
+                            Some(expected),
+                        ) => {
+                            key == "fixture.dial"
+                                && (*expected == 0.0 || (value - expected).abs() < 1.0e-5)
+                                && (*expected != 0.0 || *value == 0.0)
+                        }
+                        (event, None) => *event == trigger("fixture.show1"),
+                        _ => false,
+                    });
+            assert!(same, "{host}: {events:?} instead of {expected:?}");
+        }
+    }
+}
+
+const PRESS: &str = r#"press: Command(id: "fixture.show1")"#;
+
+/// 280 points carry the dial from one end to the other.
+#[kithara::test]
+fn a_hand_crosses_the_centre_through_an_exact_zero() {
+    assert_wrote(
+        PRESS,
+        -0.35,
+        &[
+            Act::Press,
+            Act::Travel(0.0, 42.0),
+            Act::Travel(0.0, 2.8),
+            Act::Travel(0.0, 2.8),
+            Act::Travel(0.0, 14.0),
+            Act::Release,
+        ],
+        &[None, Some(-0.05), Some(0.0), Some(0.09)],
+    );
+    let edge = [Act::Press, Act::Travel(0.0, 5.6), Act::Release];
+    assert_wrote("", 0.0, &edge, &[Some(0.04)]);
+}
+
+#[kithara::test]
+fn a_double_click_resets_and_presses_once() {
+    assert_wrote(PRESS, 0.7, &[CLICK, CLICK].concat(), &[None, Some(0.0)]);
+}
+
+#[kithara::test]
+fn keys_and_the_wheel_step_out_of_the_centre_and_stop_in_it() {
+    let acts = [
+        &CLICK[..],
+        &[UP, LEFT, LEFT, UP, HOME, ENTER, END, SPACE, UP, Act::Zero],
+        &[Act::Wheel],
+    ]
+    .concat();
+    assert_wrote(
+        "",
+        0.0,
+        &acts,
+        &[0.05, 0.0, -0.05, 0.0, -1.0, 0.0, 1.0, 0.0, 0.05, 0.0, 0.05].map(Some),
+    );
+}
+
+/// A disabled dial, and a dial whose owner reports no position on the travel.
+#[kithara::test]
+fn a_dial_with_nothing_to_turn_writes_nothing() {
+    let acts = [
+        &[Act::Wheel, Act::Press, Act::Travel(0.0, 28.0), Act::Release][..],
+        &[UP, Act::Zero],
+    ]
+    .concat();
+    assert_wrote(PRESS, 1.5, &acts, &[]);
+    assert_wrote(PRESS, f64::NAN, &acts, &[]);
+    let disabled = format!(r#"{PRESS}, disabled: Model(id: "fixture.disabled")"#);
+    assert_wrote(PRESS, 0.5, &[&[Act::Hide], &acts[..]].concat(), &[]);
+    assert_wrote(&disabled, 0.5, &[&[Act::Disable], &acts[..]].concat(), &[]);
+}
+
+/// The dial that takes the place of a focused one waits for its own press.
+#[kithara::test]
+fn a_dial_of_another_endpoint_does_not_inherit_the_keys() {
+    const DIAL_NODE: &str = r#"BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+        write: Parameter(id: "fixture.dial"))"#;
+
+    let other = DIAL_NODE.replace(
+        r#"Model(id: "fixture.dial")"#,
+        r#"Model(id: "fixture.gain")"#,
+    );
+    for module in MODULES {
+        let resolver = adaptive(module, DIAL_NODE, &other);
+        let acts = [&CLICK[..], &[WIDE, END]].concat();
+        for (host, events) in published(&resolver, Desk::at(0.0), DIAL, &acts) {
+            assert_eq!(events, [], "{module} {host}");
+        }
+    }
+}
+
+/// One press holds the dial until its button lifts or the window loses the
+/// focus. A reset ends the turn too, and its value stays. The primary and the
+/// secondary button give the dial the keys.
+#[kithara::test]
+#[case::second_press(&[Act::Press, TURN, Act::Press, TURN, Act::Blur, TURN, Act::Release], &TURNED)]
+#[case::second_press_beside(
+    &[Act::Press, TURN, ASIDE, Act::Press, BACK, TURN, Act::Blur],
+    &TURNED
+)]
+#[case::finger_after_a_right_click(
+    &[Act::Press, TURN, Act::Secondary, Act::RightUp, Act::Touch, TURN, Act::Blur],
+    &TURNED
+)]
+#[case::finger_after_a_right_press(
+    &[Act::Secondary, Act::Press, TURN, Act::RightUp, Act::Touch, TURN, Act::Blur],
+    &TURNED
+)]
+#[case::a_double_right_click(
+    &[Act::Press, TURN, Act::Secondary, Act::RightUp, Act::RightAgain, TURN, Act::Blur],
+    &TURNED
+)]
+#[case::a_button_without_a_name(&[Act::Press, TURN, Act::Unnamed, TURN, Act::Blur], &TURNED)]
+#[case::a_reset_by_a_key(
+    &[Act::Press, TURN, ENTER, TURN, Act::Blur, Act::Release],
+    &[None, Some(0.6), Some(0.0)]
+)]
+#[case::keys_after_a_right_click(&[Act::Secondary, Act::RightUp, END], &[Some(1.0)])]
+fn one_hand_holds_the_dial(#[case] acts: &[Act], #[case] expected: &[Option<f64>]) {
+    assert_wrote(PRESS, 0.5, acts, expected);
+}
+
+const TURN: Act = Act::Travel(0.0, 14.0);
+const ASIDE: Act = Act::Travel(60.0, 0.0);
+const BACK: Act = Act::Travel(-60.0, 0.0);
+const TURNED: [Option<f64>; 4] = [None, Some(0.6), Some(0.7), Some(0.5)];
+
+/// A finger that the system takes away gives the position back, and the window
+/// around the dial stands where it stood.
+#[kithara::test]
+fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
+    const LIST: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Column(gap: 0.0, pad: 0.0, children: [
+            BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+                write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
+            Pressable(id: "row0", press: Command(id: "fixture.row0"),
+                child: Spacer(id: "row0-face", size: Some((w: Fill, h: Fixed(20.0))))),
+            Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
+        ]))"#;
+
+    let write = |value| UiEvent::Write {
+        key: "fixture.dial".to_owned(),
+        value: WriteValue::Scalar(value),
+    };
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let [dial, row] = with_retained(&resolver, app(), |ui| {
+            ["demo/dial", "demo/row0-face"].map(|path| centre(laid(ui, path)))
+        });
+        let down = pt(dial.x, dial.y + 35.0);
+        assert_both(
+            &resolver,
+            &[
+                Step::Touch(1, PointerPhase::Down, dial),
+                Step::Touch(1, PointerPhase::Move, down),
+                Step::Touch(1, PointerPhase::Cancel, down),
+                Step::Touch(1, PointerPhase::Up, down),
+                Step::Click(row),
+            ],
+            &[
+                trigger("fixture.pick"),
+                write(0.25),
+                write(0.5),
+                trigger("fixture.row0"),
+            ],
+            module,
+        );
+    }
+}

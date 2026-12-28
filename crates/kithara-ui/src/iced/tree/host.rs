@@ -1678,6 +1678,7 @@ mod tests {
             "atoms",
             "buttons",
             "faders",
+            "routing",
             "modules",
             "typography",
             "assets",
@@ -1976,7 +1977,7 @@ mod tests {
                 ControlSpec::Fader { .. } => {
                     components.push("fader");
                 }
-                ControlSpec::Knob { .. } => {
+                ControlSpec::Knob { .. } | ControlSpec::BipolarKnob { .. } => {
                     components.push("knob");
                 }
                 ControlSpec::VuStereo { .. } => {
@@ -4424,7 +4425,7 @@ mod tests {
         assert_eq!(ui.resolve(*module), "gallery-nav");
         let mut components = Vec::new();
         claimed_components(root, &mut components);
-        assert_eq!(components, ["activation"; 34]);
+        assert_eq!(components, ["activation"; 35]);
 
         let full = render_compiled(&ui.root, ctx(&ui, &reads), builtin::skin());
         let full_tree = Tree::new(full.as_widget());
@@ -4442,6 +4443,7 @@ mod tests {
                 "gallery/atoms/item",
                 "gallery/buttons/item",
                 "gallery/faders/item",
+                "gallery/routing/item",
                 "gallery/modules/item",
                 "gallery/typography/item",
                 "gallery/assets/item",

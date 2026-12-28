@@ -4,18 +4,11 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    art::{Segment, StateArt},
-    binding::{BindingRef, HintSource},
-    color::ColorSource,
-    hit::HitRegion,
-    measure::{Measure, MeasureAxis, RowSide},
-    motion::{Motion, Pose},
-    style::{
-        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
-        TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
-        WindowControlsStyle,
-    },
+    AdaptiveStep, BindingRef, ButtonStyle, ChipStyle, ColorSource, CrossfaderSide, Deck,
+    DeckSummaryStyle, FaderStyle, GlyphStyle, HintSource, HitRegion, IconName, Include, KnobOrigin,
+    KnobStyle, Magnet, Measure, MeasureAxis, Motion, PopoverAlign, PopoverAt, PopoverDismiss, Pose,
+    PressButton, RowSide, ScalarFormat, Segment, StateArt, TabSide, TableColumn, TextAlign,
+    TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle, node_parts,
 };
 use crate::{
     ids::NodeId,
@@ -24,33 +17,6 @@ use crate::{
     size::SizeSpec,
     skin::{ColorRole, FontFamily, FontWeight},
 };
-
-const fn empty_items() -> Param<Vec<String>> {
-    Param::Fixed(Vec::new())
-}
-
-const fn default_framed() -> bool {
-    true
-}
-
-const fn centred() -> TextAlign {
-    TextAlign::Center
-}
-
-/// One side of a crossfader: the deck its tag names and the flags that tag reads.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct CrossfaderSide {
-    /// The deck this side names.
-    pub deck: Deck,
-    /// Binds the flag that names the tempo master.
-    #[serde(default)]
-    pub master: Option<BindingRef>,
-    /// Binds the flag that says the deck sounds; a false flag dims the tag.
-    #[serde(default)]
-    pub active: Option<BindingRef>,
-}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -72,7 +38,7 @@ pub enum ControlNode {
         /// Where a child shorter than the row sits across it. Centred unless
         /// the document says otherwise, which is what every row said before
         /// this field existed.
-        #[serde(default = "centred")]
+        #[serde(default = "node_parts::centred")]
         align: TextAlign,
         #[serde(default)]
         pad: Option<f32>,
@@ -546,7 +512,7 @@ pub enum ControlNode {
         write: Option<BindingRef>,
         #[serde(default)]
         format: ScalarFormat,
-        #[serde(default = "default_framed")]
+        #[serde(default = "node_parts::default_framed")]
         framed: bool,
     },
     Crossfader {
@@ -705,7 +671,7 @@ pub enum ControlNode {
         columns_state: Option<BindingRef>,
         #[serde(default)]
         status: Option<BindingRef>,
-        #[serde(default = "default_framed")]
+        #[serde(default = "node_parts::default_framed")]
         footer: bool,
         #[serde(default)]
         padding_left: f32,
@@ -789,7 +755,7 @@ pub enum ControlNode {
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
-        #[serde(default = "empty_items")]
+        #[serde(default = "node_parts::empty_items")]
         items: Param<Vec<String>>,
         #[serde(default)]
         segments: Vec<Segment>,
@@ -911,6 +877,35 @@ pub enum ControlNode {
         #[serde(default)]
         hint: Option<HintSource>,
     },
+    /// A dial of one position from -1 to 1. The two sides of its centre are two
+    /// actions, and the centre is neither.
+    BipolarKnob {
+        id: NodeId,
+        #[serde(default)]
+        size: Option<SizeSpec>,
+        #[serde(default)]
+        read: Option<BindingRef>,
+        #[serde(default)]
+        write: Option<BindingRef>,
+        /// Written when the hand goes down, before it moves.
+        #[serde(default)]
+        press: Option<BindingRef>,
+        #[serde(default)]
+        label: Option<String>,
+        /// Draw a dot before the label, lit while the position is not zero.
+        #[serde(default)]
+        dot: bool,
+        /// The names of the left side, the centre and the right side. `None`
+        /// keeps the arc alone.
+        #[serde(default = "node_parts::route_codes")]
+        codes: Option<[String; 3]>,
+        /// Binds the flag that makes the knob inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
+    },
     VuStereo {
         id: NodeId,
         #[serde(default)]
@@ -936,44 +931,4 @@ pub enum ControlNode {
         #[serde(default)]
         style: VuVerticalStyle,
     },
-}
-
-/// The name and the state of a pressable that is a button. Only a host that
-/// builds an accessibility tree reads them.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct PressButton {
-    pub name: String,
-    /// Binds the flag that says the button is pressed in.
-    #[serde(default)]
-    pub active: Option<BindingRef>,
-}
-
-/// Slot item template. Its `content` slot receives the fill document.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Include {
-    pub source: String,
-}
-
-/// Adaptive branch selected when the measured value reaches `from`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct AdaptiveStep {
-    pub node: ControlNode,
-    pub from: f32,
-}
-
-/// What a placement snaps onto while the pointer carries it.
-/// Targets are the named placements in its own stage.
-/// `within` states how close their centres must come before a target takes it.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Magnet {
-    pub to: Vec<NodeId>,
-    pub within: f32,
 }

@@ -118,10 +118,41 @@ pub(super) fn control_spec(
             disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
             hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
         }),
+        ControlNode::BipolarKnob { .. } => bipolar_spec(context, machine, control, extra, path),
         ControlNode::Crossfader { .. } => crossfader_spec(context, machine, control, extra),
         _ => return caption_spec(context, control, path, machine),
     };
     spec.map(Some)
+}
+
+fn bipolar_spec(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<ControlSpec, UiDocError> {
+    let ControlNode::BipolarKnob {
+        label, dot, codes, ..
+    } = control
+    else {
+        unreachable!("only bipolar knobs reach their compiler");
+    };
+    Ok(ControlSpec::BipolarKnob {
+        label: optional_text(context, machine, label.as_deref(), path)?,
+        dot: *dot,
+        codes: match codes {
+            Some([left, centre, right]) => Some([
+                req_label!(context, machine, left, path),
+                req_label!(context, machine, centre, path),
+                req_label!(context, machine, right, path),
+            ]),
+            None => None,
+        },
+        presses: extra.writes.press.is_some(),
+        disabled: optional_binding(context, machine, extra.disabled.as_ref())?,
+        hint: intern_hint(context, machine, extra.hint.as_ref(), path)?,
+    })
 }
 
 fn shader_spec(
@@ -467,7 +498,8 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Cell { .. }
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
-        | ControlNode::Knob { .. } => None,
+        | ControlNode::Knob { .. }
+        | ControlNode::BipolarKnob { .. } => None,
     }
 }
 

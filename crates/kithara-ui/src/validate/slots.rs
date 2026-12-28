@@ -92,6 +92,7 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         ControlNode::Crossfader { .. }
         | ControlNode::Fader { .. }
         | ControlNode::Knob { .. }
+        | ControlNode::BipolarKnob { .. }
         | ControlNode::Vis { .. }
         | ControlNode::VuStereo { .. }
         | ControlNode::VuVertical { .. }
@@ -175,6 +176,13 @@ pub(crate) fn write_slots(site: ControlSite<'_>) -> Vec<WriteSlot<'_>> {
         (
             writes.double,
             Gesture::Double,
+            ValueKind::Trigger,
+            None,
+            BindingSide::Write,
+        ),
+        (
+            writes.press,
+            Gesture::Press,
             ValueKind::Trigger,
             None,
             BindingSide::Write,

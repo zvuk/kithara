@@ -1,3 +1,4 @@
+pub(crate) use bipolar_knob::BipolarKnob;
 pub(crate) use crossfader::Crossfader;
 pub(crate) use fader::Fader;
 pub(crate) use knob::Knob;
@@ -6,6 +7,7 @@ pub(crate) use range::Range;
 pub(crate) use vu_stereo::VuStereo;
 pub(crate) use vu_vertical::VuVertical;
 
+pub(crate) mod bipolar_knob;
 pub(crate) mod crossfader;
 pub(crate) mod fader;
 pub(crate) mod knob;

@@ -4,8 +4,14 @@ pub use super::controls_secondary::*;
 use super::{
     palette::ColorRole,
     primitives::{FaceSkin, FrameSkin, StateColors, TextRoleSkin, TickSkin, ToneColors},
+    tones::{
+        bad_metric, check_box, check_non_negative, check_positive, check_share, check_text,
+        check_unit_share,
+    },
 };
-use crate::{layout::FrameSides, module::text_roles, size::SizeSpec};
+use crate::{
+    error::UiDocError, ids::SourceUri, layout::FrameSides, module::text_roles, size::SizeSpec,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +113,58 @@ impl KnobSkin {
         super::patch::patch_field(&mut self.track_alpha, patch.track_alpha);
         super::patch::patch_field(&mut self.track_width, patch.track_width);
         super::patch::patch_field(&mut self.wheel_step, patch.wheel_step);
+    }
+
+    /// # Errors
+    /// Returns [`UiDocError::BadSkinMetric`] for a metric that no dial can have.
+    pub(crate) fn validate(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+        for (field, value) in [
+            ("knob.body_border_width", self.body_border_width),
+            ("knob.indicator_width", self.indicator_width),
+            ("knob.label_gap", self.label_gap),
+            ("knob.label_height", self.label_height),
+            ("knob.neutral_angle", self.neutral_angle),
+            ("knob.outer_inset", self.outer_inset),
+            ("knob.small_indicator_inset", self.small_indicator_inset),
+            ("knob.start_angle", self.start_angle),
+            ("knob.track_width", self.track_width),
+        ] {
+            check_non_negative(field, value, origin)?;
+        }
+        for (field, value) in [
+            ("knob.drag_range", self.drag_range),
+            ("knob.fine_drag", self.fine_drag),
+            ("knob.sweep_angle", self.sweep_angle),
+            ("knob.wheel_step", self.wheel_step),
+        ] {
+            check_positive(field, value, origin)?;
+        }
+        if self.sweep_angle > std::f32::consts::TAU {
+            return Err(bad_metric(
+                "knob.sweep_angle",
+                self.sweep_angle,
+                "must not pass a full turn",
+                origin,
+            ));
+        }
+        for (field, value) in [
+            ("knob.body_ratio", self.body_ratio),
+            ("knob.small_indicator_start", self.small_indicator_start),
+        ] {
+            check_share(field, value, 0.0, origin)?;
+        }
+        check_unit_share("knob.disabled_alpha", self.disabled_alpha, origin)?;
+        check_unit_share("knob.track_alpha", self.track_alpha, origin)?;
+        check_text("knob.label_text", self.label_text, origin)?;
+        for (field, size) in [
+            ("knob.size", self.size),
+            ("knob.large_size", self.large_size),
+            ("knob.medium_size", self.medium_size),
+            ("knob.small_size", self.small_size),
+        ] {
+            check_box(field, size, origin)?;
+        }
+        Ok(())
     }
 }
 

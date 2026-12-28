@@ -2,11 +2,12 @@ use std::cell::Cell;
 
 use iced::{
     keyboard::{
-        Key::Named as NamedKey,
+        Key::{Character, Named as NamedKey},
         Modifiers as IcedModifiers,
         key::{Code, Named},
     },
     mouse::{
+        self,
         Button::Right,
         Event::{ButtonPressed, ButtonReleased},
     },
@@ -43,9 +44,9 @@ use super::{
 use crate::immediate::Immediate;
 
 pub(super) const WINDOW: (u32, u32) = (120, 200);
-const WIDE: Act = Resize((240, 200));
+pub(super) const WIDE: Act = Resize((240, 200));
 const TURN: Act = Travel(0.0, 14.0);
-const DIAL: &str = "demo/dial";
+pub(super) const DIAL: &str = "demo/dial";
 pub(super) const MASTER: &str = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
 const TAB: &str = "demo/tab";
 pub(super) const MODULES: [&str; 2] = ["page", "app-bar"];
@@ -54,12 +55,12 @@ const KEYS: &[Act] = &[
     UP, RIGHT, DOWN, LEFT, HOME, DOWN, UP, END, UP, ENTER, UP, SPACE,
 ];
 const TITLE: &str = r#"hint: Model(id: "fixture.title")"#;
-const UP: Act = Act::Key(Key::ArrowUp, Named::ArrowUp, Code::ArrowUp);
-const LEFT: Act = Act::Key(Key::ArrowLeft, Named::ArrowLeft, Code::ArrowLeft);
+pub(super) const UP: Act = Act::Key(Key::ArrowUp, Named::ArrowUp, Code::ArrowUp);
+pub(super) const LEFT: Act = Act::Key(Key::ArrowLeft, Named::ArrowLeft, Code::ArrowLeft);
 const RIGHT: Act = Act::Key(Key::ArrowRight, Named::ArrowRight, Code::ArrowRight);
-const HOME: Act = Act::Key(Key::Home, Named::Home, Code::Home);
+pub(super) const HOME: Act = Act::Key(Key::Home, Named::Home, Code::Home);
 const ESC: Act = Act::Key(Key::Escape, Named::Escape, Code::Escape);
-const END: Act = Act::Key(Key::End, Named::End, Code::End);
+pub(super) const END: Act = Act::Key(Key::End, Named::End, Code::End);
 pub(super) const ENTER: Act = Act::Key(Key::Enter, Named::Enter, Code::Enter);
 pub(super) const SPACE: Act = Act::Key(Key::Space, Named::Space, Code::Space);
 
@@ -75,10 +76,16 @@ pub(super) enum Act {
     Wheel,
     Shift(bool),
     Key(Key<'static>, Named, Code),
+    /// The digit that resets a dial with a centre.
+    Zero,
     Disable,
     Enable,
     Secondary,
     RightUp,
+    /// The second click of a pair, by the secondary button.
+    RightAgain,
+    /// A click of a button that Masonry cannot name.
+    Unnamed,
     Hide,
     Touch,
 }
@@ -250,12 +257,31 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
             ui.input(down(key));
             ui.input(Input::KeyReleased { key, modifiers });
         }
+        Act::Zero => {
+            let key = Key::character("0", None);
+            ui.input(Input::KeyPressed {
+                key,
+                modifiers,
+                text: Some("0"),
+            });
+            ui.input(Input::KeyReleased { key, modifiers });
+        }
         Disable | Act::Enable | Hide => {
             match act {
                 Hide => ui.app().gone.set(true),
                 _ => ui.app().disabled.set(matches!(act, Disable)),
             }
             ui.frame(Duration::ZERO);
+        }
+        Act::RightAgain | Act::Unnamed => {
+            let (button, clicks) = match act {
+                Act::Unnamed => (PointerButton::Other(6), 1),
+                _ => (PointerButton::Secondary, 2),
+            };
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let input = PointerInput::new(MOUSE, Some(button), phase, Some(*at), clicks);
+                ui.input(Input::Pointer(input));
+            }
         }
         Touch => {
             ui.input(point(PointerId::finger(0), PointerPhase::Down, *at));
@@ -294,8 +320,21 @@ pub(super) fn immediate<R>(
             Shift(true) => host.modifiers_at(at, IcedModifiers::SHIFT),
             Shift(false) => host.modifiers_at(at, IcedModifiers::empty()),
             Act::Key(_, named, code) => host.key_at(at, NamedKey(named), code),
+            Act::Zero => host.key_at(at, Character("0".into()), Code::Digit0),
             Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
+            Act::RightAgain | Act::Unnamed => {
+                let button = if matches!(act, Act::Unnamed) {
+                    mouse::Button::Other(6)
+                } else {
+                    Right
+                };
+                [ButtonPressed(button), ButtonReleased(button)]
+                    .into_iter()
+                    .fold(false, |took, event| {
+                        host.play(at.into(), &iced::Event::Mouse(event)) | took
+                    })
+            }
             Disable | Act::Enable => host.app().disabled.replace(matches!(act, Disable)),
             Hide => host.app().gone.replace(true),
             Touch => host.touch_at(at),
@@ -306,7 +345,7 @@ pub(super) fn immediate<R>(
 
 type Events = [(&'static str, Vec<UiEvent>); 2];
 
-fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Events {
+pub(super) fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Events {
     let (kept, aim) = retained(resolver, desk.clone(), path, acts, |ui, aim| {
         (ui.app().published.clone(), aim)
     });
@@ -559,7 +598,7 @@ const KNOB: &str =
 const RESET_KNOB: &str = r#"Knob(id: "dial", read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"), reset: Command(id: "fixture.reset"))"#;
 const SPACER: &str = r#"Spacer(id: "wide", size: Some((w: Fill, h: Fixed(40.0))))"#;
 
-fn adaptive(module: &str, base: &str, wide: &str) -> MemResolver {
+pub(super) fn adaptive(module: &str, base: &str, wide: &str) -> MemResolver {
     let bank = r#"Adaptive(id: "bank", measure: Width, size: Some((w: Fill, h: Shrink)), base: {base}, steps: [(from: 180.0, node: {wide})])"#;
     let root = bank.replace("{base}", base).replace("{wide}", wide);
     documents(module, &root)

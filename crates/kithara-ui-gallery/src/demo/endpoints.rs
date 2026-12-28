@@ -6,7 +6,7 @@ use kithara_ui::{
 
 use super::{
     consts,
-    pages::{mixer, stress},
+    pages::{mixer, routing, stress},
     reads::FONT_FAMILIES,
     static_reads,
 };
@@ -164,6 +164,7 @@ pub fn registry() -> impl EndpointRegistry {
     endpoints::insert_builtin_endpoints(&mut registry);
     insert_pivot_endpoints(&mut registry);
     mixer::insert_endpoints(&mut registry);
+    routing::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);
     insert_output_levels(&mut registry);
     registry.insert(

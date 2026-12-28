@@ -46,6 +46,10 @@ impl Track {
 
 #[derive(bon::Builder)]
 pub struct Scalar {
+    /// The reach of the detent on each side of the middle of the travel. Inside
+    /// it an edit gives the exact middle, a step across the middle stops there,
+    /// and the `0` key resets.
+    detent: Option<f32>,
     hover: Hover,
     /// The value the arrow keys step from, and the step.
     keys: Option<WheelStep>,
@@ -77,6 +81,8 @@ pub struct ScalarState {
     #[field(get = was_reset)]
     reset: bool,
     position: f32,
+    /// The value the control last showed or published.
+    shown: f32,
     value: f32,
     start_position: f32,
     start_value: f32,
@@ -121,6 +127,17 @@ impl ScalarState {
 }
 
 impl Scalar {
+    const MIDDLE: f32 = 0.5;
+
+    /// Takes the hand to `next` and publishes what the control shows there. A
+    /// hand that made no travel publishes nothing.
+    fn carry(&self, state: &mut ScalarState, next: f32) -> Outcome {
+        if std::mem::replace(&mut state.value, next) == next {
+            return Outcome::captured();
+        }
+        moved(&mut state.shown, self.settled(next))
+    }
+
     #[must_use]
     pub fn cursor(&self, state: &ScalarState, hit: &Hit) -> CursorShape {
         self.hover.cursor(state.active, hit)
@@ -149,6 +166,7 @@ impl Scalar {
                 match self.track {
                     Track::RelativeVertical { value, .. } => {
                         state.arm(travel_position.y, value);
+                        state.shown = value;
                         Outcome::captured()
                     }
                     Track::RelativeHorizontal { value, .. } => {
@@ -183,10 +201,8 @@ impl Scalar {
                     let scale = fine.filter(|_| state.fine).unwrap_or(1.0);
                     let travel = (state.start_position - at.y) / range * scale;
                     state.position = at.y;
-                    moved(
-                        &mut state.value,
-                        (state.start_value + travel).clamp(0.0, 1.0),
-                    )
+                    let next = (state.start_value + travel).clamp(0.0, 1.0);
+                    self.carry(state, next)
                 }
                 Track::RelativeHorizontal { scale, .. } => {
                     let width = hit.area().w;
@@ -231,7 +247,7 @@ impl Scalar {
                     return Outcome::captured();
                 }
                 let value = wheel.step.mul_add(steps, wheel.value);
-                Outcome::set(value.clamp(0.0, 1.0))
+                Outcome::set(self.stepped(wheel.value, value).clamp(0.0, 1.0))
             }
             Input::ModifiersChanged(modifiers)
                 if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
@@ -260,12 +276,17 @@ impl Scalar {
         }
         state.double_click = DoubleClick::default();
         let next = match key {
-            Key::ArrowUp | Key::ArrowRight => value + step,
-            Key::ArrowDown | Key::ArrowLeft => value - step,
+            Key::ArrowUp | Key::ArrowRight => self.stepped(value, value + step),
+            Key::ArrowDown | Key::ArrowLeft => self.stepped(value, value - step),
             Key::Home => 0.0,
             Key::End => 1.0,
             Key::Enter | Key::Space if repeats => return Outcome::captured(),
             Key::Enter | Key::Space => {
+                return self
+                    .reset
+                    .map_or(Outcome::IGNORED, |value| state.reset_to(value));
+            }
+            Key::Character { text: "0", .. } if self.detent.is_some() => {
                 return self
                     .reset
                     .map_or(Outcome::IGNORED, |value| state.reset_to(value));
@@ -275,8 +296,27 @@ impl Scalar {
         let next = next.clamp(0.0, 1.0);
         if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);
+            state.shown = next;
         }
         moved(&mut value, next)
+    }
+
+    /// The value an edit gives where it lands on `value`.
+    fn settled(&self, value: f32) -> f32 {
+        match self.detent {
+            Some(detent) if (value - Self::MIDDLE).abs() + f32::EPSILON < detent => Self::MIDDLE,
+            _ => value,
+        }
+    }
+
+    /// The value a discrete step gives, which stops at a detent it crosses.
+    fn stepped(&self, from: f32, to: f32) -> f32 {
+        let crossed = (from - Self::MIDDLE) * (to - Self::MIDDLE) < 0.0;
+        if self.detent.is_some() && crossed {
+            Self::MIDDLE
+        } else {
+            self.settled(to)
+        }
     }
 }
 

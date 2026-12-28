@@ -102,6 +102,19 @@ impl RetainedComponent {
         }
     }
 
+    /// Whether this component stands for the control that the descriptor states.
+    /// A signed dial that turns another endpoint is another control.
+    pub(in crate::engine) fn continues(&self, descriptor: &Descriptor) -> bool {
+        self.path() == descriptor.path()
+            && self.kind() == descriptor.kind()
+            && match (self, descriptor) {
+                (Self::Scalar(component), Descriptor::Knob { owner, .. }) => {
+                    component.turns(owner.as_deref())
+                }
+                _ => true,
+            }
+    }
+
     pub(in crate::engine) fn cursor(&self, hit: &Hit) -> CursorShape {
         self.component().cursor(hit)
     }
@@ -118,7 +131,8 @@ impl RetainedComponent {
         if matches!(
             input,
             Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
+                if pointer.phase == PointerPhase::Cancel
+                    || (pointer.phase == PointerPhase::DoubleClick && !pointer.is_other_button())
         ) {
             self.cancel_pointer();
         }
@@ -304,7 +318,9 @@ impl From<Descriptor> for RetainedComponent {
                 None,
                 None,
             )),
-            Descriptor::Knob { path, knob } => Self::Scalar(ScalarComponent::knob(path, knob)),
+            Descriptor::Knob { path, knob, owner } => {
+                Self::Scalar(ScalarComponent::knob(path, knob, owner))
+            }
             Descriptor::StereoMeter { path } => Self::Scalar(ScalarComponent::new(
                 path,
                 Kind::StereoMeter,

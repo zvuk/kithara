@@ -144,6 +144,30 @@ fn knob_gallery_values_cover_both_sides_of_center() {
 }
 
 #[kithara::test]
+fn a_routing_specimen_turns_alone_and_names_its_press() {
+    let mut hand = Hand::at("routing");
+    let position = |hand: &Hand, name: &str| {
+        let Some(ReadValue::Scalar(position)) = hand
+            .reads
+            .get(&format!("gallery.routing.position@specimen={name}"))
+        else {
+            panic!("{name} must have a position");
+        };
+        position
+    };
+
+    hand.press("routing/controls/off");
+    hand.gesture("routing/controls/off", ControlAction::SetScalar(-0.45));
+
+    assert_eq!(position(&hand, "off"), -0.45);
+    assert_eq!(position(&hand, "live"), -0.65);
+    assert_eq!(
+        hand.reads.get("gallery.routing.pressed"),
+        Some(ReadValue::Text("off"))
+    );
+}
+
+#[kithara::test]
 fn segmented_gallery_selects_an_index() {
     let mut hand = Hand::at("cells");
 
