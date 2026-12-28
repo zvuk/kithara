@@ -15,7 +15,7 @@ verdict:
     - !reference [.linux-pool, rules]
     - if: $KITHARA_ONLY
       when: never
-    - if: $KITHARA_QUARANTINE_DRAFT == "1" || $CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/.*\/draft-attempt-[0-9]+$/
+    - if: $KITHARA_PIPELINE_KIND == "quarantine" && ($KITHARA_QUARANTINE_DRAFT == "1" || $CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/.*\/draft-attempt-[0-9]+$/)
       when: never
     - !reference [.rules-verify, rules]
   variables:
@@ -45,6 +45,10 @@ verdict:
   # after a failure rather than instead of one.
   when: always
   script:
+    - |
+      if [ "$KITHARA_PIPELINE_KIND" != "quarantine" ]; then
+        unset KITHARA_QUARANTINE_JOBS KITHARA_QUARANTINE_DRAFT_JOBS KITHARA_QUARANTINE_REUSED
+      fi
     - just ci lane verdict --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
     when: always

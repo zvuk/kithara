@@ -3,14 +3,13 @@ use iced::Element;
 use crate::{
     draw::{DrawList, Pt, Rect},
     hosts::{
-        layer::{HostLayer, LayerHit, WindowLayerProgram},
+        layer::{HostLayer, LayerHit, WindowLayerProgram, WindowLayerView},
         solve::{Length, Size},
         window::{
             controls::{ControlsProgram as SharedControlsProgram, ControlsState},
             title::TitleProgram,
         },
     },
-    iced::layer::IcedWindowLayerProgram,
     interact::{CursorShape, Input, Outcome},
     module::WindowControlsStyle,
     render::{Skin, WindowCommand},
@@ -325,7 +324,7 @@ impl WindowLayerProgram for ControlsProgram {
     }
 }
 
-impl IcedWindowLayerProgram for ControlsProgram {
+impl WindowLayerView for ControlsProgram {
     fn resources(&self) -> Option<&TextResources> {
         Some(&self.resources)
     }
@@ -335,7 +334,7 @@ impl IcedWindowLayerProgram for ControlsProgram {
     }
 }
 
-impl IcedWindowLayerProgram for TitleProgram {
+impl WindowLayerView for TitleProgram {
     fn resources(&self) -> Option<&TextResources> {
         Some(&self.resources)
     }
@@ -345,7 +344,7 @@ impl IcedWindowLayerProgram for TitleProgram {
     }
 }
 
-impl IcedWindowLayerProgram for SurfaceProgram {
+impl WindowLayerView for SurfaceProgram {
     fn resources(&self) -> Option<&TextResources> {
         None
     }

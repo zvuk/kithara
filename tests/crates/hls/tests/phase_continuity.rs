@@ -219,6 +219,7 @@ async fn run_case_paced(
             .backend(StorageBackend::Disk {
                 root: temp_dir.path().into(),
             })
+            .segment_reservation(0)
             .build()
     };
     let initial_mode = scenario.first().map_or_else(AbrMode::default, |&(m, _)| m);

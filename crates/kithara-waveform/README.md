@@ -72,3 +72,26 @@ left/right mean-square levels for broadband and the four filtered bands, before
 display gain. `snapshot_with_power` also emits a covered final partial window.
 Both reuse the same filter operation as the peaks. `power_only` constructs that
 window pass without retaining display columns.
+
+### Spectrogram
+
+Enable `AnalysisParams::builder().spectrogram(true).build()` for mono Hann
+analysis of the first two channels. At 44.1 kHz each 4096-frame window
+advances 3072 frames. The live pass keeps mono samples for shorter extents.
+
+A checkpoint stores 108 level bytes per complete window. Partial windows
+store each covered frame once. Equal channels share one sample. Distinct
+channels keep both samples.
+
+If a shorter extent cuts a restored complete window,
+`spectrogram` returns `AnalyzerError::ClippedResume`. Use the original
+source extent or analyse the shorter source again. Restart analysis on a
+resume version error.
+
+`spectrogram(columns, extent)` returns `None` by default. It folds complete
+groups by maximum and leaves gaps at zero. Each column has 108 semitones
+from C1 through B9. See `Spectrogram::row_hz` for centres. Rows above Nyquist
+are zero. Below 180 Hz at 44.1 kHz, adjacent rows share bins.
+
+Cells map -96 to 0 dBFS linearly to 0 through 255. A full-scale sine at the
+row centre sets the reference. The column-major codec works without `dsp`.

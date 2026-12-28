@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "masonry"), forbid(unsafe_code))]
+
 //! Serializable modular UI model for kithara.
 
 pub mod app;

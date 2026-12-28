@@ -1,7 +1,7 @@
 use crate::{
     atoms::{table::face::TableFace, tree::Tree as TreeFace},
     draw::{DrawList, Rect},
-    hosts::hosted::{SearchPlan, TablePlan, TreePlan},
+    hosts::hosted::{Projected, SearchPlan, TablePlan, TreePlan},
     interact::{Hit, Input, Outcome},
     masonry::{
         hosted::MasonryHostedState,
@@ -22,16 +22,6 @@ pub(crate) type TreeLeaf = ProjectedLeaf<TreePlan<MasonryHostedState>>;
 pub(crate) struct ProjectedLeaf<P> {
     plan: P,
     text: TextContext,
-}
-
-pub(crate) trait Projected {
-    fn draw_list(&self, text: &mut TextContext, bounds: Rect) -> DrawList;
-
-    /// Whether the list's thumb is held or still inside its linger and fade,
-    /// which keeps the leaf asking for frames.
-    fn animating(&self) -> bool;
-
-    fn refresh(&self, ctx: Ctx<'_, '_>) -> bool;
 }
 
 impl<P> ProjectedLeaf<P>

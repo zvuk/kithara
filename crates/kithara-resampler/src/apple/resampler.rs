@@ -9,10 +9,10 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use num_traits::cast::ToPrimitive;
 use tracing::warn;
 
-use super::input::AppleResamplerInputState;
+use super::{AppleAudioConverterBackend, input::AppleResamplerInputState};
 use crate::{
-    Resampler, ResamplerBuildError, ResamplerCapabilities, ResamplerError, ResamplerMode,
-    ResamplerProcess,
+    Resampler, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerError,
+    ResamplerMode, ResamplerProcess,
 };
 
 mod consts {
@@ -136,9 +136,7 @@ impl AppleResampler {
 
 impl Resampler for AppleResampler {
     fn capabilities(&self) -> ResamplerCapabilities {
-        ResamplerCapabilities::FIXED_RATIO
-            | ResamplerCapabilities::REPORTS_LATENCY
-            | ResamplerCapabilities::STANDALONE
+        AppleAudioConverterBackend::new().capabilities()
     }
 
     fn channels(&self) -> NonZeroUsize {

@@ -155,6 +155,11 @@ fn glue_compressor_integrated_loudness_matches_within_one_lu(
 ) {
     let input = reference(kind);
     let output = render(&mut compressor(48_000, amount), [&input[0], &input[1]], 257);
+    let level = level_difference(
+        input.each_ref().map(Vec::as_slice),
+        output.each_ref().map(Vec::as_slice),
+    );
+    assert!(level.abs() <= 1.0, "{kind:?}, amount {amount}: {level} dB");
     let difference = integrated_lufs(&output) - integrated_lufs(&input);
     assert!(
         difference.abs() <= 1.0,
@@ -180,18 +185,24 @@ fn assert_same_gain(input: &[f32], first: &[f32], second: &[f32]) {
     }
 }
 
-fn assert_windows(input: [&[f32]; 2], output: &[Vec<f32>; 2]) {
-    const WINDOW: usize = 24_000;
-    let energy = |planes: [&[f32]; 2], start| {
+fn level_difference(input: [&[f32]; 2], output: [&[f32]; 2]) -> f64 {
+    let energy = |planes: [&[f32]; 2]| {
         planes
             .into_iter()
-            .flat_map(|plane| &plane[start..start + WINDOW])
+            .flatten()
             .map(|&sample| f64::from(sample).powi(2))
             .sum::<f64>()
     };
-    let wet = output.each_ref().map(Vec::as_slice);
+    10.0 * (energy(output) / energy(input)).log10()
+}
+
+fn assert_windows(input: [&[f32]; 2], output: &[Vec<f32>; 2]) {
+    const WINDOW: usize = 24_000;
     for start in (0..input[0].len()).step_by(WINDOW) {
-        let delta = 10.0 * (energy(wet, start) / energy(input, start)).log10();
+        let delta = level_difference(
+            input.map(|plane| &plane[start..start + WINDOW]),
+            output.each_ref().map(|plane| &plane[start..start + WINDOW]),
+        );
         assert!(delta.abs() <= 1.0, "window at {start}: {delta} dB");
     }
 }
@@ -381,6 +392,11 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
         };
         let reference = render(&mut expected, [&silent, &finite], 37);
         assert_eq!(output[usize::from(invalid_left)], reference[1]);
+        let minimum = output[usize::from(invalid_left)]
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        assert!(minimum < 0.75, "finite channel minimum {minimum}");
         let gain = reference[1][4799];
         if primed {
             assert!(gain < 0.75, "finite channel must drive compression");

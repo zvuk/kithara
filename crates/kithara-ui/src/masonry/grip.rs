@@ -1,6 +1,6 @@
 use crate::{
-    hosts::controls::grip::{Drag, IndexPress, Span},
-    interact::recognizers::{Edge, WheelStep},
+    hosts::controls::grip::{IndexPress, Span},
+    interact::recognizers::Edge,
     render::ScalarRange,
 };
 
@@ -24,19 +24,6 @@ impl Span {
                 min: self.value.min,
                 max: value,
             },
-        }
-    }
-}
-
-impl Drag {
-    /// The same drag counting from the value the control now draws. Only a
-    /// host that keeps its widgets needs this; the other builds a fresh drag
-    /// with every frame.
-    pub(crate) fn at(self, value: f32) -> Self {
-        Self {
-            track: self.track.at(value),
-            wheel: self.wheel.map(|wheel| WheelStep { value, ..wheel }),
-            ..self
         }
     }
 }
