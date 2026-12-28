@@ -36,6 +36,26 @@ where
         Ok(true)
     }
 
+    fn dispatch_text(&mut self, event: TextEvent, kept: bool) -> Result<Handled, MasonryRootError> {
+        let rack = self
+            .racks
+            .holder()
+            .filter(|_| matches!(event, TextEvent::Keyboard(_)))
+            .map(|id| (id, event.clone()));
+        let handled = if kept {
+            Handled::No
+        } else {
+            self.root.handle_text_event(event)
+        };
+        if handled == Handled::No
+            && let Some((id, event)) = rack
+            && self.viewport_key(id, &event)?
+        {
+            return Ok(Handled::Yes);
+        }
+        Ok(handled)
+    }
+
     /// Dispatches one keyboard or input-method event.
     ///
     /// # Errors
@@ -54,22 +74,7 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
-        let rack = self
-            .racks
-            .holder()
-            .filter(|_| matches!(event, TextEvent::Keyboard(_)))
-            .map(|id| (id, event.clone()));
-        let mut handled = if kept {
-            Handled::No
-        } else {
-            self.root.handle_text_event(event)
-        };
-        if handled == Handled::No
-            && let Some((id, event)) = rack
-            && self.viewport_key(id, &event)?
-        {
-            handled = Handled::Yes;
-        }
+        let handled = self.dispatch_text(event, kept)?;
         self.sync_popovers();
         self.sync()?;
         if handled == Handled::No && dismiss && self.dismiss_top_surface()? {

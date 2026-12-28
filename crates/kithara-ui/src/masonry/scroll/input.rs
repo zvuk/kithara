@@ -44,7 +44,7 @@ where
         }
         match picker::pointing(event, &mut false, scale) {
             Some((Input::Pointer(pointer), _)) => self.scroll_pointer(pointer),
-            Some((input @ Input::Wheel(_), Some(at))) => {
+            Some((input @ Input::Wheel(_), Some(at))) if !self.has_contact() => {
                 let Some((index, _)) = self.scroll_at(at) else {
                     return Ok(false);
                 };
@@ -142,7 +142,7 @@ where
     }
 
     fn scroll_target(&self, at: Pt) -> Option<WidgetId> {
-        if self.has_contact() || self.engines.iter().any(|e| e.item.has_open_picker()) {
+        if self.engines.iter().any(|e| e.item.has_open_picker()) {
             return None;
         }
         let point = Point::new(at.x.into(), at.y.into());
@@ -182,6 +182,7 @@ where
         let (index, slot) = if let Some(owner) = owner {
             (owner, None)
         } else if pointer.presses_primary()
+            && !self.owns_contact(pointer.id)
             && let Some(at) = pointer.at
             && let Some(index) = self.scroll_at(at)
         {

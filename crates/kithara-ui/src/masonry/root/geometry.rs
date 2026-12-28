@@ -7,6 +7,7 @@ use masonry::{
 
 use super::{MasonryRoot, MasonryRootError};
 use crate::{
+    interact::{PointerId, masonry::masonry_pointer_id},
     layout::{GeometryError, Insets},
     masonry::{
         retained::node::Node,
@@ -60,6 +61,12 @@ where
 
     pub(in crate::masonry) fn contact_owner(&self) -> Option<WidgetId> {
         self.contact.as_ref().map(|contact| contact.owner)
+    }
+
+    pub(in crate::masonry) fn owns_contact(&self, id: PointerId) -> bool {
+        self.contact
+            .as_ref()
+            .is_some_and(|contact| contact.info.pointer_id == masonry_pointer_id(id))
     }
 
     pub(crate) fn design(&self) -> Option<Design> {
