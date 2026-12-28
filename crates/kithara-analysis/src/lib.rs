@@ -1,5 +1,6 @@
 //! Progressive source-signal analysis and reusable analysis artifacts.
 
+#![cfg_attr(all(test, rtsan, not(rtsan_standalone)), feature(sanitize))]
 #![forbid(unsafe_code)]
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -21,11 +22,8 @@ pub(crate) mod producer;
 mod progress;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod slots;
-#[cfg(all(
-    test,
-    not(target_arch = "wasm32"),
-    any(feature = "analysis-beat", feature = "analysis-waveform")
-))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod tests;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod worker;
