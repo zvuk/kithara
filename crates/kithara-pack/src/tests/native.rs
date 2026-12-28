@@ -1,17 +1,24 @@
 use std::{
+    convert::Infallible,
     fs::File,
     io::Read,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use axum::{Router, http::StatusCode, routing::get};
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::Body,
+    http::{Response, StatusCode, header::CONTENT_LENGTH},
+    routing::get,
+};
 use bytes::Bytes;
-use futures::{FutureExt, join, poll};
+use futures::{FutureExt, join, poll, stream};
 use kithara_assets::{
     AcquisitionResult, AssetSource, AssetStore, ReadSide, StorageBackend, WriteSide,
 };
 use kithara_download::{Downloader, DownloaderConfig};
-use kithara_net::{HttpClient, NetOptions, RetryPolicy};
+use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions, RetryPolicy};
 use kithara_platform::{
     sync::{Arc, Notify},
     tokio::runtime::Handle,
@@ -193,6 +200,15 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
     let loader = loader(StorageBackend::Memory);
     let downloader = downloader();
     let open = |cancel| loader.remote(&downloader, url.clone(), None, pin, LIMITS, cancel);
+    let key = loader
+        .key(
+            &AssetSource::Remote {
+                url: url.clone(),
+                discriminator: None,
+            },
+            pin,
+        )
+        .expect("key");
     let cancel = cancel_token();
     let mut first = Box::pin(open(cancel.clone()));
     assert!(poll!(&mut first).is_pending());
@@ -203,6 +219,9 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
     }
     cancel.cancel();
     assert!(matches!(first.await, Err(LoadError::Cancelled)));
+    if !shared {
+        assert_eq!(loader.store.final_len(&key), None);
+    }
     release.notify_one();
     let ready = second.await.expect("remaining waiter");
     let (warm, again) = join!(open(cancel_token()), open(cancel_token()));
@@ -218,6 +237,7 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
 async fn a_corrupt_hit_is_retired_without_a_request() {
     let (bytes, pin) = archive(b"right");
     let (wrong, _) = archive(b"wrong");
+    let (other_bytes, other_pin) = archive(b"other");
     let calls = Arc::new(AtomicUsize::new(0));
     let route = get({
         let calls = calls.clone();
@@ -234,6 +254,18 @@ async fn a_corrupt_hit_is_retired_without_a_request() {
         url: url.clone(),
         discriminator: None,
     };
+    let other_key = loader.key(&source, other_pin).expect("other key");
+    let AcquisitionResult::Pending(other_writer) = loader
+        .store
+        .acquire_resource(&other_key, None)
+        .expect("fresh other key")
+    else {
+        panic!("fresh other key");
+    };
+    other_writer.write_at(0, &other_bytes).expect("seed other");
+    other_writer
+        .commit(Some(other_pin.byte_length))
+        .expect("commit other");
     let key = loader.key(&source, pin).expect("key");
     let AcquisitionResult::Pending(writer) =
         loader.store.acquire_resource(&key, None).expect("miss")
@@ -245,6 +277,25 @@ async fn a_corrupt_hit_is_retired_without_a_request() {
     let downloader = downloader();
     let open = || loader.remote(&downloader, url.clone(), None, pin, LIMITS, cancel_token());
     assert!(open().await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let other = loader
+        .remote(
+            &downloader,
+            url.clone(),
+            None,
+            other_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("other version stays usable");
+    let mut other_buf = [0; 5];
+    other
+        .entry("asset")
+        .expect("other entry")
+        .read_at(0, &mut other_buf)
+        .expect("other bytes");
+    assert_eq!(&other_buf, b"other");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     open().await.expect("explicit retry");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -259,22 +310,32 @@ async fn rejects_changed_truncated_and_oversized_responses() {
     let downloader = downloader();
     let loader = loader(StorageBackend::Memory);
     for body in [wrong, truncated, oversized] {
-        let route = get(move || {
-            let body = body.clone();
-            async move { body }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let route = get({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let body = body.clone();
+                async move { body }
+            }
         });
         let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
-        let result = loader
-            .remote(
-                &downloader,
-                server.url("/pack"),
-                None,
+        let url = server.url("/pack");
+        let key = loader
+            .key(
+                &AssetSource::Remote {
+                    url: url.clone(),
+                    discriminator: None,
+                },
                 pin,
-                LIMITS,
-                cancel_token(),
             )
+            .expect("key");
+        let result = loader
+            .remote(&downloader, url, None, pin, LIMITS, cancel_token())
             .await;
         assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(loader.store.final_len(&key), None);
     }
 }
 
@@ -453,4 +514,494 @@ async fn directories_cannot_supply_a_local_snapshot() {
         result,
         Err(LoadError::Transfer(error)) if matches!(&*error, LoadError::Format(Error::Invalid(_)))
     ));
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn http_cold_warm_concurrent_and_independent_versions() {
+    let (v1_bytes, v1_pin) = archive(b"ver1");
+    let (v2_bytes, v2_pin) = archive(b"ver2");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let phase = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Notify::default());
+    let release = Arc::new(Notify::default());
+    let route = get({
+        let calls = calls.clone();
+        let phase = phase.clone();
+        let started = started.clone();
+        let release = release.clone();
+        move || {
+            let current_call = calls.fetch_add(1, Ordering::SeqCst);
+            let current_phase = phase.load(Ordering::SeqCst);
+            let release = release.clone();
+            let body = if current_phase == 0 {
+                v1_bytes.clone()
+            } else {
+                v2_bytes.clone()
+            };
+            if current_call == 0 {
+                started.notify_one();
+            }
+            async move {
+                if current_call == 0 {
+                    release.notified().await;
+                }
+                body
+            }
+        }
+    });
+    let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
+    let url = server.url("/pack");
+    let dir = tempdir().expect("store directory");
+    let disk = || StorageBackend::Disk {
+        root: dir.path().join("store"),
+    };
+    let first_loader = loader(disk());
+    let downloader = downloader();
+    let mut first = Box::pin(first_loader.remote(
+        &downloader,
+        url.clone(),
+        None,
+        v1_pin,
+        LIMITS,
+        cancel_token(),
+    ));
+    assert!(poll!(&mut first).is_pending());
+    started.notified().await;
+    let mut second =
+        Box::pin(first_loader.remote(&downloader, url, None, v1_pin, LIMITS, cancel_token()));
+    assert!(poll!(&mut second).is_pending());
+    release.notify_one();
+    let (first_result, second_result) = join!(first, second);
+    let first_pack = first_result.expect("first open");
+    let second_pack = second_result.expect("second open");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let first_path = first_pack.reader.path().expect("disk path").to_owned();
+    assert_eq!(second_pack.reader.path(), Some(first_path.as_path()));
+    let mut buf = [0; 4];
+    first_pack
+        .entry("asset")
+        .expect("v1 entry")
+        .read_at(0, &mut buf)
+        .expect("v1 bytes");
+    assert_eq!(&buf, b"ver1");
+    second_pack
+        .entry("asset")
+        .expect("joined entry")
+        .read_at(0, &mut buf)
+        .expect("joined bytes");
+    assert_eq!(&buf, b"ver1");
+    let warm = first_loader
+        .remote(
+            &downloader,
+            server.url("/pack?sig=warm"),
+            None,
+            v1_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("warm open");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    warm.entry("asset")
+        .expect("warm entry")
+        .read_at(0, &mut buf)
+        .expect("warm bytes");
+    assert_eq!(&buf, b"ver1");
+    drop(warm);
+    drop(second_pack);
+    first_loader.store.checkpoint().expect("checkpoint");
+    let reopened = loader(disk());
+    let reopened_v1 = reopened
+        .remote(
+            &downloader,
+            server.url("/pack?sig=reopen"),
+            None,
+            v1_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("reopened v1");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    reopened_v1
+        .entry("asset")
+        .expect("reopened v1 entry")
+        .read_at(0, &mut buf)
+        .expect("reopened v1 bytes");
+    assert_eq!(&buf, b"ver1");
+    phase.store(1, Ordering::SeqCst);
+    let v2 = reopened
+        .remote(
+            &downloader,
+            server.url("/pack?sig=new"),
+            None,
+            v2_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("v2 open");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    v2.entry("asset")
+        .expect("v2 entry")
+        .read_at(0, &mut buf)
+        .expect("v2 bytes");
+    assert_eq!(&buf, b"ver2");
+    first_pack
+        .entry("asset")
+        .expect("retained v1 entry")
+        .read_at(0, &mut buf)
+        .expect("retained v1 bytes");
+    assert_eq!(&buf, b"ver1");
+    reopened
+        .remote(
+            &downloader,
+            server.url("/pack?sig=still-v1"),
+            None,
+            v1_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("v1 stays cached")
+        .entry("asset")
+        .expect("cached v1 entry")
+        .read_at(0, &mut buf)
+        .expect("cached v1 bytes");
+    assert_eq!(&buf, b"ver1");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    reopened
+        .remote(
+            &downloader,
+            server.url("/pack?sig=tenant"),
+            Some("tenant-b".to_owned()),
+            v2_pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("distinct security namespace")
+        .entry("asset")
+        .expect("tenant v2 entry")
+        .read_at(0, &mut buf)
+        .expect("tenant v2 bytes");
+    assert_eq!(&buf, b"ver2");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+struct DeclaredTooLargeTransport {
+    calls: Arc<AtomicUsize>,
+    body_polled: Arc<AtomicBool>,
+    declared_len: u64,
+}
+
+#[async_trait]
+impl HttpTransport for DeclaredTooLargeTransport {
+    async fn open(&self, _: http::Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let body_polled = self.body_polled.clone();
+        let body: HttpBody = Box::pin(stream::once(async move {
+            body_polled.store(true, Ordering::SeqCst);
+            Ok(Bytes::from_static(b"unexpected"))
+        }));
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_LENGTH, self.declared_len.to_string())
+            .body(body)
+            .expect("response"))
+    }
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn rejects_missing_and_wrong_content_lengths_without_publishing() {
+    let (bytes, pin) = archive(b"chunked-body");
+    let downloader = downloader();
+    let loader = loader(StorageBackend::Memory);
+    let chunked_response = |payload: Bytes| {
+        let chunks: Vec<Result<Bytes, Infallible>> = (0..payload.len())
+            .step_by(257)
+            .map(|start| Ok(payload.slice(start..payload.len().min(start + 257))))
+            .collect();
+        Body::from_stream(stream::iter(chunks))
+    };
+    let valid_calls = Arc::new(AtomicUsize::new(0));
+    let valid_server = TestHttpServer::new(Router::new().route(
+        "/pack",
+        get({
+            let valid_calls = valid_calls.clone();
+            let bytes = bytes.clone();
+            move || {
+                valid_calls.fetch_add(1, Ordering::SeqCst);
+                let body = chunked_response(bytes.clone());
+                async move { body }
+            }
+        }),
+    ))
+    .await;
+    let valid_ready = loader
+        .remote(
+            &downloader,
+            valid_server.url("/pack"),
+            None,
+            pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await
+        .expect("chunked valid pack");
+    let mut valid_buf = [0; 12];
+    valid_ready
+        .entry("asset")
+        .expect("chunked entry")
+        .read_at(0, &mut valid_buf)
+        .expect("chunked bytes");
+    assert_eq!(&valid_buf, b"chunked-body");
+    assert_eq!(valid_calls.load(Ordering::SeqCst), 1);
+    let truncated = bytes.slice(..bytes.len() - 1);
+    let oversized = Bytes::from([bytes.as_ref(), &[1; 512]].concat());
+    for invalid in [truncated, oversized] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let server = TestHttpServer::new(Router::new().route(
+            "/pack",
+            get({
+                let calls = calls.clone();
+                move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let body = chunked_response(invalid.clone());
+                    async move { body }
+                }
+            }),
+        ))
+        .await;
+        let url = server.url("/pack");
+        let key = loader
+            .key(
+                &AssetSource::Remote {
+                    url: url.clone(),
+                    discriminator: None,
+                },
+                pin,
+            )
+            .expect("key");
+        let result = loader
+            .remote(&downloader, url, None, pin, LIMITS, cancel_token())
+            .await;
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(loader.store.final_len(&key), None);
+    }
+    let declared_len = pin.byte_length + 512;
+    let declared_calls = Arc::new(AtomicUsize::new(0));
+    let declared_server = TestHttpServer::new(Router::new().route(
+        "/pack",
+        get({
+            let declared_calls = declared_calls.clone();
+            move || {
+                declared_calls.fetch_add(1, Ordering::SeqCst);
+                let len = usize::try_from(declared_len).expect("bounded");
+                async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_LENGTH, declared_len.to_string())
+                        .body(Body::from(vec![0; len]))
+                        .expect("response")
+                }
+            }
+        }),
+    ))
+    .await;
+    let declared_url = declared_server.url("/pack");
+    let declared_key = loader
+        .key(
+            &AssetSource::Remote {
+                url: declared_url.clone(),
+                discriminator: None,
+            },
+            pin,
+        )
+        .expect("declared key");
+    let declared_result = loader
+        .remote(&downloader, declared_url, None, pin, LIMITS, cancel_token())
+        .await;
+    assert!(matches!(
+        declared_result,
+        Err(LoadError::Transfer(ref error))
+            if matches!(
+                error.as_ref(),
+                LoadError::Network(NetError::TooLarge { bytes, limit })
+                    if *bytes == declared_len && *limit == pin.byte_length
+            )
+    ));
+    assert_eq!(declared_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(loader.store.final_len(&declared_key), None);
+    let transport_calls = Arc::new(AtomicUsize::new(0));
+    let body_polled = Arc::new(AtomicBool::new(false));
+    let options = NetOptions::builder()
+        .retry_policy(RetryPolicy::builder().max_retries(0).build())
+        .build();
+    let client = HttpClient::new_with_transport(
+        options,
+        DeclaredTooLargeTransport {
+            calls: transport_calls.clone(),
+            body_polled: body_polled.clone(),
+            declared_len,
+        },
+        cancel_token(),
+    );
+    let transport_downloader = Downloader::new(
+        DownloaderConfig::for_client(client)
+            .runtime(Handle::current())
+            .build(),
+    );
+    let transport_url = valid_server.url("/declared-too-large");
+    let transport_key = loader
+        .key(
+            &AssetSource::Remote {
+                url: transport_url.clone(),
+                discriminator: None,
+            },
+            pin,
+        )
+        .expect("transport key");
+    let transport_result = loader
+        .remote(
+            &transport_downloader,
+            transport_url,
+            None,
+            pin,
+            LIMITS,
+            cancel_token(),
+        )
+        .await;
+    assert!(matches!(
+        transport_result,
+        Err(LoadError::Transfer(ref error))
+            if matches!(
+                error.as_ref(),
+                LoadError::Network(NetError::TooLarge { bytes, limit })
+                    if *bytes == declared_len && *limit == pin.byte_length
+            )
+    ));
+    assert_eq!(transport_calls.load(Ordering::SeqCst), 1);
+    assert!(!body_polled.load(Ordering::SeqCst));
+    assert_eq!(loader.store.final_len(&transport_key), None);
+}
+
+#[kithara::test(tokio, flash(false), timeout(Long))]
+async fn disk_acquisition_keeps_parser_pool_retention_below_archive_size() {
+    const PAYLOAD_BYTES: usize = 64 * 1024;
+    const POOL_BUDGET: usize = 32 * 1024;
+    let big_limits = Limits {
+        entries: 1,
+        entry_bytes: PAYLOAD_BYTES as u64,
+        payload_bytes: PAYLOAD_BYTES as u64,
+    };
+    let expected = vec![9; PAYLOAD_BYTES];
+    let mut writer = Writer::new(Vec::new(), big_limits);
+    writer
+        .append("big", PAYLOAD_BYTES as u64, expected.as_slice())
+        .expect("big entry");
+    let bytes = Bytes::from(writer.finish().expect("big archive"));
+    let pin = PackPin {
+        byte_length: bytes.len() as u64,
+        sha256: Sha256::digest(&bytes).into(),
+    };
+    let route = get(move || {
+        let bytes = bytes.clone();
+        async move { bytes }
+    });
+    let server = TestHttpServer::new(Router::new().route("/big", route)).await;
+    let url = server.url("/big");
+    let downloader = downloader();
+    let dir = tempdir().expect("store directory");
+    let disk_pools = pools_with_budget(POOL_BUDGET);
+    let disk = || StorageBackend::Disk {
+        root: dir.path().join("store"),
+    };
+    let store = AssetStore::builder(disk_pools.clone())
+        .backend(disk())
+        .build();
+    let loader = PackLoader::new(store, disk_pools.clone());
+    let cold = loader
+        .remote(
+            &downloader,
+            url.clone(),
+            None,
+            pin,
+            big_limits,
+            cancel_token(),
+        )
+        .await
+        .expect("cold disk pack");
+    let mut actual = vec![0; PAYLOAD_BYTES];
+    cold.entry("big")
+        .expect("cold entry")
+        .read_at(0, &mut actual)
+        .expect("cold read");
+    assert_eq!(actual, expected);
+    let warm = loader
+        .remote(
+            &downloader,
+            url.clone(),
+            None,
+            pin,
+            big_limits,
+            cancel_token(),
+        )
+        .await
+        .expect("warm disk pack");
+    actual.fill(0);
+    warm.entry("big")
+        .expect("warm entry")
+        .read_at(0, &mut actual)
+        .expect("warm read");
+    assert_eq!(actual, expected);
+    drop(warm);
+    drop(cold);
+    assert!(loader.store.close().changed().await.is_err());
+    let reopened_store = AssetStore::builder(disk_pools.clone())
+        .backend(disk())
+        .build();
+    let reopened = PackLoader::new(reopened_store, disk_pools.clone());
+    let reopened_pack = reopened
+        .remote(
+            &downloader,
+            url.clone(),
+            None,
+            pin,
+            big_limits,
+            cancel_token(),
+        )
+        .await
+        .expect("reopened disk pack");
+    actual.fill(0);
+    reopened_pack
+        .entry("big")
+        .expect("reopened entry")
+        .read_at(0, &mut actual)
+        .expect("reopened read");
+    assert_eq!(actual, expected);
+    let peak = disk_pools.stats().peak_allocated_bytes;
+    assert!(peak <= POOL_BUDGET);
+    assert!(peak < usize::try_from(pin.byte_length).expect("bounded"));
+    let mem_pools = pools_with_budget(4096);
+    let mem_store = AssetStore::builder(mem_pools.clone())
+        .backend(StorageBackend::Memory)
+        .build();
+    let mem_loader = PackLoader::new(mem_store.clone(), mem_pools.clone());
+    let mem_key = mem_loader
+        .key(
+            &AssetSource::Remote {
+                url: url.clone(),
+                discriminator: None,
+            },
+            pin,
+        )
+        .expect("mem key");
+    let mem_result = mem_loader
+        .remote(&downloader, url, None, pin, big_limits, cancel_token())
+        .await;
+    assert!(mem_result.is_err());
+    assert_eq!(mem_store.final_len(&mem_key), None);
+    assert!(mem_pools.stats().peak_allocated_bytes <= 4096);
 }

@@ -19,10 +19,12 @@ use kithara_assets::{
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_download::Downloader;
 use kithara_net::NetError;
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_platform::tokio::task::spawn_sync;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, OnceLock},
-    tokio,
+    tokio::{self, task::spawn_on},
 };
 use kithara_storage::StorageError;
 use url::Url;
@@ -68,6 +70,10 @@ pub enum LoadError {
     Transfer(Arc<Self>),
 }
 
+mod consts {
+    pub(super) const SCAN_CHUNK_BYTES: usize = 16 * 1024;
+}
+
 type Completion = BoxFuture<'static, Result<Arc<Directory>, Arc<LoadError>>>;
 /// Waiters own the writer lease. The store context must not keep that lease alive.
 type Session = OnceLock<WeakShared<Completion>>;
@@ -106,7 +112,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for Waiter<S> {
                 .await;
         });
         if release.as_mut().now_or_never().is_none() {
-            drop(tokio::task::spawn_on(&self.runtime, release));
+            drop(spawn_on(&self.runtime, release));
         }
     }
 }
@@ -297,7 +303,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     ) -> Result<Directory, LoadError> {
         let chunk_size = usize::try_from(pin.byte_length)
             .unwrap_or(usize::MAX)
-            .min(16 * 1024);
+            .min(consts::SCAN_CHUNK_BYTES);
         let mut buffer = pools.get_with_len::<u8>(chunk_size)?;
         let mut offset = 0;
         while offset < pin.byte_length {
@@ -370,7 +376,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            tokio::task::spawn_sync(verify)
+            spawn_sync(verify)
                 .await
                 .map_err(|_| LoadError::Interrupted)?
         }
@@ -395,7 +401,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             #[cfg(not(target_arch = "wasm32"))]
             Source::Local(path) => {
                 let pools = self.pools.clone();
-                tokio::task::spawn_sync(move || {
+                spawn_sync(move || {
                     if !path.metadata().map_err(StorageError::from)?.is_file() {
                         return Err(Error::Invalid("source must be a regular file").into());
                     }

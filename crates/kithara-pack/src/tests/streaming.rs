@@ -1,10 +1,13 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream;
 use http::{Request, Response};
 use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
-use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
+use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions, RetryPolicy};
+use kithara_platform::sync::Arc;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     cancel_token, kithara,
@@ -12,13 +15,28 @@ use kithara_test_utils::{
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Decoder, Error, Limits, PackLoader, PackPin, Writer};
+use crate::{Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer};
+
+fn downloader_for(client: HttpClient) -> Downloader {
+    let config = DownloaderConfig::for_client(client);
+    #[cfg(not(target_arch = "wasm32"))]
+    let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
+    Downloader::new(config.build())
+}
 
 #[cfg(target_arch = "wasm32")]
-wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+fn assert_downloader_worker(caller_thread: u64) {
+    assert!(kithara_platform::thread::is_worker_thread());
+    assert_ne!(kithara_platform::thread::current_thread_id(), caller_thread);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_downloader_worker(_caller_thread: u64) {}
 
 struct Chunks {
     bytes: Bytes,
+    calls: Arc<AtomicUsize>,
+    caller_thread: u64,
     key: ResourceKey,
     store: AssetStore<TestPools>,
 }
@@ -27,6 +45,8 @@ struct Chunks {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl HttpTransport for Chunks {
     async fn open(&self, _: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_downloader_worker(self.caller_thread);
         let bytes = self.bytes.clone();
         let store = self.store.clone();
         let key = self.key.clone();
@@ -40,8 +60,25 @@ impl HttpTransport for Chunks {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", kithara::test(wasm))]
-#[cfg_attr(not(target_arch = "wasm32"), kithara::test(tokio, flash(false)))]
+struct StreamTransport {
+    bytes: Bytes,
+    calls: Arc<AtomicUsize>,
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl HttpTransport for StreamTransport {
+    async fn open(&self, _: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let bytes = self.bytes.clone();
+        let chunks = (0..bytes.len())
+            .step_by(257)
+            .map(move |start| Ok(bytes.slice(start..bytes.len().min(start + 257))));
+        Ok(Response::new(Box::pin(stream::iter(chunks))))
+    }
+}
+
+#[kithara::test(tokio, browser, flash(false))]
 async fn each_chunk_reaches_the_store_before_the_next_body_poll() {
     let limits = Limits {
         entries: 1,
@@ -58,34 +95,139 @@ async fn each_chunk_reaches_the_store_before_the_next_body_poll() {
         sha256: Sha256::digest(&bytes).into(),
     };
     let url = Url::parse("https://fixture.invalid/assets.tar").expect("fixture URL");
-    let pools = pools();
-    let store = AssetStore::builder(pools.clone())
+    let caller_thread = kithara_platform::thread::current_thread_id();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first_pools = pools();
+    let store = AssetStore::builder(first_pools.clone())
         .backend(StorageBackend::Memory)
         .build();
-    let loader = PackLoader::new(store.clone(), pools);
+    let loader = PackLoader::new(store.clone(), first_pools);
     let source = AssetSource::Remote {
         url: url.clone(),
         discriminator: None,
     };
     let key = loader.key(&source, pin).expect("pack key");
-    let transport = Chunks { bytes, key, store };
+    let transport = Chunks {
+        bytes: bytes.clone(),
+        calls: calls.clone(),
+        caller_thread,
+        key,
+        store,
+    };
     let client =
         HttpClient::new_with_transport(NetOptions::builder().build(), transport, cancel_token());
-    let config = DownloaderConfig::for_client(client);
-    #[cfg(not(target_arch = "wasm32"))]
-    let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
-    let downloader = Downloader::new(config.build());
+    let downloader = downloader_for(client);
     let ready = loader
-        .remote(&downloader, url, None, pin, limits, cancel_token())
+        .remote(&downloader, url.clone(), None, pin, limits, cancel_token())
         .await
         .expect("streaming pack");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     let mut tail = [0; 8];
-    ready
-        .entry("asset")
-        .expect("verified payload")
-        .read_at(4088, &mut tail)
-        .expect("exact tail");
+    let entry = ready.entry("asset").expect("verified payload");
+    entry.read_at(4088, &mut tail).expect("exact tail");
     assert_eq!(tail, [7; 8]);
+    assert!(matches!(
+        entry.read_at(4090, &mut tail),
+        Err(LoadError::Bounds)
+    ));
+    let warm = loader
+        .remote(&downloader, url.clone(), None, pin, limits, cancel_token())
+        .await
+        .expect("warm memory pack");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    warm.entry("asset")
+        .expect("warm payload")
+        .read_at(4088, &mut tail)
+        .expect("warm tail");
+    assert_eq!(tail, [7; 8]);
+    drop(warm);
+    drop(ready);
+    drop(downloader);
+    let fresh_pools = pools();
+    let fresh_store = AssetStore::builder(fresh_pools.clone())
+        .backend(StorageBackend::Memory)
+        .build();
+    let fresh_loader = PackLoader::new(fresh_store.clone(), fresh_pools);
+    let fresh_key = fresh_loader.key(&source, pin).expect("fresh pack key");
+    let fresh_transport = Chunks {
+        bytes,
+        calls: calls.clone(),
+        caller_thread,
+        key: fresh_key,
+        store: fresh_store,
+    };
+    let fresh_client = HttpClient::new_with_transport(
+        NetOptions::builder().build(),
+        fresh_transport,
+        cancel_token(),
+    );
+    let fresh_downloader = downloader_for(fresh_client);
+    let fresh_ready = fresh_loader
+        .remote(&fresh_downloader, url, None, pin, limits, cancel_token())
+        .await
+        .expect("fresh store pack");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    fresh_ready
+        .entry("asset")
+        .expect("fresh payload")
+        .read_at(4088, &mut tail)
+        .expect("fresh tail");
+    assert_eq!(tail, [7; 8]);
+}
+
+#[kithara::test(tokio, browser, flash(false))]
+async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
+    let limits = Limits {
+        entries: 1,
+        entry_bytes: 2048,
+        payload_bytes: 2048,
+    };
+    let mut writer = Writer::new(Vec::new(), limits);
+    writer
+        .append("asset", 2048, &[5; 2048][..])
+        .expect("valid entry");
+    let bytes = Bytes::from(writer.finish().expect("complete archive"));
+    let pin = PackPin {
+        byte_length: bytes.len() as u64,
+        sha256: Sha256::digest(&bytes).into(),
+    };
+    let oversized = Bytes::from([bytes.as_ref(), &[1; 512]].concat());
+    let mut corrupt_vec = bytes.to_vec();
+    corrupt_vec[512] ^= 1;
+    let corrupt = Bytes::from(corrupt_vec);
+    let url = Url::parse("https://fixture.invalid/invalid.tar").expect("fixture URL");
+    for body in [oversized, corrupt] {
+        let region = pools();
+        let store = AssetStore::builder(region.clone())
+            .backend(StorageBackend::Memory)
+            .build();
+        let loader = PackLoader::new(store.clone(), region);
+        let key = loader
+            .key(
+                &AssetSource::Remote {
+                    url: url.clone(),
+                    discriminator: None,
+                },
+                pin,
+            )
+            .expect("pack key");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport = StreamTransport {
+            bytes: body,
+            calls: calls.clone(),
+        };
+        let options = NetOptions::builder()
+            .retry_policy(RetryPolicy::builder().max_retries(0).build())
+            .build();
+        let client = HttpClient::new_with_transport(options, transport, cancel_token());
+        let downloader = downloader_for(client);
+        let result = loader
+            .remote(&downloader, url.clone(), None, pin, limits, cancel_token())
+            .await;
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.final_len(&key), None);
+    }
 }
 
 #[kithara::test]

@@ -37,8 +37,8 @@ where
 
 /// A borrowed payload view within a [`ReadyPack`].
 #[non_exhaustive]
-pub struct PackEntry<'a, S> {
-    reader: &'a AssetReader<S>,
+pub struct PackEntry<'pack, S> {
+    reader: &'pack AssetReader<S>,
     range: Range<u64>,
 }
 

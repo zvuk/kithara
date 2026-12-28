@@ -58,17 +58,17 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Stage<S> {
                         Ok(())
                     }
                     Ok(()) => {
-                        let _ = sender.send((*stage).finish());
+                        sender.send((*stage).finish()).ok();
                         Ok(())
                     }
                     Err(error) => {
-                        let _ = sender.send(Err(error));
+                        sender.send(Err(error)).ok();
                         Err(IoError::other("pack write failed"))
                     }
                 }
             }))
             .on_complete(Box::new(move |_, _, error| {
-                let _ = done.send(error.map(shared_error));
+                done.send(error.map(shared_error)).ok();
             }))
             .build();
         let peer = PackPeer {

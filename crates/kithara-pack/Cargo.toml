@@ -70,7 +70,7 @@ wasm-bindgen = { workspace = true, optional = true }
 async-trait = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
-kithara-test-utils = { workspace = true, features = ["test"] }
+kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = { workspace = true }
