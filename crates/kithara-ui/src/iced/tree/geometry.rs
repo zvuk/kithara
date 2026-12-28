@@ -236,7 +236,7 @@ impl HostedLayout {
                 ..
             } => Self::Group {
                 sized: size.is_some(),
-                surfaced: surface.as_ref().map(|s| ctx.ui.resolve(s.path).to_owned()),
+                surfaced: surface.as_ref().map(|s| ctx.ui.route(s.path).to_owned()),
                 painted: (lit || background.is_some()) && background_alpha.unwrap_or(1.0) > 0.0,
                 framed: frame.is_some(),
                 children: children
@@ -282,11 +282,14 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
+            ExpandedNode::Modal { .. }
+            | ExpandedNode::Control { art: Some(_), .. }
+            | ExpandedNode::Pressable { art: Some(_), .. } => Self::Control(None),
             ExpandedNode::Control {
                 path, spec, read, ..
             } => {
                 let control = HostedControl::new(
-                    ctx.ui.resolve(*path),
+                    ctx.ui.route(*path),
                     spec,
                     read.as_ref().and_then(|binding| ctx.read(binding)),
                     read.as_ref(),
@@ -304,7 +307,6 @@ impl HostedLayout {
                 sized: effective_size(node, skin, snapshot).is_some(),
                 child: Box::new(Self::new(anchor, ctx, skin)),
             },
-            ExpandedNode::Modal { .. } => Self::Control(None),
             ExpandedNode::Pressable {
                 path,
                 secondary,
@@ -315,7 +317,7 @@ impl HostedLayout {
             } => Self::Pressable {
                 sized: effective_size(node, skin, snapshot).is_some(),
                 plan: HostedControlPlan::Activation {
-                    path: ctx.ui.resolve(*path).to_owned(),
+                    path: ctx.ui.route(*path).to_owned(),
                     presses: Presses {
                         secondary: secondary.is_some(),
                         double: double.is_some(),
@@ -327,7 +329,7 @@ impl HostedLayout {
             ExpandedNode::Placed {
                 child, path, write, ..
             } => Self::Scroll {
-                grip: write.as_ref().map(|_| ctx.ui.resolve(*path).to_owned()),
+                grip: write.as_ref().map(|_| ctx.ui.route(*path).to_owned()),
                 rail: 0.0,
                 child: Box::new(Self::new(child, ctx, skin)),
             },
@@ -785,6 +787,7 @@ mod tests {
         let mut interner = Interner::new(1024);
         let id = interner.intern("cell", &origin).unwrap();
         let node = ExpandedNode::Control {
+            art: None,
             path: id,
             id,
             spec: ControlSpec::Time,
@@ -821,6 +824,7 @@ mod tests {
     ) -> ExpandedNode {
         let id = interner.intern(name, origin).unwrap();
         ExpandedNode::Control {
+            art: None,
             path: id,
             id,
             spec: ControlSpec::Time,
@@ -844,6 +848,7 @@ mod tests {
         let narrow = SizeSpec::new(Dim::Fixed(34.0), Dim::Fixed(45.0));
         let wide = SizeSpec::new(Dim::Fixed(68.0), Dim::Fixed(45.0));
         let pressable = ExpandedNode::Pressable {
+            art: None,
             path: interner.intern("bank", &origin).unwrap(),
             press: model(interner.intern("deck.eq.menu", &origin).unwrap()),
             secondary: None,
@@ -915,6 +920,7 @@ mod tests {
             content: Box::new(control(&mut interner, &origin, "pop", content)),
         };
         let pressable = ExpandedNode::Pressable {
+            art: None,
             path: interner.intern("row", &origin).unwrap(),
             press: model(interner.intern("ui.menu.toggle", &origin).unwrap()),
             secondary: None,

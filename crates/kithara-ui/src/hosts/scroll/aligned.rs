@@ -20,6 +20,7 @@ mod consts {
     pub(super) const STOP_TIME: Duration = Duration::from_millis(100);
 }
 
+#[derive(Clone)]
 pub(super) struct Alignment {
     path: String,
     binding: ScrollSnap,

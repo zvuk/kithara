@@ -131,6 +131,7 @@ fn parse_stat(stat: &str) -> Option<(String, u64, i32)> {
 #[cfg(test)]
 mod tests {
     use super::{fault_pc, map_containing, parse_sched, parse_stat, snapshot};
+    use crate::kithara;
 
     #[test]
     fn a_fault_pc_resolves_to_the_mapping_whose_half_open_range_holds_it() {
@@ -196,6 +197,11 @@ mod tests {
                 && line.contains(" pc_map=")),
             "every line carries the full reading: {lines:?}"
         );
+    }
+
+    #[kithara::test(native, platform = android)]
+    fn snapshot_names_every_live_thread() {
+        the_snapshot_names_every_live_thread();
     }
 
     #[test]

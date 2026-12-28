@@ -1,3 +1,5 @@
+#[cfg(feature = "render")]
+mod art;
 mod binding_subst;
 mod kind;
 mod machine;

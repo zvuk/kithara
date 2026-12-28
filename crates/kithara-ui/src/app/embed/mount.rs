@@ -17,20 +17,17 @@ use crate::{
     source::UiConfig,
 };
 
-pub(super) fn compile_document<Application>(
-    app: &Application,
+pub(super) fn compile_document(
+    (document, skin): &(String, Skin),
     config: &Config<'_>,
     doc: &UiConfig,
     view: &ViewState,
-) -> Result<CompiledUi, RunError>
-where
-    Application: App,
-{
+) -> Result<CompiledUi, RunError> {
     Ok(compile(
-        app.document(),
+        document,
         config.resolver,
         config.endpoints,
-        app.skin().document(),
+        skin.document(),
         config.text,
         doc,
         view,
@@ -60,7 +57,7 @@ pub(super) fn mount<Application>(
     app: &Application,
     config: &Config<'_>,
     state: &MasonryState,
-    ui: &CompiledUi,
+    (ui, skin): (&CompiledUi, &Skin),
     options: RenderRootOptions,
     clock: Clock,
     view: &ViewState,
@@ -68,7 +65,6 @@ pub(super) fn mount<Application>(
 where
     Application: App,
 {
-    let skin = app.skin();
     let viewport = logical_viewport(options.size, options.scale_factor);
     let node = app.reads(|reads| {
         let ctx = frame_ctx(ui, reads, view, skin, config, clock, viewport);

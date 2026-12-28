@@ -116,7 +116,7 @@ impl<'a, Data> Indexing<'a, Data> {
 #[derive(Default)]
 pub(crate) struct IndexPress {
     pub(crate) hovered: Option<usize>,
-    pressed_origin: Option<usize>,
+    pub(super) pressed_origin: Option<usize>,
 }
 
 impl IndexPress {

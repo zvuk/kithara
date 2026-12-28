@@ -30,6 +30,7 @@ pub use skin::{CrossfaderLabels, CustomSkin, Skin};
 pub(crate) use skin::{WaveBandTones, WaveTones};
 pub use zoom::{DEFAULT_ZOOM, Zoom, zoom_in, zoom_out};
 
+pub use crate::doc::artwork::{ArtBackend, ArtError, ArtFailure, ArtFrame, ControlArt};
 #[cfg(feature = "capture")]
 pub use crate::iced::screenshot::capture::Readback;
 #[cfg(feature = "iced")]

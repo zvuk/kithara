@@ -13,7 +13,8 @@ use iced::{
         },
     },
     event::Status,
-    mouse::{self, Cursor},
+    keyboard,
+    mouse::{Cursor, Interaction},
     widget::canvas::Action,
     window,
 };
@@ -23,12 +24,13 @@ use crate::{
     atoms::{
         button::VisualState,
         painter::{ControlPainter, IndexedVisual},
+        picture::illustrated::Illustrated,
     },
     backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
-        event::span_event,
+        event::{control_event, span_event},
         hosted::finite_scale,
     },
     iced::{
@@ -588,6 +590,15 @@ where
     span: SpanState,
 }
 
+pub(crate) fn blur_artwork(tree: &mut Tree) {
+    if tree.tag == Tag::of::<GestureState<Illustrated>>() {
+        tree.state
+            .downcast_mut::<GestureState<Illustrated>>()
+            .press
+            .clear_focus();
+    }
+}
+
 impl<'skin, Painter> Gesture<'skin, Painter>
 where
     Painter: PainterLength + 'static,
@@ -647,11 +658,29 @@ where
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Published>> {
+        if matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed { repeat: true, .. })
+        ) && Painter::artwork(&self.paint.data).is_some()
+        {
+            return None;
+        }
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            state.press.clear_focus();
+        }
         let input = iced_interact::input(event)?;
         let hit = iced_interact::hit(bounds, cursor);
         let mut repaint = false;
         if Painter::READS_POINTER && !matches!(&self.recognize, Recognize::Index { .. }) {
             repaint = state.follow(input, &hit);
+        }
+        if let Some(frame) = Painter::artwork(&self.paint.data)
+            && let Some(result) = state
+                .press
+                .artwork(frame, &mut state.index, input, &hit, false)
+        {
+            return publish(result.map(|action| control_event(&self.path, action)))
+                .or_else(|| repaint.then(Action::request_redraw));
         }
         let action = match &self.recognize {
             Recognize::Press => activate(&self.path, click::on_input(input, &hit)),
@@ -735,7 +764,11 @@ where
     ) {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
         let visual = match &self.recognize {
-            Recognize::Index { .. } => Visual::Indexed(state.index.visual()),
+            Recognize::Index { .. } => Visual::Indexed(
+                state
+                    .press
+                    .indexed_visual(&state.index, Painter::artwork(&self.paint.data)),
+            ),
             _ => Visual::Whole(state.press.visual()),
         };
         self.paint
@@ -756,9 +789,12 @@ where
         cursor: Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
-    ) -> mouse::Interaction {
+    ) -> Interaction {
         let state = tree.state.downcast_ref::<GestureState<Painter>>();
         let hit = iced_interact::hit(layout.bounds(), cursor);
+        if Painter::artwork(&self.paint.data).is_some_and(|frame| frame.disabled) {
+            return Interaction::None;
+        }
         match &self.recognize {
             Recognize::Press => Hover::new(CursorShape::Pointer)
                 .cursor(state.press.is_pressed(), &hit)
@@ -850,6 +886,7 @@ where
 mod tests {
     use std::rc::Rc;
 
+    use iced::mouse;
     use kithara_test_utils::kithara;
 
     use super::*;
