@@ -718,6 +718,30 @@ fn recycling_slots_preserves_press_drag_and_coast() {
 }
 
 #[kithara::test]
+fn a_hidden_column_cancels_the_contact_before_it_returns() {
+    let root = format!(
+        r#"Adaptive(id: "bank", measure: Width, size: (w: Fill, h: Fill),
+        base: Spacer(id: "empty", size: Some((w: Fill, h: Fill))),
+        steps: [(from: 200.0, node: {NESTED})])"#
+    );
+    for end in [PointerPhase::Up, PointerPhase::Cancel] {
+        run(&root, nested(), |ui| {
+            touch(ui, 3, PointerPhase::Down, 90.0, 80.0);
+            advance(ui, 0);
+            ui.resize((160, 160), 1.0);
+            advance(ui, 0);
+            touch(ui, 3, end, 90.0, 80.0);
+            ui.resize((240, 160), 1.0);
+            advance(ui, 500);
+            assert_eq!(phases(ui), [ScrollPhase::Cancel { key: 0 }]);
+            touch(ui, 4, PointerPhase::Down, 90.0, 80.0);
+            touch(ui, 4, PointerPhase::Up, 90.0, 80.0);
+            assert_eq!(phases(ui).last(), Some(&ScrollPhase::Tap { key: 0 }));
+        });
+    }
+}
+
+#[kithara::test]
 fn adaptive_branches_share_one_hold_and_coast_clock() {
     let root = format!(
         r#"Adaptive(id: "bank", measure: Width, size: (w: Fill, h: Fill),

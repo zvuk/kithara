@@ -448,12 +448,12 @@ impl Held {
         self.window.pointer(input, hit, bar)
     }
 
-    fn frame(&mut self, now: Instant, shell: &mut Shell<'_, Published>) {
+    fn frame(&mut self, now: Instant, inclusive: bool, shell: &mut Shell<'_, Published>) {
         let last = self.last_frame.unwrap_or(now);
         self.last_frame = Some(now.max(last));
         if let Some(event) = self
             .window
-            .advance(now.saturating_duration_since(last), true)
+            .advance(now.saturating_duration_since(last), inclusive)
         {
             shell.publish(event);
             shell.invalidate_layout();
@@ -469,7 +469,7 @@ impl Held {
         }
         if let Event::Window(WindowEvent::RedrawRequested(now)) = event {
             if self.window.snapping() {
-                self.frame(*now, shell);
+                self.frame(*now, true, shell);
             } else if self.window.animating(bar) {
                 shell.request_redraw();
             }
@@ -516,6 +516,17 @@ impl Held {
         slot: Option<String>,
         shell: &mut Shell<'_, Published>,
     ) {
+        self.snap_at(input, bounds, slot, Instant::now(), shell);
+    }
+
+    fn snap_at(
+        &mut self,
+        input: Input<'_>,
+        bounds: Rectangle,
+        slot: Option<String>,
+        now: Instant,
+        shell: &mut Shell<'_, Published>,
+    ) {
         let input = match input {
             Input::Pointer(mut pointer) => {
                 if let Some(at) = &mut pointer.at {
@@ -527,17 +538,24 @@ impl Held {
             other => other,
         };
         let down = matches!(input, Input::Pointer(p) if p.presses_primary() && self.window.contact().is_none());
-        if let Input::Pointer(pointer) = input
-            && self.window.has_contact(pointer.id)
-            && matches!(pointer.phase, PointerPhase::Move | PointerPhase::Up)
-        {
-            self.frame(Instant::now(), shell);
+        let phase = match input {
+            Input::Pointer(p) if self.window.has_contact(p.id) => Some(p.phase),
+            _ => None,
+        };
+        let motion = matches!(
+            phase,
+            Some(PointerPhase::Move | PointerPhase::MoveLongPress)
+        );
+        if motion || phase == Some(PointerPhase::Up) {
+            self.frame(now, !motion, shell);
         }
         let before = self.window.position();
         let outcome = self.window.snap_input(input, slot);
         if down && outcome.is_captured() {
             self.last_frame = None;
-            self.frame(Instant::now(), shell);
+            self.frame(now, true, shell);
+        } else if motion && self.window.needs_tick() {
+            self.frame(now, true, shell);
         }
         if outcome.is_captured() {
             shell.capture_event();
@@ -680,7 +698,6 @@ mod tests {
         mouse::{Cursor, ScrollDelta},
         widget::Space,
     };
-    use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -688,12 +705,21 @@ mod tests {
         builtin,
         iced::testing::headless_renderer,
         interact::{PointerId, ScrollAxis},
-        render::SnapMode,
+        render::{ScrollPhase, SnapMode, UiEvent},
         skin::ScrollStyle,
     };
 
     mod consts {
         use iced::Point;
+        use kithara_platform::time::Duration;
+
+        pub(super) const COAST: Duration = Duration::from_millis(240);
+        pub(super) const HOLD: Duration = Duration::from_millis(500);
+        pub(super) const IDLE: Duration = Duration::from_secs(5);
+        pub(super) const SAMPLE: Duration = Duration::from_millis(120);
+        pub(super) const BAND: f32 = 0.5;
+        pub(super) const PRESS: Point = Point { x: 50.0, y: 80.0 };
+        pub(super) const THRESHOLD: f32 = 6.0;
 
         pub(super) const CONTENT: f32 = 300.0;
         pub(super) const END: f32 = 240.0;
@@ -800,47 +826,101 @@ mod tests {
         }
     }
 
-    #[kithara::test]
-    fn snap_uses_the_first_interval_after_down_for_inertia() {
+    fn pressed_tile(shell: &mut Shell<'_, Published>) -> (State, Rectangle, Instant) {
         let binding = ScrollSnap::builder()
             .axis(ScrollAxis::Vertical)
             .snap(SnapMode::Item {
-                extent: 40.0,
-                band: 0.5,
+                extent: consts::STEP,
+                band: consts::BAND,
             })
             .keys(vec![0, 1, 2, 3])
-            .max_coast(Duration::from_millis(240))
-            .hold(Duration::from_millis(500))
+            .max_coast(consts::COAST)
+            .hold(consts::HOLD)
             .slots([("tile".to_owned(), 0)].into())
             .build();
-        let viewport = Viewport::new(space(300.0), Length::Fill, Length::Fill, builtin::skin())
-            .bind("list", Some(&binding));
+        let viewport = Viewport::new(
+            space(consts::CONTENT),
+            Length::Fill,
+            Length::Fill,
+            builtin::skin(),
+        )
+        .bind("list", Some(&binding));
         let mut state = viewport.state();
         let held = state.downcast_mut::<Held>();
-        let mut messages = Vec::new();
-        let mut shell = Shell::new(&mut messages);
-        let bounds = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
-        let pointer = |phase, y| {
-            Input::Pointer(PointerInput::new(
-                PointerId::finger(1),
-                None,
-                phase,
-                Some(Pt { y, x: 50.0 }),
-                1,
-            ))
-        };
-        held.frame(Instant::now() - Duration::from_secs(5), &mut shell);
-        held.snap(
-            pointer(PointerPhase::Down, 80.0),
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(consts::WIDTH, consts::OUTER));
+        let now = Instant::now();
+        held.frame(now - consts::IDLE, true, shell);
+        held.snap_at(
+            pointer(PointerPhase::Down, consts::PRESS.y),
             bounds,
             Some("tile".into()),
+            now,
+            shell,
+        );
+        (state, bounds, now)
+    }
+
+    fn pointer(phase: PointerPhase, y: f32) -> Input<'static> {
+        Input::Pointer(PointerInput::new(
+            PointerId::finger(1),
+            None,
+            phase,
+            Some(Pt {
+                y,
+                x: consts::PRESS.x,
+            }),
+            1,
+        ))
+    }
+
+    #[kithara::test]
+    fn threshold_motion_wins_at_the_hold_deadline() {
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let (mut state, bounds, start) = pressed_tile(&mut shell);
+        let held = state.downcast_mut::<Held>();
+        let deadline = start + consts::HOLD;
+        held.snap_at(
+            pointer(PointerPhase::Move, consts::PRESS.y - consts::THRESHOLD),
+            bounds,
+            None,
+            deadline,
             &mut shell,
         );
-        let first = held.last_frame.unwrap_or_else(Instant::now) + Duration::from_millis(120);
-        held.frame(first, &mut shell);
-        held.snap(pointer(PointerPhase::Move, 40.0), bounds, None, &mut shell);
-        held.snap(pointer(PointerPhase::Up, 40.0), bounds, None, &mut shell);
-        held.frame(first + binding.max_coast, &mut shell);
+        assert_eq!(
+            held.window.position().map(|p| p.offset),
+            Some(consts::THRESHOLD)
+        );
+        assert!(matches!(
+            messages.as_slice(),
+            [Published::Host(UiEvent::Scroll {
+                phase: ScrollPhase::Cancel { key: 0 },
+                ..
+            })]
+        ));
+    }
+
+    #[kithara::test]
+    fn snap_uses_the_first_interval_after_down_for_inertia() {
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        let (mut state, bounds, start) = pressed_tile(&mut shell);
+        let held = state.downcast_mut::<Held>();
+        let first = start + consts::SAMPLE;
+        held.frame(first, true, &mut shell);
+        held.snap(
+            pointer(PointerPhase::Move, consts::PRESS.y - consts::STEP),
+            bounds,
+            None,
+            &mut shell,
+        );
+        held.snap(
+            pointer(PointerPhase::Up, consts::PRESS.y - consts::STEP),
+            bounds,
+            None,
+            &mut shell,
+        );
+        held.frame(first + consts::COAST, true, &mut shell);
         assert_eq!(held.window.position().map(|p| p.key), Some(2));
     }
 

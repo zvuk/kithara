@@ -120,9 +120,30 @@ where
             }
             return Ok(false);
         }
-        let owner = self.aligned.iter().position(|item| {
-            item.view.borrow().has_contact(pointer.id) && self.scroll_active(item)
+        let mut hidden = None;
+        let owner = self.aligned.iter().enumerate().find_map(|(index, item)| {
+            if !item.view.borrow().has_contact(pointer.id) {
+                return None;
+            }
+            if self.scroll_active(item) {
+                return Some(index);
+            }
+            hidden = Some(index);
+            None
         });
+        if owner.is_none()
+            && let Some(index) = hidden
+        {
+            let cancel = PointerInput {
+                id: pointer.id,
+                ..PointerInput::cancel_every()
+            };
+            self.scroll_input(index, Input::Pointer(cancel), None)?;
+            self.sync()?;
+            if !pointer.presses_primary() {
+                return Ok(true);
+            }
+        }
         let (index, slot) = if let Some(owner) = owner {
             (owner, None)
         } else if pointer.presses_primary()
