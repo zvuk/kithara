@@ -5165,19 +5165,12 @@ mod size_stability {
                     walk_boxes(child, ui, ctx, viewport, child_layout, out);
                 }
             }
-            ExpandedNode::Popover { path, anchor, .. } => {
-                out.rects
-                    .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
-                let inner = if layout.children().count() == 1
-                    && first_child(layout).bounds() == layout.bounds()
-                {
-                    first_child(layout)
-                } else {
-                    layout
-                };
-                walk_boxes(anchor, ui, ctx, viewport, inner, out);
+            ExpandedNode::Popover {
+                path,
+                anchor: child,
+                ..
             }
-            ExpandedNode::Pressable { path, child, .. } => {
+            | ExpandedNode::Pressable { path, child, .. } => {
                 out.rects
                     .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
                 let inner = if layout.children().count() == 1

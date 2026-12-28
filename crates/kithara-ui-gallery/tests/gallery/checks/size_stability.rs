@@ -715,76 +715,6 @@ fn walk_expanded(
 ) {
     out.surface(node, ui, ctx);
     match node {
-        ExpandedNode::Row {
-            id,
-            size,
-            surface,
-            frame,
-            children: kids,
-            ..
-        }
-        | ExpandedNode::Column {
-            id,
-            size,
-            surface,
-            frame,
-            children: kids,
-            ..
-        } => {
-            let path = id.map_or_else(
-                || {
-                    positional_path(
-                        parent,
-                        if matches!(node, ExpandedNode::Row { .. }) {
-                            "row"
-                        } else {
-                            "column"
-                        },
-                        position,
-                    )
-                },
-                |id| named_path(parent, ui.resolve(id)),
-            );
-            out.rects.insert(path.clone(), bounds_rect(layout));
-            walk_group(
-                kids,
-                ui,
-                ctx,
-                layout,
-                &path,
-                GroupWrappers {
-                    sized: size.is_some(),
-                    surfaced: surface.is_some(),
-                    framed: frame.is_some(),
-                },
-                out,
-            );
-        }
-        ExpandedNode::Slot {
-            id,
-            size,
-            children: kids,
-            ..
-        } => {
-            let path = named_path(parent, ui.resolve(*id));
-            out.rects.insert(path.clone(), bounds_rect(layout));
-            let mut content = layout;
-            if size.is_some() {
-                content = first_child(content, &path);
-            }
-            let flex = first_child(content, &path);
-            walk_visible_children(kids, ui, ctx, flex, &path, out);
-        }
-        ExpandedNode::Stage {
-            id,
-            size,
-            children: kids,
-            ..
-        } => {
-            let path = named_path(parent, ui.resolve(*id));
-            out.rects.insert(path.clone(), bounds_rect(layout));
-            walk_stage(kids, size.is_some(), ui, ctx, layout, &path, out);
-        }
         ExpandedNode::Scroll { id, child, .. } => {
             let path = named_path(parent, ui.resolve(*id));
             out.rects.insert(path.clone(), bounds_rect(layout));
@@ -861,6 +791,90 @@ fn walk_expanded(
                 &path,
                 out,
             );
+        }
+        _ => walk_container(node, ui, ctx, layout, parent, position, out),
+    }
+}
+
+fn walk_container(
+    node: &ExpandedNode,
+    ui: &CompiledUi,
+    ctx: Ctx<'_, '_>,
+    layout: Layout<'_>,
+    parent: &str,
+    position: usize,
+    out: &mut Snapshot,
+) {
+    match node {
+        ExpandedNode::Row {
+            id,
+            size,
+            surface,
+            frame,
+            children: kids,
+            ..
+        }
+        | ExpandedNode::Column {
+            id,
+            size,
+            surface,
+            frame,
+            children: kids,
+            ..
+        } => {
+            let path = id.map_or_else(
+                || {
+                    positional_path(
+                        parent,
+                        if matches!(node, ExpandedNode::Row { .. }) {
+                            "row"
+                        } else {
+                            "column"
+                        },
+                        position,
+                    )
+                },
+                |id| named_path(parent, ui.resolve(id)),
+            );
+            out.rects.insert(path.clone(), bounds_rect(layout));
+            walk_group(
+                kids,
+                ui,
+                ctx,
+                layout,
+                &path,
+                GroupWrappers {
+                    sized: size.is_some(),
+                    surfaced: surface.is_some(),
+                    framed: frame.is_some(),
+                },
+                out,
+            );
+        }
+        ExpandedNode::Slot {
+            id,
+            size,
+            children: kids,
+            ..
+        } => {
+            let path = named_path(parent, ui.resolve(*id));
+            out.rects.insert(path.clone(), bounds_rect(layout));
+            let mut content = layout;
+            if size.is_some() {
+                content = first_child(content, &path);
+            }
+            let flex = first_child(content, &path);
+            walk_visible_children(kids, ui, ctx, flex, &path, out);
+        }
+        ExpandedNode::Stage {
+            id,
+            size,
+            children: kids,
+            ..
+        } => {
+            let path = named_path(parent, ui.resolve(*id));
+            out.rects.insert(path.clone(), bounds_rect(layout));
+            walk_stage(kids, size.is_some(), ui, ctx, layout, &path, out);
         }
         _ => panic!("unsupported expanded node"),
     }
