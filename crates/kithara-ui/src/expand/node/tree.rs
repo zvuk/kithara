@@ -8,9 +8,10 @@ use crate::{
     layout::FrameSides,
     module::{
         BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
-        DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, KnobStyle, MeasureAxis, Motion,
-        PopoverAlign, PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle,
-        Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        DeckSummaryStyle, FaderStyle, GlyphStyle, HitRegion, IconName, KnobOrigin, KnobStyle,
+        MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, ScalarFormat, TabSide, TableColumn,
+        TableFrame, TextAlign, TextStyle, Tone, ViewSet, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        WindowControlsStyle,
     },
     resolve::Filled,
     shader::ShaderSpec,
@@ -65,12 +66,11 @@ pub enum ExpandedNode {
         size: Option<SizeSpec>,
         child: Box<Self>,
     },
-    /// Offsets what its subtree draws, and nothing else.
-    ///
-    /// The pose is resolved per frame rather than at compile time, because the
-    /// endpoint behind it can move it between one frame and the next. Layout,
-    /// addresses, and pointer regions are the child's alone.
+    /// A local pose and input policy for the subtree.
     Object {
+        path: InternId,
+        hit_region: Option<Box<HitRegion>>,
+        decorative: bool,
         pose: Pose,
         to: Option<Pose>,
         phase: Option<Binding>,
@@ -114,10 +114,13 @@ pub enum ExpandedNode {
         content: Box<Self>,
     },
     Pressable {
+        art: Option<usize>,
         path: InternId,
         press: Binding,
         secondary: Option<Binding>,
         double: Option<Binding>,
+        button: Option<ButtonSpec>,
+        hint: Option<HintSpec>,
         child: Box<Self>,
     },
     /// Puts its child at a point in the stage that holds it.
@@ -149,6 +152,7 @@ pub enum ExpandedNode {
         children: Vec<Self>,
     },
     Control {
+        art: Option<usize>,
         path: InternId,
         id: InternId,
         spec: ControlSpec,
@@ -183,10 +187,12 @@ pub enum ControlSpec {
         label: Option<InternId>,
         color: Option<ColorSpec>,
         active_color: Option<ColorRole>,
+        hide_when_active: bool,
         active: Option<Binding>,
         align: TextAlign,
         font: Option<FontFamily>,
         weight: Option<FontWeight>,
+        hint: Option<HintSpec>,
     },
     Glyph {
         icon: IconName,
@@ -204,6 +210,7 @@ pub enum ControlSpec {
     },
     TabLarge {
         label: InternId,
+        side: TabSide,
     },
     Button {
         label: InternId,
@@ -318,6 +325,11 @@ pub enum ControlSpec {
     Knob {
         label: Option<InternId>,
         style: KnobStyle,
+        origin: KnobOrigin,
+        /// Whether a reset is a command to the owner of the value.
+        resets: bool,
+        disabled: Option<Binding>,
+        hint: Option<HintSpec>,
     },
     Meter,
     VuStereo {
@@ -327,6 +339,23 @@ pub enum ControlSpec {
         ticks: bool,
         style: VuVerticalStyle,
     },
+}
+
+/// The accessible name of a pressable that is a button, and the flag that says
+/// it is pressed in.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ButtonSpec {
+    pub active: Option<Binding>,
+    pub name: InternId,
+}
+
+/// The words of a hover title: fixed, or read as text.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum HintSpec {
+    Text(InternId),
+    Read(Binding),
 }
 
 /// One side of a crossfader, with its bindings interned.
@@ -480,6 +509,24 @@ impl BlockNode for ExpandedNode {
 }
 
 impl ControlSpec {
+    /// The hover title the document gives the control.
+    #[cfg(feature = "render")]
+    pub(crate) fn hint(&self) -> Option<HintSpec> {
+        match self {
+            Self::NavItem { hint, .. } => hint.map(HintSpec::Text),
+            Self::Knob { hint, .. } | Self::Text { hint, .. } => hint.clone(),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "render")]
+    pub(crate) const fn owns_gesture(&self) -> bool {
+        matches!(
+            self,
+            Self::PresetSelector | Self::Range | Self::Custom { .. }
+        )
+    }
+
     /// Whether the control needs a new frame without endpoint changes or input.
     /// Visualisation retains temporal decay, so stopping frames stops it. Other
     /// controls redraw when their reads change. Shader uniforms are endpoints:
@@ -533,6 +580,19 @@ impl ControlSpec {
             | Self::WindowControls { .. }
             | Self::WindowDrag => false,
         }
+    }
+
+    /// Whether a press gives the control the focus, so that keys drive it.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) const fn takes_focus(&self) -> bool {
+        matches!(
+            self,
+            Self::Knob { .. }
+                | Self::TabLarge {
+                    side: TabSide::Left,
+                    ..
+                }
+        )
     }
 }
 
@@ -621,6 +681,8 @@ pub struct SurfaceSpec {
 pub(crate) struct ControlSite<'a> {
     pub(crate) control: &'a ControlNode,
     #[cfg(feature = "render")]
+    pub(crate) art: Option<&'a crate::render::ControlArt>,
+    #[cfg(feature = "render")]
     pub(crate) artworks: [Option<&'a str>; 2],
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
@@ -628,6 +690,8 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) master: Option<&'a BindingRef>,
     pub(crate) color_read: Option<&'a BindingRef>,
     pub(crate) columns_state: Option<&'a BindingRef>,
+    pub(crate) disabled: Option<&'a BindingRef>,
+    pub(crate) hint: Option<&'a BindingRef>,
     pub(crate) status: Option<&'a BindingRef>,
     pub(crate) query: Option<&'a BindingRef>,
     pub(crate) read: Option<&'a BindingRef>,
@@ -641,9 +705,20 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
+    }
+
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
+            #[cfg(feature = "render")]
+            art: None,
             #[cfg(feature = "render")]
             artworks: [None, None],
             path,
@@ -652,6 +727,8 @@ impl<'a> ControlSite<'a> {
             master: None,
             color_read: None,
             columns_state: None,
+            disabled: None,
+            hint: None,
             status: None,
             query: None,
             read: None,
@@ -680,7 +757,7 @@ pub(crate) struct SlotWrites<'a> {
 }
 
 pub(crate) type ControlVisitor<'v> =
-    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<(), UiDocError> + 'v;
+    dyn for<'a> FnMut(ControlSite<'a>, &SourceUri) -> Result<Option<usize>, UiDocError> + 'v;
 
 pub(crate) struct Budget {
     max: usize,

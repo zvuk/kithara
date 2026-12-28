@@ -1,5 +1,6 @@
 use kithara_ui::{
     builtin,
+    builtin::endpoints,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, MapEndpoints, ValueKind},
 };
 
@@ -160,7 +161,7 @@ fn insert_pivot_endpoints(registry: &mut MapEndpoints) {
 pub fn registry() -> impl EndpointRegistry {
     let mut registry = MapEndpoints::default();
     insert_deck_endpoints(&mut registry);
-    builtin::endpoints::insert_builtin_endpoints(&mut registry);
+    endpoints::insert_builtin_endpoints(&mut registry);
     insert_pivot_endpoints(&mut registry);
     mixer::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);
@@ -179,6 +180,7 @@ pub fn registry() -> impl EndpointRegistry {
         "demo.knob.28",
         "demo.knob.34",
         "demo.knob.38",
+        "demo.knob.start",
         "demo.levels.volume",
         "demo.volume",
     ] {
@@ -188,7 +190,7 @@ pub fn registry() -> impl EndpointRegistry {
             EndpointDesc::new(ValueKind::Scalar),
         );
     }
-    for id in ["vis.next", "vis.previous"] {
+    for id in ["demo.knob.reset", "vis.next", "vis.previous"] {
         registry.insert(
             EndpointCategory::Command,
             id,
@@ -204,6 +206,7 @@ pub fn registry() -> impl EndpointRegistry {
         "demo.knob.28",
         "demo.knob.34",
         "demo.knob.38",
+        "demo.knob.start",
         "demo.volume",
         "demo.cells.segmented",
         "vis.preset",
@@ -331,6 +334,7 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         ("gallery.skin.select", "choice"),
         ("gallery.font.select", "choice"),
         ("gallery.module.collapse", "module"),
+        ("gallery.rail.open", "tab"),
     ] {
         registry.insert(
             EndpointCategory::Command,
@@ -338,6 +342,11 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
             EndpointDesc::new(ValueKind::Trigger).with_scope(scope),
         );
     }
+    registry.insert(
+        EndpointCategory::Model,
+        "gallery.rail.open",
+        EndpointDesc::new(ValueKind::Bool).with_scope("tab"),
+    );
     for skin in builtin::skins() {
         registry.insert(
             EndpointCategory::Model,

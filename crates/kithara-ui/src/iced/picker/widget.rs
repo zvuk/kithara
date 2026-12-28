@@ -5,7 +5,9 @@ use iced::{
     advanced::{
         Clipboard, Shell, Widget as IcedWidget,
         layout::Layout,
-        mouse, overlay, renderer,
+        mouse, overlay,
+        overlay::Group,
+        renderer,
         widget::{
             Operation, Tree,
             tree::{State, Tag},
@@ -136,13 +138,20 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
         &'a mut self,
         tree: &'a mut Tree,
         layout: Layout<'a>,
-        _renderer: &Renderer,
-        _viewport: &Rectangle,
+        renderer: &Renderer,
+        viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
         let anchor = self.face_bounds(layout.bounds()) + translation;
+        let child = self.anchor.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        );
         let state = tree.state.downcast_mut::<PickerState>();
-        state.snapshot().open.then(|| {
+        let menu = state.snapshot().open.then(|| {
             overlay::Element::new(Box::new(PickerPortal {
                 anchor,
                 state,
@@ -150,7 +159,11 @@ impl IcedWidget<Published, Theme, Renderer> for PickerWidget<'_> {
                 paint: &self.paint,
                 path: &self.path,
             }))
-        })
+        });
+        match (child, menu) {
+            (Some(child), Some(menu)) => Some(Group::with_children(vec![child, menu]).overlay()),
+            (child, menu) => child.or(menu),
+        }
     }
 
     fn state(&self) -> State {

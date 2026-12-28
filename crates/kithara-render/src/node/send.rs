@@ -118,7 +118,7 @@ impl SendProcessor {
     fn run_with_store(
         &mut self,
         store: &FxSlotStore,
-        tempos: impl Iterator<Item = (usize, f64)>,
+        context: Option<RenderContext<'_>>,
         silent: bool,
         (inputs, outputs): (&[&[f32]], &mut [&mut [f32]]),
         frames: usize,
@@ -132,7 +132,25 @@ impl SendProcessor {
             }
             return false;
         }
-        let mut tempos = tempos.peekable();
+        let mut last = self.half_beat;
+        let mut tempos = context
+            .into_iter()
+            .flat_map(|block| {
+                let start = i64::from(block.output_frames().start);
+                block.tempos().iter().map(move |anchor| {
+                    let offset = i64::from(anchor.frame()).saturating_sub(start);
+                    (offset.max(0), 0.5 / anchor.target_beats_per_second())
+                })
+            })
+            .filter_map(|(offset, seconds)| {
+                let offset = usize::try_from(offset).ok()?;
+                if offset >= frames || !(0.03..=30.0).contains(&seconds) || last == Some(seconds) {
+                    return None;
+                }
+                last = Some(seconds);
+                Some((offset, seconds))
+            })
+            .peekable();
         let mut next_edit = if changed { 0 } else { frames };
         let mut cursor = 0;
         let mut ran = false;
@@ -204,27 +222,10 @@ impl AudioNodeProcessor for SendProcessor {
         let io = (buffers.inputs, buffers.outputs);
         let ran = match read_fx_slots(&extra.store) {
             Some(s) => {
-                let context = (info.frames != 0 && matches!(self.slot, FxSlotAddress::Master(_)))
+                let context = matches!(self.slot, FxSlotAddress::Master(_))
                     .then(|| read_render_context(&extra.store, info).ok())
                     .flatten();
-                let mut last = self.half_beat;
-                let tempos = context
-                    .iter()
-                    .flat_map(RenderContext::tempos)
-                    .filter_map(|anchor| {
-                        let offset = i64::from(anchor.frame()).saturating_sub(info.clock_samples.0);
-                        let offset = usize::try_from(offset.max(0)).ok()?;
-                        let seconds = 0.5 / anchor.target_beats_per_second();
-                        if offset >= info.frames
-                            || !(0.03..=30.0).contains(&seconds)
-                            || last == Some(seconds)
-                        {
-                            return None;
-                        }
-                        last = Some(seconds);
-                        Some((offset, seconds))
-                    });
-                self.run_with_store(s, tempos, silent, io, info.frames)
+                self.run_with_store(s, context, silent, io, info.frames)
             }
             None => self.run(silent, io.0, io.1, info.frames),
         };
@@ -337,17 +338,46 @@ mod tests {
             .then(|| wet[0].clone())
     }
 
+    fn context(
+        frames: std::ops::Range<i64>,
+        anchors: &[kithara_sync::SessionAnchor],
+    ) -> RenderContext<'_> {
+        use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
+
+        let output = OutputContext::new(
+            SessionFrame::new(frames.start)..SessionFrame::new(frames.end),
+            NonZeroU32::new(44_100).unwrap(),
+            SessionEpoch::new(0),
+            None,
+        )
+        .unwrap();
+        RenderContext::new(output, anchors).unwrap()
+    }
+
+    fn anchor(frame: i64, bpm: f64) -> kithara_sync::SessionAnchor {
+        use kithara_signal::SessionFrame;
+        use kithara_sync::{SessionAnchor, SessionBeat};
+
+        SessionAnchor::new(
+            SessionFrame::new(frame),
+            SessionBeat::new(0.0).unwrap(),
+            bpm / 60.0,
+            NonZeroU32::new(44_100).unwrap(),
+        )
+        .unwrap()
+    }
+
     fn run_block(
         processor: &mut SendProcessor,
         store: &FxSlotStore,
         input: &[f32],
-        timing: &[(usize, f64)],
+        timing: Option<RenderContext<'_>>,
     ) -> Vec<f32> {
         let mut left = vec![0.0; input.len()];
         let mut right = left.clone();
         assert!(processor.run_with_store(
             store,
-            timing.iter().copied(),
+            timing,
             false,
             (&[input, input], &mut [&mut left, &mut right]),
             input.len()
@@ -380,11 +410,20 @@ mod tests {
 
         let loud = [1.0; 22_050];
         assert_eq!(
-            run_block(&mut processor, &store, &loud, &[]),
+            run_block(&mut processor, &store, &loud, None),
             predict(&mut *reference, &loud)
         );
         store.begin_block();
         let mut probe = [0.1; BLOCK];
+        let anchors = [
+            anchor(900, 150.0),
+            anchor(1173, 100.0),
+            anchor(1500, 125.0),
+            anchor(2024, 60.0),
+        ];
+        let block = context(1000..2024, &anchors);
+        let revision = store.slot_revision(slot);
+        reference.set_half_beat(0.20);
         let mut expected = predict(&mut *reference, &probe[..CHANGE]);
         if edit {
             probe[CHANGE..].fill(0.95);
@@ -406,11 +445,25 @@ mod tests {
             });
         }
         reference.set_half_beat(0.30);
-        expected.extend(predict(&mut *reference, &probe[CHANGE..]));
+        expected.extend(predict(&mut *reference, &probe[CHANGE..500]));
+        reference.set_half_beat(0.24);
+        expected.extend(predict(&mut *reference, &probe[500..]));
         assert_eq!(
-            run_block(&mut processor, &store, &probe, &[(0, 0.25), (CHANGE, 0.30)]),
+            run_block(&mut processor, &store, &probe, Some(block.clone())),
             expected
         );
+        assert_eq!(processor.half_beat, Some(0.24));
+        if !edit {
+            assert_eq!(store.slot_revision(slot), revision);
+            let mut split = SendProcessor::with_slot(slot, prepare(&config));
+            let _ = run_block(&mut split, &store, &loud, None);
+            let mut actual = Vec::new();
+            for range in [0..100, 100..CHANGE, CHANGE..400, 400..500, 500..BLOCK] {
+                let timing = block.for_output_range(range.clone()).unwrap();
+                actual.extend(run_block(&mut split, &store, &probe[range], Some(timing)));
+            }
+            assert_eq!(actual, expected);
+        }
     }
 
     #[kithara::test]
@@ -440,7 +493,7 @@ mod tests {
             .unwrap();
         assert!(!processor.run_with_store(
             &store,
-            [(0, 0.3)].into_iter(),
+            Some(context(0..0, &[anchor(0, 100.0)])),
             false,
             (&[], &mut []),
             0
@@ -462,12 +515,17 @@ mod tests {
         reference.set_half_beat(0.2);
         expected.extend(predict(&mut *reference, &[1.0; 851]));
         assert_eq!(
-            run_block(&mut processor, &store, &[1.0; 1024], &[(173, 0.2)]),
+            run_block(
+                &mut processor,
+                &store,
+                &[1.0; 1024],
+                Some(context(0..1024, &[anchor(0, 120.0), anchor(173, 150.0)]))
+            ),
             expected
         );
         store.begin_block();
         assert_eq!(
-            run_block(&mut processor, &store, &[0.1; 1024], &[]),
+            run_block(&mut processor, &store, &[0.1; 1024], None),
             predict(&mut *reference, &[0.1; 1024])
         );
     }

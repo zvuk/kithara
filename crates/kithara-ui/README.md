@@ -35,28 +35,25 @@ compiler producing a normalized UI tree for renderers.
   the declaring skin; a variable font can supply all weights in one file. The
   declared families use these bytes for both measurement and painting without
   replacing another skin's embedded fonts.
-- A `Scroll` node is one bounded viewport, and the skin selects its look.
-  `scroll.style: Plain` draws one thumb that fades. `Rack` draws a fixed column
-  of ticks over each side edge and lights the ticks that show the position. An
-  override at the path of the node dresses one viewport:
+- A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
+  Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
-- Either rail, the wheel, or a finger on free content moves a rack. After a
-  press in it, so do the arrow, page, Home and End keys. A rack keeps the
-  vertical wheel at its limits, but a plain viewport passes it to its parent.
-  The content under a rail gets no press and no wheel.
-- `render::document` is the toolkit-neutral document fold. The iced render tree
-  implements it for the existing app. The optional `masonry` feature mounts the
-  same document and neutral solver into retained Masonry widgets. It adds a
-  custom-content seam, typed actions, portable pointer capture, and native
-  popover/window layers.
-- Custom content installed with `MasonryHost::with_custom` receives each pointer
-  with its id, button, and click count. Hit testing uses local paint space under
-  any invertible object pose. Non-invertible poses are refused, and held
-  gestures are cancelled. `MasonryRoot::invalidate(path)` schedules one redraw
-  for app state, and `CustomWidget::repaint` runs only while requested. Windows
-  drive `MasonryRoot::needs_frame` and `complete_frame` like the window runner.
-  Masonry holds one capture at a time, so releasing a second pointer ends the
-  first; widgets track pointers by id.
+  A rack moves by rail, wheel or finger on free content. Press it to use
+  arrows, page keys, Home and End. Rails block child input. Only plain
+  viewports pass the vertical wheel to a parent at the limit.
+- Return a `render::ScrollSnap` from `Reads::scroll` at mount for the full
+  node path. Set `axis`, ordered `keys` and `SnapMode::Item` or `Page`.
+  Apply `UiEvent::Scroll` selections only on `Release` or `Rest` with
+  `changed: true`. Each aligned viewport can own one contact.
+- Iced and the optional `masonry` host share `render::document` and layout.
+  Masonry adds retained widgets, custom content, typed actions, pointer
+  capture and native popover and window layers.
+- `MasonryHost::with_custom` supplies pointer id, button and click count.
+  Hit tests use local paint space. A singular pose cancels capture.
+  Ordinary Masonry input has one capture.
+- `MasonryRoot::invalidate(path)` requests one redraw. Drive
+  `needs_frame` and `complete_frame` from the window. `CustomWidget::repaint`
+  runs only on request.
 
 ## Usage
 
@@ -114,14 +111,19 @@ A skin supplies caller-owned Lottie JSON through its ordinary resolver:
  artworks: {"caller": "art/picture.json"})
 ```
 
-`parse_skin_over`/`load_skin` retain the declaring origin through inheritance and
-overlays. `Skin::resolve_with_font_policy` loads and admits each declared artwork
-once; cloned skins share it. With `render` enabled, `compile` checks required
-`Lottie.artwork` and present `active_artwork` names after parameter substitution,
-returning `UiDocError::UnknownArtwork` with the declaring document and control
-path. An absent optional active artwork remains absent, and direct optional
-`Skin::artwork` lookup retains its `Option` contract. The resolved resource is
-replayed by both hosts without source reads or JSON parsing during frames.
+Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
+decoded sheets and animations. `Skin::artwork` returns an `Option`.
+With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
+
+Use `Skin::resolve_for_layout` to validate the first layout and skin together.
+It reports the control path, state and backend for invalid control images.
+Standalone `Skin::resolve` checks all declarations without layout context.
+
+Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
+returns `Unsupported` before mount for incompatible images.
+Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
+Priority is disabled, pressed, active, normal. `Segmented` writes keys
+for images and indices for strings.
 
 The Iced drawing adapter preserves linear interpolation, coincident stops and
 premultiplied opacity with native vertex-colour meshes. Geometry is prepared

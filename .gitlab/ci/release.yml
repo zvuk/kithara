@@ -5,7 +5,8 @@
   stage: release-build
   timeout: 180 minutes
   needs:
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
 
@@ -37,7 +38,7 @@ release:framework-snapshot:
   stage: release-build
   timeout: 90 minutes
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_QUARANTINE_DRAFT == "1"
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || ($KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_DRAFT == "1")
       when: never
     - !reference [.rules-package, rules]
   needs:
@@ -72,7 +73,8 @@ release:app:
     - job: catalog:manual
       optional: true
       artifacts: false
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
   script:
@@ -133,7 +135,8 @@ release:android:
   stage: release-build
   timeout: 180 minutes
   needs:
-    - apple:test
+    - job: apple:test
+      optional: true
     - job: deps:semver
       optional: true
   script:
@@ -161,15 +164,20 @@ release:publish:
   # close to three hours on it.
   timeout: 240 minutes
   needs:
-    - job: release:xcframework
+    - &xcframework-input
+      job: release:xcframework
       artifacts: true
-    - job: release:docs
+    - &docs-input
+      job: release:docs
       artifacts: true
-    - job: release:wasm
+    - &wasm-input
+      job: release:wasm
       artifacts: true
-    - job: release:android
+    - &android-input
+      job: release:android
       artifacts: true
-    - job: release:app
+    - &app-input
+      job: release:app
       artifacts: true
   environment:
     name: release
@@ -178,12 +186,23 @@ release:publish:
     # that names none fails here rather than delivering the wrong thing.
     - just ci run release-publish --channel "$KITHARA_PIPELINE_KIND"
   rules:
-    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED || ($KITHARA_PIPELINE_KIND == "release" && ($KITHARA_LINUX_POOL == "off" || $KITHARA_CI_PROFILE == "github-only"))
       when: never
-    # A release is a decision, so someone presses the button. A nightly is not:
-    # it replaces one rolling tag with what the branch builds into today, and
-    # waiting for a person would leave that tag stale exactly when it matters.
     - if: $KITHARA_PIPELINE_KIND == "release"
-      when: manual
+      needs:
+        - *xcframework-input
+        - *docs-input
+        - *wasm-input
+        - *android-input
+        - *app-input
+        - {job: "apple:lint", artifacts: false}
+        - {job: "apple:test", artifacts: false}
+        - {job: "apple:ios", artifacts: false}
+        - {job: "apple:ios-test", artifacts: false}
+        - {job: "linux:lint", artifacts: false}
+        - {job: "linux:tooling", artifacts: false}
+        - {job: "deps:deny", artifacts: false}
+        - {job: "deps:unused", artifacts: false}
+        - {job: "verdict", artifacts: false}
     - if: $KITHARA_PIPELINE_KIND == "nightly"
   allow_failure: false

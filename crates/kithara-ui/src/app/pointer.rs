@@ -35,12 +35,7 @@ impl Pointers {
         if !self.lead.admits(input) {
             return None;
         }
-        let at = input.at.map_or(self.mouse, |at| {
-            PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
-        });
-        if input.id == MOUSE {
-            self.mouse = at;
-        }
+        let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
         let button = pointer_button(input.button);
         let state = |buttons| pointer_state(at, buttons, scale, input.clicks);
@@ -82,6 +77,16 @@ impl Pointers {
         }
     }
 
+    pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {
+        let at = input.at.map_or(self.mouse, |at| {
+            PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
+        });
+        if input.id == MOUSE {
+            self.mouse = at;
+        }
+        at
+    }
+
     /// The wheel, turned where the mouse stands.
     pub(super) fn wheel(&self, scroll: Scroll, scale: f64) -> PointerEvent {
         let (x, y) = (
@@ -105,7 +110,7 @@ fn pointer_info(id: Option<MasonryPointerId>) -> PointerInfo {
     PointerInfo {
         pointer_id: id,
         persistent_device_id: None,
-        pointer_type: if id.is_some_and(|id| id.is_primary_pointer()) {
+        pointer_type: if id.is_some_and(MasonryPointerId::is_primary_pointer) {
             PointerType::Mouse
         } else {
             PointerType::Unknown
