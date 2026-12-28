@@ -696,8 +696,13 @@ where
         output
     }
 
-    fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output {
-        self.mount_group(group, children)
+    delegate::delegate! {
+        to self {
+            #[call(mount_group)]
+            fn group(&mut self, group: Group<'_>, children: Vec<GroupMount<Self::Output>>) -> Self::Output;
+            #[call(fit_window)]
+            fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output;
+        }
     }
 
     fn hit_region(
@@ -970,10 +975,6 @@ where
             })
             .collect();
         MasonryNode::stage(size, children)
-    }
-
-    fn window(&mut self, content: Self::Output, resize_edges: bool) -> Self::Output {
-        self.fit_window(content, resize_edges)
     }
 }
 

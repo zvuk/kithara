@@ -135,8 +135,13 @@ impl Node {
         }
     }
 
-    pub(crate) fn artwork(&self) -> Option<&ArtFrame> {
-        self.layout.artwork()
+    delegate::delegate! {
+        to self.layout {
+            pub(crate) fn artwork(&self) -> Option<&ArtFrame>;
+            #[expr($.and_then(Leaf::text_size))]
+            #[call(leaf)]
+            pub(crate) fn text_size(&mut self) -> Option<Size>;
+        }
     }
 
     pub(crate) fn accessible_value(&self) -> Option<&str> {
@@ -466,10 +471,6 @@ impl Node {
     pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> Outcome<f32> {
         let hit = Hit::new(None, own_box(this.ctx.size()));
         this.widget.layout.scroll(key, &hit)
-    }
-
-    pub(crate) fn text_size(&mut self) -> Option<Size> {
-        self.layout.leaf().and_then(Leaf::text_size)
     }
 
     fn unavailable(&self) -> bool {
