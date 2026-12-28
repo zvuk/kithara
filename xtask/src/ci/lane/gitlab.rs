@@ -817,6 +817,34 @@ mod schedule_tests {
     }
 
     #[test]
+    fn only_a_verified_plan_can_supply_the_dispatch_kind() {
+        let parent = workflow(".gitlab-ci.yml");
+        let guard = &rules(&parent["workflow"])[0];
+        assert_eq!(
+            guard["if"],
+            r#"$KITHARA_PIPELINE_KIND != null && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")"#
+        );
+        assert_eq!(guard["when"], "never");
+        assert_eq!(parent[".dispatch"]["needs"][0]["job"], "verify:plan");
+        assert!(
+            rules(&parent["verify:plan"])[0]["if"]
+                .as_str()
+                .unwrap()
+                .contains("$KITHARA_PLAN_GENERATION")
+        );
+        let release = workflow(".gitlab/ci/release.yml");
+        let excluded = &rules(&release["release:publish"])[0];
+        assert_eq!(excluded["when"], "never");
+        assert!(
+            excluded["if"]
+                .as_str()
+                .unwrap()
+                .split(" || ")
+                .any(|condition| condition == "$KITHARA_PLAN_GENERATION")
+        );
+    }
+
+    #[test]
     fn nightly_selects_only_the_release_jobs_and_uses_the_shared_mac_pool() {
         let dispatch = workflow(".gitlab-ci.yml");
         let nightly = &dispatch["dispatch:nightly"];

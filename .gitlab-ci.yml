@@ -6,6 +6,9 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
+    # Dispatch owns the child kind. Only verify:plan can accept a supplied kind.
+    - if: $KITHARA_PIPELINE_KIND != null && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     # The default branch is the only push that starts a pipeline. A pull
     # request is verified by the pipeline the bridge creates on its quarantine
