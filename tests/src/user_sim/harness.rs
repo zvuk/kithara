@@ -68,7 +68,6 @@ const ACTION_TURNS: u32 = 50;
 /// window allowed at the paced cadence: the detector is tighter, not looser.
 const STAGNATION_TURNS: u32 = 16;
 
-/// An unpaced offline queue with a ticker for the app update loop.
 pub struct SimHarness {
     queue: OfflineQueue<TestPools>,
     downloader: Downloader,
@@ -316,8 +315,6 @@ impl TrackSpec {
     }
 }
 
-/// Keep the single HLS ladder cold without disk writes on the playback path.
-/// File and handover scenarios retain their shared disk cache.
 fn scenario_store(
     cache_path: &Path,
     specs: &[TrackSpec],
@@ -327,7 +324,6 @@ fn scenario_store(
         && SourceProtocol::initial(&ResourceSrc::Url(track.url.clone()))
             == Some(SourceProtocol::Hls)
     {
-        // Memory close returns immediately. The store and its leases own this bus.
         let events = EventBus::new(1);
         let released = events.subscribe::<BusEvent>();
         let store = builder
@@ -348,7 +344,6 @@ fn scenario_store(
 }
 
 impl SimHarness {
-    /// Append the tracks to an unpaced queue. The scenario selects the first track.
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     pub async fn new(cache_path: &Path, specs: &[TrackSpec]) -> Self {
         let (store, memory_release) = scenario_store(cache_path, specs);
