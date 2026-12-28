@@ -11,7 +11,7 @@ use crate::{
     test_pools::pools,
 };
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn mp3_track_info_carries_codec_and_rate(tone_mp3: &'static [u8]) {
     let decoder = build_mp3_decoder(tone_mp3);
     let info = decoder.demuxer.track_info();
@@ -20,7 +20,7 @@ fn mp3_track_info_carries_codec_and_rate(tone_mp3: &'static [u8]) {
     assert!(info.channels > 0, "channels must be populated");
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn mp3_universal_decoder_emits_non_empty_chunks(tone_mp3: &'static [u8]) {
     let mut decoder = build_mp3_decoder(tone_mp3);
 
@@ -44,7 +44,7 @@ fn mp3_universal_decoder_emits_non_empty_chunks(tone_mp3: &'static [u8]) {
     assert!(got_chunk, "ComposedDecoder must emit at least one chunk");
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn mp3_universal_decoder_seeks_back_to_start_after_pulling_chunks(tone_mp3: &'static [u8]) {
     let mut decoder = build_mp3_decoder(tone_mp3);
 

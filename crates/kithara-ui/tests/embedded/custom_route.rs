@@ -13,6 +13,7 @@ use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     draw::{DrawListBuilder, Pt, Rect},
+    error::UiDocError,
     ids::SourceUri,
     interact::{
         Hit, Input, MOUSE, Outcome, PointerButton, PointerId, PointerInput, PointerOwnership,
@@ -43,7 +44,6 @@ use masonry::{
 };
 
 const INSIDE: (f64, f64) = (10.0, 50.0);
-const OUTSIDE: (f64, f64) = (150.0, 50.0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Probe {
@@ -177,6 +177,10 @@ pub(super) const SLOT: &str =
     r#"Spacer(id: "custom", size: Some((w: Fixed(40.0), h: Fixed(40.0))))"#;
 
 pub(super) fn document(custom: &str) -> CompiledUi {
+    try_document(custom).unwrap_or_else(|error| panic!("the route fixture must compile: {error}"))
+}
+
+fn try_document(custom: &str) -> Result<CompiledUi, UiDocError> {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "route.klayout.ron",
@@ -205,7 +209,6 @@ pub(super) fn document(custom: &str) -> CompiledUi {
         &UiConfig::default(),
         &view::EMPTY,
     )
-    .unwrap_or_else(|error| panic!("the route fixture must compile: {error}"))
 }
 
 pub(super) fn skin() -> Skin {
@@ -428,6 +431,8 @@ fn buttons_and_click_counts_arrive_as_the_platform_reported_them() {
 
 #[kithara::test]
 fn a_cancelled_capture_ends_and_no_other_pointer_completes_it() {
+    const OUTSIDE: (f64, f64) = (150.0, 50.0);
+
     let (ui, skin) = (document(SLOT), skin());
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut root = mounted(&ui, &skin, &Squash::default(), Presser::new(&seen));
@@ -586,43 +591,39 @@ fn a_posed_widget_is_hit_where_it_was_painted(#[case] pose: Pose) {
 #[kithara::test]
 fn a_pose_without_an_inverse_is_refused_rather_than_hit() {
     let flat = pose((0.0, 0.0), (20.0, 20.0), (0.0, 1.0), 0.0);
-    let (ui, skin) = (document(&posed(&flat)), skin());
-    let pressed = Rc::new(RefCell::new(Vec::new()));
-    let mut root = mounted(
-        &ui,
-        &skin,
-        &Squash::default(),
-        Spot {
-            pressed: Rc::clone(&pressed),
-        },
-    );
-
-    send(
-        &mut root,
-        [
-            down(1, (20.0, 60.0), MasonryButton::Primary, 1),
-            down(1, (10.0, 50.0), MasonryButton::Primary, 1),
-        ],
-    );
-
-    assert!(
-        pressed.borrow().is_empty(),
-        "a flattened widget must not be pressed"
-    );
-    assert!(
-        kithara_test_utils::flight::tail()
-            .iter()
-            .any(|line| line.contains("demo/custom") && line.contains("no inverse")),
-        "the refusal must be reported, naming the widget"
-    );
+    let error = try_document(&posed(&flat)).unwrap_err();
+    assert!(matches!(error, UiDocError::Geometry {path, source,..}
+        if path.contains("posed") && source.field == "transform.scale.x"));
 }
 
 #[kithara::test]
-fn a_held_gesture_is_cancelled_when_its_pose_goes_flat() {
+#[case::flat_start((0.0, 1.0), (1.0, 1.0), "transform.scale.x")]
+#[case::flat_end((1.0, 1.0), (1.0, 0.0), "transform.scale.y")]
+#[case::flip_x((-1.0, 1.0), (2.0, 1.0), "transform.scale.x")]
+#[case::flip_y((1.0, 2.0), (1.0, -1.0), "transform.scale.y")]
+fn an_interactive_track_must_stay_invertible(
+    #[case] from: (f32, f32),
+    #[case] to: (f32, f32),
+    #[case] field: &str,
+) {
+    let track = |decorative| {
+        format!(
+            r#"Object(id:"moving", decorative:{decorative}, transform:(scale:{from:?}),
+           to:(scale:{to:?}), phase:Model(id:"{SQUASH}"), child:{SLOT})"#
+        )
+    };
+    assert!(
+        matches!(try_document(&track(false)), Err(UiDocError::Geometry {path, source,..})
+        if path.contains("moving") && source.field == field)
+    );
+    assert!(try_document(&track(true)).is_ok());
+}
+
+#[kithara::test]
+fn replacing_a_held_map_cancels_before_the_next_pointer_event() {
     let (ui, skin) = (
         document(&format!(
-            "Object(id: \"squashed\", transform: (anchor: (20.0, 20.0)), \
-             to: (anchor: (20.0, 20.0), scale: (0.0, 1.0)), \
+            "Object(id: \"moving\", to: (position: (8.0, 0.0)), \
              phase: Model(id: \"{SQUASH}\"), child: {SLOT})"
         )),
         skin(),
@@ -630,29 +631,21 @@ fn a_held_gesture_is_cancelled_when_its_pose_goes_flat() {
     let reads = Squash::default();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let mut root = mounted(&ui, &skin, &reads, Presser::new(&seen));
-
     send(&mut root, [down(3, INSIDE, MasonryButton::Primary, 1)]);
-    reads.phase.set(1.0);
     root.refresh(ctx(&ui, &reads));
-    send(
-        &mut root,
-        [
-            moved(3, INSIDE),
-            moved(3, OUTSIDE),
-            up(3, OUTSIDE, MasonryButton::Primary, 1),
-        ],
-    );
-
     assert_eq!(
         identities(&seen),
-        [
-            (PointerId::finger(1), PointerPhase::Down),
-            (PointerId::finger(1), PointerPhase::Cancel),
-        ],
-        "the held gesture must end once, as cancelled, and nothing after it may reach the widget"
+        [(PointerId::finger(1), PointerPhase::Down)]
     );
-    assert!(
-        root.take_actions().is_empty(),
-        "a cancelled gesture completes nothing"
-    );
+    reads.phase.set(1.0);
+    root.refresh(ctx(&ui, &reads));
+    let expected = [
+        (PointerId::finger(1), PointerPhase::Down),
+        (PointerId::finger(1), PointerPhase::Cancel),
+    ];
+    assert_eq!(identities(&seen), expected);
+    assert!(root.root().pointer_capture_target().is_none());
+    send(&mut root, [up(3, INSIDE, MasonryButton::Primary, 1)]);
+    assert_eq!(identities(&seen), expected);
+    assert!(root.take_actions().is_empty());
 }

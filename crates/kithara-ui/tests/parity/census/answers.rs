@@ -95,7 +95,7 @@ impl<'a> Retained<'a> {
                 first.or(self.pointer(
                     Pt {
                         x: at.x + TRAVEL,
-                        y: at.y,
+                        y: at.y - 1.0,
                     },
                     PointerPhase::Move,
                     1,
@@ -196,7 +196,7 @@ fn played(named: Named, host: &mut Immediate<'_, Census<'_>>, at: Pt) -> Answer 
             });
             let second = host.hover_at(Pt {
                 x: at.x + TRAVEL,
-                y: at.y,
+                y: at.y - 1.0,
             });
             Answer {
                 acted: host.app().published().len() > started,

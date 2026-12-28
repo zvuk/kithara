@@ -97,7 +97,7 @@
                 child: Include(
                     id: "stream",
                     source: "quality.kmodule.ron",
-                    with: { "deck": "$deck" },
+                    with: { "deck": "$deck", "menu": "quality" },
                 ),
             ),
             Row(

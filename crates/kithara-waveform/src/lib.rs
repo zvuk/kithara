@@ -7,6 +7,7 @@ mod bucket;
 mod error;
 mod params;
 mod resume;
+mod spectrogram;
 
 #[cfg(feature = "dsp")]
 pub use analyzer::{BandPower, WaveformAnalyzer};
@@ -17,6 +18,7 @@ pub use error::AnalyzerError;
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use params::{AnalysisParams, BandLayout};
 pub use resume::{WaveformPartialResume, WaveformResume};
+pub use spectrogram::{SPECTROGRAM_BYTES_VERSION, Spectrogram, SpectrogramError};
 mod consts;
 
 #[cfg(all(doctest, feature = "dsp"))]

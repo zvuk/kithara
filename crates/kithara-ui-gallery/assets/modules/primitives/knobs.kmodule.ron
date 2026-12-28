@@ -13,9 +13,26 @@
                 children: [
                     Knob(
                         id: "size-26",
-                        size: (w: Fixed(26.0), h: Fixed(37.0)),
+                        style: Small,
                         read: Model(id: "demo.knob.26"),
                         write: Parameter(id: "demo.knob.26"),
+                    ),
+                    Knob(
+                        id: "start-26",
+                        style: Small,
+                        origin: Start,
+                        reset: Command(id: "demo.knob.reset"),
+                        hint: "Double-click to reset",
+                        read: Model(id: "demo.knob.start"),
+                        write: Parameter(id: "demo.knob.start"),
+                    ),
+                    Knob(
+                        id: "disabled-26",
+                        style: Small,
+                        origin: Start,
+                        disabled: Model(id: "demo.toggle.on"),
+                        read: Model(id: "demo.knob.28"),
+                        write: Parameter(id: "demo.knob.28"),
                     ),
                     Knob(
                         id: "size-28",

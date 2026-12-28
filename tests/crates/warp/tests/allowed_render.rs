@@ -1,41 +1,18 @@
-//! Prepared-memory checks for the same admitted speed and keylock matrix.
-//! Preparation, source allocation, and returned-buffer release stay outside
-//! each checked call. Render, reset, and drain are separate `RTSan` entries.
-//! The `render_context` binary supplies the allocation-checking allocator.
-
-use std::ops::ControlFlow;
-
 use ::kithara::{
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
-    warp::{Pitch, StretchKind, Warp, WarpConfig, WarpControls, WarpRenderError, WarpRenderer},
+    warp::{Pitch, StretchKind, Warp, WarpConfig, WarpControls},
 };
+use assert_no_alloc::assert_no_alloc;
 use kithara_test_utils::{
-    bufpool::{TestPools, pools, sample_buffer},
+    bufpool::{pools, sample_buffer},
+    kithara,
     tracing::subscriber::{self, NoSubscriber},
 };
 
-use super::{assert_no_alloc, kithara, rate};
-
-#[kithara::rtsan_forbid_blocking]
-fn render_prepared(
-    renderer: &mut WarpRenderer<TestPools>,
-    input: AudioChunk,
-) -> ControlFlow<AudioChunk, Option<AudioChunk>> {
-    renderer.render_quantum(input)
-}
-
-#[kithara::rtsan_forbid_blocking]
-fn drain_prepared(
-    renderer: &mut WarpRenderer<TestPools>,
-    frames: usize,
-) -> Result<Option<AudioChunk>, WarpRenderError> {
-    renderer.drain(frames)
-}
-
-#[kithara::rtsan_forbid_blocking]
-fn reset_prepared(renderer: &mut WarpRenderer<TestPools>) {
-    renderer.reset();
-}
+use super::{
+    prepared::{drain_prepared, render_prepared, reset_prepared},
+    rate,
+};
 
 #[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
@@ -44,7 +21,7 @@ fn reset_prepared(renderer: &mut WarpRenderer<TestPools>) {
 fn admitted_render_reset_and_drain_use_prepared_memory(#[case] backend: StretchKind) {
     let _detached = subscriber::set_default(NoSubscriber::default());
     let spec = AudioSpec::stereo(rate());
-    for speed in [0.05, 0.8, 1.0, 1.25, 4.0] {
+    for speed in [0.05, 0.8, 0.94, 1.0, 1.07, 1.08, 1.2, 1.25, 4.0] {
         for held in [false, true] {
             let pitch = if held { Pitch::HELD } else { Pitch::default() };
             let config = WarpConfig::builder()

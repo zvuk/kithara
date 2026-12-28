@@ -3,7 +3,6 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result};
@@ -11,6 +10,7 @@ use clap::Args;
 use kithara_devtools_context::{
     Ctx,
     common::project::{HealthConfig, ProjectConfig},
+    git,
 };
 use serde_json::Value;
 
@@ -33,7 +33,7 @@ pub fn run(args: &CiReportArgs, ctx: &Ctx) -> Result<()> {
     let revision = if let Some(revision) = &args.revision {
         revision.clone()
     } else {
-        let output = Command::new("git")
+        let output = git::command(&ctx.root, &ctx.config.tools)
             .args(["rev-parse", "HEAD"])
             .current_dir(&ctx.root)
             .output()
@@ -938,5 +938,26 @@ mod tests {
     #[test]
     fn the_default_configuration_carries_chain_rows() {
         assert!(ProjectConfig::default().ci_report.chain_rows > 0);
+    }
+
+    #[test]
+    fn report_revision_requires_the_configured_git() -> Result<()> {
+        let temp = tempdir()?;
+        let mut ctx = Ctx::new(temp.path().to_owned(), ProjectConfig::default());
+        ctx.config.tools = serde_json::from_value(serde_json::json!({
+            "git": { "program": "bin/missing-git" }
+        }))?;
+        let args = CiReportArgs {
+            artifacts: temp.path().to_owned(),
+            revision: None,
+        };
+        let error = run(&args, &ctx).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        Ok(())
     }
 }

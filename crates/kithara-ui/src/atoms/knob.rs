@@ -1,16 +1,23 @@
 use crate::{
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
+    module::{KnobOrigin, KnobStyle},
     render::Skin,
     shaping::TextContext,
     skin::KnobSkin,
 };
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct KnobData {
+    pub(crate) label: Option<String>,
+    pub(crate) disabled: bool,
+    pub(crate) value: Option<f32>,
+}
+
 #[derive(Clone, PartialEq, kithara_derive::ControlPainter)]
-#[control_painter(
-    data = crate::atoms::painter::Captioned,
-    draw = self.paint(list, text, data.value, data.label.as_deref(), bounds)
-)]
+#[control_painter(data = KnobData, draw = self.paint(list, text, data, bounds))]
 pub(crate) struct Knob {
+    origin: KnobOrigin,
+    style: KnobStyle,
     metrics: KnobSkin,
     body_border: Rgba,
     body_fill: Rgba,
@@ -21,9 +28,11 @@ pub(crate) struct Knob {
 }
 
 impl Knob {
-    pub(crate) fn new(skin: &Skin) -> Self {
+    pub(crate) fn new(style: KnobStyle, origin: KnobOrigin, skin: &Skin) -> Self {
         let metrics = skin.knob;
         Self {
+            origin,
+            style,
             body_border: skin.rgba(metrics.body_border),
             body_fill: skin.rgba(metrics.body_fill),
             indicator: skin.rgba(metrics.indicator_color),
@@ -34,15 +43,35 @@ impl Knob {
         }
     }
 
+    fn indicator_span(&self, body_radius: f32) -> (f32, f32) {
+        match self.style {
+            KnobStyle::Small => (
+                body_radius * self.metrics.small_indicator_start,
+                body_radius - self.metrics.small_indicator_inset,
+            ),
+            KnobStyle::Default | KnobStyle::Medium | KnobStyle::Large => (0.0, body_radius),
+        }
+    }
+
     pub(crate) fn paint(
         &self,
         list: &mut DrawListBuilder,
         text: &mut TextContext,
-        value: f32,
-        label: Option<&str>,
+        data: &KnobData,
         bounds: Rect,
     ) {
+        let Some(value) = data.value else {
+            return;
+        };
         let metrics = self.metrics;
+        let shown = |color: Rgba| Rgba {
+            a: if data.disabled {
+                color.a * metrics.disabled_alpha
+            } else {
+                color.a
+            },
+            ..color
+        };
         let (dial, caption) = self.rects(bounds);
         let side = dial.w.min(dial.h);
         let radius = side / 2.0;
@@ -51,6 +80,10 @@ impl Knob {
             y: dial.y + dial.h / 2.0,
         };
         let angle = metrics.start_angle + metrics.sweep_angle * value;
+        let origin = match self.origin {
+            KnobOrigin::Center => metrics.neutral_angle,
+            KnobOrigin::Start => metrics.start_angle,
+        };
 
         if radius > 0.0 {
             list.stroke_arc(
@@ -58,41 +91,43 @@ impl Knob {
                 radius,
                 metrics.start_angle,
                 metrics.start_angle + metrics.sweep_angle,
-                Rgba {
+                shown(Rgba {
                     a: metrics.track_alpha,
                     ..self.track
-                },
+                }),
                 metrics.track_width,
             );
             list.stroke_arc(
                 center,
                 radius,
-                metrics.neutral_angle,
+                origin,
                 angle,
-                self.value_color,
+                shown(self.value_color),
                 metrics.track_width,
             );
 
             let body_radius = metrics.body_ratio * radius;
-            list.fill_circle(center, body_radius, self.body_fill);
+            list.fill_circle(center, body_radius, shown(self.body_fill));
             list.stroke_circle(
                 center,
                 body_radius,
-                self.body_border,
+                shown(self.body_border),
                 metrics.body_border_width,
             );
+            let (inner, outer) = self.indicator_span(body_radius);
+            let along = |radius: f32| Pt {
+                x: center.x + angle.cos() * radius,
+                y: center.y + angle.sin() * radius,
+            };
             list.stroke_line(
-                center,
-                Pt {
-                    x: center.x + angle.cos() * body_radius,
-                    y: center.y + angle.sin() * body_radius,
-                },
-                self.indicator,
+                along(inner),
+                along(outer),
+                shown(self.indicator),
                 metrics.indicator_width,
             );
         }
 
-        if let Some(label) = label {
+        if let Some(label) = data.label.as_deref() {
             let role = metrics.label_text;
             let run = text.shape(label, role, None);
             list.text(
@@ -102,18 +137,25 @@ impl Knob {
                     x: caption.x + (caption.w - run.width()) / 2.0,
                     y: caption.y,
                 }),
-                self.label,
+                shown(self.label),
             );
         }
     }
 
+    /// Small knobs have no caption row.
     fn rects(&self, bounds: Rect) -> (Rect, Rect) {
         const DIAMETER_SCALE: f32 = 2.0;
 
         let metrics = self.metrics;
-        let caption_height = metrics.label_height.min(bounds.h);
+        let (label_height, label_gap) = match self.style {
+            KnobStyle::Small => (0.0, 0.0),
+            KnobStyle::Default | KnobStyle::Medium | KnobStyle::Large => {
+                (metrics.label_height, metrics.label_gap)
+            }
+        };
+        let caption_height = label_height.min(bounds.h);
         let available = (bounds.h - caption_height).max(0.0);
-        let gap = metrics.label_gap.min(available);
+        let gap = label_gap.min(available);
         let dial_height = available - gap;
         let inset = metrics
             .outer_inset
@@ -143,7 +185,7 @@ mod tests {
     use super::*;
     use crate::{
         builtin,
-        draw::{DrawCmd, DrawList, Geom},
+        draw::{DrawCmd, DrawList, Geom, Paint},
         ids::SourceUri,
     };
 
@@ -219,7 +261,7 @@ mod tests {
             y: 0.0,
         };
         let metrics = skin.knob;
-        let knob = Knob::new(&skin);
+        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, &skin);
         let (dial, caption) = knob.rects(bounds);
 
         assert_eq!(
@@ -265,23 +307,140 @@ mod tests {
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {
-        const BOUNDS: Rect = Rect {
-            h: 39.0,
-            w: 28.0,
-            x: 0.0,
-            y: 0.0,
-        };
+        let knob = Knob::new(KnobStyle::Default, KnobOrigin::Center, skin);
+        let mut data = at(0.25);
+        data.label = label.map(str::to_owned);
+        painted(&knob, &data, 28.0, 39.0)
+    }
 
-        let knob = Knob::new(skin);
+    fn painted(knob: &Knob, data: &KnobData, w: f32, h: f32) -> DrawList {
+        let (x, y) = (0.0, 0.0);
+        let bounds = Rect { x, y, w, h };
         let mut list = DrawListBuilder::default();
-        knob.paint(
-            &mut list,
-            &mut TextContext::new().unwrap(),
-            0.25,
-            label,
-            BOUNDS,
-        );
+        knob.paint(&mut list, &mut TextContext::new().unwrap(), data, bounds);
         list.finish()
+    }
+
+    struct Dial {
+        track: (f32, f32, f32, f32, Rgba),
+        value: (f32, f32, Rgba),
+        body: (f32, Rgba),
+        rim: (f32, f32, Rgba),
+        pointer: (f32, f32, f32, Rgba),
+    }
+
+    fn dial(list: &DrawList) -> Dial {
+        const DEGREES: f32 = 100.0;
+
+        let round = |value: f32| (value * 1000.0).round() / 1000.0;
+        let degrees = |angle: f32| (angle.to_degrees() * DEGREES).round() / DEGREES;
+        let commands = list.commands();
+        let stroke = |index: usize| match &commands[index] {
+            DrawCmd::Stroke { geom, color, pen } => (geom, *color, pen.width),
+            other => panic!("expected stroke at {index}, got {other:?}"),
+        };
+        let arc = |i| match stroke(i) {
+            (
+                Geom::Arc {
+                    center,
+                    radius,
+                    start,
+                    end,
+                },
+                color,
+                width,
+            ) => (
+                *center,
+                (round(*radius), degrees(*start), degrees(*end), width, color),
+            ),
+            _ => panic!("expected arc at {i}"),
+        };
+        let (center, track) = arc(0);
+        let (_, (_, start, end, _, value)) = arc(1);
+        let DrawCmd::Fill {
+            geom: Geom::Circle { radius: body, .. },
+            paint: Paint::Solid(fill),
+        } = &commands[2]
+        else {
+            panic!("solid body")
+        };
+        let (Geom::Circle { radius: rim, .. }, border, edge) = stroke(3) else {
+            panic!("rim")
+        };
+        let (Geom::Line { from, to }, pointer, weight) = stroke(4) else {
+            panic!("pointer")
+        };
+        let distance = |p| round(center.distance(p));
+        Dial {
+            track,
+            value: (start, end, value),
+            body: (round(*body), *fill),
+            rim: (round(*rim), edge, border),
+            pointer: (distance(*from), distance(*to), weight, pointer),
+        }
+    }
+
+    fn at(value: f32) -> KnobData {
+        KnobData {
+            value: Some(value),
+            disabled: false,
+            label: None,
+        }
+    }
+
+    #[kithara::test]
+    #[case(0.0, 135.0)]
+    #[case(0.5, 270.0)]
+    #[case(1.0, 405.0)]
+    fn the_small_face_draws_the_reference_dial(#[case] value: f32, #[case] angle: f32) {
+        let skin = builtin::skin();
+        let palette = &skin.palette;
+        for (origin, from) in [(KnobOrigin::Start, 135.0), (KnobOrigin::Center, 270.0)] {
+            let knob = Knob::new(KnobStyle::Small, origin, skin);
+            let drawn = dial(&painted(&knob, &at(value), 26.0, 26.0));
+            assert_eq!(drawn.track, (10.0, 135.0, 405.0, 2.0, palette.line));
+            assert_eq!(drawn.value, (from, angle, palette.accent));
+            assert_eq!(drawn.body, (6.8, palette.bg_select));
+            assert_eq!(drawn.rim, (6.8, 1.0, palette.line));
+            assert_eq!(drawn.pointer, (2.38, 5.8, 2.0, palette.text));
+        }
+    }
+
+    #[kithara::test]
+    fn the_other_faces_keep_their_dial_and_their_caption_row() {
+        let skin = builtin::skin();
+        for (style, side) in [
+            (KnobStyle::Default, 28.0),
+            (KnobStyle::Medium, 34.0),
+            (KnobStyle::Large, 38.0),
+        ] {
+            let knob = Knob::new(style, KnobOrigin::Center, skin);
+            let drawn = dial(&painted(&knob, &at(0.5), side, side + 11.0));
+            let radius = side / 2.0 - 3.0;
+
+            assert_eq!(drawn.track.0, radius);
+            assert_eq!((drawn.pointer.0, drawn.pointer.1), (0.0, drawn.body.0));
+        }
+    }
+
+    #[kithara::test]
+    fn an_inert_dial_draws_the_same_shapes_at_the_skin_opacity() {
+        let skin = builtin::skin();
+        let knob = Knob::new(KnobStyle::Small, KnobOrigin::Start, skin);
+        let mut data = at(0.5);
+        let live = dial(&painted(&knob, &data, 26.0, 26.0));
+        data.disabled = true;
+        let faded = dial(&painted(&knob, &data, 26.0, 26.0));
+        let fade = |mut color: Rgba| {
+            color.a *= 0.3;
+            color
+        };
+        let (from, to, value) = live.value;
+        assert_eq!(faded.track.4, fade(live.track.4));
+        assert_eq!(faded.value, (from, to, fade(value)));
+        assert_eq!(faded.body, (live.body.0, fade(live.body.1)));
+        assert_eq!(faded.rim.2, fade(live.rim.2));
+        assert_eq!(faded.pointer.3, fade(live.pointer.3));
     }
 
     fn kinds(list: &DrawList) -> Vec<Kind> {

@@ -1,6 +1,6 @@
 use kithara_platform::time::Instant;
 
-use super::Bar;
+use super::{Bar, aligned::Alignment};
 use crate::{
     atoms::scroll_thumb::ThumbUse,
     draw::{DrawListBuilder, Rect},
@@ -32,19 +32,32 @@ struct Grab {
 /// The host owns the offset, not the document. The document declares the
 /// window, and layout determines how far content can travel. Both hosts keep one
 /// instance so wheel distance and scrollbar drawing match.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Window {
-    accum: f32,
+    pub(super) snap: Option<Box<Alignment>>,
+    pub(super) accum: f32,
     content: f32,
     extent: f32,
     grab: Option<Grab>,
     moved: Option<Instant>,
-    offset: f32,
+    pub(super) offset: f32,
 }
 
 impl Window {
+    #[cfg(feature = "masonry")]
+    pub(crate) fn for_remount(&self) -> Self {
+        let mut next = self.clone();
+        if let Some(id) = next.contact() {
+            let cancel = PointerInput::new(id, None, PointerPhase::Cancel, None, 0);
+            let _ = next.snap_input(Input::Pointer(cancel), None);
+        }
+        next.let_go();
+        next
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
+            snap: None,
             accum: 0.0,
             content: 0.0,
             extent: 0.0,
@@ -54,28 +67,27 @@ impl Window {
         }
     }
 
-    /// Thumb use state: whether the pointer hovers over it and time since the
-    /// last scroll. Time drops after fade so idle windows read identically.
-    pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
-        let usage = ThumbUse {
-            held: self.grab.is_some(),
-            over,
-            since_scroll: self.moved.map(|moved| now.saturating_duration_since(moved)),
-        };
-        if usage.animating() {
-            usage
-        } else {
-            ThumbUse {
-                since_scroll: None,
-                ..usage
-            }
-        }
-    }
-
     /// Whether the indicator still has frames to draw. A rack does not fade,
     /// so it has none.
     pub(crate) fn animating(&self, bar: Bar) -> bool {
-        !bar.rack() && self.thumb_use(false, Instant::now()).animating()
+        !self.snapping() && !bar.rack() && self.thumb_use(false, Instant::now()).animating()
+    }
+
+    /// The cursor over a rail of a rack, also while a rail is held.
+    pub(crate) fn cursor(&self, hit: &Hit, bar: Bar) -> CursorShape {
+        if !self.snapping() && (bar.covers(hit) || (bar.rack() && self.grab.is_some())) {
+            CursorShape::ResizeV
+        } else {
+            CursorShape::None
+        }
+    }
+
+    fn hold(&mut self, origin: f32, scale: f32) {
+        self.grab = Some(Grab {
+            origin,
+            scale,
+            offset: self.offset,
+        });
     }
 
     /// Draws the indicator over the window's own edges.
@@ -88,9 +100,25 @@ impl Window {
         (bar, over): (Bar, bool),
         list: &mut DrawListBuilder,
     ) {
+        if self.snapping() {
+            return;
+        }
         let travel = self.travel();
         let position = (travel > 0.0).then(|| (self.extent / self.content, self.offset / travel));
         bar.draw(bounds, position, self.thumb_use(over, Instant::now()), list);
+    }
+
+    fn key(&mut self, key: Key<'_>) -> Outcome<f32> {
+        let next = match key {
+            Key::ArrowDown => self.offset + consts::STEP,
+            Key::ArrowUp => self.offset - consts::STEP,
+            Key::PageDown => self.offset + self.extent,
+            Key::PageUp => self.offset - self.extent,
+            Key::Home => 0.0,
+            Key::End => self.travel(),
+            _ => return Outcome::IGNORED,
+        };
+        self.move_to(next)
     }
 
     /// Ends a gesture whose lift never came, and keeps the offset.
@@ -98,11 +126,46 @@ impl Window {
         self.grab = None;
     }
 
+    /// Takes the measured content and window, and answers where the content
+    /// now starts. A window that grew past the end of the travel pulls the
+    /// content back down with it rather than leaving blank space below.
+    pub(crate) fn measured(&mut self, content: f32, extent: f32) -> f32 {
+        self.content = content;
+        self.extent = extent;
+        self.offset = self.offset.clamp(0.0, self.travel());
+        self.offset
+    }
+
+    /// Takes the input that asked for `offset`, and answers with the new offset
+    /// when the window moved.
+    fn move_to(&mut self, offset: f32) -> Outcome<f32> {
+        let next = offset.clamp(0.0, self.travel());
+        if next == self.offset {
+            return Outcome::captured();
+        }
+        self.offset = next;
+        self.moved = Some(Instant::now());
+        Outcome::set(next)
+    }
+
+    /// Holds the content under a finger. The mouse has the wheel and the rails
+    /// to scroll with, so its press stays free.
+    fn pan(&mut self, pointer: PointerInput) -> Outcome<f32> {
+        let Some(at) = pointer.at.filter(|_| pointer.id != MOUSE) else {
+            return Outcome::IGNORED;
+        };
+        self.hold(at.y, -1.0);
+        Outcome::captured().with_ownership(PointerOwnership::Claim)
+    }
+
     /// Takes the gesture of the window itself. A press on a rail holds it.
     /// Moving scrolls in proportion wherever the pointer is, and releasing lets
     /// go. A press beside a plain thumb brings the thumb to the pointer. A host
     /// offers this before the children of the window.
     pub(crate) fn pointer(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
+        if self.snapping() {
+            return Outcome::IGNORED;
+        }
         let Input::Pointer(pointer) = input else {
             return Outcome::IGNORED;
         };
@@ -129,72 +192,6 @@ impl Window {
             }
             PointerPhase::Down | PointerPhase::Leave | PointerPhase::LongPress => Outcome::IGNORED,
         }
-    }
-
-    /// Takes the input that no child claimed. A plain window takes only a wheel
-    /// that moves it. A rack also keeps the vertical wheel at its limits. It
-    /// moves on arrow, page, and boundary keys, and pans with a finger that
-    /// presses free content.
-    pub(crate) fn unclaimed(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
-        match input {
-            Input::Wheel(scroll) => {
-                if self.wheel(input) {
-                    Outcome::set(self.offset)
-                } else if bar.rack() && scroll.y() != 0.0 {
-                    Outcome::captured()
-                } else {
-                    Outcome::IGNORED
-                }
-            }
-            Input::KeyPressed { key, .. } if bar.rack() => self.key(key),
-            Input::Pointer(pointer) if bar.rack() && pointer.presses_primary() && hit.over() => {
-                self.pan(pointer)
-            }
-            _ => Outcome::IGNORED,
-        }
-    }
-
-    fn key(&mut self, key: Key<'_>) -> Outcome<f32> {
-        let next = match key {
-            Key::ArrowDown => self.offset + consts::STEP,
-            Key::ArrowUp => self.offset - consts::STEP,
-            Key::PageDown => self.offset + self.extent,
-            Key::PageUp => self.offset - self.extent,
-            Key::Home => 0.0,
-            Key::End => self.travel(),
-            _ => return Outcome::IGNORED,
-        };
-        self.move_to(next)
-    }
-
-    /// Takes the input that asked for `offset`, and answers with the new offset
-    /// when the window moved.
-    fn move_to(&mut self, offset: f32) -> Outcome<f32> {
-        let next = offset.clamp(0.0, self.travel());
-        if next == self.offset {
-            return Outcome::captured();
-        }
-        self.offset = next;
-        self.moved = Some(Instant::now());
-        Outcome::set(next)
-    }
-
-    /// Holds the content under a finger. The mouse has the wheel and the rails
-    /// to scroll with, so its press stays free.
-    fn pan(&mut self, pointer: PointerInput) -> Outcome<f32> {
-        let Some(at) = pointer.at.filter(|_| pointer.id != MOUSE) else {
-            return Outcome::IGNORED;
-        };
-        self.hold(at.y, -1.0);
-        Outcome::captured().with_ownership(PointerOwnership::Claim)
-    }
-
-    fn hold(&mut self, origin: f32, scale: f32) {
-        self.grab = Some(Grab {
-            origin,
-            scale,
-            offset: self.offset,
-        });
     }
 
     fn press(&mut self, pointer: PointerInput, hit: &Hit, bar: Bar) -> Outcome<f32> {
@@ -228,28 +225,53 @@ impl Window {
         outcome.with_ownership(PointerOwnership::Claim)
     }
 
-    /// Takes the measured content and window, and answers where the content
-    /// now starts. A window that grew past the end of the travel pulls the
-    /// content back down with it rather than leaving blank space below.
-    pub(crate) fn measured(&mut self, content: f32, extent: f32) -> f32 {
-        self.content = content;
-        self.extent = extent;
-        self.offset = self.offset.clamp(0.0, self.travel());
-        self.offset
-    }
-
-    /// The cursor over a rail of a rack, also while a rail is held.
-    pub(crate) fn cursor(&self, hit: &Hit, bar: Bar) -> CursorShape {
-        if bar.covers(hit) || (bar.rack() && self.grab.is_some()) {
-            CursorShape::ResizeV
+    /// Thumb use state: whether the pointer hovers over it and time since the
+    /// last scroll. Time drops after fade so idle windows read identically.
+    pub(crate) fn thumb_use(&self, over: bool, now: Instant) -> ThumbUse {
+        let usage = ThumbUse {
+            held: self.grab.is_some(),
+            over,
+            since_scroll: self.moved.map(|moved| now.saturating_duration_since(moved)),
+        };
+        if usage.animating() {
+            usage
         } else {
-            CursorShape::None
+            ThumbUse {
+                since_scroll: None,
+                ..usage
+            }
         }
     }
 
     const fn travel(&self) -> f32 {
         let travel = self.content - self.extent;
         if travel > 0.0 { travel } else { 0.0 }
+    }
+
+    /// Takes the input that no child claimed. A plain window takes only a wheel
+    /// that moves it. A rack also keeps the vertical wheel at its limits. It
+    /// moves on arrow, page, and boundary keys, and pans with a finger that
+    /// presses free content.
+    pub(crate) fn unclaimed(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
+        if self.snapping() {
+            return Outcome::IGNORED;
+        }
+        match input {
+            Input::Wheel(scroll) => {
+                if self.wheel(input) {
+                    Outcome::set(self.offset)
+                } else if bar.rack() && scroll.y() != 0.0 {
+                    Outcome::captured()
+                } else {
+                    Outcome::IGNORED
+                }
+            }
+            Input::KeyPressed { key, .. } if bar.rack() => self.key(key),
+            Input::Pointer(pointer) if bar.rack() && pointer.presses_primary() && hit.over() => {
+                self.pan(pointer)
+            }
+            _ => Outcome::IGNORED,
+        }
     }
 
     /// Moves the window and reports whether it moved.

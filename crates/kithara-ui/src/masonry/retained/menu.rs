@@ -105,7 +105,13 @@ impl Widget for PickerLayer {
             open.items.iter().map(String::as_str),
             open.highlighted,
         );
-        replay_and_append(&mut self.scratch, scene, layer.draw(), layer.bounds());
+        replay_and_append(
+            &mut self.scratch,
+            scene,
+            layer.draw(),
+            layer.bounds(),
+            open.map,
+        );
     }
 
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
