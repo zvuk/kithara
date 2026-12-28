@@ -667,6 +667,67 @@ impl NodeControl for ContextBar<'_> {
     }
 }
 
+impl Cx<'_> {
+    pub(crate) fn mount<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        spec: &ControlSpec,
+    ) -> MasonryNode<A> {
+        mount::controls!(host: spec, Mount { cx: self, host })
+    }
+
+    pub(crate) fn wire<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        spec: &ControlSpec,
+        output: MasonryNode<A>,
+    ) -> MasonryNode<A> {
+        mount::controls!(host: spec, Wire { cx: self, host, output })
+    }
+}
+
+struct Mount<'cx, 'host, 'a, Action> {
+    cx: &'cx Cx<'cx>,
+    host: &'host MasonryHost<'a, Action>,
+}
+
+impl<Action> Mount<'_, '_, '_, Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn apply<C: NodeControl>(self, control: &C) -> MasonryNode<Action> {
+        control.leaf(self.host, self.cx)
+    }
+
+    fn painted<C>(self, control: &C) -> MasonryNode<Action>
+    where
+        C: Draws,
+        C::Painter: Retained + 'static,
+    {
+        painted(control, self.host, self.cx)
+    }
+}
+
+struct Wire<'host, 'cx, 'a, Action> {
+    cx: &'cx Cx<'cx>,
+    host: &'host MasonryHost<'a, Action>,
+    output: MasonryNode<Action>,
+}
+
+impl<Action> Wire<'_, '_, '_, Action>
+where
+    Action: std::fmt::Debug + Send + 'static,
+{
+    fn apply<C: NodeControl>(mut self, control: &C) -> MasonryNode<Action> {
+        control.wire(self.host, self.cx, &mut self.output);
+        self.output
+    }
+
+    fn painted<C>(self, _control: &C) -> MasonryNode<Action> {
+        self.output
+    }
+}
+
 #[cfg(test)]
 mod owns {
     use kithara_test_utils::kithara;

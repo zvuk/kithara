@@ -39,7 +39,7 @@ where
                 compiled,
                 reads,
                 &self.view,
-                self.app.skin().document(),
+                self.built_from.1.document(),
                 self.clock,
             );
             ctx.drop_zone_at(viewport, pt).map(str::to_owned)

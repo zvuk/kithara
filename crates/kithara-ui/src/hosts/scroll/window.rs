@@ -32,7 +32,7 @@ struct Grab {
 /// The host owns the offset, not the document. The document declares the
 /// window, and layout determines how far content can travel. Both hosts keep one
 /// instance so wheel distance and scrollbar drawing match.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Window {
     pub(super) snap: Option<Box<Alignment>>,
     pub(super) accum: f32,
@@ -44,6 +44,17 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    #[cfg(feature = "masonry")]
+    pub(crate) fn for_remount(&self) -> Self {
+        let mut next = self.clone();
+        if let Some(id) = next.contact() {
+            let cancel = PointerInput::new(id, None, PointerPhase::Cancel, None, 0);
+            let _ = next.snap_input(Input::Pointer(cancel), None);
+        }
+        next.let_go();
+        next
+    }
+
     pub(crate) const fn new() -> Self {
         Self {
             snap: None,

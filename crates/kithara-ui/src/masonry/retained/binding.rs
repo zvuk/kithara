@@ -12,11 +12,12 @@ use super::{
     spot::Spot,
 };
 use crate::{
-    draw::{Pt, Transform},
+    draw::{Pt, Rgba, Transform},
     hosts::{solve::Limits, vis::VisFrame},
     layout::FrameCorners,
     masonry::{external::ExternalImageDeclaration, shader::ShaderDeclaration},
     module::HitRegion,
+    render::ReadValue,
 };
 
 impl Node {
@@ -186,8 +187,36 @@ impl Node {
         }
     }
 
+    /// Shows the value an engine just published for this node's control, without
+    /// waiting for the rebuild that follows the gesture.
+    pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
+        if let Some(detent) = &mut self.detent {
+            detent.show(value);
+        }
+        self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
+    }
+
     pub(crate) fn spot_at(&self) -> Option<Pt> {
         self.spot.as_ref().map(Spot::at)
+    }
+
+    pub(crate) fn tint_background(&mut self, color: Rgba, on: bool) -> bool {
+        if let Some(faces) = &mut self.lit {
+            faces.lit.background = Some(color);
+        }
+        self.light(on)
+    }
+
+    pub(crate) fn tint_text(
+        &mut self,
+        role: crate::skin::ColorRole,
+        color: Rgba,
+        on: bool,
+        active_uses_base: bool,
+    ) -> bool {
+        self.layout
+            .leaf()
+            .is_some_and(|leaf| leaf.tint_text(role, color, on, active_uses_base))
     }
 
     pub(crate) fn vis_frame(&self) -> Option<VisFrame> {

@@ -6,8 +6,13 @@ use crate::{ids::SourceUri, layout::GeometryError};
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UiDocError {
+    #[error("{origin}: disabled at {path} requires art or graphical segments")]
+    DisabledWithoutArt { origin: SourceUri, path: String },
     #[error("{origin}: one gesture at {path} has conflicting write targets")]
     ConflictingWrite { origin: SourceUri, path: String },
+    #[cfg(feature = "render")]
+    #[error(transparent)]
+    ControlArt(Box<crate::render::ArtError>),
     #[error("{origin}: {path}: {source}")]
     Geometry {
         origin: SourceUri,
