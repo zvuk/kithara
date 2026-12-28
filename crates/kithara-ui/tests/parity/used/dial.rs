@@ -989,3 +989,24 @@ fn identical_knob_branches_share_their_write() {
     compile_page(&doc, &endpoints).unwrap();
     assert!(Ui::new(Desk::at(0.5), config(&endpoints, &doc), WINDOW, 1.0).is_ok());
 }
+
+#[kithara::test]
+fn two_ranges_keep_the_grabbed_row_across_the_shared_edge() {
+    let doc = swappable_range();
+    for (target, key, x, y, low, high) in [
+        ("demo/span", "fixture.range", -30., -24., 0.2, 0.8),
+        ("demo/b", "fixture.span", -10., 24., 0.4, 0.6),
+    ] {
+        let acts = [Travel(x, 0.), Press, Travel(10., y), Release];
+        for (host, events) in published(&doc, Desk::at(0.5), target, &acts) {
+            assert_eq!(events.len(), 2, "{host}: {events:?}");
+            for (event, expected) in events.iter().zip([low, low + 0.1]) {
+                assert!(
+                    matches!(event,UiEvent::Write{key:id,value:WriteValue::Range(a,b)}
+                    if id==key && (a-expected).abs()<1.0e-5 && (b-high).abs()<1.0e-5),
+                    "{host}: {event:?}"
+                );
+            }
+        }
+    }
+}

@@ -54,8 +54,14 @@ impl Span {
         self.hover.cursor(state.captures_pointer(), hit)
     }
 
-    fn nearest(&self, value: f32) -> Edge {
-        if (value - self.min).abs() <= (value - self.max).abs() {
+    /// Selects the closer edge. Focus breaks ties before declaration order.
+    #[must_use]
+    pub fn nearest(&self, value: f32, focus: Option<Edge>) -> Edge {
+        let left = (value - self.min).abs();
+        let right = (value - self.max).abs();
+        if left == right {
+            focus.unwrap_or(Edge::Min)
+        } else if left < right {
             Edge::Min
         } else {
             Edge::Max
@@ -76,7 +82,7 @@ impl Span {
                 let Some(value) = across(position, hit.area()) else {
                     return Outcome::IGNORED;
                 };
-                let edge = self.nearest(value);
+                let edge = self.nearest(value, None);
                 state.held = Some(edge);
                 Outcome::set((edge, value))
             }

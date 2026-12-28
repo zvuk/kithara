@@ -94,3 +94,99 @@ fn primary_release_admits_a_new_lead(
     assert!(lead.admits(end));
     assert!(lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
 }
+
+#[kithara::test]
+fn secondary_release_keeps_the_mouse_in_the_lead() {
+    let mut lead = LeadPointer::default();
+    let finger = event(PointerId::finger(1), PointerPhase::Down);
+    assert!(lead.routes(mouse(PointerPhase::Down, None)));
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        let mut input = mouse(phase, None);
+        input.button = Some(PointerButton::Secondary);
+        assert!(lead.routes(input));
+    }
+    assert!(!lead.routes(finger));
+    assert!(lead.routes(mouse(PointerPhase::Up, None)));
+    assert!(lead.routes(finger));
+}
+
+#[kithara::test]
+#[case::mouse(false)]
+#[case::buttonless(true)]
+fn double_click_retires_mouse_lead(#[case] buttonless: bool) {
+    let mut lead = LeadPointer::default();
+    let finger = event(PointerId::finger(1), PointerPhase::Down);
+    assert!(lead.routes(mouse(PointerPhase::Down, None)));
+    assert!(lead.routes(mouse(PointerPhase::Move, None)));
+    for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
+        for phase in [PointerPhase::Up, PointerPhase::DoubleClick] {
+            let mut other = mouse(phase, None);
+            other.button = Some(button);
+            assert!(lead.routes(other));
+            assert!(!lead.routes(finger));
+        }
+    }
+    let mut end = mouse(PointerPhase::DoubleClick, None);
+    if buttonless {
+        end.button = None;
+    } else {
+        assert_eq!(end.button, Some(PointerButton::Primary));
+    }
+    assert!(lead.routes(end));
+    assert!(lead.routes(finger));
+}
+
+#[kithara::test]
+#[case::implicit_up(None, PointerPhase::Up)]
+#[case::explicit_up(Some(PointerButton::Primary), PointerPhase::Up)]
+#[case::implicit_double(None, PointerPhase::DoubleClick)]
+#[case::explicit_double(Some(PointerButton::Primary), PointerPhase::DoubleClick)]
+fn lead_primary_release_matrix(
+    #[case] initial: Option<PointerButton>,
+    #[case] phase: PointerPhase,
+) {
+    for button in [
+        Some(PointerButton::Secondary),
+        Some(PointerButton::Auxiliary),
+        None,
+        Some(PointerButton::Primary),
+    ] {
+        let mut lead = LeadPointer::default();
+        let mut down = mouse(PointerPhase::Down, None);
+        down.button = initial;
+        assert!(lead.routes(down));
+        let mut end = mouse(phase, None);
+        end.button = button;
+        assert!(lead.routes(end));
+        assert_eq!(
+            lead.routes(event(PointerId::finger(2), PointerPhase::Down)),
+            matches!(button, None | Some(PointerButton::Primary)),
+            "{button:?}"
+        );
+    }
+}
+
+#[kithara::test]
+#[case::secondary(PointerButton::Secondary, PointerButton::Primary, PointerPhase::Up)]
+#[case::custom(
+    PointerButton::Other(1),
+    PointerButton::Other(u32::MAX),
+    PointerPhase::DoubleClick
+)]
+fn secondary_first_keeps_the_remaining_button_in_the_lead(
+    #[case] first: PointerButton,
+    #[case] held: PointerButton,
+    #[case] release: PointerPhase,
+) {
+    let mut lead = LeadPointer::default();
+    let finger = event(PointerId::finger(1), PointerPhase::Down);
+    let button = |phase, button| PointerInput::new(MOUSE, Some(button), phase, None, 1);
+    assert!(lead.routes(button(PointerPhase::Down, first)));
+    assert!(lead.routes(button(PointerPhase::Down, held)));
+    assert!(lead.routes(button(PointerPhase::Down, held)));
+    assert!(lead.routes(mouse(PointerPhase::Move, None)));
+    assert!(lead.routes(button(release, first)));
+    assert!(!lead.routes(finger));
+    assert!(lead.routes(button(PointerPhase::Up, held)));
+    assert!(lead.routes(finger));
+}
