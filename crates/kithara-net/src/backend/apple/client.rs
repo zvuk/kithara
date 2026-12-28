@@ -57,7 +57,7 @@ impl Transport {
         for (name, value) in response.headers.iter() {
             head = head.header(name, value);
         }
-        head.body(external_body(response.into_body()))
+        head.body(external_body(HttpBody::from(response)))
             .map_err(|error| NetError::Network(error.to_string()))
     }
 

@@ -975,11 +975,7 @@ mod tests {
                 body: None,
                 retry_after_secs: None,
             };
-            fetch.take_on_complete().expect("completion callback")(
-                0,
-                Some(&headers),
-                Some(&error),
-            );
+            fetch.take_on_complete().expect("completion callback")(0, Some(&headers), Some(&error));
             assert!(!epoch.is_current());
             assert_eq!(store.final_len(&key), None);
             assert!(matches!(

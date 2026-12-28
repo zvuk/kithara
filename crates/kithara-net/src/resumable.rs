@@ -174,7 +174,7 @@ async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
         let body = st
             .inner
             .as_mut()
-            .expect("the poll loop installs each response before reading it");
+            .expect("invariant: the poll loop installs each response before reading it");
         tokio::select! {
             biased;
             result = timeout(st.stall, body.next()) => match result {

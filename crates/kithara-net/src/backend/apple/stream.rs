@@ -33,13 +33,15 @@ impl AppleStreamResponse {
     pub(crate) fn cancel(&self) {
         self.task.cancel();
     }
+}
 
-    pub(super) fn into_body(self) -> HttpBody {
+impl From<AppleStreamResponse> for HttpBody {
+    fn from(response: AppleStreamResponse) -> Self {
         Box::pin(AppleBodyStream {
-            body_queue: self.body_queue,
-            task: self.task,
-            cancel: self.cancel,
-            expected_len: content_length(&self.headers),
+            body_queue: response.body_queue,
+            task: response.task,
+            cancel: response.cancel,
+            expected_len: content_length(&response.headers),
             cancel_wake: None,
             done: false,
             received: 0,

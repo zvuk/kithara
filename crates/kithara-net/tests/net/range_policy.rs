@@ -392,7 +392,10 @@ async fn a_partial_answer_delivers_its_span(
         .await
         .expect("valid partial response");
     assert_eq!(body.headers.get("content-range"), Some(interval));
-    assert_eq!(body.headers.get("content-length"), has_length.then_some("8"));
+    assert_eq!(
+        body.headers.get("content-length"),
+        has_length.then_some("8")
+    );
     let (bytes, error) = read_body(body).await;
     assert_eq!(bytes, b"abcdefgh");
     assert!(error.is_none(), "{error:?}");

@@ -11,6 +11,7 @@ use crate::{
 /// An inclusive HTTP `Content-Range` in bytes. A star means the total is unknown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
 #[fieldwork(get)]
+#[non_exhaustive]
 pub struct ContentRange {
     #[field(get(copy))]
     start: u64,
@@ -102,7 +103,7 @@ impl ResponseRange {
         let raw = headers.get("content-range").ok_or_else(|| {
             NetError::Decode(format!("partial response for {url} omitted content-range"))
         })?;
-        let range = raw.parse::<ContentRange>()?;
+        let range: ContentRange = raw.parse()?;
         if range.start != request.start || request.end.is_some_and(|end| range.end > end) {
             return Err(NetError::Decode(format!(
                 "partial response for range {request} at {url} returned content-range {raw}"
