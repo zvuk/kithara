@@ -67,7 +67,7 @@ pub(super) fn build_mp3_decoder(
     ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test())
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn prefilled_mp3_preserves_first_pcm_and_seek(tone_mp3: &'static [u8]) {
     let mut decoder = build_mp3_decoder(tone_mp3);
     decoder.prepare_next_chunk();
@@ -87,7 +87,7 @@ fn prefilled_mp3_preserves_first_pcm_and_seek(tone_mp3: &'static [u8]) {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn initialized_mp3_reuses_decoder_storage_after_seek(tone_mp3: &'static [u8]) {
     let mut decoder = build_mp3_decoder(tone_mp3);
     let mut reference = build_mp3_decoder(tone_mp3);
@@ -142,7 +142,7 @@ fn checked_mp3_chunk(decoder: &mut dyn Decoder) -> DecodeResult<DecoderChunkOutc
     decoder.next_chunk_prepared()
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn prepared_mp3_decode_preserves_pcm_and_seek(tone_mp3: &'static [u8]) {
     let mut prepared = build_mp3_decoder(tone_mp3);
     let mut regular = build_mp3_decoder(tone_mp3);
@@ -174,7 +174,7 @@ fn prepared_mp3_decode_preserves_pcm_and_seek(tone_mp3: &'static [u8]) {
     }
 }
 
-#[kithara::test]
+#[kithara::test(platform = [default, android])]
 fn successful_seek_discards_a_deferred_output_error(tone_mp3: &'static [u8]) {
     let mut decoder = build_mp3_decoder(tone_mp3);
     let mut reference = build_mp3_decoder(tone_mp3);

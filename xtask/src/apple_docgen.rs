@@ -12,13 +12,20 @@ use rustdoc_types::{Crate, ItemEnum};
 
 use crate::config::DocgenConfig;
 
+/// Validate Rust and Swift documentation. In check mode, write the pages
+/// to a temporary directory.
 pub(crate) fn run(check: bool, docgen: &DocgenConfig) -> Result<()> {
-    let root = workspace_root()?;
     validate(docgen)?;
-
-    build_rustdoc_json(&root, docgen)?;
-    let json_path = root
-        .join("target/doc")
+    let metadata = MetadataCommand::new()
+        .no_deps()
+        .exec()
+        .context("failed to read cargo metadata")?;
+    let root = metadata.workspace_root.as_std_path();
+    build_rustdoc_json(root, docgen)?;
+    let json_path = metadata
+        .target_directory
+        .as_std_path()
+        .join("doc")
         .join(format!("{}.json", json_stem(docgen)));
     let json = fs::read_to_string(&json_path)
         .with_context(|| format!("read rustdoc JSON {}", json_path.display()))?;
@@ -34,10 +41,7 @@ pub(crate) fn run(check: bool, docgen: &DocgenConfig) -> Result<()> {
     }
 
     let pages = render_pages(&krate, docgen)?;
-    // Completeness gate runs on every invocation, so a plain `docgen` (as
-    // `just platform apple doc` calls it) also refuses to build docs for an
-    // undocumented public API; `--check` only skips writing the files.
-    let documented = check_swift_docs(&root, &docgen.swift_dirs)?;
+    let documented = check_swift_docs(root, &docgen.swift_dirs)?;
 
     if check {
         let temp = tempfile::Builder::new()
@@ -87,13 +91,7 @@ fn json_stem(docgen: &DocgenConfig) -> String {
     docgen.package.replace('-', "_")
 }
 
-fn workspace_root() -> Result<PathBuf> {
-    let metadata = MetadataCommand::new()
-        .exec()
-        .context("failed to read cargo metadata")?;
-    Ok(metadata.workspace_root.into_std_path_buf())
-}
-
+/// Use the pinned nightly for the JSON format that `rustdoc-types` reads.
 fn build_rustdoc_json(root: &FsPath, docgen: &DocgenConfig) -> Result<()> {
     let mut args = vec![
         "rustdoc".to_string(),
@@ -111,8 +109,6 @@ fn build_rustdoc_json(root: &FsPath, docgen: &DocgenConfig) -> Result<()> {
         "json".to_string(),
     ]);
 
-    // The JSON format moves with the compiler, and `rustdoc-types` reads one
-    // version of it: the one the pinned nightly writes.
     let status = Command::new("cargo")
         .args(&args)
         .env("RUSTUP_TOOLCHAIN", nightly_toolchain())

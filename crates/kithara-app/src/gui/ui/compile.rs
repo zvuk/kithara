@@ -9,7 +9,7 @@ use kithara::{
         error::UiDocError,
         expand::ExpandedNode,
         ids::SourceUri,
-        render::{Clock, Ctx, Published, UiEvent, Walk, tree},
+        render::{Clock, Ctx, Published, Scope, UiEvent, Walk, tree},
         source::UiConfig,
         view::ViewState,
     },
@@ -17,6 +17,7 @@ use kithara::{
 
 use super::{
     cache::{DeckLayout, ViewCache},
+    events::requested_layout,
     package::Package,
     window,
 };
@@ -211,7 +212,12 @@ fn compile_screen(
 }
 
 pub(crate) fn settle(state: &mut Kithara, published: Published) -> Option<UiEvent> {
-    let mut view = std::mem::take(&mut state.ui.view);
+    let restricted = tree::admit(&state.ui.single).is_err() || tree::admit(&state.ui.dual).is_err();
+    let mut view = if restricted {
+        state.ui.view.clone()
+    } else {
+        std::mem::take(&mut state.ui.view)
+    };
     let event = {
         let root = ReadRoot::new(state);
         state.ui.compiled(state.ui.cache.layout()).views().settle(
@@ -220,6 +226,15 @@ pub(crate) fn settle(state: &mut Kithara, published: Published) -> Option<UiEven
             &mut view,
         )
     };
+    if restricted && let Some(UiEvent::Write { key, value }) = &event {
+        let (id, scope) = Scope::split(key);
+        if let Some(layout) = requested_layout(id, scope, value)
+            && let Err(error) = tree::admit(state.ui.compiled(layout))
+        {
+            tracing::error!(%error, "Iced refused the layout change");
+            return None;
+        }
+    }
     state.ui.view = view;
     event
 }

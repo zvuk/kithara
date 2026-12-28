@@ -4,25 +4,27 @@ use serde::de::DeserializeOwned;
 
 use super::{
     super::{
-        BlockSpec, Budget, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
+        BlockSpec, Budget, ButtonSpec, ControlSite, ControlSpec, ControlVisitor, ExpandedInclude,
         ExpandedModule, ExpandedNode, MagnetSpec, MeasureSpec, SlotWrites,
         binding_subst::{
             intern_binding, intern_module_text, intern_module_text_opt, intern_optional_binding,
-            resolve_optional_param, resolve_param, substitute_binding,
+            intern_text, resolve_optional_param, resolve_param, substitute_binding,
         },
         site::{ControlFields, ExtraBindingRefs, ExtraBindings, substituted},
-        spec::control_spec,
+        spec::{control_spec, intern_hint},
         structural::{expand_include, walk_child, walk_children},
     },
     container::{expand_column, expand_row},
     slot::expand_slot,
 };
+#[cfg(feature = "render")]
+use crate::expand::art::presentation;
 use crate::{
     error::UiDocError,
     ids::{Interner, NodeId, SourceUri},
     module::{
-        AdaptiveStep, BindingRef, ControlNode, Magnet, Measure, Motion, PopoverAlign, PopoverAt,
-        PopoverDismiss, Pose, TableColumn,
+        AdaptiveStep, BindingRef, ControlNode, HitRegion, Magnet, Measure, Motion, PopoverAlign,
+        PopoverAt, PopoverDismiss, Pose, TableColumn,
     },
     param::Param,
     registry::EndpointRegistry,
@@ -203,12 +205,13 @@ impl<'m, 'v> Expander<'m, 'v> {
         &mut self,
         site: ControlSite<'_>,
         origin: &SourceUri,
-    ) -> Result<(), UiDocError> {
+    ) -> Result<(Option<usize>, Option<usize>), UiDocError> {
         let shuts = match &self.surface {
             Some(Surface::Popover(open, PopoverDismiss::OnAnyAction)) => Some(open),
             _ => None,
         };
-        (self.visitor)(ControlSite { shuts, ..site }, origin)
+        let occurrence = (self.visitor)(ControlSite { shuts, ..site }, origin)?;
+        Ok((occurrence, site.art_index(occurrence)))
     }
 }
 
@@ -291,6 +294,14 @@ fn finish_control(
 ) -> Result<ExpandedNode, UiDocError> {
     let read = substituted(fields.read, context, path)?;
     let write = substituted(fields.write, context, path)?;
+    #[cfg(feature = "render")]
+    let art = presentation(
+        context,
+        control,
+        path,
+        (read.as_ref(), extra.disabled),
+        machine.interner,
+    )?;
     let columns: &[TableColumn] = match &spec {
         ControlSpec::Table { columns, .. } => columns,
         _ => &[],
@@ -307,14 +318,18 @@ fn finish_control(
         ],
         _ => [None, None],
     };
-    machine.visit(
+    let (occurrence, art) = machine.visit(
         ControlSite {
             columns,
+            #[cfg(feature = "render")]
+            art: art.as_ref(),
             #[cfg(feature = "render")]
             artworks: artworks.each_ref().map(|name| name.as_deref()),
             read: read.as_ref(),
             write: write.as_ref(),
             columns_state: extra.columns_state,
+            disabled: extra.disabled,
+            hint: extra.hint,
             status: extra.status,
             query: extra.query,
             scope: extra.scope,
@@ -329,8 +344,11 @@ fn finish_control(
         &context.origin,
     )?;
     Ok(ExpandedNode::Control {
+        art,
         spec,
-        path: machine.interner.intern(path, &context.origin)?,
+        path: machine
+            .interner
+            .control_path(path, occurrence, &context.origin)?,
         id: machine.interner.intern(&fields.id.0, &context.origin)?,
         size: fields.size,
         read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
@@ -503,7 +521,7 @@ fn expand_popover(
             reason: "a popover any action shuts must open on a view flag".to_owned(),
         });
     }
-    machine.visit(
+    let (occurrence, _) = machine.visit(
         ControlSite {
             read: Some(&open),
             ..ControlSite::new(node, &path)
@@ -517,7 +535,9 @@ fn expand_popover(
     Ok(ExpandedNode::Popover {
         at,
         align,
-        path: machine.interner.intern(&path, &context.origin)?,
+        path: machine
+            .interner
+            .control_path(&path, occurrence, &context.origin)?,
         open: intern_binding(machine.interner, &open, &context.origin)?,
         anchor: Box::new(anchor),
         content: Box::new(content?),
@@ -538,7 +558,7 @@ fn expand_modal(
     refuse_nested(context, &path, "modal", machine)?;
     let open = context.substitute(open, &path)?;
     let close = context.substitute(close, &path)?;
-    machine.visit(
+    let (occurrence, _) = machine.visit(
         ControlSite {
             read: Some(&open),
             write: Some(&close),
@@ -550,16 +570,33 @@ fn expand_modal(
     let content = walk_child(context, content, 0, depth, machine);
     machine.surface = None;
     Ok(ExpandedNode::Modal {
-        path: machine.interner.intern(&path, &context.origin)?,
+        path: machine
+            .interner
+            .control_path(&path, occurrence, &context.origin)?,
         open: intern_binding(machine.interner, &open, &context.origin)?,
         content: Box::new(content?),
     })
 }
 
 struct Presses<'a> {
+    read: Option<&'a BindingRef>,
     press: &'a BindingRef,
     secondary: Option<&'a BindingRef>,
     double: Option<&'a BindingRef>,
+    name: Option<&'a str>,
+}
+
+impl Presses<'_> {
+    fn alternates(
+        &self,
+        context: &Context<'_>,
+        path: &str,
+    ) -> Result<[Option<BindingRef>; 2], UiDocError> {
+        Ok([
+            substituted(self.secondary, context, path)?,
+            substituted(self.double, context, path)?,
+        ])
+    }
 }
 
 fn expand_pressable(
@@ -573,10 +610,31 @@ fn expand_pressable(
 ) -> Result<ExpandedNode, UiDocError> {
     let path = begin_control(context, id, machine)?;
     let press = context.substitute(declared.press, &path)?;
-    let secondary = substituted(declared.secondary, context, &path)?;
-    let double = substituted(declared.double, context, &path)?;
-    machine.visit(
+    let [secondary, double] = declared.alternates(context, &path)?;
+    let extra = ExtraBindings::substitute(context, node, &path)?;
+    let ExtraBindingRefs {
+        active,
+        hint,
+        disabled,
+        ..
+    } = extra.as_refs();
+    let read = substituted(declared.read, context, &path)?;
+    #[cfg(feature = "render")]
+    let art = presentation(
+        context,
+        node,
+        &path,
+        (read.as_ref(), disabled),
+        machine.interner,
+    )?;
+    let (occurrence, art) = machine.visit(
         ControlSite {
+            active,
+            hint,
+            read: read.as_ref(),
+            #[cfg(feature = "render")]
+            art: art.as_ref(),
+            disabled,
             write: Some(&press),
             writes: SlotWrites {
                 secondary: secondary.as_ref(),
@@ -588,17 +646,40 @@ fn expand_pressable(
         &context.origin,
     )?;
     Ok(ExpandedNode::Pressable {
-        path: machine.interner.intern(&path, &context.origin)?,
+        art,
+        path: machine
+            .interner
+            .control_path(&path, occurrence, &context.origin)?,
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
+        button: intern_button(context, machine, declared.name, active, &path)?,
+        hint: intern_hint(context, machine, extra.hint.as_ref(), &path)?,
         child: boxed_child(context, child, depth, machine)?,
     })
+}
+
+fn intern_button(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    name: Option<&str>,
+    active: Option<&BindingRef>,
+    path: &str,
+) -> Result<Option<ButtonSpec>, UiDocError> {
+    name.map(|name| {
+        Ok(ButtonSpec {
+            active: intern_optional_binding(machine.interner, active, &context.origin)?,
+            name: intern_text(context, machine.interner, name, path, &context.origin)?,
+        })
+    })
+    .transpose()
 }
 
 /// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
+    hit_region: Option<&'a HitRegion>,
+    decorative: bool,
     pose: &'a Pose,
     motion: Option<&'a Motion<BindingRef>>,
     phase: Option<&'a BindingRef>,
@@ -636,6 +717,9 @@ fn expand_object(
         None => (driver, None),
     };
     Ok(ExpandedNode::Object {
+        path: machine.interner.intern(&path, &context.origin)?,
+        hit_region: track.hit_region.cloned().map(Box::new),
+        decorative: track.decorative,
         phase,
         motion,
         pose: *track.pose,
@@ -667,7 +751,7 @@ fn expand_placed(
     let path = begin_control(context, id, machine)?;
     let read = substituted(read.as_ref(), context, &path)?;
     let write = substituted(write.as_ref(), context, &path)?;
-    machine.visit(
+    let (occurrence, _) = machine.visit(
         ControlSite {
             read: read.as_ref(),
             write: write.as_ref(),
@@ -681,7 +765,9 @@ fn expand_placed(
         .transpose()?;
     Ok(ExpandedNode::Placed {
         magnet,
-        path: machine.interner.intern(&path, &context.origin)?,
+        path: machine
+            .interner
+            .control_path(&path, occurrence, &context.origin)?,
         id: machine.interner.intern(&id.0, &context.origin)?,
         at: *at,
         read: intern_optional_binding(machine.interner, read.as_ref(), &context.origin)?,
@@ -811,20 +897,27 @@ pub(in crate::expand) fn walk(
         } => expand_modal(context, node, id, (open, close), content, depth, machine),
         ControlNode::Pressable {
             id,
+            read,
             press,
             secondary,
             double,
+            button,
             child,
+            ..
         } => {
             let declared = Presses {
+                read: read.as_ref(),
                 press,
                 secondary: secondary.as_ref(),
                 double: double.as_ref(),
+                name: button.as_ref().map(|button| button.name.as_str()),
             };
             expand_pressable(context, node, id, &declared, child, depth, machine)
         }
         ControlNode::Object {
             id,
+            hit_region,
+            decorative,
             transform,
             to,
             phase,
@@ -835,6 +928,8 @@ pub(in crate::expand) fn walk(
             node,
             id,
             Track {
+                hit_region: hit_region.as_deref(),
+                decorative: *decorative,
                 pose: transform,
                 to: to.as_ref(),
                 phase: phase.as_ref(),

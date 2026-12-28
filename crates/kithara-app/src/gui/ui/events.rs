@@ -290,7 +290,22 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
     Some(Message::Mix(cmd))
 }
 
+pub(super) fn requested_layout(
+    id: &str,
+    scope: Scope<'_>,
+    value: &WriteValue,
+) -> Option<DeckLayout> {
+    if !matches!((id, value), ("ui.layout.apply", WriteValue::Trigger)) {
+        return None;
+    }
+    DeckLayout::from_decks(scope.get("layout")?.parse().ok()?)
+}
+
 fn ui_write(state: &mut Kithara, id: &str, scope: Scope<'_>, value: WriteValue) -> Option<Message> {
+    if let Some(layout) = requested_layout(id, scope, &value) {
+        state.ui.cache.set_layout(layout);
+        return Some(Message::PauseHiddenDecks);
+    }
     match (id, value) {
         ("ui.window.toggle_full_screen", WriteValue::Trigger) => {
             Some(Message::Window(WindowCommand::ToggleFullScreen))
@@ -300,13 +315,6 @@ fn ui_write(state: &mut Kithara, id: &str, scope: Scope<'_>, value: WriteValue) 
         ("ui.module.toggle", WriteValue::Trigger) => {
             state.ui.cache.modules.toggle(scope.get("module")?);
             None
-        }
-        ("ui.layout.apply", WriteValue::Trigger) => {
-            state
-                .ui
-                .cache
-                .set_layout(DeckLayout::from_decks(scope.get("layout")?.parse().ok()?)?);
-            Some(Message::PauseHiddenDecks)
         }
         ("ui.notice.dismiss", WriteValue::Trigger) => {
             state.ui.cache.set_notice(None);

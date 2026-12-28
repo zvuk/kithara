@@ -6,7 +6,7 @@ use crate::{
     ids::SourceUri,
     interact::recognizers::Edge,
     module::{BindingRef, ControlNode, ViewSet},
-    validate::{Gesture, column_writes, write_slots},
+    validate::{Gesture, column_writes, primary, write_slots},
     view::ViewState,
 };
 
@@ -149,10 +149,74 @@ pub(crate) struct Census {
     writes: BTreeMap<String, BTreeMap<Gesture, Target>>,
     read: BTreeSet<String>,
     named: Vec<Named>,
+    knobs: BTreeMap<String, SourceUri>,
+    occurrences: BTreeMap<String, Vec<String>>,
+    unbound: BTreeMap<(String, Gesture), SourceUri>,
 }
 
 impl Census {
+    fn bind(
+        &mut self,
+        path: String,
+        origin: &SourceUri,
+        gesture: Gesture,
+        target: Target,
+    ) -> Result<(), UiDocError> {
+        let writes = self.writes.entry(path.clone()).or_default();
+        if writes.get(&gesture).is_some_and(|prior| *prior != target) {
+            return Err(UiDocError::ConflictingWrite {
+                origin: origin.clone(),
+                path,
+            });
+        }
+        writes.insert(gesture, target);
+        Ok(())
+    }
+
+    fn check_knobs(&self) -> Result<(), UiDocError> {
+        for (path, origin) in &self.knobs {
+            let Some(routes) = self.occurrences.get(path) else {
+                continue;
+            };
+            let mut targets = BTreeMap::new();
+            for route in std::iter::once(path).chain(routes) {
+                for (gesture, target) in self.writes.get(route).into_iter().flatten() {
+                    if targets
+                        .insert(*gesture, target)
+                        .is_some_and(|prior| prior != target)
+                    {
+                        return Err(UiDocError::ConflictingWrite {
+                            origin: origin.clone(),
+                            path: path.clone(),
+                        });
+                    }
+                }
+            }
+            if std::iter::once(path).chain(routes).any(|route| {
+                targets
+                    .keys()
+                    .any(|gesture| self.unbound.contains_key(&(route.clone(), *gesture)))
+            }) {
+                return Err(UiDocError::ConflictingWrite {
+                    origin: origin.clone(),
+                    path: path.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<ViewWrites, UiDocError> {
+        self.check_knobs()?;
+        for ((path, gesture), origin) in self.unbound {
+            if self
+                .writes
+                .get(&path)
+                .is_some_and(|writes| writes.contains_key(&gesture))
+            {
+                return Err(UiDocError::ConflictingWrite { origin, path });
+            }
+        }
         if let Some(named) = self.named.iter().find(|named| {
             !self
                 .declared
@@ -227,7 +291,20 @@ impl Census {
     ///
     /// A popover dismisses itself on its own path, so the state it reads for whether it stands open
     /// is the same state that dismissal shuts.
-    pub(crate) fn note_site(&mut self, site: ControlSite<'_>, origin: &SourceUri) {
+    pub(crate) fn note_site(
+        &mut self,
+        site: ControlSite<'_>,
+        origin: &SourceUri,
+        route: &str,
+    ) -> Result<(), UiDocError> {
+        if matches!(site.control, ControlNode::Knob { .. }) {
+            self.knobs.insert(site.path.to_owned(), origin.clone());
+        } else if route != site.path {
+            self.occurrences
+                .entry(site.path.to_owned())
+                .or_default()
+                .push(route.to_owned());
+        }
         if let Some(selection) = Tabs::selected(site, origin) {
             self.note_pages(selection);
         }
@@ -236,6 +313,8 @@ impl Census {
             site.active,
             site.color_read,
             site.columns_state,
+            site.disabled,
+            site.hint,
             site.status,
             site.query,
             site.scope,
@@ -251,18 +330,29 @@ impl Census {
             Some(BindingRef::View { id, .. }) => Some(id.0.clone()),
             _ => None,
         };
+        let site = ControlSite {
+            path: route,
+            ..site
+        };
+        if let Some(gesture) = unbound_gesture(site) {
+            self.note_unbound(site.path.to_owned(), gesture, origin);
+        }
         for slot in write_slots(site) {
             let path = slot.child.map_or_else(
                 || site.path.to_owned(),
                 |child| format!("{}/{child}", site.path),
             );
+            let Some(binding) = slot.binding else {
+                self.note_unbound(path, slot.gesture, origin);
+                continue;
+            };
             let at = WriteAt {
                 origin,
                 gesture: slot.gesture,
                 edge: slot.edge.zip(interval.clone()),
                 close: close.clone(),
             };
-            self.note_write(path, slot.binding, at);
+            self.note_write(path, binding, at)?;
         }
         for (child, binding, gesture, _) in column_writes(site) {
             let at = WriteAt {
@@ -271,19 +361,31 @@ impl Census {
                 edge: None,
                 close: close.clone(),
             };
-            self.note_write(format!("{}/{child}", site.path), &binding, at);
+            self.note_write(format!("{}/{child}", site.path), &binding, at)?;
         }
         if let (ControlNode::Popover { .. }, Some(BindingRef::View { id, .. })) =
             (site.control, site.read)
         {
-            self.writes.entry(site.path.to_owned()).or_default().insert(
+            self.bind(
+                site.path.to_owned(),
+                origin,
                 Gesture::Press,
                 Target::View(id.0.clone(), Write::Flag(ViewSet::Off)),
-            );
+            )?;
         }
+        Ok(())
     }
 
-    pub(crate) fn note_write(&mut self, path: String, binding: &BindingRef, at: WriteAt) {
+    pub(crate) fn note_unbound(&mut self, path: String, gesture: Gesture, origin: &SourceUri) {
+        self.unbound.insert((path, gesture), origin.clone());
+    }
+
+    pub(crate) fn note_write(
+        &mut self,
+        path: String,
+        binding: &BindingRef,
+        at: WriteAt,
+    ) -> Result<(), UiDocError> {
         let WriteAt {
             gesture,
             origin,
@@ -298,10 +400,10 @@ impl Census {
                 close,
                 key: scoped_key(&id.0, with),
             }),
-            BindingRef::Telemetry { .. } => return,
+            BindingRef::Telemetry { .. } => return Ok(()),
             BindingRef::View { .. } | BindingRef::Page { .. } => {
                 let Some((state, write)) = self.view_target(&path, binding, origin) else {
-                    return;
+                    return Ok(());
                 };
                 self.origin
                     .entry(state.clone())
@@ -309,7 +411,7 @@ impl Census {
                 Target::View(state, write)
             }
         };
-        self.writes.entry(path).or_default().insert(gesture, target);
+        self.bind(path, origin, gesture, target)
     }
 
     fn view_target(
@@ -366,5 +468,17 @@ fn endpoint_key(binding: &BindingRef) -> Option<String> {
         | BindingRef::Parameter { id, with }
         | BindingRef::Telemetry { id, with } => Some(scoped_key(&id.0, with)),
         BindingRef::View { .. } | BindingRef::Page { .. } => None,
+    }
+}
+
+fn unbound_gesture(site: ControlSite<'_>) -> Option<Gesture> {
+    if matches!(site.control, ControlNode::Popover { .. }) {
+        return (!matches!(site.read, Some(BindingRef::View { .. }))).then_some(Gesture::Press);
+    }
+    let (gesture, _) = primary(site.control)?;
+    match gesture {
+        _ if site.write.is_none() => Some(gesture),
+        Gesture::Step if site.read.is_none() && site.writes.reset.is_none() => Some(Gesture::Press),
+        _ => None,
     }
 }

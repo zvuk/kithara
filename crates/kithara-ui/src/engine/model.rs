@@ -23,15 +23,6 @@ impl ScrollConfig {
         self.content_extent
     }
 
-    /// The strip along the list's far edge where the scroll thumb lives.
-    pub(crate) const fn lane(self) -> f32 {
-        self.lane
-    }
-
-    pub(crate) fn with_lane(self, lane: f32) -> Self {
-        Self { lane, ..self }
-    }
-
     pub(super) const fn item_layout(self) -> Option<ScrollItems> {
         self.items
     }
@@ -57,6 +48,11 @@ impl ScrollConfig {
         }
     }
 
+    /// The strip along the list's far edge where the scroll thumb lives.
+    pub(crate) const fn lane(self) -> f32 {
+        self.lane
+    }
+
     pub(crate) const fn plain(axis: ScrollAxis, content_extent: f32) -> Self {
         Self {
             axis,
@@ -64,6 +60,10 @@ impl ScrollConfig {
             lane: 0.0,
             items: None,
         }
+    }
+
+    pub(crate) fn with_lane(self, lane: f32) -> Self {
+        Self { lane, ..self }
     }
 }
 
@@ -92,12 +92,6 @@ pub(crate) enum Kind {
     VerticalVu,
     Wave,
     HeroWave,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Identity {
-    pub(super) kind: Kind,
-    pub(super) path: String,
 }
 
 /// What a pressed activation publishes.
@@ -155,9 +149,7 @@ pub(crate) enum Descriptor {
     },
     Knob {
         path: String,
-        current: f32,
-        drag_range: f32,
-        wheel_step: f32,
+        knob: KnobInput,
     },
     StereoMeter {
         path: String,
@@ -176,6 +168,38 @@ pub(crate) enum Descriptor {
         wheel_positive: f32,
         wheel_non_positive: f32,
     },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct KnobInput {
+    pub(crate) current: f32,
+    pub(crate) drag_range: f32,
+    pub(crate) fine_drag: f32,
+    pub(crate) step: f32,
+    pub(crate) owner_resets: bool,
+}
+
+impl KnobInput {
+    /// Where a knob without an owner to ask resets: the middle of its travel.
+    const RESET: f32 = 0.5;
+
+    pub(super) fn scalar(self) -> Scalar {
+        let step = WheelStep {
+            step: self.step,
+            value: self.current,
+        };
+        Scalar::builder()
+            .track(Track::RelativeVertical {
+                range: self.drag_range,
+                value: self.current,
+                fine: Some(self.fine_drag),
+            })
+            .hover(Hover::new(CursorShape::ResizeV))
+            .keys(step)
+            .reset(Self::RESET)
+            .wheel(step)
+            .build()
+    }
 }
 
 impl Descriptor {
@@ -261,13 +285,8 @@ impl Descriptor {
         }
     }
 
-    pub(crate) fn knob(path: String, current: f32, drag_range: f32, wheel_step: f32) -> Self {
-        Self::Knob {
-            path,
-            drag_range,
-            wheel_step,
-            current: current.clamp(0.0, 1.0),
-        }
+    pub(crate) fn knob(path: String, knob: KnobInput) -> Self {
+        Self::Knob { path, knob }
     }
 
     pub(super) fn path(&self) -> &str {
@@ -358,6 +377,9 @@ pub(crate) struct Target<'a> {
     pub(crate) path: &'a str,
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
+    pub(crate) native: bool,
+    pub(crate) blocks: bool,
+    pub(crate) parent: Option<&'a str>,
 }
 
 impl<'a> Target<'a> {
@@ -365,15 +387,30 @@ impl<'a> Target<'a> {
         Self {
             path,
             hit,
+            native: false,
+            blocks: false,
+            parent: None,
             index: None,
         }
     }
 
     pub(crate) const fn item(path: &'a str, hit: Hit, index: usize) -> Self {
         Self {
-            path,
-            hit,
             index: Some(index),
+            ..Self::new(path, hit)
+        }
+    }
+
+    pub(crate) fn layer(targets: &mut [Self]) {
+        if let Some((first, rest)) = targets.split_first_mut() {
+            first.blocks = first.hit.over() || rest.iter().any(|t| t.hit.over());
+        }
+    }
+
+    pub(crate) const fn native(path: &'a str, hit: Hit) -> Self {
+        Self {
+            native: true,
+            ..Self::new(path, hit)
         }
     }
 }

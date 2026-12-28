@@ -4,14 +4,17 @@ use kithara_ui_shaping::Elision;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    binding::BindingRef,
+    art::{Segment, StateArt},
+    binding::{BindingRef, HintSource},
     color::ColorSource,
+    hit::HitRegion,
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Motion, Pose},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
-        KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TextAlign,
-        TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle, WindowControlsStyle,
+        KnobOrigin, KnobStyle, PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TabSide,
+        TableColumn, TextAlign, TextStyle, Tone, VuStereoStyle, VuVerticalStyle, WaveStyle,
+        WindowControlsStyle,
     },
 };
 use crate::{
@@ -21,6 +24,10 @@ use crate::{
     size::SizeSpec,
     skin::{ColorRole, FontFamily, FontWeight},
 };
+
+const fn empty_items() -> Param<Vec<String>> {
+    Param::Fixed(Vec::new())
+}
 
 const fn default_framed() -> bool {
     true
@@ -209,6 +216,14 @@ pub enum ControlNode {
     /// Makes its child a click target that publishes on this node's path.
     Pressable {
         id: NodeId,
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
+        read: Option<BindingRef>,
         press: BindingRef,
         /// Written by a secondary press.
         #[serde(default)]
@@ -216,17 +231,22 @@ pub enum ControlNode {
         /// Written by a double click, after the two presses it is made of.
         #[serde(default)]
         double: Option<BindingRef>,
+        /// Makes the target a button. A button takes the focus, and Enter and
+        /// Space press it.
+        #[serde(default)]
+        button: Option<PressButton>,
+        /// Shown while the pointer rests on the target.
+        #[serde(default)]
+        hint: Option<HintSource>,
         child: Box<Self>,
     },
-    /// Offsets its child from wherever its container placed it.
-    ///
-    /// The base object: any node becomes one by being wrapped, a widget as
-    /// readily as a picture, and an object can hold another. The offset moves
-    /// what is drawn and nothing else. The container's layout is already
-    /// decided by the time this applies. The region that answers the pointer
-    /// stays where that layout put it.
+    /// Poses its child in local space without changing its layout.
     Object {
         id: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hit_region: Option<Box<HitRegion>>,
+        #[serde(default)]
+        decorative: bool,
         #[serde(default)]
         transform: Pose,
         /// The pose at the far end of the track, if the object travels.
@@ -407,6 +427,9 @@ pub enum ControlNode {
         color: Option<ColorSource>,
         #[serde(default)]
         active_color: Option<ColorRole>,
+        /// Suppress ink while active and keep the label's measured box.
+        #[serde(default)]
+        hide_when_active: bool,
         #[serde(default)]
         active: Option<BindingRef>,
         /// The face this run is set in, when it is not the one the style names.
@@ -414,6 +437,9 @@ pub enum ControlNode {
         font: Option<Param<FontFamily>>,
         #[serde(default)]
         weight: Option<Param<FontWeight>>,
+        /// Shown while the pointer rests on the run.
+        #[serde(default)]
+        hint: Option<HintSource>,
     },
     Glyph {
         id: NodeId,
@@ -453,15 +479,25 @@ pub enum ControlNode {
     TabLarge {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
         label: String,
+        #[serde(default)]
+        side: TabSide,
     },
     Button {
         id: NodeId,
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
         #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
@@ -722,6 +758,12 @@ pub enum ControlNode {
     Toggle {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
+        art: Option<Box<StateArt>>,
+        #[serde(default)]
+        label: String,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
@@ -740,12 +782,17 @@ pub enum ControlNode {
     Segmented {
         id: NodeId,
         #[serde(default)]
+        disabled: Option<BindingRef>,
+        #[serde(default)]
         size: Option<SizeSpec>,
         #[serde(default)]
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
+        #[serde(default = "empty_items")]
         items: Param<Vec<String>>,
+        #[serde(default)]
+        segments: Vec<Segment>,
     },
     Select {
         id: NodeId,
@@ -851,6 +898,18 @@ pub enum ControlNode {
         label: Option<String>,
         #[serde(default)]
         style: KnobStyle,
+        #[serde(default)]
+        origin: KnobOrigin,
+        /// Written by a double click, Enter or Space, so the owner of the value
+        /// resets it. A knob without one writes the middle of its travel.
+        #[serde(default)]
+        reset: Option<BindingRef>,
+        /// Binds the flag that makes the knob inert.
+        #[serde(default)]
+        disabled: Option<BindingRef>,
+        /// Shown while the pointer rests on the knob.
+        #[serde(default)]
+        hint: Option<HintSource>,
     },
     VuStereo {
         id: NodeId,
@@ -877,6 +936,18 @@ pub enum ControlNode {
         #[serde(default)]
         style: VuVerticalStyle,
     },
+}
+
+/// The name and the state of a pressable that is a button. Only a host that
+/// builds an accessibility tree reads them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PressButton {
+    pub name: String,
+    /// Binds the flag that says the button is pressed in.
+    #[serde(default)]
+    pub active: Option<BindingRef>,
 }
 
 /// Slot item template. Its `content` slot receives the fill document.

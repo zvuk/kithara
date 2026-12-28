@@ -144,9 +144,17 @@ fn claims(content: Interaction, surface: Rectangle, cursor: Cursor) -> Interacti
     }
 }
 
+fn down(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+            | Event::Touch(iced::touch::Event::FingerPressed { .. })
+    )
+}
+
 fn dismisses(event: &Event, popover: Rectangle, cursor: Cursor) -> bool {
     match event {
-        Event::Mouse(mouse::Event::ButtonPressed(_)) => !cursor.is_over(popover),
+        _ if down(event) => !cursor.is_over(popover),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::Escape),
             ..
@@ -169,14 +177,34 @@ macro_rules! with_overlay_child {
 pub(crate) use with_overlay_child;
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     pointer: Option<Point>,
-    press: Option<Point>,
+    pub(super) press: Option<Point>,
+    opened: bool,
     open: bool,
 }
 
+pub(crate) fn opened(tree: &mut Tree) -> bool {
+    let surface =
+        tree.tag == Tag::of::<State>() || tree.tag == Tag::of::<super::Modal<'static, ()>>();
+    surface && std::mem::take(&mut tree.state.downcast_mut::<State>().opened)
+}
+
+pub(super) fn surface_state(open: bool) -> tree::State {
+    tree::State::new(State {
+        open,
+        opened: open,
+        ..State::default()
+    })
+}
+
+pub(super) fn sync_open(tree: &mut Tree, open: bool) {
+    let state = tree.state.downcast_mut::<State>();
+    state.opened = (latch(state, open) || state.opened) && open;
+}
+
 fn press(state: &mut State, event: &Event, cursor: Cursor) {
-    if matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
+    if down(event) {
         state.press = cursor.position();
     }
 }
@@ -199,6 +227,7 @@ where
     }
 
     fn diff(&self, tree: &mut Tree) {
+        sync_open(tree, self.open);
         tree.diff_children(&[self.anchor.as_widget(), self.content.as_widget()]);
     }
 
@@ -209,6 +238,8 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, layout.bounds(), state);
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
             self.anchor
@@ -258,7 +289,7 @@ where
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        surface_state(self.open)
     }
 
     fn tag(&self) -> Tag {
@@ -278,9 +309,6 @@ where
     ) {
         let state = tree.state.downcast_mut::<State>();
         press(state, event, cursor);
-        if latch(state, self.open) {
-            shell.invalidate_layout();
-        }
         self.anchor.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -401,6 +429,18 @@ where
         });
     }
 
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        let child = layout.children().next()?;
+        let bounds = layout.bounds();
+        self.content
+            .as_widget_mut()
+            .overlay(self.tree, child, renderer, &bounds, Vector::ZERO)
+    }
+
     fn update(
         &mut self,
         event: &Event,
@@ -416,6 +456,9 @@ where
                 self.tree, event, child, cursor, renderer, clipboard, shell, &surface,
             );
         });
+        if down(event) && cursor.is_over(surface) {
+            shell.capture_event();
+        }
         if shell.is_event_captured() || !dismisses(event, surface, cursor) {
             return;
         }

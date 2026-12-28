@@ -873,10 +873,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn every_configuration_graph_preserves_its_typed_build_and_environment() -> Result<()> {
-        let root = crate::testing::workspace::root();
-        let mut ext = KitharaExt::load(&root)?;
+    fn all_platforms(root: &Path) -> Result<KitharaExt> {
+        let mut ext = KitharaExt::load(root)?;
         for lane in ext.ci.lanes.values_mut() {
             lane.os.clear();
             if let Some(semantics) = &mut lane.semantics {
@@ -885,6 +883,13 @@ mod tests {
                     .retain(|capability| !capability.starts_with("arch:"));
             }
         }
+        Ok(ext)
+    }
+
+    #[test]
+    fn every_configuration_graph_preserves_its_typed_build_and_environment() -> Result<()> {
+        let root = crate::testing::workspace::root();
+        let ext = all_platforms(&root)?;
         let planned = planned_pins(&root.join(&ext.ci.pins))?;
         let project = ProjectConfig::load(&root)?;
         let cargo = Path::new("graph-cargo");
@@ -1152,6 +1157,88 @@ mod tests {
         Ok(())
     }
 
+    struct NativeComparison {
+        query: kithara_devtools::test::Configuration,
+        names: Vec<String>,
+    }
+
+    fn native_comparisons(
+        root: &Path,
+        project: &ProjectConfig,
+        ci: &CiProjectConfig,
+        pins: &toml::Value,
+    ) -> Result<Vec<NativeComparison>> {
+        let mut comparisons: Vec<NativeComparison> = Vec::new();
+        for kind in PipelineKind::value_variants() {
+            let catalog = configurations(root, project, ci, pins, Some(*kind), true)?;
+            let mut entries = catalog.into_values().collect::<Vec<_>>();
+            entries.sort_by_key(|entry| {
+                entry
+                    .test
+                    .as_ref()
+                    .is_some_and(|query| query.lane().cargo.workspace)
+            });
+            for entry in entries {
+                let Some(query) = entry.test else { continue };
+                let name = format!("{} / {}", kind.name(), entry.name);
+                if let Some(cell) = comparisons.iter_mut().find(|cell| cell.query == query) {
+                    cell.names.push(name);
+                    continue;
+                }
+                comparisons.push(NativeComparison {
+                    query,
+                    names: vec![name],
+                });
+            }
+        }
+        Ok(comparisons)
+    }
+
+    #[test]
+    fn native_parity_covers_every_eligible_configuration_on_the_stable_pin() -> Result<()> {
+        let root = crate::testing::workspace::root();
+        let ext = all_platforms(&root)?;
+        let pins = planned_pins(&root.join(&ext.ci.pins))?;
+        let project = ProjectConfig::load(&root)?;
+        let stable = required_pin(&pins, "stable_toolchain")?;
+        let comparisons = native_comparisons(&root, &project, &ext.ci, &pins)?;
+        let mut covered = BTreeMap::new();
+        for (index, cell) in comparisons.iter().enumerate() {
+            assert!(
+                !comparisons[..index]
+                    .iter()
+                    .any(|other| other.query == cell.query)
+            );
+            assert_eq!(
+                cell.query
+                    .lane()
+                    .env
+                    .get("RUSTUP_TOOLCHAIN")
+                    .map(String::as_str),
+                Some(stable),
+                "{:?}",
+                cell.names
+            );
+            for name in &cell.names {
+                assert!(
+                    covered.insert(name.as_str(), &cell.query).is_none(),
+                    "{name}"
+                );
+            }
+        }
+        assert!(!covered.is_empty());
+        for kind in PipelineKind::value_variants() {
+            let catalog = configurations(&root, &project, &ext.ci, &pins, Some(*kind), true)?;
+            for (id, entry) in catalog {
+                let Some(query) = entry.test else { continue };
+                let name = format!("{} / {id}", kind.name());
+                assert!(covered.remove(name.as_str()) == Some(&query), "{name}");
+            }
+        }
+        assert!(covered.is_empty());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "manual: just test run --lane=affected-native-parity -- --ignored --exact"]
     fn native_configurations_match_stable_artifacts() -> Result<()> {
@@ -1163,77 +1250,60 @@ mod tests {
         let directory = root.join(".ci-artifacts/affected");
         fs::create_dir_all(&directory)?;
         let mut results = Vec::new();
-        let mut seen = Vec::new();
         let mut failures = Vec::new();
-        'configurations: for kind in PipelineKind::value_variants() {
-            let catalog = configurations(&root, &project, &ext.ci, &planned, Some(*kind), true)?;
-            let mut entries = catalog.into_values().collect::<Vec<_>>();
-            entries.sort_by_key(|entry| {
-                entry
-                    .test
-                    .as_ref()
-                    .is_some_and(|query| query.lane().cargo.workspace)
-            });
-            for entry in entries {
-                let Some(query) = entry.test.filter(|_| entry.native_graph_reason.is_none()) else {
-                    continue;
-                };
-                if seen.contains(&query) {
-                    continue;
-                }
-                let name = format!("{} / {}", kind.name(), entry.name);
-                let compare = || -> Result<()> {
-                    let nightly = pinned_cargo(
-                        required_pin(&planned, "nightly_toolchain")?,
-                        &query.lane().env,
-                    )?;
-                    let graph = query.graph(&root, &nightly, &[])?;
-                    let pin = query
-                        .lane()
-                        .env
-                        .get("RUSTUP_TOOLCHAIN")
-                        .context("native Cargo pin is missing")?;
-                    let stable = pinned_cargo(pin, &query.lane().env)?;
-                    let artifact = checked(
-                        query
-                            .cargo_build(&root, &stable, &[])
-                            .arg("--message-format=json"),
-                        "compile native Cargo test artifacts",
-                    )?;
-                    if let Err(error) = graph.verify_artifacts(&artifact) {
-                        return Err(
-                            match save_native_artifact_evidence(
-                                &directory.join("mismatch-artifacts.jsonl"),
-                                &artifact,
-                            ) {
-                                Ok(()) => error,
-                                Err(failure) => error.context(format!(
-                                    "save native artifact diagnostics: {failure}"
-                                )),
-                            },
-                        );
-                    }
-                    Ok(())
-                };
-                let configuration_started = std::time::Instant::now();
-                let result = compare();
-                let seconds = configuration_started.elapsed().as_secs_f64();
-                let error = result.err().map(|error| format!("{error:#}"));
-                let failed = error.is_some();
-                eprintln!(
-                    "{name}: {seconds:.3}s, {}",
-                    error.as_deref().unwrap_or("passed")
+        let comparisons = native_comparisons(&root, &project, &ext.ci, &planned)?;
+        for NativeComparison { query, names } in &comparisons {
+            let name = names.first().context("unnamed native comparison")?;
+            let compare = || -> Result<()> {
+                let nightly = pinned_cargo(
+                    required_pin(&planned, "nightly_toolchain")?,
+                    &query.lane().env,
+                )?;
+                let graph = query.graph(&root, &nightly, &[])?;
+                let pin = query
+                    .lane()
+                    .env
+                    .get("RUSTUP_TOOLCHAIN")
+                    .context("native Cargo pin is missing")?;
+                ensure!(
+                    pin == required_pin(&planned, "stable_toolchain")?,
+                    "native Cargo pin {pin} differs from stable"
                 );
-                results.push(
-                    serde_json::json!({"configuration": name, "seconds": seconds, "error": error}),
-                );
-                if let Some(error) = error {
-                    failures.push(format!("{name}: {error}"));
+                let stable = pinned_cargo(pin, &query.lane().env)?;
+                let artifact = checked(
+                    query
+                        .cargo_build(&root, &stable, &[])
+                        .arg("--message-format=json"),
+                    "compile native Cargo test artifacts",
+                )?;
+                if let Err(error) = graph.verify_artifacts(&artifact) {
+                    return Err(
+                        match save_native_artifact_evidence(
+                            &directory.join("mismatch-artifacts.jsonl"),
+                            &artifact,
+                        ) {
+                            Ok(()) => error,
+                            Err(failure) => error
+                                .context(format!("save native artifact diagnostics: {failure}")),
+                        },
+                    );
                 }
-                seen.push(query);
-                if failed {
-                    break 'configurations;
-                }
+                Ok(())
+            };
+            let configuration_started = std::time::Instant::now();
+            let result = compare();
+            let seconds = configuration_started.elapsed().as_secs_f64();
+            let error = result.err().map(|error| format!("{error:#}"));
+            eprintln!(
+                "{name}: {seconds:.3}s, {}",
+                error.as_deref().unwrap_or("passed")
+            );
+            results.push(
+                serde_json::json!({"configuration": name, "covered": names, "seconds": seconds, "error": error}),
+            );
+            if let Some(error) = error {
+                failures.push(format!("{name}: {error}"));
+                break;
             }
         }
         let identity = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "CI_JOB_ID"]
@@ -1285,17 +1355,21 @@ mod tests {
                 "stable_toolchain": required_pin(&planned, "stable_toolchain")?,
                 "nightly_toolchain": required_pin(&planned, "nightly_toolchain")?,
                 "identity": identity,
-            "tools": tools,
+                "tools": tools,
                 "seconds": started.elapsed().as_secs_f64(),
                 "configurations": results,
                 "failures": failures,
             }))?,
         )?;
         ensure!(
-            !seen.is_empty(),
+            !comparisons.is_empty(),
             "no native Cargo configurations were checked"
         );
         ensure!(failures.is_empty(), "{}", failures.join("\n"));
+        ensure!(
+            results.len() == comparisons.len(),
+            "incomplete native parity matrix"
+        );
         Ok(())
     }
 
