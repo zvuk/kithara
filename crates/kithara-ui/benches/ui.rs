@@ -79,8 +79,8 @@ struct BenchReads {
     scalar: f64,
 }
 
-impl BenchReads {
-    fn new() -> Self {
+impl Default for BenchReads {
+    fn default() -> Self {
         Self {
             levels: [StereoLevels::default(); 8],
             phase: 0.0,
@@ -88,7 +88,9 @@ impl BenchReads {
             waveforms: std::array::from_fn(waveform),
         }
     }
+}
 
+impl BenchReads {
     fn apply(&mut self, event: &Published) {
         let Published::Gesture { path, action } = event else {
             return;
@@ -165,7 +167,7 @@ fn bench_compile_expand(c: &mut Criterion) {
 
 fn bench_view_build(c: &mut Criterion) {
     let ui = realistic_fixture().compile();
-    let reads = BenchReads::new();
+    let reads = BenchReads::default();
     c.bench_function("ui/view_build/250-controls", |b| {
         b.iter(|| {
             std::hint::black_box(tree::render(
@@ -191,7 +193,7 @@ fn bench_view_build(c: &mut Criterion) {
 
 fn bench_data_push(c: &mut Criterion) {
     let ui = realistic_fixture().compile();
-    let mut reads = BenchReads::new();
+    let mut reads = BenchReads::default();
     c.bench_function("ui/data_push/8192-wave-8-stereo-view", |b| {
         b.iter(|| {
             reads.push();
@@ -220,7 +222,7 @@ fn bench_event_apply(c: &mut Criterion) {
     let mut group = c.benchmark_group("ui/event_apply");
     for depth in [1, 4, 8] {
         let ui = nested_fixture(depth, 10, true).compile();
-        let mut reads = BenchReads::new();
+        let mut reads = BenchReads::default();
         let event = Published::Gesture {
             path: "nested/level-0/fader-0-0".to_owned(),
             action: ControlAction::SetScalar(0.63),
@@ -508,6 +510,8 @@ fn scalar(id: &str, endpoint: &str) -> ControlNode {
 
 fn button(id: &str, endpoint: &str) -> ControlNode {
     ControlNode::Button {
+        art: None,
+        disabled: None,
         id: NodeId(id.to_owned()),
         size: None,
         read: Some(model(endpoint)),
@@ -637,7 +641,7 @@ struct ViewPrepared {
 fn view_prepare() -> ViewPrepared {
     ViewPrepared {
         ui: realistic_fixture().compile(),
-        reads: BenchReads::new(),
+        reads: BenchReads::default(),
     }
 }
 
@@ -683,7 +687,7 @@ fn event_prepare(depth: usize) -> EventPrepared {
     EventPrepared {
         view: ViewPrepared {
             ui: nested_fixture(depth, 10, true).compile(),
-            reads: BenchReads::new(),
+            reads: BenchReads::default(),
         },
         event: Published::Gesture {
             path: "nested/level-0/fader-0-0".to_owned(),

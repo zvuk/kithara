@@ -1,8 +1,8 @@
-use std::{ops::Range, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Node as AccessNode, Role, Toggled},
+    accesskit::{Node as AccessNode, Role},
     core::{
         AccessCtx, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon, EventCtx,
         LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent, PropertiesMut,
@@ -18,20 +18,17 @@ use tracing::{Span, trace_span};
 use super::{
     Repaint,
     custom::HostAction,
-    leaf::Leaf,
-    mount::NodeLayout,
+    leaf::{self, Leaf},
+    mount::{NodeLayout, local_point},
     picker::{HostedEngine, local_ime_area, sync_ime_area},
     spot::Spot,
 };
 pub(crate) use crate::masonry::widgets::detent::Detent;
 use crate::{
-    backends::VelloBackend,
+    backends::{VelloBackend, affine},
     consts,
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform, replay},
-    hosts::{
-        solve::{self, Limits, Size},
-        vis::VisFrame,
-    },
+    hosts::solve::{self, Limits, Size},
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{
@@ -41,12 +38,11 @@ use crate::{
     },
     layout::{FrameCorners, FrameSides},
     masonry::{
-        external::ExternalImageDeclaration,
         paint::corner::{paint_node_background, paint_node_frame},
-        shader::ShaderDeclaration,
         widgets::draw_rect,
     },
-    render::{ReadValue, document::Ctx},
+    module::HitRegion,
+    render::{ArtFrame, document::Ctx},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,31 +68,33 @@ pub(crate) struct Node {
     pub(crate) background_gate: Option<Rc<super::built::BlockState>>,
     pub(crate) availability: Option<Rc<super::built::BlockState>>,
     pub(crate) button: Option<ButtonAccess>,
-    round: FrameCorners,
-    layout: NodeLayout,
+    pub(super) round: FrameCorners,
+    pub(super) layout: NodeLayout,
     background: Option<Rgba>,
-    detent: Option<Detent>,
-    engine: Option<Rc<HostedEngine>>,
+    pub(super) detent: Option<Detent>,
+    pub(super) engine: Option<Rc<HostedEngine>>,
     frame: Option<(FrameSides, Rgba, f32)>,
     #[field(get, vis = "pub(crate)")]
-    hint: Option<String>,
+    pub(super) hint: Option<String>,
     #[field(get(copy), vis = "pub(crate)")]
     hovered: bool,
-    limits: Option<Limits>,
+    pub(super) limits: Option<Limits>,
     /// The columns that the rails of the window around this node leave clear.
     /// `None` when the node is not the content of a window.
-    clear: Option<Range<f32>>,
-    lit: Option<Faces>,
+    pub(super) clear: Option<Range<f32>>,
+    pub(super) lit: Option<Faces>,
     pointer: Option<(Pt, Pt)>,
-    primary: Option<Box<dyn Fn() -> HostAction>>,
-    spot: Option<Spot>,
+    pub(super) primary: Option<Box<dyn Fn() -> HostAction>>,
+    pub(super) spot: Option<Spot>,
     declared: Size<solve::Length>,
-    transform: Transform,
+    pub(super) transform: Transform,
+    pub(super) masks: Vec<(HitRegion, Rc<Cell<Transform>>)>,
+    pub(super) decorative: bool,
     children: Vec<WidgetPod<Self>>,
     double_click: bool,
     pub(crate) pointer_target: bool,
     leaf_holds: bool,
-    radius: f32,
+    pub(super) radius: f32,
 }
 
 impl Node {
@@ -117,6 +115,8 @@ impl Node {
             availability: None,
             background_gate: None,
             hint: None,
+            masks: Vec::new(),
+            decorative: false,
             hovered: false,
             limits: None,
             clear: None,
@@ -135,6 +135,22 @@ impl Node {
         }
     }
 
+    delegate::delegate! {
+        to self.layout {
+            pub(crate) fn artwork(&self) -> Option<&ArtFrame>;
+            #[expr($.and_then(Leaf::text_size))]
+            #[call(leaf)]
+            pub(crate) fn text_size(&mut self) -> Option<Size>;
+        }
+    }
+
+    pub(crate) fn accessible_value(&self) -> Option<&str> {
+        match &self.layout {
+            NodeLayout::Leaf(Leaf::Control(control)) => control.accessible_value(),
+            _ => None,
+        }
+    }
+
     fn bubbles_press(&self) -> bool {
         self.engine.as_ref().is_some_and(|e| e.bubbles_press())
     }
@@ -143,11 +159,6 @@ impl Node {
         self.spot
             .as_mut()
             .is_some_and(|spot| spot.carry(ctx, input, hit))
-    }
-
-    pub(crate) fn child_spot(ctx: &mut LayoutCtx<'_>, child: &mut WidgetPod<Self>) -> Option<Pt> {
-        let (node, _raw) = ctx.get_raw_mut(child);
-        node.spot_at()
     }
 
     fn declares_entry(&self) -> bool {
@@ -170,13 +181,18 @@ impl Node {
             return false;
         };
         let routed = if let Input::Pointer(pointer) = input {
-            let routed = engine.route(input, pointer.at);
+            let routed = engine.route(
+                input,
+                pointer.at,
+                Some(engine.press_target(ctx.target())),
+                None,
+            );
             if routed.focused {
                 ctx.request_focus();
             }
             routed
         } else {
-            let routed = engine.route(input, None);
+            let routed = engine.route(input, None, None, None);
             sync_ime_area(ctx, engine);
             routed
         };
@@ -206,8 +222,9 @@ impl Node {
             NodeLayout::Flex(_)
             | NodeLayout::Measured(_)
             | NodeLayout::Scroll(_)
-            | NodeLayout::Stack
-            | NodeLayout::Stage(_) => None,
+            | NodeLayout::Design(_)
+            | NodeLayout::Stage(_)
+            | NodeLayout::Stack => None,
         }
     }
 
@@ -227,8 +244,11 @@ impl Node {
             ctx.request_anim_frame();
             ctx.request_render();
         }
-        if matches!(event, PointerEvent::Down(_)) && hit.over() {
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
             ctx.request_focus();
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
         }
         let captured = outcome.is_captured();
         match outcome.ownership() {
@@ -274,6 +294,9 @@ impl Node {
             ctx.submit_action::<HostAction>(action);
         }
         if captured {
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
             ctx.set_handled();
         }
         captured
@@ -373,6 +396,17 @@ impl Node {
         Some((input, hit))
     }
 
+    /// What a primary press on a node runs.
+    fn queue_pointer(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
+        let (PointerEvent::Down(button), Some(action)) = (event, &self.primary) else {
+            return;
+        };
+        if matches!(button.button, Some(MasonryPointerButton::Primary) | None) {
+            ctx.submit_action::<HostAction>(action());
+            ctx.set_handled();
+        }
+    }
+
     pub(crate) fn refresh(&mut self, ctx: Ctx<'_, '_>) -> bool {
         self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx))
     }
@@ -408,18 +442,6 @@ impl Node {
         self.engine_input(ctx, input);
     }
 
-    pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> bool {
-        let hit = Hit::new(None, own_box(this.ctx.size()));
-        let outcome = this.widget.layout.scroll(key, &hit);
-        if outcome.has_value() {
-            this.ctx.request_layout();
-        }
-        outcome.is_captured()
-    }
-}
-
-/// A child can claim the pointer before the viewport handles the press.
-impl Node {
     /// Offers this node's viewport an input, and answers whether it took it.
     fn scroll_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         let outcome = self.layout.scroll(input, hit);
@@ -439,67 +461,16 @@ impl Node {
         outcome != Outcome::IGNORED
     }
 
-    pub(crate) fn set_child_limits(
-        ctx: &mut LayoutCtx<'_>,
-        child: &mut WidgetPod<Self>,
-        limits: Limits,
-    ) {
-        let (node, mut raw) = ctx.get_raw_mut(child);
-        if node.limits != Some(limits) {
-            node.limits = Some(limits);
-            raw.request_layout();
-        }
-    }
-
-    /// Tells the content of a window which columns its rails leave clear.
-    pub(crate) fn set_clear(
-        ctx: &mut LayoutCtx<'_>,
-        child: &mut WidgetPod<Self>,
-        clear: Range<f32>,
-    ) {
-        ctx.get_raw_mut(child).0.clear = Some(clear);
-    }
-
-    pub(crate) const fn set_faces(&mut self, faces: Faces) {
-        self.lit = Some(faces);
-    }
-
-    /// Shows the value an engine just published for this node's control, without
-    /// waiting for the rebuild that follows the gesture.
-    pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
-        if let Some(detent) = &mut self.detent {
-            detent.show(value);
-        }
-        self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
-    }
-
     fn step_surface(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
         self.detent
             .as_mut()
             .is_some_and(|detent| detent.step(ctx, input, hit))
     }
 
-    pub(crate) fn text_size(&mut self) -> Option<Size> {
-        self.layout.leaf().and_then(Leaf::text_size)
-    }
-
-    pub(crate) fn tint_background(&mut self, color: Rgba, on: bool) -> bool {
-        if let Some(faces) = &mut self.lit {
-            faces.lit.background = Some(color);
-        }
-        self.light(on)
-    }
-
-    pub(crate) fn tint_text(
-        &mut self,
-        role: crate::skin::ColorRole,
-        color: Rgba,
-        on: bool,
-        active_uses_base: bool,
-    ) -> bool {
-        self.layout
-            .leaf()
-            .is_some_and(|leaf| leaf.tint_text(role, color, on, active_uses_base))
+    /// Offers this rack a key, and answers whether the rack took it.
+    pub(crate) fn take_key(this: &mut WidgetMut<'_, Self>, key: Input<'_>) -> Outcome<f32> {
+        let hit = Hit::new(None, own_box(this.ctx.size()));
+        this.widget.layout.scroll(key, &hit)
     }
 
     fn unavailable(&self) -> bool {
@@ -507,153 +478,43 @@ impl Node {
     }
 }
 
-/// What a primary press on a node runs.
-impl Node {
-    fn queue_pointer(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
-        let (PointerEvent::Down(button), Some(action)) = (event, &self.primary) else {
-            return;
+/// Checks whether `node`'s masks and decorative flags admit `pos`.
+pub(crate) fn admits_pointer(node: &Node, ctx: &QueryCtx<'_>, pos: Point) -> bool {
+    if node.decorative || !node.transform.is_invertible() {
+        return false;
+    }
+    let hit = local_hit(ctx, pos);
+    let Some(at) = hit.at() else {
+        return false;
+    };
+    if node
+        .artwork()
+        .is_some_and(|frame| frame.index_at(hit.area(), at).is_none())
+    {
+        return false;
+    }
+    for (region, frame) in &node.masks {
+        let local = if frame.get() == node.transform {
+            at
+        } else {
+            let parent = ctx.window_transform() * affine(node.transform).inverse();
+            let Some(local) = local_point(parent * affine(frame.get()), pos) else {
+                return false;
+            };
+            local
         };
-        if matches!(button.button, Some(MasonryPointerButton::Primary) | None) {
-            ctx.submit_action::<HostAction>(action());
-            ctx.set_handled();
+        if !region.contains(local) {
+            return false;
         }
     }
-}
-
-/// What the render root reads from a node after paint to declare to
-/// the host. Includes its shader target, Vis frame, and device pictures.
-impl Node {
-    pub(crate) fn external_images(&self) -> &[ExternalImageDeclaration] {
-        match &self.layout {
-            NodeLayout::Leaf(leaf) => leaf.external_images(),
-            NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
-            | NodeLayout::Scroll(_)
-            | NodeLayout::Stack
-            | NodeLayout::Stage(_) => &[],
-        }
-    }
-
-    pub(crate) fn shader_declaration(&self) -> Option<ShaderDeclaration> {
-        match &self.layout {
-            NodeLayout::Leaf(leaf) => leaf.shader_declaration(),
-            NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
-            | NodeLayout::Scroll(_)
-            | NodeLayout::Stack
-            | NodeLayout::Stage(_) => None,
-        }
-    }
-
-    pub(crate) fn vis_frame(&self) -> Option<VisFrame> {
-        match &self.layout {
-            NodeLayout::Leaf(Leaf::Vis(vis)) => vis.frame(),
-            NodeLayout::Leaf(
-                Leaf::Empty
-                | Leaf::Control(_)
-                | Leaf::Text { .. }
-                | Leaf::Custom { .. }
-                | Leaf::Shader(_),
-            )
-            | NodeLayout::Flex(_)
-            | NodeLayout::Measured(_)
-            | NodeLayout::Scroll(_)
-            | NodeLayout::Stack
-            | NodeLayout::Stage(_) => None,
-        }
-    }
-}
-
-/// The mount and the render root update retained state through these methods.
-impl Node {
-    pub(crate) fn close_entry(mut widget: WidgetMut<'_, dyn Widget>) {
-        let mut node = widget.downcast::<Self>();
-        if node.widget.detent.as_mut().is_some_and(Detent::close) {
-            node.ctx.request_render();
-        }
-    }
-
-    pub(crate) fn invalidate(mut widget: WidgetMut<'_, dyn Widget>) {
-        let mut node = widget.downcast::<Self>();
-        node.ctx.request_render();
-        if node
-            .widget
-            .layout
-            .leaf()
-            .is_some_and(|leaf| leaf.repaint() != Repaint::None)
-        {
-            node.ctx.request_anim_frame();
-        }
-    }
-
-    /// Whether the host must declare this node. True for a leaf with its
-    /// own draw pass, or a custom widget whose pictures can live on device.
-    pub(crate) const fn is_native(&self) -> bool {
-        matches!(
-            &self.layout,
-            NodeLayout::Leaf(Leaf::Custom { .. } | Leaf::Shader(_) | Leaf::Vis(_))
-        )
-    }
-
-    pub(crate) fn move_spot(&mut self, at: Pt) -> bool {
-        self.spot.as_mut().is_some_and(|spot| spot.move_to(at))
-    }
-
-    /// Keep the inverse for pointer input. Transform changes preserve measured size.
-    pub(crate) fn place(&mut self, transform: Transform) -> bool {
-        let moved = self.transform != transform;
-        self.transform = transform;
-        moved
-    }
-
-    pub(crate) fn set_detent(&mut self, detent: Detent) {
-        self.detent = Some(detent);
-    }
-
-    pub(crate) fn set_engine(&mut self, engine: Rc<HostedEngine>) {
-        self.engine = Some(engine);
-    }
-
-    pub(crate) fn set_hint(&mut self, hint: Option<String>) -> bool {
-        let changed = self.hint != hint;
-        self.hint = hint;
-        changed
-    }
-
-    pub(crate) fn set_pressed(&mut self, pressed: bool) -> bool {
-        self.button
-            .as_mut()
-            .is_some_and(|button| button.pressed.replace(pressed) != Some(pressed))
-    }
-
-    pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>) {
-        self.primary = Some(primary);
-    }
-
-    pub(crate) const fn set_round(&mut self, round: FrameCorners, radius: f32) {
-        self.round = round;
-        self.radius = radius;
-    }
-
-    pub(crate) fn set_spot(&mut self, spot: Spot) {
-        self.spot = Some(spot);
-    }
-
-    pub(crate) fn spot_at(&self) -> Option<Pt> {
-        self.spot.as_ref().map(Spot::at)
-    }
+    node.clear
+        .as_ref()
+        .is_none_or(|clear| clear.contains(&at.x))
 }
 
 /// Where a point of the window is in the box of a widget.
 fn local_hit(ctx: &QueryCtx<'_>, at: Point) -> Hit {
-    let local = ctx.window_transform().inverse() * at;
-    Hit::new(
-        Some(Pt {
-            x: local.x.as_(),
-            y: local.y.as_(),
-        }),
-        own_box(ctx.size()),
-    )
+    Hit::new(local_point(ctx.window_transform(), at), own_box(ctx.size()))
 }
 
 impl AllowRawMut for Node {}
@@ -662,7 +523,9 @@ impl Widget for Node {
     type Action = HostAction;
 
     fn accepts_focus(&self) -> bool {
-        self.layout.accepts_input() || self.engine.is_some() || self.declares_entry()
+        self.artwork()
+            .is_none_or(|frame| frame.control.presses.keys)
+            && (self.layout.accepts_input() || self.engine.is_some() || self.declares_entry())
     }
 
     /// A leaf with a picture or hover hint opts in even when the engine
@@ -689,28 +552,22 @@ impl Widget for Node {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut AccessNode,
     ) {
         if self.unavailable() {
             return;
         }
-        if let NodeLayout::Leaf(leaf) = &self.layout {
-            leaf.describe(node);
-        }
-        if let Some(button) = &self.button {
-            node.set_role(Role::Button);
-            node.set_label(button.name.as_str());
-            if let Some(pressed) = button.pressed {
-                node.set_toggled(Toggled::from(pressed));
-            }
-        }
-        if let Some(hint) = &self.hint {
-            if node.role() == Role::Slider && node.label().is_none() {
-                node.set_label(hint.as_str());
-            }
-            node.set_tooltip(hint.as_str());
+        leaf::describe(
+            node,
+            &self.layout,
+            self.button.as_ref(),
+            self.hint.as_deref(),
+            ctx.is_focus_target(),
+        );
+        if let Some(value) = self.accessible_value() {
+            node.set_value(value);
         }
         if let Some(focused) = self.engine.as_ref().and_then(|engine| engine.focused()) {
             node.set_active_descendant(focused.into());
@@ -718,7 +575,14 @@ impl Widget for Node {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
+        if self.artwork().is_some() {
+            return Role::Button;
+        }
+        if self.accessible_value().is_some() {
+            Role::ComboBox
+        } else {
+            Role::GenericContainer
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -742,15 +606,17 @@ impl Widget for Node {
         ctx: QueryCtx<'ctx>,
         pos: Point,
     ) -> Option<WidgetRef<'ctx, dyn Widget>> {
-        let at = local_hit(&ctx, pos).at()?;
-        if self
-            .clear
-            .as_ref()
-            .is_some_and(|clear| !clear.contains(&at.x))
-        {
+        if !admits_pointer(self, &ctx, pos) {
             return None;
         }
-        find_widget_under_pointer(self, ctx, pos)
+        let id = ctx.widget_id();
+        find_widget_under_pointer(self, ctx, pos).filter(|hit| {
+            hit.ctx().widget_id() != id
+                || !self
+                    .background_gate
+                    .as_ref()
+                    .is_some_and(|gate| gate.is_hidden())
+        })
     }
 
     fn get_cursor(&self, ctx: &QueryCtx<'_>, pos: Point) -> CursorIcon {
@@ -769,8 +635,9 @@ impl Widget for Node {
             NodeLayout::Scroll(viewport) => viewport.cursor(&hit),
             NodeLayout::Flex(_)
             | NodeLayout::Measured(_)
-            | NodeLayout::Stack
-            | NodeLayout::Stage(_) => CursorShape::None,
+            | NodeLayout::Design(_)
+            | NodeLayout::Stage(_)
+            | NodeLayout::Stack => CursorShape::None,
         };
         cursor_icon(leaf)
     }
@@ -872,17 +739,19 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
-        if matches!(event, TextEvent::WindowFocusChange(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.resign_focus();
-            ctx.request_render();
+        if matches!(event, TextEvent::WindowFocusChange(false)) {
+            self.layout.clear_control_focus();
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.resign_focus();
+                ctx.request_render();
+            }
         }
         if let TextEvent::Keyboard(event) = event {
-            self.route_text_input(
-                ctx,
-                Input::ModifiersChanged(portable_modifiers(event.modifiers)),
-            );
+            if event.repeat && self.artwork().is_some() {
+                return;
+            }
+            let modifiers = portable_modifiers(event.modifiers);
+            self.route_text_input(ctx, Input::ModifiersChanged(modifiers));
         }
         if let Some(input) = portable_text_input(event) {
             self.route_text_input(ctx, input);
@@ -960,15 +829,14 @@ impl Widget for Node {
         {
             ctx.request_render();
         }
-        if matches!(event, Update::FocusChanged(false))
-            && let Some(engine) = &self.engine
-        {
-            engine.clear_focus();
-        }
-        if matches!(event, Update::FocusChanged(false))
-            && self.detent.as_mut().is_some_and(Detent::close)
-        {
-            ctx.request_render();
+        if matches!(event, Update::FocusChanged(false)) {
+            self.layout.clear_control_focus();
+            if let Some(engine) = &self.engine {
+                engine.clear_focus();
+            }
+            if self.detent.as_mut().is_some_and(Detent::close) {
+                ctx.request_render();
+            }
         }
     }
 }
@@ -980,6 +848,14 @@ fn own_box(size: MasonrySize) -> Rect {
         w: size.width.as_(),
         h: size.height.as_(),
     }
+}
+
+#[cfg(all(test, feature = "capture"))]
+pub(super) fn mounted_text(node: &Node) -> &str {
+    let NodeLayout::Leaf(Leaf::Text { content, .. }) = &node.layout else {
+        panic!("expected a mounted text leaf")
+    };
+    content
 }
 
 #[cfg(test)]

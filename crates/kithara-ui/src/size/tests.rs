@@ -2,7 +2,11 @@ use std::collections::BTreeMap;
 
 use kithara_test_utils::kithara;
 
-use super::spec::{consts::DEFAULTS, *};
+use super::spec::{
+    Bounds, Cell, Cells, Dim, SizeSpec, Snapshot, compiled_node_size_with_hidden, compute_size,
+    consts::DEFAULTS, control_size, effective_size, grow, has_blocks, min_size, rooms,
+    with_module_chrome,
+};
 use crate::{
     builtin,
     compile::{CompiledNode, SplitCell},
@@ -29,6 +33,7 @@ fn knob() -> ControlSpec {
 fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
     let origin = SourceUri("size-test.ron".to_owned());
     ExpandedNode::Control {
+        art: None,
         path: interner.intern(id, &origin).unwrap(),
         id: interner.intern(id, &origin).unwrap(),
         spec: knob(),
@@ -333,6 +338,7 @@ fn a_shrinking_text_role_is_one_line_tall() {
     let text = |style| {
         control_size(
             &ControlSpec::Text {
+                hide_when_active: false,
                 elide: None,
                 style,
                 label: None,
@@ -878,6 +884,7 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
     let skin = builtin::skin_doc();
     let id = interner.intern("knob", &origin).unwrap();
     let bare = |spec| ExpandedNode::Control {
+        art: None,
         path: id,
         id,
         spec,

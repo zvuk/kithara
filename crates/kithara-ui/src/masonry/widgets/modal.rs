@@ -13,7 +13,10 @@ use masonry::{
 use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
-use super::{draw_rect, surface_layer_widget};
+use super::{
+    built::{PopoverRegistration, WindowTracker, Within},
+    draw_rect, surface_layer_widget,
+};
 use crate::{
     backends::{VelloBackend, paint_color},
     draw::{DrawListBuilder, Rect, replay},
@@ -24,7 +27,7 @@ use crate::{
     masonry::retained::{
         custom::HostAction,
         node::Node,
-        popover::{PopoverState, fit_content},
+        popover::{PopoverState, SurfaceKind, fit_content},
     },
     render::Skin,
 };
@@ -182,4 +185,25 @@ impl Widget for ModalLayer {
     }
 
     surface_layer_widget!();
+}
+
+/// Stacks every modal above other surfaces and under the window layer,
+/// regardless of document order. Layer order controls paint order;
+/// surface order controls input routing.
+pub(crate) fn stack_modals_on_top(
+    layers: &mut [NewWidget<dyn Widget>],
+    popovers: &mut [Within<PopoverRegistration>],
+    window: Option<&WindowTracker>,
+) {
+    popovers.sort_by_key(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal));
+    let modals: Vec<WidgetId> = popovers
+        .iter()
+        .filter(|popover| matches!(popover.item.state.kind(), SurfaceKind::Modal))
+        .map(|popover| popover.item.layer)
+        .collect();
+    let edges = window.and_then(|window| window.layer);
+    layers.sort_by_key(|layer| {
+        let id = layer.id();
+        (Some(id) == edges, modals.contains(&id))
+    });
 }

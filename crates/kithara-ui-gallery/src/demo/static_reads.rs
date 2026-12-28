@@ -68,7 +68,9 @@ pub(super) fn insert(registry: &mut MapEndpoints) {
     }
 }
 
-pub(super) fn read(id: &str) -> Option<ReadValue<'static>> {
+/// Returns the fixed value of a constant gallery endpoint.
+#[must_use]
+pub fn read(id: &str) -> Option<ReadValue<'static>> {
     consts::READS
         .iter()
         .find(|(key, _)| *key == id)

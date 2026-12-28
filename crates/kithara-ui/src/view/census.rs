@@ -149,6 +149,8 @@ pub(crate) struct Census {
     writes: BTreeMap<String, BTreeMap<Gesture, Target>>,
     read: BTreeSet<String>,
     named: Vec<Named>,
+    knobs: BTreeMap<String, SourceUri>,
+    occurrences: BTreeMap<String, Vec<String>>,
     unbound: BTreeMap<(String, Gesture), SourceUri>,
 }
 
@@ -171,7 +173,41 @@ impl Census {
         Ok(())
     }
 
+    fn check_knobs(&self) -> Result<(), UiDocError> {
+        for (path, origin) in &self.knobs {
+            let Some(routes) = self.occurrences.get(path) else {
+                continue;
+            };
+            let mut targets = BTreeMap::new();
+            for route in std::iter::once(path).chain(routes) {
+                for (gesture, target) in self.writes.get(route).into_iter().flatten() {
+                    if targets
+                        .insert(*gesture, target)
+                        .is_some_and(|prior| prior != target)
+                    {
+                        return Err(UiDocError::ConflictingWrite {
+                            origin: origin.clone(),
+                            path: path.clone(),
+                        });
+                    }
+                }
+            }
+            if std::iter::once(path).chain(routes).any(|route| {
+                targets
+                    .keys()
+                    .any(|gesture| self.unbound.contains_key(&(route.clone(), *gesture)))
+            }) {
+                return Err(UiDocError::ConflictingWrite {
+                    origin: origin.clone(),
+                    path: path.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<ViewWrites, UiDocError> {
+        self.check_knobs()?;
         for ((path, gesture), origin) in self.unbound {
             if self
                 .writes
@@ -259,9 +295,15 @@ impl Census {
         &mut self,
         site: ControlSite<'_>,
         origin: &SourceUri,
+        route: &str,
     ) -> Result<(), UiDocError> {
-        if let Some(gesture) = unbound_gesture(site) {
-            self.note_unbound(site.path.to_owned(), gesture, origin);
+        if matches!(site.control, ControlNode::Knob { .. }) {
+            self.knobs.insert(site.path.to_owned(), origin.clone());
+        } else if route != site.path {
+            self.occurrences
+                .entry(site.path.to_owned())
+                .or_default()
+                .push(route.to_owned());
         }
         if let Some(selection) = Tabs::selected(site, origin) {
             self.note_pages(selection);
@@ -288,6 +330,13 @@ impl Census {
             Some(BindingRef::View { id, .. }) => Some(id.0.clone()),
             _ => None,
         };
+        let site = ControlSite {
+            path: route,
+            ..site
+        };
+        if let Some(gesture) = unbound_gesture(site) {
+            self.note_unbound(site.path.to_owned(), gesture, origin);
+        }
         for slot in write_slots(site) {
             let path = slot.child.map_or_else(
                 || site.path.to_owned(),

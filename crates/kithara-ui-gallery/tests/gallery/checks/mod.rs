@@ -5,6 +5,8 @@ mod pointer;
 mod quality;
 mod reads;
 mod size_stability;
+#[cfg(feature = "masonry")]
+mod snap;
 mod steady;
 mod walk;
 
