@@ -37,7 +37,7 @@
                         read: Model(id: "gallery.menu.track", with: { "row": "$row" }),
                         active: Model(id: "gallery.menu.selected", with: { "row": "$row" }),
                     ),
-                    Text(id: "meta", style: MicroLabel, read: Model(id: "gallery.menu.bpm", with: { "row": "$row" })),
+                    Text(id: "meta", size: (w: Fixed(56.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Model(id: "gallery.menu.bpm", with: { "row": "$row" })),
                 ],
             ),
         ),
@@ -60,7 +60,7 @@
                             style: MicroLabel,
                             label: "TRACK",
                         ),
-                        Text(id: "pop-meta", style: MicroLabel, read: Model(id: "gallery.menu.bpm", with: { "row": "$row" })),
+                        Text(id: "pop-meta", size: (w: Fixed(56.0), h: Fill), align: End, elide: End, style: MicroLabel, read: Model(id: "gallery.menu.bpm", with: { "row": "$row" })),
                     ],
                 ),
                 Pressable(

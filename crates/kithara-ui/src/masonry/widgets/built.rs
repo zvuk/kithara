@@ -378,6 +378,9 @@ fn show_node(
     root.edit_widget(id, |mut widget| {
         let mut node = widget.downcast::<Node>();
         let (shown, relayout) = show(node.widget);
+        if shown && node.widget.accessible_value().is_some() {
+            node.ctx.request_accessibility_update();
+        }
         if shown && relayout {
             node.ctx.request_layout();
         } else if shown {

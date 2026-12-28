@@ -14,4 +14,4 @@ pub(crate) use event::{
     Widget, activate, drag, engine, index, publish, scalar, scalar_child, step, window,
 };
 pub(crate) use host::widget_state_sync;
-pub use window::render;
+pub use window::{Semantics, render};

@@ -255,6 +255,11 @@ fn a_refused_write_restores_the_row_and_says_why() {
     });
 }
 
+fn settings_row(ui: &mut Ui<'_, Studio>, row: &str) -> [Rect; 4] {
+    ["label", "reason", "notice-text", "control"]
+        .map(|slot| rect(ui, &format!("bar/settings/detail/{row}/{slot}")))
+}
+
 #[kithara::test(native)]
 fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
     let key = "queue.settings.gapless";
@@ -262,16 +267,15 @@ fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-transport"));
         assert!(!pending(ui, key));
+        let row = "settings-transport/gapless";
+        let before = settings_row(ui, row);
+        let notice = "bar/settings/detail/settings-transport/gapless/notice-text";
+        assert_eq!(ui.ink_of(notice).unwrap().a, 0.0);
         press(ui, "bar/settings/detail/settings-transport/gapless/control");
+        assert_eq!(before, settings_row(ui, row));
         assert!(flag(ui, "settings.value.queue.settings.gapless", key));
         assert!(pending(ui, key));
-        assert!(
-            laid(
-                ui,
-                "bar/settings/detail/settings-transport/gapless/notice-text"
-            )
-            .is_some()
-        );
+        assert!(ui.ink_of(notice).unwrap().a > 0.0);
     });
 }
 
@@ -364,7 +368,8 @@ fn a_row_that_returns_to_its_startup_value_asks_for_no_restart() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-queue"));
-        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+        let before = settings_row(ui, "settings-queue/order");
+        let order = before[3];
         assert_eq!(scalar(ui, key), 0.0);
         assert!(!pending(ui, key));
 
@@ -373,11 +378,11 @@ fn a_row_that_returns_to_its_startup_value_asks_for_no_restart() {
         assert!(pending(ui, key));
 
         ui.frame(Duration::from_millis(16));
-        let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
-
+        assert_eq!(before, settings_row(ui, "settings-queue/order"));
         choose(ui, order, 0.5 / 2.0);
         assert_eq!(scalar(ui, key), 0.0);
         assert!(!pending(ui, key));
+        assert_eq!(before, settings_row(ui, "settings-queue/order"));
     });
 }
 
@@ -407,7 +412,8 @@ fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
         |ui| {
             open(ui, "bar");
             press(ui, &nav("bar", "settings-queue"));
-            let order = rect(ui, "bar/settings/detail/settings-queue/order/control");
+            let before = settings_row(ui, "settings-queue/order");
+            let order = before[3];
 
             choose(ui, order, 1.5 / 2.0);
             assert_eq!(scalar(ui, "queue.playback_order"), 1.0);
@@ -416,6 +422,7 @@ fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
             ui.frame(Duration::from_millis(16));
             assert_eq!(scalar(ui, "queue.playback_order"), 0.0);
             assert!(!words(ui, "settings.refusal", "queue.playback_order").is_empty());
+            assert_eq!(before, settings_row(ui, "settings-queue/order"));
         },
     );
 }

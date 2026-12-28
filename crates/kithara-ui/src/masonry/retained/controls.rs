@@ -44,6 +44,10 @@ use crate::{
 pub(crate) trait MasonryControl {
     fn accepts_input(&self) -> bool;
 
+    fn accessible_value(&self) -> Option<&str> {
+        None
+    }
+
     fn cursor(&self, _hit: &Hit) -> CursorShape {
         CursorShape::None
     }

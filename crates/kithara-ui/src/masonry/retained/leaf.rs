@@ -35,6 +35,7 @@ use crate::{
         widgets::{draw_rect, empty_layer_widget},
     },
     module::TextAlign,
+    mount::label::text::host::text_x,
     render::{
         CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget, document::Ctx,
     },
@@ -415,17 +416,6 @@ pub(crate) struct TextFace {
 pub(crate) struct TextFaces {
     pub(crate) idle: TextFace,
     pub(crate) lit: TextFace,
-}
-
-fn text_x(align: TextAlign, bounds: Rect, width: f32, padding_x: f32) -> f32 {
-    let free = (bounds.w - padding_x * 2.0 - width).max(0.0);
-    bounds.x
-        + padding_x
-        + match align {
-            TextAlign::Start => 0.0,
-            TextAlign::Center => free / 2.0,
-            TextAlign::End => free,
-        }
 }
 
 pub(super) fn replay_and_append(

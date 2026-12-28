@@ -113,7 +113,7 @@
                                     child: Include(
                                         id: "stream",
                                         source: "deck/quality.kmodule.ron",
-                                        with: { "deck": "$deck" },
+                                        with: { "deck": "$deck", "menu": "quality" },
                                     ),
                                 ),
                             ],

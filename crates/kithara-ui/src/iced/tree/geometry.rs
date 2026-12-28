@@ -152,6 +152,7 @@ pub(super) fn apply_size<'a>(
 }
 
 pub(super) fn apply_box<'a>(
+    path: &str,
     rendered: Rendered<'a>,
     declared: Option<solve::Size<solve::Length>>,
 ) -> Element<'a, Published> {
@@ -160,6 +161,7 @@ pub(super) fn apply_box<'a>(
         return element;
     };
     container(element)
+        .id(path.to_owned())
         .width(Length::from(declared.width))
         .height(Length::from(declared.height))
         .align_x(align)

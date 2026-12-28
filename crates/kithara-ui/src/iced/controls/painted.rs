@@ -8,7 +8,7 @@ use iced::{
         layout::{self, Layout, Node},
         renderer,
         widget::{
-            Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -473,6 +473,18 @@ where
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
         self.node(tree.state.downcast_ref::<ControlState<Painter>>(), limits)
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if let Some(value) = Painter::accessible_value(&self.data) {
+            operation.text(None, layout.bounds(), value);
+        }
     }
 
     fn size(&self) -> IcedSize<Length> {

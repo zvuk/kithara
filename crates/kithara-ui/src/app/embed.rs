@@ -42,6 +42,7 @@ pub struct Ui<'config, Application> {
     /// The application this UI is showing.
     #[field(get, vis = "pub")]
     app: Application,
+    access_tree: bool,
     /// This host's own reading of time, advanced once per frame so a document
     /// bound to it animates without the application having to keep a timer.
     #[field(get(copy), vis = "pub")]
@@ -110,6 +111,7 @@ where
             size,
             state,
             view,
+            access_tree: false,
             commands: Vec::new(),
             pointers: Pointers::default(),
         })
@@ -124,6 +126,13 @@ where
     pub fn background(&self) -> Rgba {
         let skin = self.app.skin();
         skin.rgba(skin.layout.page_background)
+    }
+
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
     }
 
     /// Current allocation-reuse counters for this mounted document.
@@ -189,6 +198,15 @@ where
         handled
     }
 
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
+    }
+
     /// Lights the drop zone under an OS file drag and hands the event to the application.
     pub fn os_file(&mut self, event: OsFileEvent) {
         match &event {
@@ -226,7 +244,7 @@ where
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.
     pub fn render(&mut self) -> Result<Frame, RunError> {
-        let (mut scene, _) = self
+        let (mut scene, access) = self
             .root
             .redraw()
             .map_err(|error| RunError::Host(error.to_string()))?;
@@ -243,7 +261,7 @@ where
             scaled.append(&scene, Some(Affine::scale(self.scale)));
             scaled
         };
-        Ok(Frame::new(scene, external_images, shaders, vis))
+        Ok(Frame::new(scene, external_images, shaders, vis, access))
     }
 
     /// Tells the UI how big its rectangle is now, in physical pixels.
@@ -278,29 +296,28 @@ where
         self.render().map(Into::into)
     }
 
+    /// Enables or disables `AccessKit` updates on rendered frames.
+    ///
+    /// # Errors
+    /// Returns a host error if the window event fails.
+    pub fn set_access_tree(&mut self, enabled: bool) -> Result<(), RunError> {
+        let event = if enabled {
+            WindowEvent::EnableAccessTree
+        } else {
+            WindowEvent::DisableAccessTree
+        };
+        self.root
+            .handle_window_event(event)
+            .map_err(|error| RunError::Host(error.to_string()))?;
+        self.access_tree = enabled;
+        Ok(())
+    }
+
     /// Takes what the document asked its window to do since the last call. A
     /// document that draws its own title bar asks to be dragged, minimised,
     /// maximised, or closed this way. A host with no window can ignore it.
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
-    }
-}
-
-impl<Application: App> Ui<'_, Application> {
-    /// Tells the document that its window lost the focus.
-    pub fn blur(&mut self) {
-        self.text(TextEvent::WindowFocusChange(false));
-        self.lose_pointer();
-        self.settle();
-    }
-
-    /// Ends the gesture under way, because its pointer can lift where the
-    /// document cannot see.
-    fn lose_pointer(&mut self) {
-        let lost = PointerInput::cancel_every();
-        if let Some(event) = self.pointers.event(lost, self.scale) {
-            self.pointer_input(event);
-        }
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
@@ -363,38 +380,6 @@ where
         self.root.ink_of(self.visible_widget_id(path)?)
     }
 
-    /// Resolves one control's document path to the rect its layout gave it, in
-    /// the same logical units [`Self::input`] takes a point in.
-    ///
-    /// A harness names a control by its path and acts at the rect this returns.
-    /// It does not compute a pixel by hand. A scenario clicks the control, and a
-    /// capture photographs it. A control a hidden block stashed takes an empty
-    /// box.
-    pub fn rect_of(&self, path: &str) -> Option<Rect> {
-        let id = self.visible_widget_id(path)?;
-        let widget = self.root.root().get_widget(id)?;
-        let bounds = widget
-            .ctx()
-            .window_transform()
-            .transform_rect_bbox(widget.ctx().size().to_rect());
-        let corner = Rect {
-            x: bounds.x0.as_(),
-            y: bounds.y0.as_(),
-            w: 0.0,
-            h: 0.0,
-        };
-        if widget.ctx().is_stashed() {
-            return Some(corner);
-        }
-        Some(Rect {
-            w: (bounds.x1 - bounds.x0).as_(),
-            h: (bounds.y1 - bounds.y0).as_(),
-            ..corner
-        })
-    }
-}
-
-impl<Application: App> Ui<'_, Application> {
     /// The solved geometry of the mounted document: the viewport this host was
     /// given, and the split and module rectangles its layout stands in.
     ///
@@ -437,6 +422,36 @@ impl<Application: App> Ui<'_, Application> {
         LayoutGeometry::new(viewport, areas)
     }
 
+    /// Resolves one control's document path to the rect its layout gave it, in
+    /// the same logical units [`Self::input`] takes a point in.
+    ///
+    /// A harness names a control by its path and acts at the rect this returns.
+    /// It does not compute a pixel by hand. A scenario clicks the control, and a
+    /// capture photographs it. A control a hidden block stashed takes an empty
+    /// box.
+    pub fn rect_of(&self, path: &str) -> Option<Rect> {
+        let id = self.visible_widget_id(path)?;
+        let widget = self.root.root().get_widget(id)?;
+        let bounds = widget
+            .ctx()
+            .window_transform()
+            .transform_rect_bbox(widget.ctx().size().to_rect());
+        let corner = Rect {
+            x: bounds.x0.as_(),
+            y: bounds.y0.as_(),
+            w: 0.0,
+            h: 0.0,
+        };
+        if widget.ctx().is_stashed() {
+            return Some(corner);
+        }
+        Some(Rect {
+            w: (bounds.x1 - bounds.x0).as_(),
+            h: (bounds.y1 - bounds.y0).as_(),
+            ..corner
+        })
+    }
+
     fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
         self.state
             .widget_ids(path)
@@ -470,6 +485,9 @@ where
             &self.view,
         )?;
         self.root.tell_modifiers(held);
+        if self.access_tree {
+            self.set_access_tree(true)?;
+        }
         self.root
             .handle_window_event(WindowEvent::Resize(self.size))
             .map(|_| ())
