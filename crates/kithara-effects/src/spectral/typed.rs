@@ -252,10 +252,8 @@ impl Channel64 {
     fn hop(&mut self, work: &mut SharedWork, hops: usize, fb: f64) {
         let (len, bins, direct) = (work.frame.len(), work.depth.len(), (1.0 - fb).recip());
         for n in 0..len {
-            work.frame.set(
-                n,
-                self.input.get((self.cursor + n) % len) * work.analysis.get(n),
-            );
+            let x = self.input.get((self.cursor + n) % len) * work.analysis.get(n);
+            work.frame.set(n, x);
         }
         work.fft.forward(&work.frame, &mut work.spec);
         for bin in 0..bins {
@@ -292,13 +290,8 @@ impl Channel64 {
     fn reset(&mut self, len: usize) {
         self.input.fill_zero();
         self.output.fill_zero();
-        (
-            self.write,
-            self.valid,
-            self.cursor,
-            self.until_hop,
-            self.warmup,
-        ) = (0, 0, 0, len / 4, len);
+        (self.write, self.valid, self.cursor) = (0, 0, 0);
+        (self.until_hop, self.warmup) = (len / 4, len);
     }
 }
 

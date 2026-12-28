@@ -1,6 +1,6 @@
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI},
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
 };
 
 use kithara_dsp::{
@@ -17,7 +17,10 @@ use crate::{
         ISOLATOR_ALLPASS_GAIN as ALLPASS_GAIN, ISOLATOR_CROSSOVER_STAGES as STAGES, NYQUIST_RATIO,
         STEREO,
     },
-    dsp::filter::{Section, validate_frequencies},
+    dsp::{
+        filter::{Section, validate_frequencies},
+        scale_progress,
+    },
 };
 
 struct Split<T: StatefulSample> {
@@ -419,10 +422,9 @@ where
             return;
         }
         let steps = fade_steps(rate, self.smoothing);
-        self.fade_step = (self.fade_step.saturating_mul(steps) + self.fade_steps / 2)
-            .checked_div(self.fade_steps)
-            .unwrap_or(steps)
-            .min(steps);
+        if let Some((old, new)) = NonZeroUsize::new(self.fade_steps).zip(NonZeroUsize::new(steps)) {
+            self.fade_step = scale_progress(self.fade_step, old, new);
+        }
         (self.fade_steps, self.sample_rate) = (steps, rate);
         for l in [
             &mut self.active,

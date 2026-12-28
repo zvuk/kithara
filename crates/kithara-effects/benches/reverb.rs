@@ -67,14 +67,10 @@ fn stereo_case(mut prepared: Prepared) -> Prepared {
     prepared
 }
 
-fn observe_timing(prepared: Prepared) {
-    let frames = prepared.frames;
-    let switch = switch_observation(ReverbConfig::default(), frames.max(4096), 1e-4);
-    observe(
-        &format!("reverb_process_48khz/stereo/frames_{frames}"),
-        &json!({"switch": switch}),
-    );
-    drop(prepared);
+fn observe_timing(p: Prepared) {
+    let s = switch_observation(ReverbConfig::default(), p.frames.max(4096), 1e-4);
+    let id = format!("reverb_process_48khz/stereo/frames_{}", p.frames);
+    observe(&id, &json!({"switch": s}));
 }
 
 fn scratch() {

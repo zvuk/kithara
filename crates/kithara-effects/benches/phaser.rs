@@ -66,14 +66,10 @@ fn stereo_case(mut prepared: Prepared) -> Prepared {
     prepared
 }
 
-fn observe_timing(prepared: Prepared) {
-    let frames = prepared.frames;
-    let switch = switch_observation(PhaserConfig::default(), frames.max(512), 1e-4);
-    observe(
-        &format!("phaser_process_48khz/stereo/frames_{frames}"),
-        &json!({"switch": switch}),
-    );
-    drop(prepared);
+fn observe_timing(p: Prepared) {
+    let s = switch_observation(PhaserConfig::default(), p.frames.max(512), 1e-4);
+    let id = format!("phaser_process_48khz/stereo/frames_{}", p.frames);
+    observe(&id, &json!({"switch": s}));
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {

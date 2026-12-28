@@ -1,3 +1,5 @@
+use std::num::NonZeroUsize;
+
 use kithara_bufpool::{ByteBuffer, HasPool, PoolError, PoolRegion};
 use kithara_dsp::{StatefulSample, filter::StatefulError};
 use kithara_signal::{SampleDomain, SampleError};
@@ -70,6 +72,21 @@ where
     } else {
         T::ZERO
     }
+}
+
+pub(crate) fn scale_progress(done: usize, old: NonZeroUsize, new: NonZeroUsize) -> usize {
+    let (o, n) = (old.get(), new.get());
+    if done == 0 || done >= o {
+        return if done == 0 { 0 } else { n };
+    }
+    let w = |v: usize| u128::try_from(v).unwrap_or(u128::MAX);
+    let ow = w(o);
+    let scaled = w(done)
+        .saturating_mul(w(n))
+        .saturating_add(ow >> 1)
+        .checked_div(ow)
+        .unwrap_or(0);
+    usize::try_from(scaled).unwrap_or(n).clamp(1, n)
 }
 
 /// Safe pooled `f64` storage backed by a session byte buffer.

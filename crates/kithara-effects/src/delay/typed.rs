@@ -1,4 +1,7 @@
-use std::{f64::consts::FRAC_1_SQRT_2, num::NonZeroU32};
+use std::{
+    f64::consts::FRAC_1_SQRT_2,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{
@@ -11,7 +14,7 @@ use super::{FeedbackDelayConfig, delay_ramp_frames, effect::parameter_domains, p
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
     consts,
-    dsp::{Ring, filter::Section, residual},
+    dsp::{Ring, filter::Section, residual, scale_progress},
 };
 
 struct Delay<T: StatefulSample> {
@@ -38,7 +41,6 @@ where
     fn parameters(&self) -> Vec<FxSlotParam> {
         self.config.declarations()
     }
-
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -89,10 +91,16 @@ where
         self.rate = rate;
         self.cutoff = cutoff;
         self.window = window(self.ring.capacity(), rate, cutoff);
-        self.ramp = delay_ramp_frames(rate).get();
+        let next = delay_ramp_frames(rate);
+        if let Some((from, done)) = self.cross
+            && let Some(old) = NonZeroUsize::new(self.ramp)
+        {
+            let scaled = scale_progress(done, old, next);
+            self.cross = (scaled < next.get()).then_some((from, scaled));
+        }
+        self.ramp = next.get();
         self.advance(0);
     }
-
     fn retime(&mut self, time: f64) {
         if self.cross.is_some() {
             self.pending = Some(time);
@@ -101,7 +109,6 @@ where
             self.time = time;
         }
     }
-
     fn advance(&mut self, frames: usize) {
         if let Some((from, done)) = self.cross {
             let next = done + frames;
@@ -113,13 +120,11 @@ where
             self.retime(time);
         }
     }
-
     fn filters_active(&self) -> bool {
         let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
         let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
         self.filters.iter().any(|f| f.has_energy(above))
     }
-
     fn frame(&mut self, dry: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
         let mut wet = self.ring.read(self.time)?;
         if let Some((from, done)) = self.cross.filter(|&(_, done)| done + 1 < self.ramp) {
@@ -171,11 +176,9 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
-
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, Self::frame);
     }
-
     fn reset(&mut self) {
         for filter in &mut self.filters {
             filter.reset();
@@ -185,7 +188,6 @@ where
         self.time = self.pending.take().unwrap_or(self.time);
         self.quiet = usize::MAX;
     }
-
     fn set(&mut self, change: FxParamChange) {
         let value = change.value;
         if !self
@@ -212,11 +214,9 @@ where
             Err(()) => {}
         }
     }
-
     fn tail_exhausted(&self) -> bool {
         self.quiet == usize::MAX && self.cross.is_none()
     }
-
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         self.tune(rate, self.cutoff);
     }

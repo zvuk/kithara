@@ -45,16 +45,13 @@ where
 {
     let mut fx = slot
         .prepare(BENCH_RATE, BENCH_RATE, &pools())
-        .expect("prepared effect");
+        .expect("prep");
     let mut dry = vec![W::Plane::default(); reference[0].len()];
     dry[0] = impulse;
     let ([mut left, mut right], mut nanos) = ([dry.clone(), dry.clone()], [0_u128; 2]);
-    let enabled = fx.parameters().len() - 1;
+    let index = fx.parameters().len() - 1;
     for (i, value) in [0.0, 1.0].into_iter().enumerate() {
-        fx.set(FxParamChange {
-            index: enabled,
-            value,
-        });
+        fx.set(FxParamChange { index, value });
         fx.reset();
         let start = WallInstant::now();
         for ((x, l), r) in dry
@@ -107,23 +104,15 @@ fn pair<W: EffectFormat, S: FxSlot<TestPools, W>>(
 {
     let mut fx = slot
         .prepare(BENCH_RATE, BENCH_RATE, &pools())
-        .expect("prepared effect");
-    let input = vec![sample; frames];
-    let [mut left, mut right] = std::array::from_fn(|_| vec![W::Plane::default(); frames]);
-    let enabled = fx.parameters().len() - 1;
+        .expect("prep");
+    let x = vec![sample; frames];
+    let [mut l, mut r] = std::array::from_fn(|_| vec![W::Plane::default(); frames]);
+    let index = fx.parameters().len() - 1;
     for (mode, value) in [("bypass", 0.0), ("active", 1.0)] {
-        fx.set(FxParamChange {
-            index: enabled,
-            value,
-        });
+        fx.set(FxParamChange { index, value });
         fx.reset();
         group.bench_function(BenchmarkId::new(name, mode), |b| {
-            b.iter(|| {
-                fx.process(
-                    black_box([&input, &input]),
-                    black_box([&mut left, &mut right]),
-                )
-            });
+            b.iter(|| fx.process(black_box([&x, &x]), black_box([&mut l, &mut r])));
         });
     }
 }

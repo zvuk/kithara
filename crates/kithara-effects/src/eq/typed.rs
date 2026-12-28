@@ -81,7 +81,6 @@ impl<T: StatefulSample> Band<T> {
             ),
         }
     }
-
     fn frame(&mut self, pair: [T::History; 2]) -> Result<[T::History; 2], StatefulError>
     where
         T::History: PartialEq + ToPrimitive,
@@ -104,7 +103,6 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
-
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, |eq, mut pair| {
             if let Some(preamp) = &mut eq.preamp {
@@ -123,7 +121,6 @@ where
                 .try_fold(pair, |frame, band| band.frame(frame))
         });
     }
-
     fn reset(&mut self) {
         if let Some(preamp) = &mut self.preamp {
             preamp.reset_to_target();
@@ -134,7 +131,6 @@ where
             band.tune();
         }
     }
-
     fn set(&mut self, change: FxParamChange) {
         let FxParamChange { index, value } = change;
         if !self
@@ -150,7 +146,6 @@ where
             None => self.bands[index].gain.set_value(decibels(value)),
         }
     }
-
     fn tail_exhausted(&self) -> bool {
         self.preamp.as_ref().is_none_or(Glide::has_settled)
             && self
@@ -158,7 +153,6 @@ where
                 .iter()
                 .all(|b| b.gain.has_settled() && b.filter.is_reset())
     }
-
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if let Some(preamp) = &mut self.preamp {
             preamp.update_sample_rate(rate);

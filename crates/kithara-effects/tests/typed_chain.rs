@@ -48,14 +48,14 @@ fn typed<T, C>(config: C) -> TypedSlot<T, C> {
     TypedSlot::new(config)
 }
 fn prep<T: StatefulSample, C>(
-    config: C,
-    rate: NonZeroU32,
-    max: NonZeroU32,
+    cfg: C,
+    r: NonZeroU32,
+    m: NonZeroU32,
 ) -> Box<dyn DeckEffect<Sample<T>>>
 where
     TypedSlot<T, C>: FxSlot<TestPools, Sample<T>>,
 {
-    typed(config).prepare(rate, max, &pools()).unwrap()
+    typed(cfg).prepare(r, m, &pools()).unwrap()
 }
 fn bits(wet: &[f64]) -> Vec<u64> {
     wet.iter().copied().map(f64::to_bits).collect()
@@ -341,6 +341,12 @@ fn delay_copies_the_destination_at_the_end_of_a_tap_fade() {
     set(fx.as_mut(), 0, 2.0);
     let _ = render(fx.as_mut(), &[0.0; 957]);
     assert_eq!(render(fx.as_mut(), &[1.0, f64::MAX, 0.0])[2], 1.0);
+    let mut rt = prep::<f64, _>(delay(1.0, 2, 0.0, 100.0), RATE, FAST);
+    set(rt.as_mut(), 0, 2.0);
+    let _ = render(rt.as_mut(), &[0.0; 478]);
+    let _ = render(rt.as_mut(), &[1.0, 0.0]);
+    rt.update_sample_rate(FAST);
+    assert!((render(rt.as_mut(), &[0.0])[0] - 0.5).abs() < 0.01);
 }
 
 #[kithara::test]
@@ -410,10 +416,8 @@ fn integer_phaser_and_equalizer_retire_and_stay_silent() {
         .depth(Depth::MIN)
         .feedback(PhaserFeedback::MIN)
         .build();
-    let (mut phaser, mut eq) = (
-        prep::<i8, _>(cfg, RATE, RATE),
-        prep::<i8, _>(GraphicEqConfig::default(), RATE, FAST),
-    );
+    let mut phaser = prep::<i8, _>(cfg, RATE, RATE);
+    let mut eq = prep::<i8, _>(GraphicEqConfig::default(), RATE, FAST);
     set(eq.as_mut(), BAND, 12.0);
     eq.reset();
     for effect in [&mut eq, &mut phaser] {
@@ -549,19 +553,15 @@ fn typed_limiter_bypass_lookahead_controls_and_budget() {
 
 #[kithara::test]
 fn typed_stereo_eq_bypass_kill_shaping_and_crossfade() {
-    let (config, bands) = (
-        EqConfig::builder(pools()).build(),
-        generate_log_spaced_bands(3),
-    );
+    let config = EqConfig::builder(pools()).build();
+    let bands = generate_log_spaced_bands(3);
     let make = || Box::new(TypedIsolatorEq::<i64>::try_new(&config, &bands, RATE).unwrap());
     let mut eq = TypedStereoEq::with_layout(&config, RATE, make());
     let dry = [i64_in(i64::MAX - 1), i64_in(i64::MAX)];
     let [mut l, mut r] = [dry, dry];
     eq.process(&mut l, &mut r);
     assert_eq!(l, dry);
-    for b in 0..3 {
-        eq.set_kill(b, true);
-    }
+    (0..3).for_each(|b| eq.set_kill(b, true));
     let [mut sl, mut sr] = [vec![dry[0]; 8192], vec![dry[1]; 8192]];
     eq.process(&mut sl, &mut sr);
     assert_eq!(sl[8191], 0);
@@ -572,8 +572,10 @@ fn typed_stereo_eq_bypass_kill_shaping_and_crossfade() {
     assert_ne!(xl[2047], dry[0] / 4);
     eq.update_sample_rate(FAST);
     eq.reset_gains();
-    let make_f64 = || Box::new(TypedIsolatorEq::<f64>::try_new(&config, &bands, RATE).unwrap());
-    let mut feq = TypedStereoEq::with_layout(&config, RATE, make_f64());
+    let f64_eq = |c: &EqConfig<TestPools>| {
+        Box::new(TypedIsolatorEq::<f64>::try_new(c, &bands, RATE).unwrap())
+    };
+    let mut feq = TypedStereoEq::with_layout(&config, RATE, f64_eq(&config));
     let step = std::f64::consts::TAU * 250.0 / f64::from(RATE.get());
     let tone: Vec<f64> = (0..2112_u32)
         .map(|i| (f64::from(i) * step).sin() * 0.2)
@@ -591,10 +593,10 @@ fn typed_stereo_eq_bypass_kill_shaping_and_crossfade() {
         .fold(0.0, f64::max);
     assert!(max < 0.05 && bits(&fl[2096..]) == bits(&tone[2096..]));
     let [mut ew, mut es] = std::array::from_fn(|_| {
-        let mut e = TypedStereoEq::with_layout(&config, RATE, make_f64());
-        let _ = e.take_layout(make_f64());
+        let mut e = TypedStereoEq::with_layout(&config, RATE, f64_eq(&config));
+        let _ = e.take_layout(f64_eq(&config));
         e.process(&mut vec![0.2; 100], &mut vec![0.2; 100]);
-        let _ = e.take_layout(make_f64());
+        let _ = e.take_layout(f64_eq(&config));
         e.set_gain(0, GainDb::MAX);
         e
     });
@@ -604,4 +606,21 @@ fn typed_stereo_eq_bypass_kill_shaping_and_crossfade() {
         es.process(&mut sl[r.clone()], &mut sr[r]);
     }
     assert_eq!(bits(&wl), bits(&sl));
+    let sm = kithara_dsp::param::SmootherConfig {
+        smooth_seconds: 1.0,
+        settle_ratio: 0.01,
+    };
+    let long = EqConfig::builder(pools()).smoothing(sm).build();
+    let mut leq = TypedStereoEq::with_layout(&long, RATE, f64_eq(&long));
+    leq.update_sample_rate(FAST);
+    assert!(leq.is_tail_exhausted());
+    leq.update_sample_rate(RATE);
+    let _ = leq.take_layout(f64_eq(&long));
+    let (mut a, mut b) = (vec![0.0; 47_999], vec![0.0; 47_999]);
+    leq.process(&mut a[..24_000], &mut b[..24_000]);
+    leq.update_sample_rate(FAST);
+    leq.process(&mut a, &mut b);
+    assert!(!leq.is_tail_exhausted());
+    leq.process(&mut a[..1], &mut b[..1]);
+    assert!(leq.is_tail_exhausted());
 }

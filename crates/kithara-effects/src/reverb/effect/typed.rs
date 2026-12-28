@@ -60,7 +60,6 @@ where
             damping: [T::ZERO; consts::REVERB_COMBS],
         })
     }
-
     fn frame(
         &mut self,
         input: T::History,
@@ -103,7 +102,6 @@ impl<T: StatefulSample> Tuning<T> {
         }
         Ok(Self { geometry, gains })
     }
-
     fn pair(rate: NonZeroU32, decay: Decay) -> Result<([Self; 2], u64), FxPrepareError> {
         let left = Self::try_new(rate, 0, decay)?;
         let right = Self::try_new(rate, 1, decay)?;
@@ -127,7 +125,6 @@ where
     fn parameters(&self) -> Vec<FxSlotParam> {
         self.config.declarations()
     }
-
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -166,7 +163,6 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
-
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
             let silent = dry == [T::ZERO; consts::STEREO.get()];
@@ -197,7 +193,6 @@ where
             Ok([l, r])
         });
     }
-
     fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.damping.fill(T::ZERO);
@@ -208,7 +203,6 @@ where
         self.age = self.bound;
         self.pending = false;
     }
-
     fn set(&mut self, change: FxParamChange) {
         match ReverbParam::try_from(change.index) {
             Ok(ReverbParam::Decay) => {
@@ -236,11 +230,9 @@ where
             Err(()) => {}
         }
     }
-
     fn tail_exhausted(&self) -> bool {
         self.age >= self.bound
     }
-
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if rate > self.max_rate || rate == self.rate {
             return;

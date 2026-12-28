@@ -37,15 +37,12 @@ where
             sample: PhantomData,
         })
     }
-
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
     }
-
     pub(crate) fn reset(&mut self) {
         self.valid = 0;
     }
-
     pub(crate) fn write(&mut self, frame: [T::History; N]) {
         let start = self.cursor * size_of::<[T::History; N]>();
         let samples = self.bytes[start..].chunks_exact_mut(size_of::<T::History>());
@@ -55,7 +52,6 @@ where
         self.cursor = (self.cursor + 1) % self.capacity;
         self.valid = (self.valid + 1).min(self.capacity);
     }
-
     pub(crate) fn behind(&self, distance: usize) -> [T::History; N] {
         if distance > self.valid {
             return [T::ZERO; N];
