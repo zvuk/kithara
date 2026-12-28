@@ -95,10 +95,7 @@ where
         if self.root.pointer_capture_target().is_some() || window_first {
             return self.route_root_pointer(event);
         }
-        let menu = self
-            .engines
-            .iter()
-            .any(|engine| engine.item.has_open_picker());
+        let menu = self.engines.iter().any(|e| e.item.has_open_picker());
         if !menu && self.dismisses_popover(&event)? {
             return Ok(Handled::Yes);
         }
@@ -139,8 +136,7 @@ where
     /// Dispatches one pointer event, including origin banking and layer updates.
     ///
     /// # Errors
-    ///
-    /// Returns [`MasonryRootError`] when a widget violates the typed action contract.
+    /// Returns [`MasonryRootError`] for an incompatible widget action.
     pub fn handle_pointer_event(
         &mut self,
         event: PointerEvent,
@@ -231,19 +227,22 @@ where
     }
 
     fn prepare_pointer(&mut self, event: &PointerEvent) -> (bool, Option<WidgetId>) {
+        if self.has_contact() {
+            self.observe_pointer(event, None);
+            return (false, None);
+        }
         let at = picker::at(event);
         let covered = self.covering_surface(at);
-        let held = self.has_contact();
-        let window_first = !held && press_point(event).is_some_and(|point| self.window_owns(point));
+        let window_first = press_point(event).is_some_and(|point| self.window_owns(point));
         let press = picker::pressed_at(event);
         let pick = self.window.is_some() || !self.engines.is_empty() || press.is_some();
-        let picked = if held || window_first || !pick {
+        let picked = if window_first || !pick {
             None
         } else {
             at.and_then(|point| self.picked(point, covered))
         };
         self.observe_pointer(event, picked);
-        if !held && let Some(point) = press {
+        if let Some(point) = press {
             let over = covered.map(|index| &self.popovers[index].item);
             self.racks.press(&self.root, point, over, picked);
         }
