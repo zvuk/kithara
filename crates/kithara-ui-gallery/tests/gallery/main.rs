@@ -734,6 +734,7 @@ mod tests {
                     phase,
                     motion,
                     child,
+                    ..
                 } => {
                     found.push(Travel {
                         pose: *pose,

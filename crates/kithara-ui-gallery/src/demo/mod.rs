@@ -9,3 +9,5 @@ mod static_reads;
 pub use endpoints::registry;
 pub use kithara_ui::registry::MapEndpoints;
 pub use reads::DemoReads;
+#[cfg(feature = "mock")]
+pub use static_reads::read as constant_read;

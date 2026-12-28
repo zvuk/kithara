@@ -3,7 +3,7 @@ use std::num::{NonZero, NonZeroU32};
 use kithara::{
     play::WarpControls,
     signal::{AudioSpec, ChannelLayout, FrameCount, InterleavedView, SessionEpoch, SessionFrame},
-    stretch::StretchKind,
+    stretch::{BackendCapabilities, StretchKind},
     sync::{SessionAnchor, SessionBeat},
     warp::{
         Beat, BeatAlignment, BeatGridId, BeatGridRevision, BeatGridSnapshot, MapPoint, Pitch,
@@ -20,8 +20,6 @@ use num_traits::ToPrimitive;
 use crate::region::{CH, Presented, Projection, render_configured_grid_with_updates};
 
 mod consts {
-    /// A presented chunk can publish a source frame this many output frames off
-    /// its projected Host frame. The renderer rounds each endpoint whole.
     pub(super) const TOLERANCE_FRAMES: f64 = 2.0;
     pub(super) const SOURCE_MARGIN_BEATS: usize = 8;
     pub(super) const SECONDS_PER_MINUTE: f64 = 60.0;
@@ -47,6 +45,8 @@ struct Library {
 
 struct Track {
     name: &'static str,
+    asset_id: &'static str,
+    source_start: u64,
     start: Start,
     spec: AudioSpec,
     pcm: Vec<f32>,
@@ -110,11 +110,11 @@ impl Track {
                 "`{name}` ends before frame {needed}",
             );
             let start_frame = u64::try_from(first_frame).expect("start frame fits u64");
-            metadata = Some((spec, beats, needed, rate));
+            metadata = Some((spec, beats, needed, rate, start_frame));
             Ok(start_frame..total_needed)
         })
         .unwrap_or_else(|error| panic!("prepared `{name}` native input: {error}"));
-        let (spec, beats, needed, rate) = metadata.expect("range selection populated");
+        let (spec, beats, needed, rate, source_start) = metadata.expect("selected source range");
         let pcm = prepared.samples;
         let decoded = needed.to_f64().expect("frames fit f64");
         let model = kithara::beat::BeatGridModel::try_from(kithara::beat::RawBeatGrid {
@@ -129,6 +129,8 @@ impl Track {
         .unwrap_or_else(|error| panic!("rebase `{name}`'s grid: {error:?}"));
         Self {
             name,
+            asset_id: asset.entry().id,
+            source_start,
             start,
             spec,
             pcm,
@@ -247,9 +249,6 @@ fn host_frame(anchors: &[SessionAnchor], beat: f64) -> f64 {
         .expect("frame fits f64")
 }
 
-/// Plan projecting the track onto `anchor`'s Host grid from `activation`.
-/// The sync owner freezes it when committing `anchor`, never before already
-/// presented output.
 fn plan(
     source: &BeatGridSnapshot,
     anchor: SessionAnchor,
@@ -359,7 +358,7 @@ fn start_label(start: Start) -> String {
     }
 }
 
-fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: &[f32]) {
+fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: &Presented) {
     let Some(mut tap) = AudioArtifactTap::from_env(
         &format!(
             "warp-{}-{}-{backend:?}-{}",
@@ -373,11 +372,16 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
     .expect("listening artifact") else {
         return;
     };
-    tap.push(output);
+    tap.push(&output.samples);
+    tap.evidence_typed("output_and_relative_source_frames", &output.positions);
     tap.evidence(
         "projection",
         serde_json::json!({
             "track": track.name,
+            "asset_id": track.asset_id,
+            "source_start_frame": track.source_start,
+            "backend": backend.to_string(),
+            "keylock": backend.capabilities().contains(BackendCapabilities::KEYLOCK),
             "source_bpm": track.bpm,
             "start_bpm": trajectory.start_bpm,
             "retargets": trajectory.retargets,
@@ -389,8 +393,6 @@ fn record(track: &Track, backend: StretchKind, trajectory: &Trajectory, output: 
 const TUNNEL: Library = Library {
     name: "library_mp3_zvuk_27390231",
 };
-/// Zvuk 176114086's grid states no bars: its detected downbeats disagree on the
-/// bar phase. Its first phrase change lands on analysed beat 64.
 const ZVUK_176114086: Library = Library {
     name: "library_flac_48k_zvuk_176114086",
 };
@@ -474,7 +476,8 @@ fn analysed_beats_land_on_the_host_beats_they_project_to(
     for trajectory in trajectories {
         let anchors = anchors(trajectory, track.spec);
         let rendered = render(&track, backend, trajectory, &anchors);
-        record(&track, backend, trajectory, &rendered.samples);
+        assert!(rendered.samples.iter().all(|sample| sample.is_finite()));
+        record(&track, backend, trajectory, &rendered);
         assert!(
             !rendered.positions.is_empty(),
             "{}: the render presented no chunk",

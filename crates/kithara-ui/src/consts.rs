@@ -1,5 +1,10 @@
 use kithara_platform::time::Duration;
 
+pub(crate) const QUARTER_TURN: f32 = 90.0;
+pub(crate) const HALF_TURN: f32 = 180.0;
+pub(crate) const THREE_QUARTER_TURN: f32 = 270.0;
+pub(crate) const FULL_TURN: f32 = 360.0;
+
 /// The slot of an item template that holds the fill's document.
 pub(crate) const CONTENT: &str = "content";
 /// How long the scroll thumb stays drawn after the offset last changed.

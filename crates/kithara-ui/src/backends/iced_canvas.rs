@@ -200,10 +200,7 @@ impl Backend for IcedBackend<'_> {
     /// iced 0.14 only supports linear gradients; `iced_core` leaves radial
     /// undecided. No lower layer offers them, so radial ramps are refused
     /// instead of approximated flat.
-    const CAPS: Caps = Caps {
-        radial_gradient: false,
-        ..Caps::EVERYTHING
-    };
+    const CAPS: Caps = crate::render::ArtBackend::Iced.caps();
 
     fn clip(&mut self, region: Rect, list: &DrawList) {
         ordered(list.commands(), self.frame, self.resources, region);
