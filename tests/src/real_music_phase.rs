@@ -328,81 +328,69 @@ fn support(signal: &[f64], step: usize, profile: Percussion) -> Vec<Range<usize>
     spans
 }
 
-fn bridge_left(
-    signal: &[f64],
-    at: usize,
-    end: usize,
-    floor: usize,
-    step: usize,
-    profile: Percussion,
-) -> usize {
-    let start = at + usize::from(at < end && signal[at] == 0.0 && end - at > ORDER + 1);
-    let tail = step / 4;
-    let max_ext = (3 * step).min(start.saturating_sub(floor));
-    if tail == 0 || end.saturating_sub(start) <= ORDER || max_ext == 0 {
-        return at;
-    }
-    let training = &signal[start..end.min(start + 2 * step)];
-    let model = Predictor::fit(training, false);
-    let coeffs = &model.coefficients;
-    let limit = 4.0 * model.prediction_limit(training, profile);
-    let mut state = [0.0; ORDER];
-    state.copy_from_slice(&signal[start..start + ORDER]);
-    let (mut bad, mut dipped, mut matched, mut best) = (0, false, 0_usize, at);
-    let (mut err_sq, mut pred_sq, mut act_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for k in 1..=max_ext {
-        let cur = start - k;
-        let pred: f64 = coeffs.iter().zip(&state).map(|(a, x)| a * x).sum();
-        if !pred.is_finite() {
-            break;
-        }
-        let actual = signal[cur];
-        let err = (actual - pred).abs();
-        let next = if err <= limit && (dipped || actual != 0.0) {
-            if bad > 0 {
-                dipped = true;
-                bad = 0;
-            }
-            matched += 1;
-            err_sq += err * err;
-            pred_sq += pred * pred;
-            act_sq += actual * actual;
-            best = cur;
-            actual
-        } else if !dipped && bad < tail {
-            bad += 1;
-            pred
-        } else {
-            break;
-        };
-        state.copy_within(..ORDER - 1, 1);
-        state[0] = next;
-    }
-    let ref_sq = pred_sq.max(act_sq);
-    let ok = matched > 0
-        && ref_sq > 0.0
-        && err_sq < 0.25 * ref_sq
-        && (err_sq / matched as f64).sqrt() <= limit;
-    if ok { best.min(at) } else { at }
-}
-
-fn bridge_right(
-    signal: &[f64],
-    at: usize,
-    end: usize,
-    ceil: usize,
-    step: usize,
-    profile: Percussion,
-) -> usize {
-    let max_ext = (3 * step).min(ceil.saturating_sub(end));
-    if max_ext == 0 || end.saturating_sub(at) <= ORDER {
-        return end;
-    }
-    let rev: Vec<_> = signal[at..end + max_ext].iter().copied().rev().collect();
-    end + (max_ext - bridge_left(&rev, max_ext, rev.len(), 0, step, profile))
-}
-
 impl Percussion {
+    fn bridge_left(self, signal: &[f64], span: Range<usize>, floor: usize, step: usize) -> usize {
+        let (at, end) = (span.start, span.end);
+        let start = at + usize::from(at < end && signal[at] == 0.0 && end - at > ORDER + 1);
+        let tail = step / 4;
+        let max_ext = (3 * step).min(start.saturating_sub(floor));
+        if tail == 0 || end.saturating_sub(start) <= ORDER || max_ext == 0 {
+            return at;
+        }
+        let training = &signal[start..end.min(start + 2 * step)];
+        let model = Predictor::fit(training, false);
+        let coeffs = &model.coefficients;
+        let limit = 4.0 * model.prediction_limit(training, self);
+        let mut state = [0.0; ORDER];
+        state.copy_from_slice(&signal[start..start + ORDER]);
+        let (mut bad, mut dipped, mut matched, mut best) = (0, false, 0_usize, at);
+        let (mut err_sq, mut pred_sq, mut act_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for k in 1..=max_ext {
+            let cur = start - k;
+            let pred: f64 = coeffs.iter().zip(&state).map(|(a, x)| a * x).sum();
+            if !pred.is_finite() {
+                break;
+            }
+            let actual = signal[cur];
+            let err = (actual - pred).abs();
+            let next = if err <= limit && (dipped || actual != 0.0) {
+                if bad > 0 {
+                    dipped = true;
+                    bad = 0;
+                }
+                matched += 1;
+                err_sq += err * err;
+                pred_sq += pred * pred;
+                act_sq += actual * actual;
+                best = cur;
+                actual
+            } else if !dipped && bad < tail {
+                bad += 1;
+                pred
+            } else {
+                break;
+            };
+            state.copy_within(..ORDER - 1, 1);
+            state[0] = next;
+        }
+        let ref_sq = pred_sq.max(act_sq);
+        let ok = matched >= tail
+            && ref_sq > 0.0
+            && err_sq < 0.25 * ref_sq
+            && (err_sq / matched as f64).sqrt() <= limit;
+        if ok { best.min(at) } else { at }
+    }
+
+    fn bridge_right(self, signal: &[f64], span: Range<usize>, ceil: usize, step: usize) -> usize {
+        let (at, end) = (span.start, span.end);
+        let max_ext = (3 * step).min(ceil.saturating_sub(end));
+        if max_ext == 0 || end.saturating_sub(at) <= ORDER {
+            return end;
+        }
+        let rev: Vec<_> = signal[at..end + max_ext].iter().copied().rev().collect();
+        end + (max_ext - self.bridge_left(&rev, max_ext..rev.len(), 0, step))
+    }
+
     fn corroborates(self, signal: &[f64], rate: u32) -> bool {
         let step = rate as usize / 1000;
         if signal.len() < step {
@@ -438,7 +426,8 @@ impl Percussion {
         let mut hits: Vec<Range<usize>> = Vec::new();
         for region in flux_regions(&band[pad..pad + signal.len()], step, guard) {
             let context = region.start.saturating_sub(step);
-            for span in support(&signal[context..region.end], step, self) {
+            let spans = support(&signal[context..region.end], step, self);
+            for (i, span) in spans.iter().enumerate() {
                 let mut at = context + span.start;
                 if at < region.start {
                     continue;
@@ -451,18 +440,24 @@ impl Percussion {
                 if !self.corroborates(&signal[at..end], rate) {
                     continue;
                 }
-                if end - at < 3 * step {
+                let raw_len = end - at;
+                if raw_len < 3 * step {
                     let floor = hits
                         .last()
                         .filter(|hit| hit.len() >= 3 * step)
                         .map_or(region.start, |hit| hit.end);
-                    at = bridge_left(&signal, at, end, floor, step, self);
+                    at = self.bridge_left(&signal, at..end, floor, step);
                     if end - at < 3 * step {
-                        end = bridge_right(&signal, at, end, region.end, step, self);
+                        let ceil = spans[i + 1..]
+                            .iter()
+                            .find(|next| next.len() >= 3 * step)
+                            .map_or(region.end, |next| context + next.start);
+                        end = self.bridge_right(&signal, at..end, ceil, step);
                     }
                 }
                 if let Some(last) = hits.last_mut()
                     && at < last.end
+                    && (raw_len < 3 * step || last.len() >= 3 * step)
                 {
                     last.start = last.start.min(at);
                     last.end = last.end.max(end);
@@ -1058,14 +1053,17 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_separate_backbeats() {
-        let mut pcm = vec![[0.0; 2]; 4096];
-        for start in [960, 1201] {
-            for (i, frame) in pcm[start..start + 240].iter_mut().enumerate() {
-                let phase = TAU * i as f32 / 48.0;
-                *frame = [0.25 * (phase.cos() + (3.0 * phase).cos()); 2];
+        for (second, len) in [(1201, 240), (1098, 137)] {
+            let want: &[i64] = if len == 240 { &[960, 1201] } else { &[1098] };
+            let mut pcm = vec![[0.0; 2]; 4096];
+            for (start, len) in [(960, len), (second, 240)] {
+                for (i, frame) in pcm[start..start + len].iter_mut().enumerate() {
+                    let phase = TAU * i as f32 / 48.0;
+                    *frame = [0.25 * (phase.cos() + (3.0 * phase).cos()); 2];
+                }
             }
+            assert_eq!(observed(Percussion::Backbeat, &pcm), want);
         }
-        assert_eq!(observed(Percussion::Backbeat, &pcm), [960, 1201]);
     }
 
     fn kick_attacks(beats: &[i64], first: usize) -> Vec<Attack> {
@@ -1152,28 +1150,30 @@ mod regression {
     fn real_music_phase_precursor_cannot_claim_kick() {
         let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
         let attacks = kick_attacks(&beats, 1);
-        for (gain, main_len) in [(0.05_f32, 1920_usize), (0.3, 1920), (0.05, 120)] {
-            let mut pcm = vec![[0.0; 2]; 384_000];
-            for attack in &attacks {
-                let base = attack.host as usize;
-                for (offset, len, amp) in [(288, 119, gain), (408, main_len, 0.3)] {
-                    let dst = &mut pcm[base + offset..base + offset + len];
-                    for (i, f) in dst.iter_mut().enumerate() {
-                        let t = i as f32 / 48_000.0;
-                        *f = [amp * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+        for gain in [0.05_f32, 0.3, 0.9817] {
+            for main_len in [1920, 120, 137] {
+                let mut pcm = vec![[0.0; 2]; 384_000];
+                for attack in &attacks {
+                    let base = attack.host as usize;
+                    for (offset, len, amp) in [(288, 119, gain), (408, main_len, 0.3)] {
+                        let dst = &mut pcm[base + offset..base + offset + len];
+                        for (i, f) in dst.iter_mut().enumerate() {
+                            let t = i as f32 / 48_000.0;
+                            *f = [amp * (TAU * 75.0 * t).cos() * (-90.0 * t).exp(); 2];
+                        }
                     }
                 }
-            }
-            let deck = Deck {
-                profile: Percussion::Kick,
-                pcm: &pcm,
-                attacks: &attacks,
-            };
-            let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
-            assert!(!original.complete && !original.discriminates_20ms(&twin));
-            if main_len == 1920 {
-                let sides = &original.windows[0].sides;
-                assert_eq!([&sides[0].offsets, &sides[1].offsets], [&vec![408; 8]; 2]);
+                let deck = Deck {
+                    profile: Percussion::Kick,
+                    pcm: &pcm,
+                    attacks: &attacks,
+                };
+                let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
+                assert!(!original.complete && !original.discriminates_20ms(&twin));
+                if main_len == 1920 {
+                    let sides = &original.windows[0].sides;
+                    assert_eq!([&sides[0].offsets, &sides[1].offsets], [&vec![408; 8]; 2]);
+                }
             }
         }
     }
