@@ -2,15 +2,16 @@ use core::mem::{align_of, size_of};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_sample::{
-    Bounded, Finite, FullScale, I24, IntOffset, RatioBound, RawLayoutRepr, Sample, SampleError,
-    SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut, SliceError, U24,
+    Bounded, Finite, FullScale, I24, IntOffset, RatioBound, RawLayoutRepr, RoundNearest, Sample,
+    SampleError, SamplePolicy, SampleRepr, SampleSlice, SampleSliceMut, SliceError, TpdfDither,
+    U24,
 };
 use kithara_test_utils::kithara;
 
 type E = SampleError;
 type SE = SliceError;
-type Sl<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSlice<'a, T, P>;
-type SlM<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSliceMut<'a, T, P>;
+type Sl<'buf, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSlice<'buf, T, P>;
+type SlM<'buf, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSliceMut<'buf, T, P>;
 
 #[global_allocator]
 static ALLOC: AllocDisabler = AllocDisabler;
@@ -166,6 +167,24 @@ fn block_math_atomicity_parity_odd_tails_and_guard_regions() {
     let mut nz_u8_v = SlM::<u8, NonZeroU8>::try_from_raw_mut(&mut nz_u8).expect("admit");
     assert_eq!(nz_u8_v.fill_silence(), Err(E::OutOfRange));
     assert_eq!(nz_u8, [129_u8; 2]);
+}
+
+#[kithara::test(native)]
+fn pcm16_round_trip_and_seeded_dither_allocate_nothing() {
+    let codes = [0, 1, -1, i16::MIN];
+    let mut dither = TpdfDither::new(0);
+    let mut output = [i16::MAX; 4];
+    assert_no_alloc(|| {
+        let input = Sl::<i16>::try_from_raw(&codes).expect("valid PCM16");
+        for (&code, slot) in input.iter().zip(&mut output) {
+            let amplitude = Sample::<f32>::from(code);
+            let restored: Sample<i16> = amplitude.try_convert(RoundNearest).expect("full scale");
+            assert_eq!(restored, code);
+            *slot = dither.quantize(amplitude.get());
+        }
+    });
+    assert_eq!(output, [0, 0, -1, i16::MIN]);
+    assert_eq!(dither.state(), 0xf1bb_cdcb_fa53_e0a8);
 }
 
 #[kithara::test(native)]

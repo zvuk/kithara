@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+use core::{any::type_name, num::NonZeroU128};
+
 use kithara_sample::{
     Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample,
     SampleDomain, SampleError, SamplePolicy, SampleRepr, Truncate, U24,
@@ -247,7 +249,12 @@ where
         .try_convert(RoundNearest)
         .expect("PCM conversion contract");
     let expected = oracle::<Src, Dst>(raw, true).expect("PCM conversion contract");
-    assert!(Dst::bits_eq(got.get(), expected));
+    assert!(
+        Dst::bits_eq(got.get(), expected),
+        "RoundNearest {}({raw:?}) to {}: expected {expected:?}, got {got:?}",
+        type_name::<Src>(),
+        type_name::<Dst>()
+    );
 }
 
 fn check_trunc<Src: Probe, Dst: Probe>(raw: Src::Raw)
@@ -258,10 +265,13 @@ where
         .expect("PCM conversion contract")
         .try_convert(Truncate)
         .expect("PCM conversion contract");
-    assert!(Dst::bits_eq(
-        got.get(),
-        oracle::<Src, Dst>(raw, false).expect("PCM conversion contract")
-    ));
+    let expected = oracle::<Src, Dst>(raw, false).expect("PCM conversion contract");
+    assert!(
+        Dst::bits_eq(got.get(), expected),
+        "Truncate {}({raw:?}) to {}: expected {expected:?}, got {got:?}",
+        type_name::<Src>(),
+        type_name::<Dst>()
+    );
 }
 
 macro_rules! dsts {
@@ -395,6 +405,47 @@ fn twelve_by_twelve_default_policy_matrix() {
     matrix_src!(u64, [0, 1, mid64 - 1, mid64, mid64 + 1, u64::MAX]);
     matrix_src!(f32, [-1.0_f32, -0.0, 0.0, 0.5, 1.0, 1.5]);
     matrix_src!(f64, [-1.0_f64, -0.0, 0.0, 0.5, 1.0, 1.5]);
+}
+
+#[kithara::test(native)]
+fn pcm64_narrowing_checks_both_sides_of_integer_and_float_ties() {
+    let midpoint = 1_u64 << 63;
+    let integer_halves = [8, 16, 24, 32].map(|bits| 1_i64 << (63 - bits));
+    let float_halves =
+        [f32::MANTISSA_DIGITS, f64::MANTISSA_DIGITS].map(|bits| 1_i64 << (62 - bits));
+    for half_step in integer_halves.into_iter().chain(float_halves) {
+        for tie in [
+            half_step,
+            (1_i64 << 62) + half_step,
+            (1_i64 << 62) + 3 * half_step,
+            i64::MAX - half_step + 1,
+        ] {
+            for magnitude in [tie - 1, tie, tie + 1] {
+                matrix_src!(i64, [-magnitude, magnitude]);
+                let offset = magnitude.unsigned_abs();
+                matrix_src!(u64, [midpoint - offset, midpoint + offset]);
+            }
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn ratio_rounding_keeps_full_width_for_odd_divisors_and_signed_ties() {
+    for (code, divisor, expected) in [
+        (i128::MIN, 1, i128::MIN),
+        (i128::MIN, u128::MAX, -1),
+        (i128::MAX, u128::MAX, 0),
+        (i128::MAX - 1, u128::MAX - 1, 0),
+        (i128::MAX, u128::MAX - 1, 1),
+        (-i128::MAX, u128::MAX - 1, -1),
+        (4, 3, 1),
+        (5, 3, 2),
+        (-4, 3, -1),
+        (-5, 3, -2),
+    ] {
+        let divisor = NonZeroU128::new(divisor).expect("positive divisor");
+        assert_eq!(RoundNearest::ratio(code, divisor), expected);
+    }
 }
 
 #[kithara::test(native)]
@@ -589,6 +640,42 @@ fn float_quantization_ties_and_rails() {
     );
 }
 
+fn check_pcm64(amplitude: f64, nearest: (i64, u64), truncated: (i64, u64)) {
+    let src = S::<f64>::new(amplitude).expect("finite amplitude");
+    assert_eq!(
+        src.try_convert::<S<i64>, _>(RoundNearest).map(Sample::get),
+        Ok(nearest.0)
+    );
+    assert_eq!(
+        src.try_convert::<S<u64>, _>(RoundNearest).map(Sample::get),
+        Ok(nearest.1)
+    );
+    assert_eq!(
+        src.try_convert::<S<i64>, _>(Truncate).map(Sample::get),
+        Ok(truncated.0)
+    );
+    assert_eq!(
+        src.try_convert::<S<u64>, _>(Truncate).map(Sample::get),
+        Ok(truncated.1)
+    );
+}
+
+#[kithara::test(native)]
+fn pcm64_quantizes_half_codes_before_unsigned_rebias() {
+    let half = 2.0_f64.powi(-64);
+    let midpoint = 1_u64 << 63;
+    for (amplitude, signed, unsigned) in [
+        (-half.next_up(), -1, midpoint - 1),
+        (-half, -1, midpoint - 1),
+        (-half.next_down(), 0, midpoint),
+        (half.next_down(), 0, midpoint),
+        (half, 1, midpoint + 1),
+        (half.next_up(), 1, midpoint + 1),
+    ] {
+        check_pcm64(amplitude, (signed, unsigned), (0, midpoint));
+    }
+}
+
 #[kithara::test(native)]
 fn finite_extremes_and_inner_neighbors_keep_all_pcm64_bits() {
     for (amplitude, signed, unsigned) in [
@@ -599,23 +686,7 @@ fn finite_extremes_and_inner_neighbors_keep_all_pcm64_bits() {
         (1.0, i64::MAX, u64::MAX),
         (f64::MAX, i64::MAX, u64::MAX),
     ] {
-        let src = S::<f64>::new(amplitude).expect("finite amplitude");
-        assert_eq!(
-            src.try_convert::<S<i64>, _>(Truncate).map(Sample::get),
-            Ok(signed)
-        );
-        assert_eq!(
-            src.try_convert::<S<u64>, _>(Truncate).map(Sample::get),
-            Ok(unsigned)
-        );
-        assert_eq!(
-            src.try_convert::<S<i64>, _>(RoundNearest).map(Sample::get),
-            Ok(signed)
-        );
-        assert_eq!(
-            src.try_convert::<S<u64>, _>(RoundNearest).map(Sample::get),
-            Ok(unsigned)
-        );
+        check_pcm64(amplitude, (signed, unsigned), (signed, unsigned));
     }
 }
 
@@ -671,6 +742,33 @@ fn float_widening_narrowing_headroom_and_zero() {
             .try_convert::<S<f32>, _>(RoundNearest),
         Err(E::OutOfRange)
     );
+}
+
+#[kithara::test(native)]
+fn bounded_pcm16_checks_quantized_offsets_from_equilibrium() {
+    for (units, signed, unsigned) in [(16.5, 16, 32_784), (-16.5, -16, 32_752)] {
+        let input = S::<f64>::new(units / 32768.0).expect("finite amplitude");
+        assert_eq!(
+            input
+                .try_convert::<S<i16, TightI>, _>(Truncate)
+                .map(Sample::get),
+            Ok(signed)
+        );
+        assert_eq!(
+            input
+                .try_convert::<S<u16, TightI>, _>(Truncate)
+                .map(Sample::get),
+            Ok(unsigned)
+        );
+        assert_eq!(
+            input.try_convert::<S<i16, TightI>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+        assert_eq!(
+            input.try_convert::<S<u16, TightI>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+    }
 }
 
 #[kithara::test(native)]

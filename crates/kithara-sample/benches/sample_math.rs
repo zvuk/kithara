@@ -10,17 +10,17 @@ use kithara_sample::{
 
 type Unit = Bounded<RatioBound<1>>;
 type H8 = Bounded<RatioBound<8>>;
-type Sl<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSlice<'a, T, P>;
-type SlM<'a, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSliceMut<'a, T, P>;
+type Sl<'buf, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSlice<'buf, T, P>;
+type SlM<'buf, T, P = <T as SampleRepr>::DefaultPolicy> = SampleSliceMut<'buf, T, P>;
 
 const LENS: &[usize] = &[0, 1, 64, 128, 256, 512, 513, 1024, 4096];
-const LLC_LEN: usize = 262_144;
 
 fn bid(name: &str, len: usize) -> BenchmarkId {
     BenchmarkId::new(name, len)
 }
 
 fn bench_float_ops(c: &mut Criterion) {
+    const LLC_LEN: usize = 262_144;
     const LLC_SLOTS: usize = 64;
 
     let mut g = c.benchmark_group("sample_math_float");

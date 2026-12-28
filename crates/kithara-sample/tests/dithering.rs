@@ -49,6 +49,45 @@ fn seed_zero_draws_place_adjacent_inputs_on_opposite_sides_of_pcm16_ties() {
 }
 
 #[kithara::test]
+fn saved_dither_state_resumes_at_every_block_boundary_after_wraparound() {
+    let unit = 2.0_f32.powi(-39);
+    let cases = [
+        (8_701_575.0 * unit, 1),
+        (f32::NAN, 0),
+        (f32::INFINITY, i16::MAX),
+        (-1.0, i16::MIN + 1),
+        (f32::from_bits(1), 1),
+        (-0.0, -1),
+        (f32::MIN, i16::MIN),
+        (-548_460.0 * unit, -1),
+        (1.0, i16::MAX),
+        (f32::NEG_INFINITY, i16::MIN),
+        (0.25, 8192),
+        (0.25 / 32768.0, 1),
+        (-0.25 / 32768.0, -1),
+        (f32::MAX, i16::MAX),
+        (-0.5, -16_383),
+        (0.5, 16_383),
+    ];
+    for split in 0..=cases.len() {
+        let (prefix, suffix) = cases.split_at(split);
+        let mut state = u64::MAX;
+        for block in [prefix, suffix] {
+            let mut dither = TpdfDither::new(state);
+            for &(input, expected) in block {
+                assert_eq!(
+                    dither.quantize(input),
+                    expected,
+                    "split {split}, input {input}"
+                );
+            }
+            state = dither.state();
+        }
+        assert_eq!(state, 0xc6ef_372f_e94f_829f);
+    }
+}
+
+#[kithara::test]
 fn dither_rails_exceptional_codes_and_draw_count() {
     let mut state = TpdfDither::new(0);
     let mut position = 0_u64;

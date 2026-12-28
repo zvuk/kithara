@@ -13,11 +13,13 @@ use crate::{
 };
 
 /// Disjoint pair of mutable sample views returned by [`SampleSliceMut::split_at_mut`].
-pub type SplitMut<'a, T, P> = (SampleSliceMut<'a, T, P>, SampleSliceMut<'a, T, P>);
+pub type SplitMut<'buf, T, P> = (SampleSliceMut<'buf, T, P>, SampleSliceMut<'buf, T, P>);
 
 /// Immutable borrowed slice of validated [`Sample`] elements.
 #[derive(Copy, Clone, Debug)]
-pub struct SampleSlice<'a, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(&'a [Sample<T, P>]);
+pub struct SampleSlice<'buf, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
+    &'buf [Sample<T, P>],
+);
 
 impl<T: SampleRepr, P> PartialEq for SampleSlice<'_, T, P>
 where
@@ -95,8 +97,8 @@ impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
 
 /// Mutable borrowed slice of validated [`Sample`] elements (no safe `&mut [T::Raw]` escape).
 #[derive(Debug)]
-pub struct SampleSliceMut<'a, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
-    &'a mut [Sample<T, P>],
+pub struct SampleSliceMut<'buf, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
+    &'buf mut [Sample<T, P>],
 );
 
 impl<T: SampleRepr, P> Deref for SampleSliceMut<'_, T, P> {
