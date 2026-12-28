@@ -25,7 +25,7 @@ use crate::{
     masonry::retained::{MasonryHost, MasonryRoot, MasonryState},
     module::ViewSet,
     render::{
-        OsFileEvent, Published, Reads, Skin, UiEvent, WindowCommand,
+        OsFileEvent, Published, Reads, ScrollPosition, Skin, UiEvent, WindowCommand,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
         geometry::{LayoutGeometry, PlacedArea},
@@ -126,6 +126,13 @@ where
         skin.rgba(skin.layout.page_background)
     }
 
+    /// Tells the document that its window lost the focus.
+    pub fn blur(&mut self) {
+        self.text(TextEvent::WindowFocusChange(false));
+        self.lose_pointer();
+        self.settle();
+    }
+
     /// Current allocation-reuse counters for this mounted document.
     #[must_use]
     pub fn draw_pool_stats(&self) -> PoolStats {
@@ -157,13 +164,28 @@ where
     /// Advances the clock before ticking the app, so what this frame draws reflects the time this
     /// frame stands at rather than the previous one.
     pub fn frame(&mut self, elapsed: Duration) {
+        self.frame_with_input(elapsed, []);
+    }
+
+    /// Processes a batch at the end of the frame interval.
+    /// Motion precedes a hold at the same timestamp. Earlier deadlines fire first.
+    pub fn frame_with_input<'event, I>(&mut self, elapsed: Duration, inputs: I)
+    where
+        I: IntoIterator<Item = Input<'event>>,
+    {
         self.clock = self.clock.advance(elapsed);
         self.app.tick();
         self.refresh();
-        if let Err(error) = self
-            .root
-            .handle_window_event(WindowEvent::AnimFrame(elapsed))
-        {
+        if let Err(error) = self.root.scroll_frame(elapsed, false) {
+            tracing::error!(%error, "scroll frame");
+        }
+        for input in inputs {
+            self.input(input);
+        }
+        if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
+            self.root
+                .forward_window_event(WindowEvent::AnimFrame(elapsed))
+        }) {
             tracing::error!(%error, "masonry frame");
         }
         self.settle();
@@ -173,6 +195,10 @@ where
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
         let handled = match input {
+            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
+                self.pointers.locate(pointer, self.scale);
+                Handled::Yes
+            }
             Input::Pointer(pointer) => self
                 .pointers
                 .event(pointer, self.scale)
@@ -187,6 +213,15 @@ where
         };
         self.settle();
         handled
+    }
+
+    /// Ends the gesture under way, because its pointer can lift where the
+    /// document cannot see.
+    fn lose_pointer(&mut self) {
+        let lost = PointerInput::cancel_every();
+        if let Some(event) = self.pointers.event(lost, self.scale) {
+            self.pointer_input(event);
+        }
     }
 
     /// Lights the drop zone under an OS file drag and hands the event to the application.
@@ -278,29 +313,18 @@ where
         self.render().map(Into::into)
     }
 
+    fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
+        self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
+            tracing::error!(%error, "scroll pointer");
+            true
+        })
+    }
+
     /// Takes what the document asked its window to do since the last call. A
     /// document that draws its own title bar asks to be dragged, minimised,
     /// maximised, or closed this way. A host with no window can ignore it.
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
-    }
-}
-
-impl<Application: App> Ui<'_, Application> {
-    /// Tells the document that its window lost the focus.
-    pub fn blur(&mut self) {
-        self.text(TextEvent::WindowFocusChange(false));
-        self.lose_pointer();
-        self.settle();
-    }
-
-    /// Ends the gesture under way, because its pointer can lift where the
-    /// document cannot see.
-    fn lose_pointer(&mut self) {
-        let lost = PointerInput::cancel_every();
-        if let Some(event) = self.pointers.event(lost, self.scale) {
-            self.pointer_input(event);
-        }
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
@@ -324,6 +348,8 @@ impl<Application: App> Ui<'_, Application> {
             pub fn take_platform_signals(&mut self) -> Vec<RenderRootSignal>;
             /// Reports whether the next retained frame would change the picture.
             pub fn needs_frame(&self) -> bool;
+            /// Returns an aligned viewport's current position in logical points.
+            pub fn scroll_position(&self, path: &str) -> Option<ScrollPosition>;
             /// Takes the cursor the document last asked its window to show.
             ///
             /// A host that owns a window applies it; a host without one can
@@ -363,38 +389,6 @@ where
         self.root.ink_of(self.visible_widget_id(path)?)
     }
 
-    /// Resolves one control's document path to the rect its layout gave it, in
-    /// the same logical units [`Self::input`] takes a point in.
-    ///
-    /// A harness names a control by its path and acts at the rect this returns.
-    /// It does not compute a pixel by hand. A scenario clicks the control, and a
-    /// capture photographs it. A control a hidden block stashed takes an empty
-    /// box.
-    pub fn rect_of(&self, path: &str) -> Option<Rect> {
-        let id = self.visible_widget_id(path)?;
-        let widget = self.root.root().get_widget(id)?;
-        let bounds = widget
-            .ctx()
-            .window_transform()
-            .transform_rect_bbox(widget.ctx().size().to_rect());
-        let corner = Rect {
-            x: bounds.x0.as_(),
-            y: bounds.y0.as_(),
-            w: 0.0,
-            h: 0.0,
-        };
-        if widget.ctx().is_stashed() {
-            return Some(corner);
-        }
-        Some(Rect {
-            w: (bounds.x1 - bounds.x0).as_(),
-            h: (bounds.y1 - bounds.y0).as_(),
-            ..corner
-        })
-    }
-}
-
-impl<Application: App> Ui<'_, Application> {
     /// The solved geometry of the mounted document: the viewport this host was
     /// given, and the split and module rectangles its layout stands in.
     ///
@@ -437,6 +431,36 @@ impl<Application: App> Ui<'_, Application> {
         LayoutGeometry::new(viewport, areas)
     }
 
+    /// Resolves one control's document path to the rect its layout gave it, in
+    /// the same logical units [`Self::input`] takes a point in.
+    ///
+    /// A harness names a control by its path and acts at the rect this returns.
+    /// It does not compute a pixel by hand. A scenario clicks the control, and a
+    /// capture photographs it. A control a hidden block stashed takes an empty
+    /// box.
+    pub fn rect_of(&self, path: &str) -> Option<Rect> {
+        let id = self.visible_widget_id(path)?;
+        let widget = self.root.root().get_widget(id)?;
+        let bounds = widget
+            .ctx()
+            .window_transform()
+            .transform_rect_bbox(widget.ctx().size().to_rect());
+        let corner = Rect {
+            x: bounds.x0.as_(),
+            y: bounds.y0.as_(),
+            w: 0.0,
+            h: 0.0,
+        };
+        if widget.ctx().is_stashed() {
+            return Some(corner);
+        }
+        Some(Rect {
+            w: (bounds.x1 - bounds.x0).as_(),
+            h: (bounds.y1 - bounds.y0).as_(),
+            ..corner
+        })
+    }
+
     fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
         self.state
             .widget_ids(path)
@@ -456,7 +480,33 @@ impl<Application> Ui<'_, Application>
 where
     Application: App,
 {
+    fn apply_actions(&mut self) -> bool {
+        let actions = self.root.take_actions();
+        let acted = !actions.is_empty();
+        for published in actions {
+            let Self {
+                app, screens, view, ..
+            } = self;
+            let Some(event) =
+                app.reads(|reads| screens.shown().views().settle(published, reads, view))
+            else {
+                continue;
+            };
+            if let UiEvent::Window(command) = event {
+                if command.takes_pointer() {
+                    self.scroll_pointer(PointerInput::cancel_every());
+                    self.lose_pointer();
+                }
+                self.commands.push(command);
+            }
+            self.app.update(event);
+        }
+        acted
+    }
+
     fn mount_shown(&mut self) -> Result<(), RunError> {
+        self.scroll_pointer(PointerInput::cancel_every());
+        self.apply_actions();
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
         let held = self.root.modifiers();
@@ -540,34 +590,12 @@ where
     /// than drawing it. A turn can happen with nothing published, so every call
     /// looks for one, not only the call after an action.
     fn settle(&mut self) {
-        self.settle_actions();
-        self.app.turned(&self.view);
-    }
-
-    fn settle_actions(&mut self) {
-        let actions = self.root.take_actions();
-        let acted = !actions.is_empty();
-        for published in actions {
-            let Self {
-                app, screens, view, ..
-            } = self;
-            let Some(event) =
-                app.reads(|reads| screens.shown().views().settle(published, reads, view))
-            else {
-                continue;
-            };
-            if let UiEvent::Window(command) = event {
-                if command.takes_pointer() {
-                    self.lose_pointer();
-                }
-                self.commands.push(command);
+        let acted = self.apply_actions();
+        if self.app.document() != self.built_from.0 || self.app.skin().id() != self.built_from.1 {
+            if let Err(error) = self.remount() {
+                tracing::error!(%error, "document did not follow its application");
             }
-            self.app.update(event);
-        }
-        if self.app.document() == self.built_from.0 && self.app.skin().id() == self.built_from.1 {
-            if !acted {
-                return;
-            }
+        } else if acted {
             match self.turn() {
                 Ok(false) => {
                     self.refresh();
@@ -577,11 +605,8 @@ where
                     tracing::error!(%error, "page did not follow the state that turns it");
                 }
             }
-            return;
         }
-        if let Err(error) = self.remount() {
-            tracing::error!(%error, "document did not follow its application");
-        }
+        self.app.turned(&self.view);
     }
 
     /// Stands the screen's own state at one page, and shows that page.

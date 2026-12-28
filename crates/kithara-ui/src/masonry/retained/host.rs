@@ -40,7 +40,7 @@ use crate::{
     mount,
     mount::label::text::host::Text,
     render::{
-        ControlAction, CustomSkin, InputOwner, Published, ReadValue, Skin,
+        ControlAction, CustomSkin, InputOwner, Published, ReadValue, Reads, Skin,
         document::{
             About, Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
@@ -76,6 +76,14 @@ pub struct MasonryState {
 }
 
 impl MasonryState {
+    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
+        self.hinted.borrow().clone()
+    }
+
+    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
+        self.placed.borrow().clone()
+    }
+
     fn popover(&self, path: &str, open: bool, kind: SurfaceKind) -> Rc<PopoverState> {
         let mut popovers = self.popovers.borrow_mut();
         let state = Rc::clone(
@@ -91,10 +99,6 @@ impl MasonryState {
         self.hinted.borrow_mut().push(id);
     }
 
-    pub(crate) fn hinted(&self) -> Vec<WidgetId> {
-        self.hinted.borrow().clone()
-    }
-
     pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
         self.paths
             .borrow_mut()
@@ -105,10 +109,6 @@ impl MasonryState {
 
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
         self.placed.borrow_mut().push((kind, id));
-    }
-
-    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
-        self.placed.borrow().clone()
     }
 
     /// The window one scroll of the document looks through.
@@ -826,17 +826,23 @@ where
         let declared = size.map_or_else(|| child.declared(), declared);
         let path = self.ctx.ui.resolve(id);
         let view = self.state.window(path);
+        let snap = self.ctx.scroll(path);
+        view.borrow_mut().bind(path, snap);
         let bar = Bar::new(self.skin.at(path));
         let mut output = MasonryNode::document(
-            NodeLayout::Scroll(Viewport::new(bar, view)),
+            NodeLayout::Scroll(Viewport::new(bar, Rc::clone(&view))),
             declared,
             vec![child],
             false,
             None,
             None,
         );
-        output.hide_overflow(bar.rail());
-        if bar.rack() {
+        output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
+        if snap.is_some() {
+            output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
+            self.state.tag_path(path, output.widget_id());
+        }
+        if snap.is_some() || bar.rack() {
             output.hold_keys();
         }
         output

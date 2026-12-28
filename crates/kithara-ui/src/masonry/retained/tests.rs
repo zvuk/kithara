@@ -44,14 +44,16 @@ use crate::{
         vis::VisFrame,
     },
     ids::{EndpointId, SourceUri},
-    interact::{Hit, Input, Key as NeutralKey, Outcome, PointerOwnership, PointerPhase, Scroll},
+    interact::{
+        Hit, Input, Key as NeutralKey, Outcome, PointerOwnership, PointerPhase, Scroll, ScrollAxis,
+    },
     masonry::vis::VisDeclaration,
     module::IconName,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
-        ScalarRange, Skin, StereoLevels, TableCell, TableRow, TreeRow, UiEvent, WaveBands,
-        WaveBucket, WaveformView, WindowCommand, WindowEdge,
+        ScalarRange, ScrollSnap, Skin, SnapMode, StereoLevels, TableCell, TableRow, TreeRow,
+        UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand, WindowEdge,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
     },
@@ -5261,4 +5263,49 @@ fn a_leaf_engine_has_no_active_descendant_of_its_own() {
     for (id, node) in nodes {
         assert_ne!(node.active_descendant(), Some(id));
     }
+}
+
+struct SnapReads(ScrollSnap);
+
+impl Reads for SnapReads {
+    fn get(&self, _: &str) -> Option<ReadValue<'_>> {
+        None
+    }
+
+    fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
+        Some(&self.0)
+    }
+}
+
+#[kithara::test]
+fn scroll_pan_is_cancelled_on_window_focus_loss() {
+    let ui = fixture_ui(
+        "scroll-focus",
+        r#"Scroll(id: "strip", size: (w: Fill, h: Fill),
+        child: Spacer(id: "rows", size: (w: Fill, h: Fixed(400.0))))"#,
+        &fixture_registry(),
+    );
+    let reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Vertical)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .build(),
+    );
+    let mut root = fixture_root(&ui, &reads, (200, 120));
+    root.redraw().expect("initial layout");
+    root.handle_pointer_event(pointer_down(80.0, 90.0))
+        .expect("press");
+    root.handle_pointer_event(pointer_move(80.0, 30.0))
+        .expect("pan");
+    assert_eq!(
+        root.scroll_position("demo/strip").map(|p| p.offset),
+        Some(60.0)
+    );
+    root.handle_text_event(TextEvent::WindowFocusChange(false))
+        .expect("blur");
+    assert_eq!(
+        root.scroll_position("demo/strip").map(|p| p.offset),
+        Some(0.0)
+    );
 }

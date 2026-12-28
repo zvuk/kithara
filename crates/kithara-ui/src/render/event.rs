@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
+use super::{ScrollPhase, ScrollPosition};
 use crate::{draw::Pt, validate::Gesture};
 
 /// Action emitted by an interactive control.
@@ -135,6 +136,12 @@ pub enum OsFileEvent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum UiEvent {
+    /// A keyed viewport moved or settled.
+    Scroll {
+        path: String,
+        phase: ScrollPhase,
+        position: ScrollPosition,
+    },
     /// A write the document declares: the scoped endpoint key and its value.
     Write {
         key: String,
