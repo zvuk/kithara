@@ -78,6 +78,7 @@ fn range_bounds(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response {
     /// Bytes the stalled head fetch delivers before it goes quiet forever.
     const HEAD_PREFIX: usize = 64;
+    const CHUNK_SIZE: usize = 64;
 
     let bytes = body();
     let Some((start, end)) = range_bounds(&headers).filter(|(start, _)| *start > 0) else {
@@ -101,7 +102,6 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
         Ordering::SeqCst,
     );
     if state.mode == RangeMode::Ignored {
-        const CHUNK_SIZE: usize = 64;
         let chunks: Vec<Result<Bytes, Infallible>> = bytes
             .chunks(CHUNK_SIZE)
             .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
@@ -158,13 +158,22 @@ async fn a_forward_seek_asks_for_a_range_from_its_target(#[case] mode: RangeMode
         .await
         .expect("remote stream");
 
-    let sought = spawn_blocking(move || -> io::Result<[u8; 16]> {
+    let sought = spawn_blocking(move || -> io::Result<Vec<u8>> {
         let mut head = [0u8; 16];
         stream.read_exact(&mut head).expect("head bytes arrive");
         stream.seek(SeekFrom::Start(SEEK_TO))?;
-        let mut at_target = [0u8; 16];
-        stream.read_exact(&mut at_target)?;
-        Ok(at_target)
+        match mode {
+            RangeMode::Honoured => {
+                let mut at_target = vec![0u8; 16];
+                stream.read_exact(&mut at_target)?;
+                Ok(at_target)
+            }
+            RangeMode::Ignored => {
+                let mut byte = [0u8; 1];
+                let n = stream.read(&mut byte)?;
+                Ok(byte[..n].to_vec())
+            }
+        }
     });
 
     let result = timeout(Duration::from_secs(10), sought)
@@ -184,8 +193,8 @@ async fn a_forward_seek_asks_for_a_range_from_its_target(#[case] mode: RangeMode
             let expected = body();
             let target = usize::try_from(SEEK_TO).expect("seek target fits usize");
             assert_eq!(
-                at_target,
-                expected[target..target + 16],
+                at_target.as_slice(),
+                &expected[target..target + 16],
                 "the sought read must return the bytes under the new cursor"
             );
         }

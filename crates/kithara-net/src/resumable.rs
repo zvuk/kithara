@@ -177,10 +177,9 @@ async fn next_chunk(st: &mut State) -> Option<Result<Bytes, NetError>> {
             .expect("invariant: the poll loop installs each response before reading it");
         tokio::select! {
             biased;
-            result = timeout(st.stall, body.next()) => match result {
-                Ok(item) => item,
-                Err(_) => Some(Err(NetError::Timeout)),
-            },
+            result = timeout(st.stall, body.next()) => {
+                result.unwrap_or(Some(Err(NetError::Timeout)))
+            }
             () = st.cancel.cancelled() => Some(Err(NetError::Cancelled)),
         }
     };

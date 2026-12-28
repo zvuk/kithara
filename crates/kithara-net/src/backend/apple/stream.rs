@@ -38,11 +38,11 @@ impl AppleStreamResponse {
 impl From<AppleStreamResponse> for HttpBody {
     fn from(response: AppleStreamResponse) -> Self {
         Box::pin(AppleBodyStream {
-            body_queue: response.body_queue,
             task: response.task,
+            body_queue: response.body_queue,
             cancel: response.cancel,
-            expected_len: content_length(&response.headers),
             cancel_wake: None,
+            expected_len: content_length(&response.headers),
             done: false,
             received: 0,
         })

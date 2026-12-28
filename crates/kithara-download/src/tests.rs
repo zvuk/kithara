@@ -2319,9 +2319,10 @@ async fn open_and_collected_ranges_must_match_their_response_headers(
     let dl = Downloader::new(test_config());
     let handle = dl.register(Arc::new(MockPeer::new()), None);
     let url = server.url("/file");
-    let request = || FetchCmd::get(url.clone()).range(range.clone()).build();
-    let collected = handle.execute(request()).await;
-    let opened = handle.open(request()).await;
+    let collected = handle
+        .execute(FetchCmd::get(url.clone()).range(range.clone()).build())
+        .await;
+    let opened = handle.open(FetchCmd::get(url).range(range).build()).await;
     let Some(expected) = expected else {
         assert!(matches!(collected, Err(FetchError::Decode(_))));
         assert!(matches!(opened, Err(FetchError::Decode(_))));

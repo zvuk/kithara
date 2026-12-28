@@ -100,13 +100,15 @@ async fn range_server(script: Vec<(&'static str, Reply)>) -> (TestHttpServer, Ar
                 .find(|(key, _)| *key == range || (*key == "*" && !range.is_empty()))
                 .map(|(_, reply)| reply.clone());
             async move {
-                match reply {
-                    Some(reply) => reply.response(),
-                    None => Response::builder()
-                        .status(StatusCode::BAD_REQUEST)
-                        .body(Body::empty())
-                        .expect("unexpected range"),
-                }
+                reply.map_or_else(
+                    || {
+                        Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .body(Body::empty())
+                            .expect("unexpected range")
+                    },
+                    Reply::response,
+                )
             }
         }),
     );
@@ -128,7 +130,7 @@ async fn read_body(mut body: ByteStream) -> (Vec<u8>, Option<NetError>) {
     (bytes, None)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Outcome {
     Complete(&'static [u8]),
     Refused(&'static [u8]),

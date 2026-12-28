@@ -127,9 +127,7 @@ impl ResponseRange {
     }
 
     pub(crate) fn expected_len(&self) -> Option<u64> {
-        match self.span {
-            Some(span) => Some(span),
-            None => self.total.map(|total| total - self.resume.start),
-        }
+        self.span
+            .or_else(|| self.total.map(|total| total - self.resume.start))
     }
 }
