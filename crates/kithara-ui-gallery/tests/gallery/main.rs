@@ -27,7 +27,7 @@ mod tests {
         draw::Pt,
         expand::{Binding, BindingKind, ControlSpec, ExpandedNode},
         lottie::builtin_artwork,
-        module::{ChromeStyle, IconName, Motion, Pose},
+        module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, WaveStyle},
         registry::SECONDS,
         render::{ControlAction, Ctx, ReadValue, Reads},
         source::SourceResolver,
@@ -150,27 +150,41 @@ mod tests {
     }
 
     #[kithara::test(timeout(Long))]
-    fn module_demos_supply_their_chrome_content() {
-        let reads = DemoReads::default();
+    fn every_module_demo_compiles_with_full_chrome() {
         for module in sections::modules().iter().copied() {
             let ui = module_page(module);
-            let demo = mixer_strip_layout::find_module(&ui.root, &ui, sections::MODULES)
-                .expect("module demo");
-            if let CompiledNode::Module {
+            let CompiledNode::Split { children, .. } = &ui.root else {
+                panic!("expected gallery split");
+            };
+            let CompiledNode::Split {
+                children: gallery_children,
+                ..
+            } = &children[1].node
+            else {
+                panic!("expected gallery content");
+            };
+            let CompiledNode::Split {
+                children: module_children,
+                ..
+            } = &gallery_children[1].node
+            else {
+                panic!("expected module demo stack");
+            };
+            let CompiledNode::Module {
                 title,
                 chip,
-                chrome: ChromeStyle::Full,
+                chrome,
                 footer,
                 ..
-            } = demo
-            {
-                assert!(title.is_some() && chip.is_some(), "{module}");
-                let binding = footer.as_ref().expect("full chrome footer");
-                assert!(matches!(
-                    reads.get(ui.resolve(binding.key)),
-                    Some(ReadValue::Text(_))
-                ));
-            }
+            } = &module_children[1].node
+            else {
+                panic!("expected module demo");
+            };
+
+            assert_eq!(*chrome, ChromeStyle::Full, "{module}");
+            assert!(title.is_some(), "{module}");
+            assert!(chip.is_some(), "{module}");
+            assert!(footer.is_some(), "{module}");
         }
     }
 
@@ -204,6 +218,251 @@ mod tests {
         assert!(
             absent.is_empty(),
             "no gallery page names {absent:?}, so nothing compares them across the two hosts"
+        );
+    }
+
+    #[kithara::test(timeout(Long))]
+    #[case::meters(
+        "atoms",
+        "meters",
+        |path| path.contains("/meters/"),
+        &[
+            ("atoms/meters/stereo", "stereo-meter"),
+            ("atoms/meters/recorder", "stereo-meter"),
+            ("atoms/meters/vertical-120", "vertical-vu"),
+            ("atoms/meters/vertical-64", "vertical-vu"),
+        ],
+    )]
+    #[case::knobs(
+        "atoms",
+        "knobs",
+        |path| path.contains("/knobs/"),
+        &[
+            ("atoms/knobs/disabled-26", "knob"),
+            ("atoms/knobs/size-26", "knob"),
+            ("atoms/knobs/size-28", "knob"),
+            ("atoms/knobs/size-34", "knob"),
+            ("atoms/knobs/size-38", "knob"),
+            ("atoms/knobs/start-26", "knob"),
+        ],
+    )]
+    #[case::toggles(
+        "atoms",
+        "toggles",
+        |path| path.contains("/toggles/"),
+        &[
+            ("atoms/toggles/checkbox-off", "activation"),
+            ("atoms/toggles/checkbox-on", "activation"),
+            ("atoms/toggles/toggle-off", "activation"),
+            ("atoms/toggles/toggle-on", "activation"),
+        ],
+    )]
+    #[case::chips(
+        "atoms",
+        "chips",
+        |path| path.contains("/chips/"),
+        &[
+            ("atoms/chips/active", "activation"),
+            ("atoms/chips/inactive", "activation"),
+        ],
+    )]
+    #[case::buttons(
+        "buttons",
+        "buttons",
+        |path| path.starts_with("buttons/"),
+        &[
+            ("buttons/cue", "activation"),
+            ("buttons/default", "activation"),
+            ("buttons/micro", "activation"),
+            ("buttons/play", "activation"),
+            ("buttons/primary", "activation"),
+            ("buttons/sync", "activation"),
+        ],
+    )]
+    #[case::faders(
+        "faders",
+        "faders",
+        |path| path.starts_with("faders/"),
+        &[
+            ("faders/default", "fader"),
+            ("faders/vertical", "vertical-vu"),
+            ("faders/volume", "fader"),
+        ],
+    )]
+    #[case::tree(
+        "tree",
+        "tree",
+        |path| path.starts_with("tree/"),
+        &[
+            ("tree/browser", "scroll"),
+            ("tree/browser/search", "text-input"),
+        ],
+    )]
+    #[case::search(
+        "search",
+        "search",
+        |path| path.starts_with("search/"),
+        &[("search/query", "text-input")],
+    )]
+    #[case::library(
+        "library2",
+        "library",
+        |path| path.starts_with("library2/"),
+        &[
+            ("library2/browser", "scroll"),
+            ("library2/browser/search", "text-input"),
+            ("library2/context", "picker"),
+            ("library2/table", "track-list"),
+        ],
+    )]
+    #[case::table(
+        "table",
+        "track-list",
+        |path| path.starts_with("table/"),
+        &[
+            ("table/column-artist", "activation"),
+            ("table/column-bpm", "activation"),
+            ("table/column-deck", "activation"),
+            ("table/column-energy", "activation"),
+            ("table/column-index", "activation"),
+            ("table/column-key", "activation"),
+            ("table/column-preset", "segmented"),
+            ("table/column-time", "activation"),
+            ("table/column-title", "activation"),
+            ("table/column-transition", "activation"),
+            ("table/reset-columns", "activation"),
+            ("table/table", "track-list"),
+        ],
+    )]
+    #[case::module_tabs(
+        "modules",
+        "module tabs",
+        |path| path.starts_with("modules-tabs/"),
+        &[
+            ("modules-tabs/deck", "activation"),
+            ("modules-tabs/deck-micro", "activation"),
+            ("modules-tabs/global-bar", "activation"),
+            ("modules-tabs/layout", "activation"),
+            ("modules-tabs/telemetry", "activation"),
+        ],
+    )]
+    #[case::nav(
+        "atoms",
+        "nav",
+        |path| path.starts_with("gallery/"),
+        &[
+            ("gallery/assets/item", "activation"),
+            ("gallery/atoms/item", "activation"),
+            ("gallery/buttons/item", "activation"),
+            ("gallery/cells/item", "activation"),
+            ("gallery/chrome/item", "activation"),
+            ("gallery/clock/item", "activation"),
+            ("gallery/custom/item", "activation"),
+            ("gallery/faders/item", "activation"),
+            ("gallery/fill/item", "activation"),
+            ("gallery/library2/item", "activation"),
+            ("gallery/lottie/item", "activation"),
+            ("gallery/menu/item", "activation"),
+            ("gallery/micro/item", "activation"),
+            ("gallery/mixer/item", "activation"),
+            ("gallery/modal/item", "activation"),
+            ("gallery/modules/item", "activation"),
+            ("gallery/motion/item", "activation"),
+            ("gallery/objects/item", "activation"),
+            ("gallery/pivot/item", "activation"),
+            ("gallery/scene/item", "activation"),
+            ("gallery/search/item", "activation"),
+            ("gallery/settings/item", "activation"),
+            ("gallery/shader/item", "activation"),
+            ("gallery/sprites/item", "activation"),
+            ("gallery/sizes/item", "activation"),
+            ("gallery/skins/item", "activation"),
+            ("gallery/stress/item", "activation"),
+            ("gallery/titlebars/item", "activation"),
+            ("gallery/tokens/item", "activation"),
+            ("gallery/table/item", "activation"),
+            ("gallery/table-long/item", "activation"),
+            ("gallery/tree/item", "activation"),
+            ("gallery/typography/item", "activation"),
+            ("gallery/vis/item", "activation"),
+        ],
+    )]
+    fn hosted_page_claims(
+        #[case] tab: Page,
+        #[case] section: &str,
+        #[case] belongs: fn(&str) -> bool,
+        #[case] expected: &[(&str, &str)],
+    ) {
+        assert_hosted_page_claims(tab, section, belongs, expected);
+    }
+
+    fn engine_descriptor_kinds(spec: &ControlSpec) -> &'static [&'static str] {
+        match spec {
+            ControlSpec::Button {
+                icon: Some(IconName::PlayReverse),
+                style,
+                ..
+            } if *style != ButtonStyle::MicroPrimary => &[],
+            ControlSpec::NavItem {
+                icon: IconName::PlayReverse,
+                ..
+            } => &[],
+            ControlSpec::Button { .. }
+            | ControlSpec::NavItem { .. }
+            | ControlSpec::TabLarge { .. }
+            | ControlSpec::Toggle
+            | ControlSpec::Checkbox
+            | ControlSpec::Chip { .. } => &["activation"],
+            ControlSpec::ContextBar { .. } => &["picker"],
+            ControlSpec::Crossfader { .. } => &["crossfader"],
+            ControlSpec::Fader { .. } => &["fader"],
+            ControlSpec::Knob { .. } => &["knob"],
+            ControlSpec::Segmented { .. } => &["segmented"],
+            ControlSpec::Table { .. } => &["track-list"],
+            ControlSpec::VuStereo { .. } => &["stereo-meter"],
+            ControlSpec::VuVertical { .. } => &["vertical-vu"],
+            ControlSpec::Tree { .. } => &["scroll", "text-input"],
+            ControlSpec::Search => &["text-input"],
+            ControlSpec::Wave {
+                style: WaveStyle::Hero,
+                ..
+            } => &["hero-wave"],
+            ControlSpec::Wave { .. } => &["wave"],
+            _ => &[],
+        }
+    }
+
+    fn assert_hosted_page_claims(
+        tab: Page,
+        section: &str,
+        belongs: impl Fn(&str) -> bool,
+        expected: &[(&str, &str)],
+    ) {
+        let ui = page(tab);
+        let mut claims = Vec::new();
+        each_control(&ui, &mut |path, spec, _| {
+            if belongs(path) {
+                for kind in engine_descriptor_kinds(spec) {
+                    let path = if matches!(spec, ControlSpec::Tree { .. }) && *kind == "text-input"
+                    {
+                        format!("{path}/search")
+                    } else {
+                        path.to_owned()
+                    };
+                    claims.push((path, *kind));
+                }
+            }
+        });
+        claims.sort_unstable();
+        let mut expected = expected
+            .iter()
+            .map(|(path, kind)| ((*path).to_owned(), *kind))
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        assert_eq!(
+            claims, expected,
+            "the hosted {section} page's engine claims changed; unported controls, passive \
+             controls, and containers are intentionally absent"
         );
     }
 
@@ -423,6 +682,41 @@ mod tests {
             turned, declared,
             "the modules page offers every demo the screen declares, once each"
         );
+    }
+
+    #[kithara::test]
+    fn menu_tab_carries_the_app_menu_and_one_popover_per_track() {
+        let ui = page("menu");
+        let mut found = MenuTab::default();
+        collect_menu_tab(&ui.root, &ui, &mut found);
+
+        assert_eq!(
+            found.popovers,
+            [
+                ("app-menu/menu/pop", "app-menu/menu"),
+                ("ctx/track-1/menu", "ctx/1"),
+                ("ctx/track-2/menu", "ctx/2"),
+                ("ctx/track-3/menu", "ctx/3"),
+                ("ctx/track-4/menu", "ctx/4"),
+            ]
+        );
+
+        let track_one: Vec<_> = found
+            .pressables
+            .iter()
+            .copied()
+            .filter(|path| path.starts_with("ctx/track-1"))
+            .collect();
+        assert_eq!(
+            track_one,
+            [
+                "ctx/track-1/row",
+                "ctx/track-1/deck-a",
+                "ctx/track-1/deck-b",
+                "ctx/track-1/queue",
+            ]
+        );
+        assert!(found.pressables.contains(&"app-menu/menu/burger"));
     }
 
     struct Travel<'a> {
@@ -1095,6 +1389,32 @@ mod tests {
     }
 
     #[kithara::test]
+    fn tree_query_binding_reaches_the_compiled_control() {
+        let ui = page("tree");
+        let mut queries = Vec::new();
+        collect_tree_queries(&ui.root, &ui, &mut queries);
+
+        assert_eq!(queries, ["library.query"]);
+    }
+
+    #[kithara::test]
+    fn context_scope_binding_reaches_the_compiled_control() {
+        let ui = page("library2");
+        let mut contexts = Vec::new();
+        collect_context_scopes(&ui.root, &ui, &mut contexts);
+
+        assert_eq!(
+            contexts,
+            [(
+                "library2/context",
+                "library.scope",
+                "library.select_scope",
+                2
+            )]
+        );
+    }
+
+    #[kithara::test]
     fn the_demo_answers_tree_queries_and_context_scopes() {
         let reads = DemoReads::default();
         for tab in ["tree", "library2"] {
@@ -1155,6 +1475,64 @@ mod tests {
                 ..
             } => paths.push(ui.resolve(*path).to_owned()),
             _ => {}
+        }
+    }
+
+    #[derive(Default)]
+    struct MenuTab<'a> {
+        popovers: Vec<(&'a str, &'a str)>,
+        pressables: Vec<&'a str>,
+    }
+
+    fn collect_menu_tab<'a>(node: &'a CompiledNode, ui: &'a CompiledUi, found: &mut MenuTab<'a>) {
+        match node {
+            CompiledNode::Split { children, .. } => {
+                for cell in children {
+                    let child = &cell.node;
+                    collect_menu_tab(child, ui, found);
+                }
+            }
+            CompiledNode::Optional { child, .. } => collect_menu_tab(child, ui, found),
+            CompiledNode::Module { root, .. } => collect_menu_tab_module(root, ui, found),
+            node => panic!("the menu walker does not know {node:?}"),
+        }
+    }
+
+    fn collect_menu_tab_module<'a>(
+        node: &'a ExpandedNode,
+        ui: &'a CompiledUi,
+        found: &mut MenuTab<'a>,
+    ) {
+        match node {
+            ExpandedNode::Row { children, .. }
+            | ExpandedNode::Column { children, .. }
+            | ExpandedNode::Slot { children, .. } => {
+                for child in children {
+                    collect_menu_tab_module(child, ui, found);
+                }
+            }
+            ExpandedNode::Optional { child, .. } | ExpandedNode::Scroll { child, .. } => {
+                collect_menu_tab_module(child, ui, found);
+            }
+            ExpandedNode::Popover {
+                path,
+                open,
+                anchor,
+                content,
+                ..
+            } => {
+                found
+                    .popovers
+                    .push((ui.resolve(*path), ui.resolve(open.key)));
+                collect_menu_tab_module(anchor, ui, found);
+                collect_menu_tab_module(content, ui, found);
+            }
+            ExpandedNode::Pressable { path, child, .. } => {
+                found.pressables.push(ui.resolve(*path));
+                collect_menu_tab_module(child, ui, found);
+            }
+            ExpandedNode::Control { .. } => {}
+            node => panic!("the menu walker does not know {node:?}"),
         }
     }
 
@@ -1250,6 +1628,114 @@ mod tests {
         .then(|| ui.resolve(binding.key))
     }
 
+    fn collect_tree_queries<'a>(
+        node: &'a CompiledNode,
+        ui: &'a CompiledUi,
+        queries: &mut Vec<&'a str>,
+    ) {
+        match node {
+            CompiledNode::Split { children, .. } => {
+                for cell in children {
+                    let child = &cell.node;
+                    collect_tree_queries(child, ui, queries);
+                }
+            }
+            CompiledNode::Module { root, .. } => collect_expanded_tree_queries(root, ui, queries),
+            _ => {}
+        }
+    }
+
+    fn collect_expanded_tree_queries<'a>(
+        node: &'a ExpandedNode,
+        ui: &'a CompiledUi,
+        queries: &mut Vec<&'a str>,
+    ) {
+        match node {
+            ExpandedNode::Row { children, .. }
+            | ExpandedNode::Column { children, .. }
+            | ExpandedNode::Slot { children, .. } => {
+                for child in children {
+                    collect_expanded_tree_queries(child, ui, queries);
+                }
+            }
+            ExpandedNode::Control {
+                spec:
+                    ControlSpec::Tree {
+                        query:
+                            Some(Binding {
+                                kind: BindingKind::Model,
+                                id,
+                                ..
+                            }),
+                        ..
+                    },
+                ..
+            } => queries.push(ui.resolve(*id)),
+            _ => {}
+        }
+    }
+
+    fn collect_context_scopes<'a>(
+        node: &'a CompiledNode,
+        ui: &'a CompiledUi,
+        contexts: &mut Vec<(&'a str, &'a str, &'a str, usize)>,
+    ) {
+        match node {
+            CompiledNode::Split { children, .. } => {
+                for cell in children {
+                    let child = &cell.node;
+                    collect_context_scopes(child, ui, contexts);
+                }
+            }
+            CompiledNode::Module { root, .. } => {
+                collect_expanded_context_scopes(root, ui, contexts);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_expanded_context_scopes<'a>(
+        node: &'a ExpandedNode,
+        ui: &'a CompiledUi,
+        contexts: &mut Vec<(&'a str, &'a str, &'a str, usize)>,
+    ) {
+        match node {
+            ExpandedNode::Row { children, .. }
+            | ExpandedNode::Column { children, .. }
+            | ExpandedNode::Slot { children, .. } => {
+                for child in children {
+                    collect_expanded_context_scopes(child, ui, contexts);
+                }
+            }
+            ExpandedNode::Control {
+                path,
+                spec:
+                    ControlSpec::ContextBar {
+                        scope_items,
+                        scope:
+                            Some(Binding {
+                                kind: BindingKind::Model,
+                                id: scope,
+                                ..
+                            }),
+                    },
+                write:
+                    Some(Binding {
+                        kind: BindingKind::Command,
+                        id: write,
+                        ..
+                    }),
+                ..
+            } => contexts.push((
+                ui.resolve(*path),
+                ui.resolve(*scope),
+                ui.resolve(*write),
+                scope_items.len(),
+            )),
+            _ => {}
+        }
+    }
+
     #[kithara::test]
     fn a_window_capture_walks_every_page() {
         assert_eq!(
@@ -1296,7 +1782,7 @@ mod tests {
 
         use super::*;
 
-        pub(super) fn find_module<'a>(
+        fn find_module<'a>(
             node: &'a CompiledNode,
             ui: &'a CompiledUi,
             target: &str,
