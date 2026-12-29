@@ -264,6 +264,7 @@ pub(crate) enum SessionStream<T = DeviceBackend> {
 }
 
 pub(crate) struct DeckNode {
+    pub(crate) sampler: Option<crate::sampler::SamplerLink>,
     pub(crate) id: DeckId,
     pub(crate) node: NodeID,
     pub(crate) bus: Option<EventBus>,
@@ -303,6 +304,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) iteration_clock: Option<crate::PassClock>,
     pub(crate) delivery_delay: Option<Duration>,
     pub(crate) deck_nodes: Vec<DeckNode>,
+    pub(crate) sampler_interruption: Option<crate::InterruptionKind>,
     pub(crate) retired_decks: Vec<RetiredDeck>,
     pub(crate) channel_config: ScopedConfig,
     pub(crate) root: HostRoot,
@@ -412,6 +414,7 @@ impl<T, S> SessionState<T, S> {
             iteration_clock: None,
             delivery_delay: None,
             deck_nodes: Vec::new(),
+            sampler_interruption: None,
             retired_decks: Vec::new(),
         };
         state.publish_root();
@@ -534,6 +537,12 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn has_live_sampler(&self) -> bool {
+        self.deck_nodes
+            .iter()
+            .any(|deck| deck.sampler.as_ref().is_some_and(|link| !link.retired()))
+    }
+
     pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
         let previous_route = self.active_route_description();
         self.pending_route_change = Some(PendingRouteChange {
@@ -569,7 +578,18 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn publish_samplers(&self) {
+        let links = self
+            .deck_nodes
+            .iter()
+            .filter_map(|deck| deck.sampler.as_ref());
+        for link in links {
+            link.publish(self);
+        }
+    }
+
     pub(crate) fn publish_root(&self) {
+        self.publish_samplers();
         self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
             &self.root,

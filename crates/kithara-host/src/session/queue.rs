@@ -210,6 +210,9 @@ impl<T, S> SessionState<T, S> {
             })?;
         self.timeline
             .accept(caller, batch, change, asap, epoch, &placement);
+        if matches!(change, HostSettingsChange::Tempo(_)) {
+            self.publish_samplers();
+        }
         Ok(Some(batch))
     }
 }
@@ -311,7 +314,10 @@ pub(crate) fn settle_receipt<T, S>(
             );
             return;
         }
-        Outcome::Rejected(rejection) => *rejection,
+        Outcome::Rejected(rejection) => {
+            state.publish_samplers();
+            *rejection
+        }
     };
     let moves = matches!(
         rejection,

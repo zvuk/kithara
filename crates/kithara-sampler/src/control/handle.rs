@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroU64};
 
 use kithara_command::{Batch, Outcome, Receipt, SendError, Sender, Seq, When};
 use kithara_platform::sync::Arc;
@@ -12,13 +12,15 @@ use crate::{
 /// Off-thread producer and retirement owner.
 #[non_exhaustive]
 pub struct SamplerControl {
+    capacity: usize,
     horizon: FrameCount,
     retired: RetirementRx,
     sender: Sender<Voices>,
     pending: VecDeque<SamplerReceipt>,
     minted: u64,
     max_batch: usize,
-    registration: Arc<()>,
+    pub(crate) registration: Arc<()>,
+    scope: Option<NonZeroU64>,
 }
 
 /// Proof of an applied start, valid for one registration and output epoch.
@@ -120,6 +122,7 @@ impl SamplerControl {
         max_batch: usize,
     ) -> Self {
         Self {
+            capacity: sender.available(),
             horizon,
             retired,
             sender,
@@ -127,12 +130,30 @@ impl SamplerControl {
             pending: VecDeque::new(),
             minted: 0,
             registration: Arc::new(()),
+            scope: None,
         }
     }
 
     #[must_use]
     pub fn available(&self) -> usize {
         self.sender.available().saturating_sub(self.pending.len())
+    }
+
+    pub(crate) fn attach(&mut self, scope: NonZeroU64, registration: &Arc<()>) -> bool {
+        if self.minted != 0
+            || self.available() != self.capacity
+            || !Arc::ptr_eq(&self.registration, registration)
+        {
+            return false;
+        }
+        self.scope = Some(scope);
+        true
+    }
+
+    /// Relative to the end of the last applied output block.
+    #[must_use]
+    pub const fn horizon(&self) -> FrameCount {
+        self.horizon
     }
 
     pub fn batch(&mut self) -> BatchBuilder<'_> {
@@ -338,6 +359,38 @@ impl BatchBuilder<'_> {
                 .is_some_and(|old| foreign(&old.registration))
     }
 
+    /// Adds a voice operation without changing the resident bank.
+    ///
+    /// # Errors
+    /// Returns the rejected operation for a bank change or a foreign voice.
+    pub fn push_resident(&mut self, command: Command) -> Result<(), SubmitError> {
+        match command {
+            Command::Bind { .. } | Command::SetSlot { .. } => Err(SubmitError::Bank(vec![command])),
+            #[cfg(feature = "dfd")]
+            Command::AttachTail { .. } => {
+                let mut commands = vec![command];
+                self.control.retired.protect(&mut commands);
+                Err(SubmitError::Bank(commands))
+            }
+            Command::Start(_) => self.push(command),
+            Command::Stop(voice)
+            | Command::Release(voice)
+            | Command::Gain { voice, .. }
+            | Command::Rate { voice, .. }
+            | Command::Scrub { voice, .. }
+            | Command::Loop { voice, .. }
+            | Command::Envelope { voice, .. }
+            | Command::Filter { voice, .. }
+            | Command::Lfo { voice, .. }
+            | Command::Modulate { voice, .. } => {
+                if voice.scope != self.control.scope {
+                    return Err(SubmitError::Foreign(vec![command]));
+                }
+                self.push(command)
+            }
+        }
+    }
+
     /// # Errors
     /// Returns an error if a start cannot mint a handle.
     pub fn push(&mut self, command: Command) -> Result<(), SubmitError> {
@@ -374,7 +427,10 @@ impl BatchBuilder<'_> {
                 .checked_add(1)
                 .ok_or(SubmitError::Exhausted)?;
             self.control.minted = next;
-            start.voice = VoiceId(next);
+            start.voice = VoiceId {
+                scope: self.control.scope,
+                serial: next,
+            };
         }
         start.skipped = false;
         let voice = start.voice;
@@ -432,12 +488,24 @@ impl BatchBuilder<'_> {
 
     /// # Errors
     /// Returns the unsent batch when the inbox is unavailable.
-    pub fn submit_next(mut self) -> Result<Seq, SubmitError> {
+    pub fn submit_next(self) -> Result<Seq, SubmitError> {
+        self.next_on(None)
+    }
+
+    /// Binds an immediate request to the observed session generation.
+    ///
+    /// # Errors
+    /// Returns the unsent batch when the inbox is unavailable.
+    pub fn submit_next_in(self, epoch: SessionEpoch) -> Result<Seq, SubmitError> {
+        self.next_on(Some(epoch))
+    }
+
+    fn next_on(mut self, epoch: Option<SessionEpoch>) -> Result<Seq, SubmitError> {
         self.control.send(
             When::Next,
             Scheduled {
                 commands: std::mem::take(&mut self.commands),
-                epoch: None,
+                epoch,
                 cancel: None,
             },
         )
@@ -448,6 +516,8 @@ impl BatchBuilder<'_> {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SubmitError {
+    #[error("a resident voice batch cannot replace the bank or attach a stream")]
+    Bank(Vec<Command>),
     #[error("frame {at:?} precedes applied output end {end:?}")]
     Late {
         at: SessionFrame,
@@ -460,7 +530,7 @@ pub enum SubmitError {
         limit: SessionFrame,
         commands: Vec<Command>,
     },
-    #[error("start or previous voice belongs to another sampler")]
+    #[error("the start or voice belongs to another sampler")]
     Foreign(Vec<Command>),
     #[error("voice identities exhausted")]
     Exhausted,

@@ -120,6 +120,8 @@ pub trait HostRegistration<S, D: DeckControl, Face: ?Sized>: HostOwner<S> {
 
 /// One operation on the canonical owner, answered after checks and sending.
 pub enum HostCommand<D: ?Sized> {
+    RegisterSampler(Box<crate::SamplerRegistration>),
+    SamplerInterruption(crate::InterruptionKind),
     Register {
         id: DeckId,
         deck: Box<D>,

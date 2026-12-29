@@ -162,6 +162,7 @@ pub(crate) fn accept_published<T, S>(
         Some(request.epoch),
         &prepared.placement,
     );
+    session.publish_samplers();
     session.tempo_admission.adopted = true;
 }
 

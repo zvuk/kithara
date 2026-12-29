@@ -78,6 +78,37 @@ where
 
     /// Closes a deck, letting shared sends drain before idling a running output.
     fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
+        if let Some(link) = self
+            .session
+            .deck_nodes
+            .iter()
+            .find(|deck| deck.id == id)
+            .and_then(|deck| deck.sampler.as_ref())
+        {
+            if link.retired() {
+                return Ok(());
+            }
+            self.session
+                .channel
+                .as_mut()
+                .ok_or(PlayError::Closed)?
+                .close(link.scope())
+                .map_err(|error| PlayError::Internal(error.to_string()))?;
+            link.retire();
+        } else {
+            self.close_player(id)?;
+        }
+        if (self.session.session_send_node_ids.is_empty()
+            || self.session.output_phase != OutputPhase::Running)
+            && self.decks.0.iter().all(|(_, record)| record.releasing)
+            && !self.session.has_live_sampler()
+        {
+            graph::idle(&mut self.session)?;
+        }
+        Ok(())
+    }
+
+    fn close_player(&mut self, id: DeckId) -> Result<(), PlayError> {
         let index = self.decks.index(id)?;
         if self.decks.0[index].1.releasing {
             return Ok(());
@@ -96,12 +127,6 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        if (self.session.session_send_node_ids.is_empty()
-            || self.session.output_phase != OutputPhase::Running)
-            && self.decks.0.iter().all(|(_, record)| record.releasing)
-        {
-            graph::idle(&mut self.session)?;
-        }
         Ok(())
     }
 
@@ -115,7 +140,7 @@ where
         match scope {
             Ok(scope) => Ok(scope),
             Err(error) => {
-                if self.decks.0.is_empty() {
+                if self.session.deck_nodes.is_empty() {
                     graph::idle(&mut self.session)?;
                     graph::drop_idle_context(&mut self.session)?;
                 }
@@ -175,14 +200,31 @@ where
     fn publish_root(&self) {
         self.session
             .root_view
-            .publish_decks(self.decks.0.iter().map(|(id, _)| *id));
+            .publish_decks(self.session.deck_nodes.iter().map(|deck| deck.id));
         self.session.publish_root();
+    }
+
+    fn register_sampler(
+        &mut self,
+        registration: crate::SamplerRegistration,
+    ) -> Result<(), PlayError> {
+        crate::session::state::ensure_ctx(&mut self.session)?;
+        if let Err(error) = graph::install_sampler(&mut self.session, registration) {
+            if self.session.deck_nodes.is_empty() {
+                graph::idle(&mut self.session)?;
+            }
+            return Err(error.into());
+        }
+        self.publish_root();
+        Ok(())
     }
 
     fn register_deck(&mut self, id: DeckId, mut deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
         deck.accept_tempo(self.session.timeline.trajectory());
-        if self.decks.0.iter().any(|(held, _)| *held == id) {
+        if self.session.deck_nodes.iter().any(|deck| deck.id == id)
+            || self.decks.0.iter().any(|(held, _)| *held == id)
+        {
             return Err(SessionError::DeckAttached(id).into());
         }
         let effects = self.prepare_deck_fx()?;
@@ -258,7 +300,7 @@ where
         record.deck.release();
         drop(record);
         self.session.settled.push(HostSettled::Closed { deck: id });
-        if self.decks.0.is_empty()
+        if self.session.deck_nodes.is_empty()
             && let Err(error) = graph::idle(&mut self.session)
         {
             tracing::warn!(%error, "gone session could not idle");
@@ -281,7 +323,7 @@ where
                 .stream_shape
                 .ok_or(SessionError::NoContext)?;
             if let Err(error) = shape.playback_buffers(quantum, prep.response_budget_frames) {
-                if self.decks.0.is_empty() {
+                if self.session.deck_nodes.is_empty() {
                     graph::idle(&mut self.session)?;
                     graph::drop_idle_context(&mut self.session)?;
                 }
@@ -331,6 +373,22 @@ where
 
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError> {
         match command {
+            HostCommand::RegisterSampler(registration) => {
+                self.register_sampler(*registration).map(|()| None)
+            }
+            HostCommand::SamplerInterruption(kind) => {
+                self.session.sampler_interruption = Some(kind);
+                let links = self
+                    .session
+                    .deck_nodes
+                    .iter_mut()
+                    .filter_map(|deck| deck.sampler.as_mut());
+                for link in links {
+                    link.interrupt(kind);
+                }
+                self.session.publish_root();
+                Ok(None)
+            }
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
             HostCommand::Configure(change, at) => self.exec(change, at, &mut ()),
             HostCommand::Fx { at, changes } => self.session.exec_fx(at, &changes),
@@ -482,7 +540,8 @@ where
         self.session.publish_staged();
         let root_pending =
             self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
-        let deck_demand = root_pending
+        let deck_demand = self.session.has_live_sampler()
+            || root_pending
             || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
             || self
@@ -490,15 +549,14 @@ where
                 .0
                 .iter()
                 .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
-        if let Err(error) = crate::session::activity::sync_stream_activity(
-            &mut self.session,
-            deck_demand,
-            !self.decks.0.is_empty(),
-        ) {
+        let held = !self.session.deck_nodes.is_empty();
+        if let Err(error) =
+            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand, held)
+        {
             tracing::warn!(%error, "host stream activity sync failed");
         }
         if self.session.stream.is_none()
-            && self.decks.0.is_empty()
+            && !held
             && !root_pending
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
@@ -775,6 +833,18 @@ where
                     }
                 }
                 ScopedReceipt::Closed(scope) => {
+                    if let Some(deck) = self.session.deck_nodes.iter().find(|deck| {
+                        deck.sampler
+                            .as_ref()
+                            .is_some_and(|link| link.scope() == scope)
+                    }) {
+                        let id = deck.id;
+                        if let Err(error) = graph::remove_deck(&mut self.session, id) {
+                            tracing::error!(%error, ?id, "sampler node retirement failed");
+                        }
+                        self.session.settled.push(HostSettled::Closed { deck: id });
+                        continue;
+                    }
                     let Some(index) = self
                         .decks
                         .0
@@ -869,6 +939,17 @@ fn map_deck_rejection(reason: Rejection<DeckRefusal>) -> Rejection<PlayError> {
 
 impl<S: 'static, D: ?Sized + HostedDeck<S>> HostCore<S, D> {
     fn close_decks_for_shutdown(&mut self) {
+        let links = self
+            .session
+            .deck_nodes
+            .iter()
+            .filter_map(|deck| deck.sampler.as_ref());
+        for link in links {
+            link.retire();
+            if let Some(channel) = &mut self.session.channel {
+                let _ = channel.close(link.scope());
+            }
+        }
         for (_, record) in &mut self.decks.0 {
             if let Some(channel) = &mut self.session.channel {
                 if let Some(mut port) = channel.scope(record.scope) {

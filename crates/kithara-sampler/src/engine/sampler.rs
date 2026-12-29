@@ -1,6 +1,6 @@
 use std::{
     mem,
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     ops::Range,
 };
 
@@ -8,14 +8,15 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_command::{ChannelConfig, Due, Inbox, Step, channel};
 use kithara_config::Config;
 use kithara_dsp::spectrum::SpectrumError;
-use kithara_signal::{FrameCount, OutputContext};
+use kithara_platform::sync::Arc;
+use kithara_signal::{AudioSpec, FrameCount, OutputContext, SessionFrame};
 
 use super::{
     pool::{DfdPool, dfd_channel},
     state::State,
 };
 use crate::{
-    Command, Refusal, SamplerControl, SlotConfig, SlotId, Voices, consts,
+    Command, Refusal, SampleBacking, SamplerControl, SlotConfig, SlotId, Voices, consts,
     voice::{DronePool, FilterSlot, VoiceRender},
 };
 
@@ -67,6 +68,7 @@ pub type SamplerResult<T> = Result<T, SamplerError>;
 #[fieldwork(opt_in, get_mut)]
 #[non_exhaustive]
 pub struct Sampler {
+    registration: Arc<()>,
     #[field(get_mut)]
     control: SamplerControl,
     render: SamplerRender,
@@ -129,6 +131,7 @@ impl Sampler {
             table,
         };
         Ok(Self {
+            registration: Arc::clone(&control.registration),
             control,
             render: SamplerRender {
                 channels,
@@ -141,6 +144,24 @@ impl Sampler {
     #[must_use]
     pub fn split(self) -> (SamplerControl, SamplerRender) {
         (self.control, self.render)
+    }
+
+    /// Assigns a unique session deck identity before the bank mints voices.
+    /// Refuses outstanding commands and mismatched control and render halves.
+    #[must_use]
+    pub fn split_resident(mut self, deck: NonZeroU64) -> Option<(SamplerControl, SamplerRender)> {
+        if !self.control.attach(deck, &self.registration)
+            || self
+                .render
+                .engine
+                .table
+                .iter()
+                .flatten()
+                .any(|slot| !matches!(slot.backing, SampleBacking::Resident(_)))
+        {
+            return None;
+        }
+        Some(self.split())
     }
 
     /// # Errors
@@ -200,6 +221,35 @@ pub struct SamplerRender {
 }
 
 impl SamplerRender {
+    /// Checks the negotiated stereo geometry before graph installation.
+    #[must_use]
+    pub fn supports_stereo(&self, rate: NonZeroU32) -> bool {
+        self.channels.get() >= usize::from(AudioSpec::stereo(rate).channels())
+            && self
+                .engine
+                .table
+                .iter()
+                .flatten()
+                .all(|slot| slot.backing.spec().sample_rate == rate)
+    }
+
+    /// Fences both immediate and timed work at a session boundary.
+    pub fn refuse_pending(&mut self, at: SessionFrame, reason: Refusal) {
+        self.inbox.refuse_timed(reason);
+        while let Some(due) = self.inbox.next_due(at, 1) {
+            due.refuse(reason);
+        }
+    }
+
+    /// Releases the active voices without changing the resident bank.
+    pub fn stop_voices(&mut self) {
+        let state = &mut self.engine.state;
+        let streams = (0..state.voices.len()).filter_map(|index| state.clear_finished(index));
+        for slot in streams {
+            self.engine.dfd_pool.retire_slot(slot);
+        }
+    }
+
     #[must_use]
     pub fn active_voices(&self) -> usize {
         self.engine.state.voices.iter().flatten().count()

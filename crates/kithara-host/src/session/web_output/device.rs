@@ -126,7 +126,7 @@ impl WebOutput {
         graph.cycle_detected().map_err(|error| error.to_string())?;
         for deck in decks
             .iter()
-            .filter(|deck| graph.node_info(deck.node).is_some())
+            .filter(|deck| deck.sampler.is_none() && graph.node_info(deck.node).is_some())
         {
             kithara_render::PlayerNode::<S, TransportState>::prepare_if_initial(
                 graph, deck.node, shape,

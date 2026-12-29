@@ -1,6 +1,7 @@
 use std::mem;
 
 use kithara_command::{Rejection, Seq, When};
+use kithara_platform::sync::Arc;
 use kithara_play::{PlayError, SessionTransportSnapshot};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{TempoTrajectory, TrajectoryError};
@@ -126,8 +127,10 @@ struct TempoRevision {
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
     applied: TempoTrajectory,
-    #[field(get, vis = "pub(crate)")]
-    trajectory: TempoTrajectory,
+    #[field(get = shared_trajectory, deref = false, vis = "pub(crate)")]
+    trajectory: Arc<TempoTrajectory>,
+    #[field(get, copy, vis = "pub(crate)")]
+    projection_revision: u64,
     axis: Option<SessionEpoch>,
     entries: Vec<Accepted>,
     latest_tempo: Option<TempoRevision>,
@@ -137,11 +140,16 @@ impl SessionTimeline {
     pub(crate) fn new(trajectory: TempoTrajectory) -> Self {
         Self {
             applied: trajectory.clone(),
-            trajectory,
+            trajectory: Arc::new(trajectory),
+            projection_revision: 0,
             axis: None,
             entries: Vec::new(),
             latest_tempo: None,
         }
+    }
+
+    pub(crate) fn trajectory(&self) -> &TempoTrajectory {
+        &self.trajectory
     }
 
     pub(crate) fn tempo_revision(&self) -> Option<(SessionEpoch, Seq)> {
@@ -164,7 +172,7 @@ impl SessionTimeline {
     }
 
     pub(crate) fn abandon(&mut self) -> impl Iterator<Item = HostSettled> + use<> {
-        self.trajectory = self.applied.clone();
+        self.trajectory = Arc::new(self.applied.clone());
         if let Some(tempo) = &mut self.latest_tempo {
             tempo.caller = None;
         }
@@ -207,14 +215,16 @@ impl SessionTimeline {
             superseded: false,
             shared: placement.shared,
         });
-        if matches!(change, HostSettingsChange::Tempo(_))
-            && self.newer_tempo(named).is_none()
-            && let Some(epoch) = epoch.or(self.axis)
-        {
-            self.latest_tempo = Some(TempoRevision {
-                caller: Some(named),
-                key: (epoch, batch),
-            });
+        if matches!(change, HostSettingsChange::Tempo(_)) {
+            self.projection_revision = self.projection_revision.wrapping_add(1);
+            if self.newer_tempo(named).is_none()
+                && let Some(epoch) = epoch.or(self.axis)
+            {
+                self.latest_tempo = Some(TempoRevision {
+                    caller: Some(named),
+                    key: (epoch, batch),
+                });
+            }
         }
         self.replan();
     }
@@ -225,7 +235,7 @@ impl SessionTimeline {
         {
             return Err(PlayError::Late);
         }
-        let mut map = self.trajectory.clone();
+        let mut map = self.trajectory().clone();
         map.withdraw(frame);
         map.push(frame, tempo)
             .map_err(|error| PlayError::Internal(error.to_string()))
@@ -369,7 +379,7 @@ impl SessionTimeline {
         placement: &Placement,
         value: Tempo,
     ) -> Result<TempoTrajectory, PlayError> {
-        let mut trajectory = self.trajectory.clone();
+        let mut trajectory = self.trajectory().clone();
         if let When::At(at) = placement.when {
             trajectory.withdraw(at);
             trajectory
@@ -391,12 +401,15 @@ impl SessionTimeline {
         for (frame, tempo) in steps {
             put_step(&mut map, frame, tempo);
         }
-        self.trajectory = map;
+        self.trajectory = Arc::new(map);
     }
 
     pub(crate) fn settle(&mut self, batch: Seq, applied: bool) -> Option<Accepted> {
         let index = self.entries.iter().position(|entry| entry.batch == batch)?;
         let entry = self.entries.remove(index);
+        if !applied && entry.live_tempo() {
+            self.projection_revision = self.projection_revision.wrapping_add(1);
+        }
         if applied && let Some((frame, tempo)) = entry.step(self.axis) {
             put_step(&mut self.applied, frame, tempo);
         }

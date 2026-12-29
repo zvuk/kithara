@@ -77,3 +77,50 @@ the Host to keep decks on one tempo. All decks share the Host's buffer-pool
 schema.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-host) for detailed contracts, invariants, and internals.
+
+## Resident sampler
+
+Prepare a stereo-capable `Sampler` with resident slots at the output rate.
+Call `Host::insert_sampler` before minting voices and with no outstanding work.
+The owner checks the negotiated rate after opening the stream.
+`SamplerError::Geometry` gives the required rate for a new stereo bank.
+Host holds the graph node and returns the only `HostedSampler` producer.
+The node feeds the same master chain for offline and device output.
+
+On the browser main thread, use `post_sampler` and await the registration
+ticket before use. Send interruption notices with
+`Host::send(HostCommand::SamplerInterruption(kind).into())`.
+Synchronous registration and notices require a worker on browser output.
+
+Read `snapshot()` after the first processed block. The applied `OutputContext`
+keeps the original frame range, rate, and epoch. Use `trajectory()` and
+`revision()` for the latest accepted tempo. `projection_revision()` changes
+on acceptance and withdrawal. The trajectory can change before the processor
+reaches the change frame.
+
+Use `batch()` to prepare voice commands. `submit_next()` targets the next
+block. `submit_at(&snapshot, frame)` rechecks the registration, epoch, tempo
+revision, and half-open interval. Its lower bound includes deck delivery.
+Its upper bound is the applied end plus the sampler horizon. An empty
+interval admits no timed command. Graph delay shifts master PCM separately.
+Device presentation latency is outside this calculation.
+
+Drain `receipts()` off the callback. Keep the sequence for each timed batch.
+Cancel before the delivery frontier reaches the target. Replace only after
+the target receives a stale rejection. Recheck the latest snapshot before
+replacement. Report a missed deadline to the application.
+
+`pause()`, `resume()`, and `stop()` request a block transition. Read
+`pending()`, `state()`, and `changed_at()` to confirm application. Pause
+holds voice cursors. Stop discards voices. Both invalidate pending commands.
+Forward platform notices through `Host::notify_sampler_interruption`.
+An interruption or route restart clears voices and pending work. The
+application decides when to resume, including after an end notice with
+a resume hint. An unavailable output has no admissible clock.
+
+For incompatible PCM, call `Host::remove_sampler` and wait for its ticket.
+Use `wait_until` on a native control thread or `wait_until_async` in the
+browser. Keep the owner running until the ticket confirms retirement.
+Prepare the new bank off the callback, then register it. The new handle
+needs a fresh snapshot, voice IDs and scheduling. Removal and Host shutdown
+retire the old producer.

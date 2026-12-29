@@ -77,6 +77,10 @@ impl From<HostDispatchError> for PlayError {
 }
 
 pub(crate) trait HostDispatcher<C>: MaybeSend + MaybeSync {
+    fn can_wait_for_owner(&self) -> bool {
+        true
+    }
+
     fn dispatch(&self, command: C) -> Result<Ticket<PlayError>, HostDispatchError>;
     fn shutdown(&self);
 }
