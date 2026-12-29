@@ -126,6 +126,9 @@ impl SessionGraph {
             if self.output_starting {
                 return clock.initial();
             }
+            if !matches!(clock.ready(), Ok(true)) {
+                return false;
+            }
         }
         self.stream_info().is_some()
     }

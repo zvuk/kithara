@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, num::NonZeroU64};
+use std::{
+    collections::VecDeque,
+    num::NonZeroU64,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use kithara_command::{Batch, Outcome, Receipt, SendError, Sender, Seq, When};
 use kithara_platform::sync::Arc;
@@ -139,15 +143,21 @@ impl SamplerControl {
         self.sender.available().saturating_sub(self.pending.len())
     }
 
-    pub(crate) fn attach(&mut self, scope: NonZeroU64, registration: &Arc<()>) -> bool {
+    pub(crate) fn attach(&mut self, registration: &Arc<()>) -> bool {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         if self.minted != 0
             || self.available() != self.capacity
             || !Arc::ptr_eq(&self.registration, registration)
         {
             return false;
         }
-        self.scope = Some(scope);
-        true
+        self.scope = NEXT
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                (current != 0).then(|| current.wrapping_add(1))
+            })
+            .ok()
+            .and_then(NonZeroU64::new);
+        self.scope.is_some()
     }
 
     /// Relative to the end of the last applied output block.

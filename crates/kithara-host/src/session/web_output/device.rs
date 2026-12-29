@@ -265,10 +265,14 @@ mod tests {
         )
         .await
         .expect("processor installed");
+        graph.acknowledge_output();
+        assert!(graph.has_session_clock());
         invoke_context(&context, "suspend").await?;
         assert!(!graph.output_ready().expect("suspended output status"));
+        assert!(!graph.has_session_clock());
         invoke_context(&context, "resume").await?;
         assert!(graph.output_ready().expect("resumed output status"));
+        assert!(graph.has_session_clock());
         drop(output);
         Ok(())
     }

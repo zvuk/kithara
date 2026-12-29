@@ -1,6 +1,6 @@
 use std::{
     mem,
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
 
@@ -146,11 +146,11 @@ impl Sampler {
         (self.control, self.render)
     }
 
-    /// Assigns a unique session deck identity before the bank mints voices.
+    /// Assigns a unique registration identity before the bank mints voices.
     /// Refuses outstanding commands and mismatched control and render halves.
     #[must_use]
-    pub fn split_resident(mut self, deck: NonZeroU64) -> Option<(SamplerControl, SamplerRender)> {
-        if !self.control.attach(deck, &self.registration)
+    pub fn split_resident(mut self) -> Option<(SamplerControl, SamplerRender)> {
+        if !self.control.attach(&self.registration)
             || self
                 .render
                 .engine

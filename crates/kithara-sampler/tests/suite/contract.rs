@@ -20,6 +20,30 @@ fn at(frame: i64) -> SessionFrame {
 }
 
 #[kithara::test]
+fn independent_resident_banks_cannot_address_each_others_voices() {
+    let bank = || {
+        Sampler::new(config(1, 2, 16))
+            .expect("sampler")
+            .split_resident()
+            .expect("fresh bank")
+    };
+    let (mut left, _left_render) = bank();
+    let (mut right, _right_render) = bank();
+    let start = || Start::new(SlotId(0));
+    let first = left.batch().start(start()).expect("first voice");
+    let mut batch = right.batch();
+    let second = batch.start(start()).expect("second voice");
+    assert_ne!(first, second);
+    assert!(matches!(
+        batch.push_resident(Command::Stop(first)),
+        Err(SubmitError::Foreign(_))
+    ));
+    batch
+        .push_resident(Command::Stop(second))
+        .expect("own voice");
+}
+
+#[kithara::test]
 fn onset_late_horizon_and_channel_refill_contracts() {
     let mut rig = rig4();
     let (_, seq) = rig

@@ -5,6 +5,7 @@ use kithara_platform::sync::Arc;
 use kithara_play::{PlayError, SessionTransportSnapshot};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{TempoTrajectory, TrajectoryError};
+use kithara_warp::SessionAxis;
 use tracing::warn;
 
 use crate::{HostSettingsChange, HostSettled, api::Tempo};
@@ -127,7 +128,6 @@ struct TempoRevision {
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
     applied: TempoTrajectory,
-    #[field(get = shared_trajectory, deref = false, vis = "pub(crate)")]
     trajectory: Arc<TempoTrajectory>,
     #[field(get, copy, vis = "pub(crate)")]
     projection_revision: u64,
@@ -150,6 +150,11 @@ impl SessionTimeline {
 
     pub(crate) fn trajectory(&self) -> &TempoTrajectory {
         &self.trajectory
+    }
+
+    pub(crate) fn trajectory_on(&self, axis: SessionAxis) -> Option<&Arc<TempoTrajectory>> {
+        (self.axis == Some(axis.epoch()) && self.trajectory.sample_rate() == axis.sample_rate())
+            .then_some(&self.trajectory)
     }
 
     pub(crate) fn tempo_revision(&self) -> Option<(SessionEpoch, Seq)> {

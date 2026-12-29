@@ -1,7 +1,4 @@
-use std::{
-    num::{NonZeroU32, NonZeroU64},
-    ops::Range,
-};
+use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
 use kithara_command::{ScopeId, Seq, Ticket};
@@ -17,6 +14,7 @@ use crate::{
     DeckId, Host, HostCommand, HostOwner, InterruptionKind, PlayError,
     session::{
         SessionError,
+        context::SessionGraph,
         state::{OutputPhase, SessionState},
     },
 };
@@ -166,10 +164,16 @@ impl Route {
         if session.output_phase != OutputPhase::Running
             || session.stream.is_none()
             || session.reserved_session_grid.is_some()
-            || !session.timeline.confirms(Some(axis.epoch()))
+            || !session
+                .ctx
+                .as_ref()
+                .is_some_and(SessionGraph::has_session_clock)
         {
             return Self::Unavailable;
         }
+        let Some(trajectory) = session.timeline.trajectory_on(axis) else {
+            return Self::Unavailable;
+        };
         let delay = session
             .output
             .limiter_at(*session.settings.config())
@@ -185,7 +189,7 @@ impl Route {
                 .timeline
                 .tempo_revision()
                 .filter(|(epoch, _)| *epoch == axis.epoch()),
-            trajectory: Arc::clone(session.timeline.shared_trajectory()),
+            trajectory: Arc::clone(trajectory),
             interruption: session.sampler_interruption,
         })
     }
@@ -291,10 +295,7 @@ impl SamplerRegistration {
         id: DeckId,
         sampler: Sampler,
     ) -> Result<(Self, HostedSampler), SamplerError> {
-        let deck = NonZeroU64::new(id.into()).expect("invariant: deck identities are nonzero");
-        let (control, render) = sampler
-            .split_resident(deck)
-            .ok_or(SamplerError::Incompatible)?;
+        let (control, render) = sampler.split_resident().ok_or(SamplerError::Incompatible)?;
         let (publish, applied) = triple_buffer(&None);
         let (request, requests) = triple_buffer(&None);
         let (binding, bindings) = triple_buffer(&None);

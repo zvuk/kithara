@@ -32,6 +32,7 @@ use crate::{
             graph::GraphSession,
             ring::{MasterRing, RingBackend, RingBackendConfig, RingLayout, RingReader},
         },
+        transport::observe_commits,
     },
 };
 
@@ -575,17 +576,21 @@ fn registration_uses_the_negotiated_rate_after_opening_the_device() {
     );
     install_sampler(&mut graph, fresh).expect("reprepared");
     graph.tick().expect("owner pass");
+    graph.begin_iteration();
     graph
         .stream_mut()
         .expect("backend")
         .render_block(0)
         .expect("output");
+    observe_commits(&mut graph);
+    graph.publish_root();
+    assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+    assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
     graph.tick().expect("observed");
     graph.publish_root();
-    assert_eq!(
-        control.snapshot().expect("clock").applied().sample_rate(),
-        rate()
-    );
+    let plan = control.snapshot().expect("clock");
+    assert_eq!(plan.applied().sample_rate(), rate());
+    assert_eq!(plan.trajectory().sample_rate(), rate());
 }
 
 #[kithara::test(native)]
