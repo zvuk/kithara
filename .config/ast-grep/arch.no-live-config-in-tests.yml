@@ -1,0 +1,107 @@
+id: arch.no-live-config-in-tests
+message: Test the contract with synthetic fixtures. Do not copy live repository policy.
+severity: error
+language: Rust
+files: ["xtask/**/*.rs", "crates/**/*.rs", "tests/**/*.rs"]
+ignores:
+  # legacy live-config reader; migrate to synthetic fixtures
+  - crates/kithara-devtools-stress/src/command.rs
+  - crates/kithara-devtools-test/src/configuration.rs
+  - crates/kithara-devtools-test/src/flash_timeout.rs
+  - xtask/src/affected/command.rs
+  - xtask/src/apple/command.rs
+  - xtask/src/ci/lane/select.rs
+  - xtask/src/ci/run.rs
+  - xtask/src/ci/verdict.rs
+  - xtask/src/config.rs
+  - xtask/src/release/command.rs
+rule:
+  all:
+    - any:
+        - all:
+            - kind: call_expression
+            - has:
+                field: function
+                regex: '(^|::\s*)(KitharaExt\s*::\s*load|gitlab_definitions|workflow)$'
+        - all:
+            - any:
+                - all:
+                    - kind: call_expression
+                    - has:
+                        field: function
+                        regex: '(^|::)read_to_string$'
+                - all:
+                    - kind: macro_invocation
+                    - has:
+                        field: macro
+                        regex: '(^|::)include_str$'
+            - has:
+                any: [{kind: string_literal}, {kind: raw_string_literal}]
+                regex: '\.(gitlab/|gitlab-ci\.yml|github/|config/(xtask\.toml|just/|nextest\.toml|ci-pins\.toml))'
+                stopBy: end
+    - inside:
+        stopBy: end
+        follows:
+          kind: attribute_item
+          regex: '(?s)^#\s*\[\s*cfg\s*\(.*\btest\b'
+          not:
+            regex: 'not\s*\(\s*test\b'
+          stopBy:
+            not:
+              any:
+                - kind: attribute_item
+                - kind: line_comment
+                - kind: block_comment
+---
+id: arch.no-live-config-in-tests.files
+metadata:
+  category: arch.no-live-config-in-tests
+message: Test the contract with synthetic fixtures. Do not copy live repository policy.
+severity: error
+language: Rust
+files:
+  - "tests/**/*.rs"
+  - "{xtask,crates}/**/tests/**/*.rs"
+  - "{xtask,crates}/**/*_test.rs"
+  - "{xtask,crates}/**/*_tests.rs"
+  - "{xtask,crates}/**/tests.rs"
+ignores:
+  # Compare the committed catalog with its generator.
+  - xtask/tests/gitlab_catalog_drift.rs
+  # legacy live-config reader; migrate to synthetic fixtures
+  - crates/kithara-devtools-stress/tests/leak_report.rs
+  - crates/kithara-devtools-test/src/leak_tests.rs
+  - crates/kithara-devtools-test/src/package_build_tests.rs
+  - crates/kithara-devtools-test/src/package_build_workspace_tests.rs
+  - crates/kithara-devtools-test/src/repository_tests.rs
+  - crates/kithara-devtools-test/src/unit_graph_tests.rs
+  - xtask/src/affected/command_plan_tests.rs
+  - xtask/src/ci/lane/plan/tests.rs
+  - xtask/tests/affected_render.rs
+  - xtask/tests/beat_model_cache.rs
+  - xtask/tests/build_scripts.rs
+  - xtask/tests/self_cache_runner.rs
+  - xtask/tests/source_publication.rs
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|::\s*)(KitharaExt\s*::\s*load|gitlab_definitions|workflow)$'
+    - all:
+        - any:
+            - all:
+                - kind: call_expression
+                - has:
+                    field: function
+                    regex: '(^|::)read_to_string$'
+            - all:
+                - kind: macro_invocation
+                - has:
+                    field: macro
+                    regex: '(^|::)include_str$'
+        - has:
+            any: [{kind: string_literal}, {kind: raw_string_literal}]
+            regex: '\.(gitlab/|gitlab-ci\.yml|github/|config/(xtask\.toml|just/|nextest\.toml|ci-pins\.toml))'
+            stopBy: end
