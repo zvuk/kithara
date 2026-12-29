@@ -83,8 +83,8 @@ pub enum DecoderSeekOutcome {
 /// requests another preparation pass; `Pending` retains the typed source or
 /// input condition that must change before preparation can continue.
 #[derive(Debug)]
-pub enum DecoderChunkOutcome {
-    Chunk(Box<AudioChunk>),
+pub enum DecoderChunkOutcome<C = AudioChunk> {
+    Chunk(Box<C>),
     /// Input or buffered codec work advanced without PCM. Prepare the next chunk
     /// again instead of waiting for an input operation to complete.
     Advanced,
@@ -95,7 +95,7 @@ pub enum DecoderChunkOutcome {
     Eof,
 }
 
-impl DecoderChunkOutcome {
+impl<C> DecoderChunkOutcome<C> {
     pub(crate) const fn reader_signal(&self) -> Option<ReaderChunkSignal> {
         match self {
             Self::Chunk(_) => Some(ReaderChunkSignal::Chunk),

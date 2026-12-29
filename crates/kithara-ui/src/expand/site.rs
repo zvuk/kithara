@@ -102,6 +102,22 @@ impl ExtraBindings {
         if !extra.substitute_panel(context, control, path)? {
             extra.substitute_display(context, control, path)?;
         }
+        if extra.disabled.is_some() {
+            let missing = match control {
+                ControlNode::Button { art, .. }
+                | ControlNode::Toggle { art, .. }
+                | ControlNode::TabLarge { art, .. }
+                | ControlNode::Pressable { art, .. } => art.is_none(),
+                ControlNode::Segmented { segments, .. } => segments.is_empty(),
+                _ => false,
+            };
+            if missing {
+                return Err(UiDocError::DisabledWithoutArt {
+                    origin: context.origin.clone(),
+                    path: path.to_owned(),
+                });
+            }
+        }
         Ok(extra)
     }
 
@@ -115,9 +131,18 @@ impl ExtraBindings {
             ControlNode::Text { active, color, .. } => {
                 self.substitute_text(context, active.as_ref(), color.as_ref(), path)?;
             }
-            ControlNode::Pressable { button, .. } => {
+            ControlNode::Pressable {
+                button, disabled, ..
+            } => {
+                self.disabled = substituted(disabled.as_ref(), context, path)?;
                 let active = button.as_ref().and_then(|button| button.active.as_ref());
                 self.active = substituted(active, context, path)?;
+            }
+            ControlNode::Button { disabled, .. }
+            | ControlNode::Toggle { disabled, .. }
+            | ControlNode::TabLarge { disabled, .. }
+            | ControlNode::Segmented { disabled, .. } => {
+                self.disabled = substituted(disabled.as_ref(), context, path)?;
             }
             ControlNode::Knob {
                 reset, disabled, ..

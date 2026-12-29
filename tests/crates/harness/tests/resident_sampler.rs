@@ -41,7 +41,6 @@ use voices::{FRAMES, HEAD, modulated, output, pcm, receiver};
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
 const HOP: usize = 128;
-const TONE: [i16; 8] = [8192, -4096, 6144, -2048, 10240, -8192, 3072, -5120];
 
 fn clip(frames: usize) -> Clip {
     let mut pcm = pcm(frames);
@@ -50,6 +49,8 @@ fn clip(frames: usize) -> Clip {
 }
 
 fn tone(frame: usize) -> i16 {
+    const TONE: [i16; 8] = [8192, -4096, 6144, -2048, 10240, -8192, 3072, -5120];
+
     TONE[frame % TONE.len()]
 }
 
@@ -110,22 +111,6 @@ impl Probe {
         }
     }
 
-    fn end(&self) -> i64 {
-        self.applied.output_frames().end.into()
-    }
-
-    fn step(&mut self, commands: Vec<Command>, active: usize, underruns: usize) -> [f32; HOP] {
-        self.block(HOP, When::Next, commands, active, underruns)
-            .try_into()
-            .expect("hop block")
-    }
-
-    fn due(&mut self, at: i64, commands: Vec<Command>, active: usize) -> Vec<f32> {
-        let end = self.end();
-        assert!(at >= end && at < end + i64::try_from(HOP).expect("hop"));
-        self.block(HOP, When::At(SessionFrame::new(at)), commands, active, 0)
-    }
-
     fn block(
         &mut self,
         frames: usize,
@@ -146,31 +131,14 @@ impl Probe {
         self.process(frames, when, seq, unbind, active, underruns)
     }
 
-    fn started(&mut self, seq: Seq, active: usize) -> Vec<f32> {
-        self.process(HOP, When::Next, Some(seq), false, active, 0)
+    fn due(&mut self, at: i64, commands: Vec<Command>, active: usize) -> Vec<f32> {
+        let end = self.end();
+        assert!(at >= end && at < end + i64::try_from(HOP).expect("hop"));
+        self.block(HOP, When::At(SessionFrame::new(at)), commands, active, 0)
     }
 
-    fn start_tail(
-        &mut self,
-        backing: SampleBacking,
-        start: Start,
-        tail: Option<DfdTail>,
-    ) -> (VoiceId, Vec<f32>) {
-        let mut batch = self.control.batch();
-        batch
-            .push(Command::Bind {
-                slot: SlotId(0),
-                backing: Some(backing.into()),
-            })
-            .expect("bind");
-        let voice = batch.start(start).expect("start");
-        if tail.is_some() {
-            batch
-                .push(Command::AttachTail { voice, tail })
-                .expect("attach");
-        }
-        let seq = batch.submit_next().expect("submit");
-        (voice, self.started(seq, 1))
+    fn end(&self) -> i64 {
+        self.applied.output_frames().end.into()
     }
 
     fn process(
@@ -211,6 +179,60 @@ impl Probe {
         }
         left
     }
+
+    fn start_tail(
+        &mut self,
+        backing: SampleBacking,
+        start: Start,
+        tail: Option<DfdTail>,
+    ) -> (VoiceId, Vec<f32>) {
+        let mut batch = self.control.batch();
+        batch
+            .push(Command::Bind {
+                slot: SlotId(0),
+                backing: Some(backing.into()),
+            })
+            .expect("bind");
+        let voice = batch.start(start).expect("start");
+        if tail.is_some() {
+            batch
+                .push(Command::AttachTail { voice, tail })
+                .expect("attach");
+        }
+        let seq = batch.submit_next().expect("submit");
+        (voice, self.started(seq, 1))
+    }
+
+    fn started(&mut self, seq: Seq, active: usize) -> Vec<f32> {
+        self.process(HOP, When::Next, Some(seq), false, active, 0)
+    }
+
+    fn step(&mut self, commands: Vec<Command>, active: usize, underruns: usize) -> [f32; HOP] {
+        self.block(HOP, When::Next, commands, active, underruns)
+            .try_into()
+            .expect("hop block")
+    }
+}
+
+#[kithara::test]
+fn resident_sampler_reverses_a_pitched_slice_across_loop_boundaries() {
+    let mut p = Probe::new();
+    let slice = tone_clip(12).slice(2..10).expect("eight frames");
+    let start = Start::new(SlotId(0))
+        .with_direction(Direction::Reverse)
+        .with_semitones(12.0)
+        .with_loop(0..8);
+    let (voice, block) = p.start_tail(slice.into(), start, None);
+    assert_eq!(
+        block,
+        [level(9), level(7), level(5), level(3)].repeat(HOP / 4)
+    );
+    assert_eq!(p.step(vec![Command::Stop(voice)], 0, 0), [0.0; HOP]);
+    let unbind = Command::Bind {
+        slot: SlotId(0),
+        backing: None,
+    };
+    assert_eq!(p.step(vec![unbind], 0, 0), [0.0; HOP]);
 }
 
 #[kithara::test]
@@ -475,19 +497,24 @@ async fn resident_sampler_modulated_dfd_matches_resident_and_reclaims_once() {
         .expect("release natural lane");
     let released = ready(&mut dispatcher, &worker, tone).await;
     let dfd = DfdSlice::try_new(tone_clip(HEAD), 0, FRAMES, None).expect("head");
-    let voice_probe = {
+    let release = |backing, receiver| {
         let mut p = Probe::new();
         let start = modulated(Start::new(SlotId(0)));
-        let (voice, _) = p.start_tail(dfd.into(), start, Some(released.opened));
+        let (voice, _) = p.start_tail(backing, start, receiver);
         p.step(Vec::new(), 1, 0);
-        p.due(p.end(), vec![Command::Release(voice)], 1);
+        let first = p.due(p.end(), vec![Command::Release(voice)], 1);
         let tail = p.step(Vec::new(), 0, 0);
+        assert!(first.iter().any(|&s| s != 0.0));
         assert!(tail[..63].iter().any(|&s| s != 0.0));
         assert_eq!(tail[64..], [0.0; HOP / 2]);
-        assert_eq!(p.control.reclaim_dfd(), [released.lane]);
-        assert!(p.control.reclaim_dfd().is_empty());
-        p
+        (p, first, tail)
     };
+    let (_, first, tail) = release(resident.into(), None);
+    let (mut voice_probe, streamed, end) = release(dfd.into(), Some(released.opened));
+    assert_eq!(streamed, first);
+    assert_eq!(end, tail);
+    assert_eq!(voice_probe.control.reclaim_dfd(), [released.lane]);
+    assert!(voice_probe.control.reclaim_dfd().is_empty());
     dispatcher
         .release(released.lane)
         .expect("release tail lane");

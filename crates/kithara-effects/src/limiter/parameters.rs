@@ -1,5 +1,7 @@
 use kithara_derive::Ranged;
 
+use crate::{FxParamDescriptor, FxParamMapping, FxParamUnit};
+
 /// Linear output ceiling from -60 dBFS to full scale.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ranged)]
 #[ranged(min = 0.001, max = 1.0, default = 0.98)]
@@ -64,4 +66,13 @@ impl TryFrom<f32> for LookaheadMs {
 #[non_exhaustive]
 pub struct LookaheadMsError {
     value: f32,
+}
+
+pub(super) fn parameter_domains() -> FxParamDescriptor {
+    FxParamDescriptor::checked(
+        f64::from(f32::from(Ceiling::MIN))..=f64::from(f32::from(Ceiling::MAX)),
+        FxParamUnit::Ratio,
+        Some(FxParamMapping::Log),
+    )
+    .expect("invariant: Ceiling bounds form a finite ordered log range")
 }

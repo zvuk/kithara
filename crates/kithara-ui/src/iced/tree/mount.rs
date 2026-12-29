@@ -49,6 +49,7 @@ pub(crate) struct Cx<'a, 'ctx, 'value> {
     pub(super) ctx: Ctx<'a, 'ctx>,
     pub(super) owner: InputOwner,
     pub(super) takes_focus: bool,
+    pub(super) stretch: bool,
     pub(super) value: Option<&'value ReadValue<'ctx>>,
     /// Every enclosing object's pose, folded into the box this control paints
     /// into. Identity for a control no object wraps.
@@ -77,6 +78,9 @@ impl ViewControl for mount::label::text::host::Text<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::new(
             Text::builder()
+                .stretch(cx.stretch)
+                .align(self.align)
+                .hide_when_active(self.hide_when_active)
                 .maybe_elide(self.elide)
                 .style(self.style)
                 .maybe_value(cx.value)
@@ -220,6 +224,7 @@ where
         cx.skin,
         &cx.ctx.ui.draw_buffers,
     )
+    .stretch(cx.stretch)
     .posed(cx.transform);
     let element = if cx.owner == InputOwner::Leaf {
         Gesture::with_grip(cx.path, paint, grip, index_event)

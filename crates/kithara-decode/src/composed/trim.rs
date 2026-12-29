@@ -1,14 +1,20 @@
 use std::num::{NonZeroU32, NonZeroU128};
 
-use kithara_bufpool::{HasPool, SampleBuffer};
+use kithara_bufpool::HasPool;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunkInfo, AudioSpec, ChannelLayout};
+use kithara_stream::ReaderSeekSignal;
 
-use super::{ComposedDecoder, state::SeekTrim};
+use super::{
+    ComposedDecoder, HeadStrip, PcmOriginState, Prefill,
+    state::{PacketBuffer, SeekTrim},
+};
 use crate::{
+    LandingClock, PrepareWait,
     codec::FrameCodec,
-    demuxer::Demuxer,
+    demuxer::{DemuxSeekOutcome, Demuxer},
     error::{DecodeError, DecodeResult},
+    traits::DecoderSeekOutcome,
 };
 
 /// Per-channel samples dropped from the target packet head so output starts
@@ -29,7 +35,7 @@ pub(super) fn frames_to_trim(frame_pts: Duration, target: Duration, sample_rate:
     u64::try_from(frames_u128).unwrap_or(u64::MAX)
 }
 
-pub(super) fn frames_to_trim_prefix(
+fn frames_to_trim_prefix(
     frame_pts: Duration,
     target: Duration,
     sample_rate: NonZeroU32,
@@ -72,15 +78,15 @@ pub(super) fn frames_to_trim_prefix(
     Ok(position.saturating_sub(first))
 }
 
-impl<D, C, S> ComposedDecoder<D, C, S>
+impl<D, C, S, B> ComposedDecoder<D, C, S, B>
 where
     D: Demuxer,
-    C: FrameCodec,
-    S: HasPool<f32>,
+    B: PacketBuffer,
+    C: FrameCodec<B>,
+    S: HasPool<B::Key>,
 {
     fn trim_pcm_prefix(
         &mut self,
-        buf: &mut SampleBuffer,
         frames: &mut u32,
         chunk_pts: &mut Duration,
         intent: SeekTrim,
@@ -95,20 +101,10 @@ where
         }
         .min(u64::from(*frames));
         let trim_frames = u32::try_from(trim_frames_u64).unwrap_or(*frames);
-        if trim_frames >= *frames {
-            return Ok(true);
-        }
-        if trim_frames > 0 {
-            let channels = usize::from(live_spec.channels());
-            let trim_samples = usize::try_from(trim_frames)
-                .unwrap_or(0)
-                .saturating_mul(channels);
-            let total_samples = usize::try_from(*frames)
-                .unwrap_or(0)
-                .saturating_mul(channels);
-            if trim_samples < total_samples && trim_samples <= buf.len() {
-                buf.copy_within(trim_samples..total_samples, 0);
-                buf.truncate(total_samples - trim_samples);
+        match trim_frames {
+            n if n >= *frames => return Ok(true),
+            0 => {}
+            trim_frames => {
                 *frames = frames.saturating_sub(trim_frames);
                 let origin = live_spec.frame_at(*chunk_pts)?;
                 let position =
@@ -138,7 +134,6 @@ where
 
     pub(super) fn trim_seek_chunk(
         &mut self,
-        buf: &mut SampleBuffer,
         frames: &mut u32,
         chunk_pts: &mut Duration,
         frame_end: Duration,
@@ -160,7 +155,7 @@ where
             }
             if *frames > 0
                 && *chunk_pts < target
-                && self.trim_pcm_prefix(buf, frames, chunk_pts, intent, target)?
+                && self.trim_pcm_prefix(frames, chunk_pts, intent, target)?
             {
                 return Ok(true);
             }
@@ -169,5 +164,109 @@ where
             }
         }
         Ok(false)
+    }
+}
+
+impl<D, C, S, B> ComposedDecoder<D, C, S, B>
+where
+    D: Demuxer,
+    B: PacketBuffer,
+    C: FrameCodec<B>,
+    S: HasPool<B::Key>,
+{
+    fn apply_seek_outcome(&mut self, outcome: DemuxSeekOutcome) -> DecoderSeekOutcome {
+        self.past_eof = matches!(outcome, DemuxSeekOutcome::PastEof { .. });
+        self.prefill = match outcome {
+            DemuxSeekOutcome::Pending(reason) => Prefill::Seeking(reason),
+            DemuxSeekOutcome::Landed { .. } | DemuxSeekOutcome::PastEof { .. } => Prefill::Needed,
+        };
+        let outcome = match outcome {
+            DemuxSeekOutcome::Pending(reason) => DecoderSeekOutcome::Pending(reason),
+            DemuxSeekOutcome::Landed {
+                landed_at,
+                landed_byte,
+                preroll,
+            } => {
+                self.frame_offset = self.spec.frame_at(landed_at).unwrap_or(u64::MAX);
+                self.timeline = None;
+                self.timeline_gap_frames = 0;
+                DecoderSeekOutcome::Landed {
+                    landed_byte,
+                    landed_at,
+                    preroll,
+                    landed_frame: self.frame_offset,
+                    clock: if self.codec.spec().sample_rate.get()
+                        == self.demuxer.track_info().sample_rate
+                    {
+                        self.codec.landing_clock()
+                    } else {
+                        LandingClock::Restarted
+                    },
+                }
+            }
+            DemuxSeekOutcome::PastEof { duration } => {
+                self.pending_seek_target = None;
+                DecoderSeekOutcome::PastEof { duration }
+            }
+        };
+        self.emit_seek_signal(&outcome);
+        outcome
+    }
+
+    fn emit_seek_signal(&mut self, outcome: &DecoderSeekOutcome) {
+        let signal = match outcome {
+            DecoderSeekOutcome::Pending(_) => return,
+            DecoderSeekOutcome::Landed {
+                landed_byte,
+                preroll,
+                ..
+            } => ReaderSeekSignal::Landed {
+                landed_byte: *landed_byte,
+                preroll: *preroll,
+            },
+            DecoderSeekOutcome::PastEof { .. } => ReaderSeekSignal::PastEof,
+        };
+        if let Some(hooks) = self.hooks.as_mut() {
+            hooks.on_seek(signal);
+        }
+    }
+
+    pub(super) fn prepare_seek(&mut self) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        self.prepare_seek_with_wait(PrepareWait::Wait)
+    }
+
+    pub(super) fn prepare_seek_with_wait(
+        &mut self,
+        wait: PrepareWait,
+    ) -> DecodeResult<Option<DecoderSeekOutcome>> {
+        Ok(self
+            .demuxer
+            .prepare_seek_with_wait(wait)?
+            .map(|outcome| self.apply_seek_outcome(outcome)))
+    }
+
+    pub(super) fn seek_selected(
+        &mut self,
+        pos: Duration,
+        prefix: bool,
+        wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        if !pos.is_zero() && matches!(self.origin, PcmOriginState::Observing(_)) {
+            self.origin = PcmOriginState::Sealed;
+        }
+        let priming = self.codec.priming(self.demuxer.track_info().codec);
+        let outcome = self.demuxer.seek_with_wait(pos, priming, wait)?;
+        self.codec.flush()?;
+        self.head_strip = HeadStrip::default();
+        self.zero_frame_count = 0;
+        self.pending_seek_target = Some(if prefix {
+            SeekTrim::Prefix(pos)
+        } else {
+            SeekTrim::Nearest(pos)
+        });
+        if matches!(self.output, Some(Err(_))) {
+            self.output = None;
+        }
+        Ok(self.apply_seek_outcome(outcome))
     }
 }

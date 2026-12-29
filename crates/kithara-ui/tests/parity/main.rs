@@ -9,6 +9,7 @@ mod artwork;
 mod census;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod immediate;
+#[cfg(feature = "iced")]
 mod layout;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod scroll;
@@ -16,3 +17,9 @@ mod scroll;
 mod shared;
 #[cfg(all(feature = "masonry", feature = "capture"))]
 mod used;
+
+#[cfg(all(
+    feature = "masonry",
+    any(feature = "capture", feature = "capture-masonry")
+))]
+mod stateful;

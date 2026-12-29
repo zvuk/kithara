@@ -54,7 +54,6 @@ render = [
     "dep:kithara-ui-lottie",
     "dep:lucide-icons",
     "dep:naga",
-    "dep:num-traits",
     "dep:png",
     "dep:skrifa",
     "dep:tracing",
@@ -73,7 +72,7 @@ iced = [
     "kithara-ui-draw/iced",
     "kithara-ui-input/iced",
 ]
-vello = ["render", "dep:lucide-icons", "dep:num-traits", "dep:tracing", "dep:vello"]
+vello = ["render", "dep:lucide-icons", "dep:tracing", "dep:vello"]
 
 [dependencies]
 kithara-derive = { workspace = true, features = ["built-default", "control", "control-painter", "enum-str", "mirror", "patch", "ranged", "skin-walk", "variants"] }
@@ -101,7 +100,7 @@ iced_wgpu = { workspace = true, optional = true }
 lucide-icons = { workspace = true, optional = true }
 masonry = { workspace = true, optional = true }
 naga = { workspace = true, optional = true }
-num-traits = { workspace = true, optional = true }
+num-traits = { workspace = true }
 png = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 ron = { workspace = true }

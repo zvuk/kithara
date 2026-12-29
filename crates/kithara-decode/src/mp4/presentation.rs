@@ -42,7 +42,7 @@ impl Track {
                 })
             });
         let media_origin = self.edit.media_origin(media);
-        let media_end = self.edit.presented_end(media, movie_timescale);
+        let media_end = self.edit.untrimmed_end(media, movie_timescale, gapless);
         Some(Presentation {
             track_id,
             media_origin,
