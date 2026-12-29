@@ -29,12 +29,44 @@ pub(super) struct Record {
     pub(super) phase: Phase,
     pub(super) teardown: bool,
     pub(super) calls: u64,
+    pub(super) sdk_sha256: Option<String>,
+    pub(super) frames_created: Option<Vec<i32>>,
     pub(super) capture: bool,
     pub(super) topology: String,
     pub(super) stages: String,
 }
 
 impl Record {
+    pub(super) fn validate_sdk(&self, arm: &Arm) -> Result<()> {
+        if !arm.is_yuby() {
+            ensure!(
+                arm.sdk.is_none() && self.sdk_sha256.is_none() && self.frames_created.is_none(),
+                "unexpected external SDK"
+            );
+            return Ok(());
+        }
+        let sdk = arm.sdk.as_ref().context("missing Yuby SDK")?;
+        let counts = self
+            .frames_created
+            .as_deref()
+            .context("missing Yuby counts")?;
+        let (eof, useful) = counts.split_last().context("missing Yuby EOF")?;
+        ensure!(
+            self.sdk_sha256.as_ref() == Some(&sdk.sha256)
+                && self.precision == "s16"
+                && self.channels == 2
+                && self.calls == u64::try_from(counts.len())?
+                && *eof == -1
+                && useful.iter().all(|n| (1..=8192).contains(n))
+                && useful
+                    .iter()
+                    .try_fold(0_u64, |sum, &n| sum.checked_add(u64::try_from(n).ok()?))
+                    == Some(self.frames),
+            "Yuby SDK or per-call work mismatch"
+        );
+        Ok(())
+    }
+
     pub(super) fn validate(&self, case: &Case, id: &str, precision: &str) -> Result<()> {
         ensure!(
             self.status == "available" && self.id == id && self.precision == precision,
@@ -168,9 +200,16 @@ pub(super) fn arm_available(inventory: &Value, arm: &Arm) -> Result<bool> {
         entry["status"] == "available" && entry["precision"].as_str() == Some(&arm.precision),
         "native inventory precision/status mismatch"
     );
-    ensure!(
-        arm.sdk.is_some() || !arm.id.contains("yuby"),
-        "available Yuby requires SDK identity"
-    );
+    if arm.is_yuby() {
+        let Some(sdk) = &arm.sdk else {
+            return Ok(false);
+        };
+        ensure!(
+            arm.precision == "s16" && entry["sdk_sha256"] == sdk.sha256,
+            "Yuby inventory does not match the admitted SDK"
+        );
+    } else {
+        ensure!(arm.sdk.is_none(), "SDK supplied for a built-in decoder");
+    }
     Ok(true)
 }
