@@ -28,16 +28,30 @@ final class PlaylistSwitch: XCTestCase {
         assertSecondMix(in: app)
     }
 
+    func testReselectingActiveCatalogKeepsManualEditsWithoutPrompting() {
+        let app = launchPlayer()
+        removeSharedTrack(in: app)
+        choose("first", title: "First Mix", in: app)
+        XCTAssertFalse(app.buttons["Discard edits"].exists)
+        assertEditedFirstMix(in: app)
+    }
+
     func testCancellingSwitchKeepsManualEdits() {
         let app = launchPlayer()
         removeSharedTrack(in: app)
         choose("second", title: Self.secondTitle, in: app)
         let discard = app.buttons["Discard edits"]
         XCTAssertTrue(discard.waitForExistence(timeout: Self.uiTimeout))
-        let cancel = app.buttons["Cancel"]
+        let cancel = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR identifier == %@", "Cancel", "PopoverDismissRegion")
+        ).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: Self.uiTimeout))
         cancel.tap()
         waitUntilGone(discard)
+        assertEditedFirstMix(in: app)
+    }
+
+    private func assertEditedFirstMix(in app: XCUIApplication) {
         waitUntilTitle(selector(in: app), equals: "First Mix")
         waitUntilTitle(app.staticTexts["currentTrackName"], equals: "First Track")
         XCTAssertTrue(app.buttons["Remove First Track"].exists)
@@ -63,11 +77,15 @@ final class PlaylistSwitch: XCTestCase {
 
     private func choose(_ id: String, title: String, in app: XCUIApplication) {
         selector(in: app).tap()
-        let option = app.descendants(matching: .any).matching(
-            NSPredicate(format: "identifier == %@ OR label == %@", "playlistOption_\(id)", title)
+        let option = app.buttons.matching(
+            NSPredicate(
+                format: "identifier == %@ OR (label == %@ AND identifier != %@)",
+                "playlistOption_\(id)", title, "playlistSelector"
+            )
         ).firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: Self.uiTimeout))
         option.tap()
+        waitUntilGone(option)
     }
 
     private func removeSharedTrack(in app: XCUIApplication) {
