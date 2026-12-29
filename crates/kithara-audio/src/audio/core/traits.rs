@@ -17,6 +17,10 @@ use crate::{
 };
 
 impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
+    fn buffered_packet(&self) -> Option<AudioChunkInfo> {
+        self.current_chunk.as_ref().map(ReadChunk::info)
+    }
+
     fn cached_span(&self) -> Duration {
         self.playhead.cached()
     }

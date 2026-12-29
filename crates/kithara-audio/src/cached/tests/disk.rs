@@ -63,6 +63,42 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
 }
 
 #[kithara::test]
+fn playback_recovers_a_scan_when_the_first_packet_identifies_the_variant() {
+    let root = temp_dir();
+    let scope = CancelScope::new(None);
+    let cache = disk_cache(&root, &scope);
+    let track = TrackScope::new(4);
+    let source = || Chunked {
+        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
+        variant: Some(7),
+        ..Chunked::default()
+    };
+    let mut scan = cache
+        .wrap_reader(
+            source(),
+            track.with_policy(CacheWritePolicy::BackgroundScan),
+        )
+        .expect("scan");
+    drain(&mut scan, 12);
+    let key = scan.key().clone();
+    let (_, cache): (_, AudioCache<_>) = scan.into();
+    let mut play = cache.wrap_reader(source(), track).expect("play");
+    drain(&mut play, 1);
+    assert_eq!(play.key(), &key);
+    play.inner.decoder.fail_reads = true;
+    play.inner.decoder.fail_seeks = true;
+    let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("warmed packet") else {
+        panic!("missing scanned page");
+    };
+    assert_eq!(
+        (chunk.meta.variant_index, chunk.meta.frame_offset),
+        (Some(7), 64)
+    );
+    assert_eq!(&chunk.samples[..4], &[64., -64., 65., -65.]);
+    assert_eq!((play.inner.decoder.calls, play.inner.decoder.seeks), (1, 0));
+}
+
+#[kithara::test]
 #[case::same_revision(Some(0))]
 #[case::changed_revision(Some(1))]
 #[case::unreported(None)]

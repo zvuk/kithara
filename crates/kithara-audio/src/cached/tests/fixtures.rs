@@ -35,6 +35,7 @@ pub(super) struct Decoder {
     pub(super) event_variant: Option<u32>,
     pub(super) fail_after_prefix: bool,
     pub(super) pending: bool,
+    pub(super) landing: Option<usize>,
     pub(super) coarse_back: usize,
     pub(super) overshoot: usize,
     pub(super) fail_reads: bool,
@@ -59,6 +60,7 @@ impl Default for Decoder {
             event_variant: Some(1),
             fail_after_prefix: false,
             pending: false,
+            landing: None,
             coarse_back: 0,
             overshoot: 0,
             fail_reads: false,
@@ -141,6 +143,9 @@ impl AudioRead for Decoder {
                 position: self.position(),
             });
         }
+        if let Some(cursor) = self.landing.take() {
+            self.cursor = cursor;
+        }
         if self.fail_reads {
             return Err(DecodeError::InvalidData {
                 detail: "read failed",
@@ -215,7 +220,7 @@ impl AudioControl for Decoder {
         let n = n
             .saturating_sub(self.coarse_back)
             .saturating_add(self.overshoot);
-        self.cursor = match self.mapping {
+        let cursor = match self.mapping {
             Some(mapping) => mapping
                 .source_inverse(0)
                 .expect("affine fixture seek")
@@ -229,11 +234,14 @@ impl AudioControl for Decoder {
             None => n,
         };
         if self.pending {
+            self.landing = Some(cursor);
             return Ok(SeekOutcome::Pending {
                 target,
                 reason: StreamPending::NotReady(NotReadyCause::OperationPending),
             });
         }
+        self.landing = None;
+        self.cursor = cursor;
         Ok(SeekOutcome::Landed {
             target,
             landed_at: self.position(),

@@ -21,16 +21,16 @@ use super::{
     },
 };
 use crate::{
-    AudioControl, AudioEvent, AudioRead, AudioReadError, AudioReader, AudioSession, ChunkOutcome,
-    FailureSource, PendingReason, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceRead,
-    TrackFailureKind,
+    AudioControl, AudioEvent, AudioLaneEvent, AudioRead, AudioReadError, AudioReader, AudioSession,
+    ChunkOutcome, DecoderEvent, FailureSource, PendingReason, ReadOutcome, SeekOutcome,
+    SourceDiscontinuity, SourceRead, TrackFailureKind,
 };
 
 enum Decoder {
     Aligned,
     Detached,
     Reposition,
-    Seeking,
+    Seeking(Duration),
     Resuming,
     Bypass,
 }
@@ -47,7 +47,7 @@ pub struct CachedAudioReader<
     pub(super) inner: R,
     pub(super) window: Window<S, B>,
     decoder: Decoder,
-    events: EventReceiver<AudioEvent>,
+    events: EventReceiver<AudioLaneEvent>,
     eof: Option<Duration>,
     failure: Option<FailureSource>,
     host_rate: Option<NonZeroU32>,
@@ -104,7 +104,10 @@ where
     }
 
     fn cache_cursor(&self) -> Option<usize> {
-        if !matches!(self.decoder, Decoder::Aligned | Decoder::Detached) {
+        if !matches!(
+            self.decoder,
+            Decoder::Aligned | Decoder::Detached | Decoder::Reposition
+        ) {
             return None;
         }
         let (index, denominator) = project(self.cursor, self.spec())?.source_ratio_at(0)?;
@@ -134,8 +137,7 @@ where
         let next = self.cache_point(end)?;
         let info = self.replay_info(cursor, span)?.ok_or_else(seek_error)?;
         let chunk = C::from_cached(info, samples)?;
-        self.cursor = next;
-        self.decoder = Decoder::Detached;
+        self.replay_position(next);
         Ok(ChunkOutcome::Chunk(Box::new(chunk)))
     }
 
@@ -166,8 +168,16 @@ where
     }
 
     fn at_end(&self) -> bool {
-        !matches!(self.decoder, Decoder::Seeking | Decoder::Resuming)
+        !matches!(self.decoder, Decoder::Seeking(_) | Decoder::Resuming)
             && self.eof.is_some_and(|end| self.position() >= end)
+    }
+
+    fn replay_position(&mut self, next: SourceSpan) {
+        self.cursor = next;
+        self.decoder = match self.decoder {
+            Decoder::Seeking(_) | Decoder::Resuming | Decoder::Reposition => Decoder::Reposition,
+            _ => Decoder::Detached,
+        };
     }
 
     fn decoded_position(&mut self, position: Duration, end: Option<usize>) {
@@ -275,10 +285,12 @@ where
         span: Option<SourceSpan>,
         frames: usize,
     ) -> Result<usize, AudioReadError> {
-        if !matches!(self.decoder, Decoder::Resuming) {
-            return Ok(0);
-        }
-        let target = self.cursor;
+        let target = match self.decoder {
+            Decoder::Seeking(requested) if span.is_some() => time_point(requested),
+            Decoder::Resuming => self.cursor,
+            _ => return Ok(0),
+        };
+        let exact = matches!(self.decoder, Decoder::Resuming);
         let skip = (|| {
             let span = span?;
             let count = u64::try_from(frames).ok()?;
@@ -287,17 +299,14 @@ where
             }
             let target = target.elapsed_at(0, Duration::ZERO)?;
             let start = span.elapsed_at(0, Duration::ZERO)?;
-            if start == target {
-                return Some(0);
-            }
-            if start > target {
-                return None;
+            if start >= target {
+                return (!exact || start == target).then_some(0);
             }
             if span.elapsed_at(count, Duration::ZERO)? <= target {
                 return Some(frames);
             }
             let skip = span.output_nearest_since(0, Duration::ZERO, target)??;
-            (span.elapsed_at(skip, Duration::ZERO)? == target)
+            (!exact || span.elapsed_at(skip, Duration::ZERO)? == target)
                 .then(|| usize::try_from(skip).ok())
                 .flatten()
         })()
@@ -336,8 +345,7 @@ where
                     .ok_or_else(|| cache_error(CacheError::Configuration))?;
                 let span = self.window.hit(&mut output, cursor, frames)?;
                 let packet = self.replay_info(cursor, span)?.map(|info| (info, 0));
-                self.cursor = self.cache_point(cursor + frames)?;
-                self.decoder = Decoder::Detached;
+                self.replay_position(self.cache_point(cursor + frames)?);
                 return Ok((
                     ReadOutcome::Frames {
                         count,
@@ -542,7 +550,9 @@ where
             .ok_or(CacheError::Configuration)?;
         let revision = source.map_or(0, |source| source.revision());
         let change = SourceDiscontinuity::new(revision, spec);
-        self.window.reset(next.max(revision), change, variant)?;
+        let reported = self.inner.source_discontinuity() == Some(change);
+        self.window
+            .reset(next.max(revision), change, variant, reported)?;
         self.eof = None;
         self.observed = source.map(|_| change);
         self.variant = variant;
@@ -574,7 +584,7 @@ where
         }
         match result {
             SeekOutcome::Landed { landed_at, .. } => {
-                self.decoded_position(landed_at, grid_frame(self.spec(), landed_at))
+                self.cursor = time_point(landed_at);
             }
             SeekOutcome::PastEof { duration, .. } => self.finish(duration)?,
             SeekOutcome::Pending { .. } => {}
@@ -606,9 +616,14 @@ where
             return Ok(true);
         }
         let session_variant = self.abr_variant();
-        let mut variant = session_variant.or(self.variant);
         let current = self.inner.source_discontinuity();
-        // Read-ahead can announce the next format before this prefix returns.
+        let buffered = delivered
+            .is_none()
+            .then(|| self.inner.buffered_packet())
+            .flatten();
+        let mut variant = session_variant
+            .or_else(|| buffered.and_then(|info| info.variant_index))
+            .or(self.variant);
         let spec = delivered
             .unwrap_or_else(|| current.map_or_else(|| self.inner.spec(), |source| *source.spec()));
         let mut changed = spec != self.spec()
@@ -617,9 +632,13 @@ where
         loop {
             match self.events.try_recv() {
                 Ok(env) => match env.event {
-                    AudioEvent::DecoderReady {
+                    AudioLaneEvent::Decoder(DecoderEvent::DecoderChanged {
+                        variant: reported,
+                        ..
+                    })
+                    | AudioLaneEvent::Audio(AudioEvent::DecoderReady {
                         variant: reported, ..
-                    } => {
+                    }) => {
                         let reported = reported
                             .map(usize::try_from)
                             .transpose()
@@ -627,8 +646,8 @@ where
                         variant = session_variant.or(reported).or(variant);
                         changed = true;
                     }
-                    AudioEvent::FormatChanged { .. } => changed = true,
-                    AudioEvent::TrackFailed { failure } => {
+                    AudioLaneEvent::Audio(AudioEvent::FormatChanged { .. }) => changed = true,
+                    AudioLaneEvent::Audio(AudioEvent::TrackFailed { failure }) => {
                         self.failure
                             .get_or_insert(FailureSource::Producer { failure });
                     }
@@ -683,6 +702,10 @@ where
     B::Element: CacheElement,
     C: CachedChunk<B>,
 {
+    fn buffered_packet(&self) -> Option<AudioChunkInfo> {
+        self.inner.buffered_packet()
+    }
+
     fn cached_span(&self) -> Duration {
         self.inner.cached_span()
     }
@@ -829,20 +852,19 @@ where
 
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.sync()?;
+        self.window.clear_pending();
         if let Ok(cursor) = frame(self.spec(), target)
-            && !matches!(self.decoder, Decoder::Seeking)
             && self.eof.is_none_or(|end| target < end)
             && self.lookup(cursor)?.is_some()
         {
             self.inner.abort_seek();
-            self.cursor = self.cache_point(cursor)?;
-            self.decoder = Decoder::Detached;
+            self.replay_position(self.cache_point(cursor)?);
             return Ok(SeekOutcome::Landed {
                 target,
                 landed_at: self.position(),
             });
         }
-        self.decoder = Decoder::Seeking;
+        self.decoder = Decoder::Seeking(target);
         self.seek_decoder(target)
     }
 
@@ -905,7 +927,7 @@ where
         let variant = reader.abr_handle().and_then(|h| h.current_variant_index());
         let spec = observed.map_or_else(|| reader.spec(), |source| *source.spec());
         let cursor = time_point(reader.position());
-        let events = reader.event_bus().subscribe::<AudioEvent>();
+        let events = reader.event_bus().subscribe::<AudioLaneEvent>();
         let window = Window::try_new(
             self,
             track_scope,

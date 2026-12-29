@@ -18,6 +18,11 @@ mod kithara {
 pub type SourceRead = (ReadOutcome, Option<(AudioChunkInfo, u64)>);
 
 pub trait AudioRead<C: ReadChunk = AudioChunk> {
+    /// Return the retained packet before a cache lookup can bypass it.
+    fn buffered_packet(&self) -> Option<AudioChunkInfo> {
+        None
+    }
+
     /// Cached span: the timestamp up to which the source's bytes are on disk
     /// and need no further network. Unrelated to [`Self::position`] - bytes
     /// land ahead of the decoder. Readers with no download side report `0`.

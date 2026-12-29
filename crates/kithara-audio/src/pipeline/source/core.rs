@@ -233,6 +233,10 @@ impl<T: StreamType> AudioSource for StreamAudioSource<T> {
         self.host_rate
     }
 
+    fn is_cancelled(&self) -> bool {
+        self.shared_stream.phase() == SourcePhase::Cancelled
+    }
+
     fn media_end(&self) -> Option<Duration> {
         let decoded_end = if matches!(self.phase, OwnerPhase::AtEof) {
             self.resume

@@ -16,6 +16,7 @@ use crate::{
 #[cfg(not(target_arch = "wasm32"))]
 mod disk;
 mod fixtures;
+mod seek;
 
 #[kithara::test]
 fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {

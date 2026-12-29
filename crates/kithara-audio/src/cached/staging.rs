@@ -474,14 +474,20 @@ where
         revision: u64,
         change: crate::SourceDiscontinuity,
         variant: Option<usize>,
+        reported: bool,
     ) -> Result<(), CacheError> {
         let scope = Self::identity(self.scope, change.revision(), variant).with_revision(revision);
         let key = self.cache.key(scope, *change.spec())?;
         self.writer = self.cache.writer(&key, scope.policy())?;
         self.pinned = self.cache.pin(&key, 0..0)?;
         self.key = key;
-        if let Some(run) = &mut self.packets {
-            *run = PacketTimeline::default();
+        if self.packets.is_some() {
+            self.packets = Some(Self::timeline(
+                &mut self.cache,
+                &self.key,
+                scope.policy(),
+                reported,
+            ));
         }
         self.clear_pending();
         self.staging = None;
@@ -525,6 +531,19 @@ where
         Ok(written)
     }
 
+    fn timeline(
+        cache: &mut AudioCache<S, B>,
+        key: &MaterializationKey,
+        policy: CacheWritePolicy,
+        reported: bool,
+    ) -> PacketTimeline {
+        if reported && policy == CacheWritePolicy::Playback {
+            cache.take_scan_timeline(key).unwrap_or_default()
+        } else {
+            PacketTimeline::default()
+        }
+    }
+
     pub(super) fn try_new(
         mut cache: AudioCache<S, B>,
         scope: TrackScope,
@@ -536,13 +555,8 @@ where
         let key = cache.key(Self::identity(scope, source.unwrap_or(0), variant), spec)?;
         let writer = cache.writer(&key, scope.policy())?;
         let pinned = cache.pin(&key, 0..0)?;
-        let packets = chunks.then(|| {
-            if source.is_some() && scope.policy() == CacheWritePolicy::Playback {
-                cache.take_scan_timeline(&key).unwrap_or_default()
-            } else {
-                PacketTimeline::default()
-            }
-        });
+        let packets =
+            chunks.then(|| Self::timeline(&mut cache, &key, scope.policy(), source.is_some()));
         Ok(Self {
             cache,
             key,

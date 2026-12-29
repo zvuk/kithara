@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
+use kithara_audio_cache::{AudioCache, AudioCacheConfig, CacheWritePolicy, TrackScope};
 use kithara_bufpool::{HasPool, PooledVec};
 use kithara_decode::mock::{Key, TypedPools, typed_pools as pools};
 use kithara_platform::{CancelScope, time::Duration};
@@ -75,6 +75,48 @@ fn adjacent_variants_end_the_current_read_before_the_new_packet() {
             (0, Some(variant), 0)
         );
     }
+}
+
+#[kithara::test]
+#[case::before_wrap(true)]
+#[case::after_wrap(false)]
+fn preloaded_variant_takes_precedence_over_a_scan(#[case] before_wrap: bool) {
+    let scope = CancelScope::new(None);
+    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
+        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
+            .expect("cache");
+    let track = TrackScope::new(7);
+    let packet = |variant, sample: i64| {
+        let info = AudioChunkInfo {
+            variant_index: variant,
+            ..meta(spec(), 2)
+        };
+        let data = chunk::<i64>(info, &[sample, -sample, sample, -sample]);
+        scripted_chunks(&scope.token(), spec(), [produced(data)])
+    };
+    let mut scan = cache
+        .wrap_reader(
+            packet(None, 1),
+            track.with_policy(CacheWritePolicy::BackgroundScan),
+        )
+        .expect("scan");
+    assert!(matches!(scan.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+    assert!(scan.cache().contains_page(scan.key(), 0));
+    let (_, cache): (_, AudioCache<_, PooledVec<Sample<i64>, 8>>) = scan.into();
+    let mut audio = packet(Some(1), 9);
+    if before_wrap {
+        audio.preload().expect("preload");
+    }
+    let mut play = cache.wrap_reader(audio, track).expect("play");
+    if !before_wrap {
+        play.preload().expect("preload");
+    }
+    assert!(play.pin_window(0..1).expect("window").view(0).is_none());
+    let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("packet") else {
+        panic!("missing preloaded packet");
+    };
+    assert_eq!(chunk.meta().variant_index, Some(1));
+    assert_eq!(chunk.samples().expect("samples")[0].get(), 9);
 }
 
 #[kithara::test]
