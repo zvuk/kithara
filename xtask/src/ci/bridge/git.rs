@@ -856,12 +856,12 @@ pub(super) mod tests {
 
     use super::*;
 
-    fn fixture_git() -> Result<Command> {
-        Ok(command(Path::new("."), &ToolsConfig::default()))
+    fn fixture_git() -> Command {
+        command(Path::new("."), &ToolsConfig::default())
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        git_in(fixture_git, dir, args).unwrap();
+        git_in(|| Ok(fixture_git()), dir, args).unwrap();
     }
 
     pub(in crate::ci::bridge) fn config(state: &Path) -> BridgeConfig {
@@ -882,7 +882,7 @@ pub(super) mod tests {
 
     fn repository() -> (TempDir, GitRepo, String, String, String, String) {
         let state = TempDir::new().unwrap();
-        let repo = GitRepo::new(&config(state.path()), fixture_git).unwrap();
+        let repo = GitRepo::new(&config(state.path()), || Ok(fixture_git())).unwrap();
         let work = state.path().join("work");
         fs::create_dir_all(&work).unwrap();
         git(&work, &["init", "--quiet", "--initial-branch=main"]);
