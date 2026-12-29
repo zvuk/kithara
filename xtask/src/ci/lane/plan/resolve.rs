@@ -44,7 +44,7 @@ pub(super) struct Plan {
     schema: u32,
     pub(super) request: PlanRequest,
     catalog_digest: String,
-    contract_digest: String,
+    pub(super) contract_digest: String,
     pub(super) generation: String,
     pub(super) checks: BTreeMap<String, Check>,
     graph: Value,
@@ -90,15 +90,26 @@ pub(super) fn resolve(
     })
 }
 
-/// Bind Ready clock-lane filters after selection.
-///
-/// Selection stays independent of the unit graph. Binding runs only for a
-/// Ready request that names changed paths and has no explicit filter.
-/// Graph unreadability keeps the full suite.
-///
-/// # Errors
-///
-/// Returns an error when a bound check digest cannot be rewritten.
+/// Freeze Ready coverage in the trusted policy, including full suites.
+pub(super) fn freeze_ready_narrow(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    policy: &mut PlanningPolicy,
+    plan: &mut Plan,
+) -> Result<()> {
+    ensure!(
+        policy.ready_narrow.is_none(),
+        "placement requires an unbound Ready selection"
+    );
+    let selected = plan
+        .checks
+        .values()
+        .map(|check| check.definition.clone())
+        .collect();
+    policy.ready_narrow = Some(ready_lane_narrow(catalog, config, &plan.request, &selected));
+    bind_ready_narrow(catalog, config, policy, plan)
+}
+
 pub(super) fn bind_ready_narrow(
     catalog: &Catalog,
     config: &CiProjectConfig,
@@ -110,8 +121,21 @@ pub(super) fn bind_ready_narrow(
         .values()
         .map(|check| check.definition.clone())
         .collect::<BTreeSet<_>>();
-    let lane_narrow = ready_lane_narrow(catalog, config, &plan.request, &selected);
-    if lane_narrow.is_empty() {
+    let lane_narrow = if let Some(filters) = &policy.ready_narrow {
+        ensure!(
+            filters.is_empty()
+                || (plan.request.kind == PipelineKind::MergeRequest
+                    && plan.request.changed_paths.is_some()
+                    && plan.request.narrow.is_none()
+                    && !plan.request.full
+                    && filters.keys().all(|lane| selected.contains(lane))),
+            "frozen Ready filters differ from selected coverage"
+        );
+        filters.clone()
+    } else {
+        ready_lane_narrow(catalog, config, &plan.request, &selected)
+    };
+    if lane_narrow.is_empty() && policy.ready_narrow.is_none() {
         return Ok(());
     }
     for check in plan.checks.values_mut() {
@@ -136,6 +160,15 @@ fn validate_inputs(
         kithara_devtools::test::validate_pr_tests(&catalog.root, body)?;
     }
     let fingerprint = catalog.fingerprint()?;
+    for (id, axis) in &policy.portable {
+        ensure!(
+            policy.platforms.contains(axis)
+                && catalog.checks.get(id).is_some_and(|check| {
+                    check.platforms.len() > 1 && check.platforms.contains(&axis.os)
+                }),
+            "invalid platform for portable check {id}"
+        );
+    }
     ensure!(
         policy.catalog_digest == fingerprint,
         "candidate catalog differs from trusted policy; refusing weakened or drifted contracts"
@@ -326,6 +359,7 @@ fn instantiate_checks(
         ensure!(timeout_minutes > 0, "{id} has no valid time budget");
         for platform in policy.platforms.iter().filter(|platform| {
             definition.platforms.contains(&platform.os)
+                && policy.portable.get(id).is_none_or(|axis| axis == *platform)
                 && definition
                     .capabilities
                     .iter()
