@@ -7,8 +7,8 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::fixtures::{
-    Command, Rig, answer, assert_scheduled, deck, grid, horizon, load, position, sound,
-    source_grid, trajectory,
+    Command, Rig, answer, assert_scheduled, consume_next, deck, grid, horizon, load, position,
+    sound, source_grid, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -287,6 +287,8 @@ fn a_source_continuation_keeps_its_cue_and_rebinds_at_the_native_cut(#[case] app
             &mut deck, submitted, &Outcome::Applied { at: actual, data: () },
             vec![DeckPart::Returned(Returned::SourceContinued { to: slot, mark, media_origin })],
         ), Settled::Applied { at, .. } if at == actual));
+        assert_scheduled(&deck, actual);
+        consume_next(&control);
         assert_eq!(deck.snapshot().sync, SyncStatus::On);
         assert_eq!(
             deck.snapshot().as_ref().sync.expect("linked").accepted,

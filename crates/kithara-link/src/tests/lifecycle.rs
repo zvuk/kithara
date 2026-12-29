@@ -10,8 +10,8 @@ use kithara_sync::{Slew, SlewCause, SpeedCurve, slew};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Control, Deck, Rig, Sequence, answer, assert_scheduled, consume, grid, horizon, load,
-    loaded, observation, position, sound, sounding, source_grid, trajectory,
+    Command, Control, Deck, Rig, Sequence, answer, assert_scheduled, consume, consume_next, grid,
+    horizon, load, loaded, observation, position, sound, sounding, source_grid, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -332,7 +332,7 @@ fn a_repeat_changes_the_accepted_program_only_after_the_next_segment_plays() {
         vec![DeckPart::Adopt { slot, segment }],
     );
     assert_eq!(observation(&deck).accepted, None);
-    sound(&control, &mut rig, 64, 1);
+    sound(&control, &mut rig, 64, 0);
     control.edit(|script| {
         script
             .snapshot
@@ -342,6 +342,8 @@ fn a_repeat_changes_the_accepted_program_only_after_the_next_segment_plays() {
             .lane
             .segment = segment;
     });
+    assert_scheduled(&deck, at);
+    consume_next(&control);
     assert_eq!(observation(&deck).accepted, Some(repeated));
 }
 
@@ -394,6 +396,8 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         }
     );
     sound(&control, &mut rig, 96_000, 0);
+    assert_scheduled(&deck, SessionFrame::new(96_000));
+    consume_next(&control);
     assert_eq!(observation(&deck).accepted, Some(initial));
     if !applied {
         assert!(matches!(
@@ -415,6 +419,10 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(observation(&deck).accepted, Some(initial));
     consume(&control, 192_000);
+    rig.now = SessionFrame::new(192_128);
+    rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
+    assert_eq!(observation(&deck).accepted, Some(initial));
+    consume_next(&control);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(observation(&deck).accepted, Some(replacement));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);

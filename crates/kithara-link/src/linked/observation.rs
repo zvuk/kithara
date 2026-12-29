@@ -131,7 +131,7 @@ impl<P: Track> Linked<P> {
             return;
         };
         if let TrackStatus::Playing { since } = track.status
-            && mark.session >= since
+            && mark.session > since
         {
             self.entries
                 .retain(|entry| !matches!(entry.admission, Applied(at) if at < since));
@@ -202,7 +202,7 @@ impl<P: Track> Linked<P> {
             let Applied(at) = entry.admission else {
                 return None;
             };
-            Some(RunningCorrection {
+            (mark.session > at).then_some(RunningCorrection {
                 program: entry.program,
                 at,
                 frames: FrameCount::new(0),
@@ -214,7 +214,7 @@ impl<P: Track> Linked<P> {
             .filter(|op| {
                 op.program.epoch == Some(epoch)
                     && op.segment == track.segment
-                    && (op.at >= since || mark.session < since)
+                    && (op.at >= since || mark.session <= since)
                     && op.at <= mark.session
             })
             .max_by_key(|op| op.at)?;
