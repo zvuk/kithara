@@ -30,6 +30,10 @@ fn surface(mode: Option<Half>) -> Surface {
     })
 }
 
+fn deliver(control: &mut TwoAxis, pointer: PointerInput) -> Outcome<PairAction> {
+    control.input(Input::Pointer(pointer), Hit::new(pointer.at, BOX))
+}
+
 fn point(pad: &mut TwoAxis, phase: PointerPhase, x: f32, y: f32) -> Outcome<PairAction> {
     let at = Pt { x, y };
     let window = Pt {
@@ -290,11 +294,7 @@ fn secondary_button_cannot_finish_a_primary_drag() {
         if phase != PointerPhase::Move {
             pointer.button = Some(button);
         }
-        trace.extend(
-            control
-                .input(Input::Pointer(pointer), Hit::new(at, BOX))
-                .value(),
-        );
+        trace.extend(deliver(&mut control, pointer).value());
     }
     assert_eq!(
         trace,
@@ -322,26 +322,18 @@ fn primary_release_commits_and_releases_the_pad(
     let start = Some(Pt { x: 10.0, y: 50.0 });
     let mut down = mouse(PointerPhase::Down, start);
     down.button = press.then_some(PointerButton::Primary);
-    assert!(
-        control
-            .input(Input::Pointer(down), Hit::new(start, BOX))
-            .is_captured()
-    );
+    assert!(deliver(&mut control, down).is_captured());
     let at = Some(Pt { x: 70.0, y: 50.0 });
     let mut end = mouse(phase, at);
     end.button = explicit.then_some(PointerButton::Primary);
     assert_eq!(
-        control
-            .input(Input::Pointer(end), Hit::new(at, BOX))
-            .value(),
+        deliver(&mut control, end).value(),
         Some(PairAction::Commit(7, [0.5; 2]))
     );
     let at = Some(Pt { x: 130.0, y: 50.0 });
     let press = PointerInput::new(PointerId::finger(1), None, PointerPhase::Down, at, 1);
     assert_eq!(
-        control
-            .input(Input::Pointer(press), Hit::new(at, BOX))
-            .value(),
+        deliver(&mut control, press).value(),
         Some(PairAction::Preview(7, [1.0, 0.5]))
     );
 }

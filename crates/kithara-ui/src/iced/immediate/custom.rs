@@ -476,29 +476,34 @@ pub(crate) fn reconcile_captures(
             .filter_map(|window| window.slot_identity(path))
             .collect()
     };
-    let mut active: Vec<(Slots, CustomState)> = Vec::new();
+    let mut active: Vec<(Slots, Vec<Pt>, CustomState)> = Vec::new();
     visit(tree, &mut Vec::new(), &mut |state, windows| {
         if state.holds.is_some() {
             let keys = slots(windows, &state.slot_path);
             let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
-            active.push((keys, std::mem::replace(state, vacant)));
+            let origins = windows.iter().map(|w| w.translation()).collect();
+            active.push((keys, origins, std::mem::replace(state, vacant)));
         }
     });
     tree.diff(child.as_widget());
     let mut retired = Vec::new();
     if !active.is_empty() {
         visit(tree, &mut Vec::new(), &mut |state, windows| {
-            if let Some(index) = active.iter().position(|(keys, old)| {
+            if let Some(index) = active.iter().position(|(keys, _, old)| {
                 old.kind == state.kind
                     && old.route == state.route
                     && old.slot_path == state.slot_path
                     && (windows.iter().any(|window| window.empty())
                         || *keys == slots(windows, &state.slot_path))
             }) {
-                *state = active.swap_remove(index).1;
+                let (_, origins, old) = active.swap_remove(index);
+                *state = old;
+                if windows.iter().map(|w| w.translation()).ne(origins) {
+                    state.cancel(&mut retired);
+                }
             }
         });
-        for (_, mut lost) in active {
+        for (_, _, mut lost) in active {
             lost.cancel(&mut retired);
         }
     }
@@ -612,13 +617,13 @@ pub(super) mod tests {
         draw::{DrawCmd, Geom, Rgba},
         iced::{
             fonts::SANS,
-            testing::{Readings, key, pair_kinds, touch},
+            testing::{Readings, key, pair_kinds, pair_write, sized_pair, touch},
         },
         ids::SourceUri,
         interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
         render::{
             CustomSkin, UiEvent, WindowCommand,
-            custom::{Axis, CustomWidget, PairAction, Surface, TwoAxis},
+            custom::{Axis, CustomWidget},
         },
         skin::parse_skin_over,
     };
@@ -862,30 +867,13 @@ pub(super) mod tests {
 
     #[kithara::test(timeout(Long))]
     fn transformed_touch_paints_and_steps_only_the_focused_pair() {
-        let kinds = CustomKinds::default().with(
-            "pad",
-            || {
-                let surface =
-                    Surface::rectangle(Size2::new(200.0, 120.0), [5.0; 4], Size2::new(10.0, 10.0))
-                        .expect("surface");
-                TwoAxis::new(7, ["Width", "Height"], [0.5; 2], 0.25, surface).expect("pair")
-            },
-            |action| match action {
-                PairAction::Preview(_, [x, y])
-                | PairAction::Cancel(_, [x, y])
-                | PairAction::Commit(_, [x, y]) => UiEvent::Write {
-                    key: "pair".into(),
-                    value: crate::render::WriteValue::Point(Pt { x, y }),
-                },
-                _ => panic!("unexpected action"),
-            },
-        );
+        let kinds = sized_pair(Size2::new(200.0, 120.0), ["Width", "Height"]);
         let renderer = renderer();
         let pose = Transform::scale(Pt { x: 0.5, y: 0.5 })
             .then(Transform::translate(Pt { x: 20.0, y: 10.0 }));
         let mut mounted = [("one", 0.0), ("two", 200.0)].map(|(name, x)| {
             let mut custom =
-                Custom::new("pad", Some(&kinds), builtin::skin()).posed(name, name, pose);
+                Custom::new("pair", Some(&kinds), builtin::skin()).posed(name, name, pose);
             let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
             let limits = Limits::new(Size::ZERO, consts::VIEWPORT);
             let mut node = custom.layout(&mut tree, &renderer, &limits);
@@ -977,21 +965,15 @@ pub(super) mod tests {
             (axis.axis, axis.name, axis.value, axis.step),
             (Axis::Second, "Height", 0.75, 0.25)
         );
-        assert_eq!(
-            messages,
-            [
-                [0.5, 0.5],
-                [1.0, 1.0],
-                [1.0, 1.0],
-                [1.0, 0.75],
-                [0.5, 0.5],
-                [1.0, 0.75]
-            ]
-            .map(|[x, y]| Published::Host(UiEvent::Write {
-                key: "pair".into(),
-                value: crate::render::WriteValue::Point(Pt { x, y })
-            }))
-        );
+        let expected = [
+            pair_write("preview", 0.5, 0.5),
+            pair_write("preview", 1.0, 1.0),
+            pair_write("commit", 1.0, 1.0),
+            pair_write("commit", 1.0, 0.75),
+            pair_write("preview", 0.5, 0.5),
+            pair_write("cancel", 1.0, 0.75),
+        ];
+        assert_eq!(messages, expected);
     }
 
     #[kithara::test]

@@ -24,7 +24,7 @@ use crate::{
     iced::{
         immediate::{Custom, Viewport, press_kinds, viewport_window},
         placed::placed,
-        testing::{Readings, headless_renderer, key, pair_kinds, touch},
+        testing::{Readings, headless_renderer, key, pair_kinds, pair_write, touch},
         tree::measure::{Flex, Measured},
     },
     interact::{
@@ -137,14 +137,7 @@ impl<'a> Rig<'a> {
 }
 
 fn write(key: &str) -> Published {
-    write_at(key, 0.5)
-}
-
-fn write_at(key: &str, x: f32) -> Published {
-    Published::Host(UiEvent::Write {
-        key: key.into(),
-        value: WriteValue::Point(Pt { x, y: 0.5 }),
-    })
+    pair_write(key, 0.5, 0.5)
 }
 
 fn layer<'a>(path: &str, x: f32, child: Element<'a, Published>) -> Element<'a, Published> {
@@ -303,15 +296,30 @@ fn an_ordinary_pair_releases_its_lead_for_the_next_finger(
 }
 
 #[kithara::test]
+fn selecting_another_page_cancels_a_stationary_touch_once() {
+    let kinds = pair_kinds();
+    let mut pages = snap(vec![1, 2]);
+    let mut rig = Rig::new(pager(&kinds, &pages, Mount::Direct), 300.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    pages.selected = Some(2);
+    rig.replace(pager(&kinds, &pages, Mount::Direct));
+    let root = rig.tree.state.downcast_ref::<Root>();
+    assert_eq!(root.pending, [write("cancel")]);
+    assert_eq!(page(&rig.tree).expect("pager").offset, 100.0);
+    assert_eq!(rig.touch(1, Up, 50.0), [write("cancel")]);
+    assert!(rig.touch(1, Up, 50.0).is_empty());
+}
+
+#[kithara::test]
 fn an_empty_pager_cancels_once_and_keeps_accepted_values() {
     let kinds = pair_kinds();
     let pages = |keys| pager(&kinds, &snap(keys), Mount::Direct);
     let mut rig = Rig::new(pages(vec![1, 2]), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
-    assert_eq!(rig.touch(1, Up, 90.0), [write_at("commit", 1.0)]);
+    assert_eq!(rig.touch(1, Up, 90.0), [pair_write("commit", 1.0, 0.5)]);
     assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
     rig.replace(pages(Vec::new()));
-    assert_eq!(rig.touch(2, Up, 50.0), [write_at("cancel", 1.0)]);
+    assert_eq!(rig.touch(2, Up, 50.0), [pair_write("cancel", 1.0, 0.5)]);
     let blur = Event::Window(window::Event::Unfocused);
     assert!(rig.event(blur).is_empty());
     rig.replace(pages(vec![1, 2]));
@@ -396,10 +404,8 @@ fn focus_loss_cancels_both_stage_layers() {
     let mut rig = Rig::new(drag_root(stage.into(), builtin::skin()), 200.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     assert_eq!(rig.touch(2, Down, 150.0), [write("preview")]);
-    assert_eq!(
-        rig.event(Event::Window(window::Event::Unfocused)),
-        [write("cancel"), write("cancel")]
-    );
+    let blur = rig.event(Event::Window(window::Event::Unfocused));
+    assert_eq!(blur, [write("cancel"), write("cancel")]);
     assert!(rig.touch(1, Up, 50.0).is_empty());
     assert!(rig.touch(2, Up, 150.0).is_empty());
 }
@@ -418,10 +424,8 @@ fn a_reused_slot_retires_only_the_previous_edit(#[case] mount: Mount) {
     let mut rig = Rig::new(pages(1), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     rig.replace(pages(3));
-    assert_eq!(
-        rig.touch(2, Down, 50.0),
-        [write("cancel"), write("preview")]
-    );
+    let next = rig.touch(2, Down, 50.0);
+    assert_eq!(next, [write("cancel"), write("preview")]);
     assert!(rig.touch(1, Up, 50.0).is_empty());
     rig.replace(pages(3));
     assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
@@ -489,7 +493,7 @@ fn a_row_without_root_focus_routing_commits_only_the_last_pressed_pad() {
         rig.edit(1, Up, x, "commit");
     }
     let commits = rig.event(key(Named::ArrowRight));
-    assert_eq!(commits, [write_at("commit", 0.75)]);
+    assert_eq!(commits, [pair_write("commit", 0.75, 0.5)]);
     let axes = rig.readings();
     assert_eq!((axes[0].value, axes[2].value), (0.5, 0.75));
 }
@@ -579,7 +583,8 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     assert_eq!(rig.touch(1, Down, x), [write("preview")]);
     assert_eq!(rig.touch(1, Up, x), [write("commit")]);
     if overlap {
-        assert_eq!(rig.touch(2, Down, 25.0), [write_at("preview", 0.1875)]);
+        let preview = rig.touch(2, Down, 25.0);
+        assert_eq!(preview, [pair_write("preview", 0.1875, 0.5)]);
     }
 }
 
@@ -612,8 +617,8 @@ fn a_culled_stage_child_leaves_the_press_to_the_visible_pad(
     let pixel = |x: usize| &pixels[(47 * 100 + x) * 4..(47 * 100 + x + 1) * 4];
     assert_ne!(pixel(50), pixel(70));
     assert_eq!(pixel(70), pixel(30));
-    assert_eq!(rig.touch(1, Down, x), [write_at("preview", value)]);
-    assert_eq!(rig.touch(1, Up, x), [write_at("commit", value)]);
+    assert_eq!(rig.touch(1, Down, x), [pair_write("preview", value, 0.5)]);
+    assert_eq!(rig.touch(1, Up, x), [pair_write("commit", value, 0.5)]);
 }
 
 #[kithara::test]

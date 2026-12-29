@@ -19,7 +19,7 @@ use crate::{
     draw::Pt,
     interact::PointerPhase::{self, Cancel, Down, Move, Up},
     render::{
-        UiEvent, WriteValue,
+        Published, UiEvent, WriteValue,
         custom::{AxisValue, CustomKinds, PairAction, Size2, Surface, TwoAxis},
     },
 };
@@ -59,13 +59,23 @@ pub(super) fn key(named: Named) -> Event {
 }
 
 pub(super) fn pair_kinds() -> CustomKinds {
+    sized_pair(Size2::new(100.0, 100.0), ["X", "Y"])
+}
+
+pub(super) fn pair_write(key: &str, x: f32, y: f32) -> Published {
+    Published::Host(UiEvent::Write {
+        key: key.into(),
+        value: WriteValue::Point(Pt { x, y }),
+    })
+}
+
+pub(super) fn sized_pair(size: Size2, names: [&'static str; 2]) -> CustomKinds {
     CustomKinds::default().with(
         "pair",
-        || {
+        move || {
             let surface =
-                Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
-                    .expect("surface");
-            TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, surface).expect("pair")
+                Surface::rectangle(size, [5.0; 4], Size2::new(10.0, 10.0)).expect("surface");
+            TwoAxis::new(7, names, [0.5; 2], 0.25, surface).expect("pair")
         },
         |action| {
             let (key, [x, y]) = match action {
