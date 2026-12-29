@@ -71,28 +71,12 @@ impl ChunkCursor {
             });
         }
 
+        let frames = consumed..consumed + take_frames;
         let count = match output {
             ReadBuffer::Interleaved(output) => {
-                let start = frames_to_samples(consumed, channels)?;
-                let len = frames_to_samples(take_frames, channels)?;
-                let end = frames_to_samples(consumed + take_frames, channels)?;
-                let samples = chunk.interleaved()?;
-                let src = samples.get(start..end).ok_or(SignalError::Shape {
-                    expected_samples: end,
-                    actual_samples: samples.len(),
-                })?;
-                output[written..written + len].copy_from_slice(src);
-                len
+                copy_interleaved(chunk, &mut output[written..], frames, channels)?
             }
-            ReadBuffer::Planar(output) => {
-                let start = usize::try_from(consumed)?;
-                let frames = usize::try_from(take_frames)?;
-                let planes = output.len().min(usize::try_from(channels)?);
-                let (filled, unfilled) = output.split_at_mut(planes);
-                chunk.planar(start..start + frames, filled, written)?;
-                spread_leading_channel(filled, unfilled, written..written + frames);
-                frames
-            }
+            ReadBuffer::Planar(output) => copy_planar(chunk, output, written, frames, channels)?,
         };
         let consumed_total = consumed + take_frames;
         self.current_chunk_consumed_frames = consumed_total;
@@ -217,6 +201,40 @@ fn spread_leading_channel<E: Copy>(
     for plane in unfilled {
         plane[range.clone()].copy_from_slice(leading);
     }
+}
+
+fn copy_interleaved<C: ReadChunk>(
+    chunk: &C,
+    output: &mut [C::Element],
+    frames: Range<u64>,
+    channels: u64,
+) -> Result<usize, DecodeError> {
+    let start = frames_to_samples(frames.start, channels)?;
+    let len = frames_to_samples(frames.end - frames.start, channels)?;
+    let end = frames_to_samples(frames.end, channels)?;
+    let samples = chunk.interleaved()?;
+    let src = samples.get(start..end).ok_or(SignalError::Shape {
+        expected_samples: end,
+        actual_samples: samples.len(),
+    })?;
+    output[..len].copy_from_slice(src);
+    Ok(len)
+}
+
+fn copy_planar<C: ReadChunk>(
+    chunk: &C,
+    output: &mut [&mut [C::Element]],
+    written: usize,
+    frames: Range<u64>,
+    channels: u64,
+) -> Result<usize, DecodeError> {
+    let start = usize::try_from(frames.start)?;
+    let len = usize::try_from(frames.end - frames.start)?;
+    let planes = output.len().min(usize::try_from(channels)?);
+    let (filled, unfilled) = output.split_at_mut(planes);
+    chunk.planar(start..start + len, filled, written)?;
+    spread_leading_channel(filled, unfilled, written..written + len);
+    Ok(len)
 }
 
 fn frames_to_samples(frames: u64, channels: u64) -> Result<usize, DecodeError> {

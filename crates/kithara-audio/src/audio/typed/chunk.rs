@@ -87,7 +87,7 @@ impl ReadChunk for AudioChunk {
 
 impl<T: SampleRepr, P: SamplePolicy<T>> ReadChunk for Chunk<T, P>
 where
-    Chunk<T, P>: Send,
+    Self: Send,
 {
     type Element = Sample<T, P>;
 

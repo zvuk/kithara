@@ -50,6 +50,8 @@ pub use factory::{DecoderBackend, DecoderConfig, DecoderFactory, DecoderResample
 pub use gapless::{
     GaplessInfo, GaplessMode, GaplessOutput, GaplessTailCompensation, GaplessTrimmer,
 };
+#[cfg(all(feature = "symphonia", any(test, feature = "mock")))]
+pub use symphonia::reversed_stereo;
 #[cfg(feature = "symphonia")]
 pub use symphonia::{Admission, PcmFormat};
 pub use traits::{

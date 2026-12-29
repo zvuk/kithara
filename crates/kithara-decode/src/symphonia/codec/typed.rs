@@ -196,6 +196,50 @@ impl<T: SampleRepr> FrameCodec<PooledVec<Sample<T>, 8>> for TypedDecoder<T> {
     }
 }
 
+#[cfg(any(test, feature = "mock"))]
+mod mock_fixture {
+    use kithara_signal::{AudioChunkInfo, Chunk};
+    use symphonia_core::{
+        audio::{ChannelLabel::Positioned, Channels, Position},
+        codecs::audio::{AudioCodecParameters, well_known::CODEC_ID_PCM_S32LE},
+    };
+
+    use super::{Admission, TypedDecoder};
+    use crate::{
+        DecodeResult,
+        codec::FrameCodec,
+        demuxer::{Frame, PacketMetadata},
+        mock::{Key, typed_pools},
+    };
+
+    /// # Errors
+    /// Returns a decode or geometry error for the supplied right-first packet.
+    pub fn reversed_stereo(mut meta: AudioChunkInfo, codes: [i32; 6]) -> DecodeResult<Chunk<i32>> {
+        let mut params = AudioCodecParameters::new();
+        params
+            .for_codec(CODEC_ID_PCM_S32LE)
+            .with_sample_rate(meta.spec.sample_rate.get())
+            .with_channels(Channels::Custom(Box::new([
+                Positioned(Position::FRONT_RIGHT),
+                Positioned(Position::FRONT_LEFT),
+            ])));
+        let mut codec = TypedDecoder::<i32>::new(&params, Admission::Exact, None)?;
+        let mut samples = typed_pools().get::<Key<i32>>();
+        let frame = Frame {
+            data: &codes.map(i32::to_le_bytes).concat(),
+            packet_desc: &[],
+            pts: meta.timestamp,
+            duration: meta.end_timestamp - meta.timestamp,
+        };
+        codec.decode_frame(frame, PacketMetadata::default(), &mut samples)?;
+        meta.spec = codec.spec();
+        Ok(Chunk::new(meta, samples)?)
+    }
+}
+
+#[cfg(any(test, feature = "mock"))]
+pub use mock_fixture::reversed_stereo;
+
 #[cfg(test)]
 #[path = "typed_tests.rs"]
 mod tests;

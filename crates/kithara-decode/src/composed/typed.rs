@@ -9,16 +9,11 @@ use super::{
     trim::frames_to_trim,
 };
 use crate::{
-    Admission, DecodeError, DecodeResult, DecoderChunkOutcome as Output, DecoderConfig,
-    DecoderDuration, DecoderInput, DecoderSeekOutcome as Seek, GaplessOutput, GaplessProfile,
-    PcmFormat, PcmOrigin, PrepareWait,
+    DecodeError, DecodeResult, DecoderChunkOutcome as Output, DecoderDuration,
+    DecoderSeekOutcome as Seek, GaplessOutput, GaplessProfile, PcmFormat, PcmOrigin, PrepareWait,
     codec::FrameCodec,
-    demuxer::Demuxer,
-    factory::software::open_file_demuxer,
     gapless::trimmer::buffer::{BufferedChunks, Tail},
-    probe::{ProbeHint, probe_source_hint, resolve_codec_container},
     symphonia::{SymphoniaDemuxer, TypedDecoder},
-    traits::BoxedSource,
 };
 
 type Samples<T> = PooledVec<Sample<T>, 8>;
@@ -82,6 +77,84 @@ where
     Sample<T>: Send,
     S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>>,
 {
+    pub(crate) fn new(
+        demuxer: SymphoniaDemuxer,
+        decoder: TypedDecoder<T>,
+        pools: PoolRegion<S>,
+        variant: Option<usize>,
+        revision: u64,
+        control: ReaderControl,
+    ) -> Self {
+        let runtime = DecoderRuntime {
+            byte_len_handle: None,
+            hooks: None,
+            pools,
+        };
+        let mut inner = ComposedDecoder::new(demuxer, decoder, runtime);
+        inner.source_revision = revision;
+        inner.variant_index = variant;
+        Self {
+            tail: BufferedChunks::default(),
+            inner,
+            ready: GaplessOutput::new(),
+            control,
+        }
+    }
+
+    fn check_active(&mut self) -> DecodeResult<()> {
+        if self.control.is_cancelled() {
+            self.tail.clear();
+            self.ready.clear();
+            self.inner.prefill = Prefill::Complete;
+            self.inner.output = None;
+            return Err(DecodeError::Interrupted);
+        }
+        Ok(())
+    }
+
+    fn finish_packet(
+        &mut self,
+        packet: Packet<T>,
+        visible: Option<Duration>,
+        end: Option<Duration>,
+    ) -> DecodeResult<Output<Chunk<T>>> {
+        let Packet {
+            mut meta,
+            mut samples,
+            skip,
+        } = packet;
+        meta.frames += skip;
+        meta.visible_origin = visible;
+        meta.media_end = end;
+        let head = frames_to_trim(
+            meta.timestamp,
+            visible.unwrap_or_default(),
+            meta.spec.sample_rate.get(),
+        );
+        let skip = head.max(u64::from(skip));
+        if skip >= u64::from(meta.frames) {
+            return Ok(Output::Advanced);
+        }
+        meta.end_timestamp = meta
+            .source_geometry()
+            .and_then(|span| span.position_at(u64::from(meta.frames)))
+            .ok_or(DecodeError::InvalidData {
+                detail: "invalid decoded PCM clock",
+            })?;
+        let keep = meta
+            .spec
+            .sample_count(FrameCount::new(usize::try_from(meta.frames)?))?
+            .get();
+        if samples.len() > keep {
+            let mut retained = self.inner.pools.get::<VecKey<Sample<T>, 8>>();
+            retained.try_extend(samples[..keep].iter().copied())?;
+            samples = retained;
+        }
+        let mut chunk = Chunk::new(meta, samples)?;
+        chunk.trim_start(FrameCount::new(usize::try_from(skip)?))?;
+        Ok(Output::Chunk(Box::new(chunk)))
+    }
+
     /// Read one prepared packet in the source clock.
     /// # Errors
     /// Returns the first input, decoder or PCM error.
@@ -119,92 +192,8 @@ where
         if self.ready.is_empty() {
             return Ok(Output::Advanced);
         }
-        let Packet {
-            mut meta,
-            mut samples,
-            skip,
-        } = self.ready.remove(0);
-        meta.frames += skip;
-        meta.visible_origin = visible;
-        meta.media_end = end;
-        let head = frames_to_trim(
-            meta.timestamp,
-            visible.unwrap_or_default(),
-            meta.spec.sample_rate.get(),
-        );
-        let skip = head.max(u64::from(skip));
-        if skip >= u64::from(meta.frames) {
-            return Ok(Output::Advanced);
-        }
-        meta.end_timestamp = meta
-            .source_geometry()
-            .and_then(|span| span.position_at(u64::from(meta.frames)))
-            .ok_or(DecodeError::InvalidData {
-                detail: "invalid decoded PCM clock",
-            })?;
-        let keep = meta
-            .spec
-            .sample_count(FrameCount::new(usize::try_from(meta.frames)?))?
-            .get();
-        if samples.len() > keep {
-            let mut retained = self.inner.pools.get::<VecKey<Sample<T>, 8>>();
-            retained.try_extend(samples[..keep].iter().copied())?;
-            samples = retained;
-        }
-        let mut chunk = Chunk::new(meta, samples)?;
-        chunk.trim_start(FrameCount::new(usize::try_from(skip)?))?;
-        Ok(Output::Chunk(Box::new(chunk)))
-    }
-
-    /// # Errors
-    /// Returns a probe, codec or precision error.
-    pub fn open<I: DecoderInput + 'static>(
-        source: I,
-        pools: PoolRegion<S>,
-        admission: Admission,
-        variant: Option<usize>,
-        revision: u64,
-        control: ReaderControl,
-    ) -> DecodeResult<Self> {
-        let mut source: BoxedSource = Box::new(source);
-        let hint = probe_source_hint(&mut source, &ProbeHint::default(), &pools)?;
-        let (codec, container) = resolve_codec_container(&hint)?;
-        let config = DecoderConfig::<kithara_resampler::NoResamplerBackend, S>::builder()
-            .pools(pools)
-            .reader_control(control.clone())
-            .build();
-        let (demuxer, hold) = open_file_demuxer(source, codec, container, &config)?;
-        let decoder = TypedDecoder::<T>::new(
-            &demuxer.native_params,
-            admission,
-            demuxer.track_info().gapless,
-        )?;
-        let runtime = DecoderRuntime {
-            pools: config.pools,
-            byte_len_handle: None,
-            hooks: None,
-        };
-        let mut inner = ComposedDecoder::new(demuxer, decoder, runtime);
-        inner.source_revision = revision;
-        inner.variant_index = variant;
-        hold.commit();
-        Ok(Self {
-            tail: BufferedChunks::default(),
-            inner,
-            ready: GaplessOutput::new(),
-            control,
-        })
-    }
-
-    fn check_active(&mut self) -> DecodeResult<()> {
-        if self.control.is_cancelled() {
-            self.tail.clear();
-            self.ready.clear();
-            self.inner.prefill = Prefill::Complete;
-            self.inner.output = None;
-            return Err(DecodeError::Interrupted);
-        }
-        Ok(())
+        let packet = self.ready.remove(0);
+        self.finish_packet(packet, visible, end)
     }
 
     /// Poll input before each read. Use the updated profile for the visible interval.

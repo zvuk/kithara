@@ -1,6 +1,7 @@
 pub(crate) use state::{ComposedDecoder, DecoderRuntime};
 use state::{HeadStrip, PcmOriginState, Prefill};
 
+mod decode;
 mod decoder;
 mod presentation;
 mod state;

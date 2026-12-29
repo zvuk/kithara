@@ -315,30 +315,43 @@ impl SymphoniaCodec {
         }
         self.decoded_offset = 0;
         let decoded_frames = decoded.frames();
-        if let Some(timing) = &mut self.aac_timing {
-            if !frame.data.is_empty() {
-                let block = self
-                    .decoder
-                    .codec_params()
-                    .max_frames_per_packet
-                    .unwrap_or_else(|| {
-                        self.codec
-                            .map_or(0, |codec| u64::from(access_unit_frames(codec)))
-                    });
-                timing.push(frame, metadata, self.spec, block)?;
-            }
-            if frame.data.is_empty() && decoded_frames == 0 && !timing.is_complete() {
-                return Err(DecodeError::InvalidData {
-                    detail: "AAC decoder ended before all supplied PCM was recovered",
-                });
-            }
-            return self.take_aac_output(order);
+        if self.aac_timing.is_some() {
+            return self.submit_aac(frame, metadata, decoded_frames, order);
         }
         Ok(Block {
             order,
             metadata,
             range: 0..decoded_frames,
         })
+    }
+
+    fn submit_aac(
+        &mut self,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
+        decoded_frames: usize,
+        order: Option<ChannelOrder>,
+    ) -> DecodeResult<Block> {
+        let timing = self.aac_timing.as_mut().ok_or(DecodeError::InvalidData {
+            detail: "AAC output has no packet timing owner",
+        })?;
+        if !frame.data.is_empty() {
+            let block = self
+                .decoder
+                .codec_params()
+                .max_frames_per_packet
+                .unwrap_or_else(|| {
+                    self.codec
+                        .map_or(0, |codec| u64::from(access_unit_frames(codec)))
+                });
+            timing.push(frame, metadata, self.spec, block)?;
+        }
+        if frame.data.is_empty() && decoded_frames == 0 && !timing.is_complete() {
+            return Err(DecodeError::InvalidData {
+                detail: "AAC decoder ended before all supplied PCM was recovered",
+            });
+        }
+        self.take_aac_output(order)
     }
 
     /// Whether `SymphoniaCodec::open` can accept this codec through

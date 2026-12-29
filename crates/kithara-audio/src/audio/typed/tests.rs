@@ -249,7 +249,7 @@ mod packets {
     use std::io::Cursor;
 
     use kithara_abr::{Abr, AbrController, AbrHandle, AbrMode, AbrSettings, AbrState};
-    use kithara_decode::{Admission, mock::reversed_stereo};
+    use kithara_decode::{Admission, reversed_stereo};
     use kithara_platform::{CancelToken, sync::Arc, thread::yield_runnable};
     use kithara_signal::SampleDomain;
 
