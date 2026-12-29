@@ -25,7 +25,8 @@ use crate::{
     hosts::scroll::Window,
     iced::controls::{PaintState, Probe, paint_region, snapped},
     interact::{
-        Hit, Input, PointerId, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact,
+        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
+        iced as iced_interact,
     },
     render::{
         Published, Skin,
@@ -121,6 +122,21 @@ struct CustomState {
 }
 
 impl CustomState {
+    fn cancel(&mut self, retired: &mut Retired) {
+        if let Some(press) = self.holds.take() {
+            self.focused = false;
+            let action = self.widget.get_mut().as_mut().and_then(|widget| {
+                widget
+                    .input(
+                        Input::Pointer(PointerInput::cancel_every()),
+                        Hit::new(None, Rectangle::default().into()),
+                    )
+                    .value()
+            });
+            retired.push((press.id, action));
+        }
+    }
+
     fn new(custom: &Custom<'_>) -> Self {
         let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
         *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
@@ -128,15 +144,6 @@ impl CustomState {
             tracing::error!(kind = custom.kind, "no registered widget for this kind");
         }
         state
-    }
-
-    fn vacant(route: &str, slot_path: &str, kind: &str) -> Self {
-        Self {
-            route: route.to_owned(),
-            slot_path: slot_path.to_owned(),
-            kind: kind.to_owned(),
-            ..Self::default()
-        }
     }
 
     fn redraw(&mut self, now: IcedInstant, shell: &mut Shell<'_, Published>) {
@@ -163,36 +170,61 @@ impl CustomState {
             .map_or(Repaint::None, CustomWidget::repaint)
     }
 
-    fn cancel(&mut self, retired: &mut Retired) {
-        if let Some(press) = self.holds.take() {
-            self.focused = false;
-            let action = self.widget.get_mut().as_mut().and_then(|widget| {
-                widget
-                    .input(
-                        Input::Pointer(PointerInput::cancel_every()),
-                        Hit::new(None, Rectangle::default().into()),
-                    )
-                    .value()
-            });
-            retired.push((press.id, action));
+    fn vacant(route: &str, slot_path: &str, kind: &str) -> Self {
+        Self {
+            route: route.to_owned(),
+            slot_path: slot_path.to_owned(),
+            kind: kind.to_owned(),
+            ..Self::default()
         }
     }
 }
 
 impl Custom<'_> {
-    fn posed_bounds(&self, bounds: Rectangle) -> Rectangle {
-        let span = |a: f32, b: f32| {
-            let (x, y) = (a * bounds.width, b * bounds.height);
-            (x.min(0.0) + y.min(0.0), x.abs() + y.abs())
-        };
-        let (left, width) = span(self.transform.xx, self.transform.xy);
-        let (top, height) = span(self.transform.yx, self.transform.yy);
-        Rectangle {
-            x: bounds.x + self.transform.dx + left,
-            y: bounds.y + self.transform.dy + top,
-            width,
-            height,
+    fn dispatch(
+        &self,
+        state: &mut CustomState,
+        input: Input<'_>,
+        hit: Hit,
+        bounds: Rectangle,
+        viewport: &Rectangle,
+        captured: bool,
+    ) -> Option<Outcome<Published>> {
+        let widget = state.widget.get_mut().as_mut()?;
+        match input {
+            Input::Pointer(p) if state.holds.is_some_and(|press| !press.owns(p)) => return None,
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
+                if captured {
+                    return None;
+                }
+                let admitted = pointer
+                    .at
+                    .is_some_and(|point| viewport.contains(point.into()))
+                    && bounds.intersects(viewport)
+                    && widget.hit_test(hit);
+                if pointer.presses_primary() {
+                    state.focused = admitted;
+                }
+                if !admitted {
+                    return None;
+                }
+            }
+            Input::Pointer(pointer) if pointer == PointerInput::cancel_every() => {
+                state.focused = false;
+            }
+            Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
+                let clip = state.clip.take().unwrap_or(*viewport);
+                if state.focused && state.holds.is_none() {
+                    state.focused = bounds.intersects(viewport)
+                        && self.posed_bounds(snapped(bounds)).intersects(&clip);
+                }
+                if !state.focused {
+                    return None;
+                }
+            }
+            _ => {}
         }
+        Some(widget.input(input, hit))
     }
 
     fn hit(&self, layout: Layout<'_>, input: Input<'_>, cursor: Cursor) -> Hit {
@@ -236,6 +268,21 @@ impl Custom<'_> {
                 }
             });
         list.finish()
+    }
+
+    fn posed_bounds(&self, bounds: Rectangle) -> Rectangle {
+        let span = |a: f32, b: f32| {
+            let (x, y) = (a * bounds.width, b * bounds.height);
+            (x.min(0.0) + y.min(0.0), x.abs() + y.abs())
+        };
+        let (left, width) = span(self.transform.xx, self.transform.xy);
+        let (top, height) = span(self.transform.yx, self.transform.yy);
+        Rectangle {
+            x: bounds.x + self.transform.dx + left,
+            y: bounds.y + self.transform.dy + top,
+            width,
+            height,
+        }
     }
 
     fn state_for<'s>(&self, tree: &'s mut Tree) -> &'s mut CustomState {
@@ -393,51 +440,15 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         let Some(mut input) = iced_interact::input_at(event, cursor) else {
             return;
         };
-        let Some(widget) = state.widget.get_mut().as_mut() else {
-            return;
-        };
         if !self.transform.is_invertible() {
             input = Input::Pointer(PointerInput::cancel_every());
         }
         let hit = self.hit(layout, input, cursor);
-        match input {
-            Input::Pointer(p) if state.holds.is_some_and(|press| !press.owns(p)) => return,
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
-                if shell.is_event_captured() {
-                    return;
-                }
-                let admitted = pointer
-                    .at
-                    .is_some_and(|point| viewport.contains(point.into()))
-                    && layout.bounds().intersects(viewport)
-                    && widget.hit_test(hit);
-                if pointer.presses_primary() {
-                    state.focused = admitted;
-                }
-                if !admitted {
-                    return;
-                }
-            }
-            Input::Pointer(pointer) if pointer == PointerInput::cancel_every() => {
-                state.focused = false;
-            }
-            Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
-                let clip = state.clip.take().unwrap_or(*viewport);
-                if !state.focused {
-                    return;
-                }
-                let bounds = layout.bounds();
-                if state.holds.is_none()
-                    && (!bounds.intersects(viewport)
-                        || !self.posed_bounds(snapped(bounds)).intersects(&clip))
-                {
-                    state.focused = false;
-                    return;
-                }
-            }
-            _ => {}
-        }
-        let outcome = widget.input(input, hit);
+        let taken = shell.is_event_captured();
+        let bounds = layout.bounds();
+        let Some(outcome) = self.dispatch(state, input, hit, bounds, viewport, taken) else {
+            return;
+        };
         if outcome.ownership() == PointerOwnership::Release {
             if matches!(input, Input::KeyPressed { .. }) {
                 state.key_release = state.holds.map(|press| press.id);
@@ -447,7 +458,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             match pointer.phase {
                 PointerPhase::Down if outcome.ownership() == PointerOwnership::Claim => {
                     state.holds = Some(pointer);
-                    state.press_geometry = (snapped(layout.bounds()), self.transform);
+                    state.press_geometry = (snapped(bounds), self.transform);
                 }
                 PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => {
                     state.holds = None;

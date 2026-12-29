@@ -6,6 +6,7 @@ mod host;
 pub(super) mod leaf;
 pub(super) mod menu;
 pub(super) mod node;
+mod paths;
 pub(super) mod picker;
 pub(super) mod popover;
 #[cfg(all(test, feature = "capture"))]

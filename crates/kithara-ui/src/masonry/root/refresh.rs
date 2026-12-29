@@ -32,6 +32,53 @@ where
         }
     }
 
+    pub(in crate::masonry) fn surface_shuts_out(
+        &self,
+        target: Option<WidgetId>,
+        include_popovers: bool,
+    ) -> bool {
+        self.popovers
+            .iter()
+            .rev()
+            .find(|p| {
+                p.item.state.standing().is_some()
+                    && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
+            })
+            .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
+    }
+
+    pub(super) fn sync_outlines(&mut self) {
+        let moved = self
+            .engines
+            .iter()
+            .filter(|entry| entry.item.take_moved_outline());
+        for Within { item, .. } in moved {
+            self.root.edit_widget(item.owner(), |mut owner| {
+                owner.ctx.request_render();
+                owner.ctx.request_accessibility_update();
+            });
+        }
+    }
+
+    pub(super) fn sync_surface_input(&mut self, opened: bool) {
+        if opened {
+            self.reset_pointers = true;
+            self.drag = DragSession::default();
+            self.double_click = false;
+            for engine in &self.engines {
+                engine.item.retain_visible_input(&[]);
+            }
+            if self.root.pointer_capture_target().is_some() {
+                self.root.handle_pointer_event(picker::cancel());
+            }
+        }
+        if self.surface_shuts_out(self.root.focused_widget(), true) {
+            self.root.focus_on(None);
+        }
+    }
+}
+
+impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     fn carry_ghost(&mut self) -> bool {
         let Some(window) = &mut self.window else {
             return false;
@@ -196,51 +243,6 @@ where
     pub(super) fn stand_engines(&self) {
         for engine in &self.engines {
             engine.item.stand(engine.within.shown());
-        }
-    }
-
-    pub(in crate::masonry) fn surface_shuts_out(
-        &self,
-        target: Option<WidgetId>,
-        include_popovers: bool,
-    ) -> bool {
-        self.popovers
-            .iter()
-            .rev()
-            .find(|p| {
-                p.item.state.standing().is_some()
-                    && (include_popovers || matches!(p.item.state.kind(), SurfaceKind::Modal))
-            })
-            .is_some_and(|p| !target.is_some_and(|id| p.item.holds(&self.root, id)))
-    }
-
-    pub(super) fn sync_outlines(&mut self) {
-        let moved = self
-            .engines
-            .iter()
-            .filter(|entry| entry.item.take_moved_outline());
-        for Within { item, .. } in moved {
-            self.root.edit_widget(item.owner(), |mut owner| {
-                owner.ctx.request_render();
-                owner.ctx.request_accessibility_update();
-            });
-        }
-    }
-
-    pub(super) fn sync_surface_input(&mut self, opened: bool) {
-        if opened {
-            self.reset_pointers = true;
-            self.drag = DragSession::default();
-            self.double_click = false;
-            for engine in &self.engines {
-                engine.item.retain_visible_input(&[]);
-            }
-            if self.root.pointer_capture_target().is_some() {
-                self.root.handle_pointer_event(picker::cancel());
-            }
-        }
-        if self.surface_shuts_out(self.root.focused_widget(), true) {
-            self.root.focus_on(None);
         }
     }
 

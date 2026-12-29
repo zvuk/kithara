@@ -76,11 +76,11 @@ impl<'a> Rig<'a> {
         self.layout(self.node.size().width);
     }
 
-    fn send(&mut self, event: Event, cursor: Cursor) -> Vec<Published> {
+    fn send(&mut self, event: &Event, cursor: Cursor) -> Vec<Published> {
         let mut messages = Vec::new();
         self.element.as_widget_mut().update(
             &mut self.tree,
-            &event,
+            event,
             Layout::new(&self.node),
             cursor,
             &self.renderer,
@@ -91,12 +91,12 @@ impl<'a> Rig<'a> {
         messages
     }
 
-    fn event(&mut self, event: Event) -> Vec<Published> {
+    fn event(&mut self, event: &Event) -> Vec<Published> {
         self.send(event, Cursor::Unavailable)
     }
 
     fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
-        self.event(touch(id, phase, Point::new(x, 50.0)))
+        self.event(&touch(id, phase, Point::new(x, 50.0)))
     }
 
     fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
@@ -266,11 +266,11 @@ fn a_pair_blocks_page_keys_until_release(#[case] mount: Mount, #[case] x: f32) {
     assert_eq!(readings.len(), 2);
     assert_eq!(readings.iter().filter(|axis| axis.focused).count(), 1);
     for named in [Named::ArrowRight, Named::PageDown, Named::End] {
-        assert!(rig.event(key(named)).is_empty());
+        assert!(rig.event(&key(named)).is_empty());
     }
     assert_eq!(rig.touch(2, Up, x), [write("commit")]);
     for (named, offset) in [(Named::End, 100.0), (Named::ArrowLeft, 0.0)] {
-        let messages = rig.event(key(named));
+        let messages = rig.event(&key(named));
         assert!(messages.iter().any(|message| matches!(message, Published::Host(UiEvent::Scroll { position, .. }) if position.offset == offset)));
         rig.layout(300.0);
     }
@@ -320,7 +320,7 @@ fn an_empty_pager_cancels_once_and_keeps_accepted_values() {
     rig.replace(pages(Vec::new()));
     assert_eq!(rig.touch(2, Up, 50.0), [pair_write("cancel", 1.0, 0.5)]);
     let blur = Event::Window(window::Event::Unfocused);
-    assert!(rig.event(blur).is_empty());
+    assert!(rig.event(&blur).is_empty());
     rig.replace(pages(vec![1, 2]));
     let values: Vec<_> = rig.readings().iter().map(|axis| axis.value).collect();
     assert_eq!(values, [1.0, 0.5]);
@@ -335,7 +335,7 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
     assert!(rig.touch(1, Down, 250.0).is_empty());
     assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
     assert!(rig.touch(3, Down, 95.0).is_empty());
-    assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
+    assert_eq!(rig.event(&key(Named::Escape)), [write("cancel")]);
     let root = rig.tree.state.downcast_mut::<Root>();
     let extra = touch(4, Down, Point::new(260.0, 50.0));
     assert!(root.dispatch(&extra, Cursor::Unavailable, false).is_none());
@@ -384,8 +384,8 @@ fn a_mouse_press_cannot_take_escape_from_a_touch_edit() {
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     let mouse = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
     let cursor = Cursor::Available(Point::new(95.0, 50.0));
-    assert!(rig.send(mouse, cursor).is_empty());
-    assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
+    assert!(rig.send(&mouse, cursor).is_empty());
+    assert_eq!(rig.event(&key(Named::Escape)), [write("cancel")]);
     assert!(rig.touch(1, Up, 50.0).is_empty());
 }
 
@@ -401,7 +401,7 @@ fn focus_loss_cancels_both_stage_layers() {
     let mut rig = Rig::new(drag_root(stage.into(), builtin::skin()), 200.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     assert_eq!(rig.touch(2, Down, 150.0), [write("preview")]);
-    let blur = rig.event(Event::Window(window::Event::Unfocused));
+    let blur = rig.event(&Event::Window(window::Event::Unfocused));
     assert_eq!(blur, [write("cancel"), write("cancel")]);
     assert!(rig.touch(1, Up, 50.0).is_empty());
     assert!(rig.touch(2, Up, 150.0).is_empty());
@@ -434,19 +434,14 @@ fn a_reused_slot_retires_only_the_previous_edit(#[case] mount: Mount) {
 
 #[kithara::test]
 fn a_scaled_polar_band_preserves_both_edges() {
-    let kinds = CustomKinds::default().with(
-        "pair",
-        || {
-            let size = Size2::new(140.0, 100.0);
-            let area = Surface::rectangle(size, [5.0; 4], Size2::new(10.0, 10.0))
-                .and_then(|area| {
-                    area.semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, None)
-                })
-                .expect("upper band");
-            TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair")
-        },
-        |_| UiEvent::Window(WindowCommand::Minimize),
-    );
+    let size = Size2::new(140.0, 100.0);
+    let pole = Pt { x: 70.0, y: 70.0 };
+    let area = Surface::rectangle(size, [5.0; 4], Size2::new(10.0, 10.0))
+        .and_then(|area| area.semicircle(Half::Upper, pole, 20.0, 60.0, None))
+        .expect("upper band");
+    let pair = move || TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair");
+    let kinds =
+        CustomKinds::default().with("pair", pair, |_| UiEvent::Window(WindowCommand::Minimize));
     let scale = Transform::scale(Pt { x: 2.0, y: 0.5 });
     let pair = Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", "pair", scale);
     let mut rig = Rig::new(drag_root(pair.into(), builtin::skin()), 280.0);
@@ -486,7 +481,7 @@ fn a_row_without_root_focus_routing_commits_only_the_last_pressed_pad() {
         rig.edit(1, Down, x, "preview");
         rig.edit(1, Up, x, "commit");
     }
-    let commits = rig.event(key(Named::ArrowRight));
+    let commits = rig.event(&key(Named::ArrowRight));
     assert_eq!(commits, [pair_write("commit", 0.75, 0.5)]);
     let axes = rig.readings();
     assert_eq!((axes[0].value, axes[2].value), (0.5, 0.75));
@@ -513,7 +508,7 @@ fn column_overflow_respects_container_culling(#[case] height: u32, #[case] visib
     let start = (30 * 100 + 50) * 4;
     assert_eq!(pixels[start..start + 4] != [255; 4], visible);
     for (phase, key) in [(Down, "preview"), (Up, "commit")] {
-        let messages = rig.event(touch(1, phase, at));
+        let messages = rig.event(&touch(1, phase, at));
         assert_eq!(messages, visible.then(|| write(key)).as_slice());
     }
 }
@@ -576,7 +571,7 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     let x = if reversed { 50.0 } else { 70.0 };
     assert_eq!(rig.touch(1, Down, x), [write("preview")]);
     assert_eq!(rig.touch(1, Up, x), [write("commit")]);
-    let commits = rig.event(key(Named::ArrowRight));
+    let commits = rig.event(&key(Named::ArrowRight));
     assert_eq!(commits, [pair_write("commit", 0.75, 0.5)]);
     let offset = if reversed { 100.0 } else { 0.0 };
     assert_eq!(page(&rig.tree).expect("pager").offset, offset);
@@ -632,19 +627,18 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
     rig.edit(2, Down, 50.0, "preview");
     let now = Instant::now();
     let frame = |millis| {
-        Event::Window(window::Event::RedrawRequested(
-            now + Duration::from_millis(millis),
-        ))
+        let at = now + Duration::from_millis(millis);
+        Event::Window(window::Event::RedrawRequested(at))
     };
     for millis in [500, 1000] {
-        assert!(rig.event(frame(millis)).is_empty());
+        assert!(rig.event(&frame(millis)).is_empty());
         rig.layout(300.0);
         assert_eq!(page(&rig.tree).expect("frozen pager").offset, offset);
     }
     rig.edit(2, Up, 50.0, "commit");
     let mut resumed = Vec::new();
     for millis in [1000, 1500, 2000] {
-        resumed.extend(rig.event(frame(millis)));
+        resumed.extend(rig.event(&frame(millis)));
         rig.layout(300.0);
     }
     assert_eq!(page(&rig.tree).expect("settled pager").offset, 0.0);

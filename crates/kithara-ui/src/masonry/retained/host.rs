@@ -4,10 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use masonry::{
-    app::RenderRoot,
-    core::{NewWidget, Widget, WidgetId},
-};
+use masonry::core::{NewWidget, Widget, WidgetId};
 
 use super::{
     CustomWidget, MasonryNode,
@@ -74,9 +71,9 @@ pub struct MasonryHost<'a, Action = Published> {
 /// Retained host state shared across Masonry document rebuilds.
 #[derive(Clone, Default)]
 pub struct MasonryState {
-    axes: Rc<RefCell<BTreeMap<String, [AxisValue; 2]>>>,
+    pub(super) axes: Rc<RefCell<BTreeMap<String, [AxisValue; 2]>>>,
     hinted: Rc<RefCell<Vec<WidgetId>>>,
-    paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
+    pub(super) paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
     placed: Rc<RefCell<Vec<(AreaKind, WidgetId)>>>,
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
     windows: Rc<RefCell<Windows>>,
@@ -84,19 +81,6 @@ pub struct MasonryState {
 }
 
 impl MasonryState {
-    pub(crate) fn axes(&self, root: &RenderRoot, path: &str) -> Option<[AxisValue; 2]> {
-        let id = self.visible_widget_id(root, path)?;
-        let mut axes = root
-            .get_widget(id)
-            .filter(|widget| !widget.ctx().is_stashed())?
-            .downcast::<Node>()?
-            .axes()?;
-        for axis in &mut axes {
-            axis.focused &= root.focused_widget() == Some(id);
-        }
-        Some(axes)
-    }
-
     pub(crate) fn for_remount(&self) -> Self {
         let windows = self
             .windows
@@ -135,43 +119,12 @@ impl MasonryState {
         state
     }
 
-    pub(crate) fn remember_axes(&self, source: &Self, root: &RenderRoot) {
-        *self.axes.borrow_mut() = source
-            .paths
-            .borrow()
-            .keys()
-            .filter_map(|path| {
-                let widget = root.get_widget(source.visible_widget_id(root, path)?)?;
-                Some((path.clone(), widget.downcast::<Node>()?.axes()?))
-            })
-            .collect();
-    }
-
     pub(crate) fn tag_hint(&self, id: WidgetId) {
         self.hinted.borrow_mut().push(id);
     }
 
-    pub(crate) fn tag_path(&self, path: &str, id: WidgetId) {
-        self.paths
-            .borrow_mut()
-            .entry(path.to_owned())
-            .or_default()
-            .push(id);
-    }
-
     pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
         self.placed.borrow_mut().push((kind, id));
-    }
-
-    pub(crate) fn visible_widget_id(&self, root: &RenderRoot, path: &str) -> Option<WidgetId> {
-        self.widget_ids(path)
-            .into_iter()
-            .rev()
-            .find(|id| {
-                root.get_widget(*id)
-                    .is_some_and(|widget| !widget.ctx().is_stashed())
-            })
-            .or_else(|| self.widget_id(path))
     }
 
     /// Reuse the scroll offset across rebuilds and release the old gesture.

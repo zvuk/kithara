@@ -556,5 +556,5 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
 }
 
 #[cfg(test)]
-#[path = "drag/tests.rs"]
+#[path = "tests/drag.rs"]
 mod tests;

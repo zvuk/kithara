@@ -44,6 +44,44 @@ where
         self.screens.shown().draw_pool_stats()
     }
 
+    /// Draws the document in physical pixels. Prepare [`crate::masonry::shader::ShaderPass`],
+    /// bind [`Frame::external_images`], run the shaders, rasterize the Vello scene,
+    /// then run [`crate::masonry::vis::VisPass`] on the same target.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] when the paint pass fails.
+    pub fn render(&mut self) -> Result<Frame, RunError> {
+        let (mut scene, access) = self
+            .root
+            .redraw()
+            .map_err(|error| RunError::Host(error.to_string()))?;
+        if let Some((text, pill)) = self.hovered_hint() {
+            paint_hint(&mut scene, &self.built_from.1, &text, pill);
+        }
+        let shaders = self.root.shader_declarations();
+        let vis = self.root.vis_declarations();
+        let external_images = self.root.external_images();
+        let scene = if (self.scale - 1.0).abs() < f64::EPSILON {
+            scene
+        } else {
+            let mut scaled = Scene::new();
+            scaled.append(&scene, Some(Affine::scale(self.scale)));
+            scaled
+        };
+        Ok(Frame::new(scene, external_images, shaders, vis, access))
+    }
+
+    /// Draws the current document through the same single paint path as
+    /// [`Self::render`] and returns only its Vello scene.
+    ///
+    /// # Errors
+    /// Returns [`RunError`] when the paint pass fails.
+    pub fn scene(&mut self) -> Result<Scene, RunError> {
+        self.render().map(Into::into)
+    }
+}
+
+impl<Application: App> Ui<'_, Application> {
     /// The hint text attached to the control at `path`, when it declares one.
     #[must_use]
     pub fn hint_of(&self, path: &str) -> Option<String> {
@@ -167,42 +205,6 @@ where
             h: (bounds.y1 - bounds.y0).as_(),
             ..corner
         })
-    }
-
-    /// Draws the document in physical pixels. Prepare [`crate::masonry::shader::ShaderPass`],
-    /// bind [`Frame::external_images`], run the shaders, rasterize the Vello scene,
-    /// then run [`crate::masonry::vis::VisPass`] on the same target.
-    ///
-    /// # Errors
-    /// Returns [`RunError`] when the paint pass fails.
-    pub fn render(&mut self) -> Result<Frame, RunError> {
-        let (mut scene, access) = self
-            .root
-            .redraw()
-            .map_err(|error| RunError::Host(error.to_string()))?;
-        if let Some((text, pill)) = self.hovered_hint() {
-            paint_hint(&mut scene, &self.built_from.1, &text, pill);
-        }
-        let shaders = self.root.shader_declarations();
-        let vis = self.root.vis_declarations();
-        let external_images = self.root.external_images();
-        let scene = if (self.scale - 1.0).abs() < f64::EPSILON {
-            scene
-        } else {
-            let mut scaled = Scene::new();
-            scaled.append(&scene, Some(Affine::scale(self.scale)));
-            scaled
-        };
-        Ok(Frame::new(scene, external_images, shaders, vis, access))
-    }
-
-    /// Draws the current document through the same single paint path as
-    /// [`Self::render`] and returns only its Vello scene.
-    ///
-    /// # Errors
-    /// Returns [`RunError`] when the paint pass fails.
-    pub fn scene(&mut self) -> Result<Scene, RunError> {
-        self.render().map(Into::into)
     }
 }
 

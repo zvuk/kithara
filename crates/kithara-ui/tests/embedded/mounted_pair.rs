@@ -8,7 +8,7 @@ use kithara_ui::{
         custom::{Axis, CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
     },
 };
-use masonry::accesskit::{Action, ActionData, ActionRequest, Role};
+use masonry::accesskit::{Action, ActionData, ActionHandler, ActionRequest, Role};
 
 use super::pair_host::{MODULE, Panel, frame, mount, point, send, switch, write};
 
@@ -101,12 +101,11 @@ fn access_actions_select_and_step_the_second_axis() {
         let select = Some(ActionData::CustomAction(1));
         for (action, data) in [(Action::CustomAction, select), (Action::Increment, None)] {
             assert!(slider.supports_action(action));
-            ui.access_action(ActionRequest {
+            ui.do_action(ActionRequest {
                 action,
                 target,
                 data,
-            })
-            .expect("axis action");
+            });
         }
         assert_eq!(ui.app().events, [write("commit", 0.5, 0.75)]);
     });

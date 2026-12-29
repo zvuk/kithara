@@ -343,14 +343,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         }
         let hit = iced_interact::hit(bounds, cursor);
         let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
-        let within =
-            if taken || (!held.window.snapping() && starts_gesture(event) && bar.covers(&hit)) {
-                Cursor::Unavailable
-            } else if starts_gesture(event) {
-                clipped(cursor, bounds)
-            } else {
-                cursor
-            };
+        let within = held.child_cursor(event, cursor, bounds, bar, &hit, taken);
         let Some(child) = layout.children().next() else {
             return;
         };
@@ -384,16 +377,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         } else {
             deliver(event, shell);
         }
-        let captured = super::custom::captured(&tree.children[0]);
-        if captured && matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
-            held.window.arrest_coast();
-            held.last_frame = None;
-        }
-        if let Some(input) = input
-            && shown.is_some()
-            && !shell.is_event_captured()
-            && !captured
-        {
+        let Some(input) = input else {
+            return;
+        };
+        if super::custom::captured(&tree.children[0]) {
+            if matches!(input, Input::Pointer(pointer) if pointer.presses_primary()) {
+                held.window.arrest_coast();
+                held.last_frame = None;
+            }
+        } else if shown.is_some() && !shell.is_event_captured() {
             held.after_child(input, &hit, bar, bounds, shell);
         }
     }
@@ -477,6 +469,24 @@ impl Held {
             );
         }
         false
+    }
+
+    fn child_cursor(
+        &self,
+        event: &Event,
+        cursor: Cursor,
+        bounds: Rectangle,
+        bar: Bar,
+        hit: &Hit,
+        taken: bool,
+    ) -> Cursor {
+        if taken || (!self.window.snapping() && starts_gesture(event) && bar.covers(hit)) {
+            Cursor::Unavailable
+        } else if starts_gesture(event) {
+            clipped(cursor, bounds)
+        } else {
+            cursor
+        }
     }
 
     /// Offers the window what it hears before its child. A primary press gives
