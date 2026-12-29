@@ -8,7 +8,7 @@ use super::{
 use crate::bridge::{DeckProtocol, DeckRefusal};
 
 impl Deck {
-    pub(in crate::rt) fn fire_material_cuts(
+    pub(crate) fn fire_material_cuts(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
         start: SessionFrame,
@@ -26,6 +26,11 @@ impl Deck {
             };
             if epoch != self.epoch || !clock.is_valid() {
                 self.armed[index] = None;
+                if let Some(track) = self.tracks.at_mut(crate::bridge::Slot::new(
+                    u16::try_from(index).unwrap_or(u16::MAX),
+                )) {
+                    track.recover_material();
+                }
                 if let Some(due) = level.resume(armed.seq, start, at) {
                     due.refuse(DeckRefusal::AxisRestarted);
                 }
@@ -36,13 +41,20 @@ impl Deck {
             }
             self.armed[index] = None;
             self.tails[index].clear();
-            if let Some(due) = level.resume(armed.seq, start, at) {
-                self.take_due(due, clock, read_pcm);
+            let applied = level
+                .resume(armed.seq, start, at)
+                .is_some_and(|due| self.take_due(due, clock, read_pcm));
+            if !applied
+                && let Some(track) = self.tracks.at_mut(crate::bridge::Slot::new(
+                    u16::try_from(index).unwrap_or(u16::MAX),
+                ))
+            {
+                track.recover_material();
             }
         }
     }
 
-    pub(in crate::rt) fn material_cut_boundary(&self, at: SessionFrame) -> Option<usize> {
+    pub(crate) fn material_cut_boundary(&self, at: SessionFrame) -> Option<usize> {
         self.armed
             .iter()
             .flatten()

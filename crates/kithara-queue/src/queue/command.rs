@@ -118,6 +118,24 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         self.validate_command(&command)?;
+        if matches!(
+            command,
+            QueueCommand::Select { .. }
+                | QueueCommand::Next { .. }
+                | QueueCommand::Previous(_)
+                | QueueCommand::Pause { .. }
+        ) {
+            return self.supersede_material(|queue| queue.dispatch_command(command, output, out));
+        }
+        self.dispatch_command(command, output, out)
+    }
+
+    fn dispatch_command(
+        &mut self,
+        command: QueueCommand<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
         match command {
             command @ (QueueCommand::Append { .. }
             | QueueCommand::Insert { .. }
@@ -213,11 +231,13 @@ where
         if let QueueCommand::Append { id, .. }
         | QueueCommand::Insert { id, .. }
         | QueueCommand::ReplaceAt { id, .. } = command
-            && self.tracks.records().iter().any(|entry| entry.id == *id)
+            && (self.tracks.records().iter().any(|entry| entry.id == *id)
+                || self.has_queued_material(*id))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }
         let id = match command {
+            QueueCommand::ReplaceSource { id, .. } if self.has_queued_material(*id) => None,
             QueueCommand::Select { id, .. }
             | QueueCommand::ReplaceSource { id, .. }
             | QueueCommand::Remove(id) => Some(*id),

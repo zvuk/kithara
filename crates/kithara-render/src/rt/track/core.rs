@@ -180,6 +180,20 @@ impl PlayerTrack {
         );
     }
 
+    pub(in crate::rt) fn recover_material(&mut self) {
+        if self.fade.is_material_cut()
+            && matches!(self.state, SlotState::Playing | SlotState::Stopped)
+        {
+            let settings = CrossfadeSettings {
+                duration: Seconds(crate::bridge::protocol::MATERIAL_CUT_SECONDS),
+                curve: CrossfadeCurve::Linear,
+                depth: 0.0,
+                position: 0.5,
+            };
+            self.start(Fade::Crossfade(CrossfadeEnvelope::physical(settings)));
+        }
+    }
+
     pub(crate) fn frames_until_boundary(&self, at: SessionFrame) -> Option<usize> {
         let packet = (self.state == SlotState::Playing)
             .then(|| self.resource.frames_until_boundary())

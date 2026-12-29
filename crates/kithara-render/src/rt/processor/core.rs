@@ -360,6 +360,10 @@ impl<E: SessionInbox> DeckMixer<E> {
             let fx_slot_frames = fx_slots.map_or(frames - cursor, |store| {
                 store.frames_until_rack_change(cursor, frames)
             });
+            let material_frames = self
+                .deck
+                .material_cut_boundary(at)
+                .unwrap_or(frames - cursor);
             let span = self
                 .deck
                 .tracks
@@ -370,11 +374,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                         .min(command_frames)
                         .min(tempo_frames)
                         .min(fx_slot_frames)
-                        .min(
-                            self.deck
-                                .material_cut_boundary(at)
-                                .unwrap_or(frames - cursor),
-                        ),
+                        .min(material_frames),
                     usize::min,
                 )
                 .max(1);

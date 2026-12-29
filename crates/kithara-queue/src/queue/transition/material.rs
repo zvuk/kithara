@@ -14,21 +14,21 @@ use super::{
     super::{
         Queue, Transition,
         command::play_error,
+        slots::Role,
         types::{MaterialEntry, Placement, SeekPosition, Target},
     },
     TransitionRequest,
 };
-use crate::{
-    AdvanceReason, QueueError, QueueEvent, TrackSource, TrackStatus, consts, track::failure_of,
-};
+use crate::{AdvanceReason, QueueError, QueueEvent, TrackSource, consts, track::failure_of};
 
 struct PendingMaterial<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// The new source of `id`; `None` enters the listed entry `id`.
-    source: Option<TrackSource<S>>,
+    source: TrackSource<S>,
     entry: Option<Position>,
+    /// The entry that `id` replaces; `None` changes the source of `id`.
+    replaces: Option<TrackId>,
     id: TrackId,
 }
 
@@ -64,14 +64,6 @@ where
         !self.pending.is_empty() || self.late.is_some()
     }
 
-    fn push(&mut self, pending: PendingMaterial<S>) -> Result<Option<Seq>, QueueError> {
-        if self.pending.len() >= consts::MATERIAL_BACKLOG {
-            return Err(PlayError::Full("material").into());
-        }
-        self.pending.push_back(pending);
-        Ok(None)
-    }
-
     pub(in crate::queue) fn settle_late(&mut self, item: TrackId, settled: &Settled) {
         if let Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } = settled
             && self
@@ -91,14 +83,93 @@ where
 
 impl<S, F> Queue<S, F>
 where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    S: HasPool<u8> + Send + Sync + 'static,
     F: TrackFactory,
 {
     fn active_material(&self) -> Option<Target> {
-        self.target
-            .filter(|target| target.material.is_some() && self.incoming_index(target.to).is_some())
+        self.target.filter(|target| {
+            target.material.is_some()
+                && self
+                    .active
+                    .iter()
+                    .any(|active| active.item == target.to && active.role == Role::Incoming)
+        })
     }
 
+    pub(in crate::queue) fn has_queued_material(&self, id: TrackId) -> bool {
+        self.material.pending.iter().any(|pending| pending.id == id)
+    }
+
+    /// The listed entry that holds the place of the material replacements.
+    fn listed_material(&self) -> Option<TrackId> {
+        self.material
+            .pending
+            .front()
+            .map(|pending| pending.replaces.unwrap_or(pending.id))
+            .or_else(|| self.material_owner())
+    }
+
+    fn material_owner(&self) -> Option<TrackId> {
+        self.material
+            .pending
+            .back()
+            .map(|pending| pending.id)
+            .or_else(|| self.material.late.map(|late| late.item))
+            .or_else(|| self.active_material().map(|target| target.to))
+    }
+
+    /// The entry that the latest admitted replacement shows before it enters.
+    pub(in crate::queue) fn material_position(&self) -> Option<Position> {
+        self.material
+            .pending
+            .iter()
+            .rev()
+            .find_map(|pending| pending.entry)
+            .or_else(|| self.material.late.map(|late| late.to))
+            .or_else(|| self.active_material()?.material?.position())
+    }
+
+    fn queue_material(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        replaces: Option<TrackId>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if self.material.pending.len() >= consts::MATERIAL_BACKLOG {
+            return Err(PlayError::Full("material").into());
+        }
+        self.material.pending.push_back(PendingMaterial {
+            source,
+            replaces,
+            id,
+            entry: None,
+        });
+        Ok(None)
+    }
+
+    /// Runs a transport or navigation command. The queued replacements end
+    /// when the command is accepted or displaces the target.
+    pub(in crate::queue) fn supersede_material<G>(
+        &mut self,
+        run: G,
+    ) -> Result<Option<Seq>, QueueError>
+    where
+        G: FnOnce(&mut Self) -> Result<Option<Seq>, QueueError>,
+    {
+        let standing = self.target.map(|target| target.to);
+        let result = run(self);
+        if result.is_ok() || self.target.map(|target| target.to) != standing {
+            self.material.pending.clear();
+        }
+        result
+    }
+}
+
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
     pub(in crate::queue) fn admit_entry_replacement(
         &mut self,
         index: usize,
@@ -107,27 +178,9 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(owner) = self.material_owner()
-            && self
-                .tracks
-                .records()
-                .get(index)
-                .is_some_and(|record| record.id == owner)
-        {
-            self.material.push(PendingMaterial {
-                source: None,
-                entry: None,
-                id,
-            })?;
-            if let Some(record) = self.tracks.records_mut().get_mut(index)
-                && let Some(load) = &mut record.load
-            {
-                load.disarm();
-            }
-            self.remove_record(index, owner, Some(id));
-            self.insert_entry(id, source, Position::ZERO, Placement::At(index));
-            self.tracks.set_status(id, TrackStatus::Consumed);
-            return Ok(None);
+        let old = self.tracks.records().get(index).map(|record| record.id);
+        if old.is_some() && old == self.listed_material() {
+            return self.queue_material(id, source, self.material_owner());
         }
         self.start_material((id, MaterialEntry::Unbound), |queue| {
             queue.replace_entry(index, id, source, output, out)
@@ -143,11 +196,7 @@ where
     ) -> Result<Option<Seq>, QueueError> {
         if self.material_owner() == Some(id) {
             self.check_material_source(id, &source)?;
-            return self.material.push(PendingMaterial {
-                source: Some(source),
-                entry: None,
-                id,
-            });
+            return self.queue_material(id, source, None);
         }
         self.start_material((id, MaterialEntry::Unbound), |queue| {
             queue.replace_current_source(id, source, output, out)
@@ -188,26 +237,6 @@ where
             loader.source_config(id, source.clone())?;
         }
         Ok(())
-    }
-
-    fn material_owner(&self) -> Option<TrackId> {
-        self.material
-            .pending
-            .back()
-            .map(|pending| pending.id)
-            .or_else(|| self.material.late.map(|late| late.item))
-            .or_else(|| self.active_material().map(|target| target.to))
-    }
-
-    /// The entry that the latest admitted replacement shows before it enters.
-    pub(in crate::queue) fn material_position(&self) -> Option<Position> {
-        self.material
-            .pending
-            .iter()
-            .rev()
-            .find_map(|pending| pending.entry)
-            .or_else(|| self.material.late.map(|late| late.to))
-            .or_else(|| self.active_material()?.material?.position())
     }
 
     fn refuse_material_custody(&mut self) -> Result<(), PlayError> {
@@ -255,16 +284,20 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) {
-        let PendingMaterial { source, entry, id } = pending;
+        let PendingMaterial {
+            source,
+            entry,
+            replaces,
+            id,
+        } = pending;
         let start = (id, MaterialEntry::from_seek(entry));
-        let changes_source = source.is_some();
-        let result = self.start_material(start, |queue| match source {
-            Some(source) => queue.replace_current_source(id, source, output, out),
-            None => queue.enter_listed_material(id, output, out),
+        let result = self.start_material(start, |queue| match replaces {
+            None => queue.replace_current_source(id, source, output, out),
+            Some(old) => queue.enter_queued_material((old, id), source, output, out),
         });
         if let Err(error) = result {
             warn!(?id, %error, "queued material replacement cannot start");
-            if changes_source {
+            if replaces.is_none() {
                 self.tracks.fail_source(id);
             }
             self.announce(QueueEvent::TrackLoadFailed {
@@ -372,15 +405,19 @@ where
         self.tracks.is_changing_source(id) && self.target.is_none_or(|target| !target.has_entry())
     }
 
-    fn enter_listed_material(
+    fn enter_queued_material(
         &mut self,
-        id: TrackId,
+        (old, id): (TrackId, TrackId),
+        source: TrackSource<S>,
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if self.tracks.status(id).is_none() {
-            return Err(QueueError::UnknownTrackId(id));
-        }
+        let index = self
+            .tracks
+            .records()
+            .iter()
+            .position(|record| record.id == old)
+            .ok_or(QueueError::UnknownTrackId(old))?;
         let playing = self
             .target
             .filter(|target| target.material.is_some())
@@ -391,6 +428,8 @@ where
                 },
                 |target| target.playing,
             );
+        self.remove_record(index, old, Some(id));
+        self.insert_entry(id, source, Position::ZERO, Placement::At(index));
         self.request_transition(
             TransitionRequest {
                 at: When::Next,

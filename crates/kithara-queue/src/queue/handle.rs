@@ -210,6 +210,8 @@ where
     }
 
     /// Replaces the indexed occurrence in one owner pass.
+    /// Behind an earlier replacement that did not enter, it waits in order.
+    /// The occurrence then changes when the waiting replacement starts.
     /// # Errors
     /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
     pub fn replace_at_with_id<T: Into<TrackSource<S>>>(
@@ -227,6 +229,7 @@ where
     /// while the incoming source has yet to report its extent.
     /// The accepted source changes when the replacement enters the deck.
     /// A replacement waits in order behind an earlier one that did not enter.
+    /// Pause, select, next and previous drop the waiting replacements.
     /// # Errors
     /// Returns an unknown or non-current identity, an admission refusal or a closed mailbox.
     pub fn replace_source<T: Into<TrackSource<S>>>(

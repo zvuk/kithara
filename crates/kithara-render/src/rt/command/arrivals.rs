@@ -99,8 +99,15 @@ impl Deck {
     }
 
     pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
-        for entry in &mut self.armed {
-            if entry.is_some_and(|armed| !level.is_parked(armed.seq)) {
+        for (index, entry) in self.armed.iter_mut().enumerate() {
+            if let Some(armed) = entry.filter(|armed| !level.is_parked(armed.seq)) {
+                if matches!(armed.action, EndAction::MaterialCut { .. })
+                    && let Some(track) = self
+                        .tracks
+                        .at_mut(Slot::new(u16::try_from(index).unwrap_or(u16::MAX)))
+                {
+                    track.recover_material();
+                }
                 *entry = None;
             }
         }
@@ -150,8 +157,8 @@ impl Deck {
         due: Due<'_, DeckProtocol>,
         clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
-    ) {
-        self.take_due_with_prefix(due, clock, read_pcm, None);
+    ) -> bool {
+        self.take_due_with_prefix(due, clock, read_pcm, None)
     }
 
     pub(super) fn take_due_with_prefix(
@@ -160,19 +167,29 @@ impl Deck {
         clock: RenderClock<'_, '_>,
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
-    ) {
-        let musical_anchor = match self.validate_due(due.commands(), due.at(), clock) {
+    ) -> bool {
+        let validation_at = if matches!(due.commands().first(), Some(DeckPart::MaterialCut { .. }))
+        {
+            due.at()
+                + kithara_signal::FrameCount::for_seconds(
+                    crate::bridge::protocol::MATERIAL_CUT_SECONDS,
+                    self.sample_rate,
+                )
+        } else {
+            due.at()
+        };
+        let musical_anchor = match self.validate_due(due.commands(), validation_at, clock) {
             Ok(anchor) => anchor,
             Err(reason) => {
                 due.refuse(reason);
-                return;
+                return false;
             }
         };
         if let Some(DeckPart::MaterialCut { from }) = due.commands().first() {
             let from = *from;
             if self.armed[from.index()].is_some() {
                 due.refuse(DeckRefusal::Occupied { slot: from });
-                return;
+                return false;
             }
             due.commands_mut().remove(0);
             let frames = kithara_signal::FrameCount::for_seconds(
@@ -184,7 +201,7 @@ impl Deck {
                 .at(from)
                 .is_some_and(|track| track.state() == crate::bridge::SlotState::Playing);
             self.tails[from.index()].limit(frames.get());
-            if playing || self.tails[from.index()].is_sounding() {
+            if frames.get() > 0 {
                 if playing && let Some(track) = self.tracks.at_mut(from) {
                     track.material_cut();
                 }
@@ -196,7 +213,7 @@ impl Deck {
                         epoch: self.epoch,
                     },
                 });
-                return;
+                return false;
             }
             self.tails[from.index()].clear();
         }
@@ -214,11 +231,11 @@ impl Deck {
                         epoch: self.epoch,
                     },
                 });
-                return;
+                return false;
             }
             Err(reason) => {
                 due.refuse(reason);
-                return;
+                return false;
             }
         };
         let at = due.at();
@@ -243,6 +260,7 @@ impl Deck {
         } else {
             due.apply(());
         }
+        true
     }
 
     pub(in crate::rt) fn validate(&mut self, commands: &[DeckPart]) -> Result<(), DeckRefusal> {

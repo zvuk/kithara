@@ -15,7 +15,7 @@ use kithara::{
     },
     play::{
         Bound, DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker,
-        Player, ResourcePrep, TempoBounds, TempoProposal, TempoTrajectory, Track, TrackReceipt,
+        ResourcePrep, TempoBounds, TempoProposal, TempoTrajectory, Track, TrackReceipt,
         TrackStatus,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueControl, TrackSource, Transition},
@@ -87,12 +87,12 @@ impl HostedDeck<TestPools> for Probe {
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.queue.settle(receipt, pass, out);
+        HostedDeck::settle(&mut self.queue, receipt, pass, out);
         self.observe(pass);
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.queue.tick(pass, out);
+        HostedDeck::tick(&mut self.queue, pass, out);
         self.observe(pass);
     }
 

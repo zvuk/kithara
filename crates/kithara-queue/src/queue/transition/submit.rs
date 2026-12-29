@@ -6,7 +6,7 @@ use kithara_play::{
     CrossfadeSettings, FadeDir, Outbox, PlayError, Player, Slot, Track, TrackCommand, TrackFactory,
     TrackStatus as PlayingStatus,
 };
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use super::super::{
     Queue,
@@ -55,7 +55,7 @@ where
         ))
     }
 
-    fn cut_slot(&self) -> Option<Slot> {
+    pub(super) fn material_cut_slot(&self) -> Option<Slot> {
         self.target.filter(|target| {
             target.has_entry()
                 && !target.auto
@@ -74,6 +74,11 @@ where
             .map(|active| active.slot)
     }
 
+    pub(super) fn material_ramp_frames(&self) -> Result<FrameCount, PlayError> {
+        let rate = NonZeroU32::new(self.deck.mixer.sample_rate).ok_or(PlayError::Untimed)?;
+        Ok(FrameCount::for_seconds(consts::MATERIAL_CUT_SECONDS, rate))
+    }
+
     fn fade_transition(
         &mut self,
         incoming: usize,
@@ -87,7 +92,7 @@ where
             When::Next => self.earliest()?,
             When::Deferred => return Err(PlayError::Untimed),
         };
-        let cut = self.cut_slot();
+        let cut = self.material_cut_slot();
         let settings = if cut.is_some() {
             consts::MATERIAL_RAMP
         } else {

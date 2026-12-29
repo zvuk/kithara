@@ -33,6 +33,44 @@ fn assert_continuity(pcm: &[f32], label: &str) {
         .assert_clean(label);
 }
 
+fn window_rms(pcm: &[f32], end: usize, frames: usize) -> f32 {
+    let width = frames * usize::from(CHANNELS);
+    rms(&pcm[end - width..end])
+}
+
+fn assert_fixture_plateau(pcm: &[f32], end: usize, min: f32, max: f32, label: &str) {
+    let level = window_rms(pcm, end, EDGE_FRAMES);
+    assert!(
+        level > min && level < max,
+        "{label}: rms {level} outside ({min}, {max})"
+    );
+}
+
+fn assert_crossfade_blend(pcm: &[f32]) {
+    const ACTIVE_RMS: f32 = 0.05;
+    const BLEND_MIN: f32 = 0.25;
+    const BLEND_MAX: f32 = 0.70;
+    const MIN_BLEND_WINDOWS: usize = 8;
+    let width = BLOCK_FRAMES * usize::from(CHANNELS);
+    let mut blend_windows = 0usize;
+    let mut offset = 0usize;
+    while offset + width <= pcm.len() {
+        let level = rms(&pcm[offset..offset + width]);
+        assert!(
+            level > ACTIVE_RMS,
+            "crossfade window at sample {offset} is silent: rms {level}"
+        );
+        if level > BLEND_MIN && level < BLEND_MAX {
+            blend_windows += 1;
+        }
+        offset += width;
+    }
+    assert!(
+        blend_windows >= MIN_BLEND_WINDOWS,
+        "crossfade capture lacks intermediate quiet/loud blending: {blend_windows} windows"
+    );
+}
+
 /// Renders `blocks` output blocks, giving the queue an owner pass before each
 /// one the way the app's engine tick does, and returns the last block.
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -211,6 +249,8 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
     )
     .await;
     assert_eq!(queue.current().map(|track| track.id), Some(outgoing));
+    assert_fixture_plateau(&pcm, pcm.len(), 0.05, 0.25, "quiet outgoing plateau");
+    let fade_from = pcm.len();
 
     let mut events: EventReceiver<QueueEvent> = queue.subscribe();
     if let Some((artifact, _)) = capture.as_mut() {
@@ -259,6 +299,14 @@ async fn a_next_press_hands_the_transport_to_the_track_it_crossfades_in(
         0,
         "the crossfade capture keeps complete frames"
     );
+    assert_fixture_plateau(
+        &pcm[..seam_samples],
+        seam_samples,
+        0.50,
+        0.98,
+        "loud incoming plateau",
+    );
+    assert_crossfade_blend(&pcm[fade_from..seam_samples]);
     assert_continuity(&pcm[..seam_samples], "crossfade_seam");
 
     if let Some((artifact, _)) = capture.as_mut() {

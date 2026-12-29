@@ -1,4 +1,4 @@
-use std::task::Waker;
+use std::{num::NonZeroU32, task::Waker};
 
 use kithara_command::{
     Batch, Live, LiveError, Outcome, Participant, Port, Receipt, Rejection, SendError, Sender, Seq,
@@ -11,7 +11,7 @@ use kithara_render::{
     bridge::{DeckEvent, DeckPart, DeckProtocol, Slot},
 };
 pub use kithara_signal::Bound;
-use kithara_signal::SessionFrame;
+use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{
     DeckEqChange, DeckFxChange, DeckMixSettings, DeckMixSettingsChange, DeckPass, InterruptionKind,
@@ -565,8 +565,30 @@ impl<'a> Outbox<'a> {
         else {
             return Ok((value, None));
         };
+        let staged = if matches!(parts.first(), Some(DeckPart::MaterialCut { .. })) {
+            let prepared = (|| {
+                let When::At(entry) = at else {
+                    return Err(PlayError::Untimed);
+                };
+                let pass = self.pass().ok_or(PlayError::Untimed)?;
+                let rate = NonZeroU32::new(pass.deck.sample_rate).ok_or(PlayError::Untimed)?;
+                let ramp = FrameCount::for_seconds(
+                    kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS,
+                    rate,
+                );
+                let start = When::At(entry - ramp);
+                self.check_when(start)?;
+                Ok(start)
+            })();
+            match prepared {
+                Ok(start) => start,
+                Err(error) => return Err((error, parts)),
+            }
+        } else {
+            at
+        };
         let seq = deck_sent_owned(self.deck.send(
-            at,
+            staged,
             Batch {
                 basis,
                 commands: parts,

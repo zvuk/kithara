@@ -50,6 +50,10 @@ fn fits(frame: Frame, marker: Frame, gain: f32, tolerance: f32) -> bool {
     (0..2).all(|side| (frame[side] - gain * marker[side]).abs() <= tolerance)
 }
 
+fn pure(frame: Frame, marker: Frame) -> bool {
+    fits(frame, marker, level(frame, marker), EXACT)
+}
+
 fn silent(frame: Frame) -> bool {
     fits(frame, OLD, 0.0, EXACT)
 }
@@ -91,7 +95,7 @@ impl Law {
         } else {
             EXACT
         };
-        fits(frame, marker, gain, tolerance)
+        fits(frame, marker, gain, tolerance) && pure(frame, marker)
     }
 
     fn fade_start(self, frames: &[Frame], marker: Frame, entry: usize, from: usize) -> usize {
@@ -118,6 +122,11 @@ impl Law {
         let mut cuts = Vec::new();
         for step in 0..entries.len().max(1) {
             let fade = self.fade_start(frames, marker, entry, origin.max(entry + 1));
+            if step > 0
+                && let Some(&frame) = frames.get(fade)
+            {
+                require(pure(frame, marker), Fault::Residue)?;
+            }
             let end = fade + self.ramp;
             require(end < frames.len(), Fault::Short)?;
             let top = level(frames[fade - 1], marker);
@@ -175,6 +184,20 @@ impl Law {
         let mut stale = frames.to_vec();
         stale[last.entry + self.ramp + self.context / 2][0] += 0.02 * OLD[0];
         assert_eq!(verdict(&stale, &ENTRIES), Some(Fault::Residue));
+
+        let mut leak = frames.to_vec();
+        for (index, cut) in cuts.iter().enumerate() {
+            let limit = cut.entry + self.ramp;
+            let stop = cuts
+                .get(index + 1)
+                .map_or(limit, |next| next.fade.min(limit));
+            let span = stop - cut.entry;
+            assert!(span > EDGE, "incoming ramp {index} ends at its onset");
+            let at = cut.entry + (span / 2).max(EDGE);
+            leak[at][0] += 0.006 * OLD[0];
+            assert_eq!(verdict(&leak, &ENTRIES), Some(Fault::Residue));
+            leak[at] = frames[at];
+        }
 
         let swapped = [ENTRIES[1], ENTRIES[0], ENTRIES[2]];
         assert_eq!(verdict(frames, &swapped), Some(Fault::Entry));

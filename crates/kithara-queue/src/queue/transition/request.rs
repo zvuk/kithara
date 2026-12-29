@@ -726,10 +726,10 @@ where
         {
             return Ok(Some(frame.max(earliest)));
         }
-        let (bound, earliest) = if self.target.is_some_and(|target| target.has_entry())
+        let (bound, earliest) = if self.material_cut_slot().is_some()
             && let Bound::AtOrAfter(frame) = bound
         {
-            let floor = self.material_floor(earliest);
+            let floor = self.material_floor(earliest) + self.material_ramp_frames()?;
             (Bound::AtOrAfter(frame.max(floor)), floor)
         } else {
             (bound, earliest)

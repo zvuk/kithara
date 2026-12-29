@@ -14,18 +14,8 @@ use crate::{
     bridge::{DeckPart, Fade, Returned, SlotState},
 };
 
-#[kithara::test(tokio)]
-#[case::same_slot(true)]
-#[case::free_slot(false)]
-async fn material_cut_enters_once_after_a_linear_fade(
-    constant_half: &'static [u8],
-    #[case] same_slot: bool,
-) {
-    const FADE: usize = 176;
-    const OFFSET: usize = 100;
+fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::mock::TestEnds) {
     let (mut mixer, mut ends) = mixer_without_declick();
-    let old = pcm(constant_half, 60.0);
-    let old_ptr = std::ptr::from_ref(old.as_ref());
     send(
         &mut ends,
         When::Next,
@@ -44,6 +34,21 @@ async fn material_cut_enters_once_after_a_linear_fade(
     );
     render(&mut mixer, 0);
     drop(receipts(&mut ends));
+    (mixer, ends)
+}
+
+#[kithara::test(tokio)]
+#[case::same_slot(true)]
+#[case::free_slot(false)]
+async fn material_cut_enters_once_after_a_linear_fade(
+    constant_half: &'static [u8],
+    #[case] same_slot: bool,
+) {
+    const FADE: usize = 176;
+    const OFFSET: usize = 100;
+    let old = pcm(constant_half, 60.0);
+    let old_ptr = std::ptr::from_ref(old.as_ref());
+    let (mut mixer, mut ends) = playing_old(old);
     let incoming = if same_slot { A } else { B };
     let settings = CrossfadeSettings::new(Seconds(0.004), CrossfadeCurve::Linear, 0.0, 0.5)
         .expect("linear entry");
@@ -129,25 +134,7 @@ async fn material_cut_enters_once_after_a_linear_fade(
 
 #[kithara::test(tokio)]
 async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half: &'static [u8]) {
-    let (mut mixer, mut ends) = mixer_without_declick();
-    send(
-        &mut ends,
-        When::Next,
-        vec![
-            DeckPart::Attach {
-                slot: A,
-                item_id: TrackId::allocate(),
-                pcm: pcm(constant_half, 60.0),
-                segment: SegmentId::FIRST,
-            },
-            DeckPart::Start {
-                slot: A,
-                fade: Fade::Declick,
-            },
-        ],
-    );
-    render(&mut mixer, 0);
-    drop(receipts(&mut ends));
+    let (mut mixer, mut ends) = playing_old(pcm(constant_half, 60.0));
     let cut = send(
         &mut ends,
         When::Next,
@@ -170,26 +157,13 @@ async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half
 }
 
 #[kithara::test(tokio)]
-async fn output_epoch_change_retires_a_parked_material_cut(constant_half: &'static [u8]) {
-    let (mut mixer, mut ends) = mixer_without_declick();
-    send(
-        &mut ends,
-        When::Next,
-        vec![
-            DeckPart::Attach {
-                slot: A,
-                item_id: TrackId::allocate(),
-                pcm: pcm(constant_half, 60.0),
-                segment: SegmentId::FIRST,
-            },
-            DeckPart::Start {
-                slot: A,
-                fade: Fade::Declick,
-            },
-        ],
-    );
-    render(&mut mixer, 0);
-    drop(receipts(&mut ends));
+#[case::epoch(true)]
+#[case::superseded(false)]
+async fn cancelled_material_cut_restores_the_original_audio(
+    constant_half: &'static [u8],
+    #[case] epoch_changed: bool,
+) {
+    let (mut mixer, mut ends) = playing_old(pcm(constant_half, 60.0));
     let cut = send(
         &mut ends,
         When::Next,
@@ -209,19 +183,37 @@ async fn output_epoch_change_retires_a_parked_material_cut(constant_half: &'stat
     );
     render_frames(&mut mixer, BLOCK, 1);
     assert!(receipts(&mut ends).is_empty());
-    super::core::render_frames_in(
-        &mut mixer,
-        kithara_signal::SessionEpoch::new(1),
-        BLOCK + 1,
-        1,
-    );
+    if !epoch_changed {
+        send(
+            &mut ends,
+            When::Next,
+            vec![DeckPart::Start {
+                slot: A,
+                fade: Fade::Declick,
+            }],
+        );
+    }
+    let epoch = kithara_signal::SessionEpoch::new(u64::from(epoch_changed));
+    super::core::render_frames_in(&mut mixer, epoch, BLOCK + 1, 1);
     let replies = receipts(&mut ends);
     assert!(matches!(
         super::core::outcome_of(&replies, cut),
-        kithara_command::Outcome::Rejected(kithara_command::Rejection::Refused(
-            crate::bridge::DeckRefusal::AxisRestarted
-        ))
+        kithara_command::Outcome::Rejected(_)
     ));
-    render(&mut mixer, BLOCK + 2);
+    if epoch_changed {
+        assert!(matches!(
+            super::core::outcome_of(&replies, cut),
+            kithara_command::Outcome::Rejected(kithara_command::Rejection::Refused(
+                crate::bridge::DeckRefusal::AxisRestarted
+            ))
+        ));
+    }
+    let recovered = super::core::render_frames_in(&mut mixer, epoch, BLOCK + 2, BLOCK);
+    assert!(
+        recovered[BLOCK / 2..]
+            .iter()
+            .all(|sample| (*sample - LEVEL).abs() < 1e-6)
+    );
+    assert_eq!(mixer.track(A).unwrap().state(), SlotState::Playing);
     assert!(receipts(&mut ends).is_empty());
 }

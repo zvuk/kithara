@@ -97,6 +97,7 @@ fn part_envelope(part: &DeckPart) -> Option<CrossfadeEnvelope> {
 pub(in crate::rt) enum EndAction {
     MaterialCut {
         deadline: SessionFrame,
+        epoch: Option<SessionEpoch>,
     },
     Chain {
         to: Slot,

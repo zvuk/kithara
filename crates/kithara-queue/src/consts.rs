@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 
 use kithara_platform::time::Duration;
+pub(crate) use kithara_play::MATERIAL_CUT_SECONDS;
 use kithara_play::{CrossfadeCurve, CrossfadeLength, CrossfadeSettings};
 use kithara_signal::FrameCount;
 
@@ -17,7 +18,7 @@ pub(crate) const SELECT_DISPATCH_RESERVE: usize = 3;
 /// successor.
 pub(crate) const DEFAULT_PRELOAD_LEAD: Duration = Duration::from_millis(3_500);
 
-/// Material replacements that wait behind the active one.
+/// Most material replacements that wait behind the active one.
 pub(crate) const MATERIAL_BACKLOG: usize = 16;
 
 /// Minimum frames that a started track sounds before a material cut.
@@ -27,6 +28,6 @@ pub(crate) const MATERIAL_DWELL: FrameCount = FrameCount::new(8);
 pub(crate) const MATERIAL_RAMP: CrossfadeSettings = CrossfadeSettings {
     curve: CrossfadeCurve::Linear,
     depth: 0.0,
-    duration: CrossfadeLength::Seconds(0.004),
+    duration: CrossfadeLength::Seconds(MATERIAL_CUT_SECONDS),
     position: 0.5,
 };
