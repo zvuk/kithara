@@ -70,6 +70,10 @@ impl Envelope {
     pub(super) fn prediction(&self, pcm: &[f64]) -> Prediction {
         self.trend.prediction(&pcm[self.frames.clone()])
     }
+
+    pub(super) fn has_trend_window(&self) -> bool {
+        self.frames.len() >= consts::TREND_FRAMES
+    }
 }
 
 fn root_mean(sum: f64, count: usize) -> f64 {
@@ -172,6 +176,10 @@ impl Prediction {
             trend.update(samples, 1.0);
         }
         trend.prediction(pcm)
+    }
+
+    pub(super) fn can_extrapolate(&self, rms: f64) -> bool {
+        !matches!(self.model, Model::Constant) && self.noise <= f64::from(f32::EPSILON).sqrt() * rms
     }
 
     pub(super) fn slope<F: Fn(usize) -> f64>(&self, lag: F) -> f64 {

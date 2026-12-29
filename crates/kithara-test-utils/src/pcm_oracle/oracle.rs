@@ -154,9 +154,13 @@ impl ContinuityOracle {
                 .map_or(0.0, |[a, b]| (delta - (b - a)).abs());
             let past = before.prediction(pcm);
             let forward = delta - past.slope(preceding(&pcm[..frame]));
-            if first.max(second).max(forward.abs())
-                <= self.config.step_floor.min(consts::DC_THRESHOLD)
-            {
+            let future = after.prediction(pcm);
+            let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
+            let short_edge = forward.abs() > consts::DC_THRESHOLD.max(noise);
+            if let Some(jump) = self.dc_jump(pcm, channel, frame, delta, short_edge) {
+                artifacts.push(jump);
+            }
+            if first.max(second).max(forward.abs()) <= self.config.step_floor {
                 continue;
             }
             let rms_before = before.rms();
@@ -169,12 +173,12 @@ impl ContinuityOracle {
                 .config
                 .step_floor
                 .max(level * self.config.envelope_ratio);
-            let future = after.prediction(pcm);
-            let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
-            let pulse = if forward.abs() > bound.max(noise) {
-                pulse_height(&pcm[frame..], forward, &future)
-            } else {
+            let pulse = if forward.abs() <= bound.max(noise) {
                 0.0
+            } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
+                forward.abs()
+            } else {
+                pulse_height(&pcm[frame..], forward, &future)
             };
             let steep = first > bound.max(slope) || pulse > bound.max(noise);
             if steep || second > bound.max(curvature) {
@@ -199,11 +203,6 @@ impl ContinuityOracle {
                 }
                 last_click = Some(frame);
             }
-            if forward.abs() > consts::DC_THRESHOLD.max(noise)
-                && let Some(jump) = self.dc_jump(pcm, channel, frame, delta)
-            {
-                artifacts.push(jump);
-            }
         }
     }
 
@@ -213,9 +212,21 @@ impl ContinuityOracle {
         channel: usize,
         frame: usize,
         delta: f64,
+        short_edge: bool,
     ) -> Option<ContinuityArtifact> {
         let before = pcm.get(frame.checked_sub(self.dc_window)?..frame)?;
         let after = pcm.get(frame..frame + self.dc_window)?;
+        if !short_edge {
+            let last = self.dc_window - 1;
+            let offset = common_shift(after[0] - before[0], after[last] - before[last]);
+            if offset.abs() <= consts::DC_THRESHOLD {
+                return None;
+            }
+        }
+        let aligned = same_phase(before, after);
+        if !short_edge && !aligned {
+            return None;
+        }
         let past = Prediction::fit(before);
         let future = Prediction::fit(after);
         let left = preceding(before);
@@ -226,7 +237,7 @@ impl ContinuityOracle {
         }
         let difference = after.iter().sum::<f64>() - before.iter().sum::<f64>();
         let count: f64 = self.dc_window.as_();
-        let shift = if same_phase(before, after) {
+        let shift = if aligned {
             difference / count
         } else {
             common_shift(

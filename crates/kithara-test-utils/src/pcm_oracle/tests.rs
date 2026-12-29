@@ -117,6 +117,28 @@ fn repeated_three_tone_carrier_preserves_both_defects() {
     check_carrier(&pcm);
 }
 
+#[kithara::test]
+fn full_dc_windows_resolve_a_cycle_longer_than_half_the_step_window() {
+    let pcm: Vec<f32> = (0_usize..960)
+        .map(|frame| {
+            let pair = frame.div_ceil(2);
+            let square = if pair.is_multiple_of(2) { 1.0 } else { -1.0 };
+            (0.25 * (square + (TAU * 3.0 * number(pair) / 16.0).sin())).as_()
+        })
+        .collect();
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("32-frame cycle");
+    for offset in [-0.25, 0.25] {
+        let mut shifted = pcm.clone();
+        for sample in &mut shifted[480..] {
+            *sample += offset;
+        }
+        let report = ContinuityOracle::check(STRICT, &shifted, 1, RATE);
+        let jump = matching(&report, ContinuityArtifactKind::DcJump, 480, 0);
+        assert!((jump.magnitude - 0.25).abs() < 1e-6);
+        assert!(report.artifacts.iter().all(|hit| hit.frame == 480));
+    }
+}
+
 fn check_carrier(pcm: &[f32]) {
     ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {
@@ -194,6 +216,27 @@ fn final_frame_needs_no_lookahead_to_report_a_step() {
     let step = matching(&report, ContinuityArtifactKind::StepClick, 2, 0);
     assert_eq!(report.artifacts.len(), 1);
     assert!((step.magnitude - 0.75).abs() < f64::EPSILON);
+}
+
+#[kithara::test]
+#[case::last(481)]
+#[case::penultimate(482)]
+fn quarter_rate_impulse_needs_no_return_edge(#[case] frames: usize) {
+    let amplitude = 10_f32.powf(-6.0 / 20.0);
+    let pcm: Vec<_> = [0.0, amplitude, 0.0, -amplitude]
+        .into_iter()
+        .cycle()
+        .take(frames)
+        .collect();
+    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("quarter rate tail");
+    for height in [-0.5, 0.5] {
+        let mut damaged = pcm.clone();
+        damaged[480] += height;
+        let report = ContinuityOracle::check(STRICT, &damaged, 1, RATE);
+        let click = matching(&report, ContinuityArtifactKind::StepClick, 480, 0);
+        assert!(click.magnitude >= 0.5);
+        assert_eq!(report.artifacts.len(), 1, "{report:?}");
+    }
 }
 
 #[kithara::test]
