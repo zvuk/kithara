@@ -122,31 +122,6 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         self.state.iter().flatten().any(above)
     }
 
-    fn step_channel(
-        &self,
-        x: &mut T::History,
-        state: &mut [T::History; consts::SECTION_INTEGRATORS],
-        [one, neg, two]: [T::History; 3],
-    ) -> Result<bool, StatefulError>
-    where
-        T::History: ToPrimitive + PartialEq,
-    {
-        let [a, b, c] = self.coefficients;
-        let below = |v: &T::History| v.to_f64().is_some_and(|v| v.abs() <= self.floor);
-        let [s1, s2] = *state;
-        let v = T::weighted(&[*x, s2], &[one, neg])?;
-        let band = T::weighted(&[s1, v], &[a, b])?;
-        let low = T::weighted(&[s2, s1, v], &[one, b, c])?;
-        let stalled =
-            [band, low] == *state || [band, low] == [T::ZERO; consts::SECTION_INTEGRATORS];
-        *state = [
-            T::weighted(&[band, s1], &[two, neg])?,
-            T::weighted(&[low, s2], &[two, neg])?,
-        ];
-        *x = T::weighted(&[*x, band, low, band], &self.mix)?;
-        Ok(stalled || (below(x) && state.iter().all(below)))
-    }
-
     pub(crate) fn frame(&mut self, mut x: [T::History; N]) -> Result<[T::History; N], StatefulError>
     where
         T::History: ToPrimitive + PartialEq,
@@ -160,8 +135,9 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
             T::coefficient(-1.0)?,
             T::coefficient(consts::SECTION_STATE_GAIN)?,
         ];
+        let (coeffs, mix, floor) = (self.coefficients, &self.mix, self.floor);
         for (sample, state) in x.iter_mut().zip(&mut self.state) {
-            quiet = self.step_channel(sample, state, unit)? && quiet;
+            quiet = step_channel::<T>(sample, state, coeffs, mix, floor, unit)? && quiet;
         }
         if quiet {
             self.quiet += 1;
@@ -173,4 +149,29 @@ impl<T: StatefulSample, const N: usize> Section<T, N> {
         }
         Ok(x)
     }
+}
+
+fn step_channel<T: StatefulSample>(
+    x: &mut T::History,
+    state: &mut [T::History; consts::SECTION_INTEGRATORS],
+    [a, b, c]: [T::History; consts::SECTION_COEFFICIENTS],
+    mix: &[T::History; consts::SECTION_MIX_TERMS],
+    floor: f64,
+    [one, neg, two]: [T::History; 3],
+) -> Result<bool, StatefulError>
+where
+    T::History: ToPrimitive + PartialEq,
+{
+    let below = |v: &T::History| v.to_f64().is_some_and(|v| v.abs() <= floor);
+    let [s1, s2] = *state;
+    let v = T::weighted(&[*x, s2], &[one, neg])?;
+    let band = T::weighted(&[s1, v], &[a, b])?;
+    let low = T::weighted(&[s2, s1, v], &[one, b, c])?;
+    let stalled = [band, low] == *state || [band, low] == [T::ZERO; consts::SECTION_INTEGRATORS];
+    *state = [
+        T::weighted(&[band, s1], &[two, neg])?,
+        T::weighted(&[low, s2], &[two, neg])?,
+    ];
+    *x = T::weighted(&[*x, band, low, band], mix)?;
+    Ok(stalled || (below(x) && state.iter().all(below)))
 }

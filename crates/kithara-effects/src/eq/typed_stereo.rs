@@ -452,7 +452,7 @@ where
             self.fade_step = scale_progress(self.fade_step, old, new);
         }
         (self.fade_steps, self.sample_rate) = (steps, rate);
-        [
+        for l in [
             &mut self.active,
             &mut self.retiring,
             &mut self.pending,
@@ -460,7 +460,9 @@ where
         ]
         .into_iter()
         .flatten()
-        .for_each(|l| l.update_sample_rate(rate));
+        {
+            l.update_sample_rate(rate);
+        }
     }
 
     /// Whether no layout fade is pending and held layouts are at rest.

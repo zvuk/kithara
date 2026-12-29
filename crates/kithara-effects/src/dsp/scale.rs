@@ -114,10 +114,6 @@ impl F64Buf {
         let s = index * size_of::<f64>();
         self.bytes[s..s + size_of::<f64>()].copy_from_slice(&value.to_ne_bytes());
     }
-
-    pub(crate) fn fill_zero(&mut self) {
-        self.bytes.fill(0);
-    }
 }
 
 #[cfg(test)]

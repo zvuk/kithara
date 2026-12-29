@@ -265,8 +265,13 @@ impl Channel64 {
 
     fn hop(&mut self, work: &mut SharedWork, hops: usize, fb: f64) {
         let (len, bins, direct) = (work.frame.len(), work.depth.len(), (1.0 - fb).recip());
+        let first = self.valid == 0;
         for n in 0..len {
-            let x = self.input.get((self.cursor + n) % len) * work.analysis.get(n);
+            let x = if n < self.warmup {
+                0.0
+            } else {
+                self.input.get((self.cursor + n) % len) * work.analysis.get(n)
+            };
             work.frame.set(n, x);
         }
         work.fft.forward(&work.frame, &mut work.spec);
@@ -291,13 +296,12 @@ impl Channel64 {
         for n in 0..len {
             let i = (self.cursor + n) % len;
             let s = work.frame.get(n) * (work.analysis.get(n) / SPECTRAL_SYNTHESIS_SCALE);
-            self.output.set(i, self.output.get(i) + s);
+            let base = if first { 0.0 } else { self.output.get(i) };
+            self.output.set(i, base + s);
         }
     }
 
     fn reset(&mut self, len: usize) {
-        self.input.fill_zero();
-        self.output.fill_zero();
         (self.write, self.valid, self.cursor) = (0, 0, 0);
         (self.until_hop, self.warmup) = (len / 4, len);
     }
