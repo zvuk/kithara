@@ -173,7 +173,11 @@ impl SessionGraph {
         }
     }
 
-    fn reserve(&mut self) -> Result<(), GraphError> {
+    pub(crate) const fn cancel_reservation(&mut self) {
+        self.reserved = false;
+    }
+
+    pub(crate) fn reserve(&mut self) -> Result<(), GraphError> {
         self.observe();
         if !self.reserved && !self.credits.available() {
             return Err(GraphError::Full);

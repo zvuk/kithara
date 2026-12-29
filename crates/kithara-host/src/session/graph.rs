@@ -1,9 +1,11 @@
 use firewheel::node::NodeID;
 use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_command::ScopeId;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_render::rt::MixerInputs;
 use kithara_warp::MapAxis;
+use ringbuf::traits::Producer;
 use smallvec::SmallVec;
 use tracing::{debug, warn};
 
@@ -76,17 +78,67 @@ where
 {
     let id = registration.id;
     let buses = registration.bus_count;
-    let shape = state
-        .ctx
-        .as_ref()
-        .ok_or(SessionError::NoContext)?
-        .negotiated_shape()
+    let master = state
+        .session_output_node_id
         .ok_or(SessionError::NoContext)?;
-    let (sampler, port, bus_outputs) = registration.attach(shape, &state.output.pools)?;
-    let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
-    let node = add_graph_node(ctx, sampler)?;
+    let shape = {
+        let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
+        let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
+        ctx.reserve()
+            .map_err(|error| SessionError::Graph(error.to_string()))?;
+        shape
+    };
+    let (sampler, port, bus_outputs) = match registration.attach(shape, &state.output.pools) {
+        Ok(attached) => attached,
+        Err(error) => {
+            if let Some(ctx) = state.ctx.as_mut() {
+                ctx.cancel_reservation();
+            }
+            return Err(error);
+        }
+    };
+    let scope = match state
+        .channel
+        .as_mut()
+        .ok_or(SessionError::NoContext)
+        .and_then(|channel| {
+            channel
+                .open(0)
+                .map_err(|error| SessionError::Graph(error.to_string()))
+        }) {
+        Ok(scope) => scope,
+        Err(error) => {
+            if let Some(ctx) = state.ctx.as_mut() {
+                ctx.cancel_reservation();
+            }
+            return Err(error);
+        }
+    };
+    let link = port.bind(scope, state.sampler_interruption);
+    let node = match state
+        .ctx
+        .as_mut()
+        .ok_or(SessionError::NoContext)
+        .and_then(|ctx| {
+            if !ctx.contains_node(master) {
+                return Err(SessionError::Graph(
+                    "session output master node is missing".into(),
+                ));
+            }
+            add_graph_node(ctx, sampler)
+        }) {
+        Ok(node) => node,
+        Err(error) => {
+            link.retire();
+            abandon_scope(state, scope);
+            if let Some(ctx) = state.ctx.as_mut() {
+                ctx.cancel_reservation();
+            }
+            return Err(error);
+        }
+    };
     let deck = DeckNode {
-        sampler: None,
+        sampler: Some(link),
         id,
         node,
         bus: None,
@@ -94,23 +146,32 @@ where
         #[cfg(feature = "offline")]
         offline: None,
     };
-    connect_deck(state, deck, Ok(()), Some((port, buses, bus_outputs)))
+    connect_deck(state, deck, Ok(()), Some((buses, bus_outputs)))
+}
+
+fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId) {
+    if let Some(channel) = state.channel.as_mut() {
+        let _ = channel.close(scope);
+        let _ = channel.publish();
+    }
+    if let Some(abandoned) = state.abandoned_scopes.as_mut() {
+        let _ = abandoned.try_push(scope);
+    }
 }
 
 fn connect_deck<T, S>(
     state: &mut SessionState<T, S>,
     mut deck: DeckNode,
     prepared: Result<(), SessionError>,
-    mut sampler: Option<(SamplerPort, usize, Box<[(usize, OutputGroup)]>)>,
+    mut sampler: Option<(usize, Box<[(usize, OutputGroup)]>)>,
 ) -> Result<(), SessionError> {
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     let node = deck.node;
-    let mut opened_scope = None;
     let installed = prepared.and_then(|()| {
         let master = state
             .session_output_node_id
             .ok_or(SessionError::NoContext)?;
-        if let Some((_, buses, bus_outputs)) = sampler.as_mut() {
+        if let Some((buses, bus_outputs)) = sampler.as_mut() {
             connect_sampler_buses(
                 ctx,
                 node,
@@ -125,28 +186,24 @@ fn connect_deck<T, S>(
         }
         ctx.cycle_detected()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
-        if sampler.is_some() {
-            let channel = state.channel.as_mut().ok_or(SessionError::NoContext)?;
-            let scope = channel
-                .open(0)
-                .map_err(|error| SessionError::Graph(error.to_string()))?;
-            opened_scope = Some(scope);
-        }
         ctx.update()
             .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
-        if let (Some((port, _, _)), Some(scope)) = (sampler, opened_scope) {
-            deck.sampler = Some(port.bind(scope, state.sampler_interruption));
-        }
         Ok(())
     });
     if let Err(error) = installed {
-        if let (Some(scope), Some(channel)) = (opened_scope, state.channel.as_mut()) {
-            let _ = channel.close(scope);
+        ctx.cancel_reservation();
+        if let Some(link) = deck.sampler.take() {
+            let scope = link.scope();
+            link.retire();
+            let staged = retire_deck_nodes(ctx, &mut deck);
+            if !staged {
+                state.retired_decks.push(RetiredDeck { deck, staged });
+            }
+            abandon_scope(state, scope);
+            return Err(error);
         }
         let staged = retire_deck_nodes(ctx, &mut deck);
-        if !staged {
-            state.retired_decks.push(RetiredDeck { deck, staged });
-        }
+        state.retired_decks.push(RetiredDeck { deck, staged });
         return Err(error);
     }
     state.deck_nodes.push(deck);
@@ -329,6 +386,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state
         .retired_contexts
         .extend(state.ctx.take().filter(|ctx| ctx.is_active()));
+    state.abandoned_scopes = None;
     state.channel = None;
     state.transport_observation = None;
     state.session_output_node_id = None;

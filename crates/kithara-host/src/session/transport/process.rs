@@ -9,7 +9,10 @@ use kithara_render::{
 };
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
-use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{
+    HeapCons,
+    traits::{Consumer, Producer},
+};
 use triple_buffer::Input;
 
 #[cfg(feature = "offline")]
@@ -39,6 +42,7 @@ pub(super) struct TransportFrame {
 /// applied. Also holds the inbox that the session owner sends changes
 /// through.
 pub(crate) struct TransportState {
+    abandoned: Option<HeapCons<ScopeId>>,
     inbox: Option<ScopedInbox<HostProtocol, DeckProtocol>>,
     inbox_exchange: Option<InboxExchange>,
     boundary: Option<SessionFrame>,
@@ -139,6 +143,7 @@ impl TransportState {
         session_grid: SessionGridGeneration,
     ) -> Self {
         Self {
+            abandoned: None,
             inbox: Some(inbox),
             inbox_exchange: None,
             session_grid,
@@ -288,6 +293,25 @@ impl TransportState {
         Ok(anchor)
     }
 
+    pub(super) fn with_abandoned(mut self, abandoned: HeapCons<ScopeId>) -> Self {
+        self.abandoned = Some(abandoned);
+        self
+    }
+
+    fn retire_abandoned(&mut self) {
+        let (Some(inbox), Some(abandoned)) = (&mut self.inbox, &mut self.abandoned) else {
+            return;
+        };
+        while let Some(id) = abandoned.try_pop() {
+            inbox.drain();
+            if let Some(scope) = inbox.scope(id)
+                && scope.is_closing()
+            {
+                scope.retire();
+            }
+        }
+    }
+
     /// Moves the session grid to the restart `target` with the owner's settled settings.
     fn converge_restart(
         &mut self,
@@ -355,6 +379,7 @@ impl TransportState {
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
             .drain();
+        self.retire_abandoned();
         if let Some(fx) = fx.as_deref_mut() {
             fx.begin_block();
         }
@@ -437,6 +462,7 @@ impl TransportState {
 
     pub(crate) fn retire_closing(&mut self) -> Result<(), TransportProcessError> {
         self.acquire_inbox()?;
+        self.retire_abandoned();
         self.inbox
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?

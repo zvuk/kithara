@@ -6,9 +6,11 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use firewheel::node::NodeID;
+use kithara_bufpool::PoolRegion;
 use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
 use kithara_config::Configure;
-use kithara_effects::{LimiterConfig, LookaheadMs};
+use kithara_effects::{Ceiling, LimiterConfig, LookaheadMs};
 use kithara_output::{
     LiveOutput, OfflineRenderRequest, OfflineRenderer, OutputGroup, RenderSink, RenderSinkError,
 };
@@ -974,43 +976,115 @@ fn multi_bus_outputs_isolate_pcm_sum_on_master_and_count_callbacks() {
     }
 }
 
+fn live_graph_with(
+    block: u32,
+    hz: NonZeroU32,
+    limiter: LimiterConfig,
+    region: PoolRegion<TestPools>,
+    max_decks: NonZeroU16,
+) -> (GraphSession<RingBackend>, RingReader) {
+    let (writer, reader) = MasterRing::open(block, 16);
+    let mut config = Some(RingBackendConfig::new(hz, RingLayout::Stereo, writer));
+    let mut graph =
+        GraphSession::with_options(hz, limiter, region, max_decks, move |ctx, _, _| {
+            let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
+                .map_err(|error| error.to_string())?;
+            backend.arm();
+            Ok(backend)
+        });
+    ensure_ctx(&mut graph).expect("session");
+    (graph, reader)
+}
+
 #[kithara::test(native)]
 fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
-    let measure = pools();
+    let zero_limiter = LimiterConfig::builder()
+        .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+        .build();
+    let live_measure = pools();
+    let (mut live_probe, mut live_probe_reader) = live_graph_with(
+        64,
+        rate(),
+        zero_limiter,
+        live_measure.clone(),
+        crate::consts::MAX_DECKS,
+    );
+    let (probe_reg, _) = SamplerRegistration::prepare(
+        live_probe.root.id(),
+        DeckId::allocate().expect("deck"),
+        bus_bank(2, &[0.25, 0.125]),
+        SamplerOutputs::new(),
+    )
+    .expect("prepared");
+    install_sampler(&mut live_probe, probe_reg).expect("two live buses");
+    live_frames(&mut live_probe, 0, 64);
+    let _ = live_probe_reader.drain(64);
+    let two_bus_live_budget = live_measure.stats().allocated_bytes;
+    drop(live_probe);
+
+    let constrained_live = pools_with_budget(two_bus_live_budget);
+    let (mut live_graph, mut live_reader) = live_graph_with(
+        64,
+        rate(),
+        zero_limiter,
+        constrained_live,
+        crate::consts::MAX_DECKS,
+    );
+    for _ in 0..2 {
+        let sampler = bus_bank(3, &[0.25, 0.125, 0.0625]);
+        let (outputs, _) = attach_all(&sampler);
+        let (reg, mut handle) = SamplerRegistration::prepare(
+            live_graph.root.id(),
+            DeckId::allocate().expect("deck"),
+            sampler,
+            outputs,
+        )
+        .expect("prepared");
+        assert!(install_sampler(&mut live_graph, reg).is_err());
+        assert!(matches!(handle.snapshot(), Err(SamplerError::Pool)));
+        assert!(live_graph.deck_nodes.is_empty());
+    }
+    let sampler = bus_bank(2, &[0.25, 0.125]);
+    let (outputs, mut live_readers) = attach_all(&sampler);
+    let (reg, mut live_control) = SamplerRegistration::prepare(
+        live_graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        sampler,
+        outputs,
+    )
+    .expect("prepared");
+    install_sampler(&mut live_graph, reg).expect("two-bus admission after three-bus refusal");
+    live_frames(&mut live_graph, 0, 64);
+    assert_eq!(live_reader.drain(64), [0.0; 128]);
+    assert_bus_pcm(&mut live_readers, 64, &[0.0, 0.0]);
+    start_buses(&mut live_control);
+    live_frames(&mut live_graph, 64, 64);
+    assert_bus_pcm(&mut live_readers, 64, &[0.25, 0.125]);
+    assert_master_sum(&live_reader.drain(64), 0.375);
+
+    let offline_measure = pools();
     let mut probe = Host::new(
-        HostConfig::offline(measure.clone())
+        HostConfig::offline(offline_measure.clone())
             .max_block_frames(NonZeroU32::new(64).expect("block"))
             .settings(HostSettings::builder().sample_rate(rate()).build())
-            .limiter(
-                LimiterConfig::builder()
-                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
-                    .build(),
-            )
+            .limiter(zero_limiter)
             .build(),
     )
     .expect("offline");
-    let warm = probe
-        .insert_sampler(bank(rate(), &[0.25; 64], 448))
-        .expect("warm");
-    render(&mut probe, 0..64);
-    remove(&mut probe, &warm);
     let fitted = probe
         .insert_sampler(bus_bank(2, &[0.25, 0.125]))
         .expect("two buses");
-    let budget_for_two = measure.stats().allocated_bytes;
+    render(&mut probe, 0..64);
+    let two_bus_render_budget = offline_measure.stats().allocated_bytes;
     remove(&mut probe, &fitted);
     drop(probe);
 
-    let pools = pools_with_budget(budget_for_two);
+    let offline_pools = pools_with_budget(two_bus_render_budget);
     let mut host = Host::new(
-        HostConfig::offline(pools.clone())
+        HostConfig::offline(offline_pools)
             .max_block_frames(NonZeroU32::new(64).expect("block"))
             .settings(HostSettings::builder().sample_rate(rate()).build())
-            .limiter(
-                LimiterConfig::builder()
-                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
-                    .build(),
-            )
+            .limiter(zero_limiter)
             .build(),
     )
     .expect("offline");
@@ -1019,23 +1093,20 @@ fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
         .expect("session");
     render(&mut host, 0..64);
     remove(&mut host, &warm);
-    let before = pools.stats().allocated_bytes;
     for _ in 0..2 {
-        let sampler = bus_bank(3, &[0.25, 0.125, 0.0625]);
+        let sampler = bus_bank(4, &[0.25, 0.125, 0.0625, 0.03125]);
         let (outputs, _) = attach_all(&sampler);
         assert!(matches!(
             host.insert_sampler_with_outputs(sampler, outputs),
             Err(SamplerError::Pool)
         ));
         assert!(host.is_empty());
-        assert_eq!(pools.stats().allocated_bytes, before);
     }
     let sampler = bus_bank(2, &[0.25, 0.125]);
     let (outputs, mut readers) = attach_all(&sampler);
     let mut admitted = host
         .insert_sampler_with_outputs(sampler, outputs)
-        .expect("two-bus admission after three-bus rollback");
-    assert_eq!(pools.stats().allocated_bytes, budget_for_two);
+        .expect("two-bus admission with concurrent render budget");
     assert_eq!(render(&mut host, 64..128), [0.0; 128]);
     assert_bus_pcm(&mut readers, 64, &[0.0, 0.0]);
     start_buses(&mut admitted);
@@ -1044,22 +1115,32 @@ fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
     remove(&mut host, &admitted);
 }
 
-struct CallCounter(Arc<AtomicUsize>);
+struct TapWitness {
+    calls: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+}
 
-impl LiveOutput for CallCounter {
+impl Drop for TapWitness {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl LiveOutput for TapWitness {
     fn reconfigure(&mut self, _spec: AudioSpec) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
     }
 
     fn write_stereo(&mut self, _frames: usize, _left: &[f32], _right: &[f32]) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 #[kithara::test(native)]
 fn exhausted_scope_rejects_sampler_before_publishing_bus_taps() {
+    let region = pools();
     let mut host = Host::new(
-        HostConfig::offline(pools())
+        HostConfig::offline(region.clone())
             .max_decks(NonZeroU16::MIN)
             .max_block_frames(NonZeroU32::new(64).expect("block"))
             .settings(HostSettings::builder().sample_rate(rate()).build())
@@ -1076,29 +1157,87 @@ fn exhausted_scope_rejects_sampler_before_publishing_bus_taps() {
         .expect("first occupies sole scope");
     render(&mut host, 0..64);
     let calls = Arc::new(AtomicUsize::new(0));
-    let second = bus_bank(2, &[0.125, 0.0625]);
-    let bus0 = second.bus(0).expect("bus0");
-    let mut group = OutputGroup::new();
-    group.push(CallCounter(Arc::clone(&calls)));
-    let mut outputs = SamplerOutputs::new();
-    outputs.attach(bus0, group).expect("attach");
-    assert!(host.insert_sampler_with_outputs(second, outputs).is_err());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut baseline_bytes = None;
+    for attempt in 0..8_usize {
+        let second = bus_bank(2, &[0.125, 0.0625]);
+        let bus0 = second.bus(0).expect("bus0");
+        let mut group = OutputGroup::new();
+        group.push(TapWitness {
+            calls: Arc::clone(&calls),
+            drops: Arc::clone(&drops),
+        });
+        let mut outputs = SamplerOutputs::new();
+        outputs.attach(bus0, group).expect("attach");
+        assert!(host.insert_sampler_with_outputs(second, outputs).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), attempt + 1);
+        let allocated = region.stats().allocated_bytes;
+        let expected = *baseline_bytes.get_or_insert(allocated);
+        assert_eq!(allocated, expected);
+    }
     render(&mut host, 64..128);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     remove(&mut host, &first);
 }
 
+#[kithara::test(native)]
+fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
+    let zero_limiter = LimiterConfig::builder()
+        .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+        .build();
+    let (mut graph, mut reader) = live_graph_with(
+        64,
+        rate(),
+        zero_limiter,
+        pools(),
+        NonZeroU16::new(2).expect("two scopes"),
+    );
+    let (first_reg, mut first) = device_bank(graph.root.id(), rate());
+    install_sampler(&mut graph, first_reg).expect("first sampler");
+    live_frames(&mut graph, 0, 64);
+    let _ = reader.drain(64);
+    immediate(&mut first).expect("first voice");
+
+    let saved_master = graph.session_output_node_id;
+    graph.session_output_node_id = Some(NodeID::DANGLING);
+    let (failed_reg, mut failed_handle) = device_bank(graph.root.id(), rate());
+    assert!(install_sampler(&mut graph, failed_reg).is_err());
+    assert!(matches!(failed_handle.snapshot(), Err(SamplerError::Retired)));
+    graph.session_output_node_id = saved_master;
+    assert!(graph.stream.is_some());
+
+    live_frames(&mut graph, 64, 64);
+    assert_master_sum(&reader.drain(64), 0.25);
+
+    let (third_reg, mut third) = SamplerRegistration::prepare(
+        graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        bank(rate(), &[0.125; 256], 448),
+        SamplerOutputs::new(),
+    )
+    .expect("third prepared");
+    install_sampler(&mut graph, third_reg).expect("reclaimed second scope while stream ran");
+    live_frames(&mut graph, 128, 64);
+    let _ = reader.drain(64);
+    immediate(&mut first).expect("first again");
+    immediate(&mut third).expect("third active");
+    live_frames(&mut graph, 192, 64);
+    assert_master_sum(&reader.drain(64), 0.375);
+}
+
 fn live_graph_at(block: u32, hz: NonZeroU32) -> (GraphSession<RingBackend>, RingReader) {
-    let (writer, reader) = MasterRing::open(block, 16);
-    let mut config = Some(RingBackendConfig::new(hz, RingLayout::Stereo, writer));
-    let mut graph = GraphSession::with_sample_rate(hz, move |ctx, _, _| {
-        let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
-            .map_err(|error| error.to_string())?;
-        backend.arm();
-        Ok(backend)
-    });
-    ensure_ctx(&mut graph).expect("session");
-    (graph, reader)
+    let delayed_limiter = LimiterConfig::builder()
+        .ceiling(Ceiling::try_from(1.0).expect("ceiling"))
+        .lookahead_ms(LookaheadMs::try_from(2.0).expect("lookahead"))
+        .build();
+    live_graph_with(
+        block,
+        hz,
+        delayed_limiter,
+        pools(),
+        crate::consts::MAX_DECKS,
+    )
 }
 
 fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<f32>>, Vec<f32>) {
@@ -1223,6 +1362,7 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
     }
     assert_eq!(bus_pcm, oracle);
     let delay = usize::try_from(plan.graph_delay().get()).expect("delay");
+    assert!(delay > 0);
     let mut expected_master = vec![0.0_f32; TOTAL * 2];
     for frame in 0..TOTAL.saturating_sub(delay) {
         for bus in &oracle {

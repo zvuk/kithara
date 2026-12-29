@@ -188,7 +188,7 @@ fn omitted_bus_matches_single_output_and_multi_bus_refuses_fold() {
             pcm.extend(out);
             cursor += i64::try_from(frames).expect("frames");
         }
-    let outcomes: Vec<Outcome<Voices>> = control.receipts().map(Into::into).collect();
+        let outcomes: Vec<Outcome<Voices>> = control.receipts().map(Into::into).collect();
         (pcm, outcomes)
     };
     let (one, one_out) = run(&[16]);
