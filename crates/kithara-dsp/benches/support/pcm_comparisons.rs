@@ -553,8 +553,10 @@ fn bench_pipeline(c: &mut Criterion, width: usize) {
                 let mut native = vec![0.0; size];
                 map_i32(&pcm, &mut native, 32_768.0, |s| i32::from(*s));
                 for kind in ["native_gain", "packed_off", "packed_on"] {
-                    let float_offset = if kind == "native_gain" { off } else { 0 };
-                    let (mut floats, float_start) = prefixed(&native, float_offset, POISON32);
+                    if kind == "native_gain" && off > 0 {
+                        continue;
+                    }
+                    let (mut floats, float_start) = prefixed(&native, 0, POISON32);
                     floats.extend(std::iter::repeat_n(POISON32, SUFFIX));
                     let mut encoded = vec![POISON16; size.saturating_add(SUFFIX)];
                     let mut state = TpdfDither::new(0);
@@ -586,8 +588,7 @@ fn bench_pipeline(c: &mut Criterion, width: usize) {
                         b.iter_batched_ref(
                             || {
                                 let bufs = vec![POISON16; size + SUFFIX];
-                                let (mut floats, start) =
-                                    prefixed(&native_owned, float_offset, POISON32);
+                                let (mut floats, start) = prefixed(&native_owned, 0, POISON32);
                                 floats.extend(std::iter::repeat_n(POISON32, SUFFIX));
                                 (floats, start, bufs, TpdfDither::new(0))
                             },
@@ -611,74 +612,147 @@ fn bench_pipeline(c: &mut Criterion, width: usize) {
     group.finish();
 }
 
-fn rotating_ingress<T, F, G>(
-    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
-    simd: bool,
-    name: &str,
-    fill: F,
-    scale: f32,
-    convert: G,
-) where
-    T: Copy + Into<i32>,
-    F: Fn(usize) -> Vec<T>,
-    G: Fn(Form, &[T], &mut [f32]) -> usize,
-{
-    const LEN: usize = 262_144;
-    const BYTES: usize = 64 * 1_024 * 1_024;
+struct RotatingIngress<T> {
+    inputs: Vec<Vec<T>>,
+    output: Vec<f32>,
+    slot: usize,
+    form: Form,
+}
 
-    let slots = BYTES / (LEN * std::mem::size_of::<T>());
-    let inputs: Vec<_> = (0..slots).map(|_| fill(LEN)).collect();
-    throughput(group, LEN);
-    for (form_name, form) in forms(simd, false) {
+impl<T: Copy + Into<i32>> RotatingIngress<T> {
+    const LEN: usize = 262_144;
+
+    fn prepare<F, G>(form: Form, fill: F, scale: f32, convert: G) -> Self
+    where
+        F: Fn(usize) -> Vec<T>,
+        G: Fn(Form, &[T], &mut [f32]) -> usize,
+    {
+        const BYTES: usize = 64 * 1_024 * 1_024;
+
+        if matches!(form, Form::Simd) {
+            assert!(!Level::new().is_fallback());
+        }
+        let slots = BYTES / (Self::LEN * std::mem::size_of::<T>());
+        let inputs: Vec<_> = (0..slots).map(|_| fill(Self::LEN)).collect();
         check_convert(
             |output| convert(form, &inputs[0], output),
             |output| map_i32(&inputs[0], output, scale, |sample| (*sample).into()),
-            LEN,
+            Self::LEN,
         );
-        let mut output = vec![POISON32; LEN + SUFFIX];
-        let id = BenchmarkId::new("case", canonical_id(format!("{name}_{form_name}_64mib")));
-        group.bench_function(id, |b| {
-            let mut slot = 0_usize;
-            b.iter(|| {
-                let input = &inputs[slot];
-                slot = (slot + 1) % slots;
-                let count = convert(
-                    form,
-                    std::hint::black_box(input),
-                    std::hint::black_box(&mut output),
-                );
-                std::hint::black_box((count, &output));
-            });
-        });
+        Self {
+            inputs,
+            output: vec![POISON32; Self::LEN + SUFFIX],
+            slot: 0,
+            form,
+        }
+    }
+
+    fn run<G: Fn(Form, &[T], &mut [f32]) -> usize>(&mut self, convert: G) {
+        let input = &self.inputs[self.slot];
+        self.slot = (self.slot + 1) % self.inputs.len();
+        let count = convert(
+            self.form,
+            std::hint::black_box(input),
+            std::hint::black_box(&mut self.output),
+        );
+        std::hint::black_box((count, &self.output));
     }
 }
 
-fn bench_llc(c: &mut Criterion, simd: bool) {
+macro_rules! rotating_probes {
+    (
+        $id:ident,
+        $native:ident,
+        $criterion:ident,
+        $prepare:ident,
+        $ty:ty,
+        $fill:ident,
+        $scale:literal,
+        $convert:ident,
+        $scalar:ident,
+        $simd:ident
+    ) => {
+        fn $prepare(form: Form) -> RotatingIngress<$ty> {
+            RotatingIngress::prepare(form, $fill, $scale, $convert)
+        }
+
+        #[metabench::benchmark($id, "pcm_llc", "case", gungraun_setup = $prepare)]
+        #[bench::$scalar(Form::Scalar)]
+        #[cfg_attr(
+            any(
+                target_feature = "neon",
+                target_feature = "sse2",
+                target_feature = "simd128"
+            ),
+            bench::$simd(Form::Simd)
+        )]
+        fn $native(mut work: RotatingIngress<$ty>) -> RotatingIngress<$ty> {
+            work.run($convert);
+            work
+        }
+
+        fn $criterion(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
+            throughput(group, RotatingIngress::<$ty>::LEN);
+            for (name, form) in [
+                (stringify!($scalar), Form::Scalar),
+                #[cfg(any(
+                    target_feature = "neon",
+                    target_feature = "sse2",
+                    target_feature = "simd128"
+                ))]
+                (stringify!($simd), Form::Simd),
+            ] {
+                let mut work = $prepare(form);
+                group.bench_function(BenchmarkId::new("case", name), |b| {
+                    b.iter(|| work.run($convert));
+                });
+            }
+        }
+    };
+}
+
+rotating_probes!(
+    KERNEL_LLC_I32,
+    native_llc_i32,
+    bench_llc_i32,
+    prepare_llc_i32,
+    i32,
+    full_i32,
+    2_147_483_648.0,
+    apply_i32,
+    case_i32_rust_scalar_64mib,
+    case_i32_bench_simd_64mib
+);
+rotating_probes!(
+    KERNEL_LLC_DYADIC_I16,
+    native_llc_dyadic_i16,
+    bench_llc_dyadic_i16,
+    prepare_llc_dyadic_i16,
+    i16,
+    dyadic_i16,
+    32_768.0,
+    apply_i16,
+    case_i16_dyadic_rust_scalar_64mib,
+    case_i16_dyadic_bench_simd_64mib
+);
+rotating_probes!(
+    KERNEL_LLC_DYADIC_I32,
+    native_llc_dyadic_i32,
+    bench_llc_dyadic_i32,
+    prepare_llc_dyadic_i32,
+    i32,
+    dyadic_i32,
+    2_147_483_648.0,
+    apply_i32,
+    case_i32_dyadic_rust_scalar_64mib,
+    case_i32_dyadic_bench_simd_64mib
+);
+
+fn bench_llc(c: &mut Criterion) {
     let mut group = c.benchmark_group("pcm_llc");
-    rotating_ingress(
-        &mut group,
-        simd,
-        "i32",
-        full_i32,
-        2_147_483_648.0,
-        apply_i32,
-    );
-    rotating_ingress(
-        &mut group,
-        simd,
-        "i16_dyadic",
-        dyadic_i16,
-        32_768.0,
-        apply_i16,
-    );
-    rotating_ingress(
-        &mut group,
-        simd,
-        "i32_dyadic",
-        dyadic_i32,
-        2_147_483_648.0,
-        apply_i32,
-    );
+    bench_llc_i32(&mut group);
+    bench_llc_dyadic_i16(&mut group);
+    bench_llc_dyadic_i32(&mut group);
     group.finish();
 }
 
@@ -690,5 +764,5 @@ fn pcm_comparisons(c: &mut Criterion) {
     bench_gain64(c, simd, lane_width(true), "gain_f64");
     bench_gain64(c, simd, lane_width(true), "gain_f64_equal_bytes");
     bench_pipeline(c, lane_width(false));
-    bench_llc(c, simd);
+    bench_llc(c);
 }

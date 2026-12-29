@@ -116,96 +116,202 @@ fn gain_pair<T: pcm::Kernel, F: Fn(Sample<T>) -> Sample<T>>(
     group.finish();
 }
 
-fn i16_lane_width() -> usize {
-    fn width<S: Simd>(_: S) -> usize {
-        S::i16s::LEN
-    }
-    dispatch!(Level::new(), simd => width(simd))
+#[derive(Clone, Copy)]
+struct GainShape {
+    size: usize,
+    offset: usize,
+    route: Route,
 }
 
-fn matched_gain<T, F>(
-    c: &mut Criterion,
-    name: &str,
-    lanes: usize,
+fn gain_shapes<T: pcm::Kernel>(
+    gain: T::Gain,
+    route: Route,
+    channels: usize,
+    offset: usize,
+) -> Vec<GainShape> {
+    let empty: &mut [Sample<T>] = &mut [];
+    let result = routes::scale_in_place(empty, gain, Store::Checked, route);
+    if matches!(result, Err(PcmError::SimdUnavailable)) {
+        assert_eq!(route, Route::Simd);
+        return Vec::new();
+    }
+    let (count, meta) = result.expect("available gain route");
+    assert_eq!(count, 0);
+    assert_eq!(meta.working, T::WORKING);
+    if route == Route::Simd {
+        assert_eq!(meta.form, Route::Simd);
+        assert_ne!(meta.target, "none");
+    }
+
+    let frames_by_case_index = [
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 128, 256, 511, 512, 1_024, 4_096,
+    ];
+    frames_by_case_index
+        .into_iter()
+        .map(|frames| GainShape {
+            size: frames * channels,
+            offset,
+            route,
+        })
+        .collect()
+}
+
+struct HalfGain<T: pcm::Kernel> {
+    data: Vec<Sample<T>>,
+    start: usize,
+    shape: GainShape,
+    gain: T::Gain,
+}
+
+impl<T: pcm::Kernel> HalfGain<T> {
+    fn run(&mut self) -> usize {
+        let data = &mut self.data[self.start..self.start + self.shape.size];
+        let (count, meta) =
+            routes::scale_in_place(data, self.gain, Store::Checked, self.shape.route)
+                .expect("available gain route");
+        std::hint::black_box((meta, data));
+        count
+    }
+}
+
+fn prepare_half_gain<T, F>(
+    shape: GainShape,
     gain: T::Gain,
     poison: T::Raw,
     convert: F,
-) where
+) -> HalfGain<T>
+where
     T: pcm::Kernel,
     Sample<T>: PartialEq,
     F: Fn(i16) -> T::Raw,
 {
-    let mut group = c.benchmark_group(format!("pcm_half_gain_{name}"));
     let poison = Sample::<T>::new(poison).expect("valid poison");
     let sample = |code| Sample::<T>::new(convert(code)).expect("dyadic input");
-    for frames in probe_sizes(i16_lane_width()) {
-        for channels in [1, 2] {
-            let size = frames * channels;
-            let codes = dyadic_i16(size);
-            let input: Vec<_> = codes.iter().copied().map(sample).collect();
-            let expected: Vec<_> = codes.iter().map(|&code| sample(code / 2)).collect();
-            throughput(&mut group, size);
-            for off in [0, 1] {
-                let prepare = || {
-                    let (mut data, start) = prefixed(&input, off, poison);
-                    data.extend(std::iter::repeat_n(poison, SUFFIX));
-                    (data, start)
-                };
-                for route in [Route::Scalar, Route::Simd, Route::Default] {
-                    let run = |buf: &mut [Sample<T>]| {
-                        routes::scale_in_place(buf, gain, Store::Checked, route)
-                    };
-                    let (mut probe, start) = prepare();
-                    let end = start + size;
-                    let result = run(&mut probe[start..end]);
-                    if matches!(result, Err(PcmError::SimdUnavailable)) {
-                        assert_eq!(route, Route::Simd);
-                        continue;
-                    }
-                    let (count, meta) = result.expect("available gain route");
-                    assert_eq!(count, size);
-                    assert_eq!(&probe[start..end], expected.as_slice());
-                    assert!(
-                        probe[..start]
-                            .iter()
-                            .chain(&probe[end..])
-                            .all(|&v| v == poison)
-                    );
-                    let label = format!(
-                        "{route:?}_{:?}_{:?}_{}",
-                        meta.form, meta.working, meta.target
-                    );
-                    let id = case_id(channels, off, &label, size, lanes);
-                    group.bench_function(id, |b| {
-                        b.iter_batched_ref(
-                            prepare,
-                            |(buf, start)| {
-                                let data = &mut buf[*start..*start + size];
-                                let result = run(data).expect("gain");
-                                std::hint::black_box((result, data));
-                            },
-                            BatchSize::SmallInput,
-                        );
-                    });
-                }
-            }
-        }
-    }
-    group.finish();
+    let codes = dyadic_i16(shape.size);
+    let input: Vec<_> = codes.iter().copied().map(sample).collect();
+    let (mut data, start) = prefixed(&input, shape.offset, poison);
+    data.extend(std::iter::repeat_n(poison, SUFFIX));
+    let mut work = HalfGain {
+        data,
+        start,
+        shape,
+        gain,
+    };
+    assert_eq!(work.run(), shape.size);
+    let end = start + shape.size;
+    let expected = codes.iter().map(|&code| sample(code / 2));
+    assert!(work.data[start..end].iter().copied().eq(expected));
+    assert!(
+        work.data[..start]
+            .iter()
+            .chain(&work.data[end..])
+            .all(|&v| v == poison)
+    );
+    work.data[start..end].copy_from_slice(&input);
+    work
 }
+
+macro_rules! gain_probes {
+    ($id:ident, $group:literal, $native:ident, $criterion:ident, $prepare:ident,
+     $ty:ty, $gain:expr, $poison:expr, $convert:expr;
+     $($case:ident => ($route:ident, $channels:literal, $offset:literal)),+ $(,)?) => {
+        fn $prepare(shape: GainShape) -> HalfGain<$ty> {
+            prepare_half_gain(shape, $gain, $poison, $convert)
+        }
+
+        #[metabench::benchmark($id, $group, "case", gungraun_setup = $prepare)]
+        $(
+            #[benches::$case(iter = gain_shapes::<$ty>($gain, Route::$route, $channels, $offset))]
+        )+
+        fn $native(mut work: HalfGain<$ty>) -> HalfGain<$ty> {
+            std::hint::black_box(work.run());
+            work
+        }
+
+        fn $criterion(c: &mut Criterion) {
+            let mut group = c.benchmark_group($group);
+            let mut cases = Vec::new();
+            $(
+                let shapes = gain_shapes::<$ty>($gain, Route::$route, $channels, $offset);
+                for (index, shape) in shapes.into_iter().enumerate() {
+                    let id = BenchmarkId::new("case", format!("{}_{index}", stringify!($case)));
+                    cases.push((id, shape));
+                }
+            )+
+            cases.sort_by_key(|(_, shape)| shape.size);
+            for (id, shape) in cases {
+                throughput(&mut group, shape.size);
+                group.bench_function(id, |b| {
+                    b.iter_batched(|| $prepare(shape), $native, BatchSize::SmallInput);
+                });
+            }
+            group.finish();
+        }
+    };
+}
+
+macro_rules! gain_matrix {
+    ($($args:tt)*) => {
+        gain_probes! {
+            $($args)*;
+            case_scalar_1ch_off0 => (Scalar, 1, 0),
+            case_scalar_1ch_off1 => (Scalar, 1, 1),
+            case_scalar_2ch_off0 => (Scalar, 2, 0),
+            case_scalar_2ch_off1 => (Scalar, 2, 1),
+            case_simd_1ch_off0 => (Simd, 1, 0),
+            case_simd_1ch_off1 => (Simd, 1, 1),
+            case_simd_2ch_off0 => (Simd, 2, 0),
+            case_simd_2ch_off1 => (Simd, 2, 1),
+            case_default_1ch_off0 => (Default, 1, 0),
+            case_default_1ch_off1 => (Default, 1, 1),
+            case_default_2ch_off0 => (Default, 2, 0),
+            case_default_2ch_off1 => (Default, 2, 1),
+        }
+    };
+}
+
+gain_matrix!(
+    KERNEL_HALF_I16,
+    "pcm_half_gain_i16",
+    native_half_i16,
+    bench_half_i16,
+    prepare_half_i16,
+    i16,
+    BinaryGain::try_new(1, 1).expect("half"),
+    POISON16,
+    |x| x
+);
+gain_matrix!(
+    KERNEL_HALF_F32,
+    "pcm_half_gain_f32",
+    native_half_f32,
+    bench_half_f32,
+    prepare_half_f32,
+    f32,
+    GAIN32,
+    POISON32,
+    |x| f32::from(x) / 32_768.0
+);
+gain_matrix!(
+    KERNEL_HALF_F64,
+    "pcm_half_gain_f64",
+    native_half_f64,
+    bench_half_f64,
+    prepare_half_f64,
+    f64,
+    GAIN64,
+    7.0,
+    |x| f64::from(x) / 32_768.0
+);
 
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);
     bench_layout::<f64, _>(c, "typed_layout_f64", 7.0, dyadic_f64, true);
     let half = BinaryGain::try_new(1, 1).expect("half");
-    matched_gain::<i16, _>(c, "i16", i16_lane_width(), half, POISON16, |x| x);
-    matched_gain::<f32, _>(c, "f32", lane_width(false), GAIN32, POISON32, |x| {
-        f32::from(x) / 32_768.0
-    });
-    matched_gain::<f64, _>(c, "f64", lane_width(true), GAIN64, 7.0, |x| {
-        f64::from(x) / 32_768.0
-    });
+    bench_half_i16(c);
+    bench_half_f32(c);
+    bench_half_f64(c);
     for size in TYPED_SIZES {
         gain_pair(c, "i16", typed_codes::<i16>(&even_i16(size)), half, |x| {
             Sample::new(x.get() / 2).expect("even half")
