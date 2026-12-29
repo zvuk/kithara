@@ -340,7 +340,7 @@ fn a_repeat_changes_the_accepted_program_only_after_the_next_segment_plays() {
             .as_mut()
             .expect("next mark")
             .lane
-            .segment = segment
+            .segment = segment;
     });
     assert_eq!(observation(&deck).accepted, Some(repeated));
 }
@@ -550,7 +550,7 @@ fn a_tempo_commit_retargets_only_the_member_holding_no_prepared_map() {
 #[kithara::test]
 fn a_presented_retarget_locks_the_member_on_its_new_map() {
     let (mut deck, control, mut rig, root) = sounding();
-    let revision = (kithara_signal::SessionEpoch::new(1), root);
+    let revision = (SessionEpoch::new(1), root);
     rig.revision = Some(revision);
     rig.run(|out| {
         LinkedPlayer::retime(

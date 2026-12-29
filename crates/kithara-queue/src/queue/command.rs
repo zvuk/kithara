@@ -190,10 +190,10 @@ where
                 to,
             } => {
                 let shown = self.shown_index().and_then(|index| self.active.get(index));
-                if !shown.is_some_and(|active| {
-                    active.item == item
-                        && active.signal_origin == signal_origin
-                        && active.track.snapshot().as_ref().segment == segment
+                if shown.is_none_or(|active| {
+                    active.item != item
+                        || active.signal_origin != signal_origin
+                        || active.track.snapshot().as_ref().segment != segment
                 }) {
                     return Err(QueueError::NotReady(item));
                 }

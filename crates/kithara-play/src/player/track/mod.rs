@@ -7,12 +7,14 @@ mod player;
 mod seat;
 mod segment;
 mod settle;
+mod snapshot;
 mod state;
 mod transport;
 
 pub use core::PlayerImpl;
 
-pub use state::{Position, SyncObservation, SyncStatus, TrackCommand, TrackSnapshot, TrackStatus};
+pub use snapshot::{SyncObservation, SyncStatus, TrackSnapshot};
+pub use state::{Position, TrackCommand, TrackStatus};
 
 #[cfg(test)]
 mod tests;

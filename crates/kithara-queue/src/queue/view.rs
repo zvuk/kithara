@@ -740,7 +740,7 @@ mod tests {
         let mut published = (*queue.view.read()).clone();
         let mut track = player.snapshot();
         track.status = PlayingStatus::Playing {
-            since: kithara_signal::SessionFrame::new(0),
+            since: SessionFrame::new(0),
         };
         track.position = Duration::from_secs(12);
         track.duration = Some(Duration::from_secs(180));
