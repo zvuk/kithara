@@ -158,7 +158,7 @@ trait PullBridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: PullTarget<'_>,
+        target: &PullTarget<'_>,
     ) -> Result<()>;
 
     fn workspace(&self, commit: &str) -> Result<Workspace>;
@@ -291,7 +291,7 @@ impl PullBridge for Bridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: PullTarget<'_>,
+        target: &PullTarget<'_>,
     ) -> Result<()> {
         checks::report_pull(&self.github, &self.gitlab, pull, source, target)
     }
@@ -707,11 +707,7 @@ fn judge_pull<B: PullBridge>(
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
     if ledger.owns_default_context(&pull.head_sha, input.base_sha)? {
-        if let Some(placement) = ledger
-            .placements(input.base_sha)?
-            .into_iter()
-            .map(|(placement, _)| placement)
-            .find(|placement| placement.plan.request.identity.head == pull.head_sha)
+        if let Some(placement) = ledger.placement(&pull.head_sha, input.base_sha)?
             && let Err(error) = bridge.retire_placement(&placement, true)
         {
             warn!(pull_number = pull.number, %error, "obsolete placement statuses could not be retired");
@@ -736,6 +732,15 @@ fn judge_pull<B: PullBridge>(
         let current = ledger.entry_for_ref(&reference)?;
         return Ok(LiveRef::placement(current));
     }
+    judge_native(bridge, ledger, input)
+}
+
+fn judge_native<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    input: JudgeInput<'_>,
+) -> Result<Option<LiveRef>> {
+    let pull = input.pull;
     let Some(verified_base) = input.verified_base else {
         let live_ref = input
             .trusted
@@ -746,11 +751,7 @@ fn judge_pull<B: PullBridge>(
         }
         let (_, source) = bridge.observe_source(pull);
         let reason = untrusted_reason(pull, input.trusted);
-        let placement = ledger
-            .placements(input.base_sha)?
-            .into_iter()
-            .map(|(placement, _)| placement)
-            .find(|placement| placement.plan.request.identity.head == pull.head_sha);
+        let placement = ledger.placement(&pull.head_sha, input.base_sha)?;
         let reported = if placement.is_some() {
             bridge.report_review_size(pull, input.base_sha)
         } else {
@@ -766,16 +767,13 @@ fn judge_pull<B: PullBridge>(
                 "GitLab untrusted-author status tick failed"
             );
         }
-        if let Err(error) = bridge.report_pull_checks(
-            pull,
-            source,
-            PullTarget {
-                gitlab: GitlabTarget::Untrusted,
-                scope: pull.scope,
-                repeat: None,
-                placement: placement.as_ref(),
-            },
-        ) {
+        let target = PullTarget {
+            gitlab: GitlabTarget::Untrusted,
+            scope: pull.scope,
+            repeat: None,
+            placement: placement.as_ref(),
+        };
+        if let Err(error) = bridge.report_pull_checks(pull, source, &target) {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -811,7 +809,7 @@ fn judge_pull<B: PullBridge>(
     let same_scope = answering
         .as_ref()
         .is_some_and(|source| source.scope == scope);
-    let target = if same_scope {
+    let gitlab = if same_scope {
         answering
             .as_ref()
             .and_then(|source| source.pipeline_id)
@@ -826,16 +824,13 @@ fn judge_pull<B: PullBridge>(
     } else {
         None
     };
-    if let Err(error) = bridge.report_pull_checks(
-        pull,
-        source,
-        PullTarget {
-            gitlab: target,
-            scope,
-            repeat,
-            placement: None,
-        },
-    ) {
+    let target = PullTarget {
+        gitlab,
+        scope,
+        repeat,
+        placement: None,
+    };
+    if let Err(error) = bridge.report_pull_checks(pull, source, &target) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -4883,7 +4878,7 @@ mod tests {
             &self,
             pull: &PullRequest,
             _source: Self::Source,
-            target: PullTarget<'_>,
+            target: &PullTarget<'_>,
         ) -> Result<()> {
             if let Some(placement) = target.placement {
                 self.retired_checks

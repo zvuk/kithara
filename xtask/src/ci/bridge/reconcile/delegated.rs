@@ -76,11 +76,7 @@ impl Bridge {
         {
             return Ok(());
         }
-        let previous = ledger
-            .placements(&current)?
-            .into_iter()
-            .map(|(placement, _)| placement)
-            .find(|current| current.plan.request.identity.head == identity.head);
+        let previous = ledger.placement(&identity.head, &current)?;
         self.retire_placement(
             previous.as_ref().unwrap_or(&placement),
             ledger.owns_default_context(&identity.head, &current)?,

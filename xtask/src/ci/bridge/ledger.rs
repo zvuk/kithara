@@ -247,6 +247,14 @@ impl Ledger {
         })
     }
 
+    pub(super) fn placement(&self, head: &str, current: &str) -> Result<Option<Placement>> {
+        Ok(self
+            .placements(current)?
+            .into_iter()
+            .map(|(placement, _)| placement)
+            .find(|placement| placement.plan.request.identity.head == head))
+    }
+
     pub(super) fn placements(&self, current: &str) -> Result<Vec<(Placement, bool)>> {
         self.with_locked_data(|data| {
             let mut latest = BTreeMap::new();

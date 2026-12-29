@@ -76,13 +76,13 @@ pub(in crate::ci::bridge) fn report_pull(
     gitlab: &Gitlab,
     pull: &PullRequest,
     source: SourceCi,
-    target: PullTarget<'_>,
+    target: &PullTarget<'_>,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
         Err(error) => {
             if target.gitlab == GitlabTarget::Untrusted {
-                let mut pending = native_retirements(&BTreeMap::new(), &target);
+                let mut pending = native_retirements(&BTreeMap::new(), target);
                 if target.placement.is_none() {
                     pending.extend(
                         ["kithara/ci", crate::consts::STATUS_CONTEXT]
@@ -110,7 +110,7 @@ pub(in crate::ci::bridge) fn report_pull(
         }
     };
     let verification = gitlab::observe(gitlab, target.gitlab, target.scope, target.repeat);
-    let statuses = pull_statuses(&latest, &target, source, verification);
+    let statuses = pull_statuses(&latest, target, source, verification);
     github.report_checks(&pull.head_sha, &statuses, &latest)
 }
 

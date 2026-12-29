@@ -33,17 +33,17 @@
 - Placements and verdict owners extend the ledger schema. The rollback binary MUST read the complete schema and retain active and terminal receipts.
 - Before activation, qualify the rollback binary against a ledger copy with active and terminal placements. Record the native restoration and cancellation results.
 - Stop the bridge writer. With a compatible binary, run `ci bridge restore-native --config <config> --github-sha <head> --base-sha <base> --attempt <attempt>` for each current placement to restore.
-- This command retires placement statuses, replaces the exact current attempt with native admission, and preserves prior receipts. It does not start provider work.
-- Resume the compatible binary and reconcile. Confirm retired provider runs stop, late receipts cannot update the new attempt, and native admission remains available.
+- This command retires placement statuses and restores native admission for the specified run. It keeps prior receipts and starts no provider work.
+- Resume the compatible binary and reconcile. Confirm retired runs stop and native admission remains available. Check that late receipts cannot update the new run.
 - Keep `kithara/pr-size` required. Do not remove ledger fields, restore a stale ledger snapshot, or install a binary that cannot read the retained records.
 
 ### Trust gating
 
 - GitLab verification runs only for open PRs from numeric GitHub user IDs in `trusted_authors` (positive IDs or `$VAR_NAME` GitLab vars read per tick).
-- Dispatch passes `inputs.expected_sha`. `CI authorization` checks `github.sha` before self-hosted jobs. Delegated cancellation uses the recorded run and its verified identity.
+- Dispatch passes `inputs.expected_sha`. `CI authorization` checks `github.sha` before self-hosted jobs. The bridge checks the recorded run identity before cancellation.
 - JSON `404` blocks new runs without sweeping refs; API or parse errors fail closed (default-branch sync runs separately).
 - Untrusted PRs skip GitLab push/dispatch and stay `pending` on `kithara/gitlab-verification` and `GitLab / pipeline`. Removing an ID requests cancellation. Confirmed placement termination releases its ref. Unknown receipts stay unresolved.
-- Native verification restores ledger verdicts when trust returns. Placements with recorded cancellation require explicit `ci bridge retry`, a new placement, or `restore-native`. New attempts require fresh proof.
+- Native verification restores ledger verdicts when trust returns. Placements with recorded cancellation require explicit `ci bridge retry`, a new placement, or `restore-native`. New runs require fresh proof.
 
 ### Lifecycle and recovery
 
