@@ -98,10 +98,10 @@ fn bench_signal_sample_path(c: &mut Criterion, name: &str) {
         let id = |op| case_id(name, op, frames);
         group.bench_function(id("typed_path"), |b| b.iter(|| path.typed_path()));
         group.bench_function(id("raw_checked_ctrl"), |b| {
-            b.iter(|| path.raw_checked_ctrl())
+            b.iter(|| path.raw_checked_ctrl());
         });
         group.bench_function(id("raw_sanitize_ctrl"), |b| {
-            b.iter(|| path.raw_sanitize_ctrl())
+            b.iter(|| path.raw_sanitize_ctrl());
         });
         assert_eq!(fixture_hash(&path.raw), expected);
     }
@@ -295,7 +295,7 @@ where
         assert_eq!(case.recycled.capacity(), capacity);
         let charged = case.pools.stats().allocated_bytes;
         group.bench_function(id("recycled_capacity"), |b| {
-            b.iter(|| case.recycled_capacity())
+            b.iter(|| case.recycled_capacity());
         });
         assert_eq!(case.pools.stats().allocated_bytes, charged);
         assert!(
