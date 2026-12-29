@@ -24,7 +24,7 @@ use crate::{
     iced::{
         immediate::{Custom, Viewport, press_kinds, viewport_window},
         placed::placed,
-        testing::{Readings, headless_renderer, key, pair_kinds, pair_write, touch},
+        testing::{Readings, headless_renderer, key, pair_kinds, pair_write, snap, touch},
         tree::measure::{Flex, Measured},
     },
     interact::{
@@ -33,8 +33,7 @@ use crate::{
     },
     module::MeasureAxis,
     render::{
-        Published, ScrollPhase, ScrollPosition, ScrollSnap, SnapMode, UiEvent, WindowCommand,
-        WriteValue,
+        Published, ScrollPhase, ScrollPosition, ScrollSnap, UiEvent, WindowCommand, WriteValue,
         custom::{AxisValue, CustomKinds, Half, Repaint, Size2, Surface, TwoAxis},
         document::{Band, GroupMount, Measured as Plan},
     },
@@ -147,6 +146,7 @@ fn layer<'a>(path: &str, x: f32, child: Element<'a, Published>) -> Element<'a, P
 #[derive(Clone, Copy, Debug)]
 enum Mount {
     Direct,
+    Framed,
     Adaptive,
     Stage,
     Nested,
@@ -173,7 +173,7 @@ fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Elemen
         Custom::new("pair", Some(kinds), builtin::skin()).posed(route, "pair", Transform::IDENTITY);
     let pair: Element<'_, Published> = container(pair).width(100).height(100).into();
     let pair = match mount {
-        Mount::Direct => pair,
+        Mount::Direct | Mount::Framed => pair,
         Mount::Nested => viewport(pair, "inner", &snap(vec![7])),
         Mount::Stage => Stack::from_vec(vec![Space::new().into(), layer("pair", 0.0, pair)])
             .width(100)
@@ -191,18 +191,14 @@ fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Elemen
         .into(),
     };
     let child = row![pair, Space::new().width(100).height(100)];
-    let panel = container(viewport(child.into(), "pages", pages))
-        .width(300)
-        .height(100);
+    let viewport = viewport(child.into(), "pages", pages);
+    let page = if matches!(mount, Mount::Framed) {
+        layer("frame", 0.0, viewport)
+    } else {
+        viewport
+    };
+    let panel = container(page).width(300).height(100);
     drag_root(panel.into(), builtin::skin())
-}
-
-fn snap(keys: Vec<u64>) -> ScrollSnap {
-    ScrollSnap::builder()
-        .axis(ScrollAxis::Horizontal)
-        .snap(SnapMode::Page)
-        .keys(keys)
-        .build()
 }
 
 fn page(tree: &Tree) -> Option<ScrollPosition> {
@@ -296,13 +292,15 @@ fn an_ordinary_pair_releases_its_lead_for_the_next_finger(
 }
 
 #[kithara::test]
-fn selecting_another_page_cancels_a_stationary_touch_once() {
+#[case::retained(Mount::Direct)]
+#[case::remounted(Mount::Framed)]
+fn selecting_another_page_cancels_a_stationary_touch_once(#[case] mount: Mount) {
     let kinds = pair_kinds();
     let mut pages = snap(vec![1, 2]);
     let mut rig = Rig::new(pager(&kinds, &pages, Mount::Direct), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     pages.selected = Some(2);
-    rig.replace(pager(&kinds, &pages, Mount::Direct));
+    rig.replace(pager(&kinds, &pages, mount));
     let root = rig.tree.state.downcast_ref::<Root>();
     assert_eq!(root.pending, [write("cancel")]);
     assert_eq!(page(&rig.tree).expect("pager").offset, 100.0);

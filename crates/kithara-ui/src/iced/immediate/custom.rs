@@ -99,11 +99,14 @@ impl Focusable for CustomState {
     }
 }
 
+pub(crate) type Retired = Vec<(PointerId, Option<Published>)>;
+
 #[derive(Default)]
 struct CustomState {
     route: String,
     slot_path: String,
     holds: Option<PointerInput>,
+    page_shift: Vector,
     key_release: Option<PointerId>,
     overflows: bool,
     clip: Cell<Option<Rectangle>>,
@@ -157,7 +160,7 @@ impl CustomState {
             .map_or(Repaint::None, CustomWidget::repaint)
     }
 
-    fn cancel(&mut self, retired: &mut Vec<(PointerId, Option<Published>)>) {
+    fn cancel(&mut self, retired: &mut Retired) {
         if let Some(press) = self.holds.take() {
             self.focused = false;
             let action = self.widget.get_mut().as_mut().and_then(|widget| {
@@ -465,10 +468,7 @@ fn visit<'a>(
     windows.truncate(depth);
 }
 
-pub(crate) fn reconcile_captures(
-    tree: &mut Tree,
-    child: &Element<'_, Published>,
-) -> Vec<(PointerId, Option<Published>)> {
+pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>) -> Retired {
     type Slots = Vec<(String, u64)>;
     let slots = |windows: &[&Window], path: &str| -> Slots {
         windows
@@ -476,38 +476,42 @@ pub(crate) fn reconcile_captures(
             .filter_map(|window| window.slot_identity(path))
             .collect()
     };
-    let mut active: Vec<(Slots, Vec<Pt>, CustomState)> = Vec::new();
+    let mut active: Vec<(Slots, CustomState)> = Vec::new();
     visit(tree, &mut Vec::new(), &mut |state, windows| {
         if state.holds.is_some() {
             let keys = slots(windows, &state.slot_path);
             let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
-            let origins = windows.iter().map(|w| w.translation()).collect();
-            active.push((keys, origins, std::mem::replace(state, vacant)));
+            active.push((keys, std::mem::replace(state, vacant)));
         }
     });
     tree.diff(child.as_widget());
     let mut retired = Vec::new();
     if !active.is_empty() {
         visit(tree, &mut Vec::new(), &mut |state, windows| {
-            if let Some(index) = active.iter().position(|(keys, _, old)| {
+            if let Some(index) = active.iter().position(|(keys, old)| {
                 old.kind == state.kind
                     && old.route == state.route
                     && old.slot_path == state.slot_path
                     && (windows.iter().any(|window| window.empty())
                         || *keys == slots(windows, &state.slot_path))
             }) {
-                let (_, origins, old) = active.swap_remove(index);
-                *state = old;
-                if windows.iter().map(|w| w.translation()).ne(origins) {
-                    state.cancel(&mut retired);
-                }
+                *state = active.swap_remove(index).1;
             }
         });
-        for (_, _, mut lost) in active {
+        for (_, mut lost) in active {
             lost.cancel(&mut retired);
         }
     }
     retired
+}
+
+pub(crate) fn place_custom(tree: &mut Tree, shift: Vector, pending: &mut Retired) {
+    if tree.tag == Tag::of::<CustomState>() {
+        let state = tree.state.downcast_mut::<CustomState>();
+        if std::mem::replace(&mut state.page_shift, shift) != shift {
+            state.cancel(pending);
+        }
+    }
 }
 
 pub(crate) fn blur_custom(tree: &mut Tree) {
@@ -519,7 +523,7 @@ pub(crate) fn blur_custom(tree: &mut Tree) {
     }
 }
 
-pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Option<Published>)>) {
+pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Retired) {
     visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
 }
 

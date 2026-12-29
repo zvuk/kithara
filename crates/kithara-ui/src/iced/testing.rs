@@ -17,9 +17,12 @@ use iced_tiny_skia::Renderer as TinySkiaRenderer;
 use super::fonts::{SANS, load_once};
 use crate::{
     draw::Pt,
-    interact::PointerPhase::{self, Cancel, Down, Move, Up},
+    interact::{
+        PointerPhase::{self, Cancel, Down, Move, Up},
+        ScrollAxis,
+    },
     render::{
-        Published, UiEvent, WriteValue,
+        Published, ScrollSnap, SnapMode, UiEvent, WriteValue,
         custom::{AxisValue, CustomKinds, PairAction, Size2, Surface, TwoAxis},
     },
 };
@@ -90,6 +93,14 @@ pub(super) fn sized_pair(size: Size2, names: [&'static str; 2]) -> CustomKinds {
             }
         },
     )
+}
+
+pub(super) fn snap(keys: Vec<u64>) -> ScrollSnap {
+    ScrollSnap::builder()
+        .axis(ScrollAxis::Horizontal)
+        .snap(SnapMode::Page)
+        .keys(keys)
+        .build()
 }
 
 pub(super) fn touch(id: u64, phase: PointerPhase, position: Point) -> Event {

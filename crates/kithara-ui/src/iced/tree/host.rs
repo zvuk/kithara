@@ -5739,17 +5739,17 @@ mod tests {
     }
 
     mod two_axis {
-        use iced::widget::{Row, button};
+        use iced::widget::{button, row};
 
         use super::*;
         use crate::{
             iced::{
                 immediate::{Custom, Modal, Viewport},
-                testing::{pair_kinds, touch},
+                testing::{pair_kinds, pair_write, snap, touch},
                 tree::drag::drag_root,
             },
             interact::PointerPhase::{Down, Move, Up},
-            render::{ScrollSnap, SnapMode, UiEvent, WriteValue, custom::CustomKinds},
+            render::{UiEvent, WriteValue, custom::CustomKinds},
         };
 
         fn pad(kinds: &CustomKinds) -> Element<'_, Published> {
@@ -5772,7 +5772,7 @@ mod tests {
                     value: WriteValue::Trigger,
                 });
                 let veil = Modal::new(pad(&kinds), open, close, skin);
-                drag_root(Row::new().push(pad(&kinds)).push(veil).into(), skin)
+                drag_root(row![pad(&kinds), veil].into(), skin)
             };
             let mut root = view(false);
             let renderer = headless_renderer();
@@ -5787,11 +5787,8 @@ mod tests {
             if modal {
                 root = view(true);
                 tree.diff(root.as_widget());
-                node = root.as_widget_mut().layout(
-                    &mut tree,
-                    &renderer,
-                    &Limits::new(Size::ZERO, size),
-                );
+                let limits = Limits::new(Size::ZERO, size);
+                node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
             } else {
                 let event = if blur {
                     Event::Window(window::Event::Unfocused)
@@ -5804,14 +5801,11 @@ mod tests {
                 let event = touch(id, phase, position);
                 trace.extend(send(&mut root, &mut tree, &node, event));
             }
-            let keys = trace
-                .iter()
-                .map(|message| match message {
-                    Published::Host(UiEvent::Write { key, .. }) => key.as_str(),
-                    _ => panic!("unexpected message"),
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(keys, ["preview", "cancel", "preview", "commit"]);
+            let keys = trace.iter().map(|message| match message {
+                Published::Host(UiEvent::Write { key, .. }) => key.as_str(),
+                _ => panic!("unexpected message"),
+            });
+            assert!(keys.eq(["preview", "cancel", "preview", "commit"]));
         }
 
         #[kithara::test]
@@ -5849,17 +5843,10 @@ mod tests {
         fn only_the_pressed_pad_keeps_keys_until_a_button_takes_focus() {
             let kinds = pair_kinds();
             let skin = builtin::skin();
-            let snap = ScrollSnap::builder()
-                .axis(ScrollAxis::Horizontal)
-                .snap(SnapMode::Page)
-                .keys(vec![1, 2])
-                .build();
+            let snap = snap(vec![1, 2]);
             let edge = Length::Fixed(100.0);
             let scroll = Viewport::new(pad(&kinds), edge, edge, skin).bind("pages", Some(&snap));
-            let row = Row::new()
-                .push(Space::new().width(100))
-                .push(scroll)
-                .push(pad(&kinds));
+            let row = row![Space::new().width(100), scroll, pad(&kinds)];
             let action = || Published::window(WindowCommand::Minimize);
             let top = button(Space::new()).width(80).height(80).on_press(action());
             let mut root = drag_root(Stack::new().push(row).push(top).into(), skin);
@@ -5880,13 +5867,7 @@ mod tests {
                     assert_eq!(arrow, (vec![], false));
                 } else {
                     assert_eq!(space, (vec![], true));
-                    assert_eq!(
-                        arrow.0,
-                        [Published::Host(UiEvent::Write {
-                            key: "commit".into(),
-                            value: WriteValue::Point(Pt { x: 0.5, y: 0.75 })
-                        })]
-                    );
+                    assert_eq!(arrow.0, [pair_write("commit", 0.5, 0.75)]);
                 }
             }
         }

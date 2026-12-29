@@ -24,7 +24,7 @@ use crate::{
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, cancel_captures, reconcile_captures},
+        immediate::{Admission, Retired, cancel_captures, reconcile_captures},
         layer::draw_host_layer,
         table::carried,
     },
@@ -93,7 +93,7 @@ impl Root {
         allowed.then_some((at, before))
     }
 
-    fn retire(&mut self, retired: Vec<(PointerId, Option<Published>)>) {
+    fn retire(&mut self, retired: Retired) {
         for (id, action) in retired {
             self.lead.admits(PointerInput {
                 id,
@@ -354,7 +354,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
         let mut retired = Vec::new();
-        super::measure::retired(&mut children[0], &mut retired);
+        super::measure::retired(&mut children[0], Vector::ZERO, &mut retired);
         root.retire(retired);
         if super::measure::opened(&mut children[0]) {
             root.session = DragSession::default();

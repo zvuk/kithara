@@ -15,12 +15,13 @@ use iced::{
 use super::blur_skipped;
 use crate::{
     hosts::{
-        scroll::Window,
         solve::{self, Distribution, Input, Item, Measure},
         surface::SteppingSurface,
     },
-    iced::immediate::{WheelSurface, cancel_captures, draw_viewport, overflows, press_viewport},
-    interact::{Input as ControlInput, PointerId, PointerPhase, iced as iced_interact},
+    iced::immediate::{
+        self, Retired, WheelSurface, cancel_captures, draw_viewport, overflows, press_viewport,
+    },
+    interact::{Input as ControlInput, PointerPhase, iced as iced_interact},
     layout::Axis,
     module::MeasureAxis,
     render::{
@@ -60,7 +61,7 @@ struct ChildLayout {
 pub(super) struct State {
     pub(super) surface: Option<(String, Box<SteppingSurface>)>,
     container: Size,
-    retired: Vec<(PointerId, Option<Published>)>,
+    retired: Retired,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -301,24 +302,30 @@ pub(in crate::iced) fn visible_children<'a>(
 }
 
 pub(super) fn opened(tree: &mut Tree) -> bool {
-    let mut changed = crate::iced::immediate::opened(tree);
+    let mut changed = immediate::opened(tree);
     for child in visible_children(tree.tag, &tree.state, &mut tree.children) {
         changed |= opened(child);
     }
     changed
 }
 
-pub(super) fn retired(tree: &mut Tree, pending: &mut Vec<(PointerId, Option<Published>)>) {
+pub(super) fn retired(tree: &mut Tree, mut shift: Vector, pending: &mut Retired) {
     if tree.tag == Tag::of::<State>() {
         pending.append(&mut tree.state.downcast_mut::<State>().retired);
     } else if tree.tag == Tag::of::<Drawn>() {
         pending.append(&mut tree.state.downcast_mut::<Drawn>().retired);
-    }
-    if crate::iced::immediate::viewport_window(tree).is_some_and(Window::empty) {
-        cancel_captures(tree, pending);
+    } else if let Some(window) = immediate::viewport_window(tree) {
+        if window.empty() {
+            cancel_captures(tree, pending);
+        } else if window.snapping() {
+            let at = window.translation();
+            shift += Vector::new(at.x, at.y);
+        }
+    } else {
+        immediate::place_custom(tree, shift, pending);
     }
     for child in &mut tree.children {
-        retired(child, pending);
+        retired(child, shift, pending);
     }
 }
 
@@ -676,7 +683,7 @@ pub(super) struct Measured<'a> {
 #[derive(Default)]
 struct Drawn {
     drawn: usize,
-    retired: Vec<(PointerId, Option<Published>)>,
+    retired: Retired,
 }
 
 impl<'a> Measured<'a> {
