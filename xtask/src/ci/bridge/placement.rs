@@ -197,6 +197,15 @@ pub(super) enum StopReport {
 }
 
 impl Execution {
+    pub(super) fn needs_stop(&self, authorized: bool, blocked: bool) -> bool {
+        (!authorized || blocked || self.cancellation.is_some()) && !self.stopped()
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.cancellation == Some(Cancellation::Observed)
+            && (!self.github_requested || self.github_cancellation == Some(Cancellation::Observed))
+    }
+
     pub(super) fn new(placement: Placement) -> Result<Self> {
         let deadline = unix_time_secs()?
             .checked_add(placement.queue_seconds.get())

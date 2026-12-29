@@ -9,10 +9,7 @@ use super::{
     is_trusted_pull, require_sha, resolve_pipeline,
 };
 use crate::ci::{
-    bridge::{
-        api::dispatch_rejection,
-        placement::{Cancellation, Execution},
-    },
+    bridge::{api::dispatch_rejection, placement::Execution},
     lane::plan::{PlanRequest, PlanningPolicy, bridge::Routes},
 };
 
@@ -141,9 +138,8 @@ impl Bridge {
             )?;
             return size;
         }
-        let owned = input.owns(placement.pull_number);
+        let owned = input.owns(placement.pull_number) && placement.matches(pull);
         let valid = owned
-            && placement.matches(pull)
             && entry.state != VerificationState::Cancelled
             && placement.plan.request.identity.base == base
             && entry.scope == placement.scope()
@@ -159,18 +155,12 @@ impl Bridge {
         let current = ledger.get(head, base)?.context("placement disappeared")?;
         ensure!(current.attempt == entry.attempt, "placement superseded");
         let run = current.execution.as_ref().context("missing execution")?;
-        let LedgerEntry {
-            attempt: number,
-            pipeline_id: pipeline,
-            state,
-            ..
-        } = current;
         let attempt = checks::Attempt {
             run,
-            number,
-            pipeline,
+            number: current.attempt,
+            pipeline: current.pipeline_id,
             now: unix_time_secs()?,
-            state,
+            state: current.state,
         };
         let (latest, read_error) = match self.github.latest_statuses(head) {
             Ok(statuses) => (statuses, None),
@@ -217,16 +207,7 @@ impl Bridge {
         let published = self
             .github
             .report_checks(head, &projection.statuses, &latest);
-        let stopping = !owned
-            || projection.queue_blocked
-            || !placement.matches(pull)
-            || run.cancellation.is_some();
-        let hosted_active =
-            run.github_requested && run.github_cancellation != Some(Cancellation::Observed);
-        if stopping
-            && run.gitlab_requested
-            && (run.cancellation != Some(Cancellation::Observed) || hosted_active)
-        {
+        if run.needs_stop(owned, projection.queue_blocked) {
             self.cancel_pipelines(&placement.reference(current.attempt))?;
         }
         published?;

@@ -422,6 +422,21 @@ impl Ledger {
         })
     }
 
+    pub(super) fn pending_refs(&self) -> Result<Vec<String>> {
+        self.with_locked_data(|data| {
+            let mut refs = Vec::new();
+            for entry in data.verifications.values().chain(data.retired.values()) {
+                if let Some(run) = &entry.execution
+                    && (run.gitlab_requested || run.github_requested)
+                    && !run.stopped()
+                {
+                    refs.push(run.placement.reference(entry.attempt));
+                }
+            }
+            Ok(refs)
+        })
+    }
+
     pub(super) fn entry_for_ref(&self, reference: &str) -> Result<LedgerEntry> {
         self.with_locked_data(|data| Ok(data.placement_for_ref(reference)?.clone()))
     }

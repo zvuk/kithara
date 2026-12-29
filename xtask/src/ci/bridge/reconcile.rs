@@ -85,9 +85,7 @@ enum LiveRef {
 impl LiveRef {
     fn placement(entry: LedgerEntry) -> Option<Self> {
         let run = entry.execution?;
-        (run.cancellation != Some(Cancellation::Observed)
-            || (run.github_requested && run.github_cancellation != Some(Cancellation::Observed)))
-        .then(|| Self::Placement(run.placement.reference(entry.attempt)))
+        (!run.stopped()).then(|| Self::Placement(run.placement.reference(entry.attempt)))
     }
 
     fn names(&self, reference: &str) -> bool {
@@ -688,6 +686,7 @@ fn verify_open_pulls_with<B: PullBridge>(
     };
     if let Err(error) = sweep_quarantine_refs(
         &live,
+        &ledger.pending_refs()?,
         || bridge.gitlab_quarantine_refs(),
         |reference| bridge.cancel_pipelines(reference),
         |refs| bridge.delete_gitlab(refs),
@@ -1886,11 +1885,22 @@ fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&
 /// Keep unconfirmed placement refs for the next tick.
 fn sweep_quarantine_refs(
     live: &[LiveRef],
+    pending: &[String],
     list: impl FnOnce() -> Result<Vec<String>>,
     cancel: impl Fn(&str) -> Result<()>,
     delete: impl FnOnce(&[&str]) -> Result<()>,
 ) -> Result<()> {
-    let listed = list()?;
+    let listed = list();
+    let remote = listed.as_deref().unwrap_or_default();
+    let present = remote.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    for reference in superseded_quarantine_refs(pending, live) {
+        if !present.contains(reference)
+            && let Err(error) = cancel(reference)
+        {
+            warn!(reference, %error, "placement cancellation pending without a branch");
+        }
+    }
+    let listed = listed?;
     let mut stopped = Vec::new();
     for reference in superseded_quarantine_refs(&listed, live) {
         match cancel(reference) {
@@ -2244,11 +2254,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let placement = placement_for(&ready_pull());
-        let identity = placement.plan.request.identity.clone();
+        let id = &placement.plan.request.identity;
         let entry = ledger.place(placement.clone()).unwrap();
         let reference = placement.reference(entry.attempt);
         ledger
-            .update_execution(&identity.head, &identity.base, entry.attempt, |run| {
+            .update_execution(&id.head, &id.base, entry.attempt, |run| {
                 run.gitlab_requested = true;
                 run.github_requested = true;
                 run.github_run = Some(5);
@@ -2266,15 +2276,21 @@ mod tests {
         );
         assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
         ledger
-            .attach(&identity.head, &identity.base, entry.attempt, 99)
+            .attach(&id.head, &id.base, entry.attempt, 99)
             .unwrap();
         ledger
             .record_pipeline(&reference, 99, Some(12), false)
             .unwrap();
-        let seen = ledger.entry_for_ref(&reference).unwrap();
-        let seen = seen.execution.unwrap();
+        let seen = ledger.entry_for_ref(&reference).unwrap().execution.unwrap();
         assert_eq!(seen.gitlab_child, Some(12));
         assert!(seen.cancellation.is_none());
+        ledger
+            .restore_native(&id.head, &id.base, entry.attempt)
+            .unwrap();
+        let bridge = FakeBridge::new(Vec::new());
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(*bridge.cancelled_refs.borrow(), [reference.as_str()]);
+        assert!(bridge.deleted_refs.borrow().is_empty());
         ledger.request_cancellation(&reference).unwrap();
         ledger
             .record_pipeline(&reference, 99, Some(12), true)
@@ -2294,17 +2310,18 @@ mod tests {
         let observed = Some(Cancellation::Observed);
         let failure = Err(anyhow::anyhow!("GitLab response lost"));
         assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed), None).is_err());
-        let progress = reopened.entry_for_ref(&reference).unwrap();
-        let progress = progress.execution.unwrap();
+        let receipt = || reopened.entry_for_ref(&reference).unwrap();
+        let progress = receipt().execution.unwrap();
         assert_eq!(progress.cancellation, Some(Cancellation::Requested));
         assert_eq!(progress.github_cancellation, observed);
         assert_eq!(progress.gitlab_child, Some(12));
         let stopped = Ok(StopReport::Terminal(vec![99]));
         record_provider_stops(&reopened, &reference, stopped, Ok(observed), observed).unwrap();
-        let terminal = reopened.entry_for_ref(&reference).unwrap();
+        let terminal = receipt();
         assert_eq!(terminal.state, VerificationState::Cancelled);
         assert_eq!(terminal.pipeline_id, Some(99));
         assert!(LiveRef::placement(terminal).is_none());
+        assert!(reopened.pending_refs().unwrap().is_empty());
     }
 
     #[test]
@@ -4389,6 +4406,7 @@ mod tests {
         let cancelled = RefCell::new(Vec::new());
         sweep_quarantine_refs(
             &[current, other],
+            &[],
             || Ok(listed),
             |reference| {
                 cancelled.borrow_mut().push(reference.to_owned());
@@ -4433,6 +4451,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || Ok(listed),
             |_| Ok(()),
             |refs| {
@@ -4453,6 +4472,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || {
                 Ok(vec![quarantine_ref(
                     consts::PULL_HEAD,
@@ -4518,6 +4538,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || Ok(listed),
             |reference| {
                 cancelled.borrow_mut().push(reference.to_owned());

@@ -37,18 +37,17 @@ fn retirement_keeps_known_logical_contexts_without_status_reads() {
     }
     let main = retirement_statuses(&placement, &BTreeMap::new(), true);
     assert!(!main.iter().any(|status| status.context == VERDICT));
-    let logical = format!("kithara/check/{CHECK}");
     for state in ["failure", "error"] {
         let latest = BTreeMap::from([
             (CI.into(), json!({"state":state})),
-            (logical.clone(), json!({"state":"success"})),
+            (LOGICAL.into(), json!({"state":"success"})),
         ]);
         let retired = retirement_statuses(&placement, &latest, true);
         assert!(!retired.iter().any(|status| status.context == CI));
         assert!(
             retired
                 .iter()
-                .any(|status| status.context == logical && status.state == "pending")
+                .any(|status| status.context == LOGICAL && status.state == "pending")
         );
         assert!(
             retired
@@ -116,12 +115,29 @@ fn pipeline(run: &Execution, jobs: Vec<Value>) -> Snapshot {
     }
 }
 
+fn running_pipeline(run: &Execution, has_child: bool) -> Snapshot {
+    let mut pending = pipeline(run, vec![]);
+    let Some(Evidence::Gitlab { parent, child, .. }) = &mut pending.evidence else {
+        panic!("missing GitLab fixture")
+    };
+    parent["status"] = json!("running");
+    if has_child {
+        child.as_mut().unwrap()["status"] = json!("running");
+    } else {
+        *child = None;
+    }
+    pending.statuses[0].state = "pending";
+    pending.complete = false;
+    pending
+}
+
+fn position(projection: &Projection, name: &str) -> usize {
+    let statuses = &projection.statuses;
+    statuses.iter().position(|s| s.context == name).unwrap()
+}
+
 fn status<'a>(projection: &'a Projection, name: &str) -> &'a CheckStatus {
-    projection
-        .statuses
-        .iter()
-        .find(|status| status.context == name)
-        .unwrap()
+    &projection.statuses[position(projection, name)]
 }
 
 fn delegated(attempt: &Attempt<'_>, gitlab: Result<Snapshot>) -> Projection {
@@ -162,19 +178,7 @@ fn no_github_execution_needs_real_delegated_evidence() {
     }
     let missing = delegated(&current, Ok(pipeline(&run, vec![])));
     assert_eq!(status(&missing, CI).state, "failure");
-    let mut active = pipeline(&run, vec![]);
-    active.complete = false;
-    active.statuses[0].state = "pending";
-    if let Some(Evidence::Gitlab {
-        parent,
-        child: Some(child),
-        ..
-    }) = &mut active.evidence
-    {
-        parent["status"] = json!("running");
-        child["status"] = json!("running");
-    }
-    let waiting = delegated(&current, Ok(active));
+    let waiting = delegated(&current, Ok(running_pipeline(&run, true)));
     assert_eq!(status(&waiting, CI).state, "pending");
     let candidate = || Ok(pipeline(&run, vec![job(JOB, "success")]));
     let latest = BTreeMap::from([("kithara/check/old".into(), json!({"state":"success"}))]);
@@ -189,20 +193,9 @@ fn no_github_execution_needs_real_delegated_evidence() {
     for context in [CI, VERDICT, PIPELINE] {
         assert_eq!(status(&withheld, context).state, "error");
     }
-    let raw = withheld
-        .statuses
-        .iter()
-        .position(|status| status.context == PIPELINE)
-        .unwrap();
+    let raw = position(&withheld, PIPELINE);
     for context in [CI, VERDICT, "kithara/check/old", LOGICAL] {
-        assert!(
-            withheld
-                .statuses
-                .iter()
-                .position(|status| status.context == context)
-                .unwrap()
-                < raw
-        );
+        assert!(position(&withheld, context) < raw);
     }
     let mut other = job(JOB, "success");
     other["runner"]["id"] = json!(8);
@@ -242,13 +235,8 @@ fn no_github_execution_needs_real_delegated_evidence() {
 fn missing_reports_and_unsupported_baselines_keep_raw_failures() {
     let mut run = execution();
     let passed = job(JOB, "success");
-    run.placement
-        .plan
-        .checks
-        .get_mut(CHECK)
-        .unwrap()
-        .reports
-        .insert("linux-junit".into());
+    let rule = run.placement.plan.checks.get_mut(CHECK).unwrap();
+    rule.reports.insert("linux-junit".into());
     let missing = delegated(&attempt(&run), Ok(pipeline(&run, vec![passed.clone()])));
     assert_ne!(status(&missing, CI).state, "success");
     for (finished, expected) in [
@@ -308,18 +296,7 @@ fn a_new_attempt_rejects_late_evidence_and_exposes_queue_expiry() {
         assert!(!rejected.queue_blocked);
     }
     for has_child in [false, true] {
-        let mut pending = pipeline(&run, vec![]);
-        if let Some(Evidence::Gitlab { parent, child, .. }) = &mut pending.evidence {
-            parent["status"] = json!("running");
-            if has_child {
-                child.as_mut().unwrap()["status"] = json!("running");
-            } else {
-                *child = None;
-            }
-        }
-        pending.statuses[0].state = "pending";
-        pending.complete = false;
-        let expired = delegated(&current, Ok(pending));
+        let expired = delegated(&current, Ok(running_pipeline(&run, has_child)));
         assert!(expired.queue_blocked);
         assert_eq!(expired.state, VerificationState::Rejected);
     }
@@ -337,20 +314,23 @@ fn gitlab_changes_wait_and_definite_refusals_end_the_attempt() {
         ..attempt(&run)
     };
     let result = delegated(&current, Ok(changing));
-    let logical = format!("kithara/check/{CHECK}");
-    let contexts = [CI, VERDICT, PIPELINE, &logical];
+    let contexts = [CI, VERDICT, PIPELINE, LOGICAL];
     for name in contexts {
         assert_eq!(status(&result, name).state, "pending");
     }
     assert!(!result.queue_blocked);
     run.gitlab_requested = false;
-    run.gitlab_rejection = Some(400);
-    let current = Attempt {
-        now: run.deadline,
-        pipeline: None,
-        ..attempt(&run)
+    let undispatched = |run: &Execution| {
+        let mut current = attempt(run);
+        current.now = run.deadline;
+        current.pipeline = None;
+        delegated(&current, Err(anyhow!("no pipeline created")))
     };
-    let result = delegated(&current, Err(anyhow!("no pipeline created")));
+    let expired = undispatched(&run);
+    assert!(expired.queue_blocked);
+    assert!(run.needs_stop(true, expired.queue_blocked));
+    run.gitlab_rejection = Some(400);
+    let result = undispatched(&run);
     for name in contexts {
         assert_eq!(status(&result, name).state, "failure");
         assert!(status(&result, name).description.contains("400"));
@@ -399,15 +379,10 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             target_url: None,
         };
         let jobs = Ok(pipeline(&run, vec![job(JOB, "success")]));
-        let now = if id == 6 {
-            run.deadline
-        } else {
-            run.deadline - 1
-        };
-        let current = Attempt {
-            now,
-            ..attempt(&run)
-        };
+        let mut current = attempt(&run);
+        if id == 6 {
+            current.now = run.deadline;
+        }
         if conclusion == "changing" {
             source.evidence = Some(Evidence::Changing);
         }
@@ -660,9 +635,10 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
     let restored = reopened.get(head, base).unwrap().unwrap();
     assert_eq!(restored.attempt, 4);
     assert!(restored.execution.is_none());
-    let bytes = fs::read(directory.path().join("verification-ledger.json")).unwrap();
-    let snapshot: Value = serde_json::from_slice(&bytes).unwrap();
-    let retired = &snapshot["retired"];
+    let path = directory.path().join("verification-ledger.json");
+    let snapshot = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let data = snapshot();
+    let retired = &data["retired"];
     assert_eq!(retired[format!("{head}:{base}:1")]["pipeline_id"], 7);
     assert_eq!(retired[format!("{head}:{base}:2")]["state"], "verified");
     assert_eq!(
@@ -677,10 +653,7 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
     };
     assert!(!hosted(Cancellation::Requested));
     assert!(hosted(Cancellation::Observed));
-    let data: Value = serde_json::from_slice(
-        &fs::read(directory.path().join("verification-ledger.json")).unwrap(),
-    )
-    .unwrap();
+    let data = snapshot();
     assert_eq!(
         data["retired"][format!("{head}:{base}:3")]["state"],
         "cancelled"
