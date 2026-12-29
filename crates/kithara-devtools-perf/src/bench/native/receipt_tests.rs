@@ -96,41 +96,57 @@ fn fixture(timed: bool) -> Fixture {
         invocation(&result, &format!("admit-{name}"), candidate, true);
     }
     if timed {
-        invocation(&result, "warmup-reference", false, false);
-        invocation(&result, "warmup-candidate", true, false);
-        for (block, order) in analysis::orders().iter().enumerate() {
-            for (position, candidate) in order.iter().copied().enumerate() {
-                invocation(
-                    &result,
-                    &format!("block-{block:02}-{position}"),
-                    candidate,
-                    false,
-                );
-                let cost = if candidate { 0.5 } else { 1.0 };
-                result.samples.push(Sample {
-                    block,
-                    position,
-                    candidate,
-                    frames: 2,
-                    sample_rate: 48000,
-                    phase_cpu: cost,
-                    phase_wall: cost,
-                    process_cpu: cost * 2.0,
-                    process_wall: cost * 2.0,
-                });
-            }
+        measure(&mut result);
+    } else {
+        finish(&result, true, None, Verdict::Control);
+    }
+    result
+}
+
+fn measure(f: &mut Fixture) {
+    invocation(f, "warmup-reference", false, false);
+    invocation(f, "warmup-candidate", true, false);
+    for (block, order) in analysis::orders().iter().enumerate() {
+        for (position, candidate) in order.iter().copied().enumerate() {
+            invocation(f, &format!("block-{block:02}-{position}"), candidate, false);
+            let cost = if candidate { 0.5 } else { 1.0 };
+            f.samples.push(Sample {
+                block,
+                position,
+                candidate,
+                frames: 2,
+                sample_rate: 48000,
+                phase_cpu: cost,
+                phase_wall: cost,
+                process_cpu: cost * 2.0,
+                process_wall: cost * 2.0,
+            });
         }
     }
-    let report = timed.then(|| analysis::analyze(Role::Control, &result.samples));
-    finish(&result, !timed, report.as_ref(), Verdict::Control);
-    result
+    let report = analysis::analyze(Role::Control, &f.samples);
+    finish(f, false, Some(&report), Verdict::Control);
 }
 
 fn invocation(f: &Fixture, name: &str, candidate: bool, capture: bool) {
     let path = f.run.join("case-000").join(name);
     let arm = if candidate { "candidate" } else { "reference" };
     let cost = if candidate { 0.5 } else { 1.0 };
-    let record = json!({"id":f.declaration["cases"][0][arm]["id"],"status":"available","precision":"f32","frames":2,"sample_rate":48000,"channels":2,"eof":true,"teardown":true,"calls":2,"capture":capture,"pcm_sha256":if capture{f.declaration["cases"][0][arm]["truth"]["artifact"]["sha256"].clone()}else{Value::Null},"topology":"synthetic","stages":"synthetic","phase":{"user_seconds":cost,"system_seconds":0.0,"wall_seconds":cost,"open_seconds":0.01,"ttfa_seconds":0.1}});
+    let declared = &f.declaration["cases"][0][arm];
+    let pcm_sha256 = capture.then(|| {
+        let pcm = f.run.join(format!("case-000/{arm}.pcm"));
+        sha256(&fs::read(pcm).unwrap())
+    });
+    let mut record = json!({
+        "id":declared["id"], "status":"available", "precision":declared["precision"],
+        "frames":2, "sample_rate":48000, "channels":2, "eof":true, "teardown":true,
+        "calls":2, "capture":capture, "pcm_sha256":pcm_sha256,
+        "topology":"synthetic", "stages":"synthetic",
+        "phase":{"user_seconds":cost,"system_seconds":0.0,"wall_seconds":cost,"open_seconds":0.01,"ttfa_seconds":0.1}
+    });
+    if record["id"] == "native_decode/case/yuby" {
+        record["frames_created"] = json!([2, -1]);
+        record["sdk_sha256"] = declared["sdk"]["sha256"].clone();
+    }
     fs::create_dir_all(&path).unwrap();
     let stdout = serde_json::to_vec(&record).unwrap();
     fs::write(path.join("stdout.txt"), &stdout).unwrap();
@@ -155,7 +171,7 @@ fn finish(f: &Fixture, untimed: bool, analysis: Option<&analysis::Analysis>, ver
     let digest = sha256(&fs::read(f.run.join("declaration.json")).unwrap());
     write(
         &f.run.join("decision.json"),
-        &json!({"declaration_sha256":digest,"untimed":untimed,"verdict":verdict,"cases":[{"id":"wav-control","required":true,"role":"control","cost_scope":"equal-output-contract","verdict":verdict,"analysis":analysis}]}),
+        &json!({"declaration_sha256":digest,"untimed":untimed,"verdict":verdict,"cases":[{"id":"wav-control","required":true,"role":"control","cost_scope":if f.declaration["cases"][0]["equal_output"] == true {"equal-output-contract"} else {"native-api"},"verdict":verdict,"analysis":analysis}]}),
     );
 }
 
@@ -242,15 +258,29 @@ fn native_replay_retains_failed_attempt_instead_of_selecting_119_good_samples() 
     assert!(output.join("run/case-000/block-00-0/attempt.json").exists());
 }
 
-fn available_yuby(f: &mut Fixture, sdk: Option<&Path>) {
-    f.declaration["cases"][0]["candidate"]["id"] = json!("native_decode/case/yuby");
-    f.declaration["cases"][0]["candidate"]["sdk"] = sdk.map_or(
+fn available_yuby(f: &mut Fixture, sdk: Option<&Path>, candidate: bool) {
+    let (arm, index) = if candidate {
+        ("candidate", 0)
+    } else {
+        ("reference", 1)
+    };
+    f.declaration["cases"][0][arm]["id"] = json!("native_decode/case/yuby");
+    f.declaration["cases"][0][arm]["sdk"] = sdk.map_or(
         Value::Null,
         |path| json!({"path":path,"sha256":sha256(&fs::read(path).unwrap())}),
     );
     let path = f.run.join("head-inventory.json");
     let mut inventory: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    inventory[0]["id"] = json!("native_decode/case/yuby");
+    inventory[index]["id"] = json!("native_decode/case/yuby");
+    inventory[index]["precision"] = json!("s16");
+    inventory[index]["sdk_sha256"] = f.declaration["cases"][0][arm]["sdk"]["sha256"].clone();
+    f.declaration["cases"][0][arm]["precision"] = json!("s16");
+    f.declaration["cases"][0]["equal_output"] = json!(false);
+    let pcm: Vec<_> = [8192_i16, -8192, 16384, -16384]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    fs::write(f.run.join(format!("case-000/{arm}.pcm")), pcm).unwrap();
     write(&path, &inventory);
     f.declaration["builds"]["head"]["inventory_sha256"] = json!(sha256(&fs::read(&path).unwrap()));
     let producer = f.temp.path().join("original/producer");
@@ -261,14 +291,14 @@ fn available_yuby(f: &mut Fixture, sdk: Option<&Path>) {
     ] {
         write(&path, &f.declaration["builds"]["head"]);
     }
-    invocation(f, "admit-candidate", true, true);
+    invocation(f, &format!("admit-{arm}"), candidate, true);
     finish(f, true, None, Verdict::Control);
 }
 
 #[test]
 fn native_replay_requires_sdk_identity_for_available_yuby() {
     let mut f = fixture(false);
-    available_yuby(&mut f, None);
+    available_yuby(&mut f, None, true);
     let output = f.temp.path().join("missing-sdk");
     let digest = receipt::pack(&f.run, &output).unwrap();
     assert!(replay::inspect(&output, &digest).is_err());
@@ -279,7 +309,7 @@ fn native_replay_checks_bound_external_sdk_without_original_file() {
     let mut f = fixture(false);
     let sdk = f.temp.path().join("original/sdk.bin");
     fs::write(&sdk, b"synthetic external SDK identity").unwrap();
-    available_yuby(&mut f, Some(&sdk));
+    available_yuby(&mut f, Some(&sdk), true);
     let output = f.temp.path().join("bound-sdk");
     let digest = receipt::pack(&f.run, &output).unwrap();
     let sdk_digest = sha256(&fs::read(&sdk).unwrap());
@@ -295,6 +325,25 @@ fn native_replay_checks_bound_external_sdk_without_original_file() {
     write(&receipt_path, &receipt);
     let mismatched = sha256(&fs::read(&receipt_path).unwrap());
     assert!(replay::inspect(&output, &mismatched).is_err());
+}
+
+#[test]
+fn native_replay_accepts_timed_yuby_reference_without_pcm_capture() {
+    let mut f = fixture(false);
+    let sdk = f.temp.path().join("original/sdk.bin");
+    fs::write(&sdk, b"synthetic external SDK identity").unwrap();
+    available_yuby(&mut f, Some(&sdk), false);
+    measure(&mut f);
+    let output = f.temp.path().join("timed-yuby");
+    let digest = receipt::pack(&f.run, &output).unwrap();
+    fs::remove_file(sdk).unwrap();
+    let report = replay::inspect(&output, &digest).unwrap();
+    assert_eq!(report["untimed"], false);
+    assert_eq!(report["verdict"], "Control");
+    assert_eq!(
+        report["observations"][0]["observations"]["measured_processes"],
+        120
+    );
 }
 
 #[test]
@@ -342,4 +391,34 @@ mod native {
         std::os::unix::fs::symlink(f.run.join("declaration.json"), f.run.join("alias")).unwrap();
         assert!(receipt::pack(&f.run, &f.temp.path().join("symlink")).is_err());
     }
+}
+
+#[test]
+fn yuby_requires_matching_inventory_and_complete_per_call_work() {
+    let mut f = fixture(false);
+    let sdk = f.temp.path().join("authorized");
+    fs::write(&sdk, b"authorized adapter").unwrap();
+    available_yuby(&mut f, Some(&sdk), true);
+    let case: super::declaration::Case =
+        serde_json::from_value(f.declaration["cases"][0].clone()).unwrap();
+    let arm = &case.candidate;
+    let mut inventory =
+        super::admission::inventory(&fs::read(f.run.join("head-inventory.json")).unwrap()).unwrap();
+    assert!(super::admission::arm_available(&inventory, arm).unwrap());
+    inventory[0]["sdk_sha256"] = json!("f".repeat(64));
+    assert!(super::admission::arm_available(&inventory, arm).is_err());
+    inventory[0]["status"] = json!("unavailable");
+    assert!(!super::admission::arm_available(&inventory, arm).unwrap());
+    let mut record: super::admission::Record = serde_json::from_slice(
+        &fs::read(f.run.join("case-000/admit-candidate/stdout.txt")).unwrap(),
+    )
+    .unwrap();
+    record.validate_sdk(arm).unwrap();
+    for counts in [vec![1, -1], vec![2, 0], vec![-1, -1], vec![1, 1, -1]] {
+        record.frames_created = Some(counts);
+        assert!(record.validate_sdk(arm).is_err());
+    }
+    record.frames_created = Some(vec![2, -1]);
+    record.sdk_sha256 = Some("0".repeat(64));
+    assert!(record.validate_sdk(arm).is_err());
 }
