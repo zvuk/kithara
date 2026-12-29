@@ -160,17 +160,19 @@ fn review_catalog(lane: &str) -> Catalog {
         build_and_test: Value::Null,
         pins: Value::Null,
     };
-    for (name, os) in [(lane, "linux"), ("audit", "linux"), ("sample", "macos")] {
+    let linux = BTreeSet::from(["linux".into()]);
+    let macos = BTreeSet::from(["macos".into()]);
+    for (name, platforms, reports) in [
+        ("audit", &linux | &macos, BTreeSet::new()),
+        (lane, linux, BTreeSet::new()),
+        ("sample", macos, BTreeSet::from(["sample-junit".into()])),
+    ] {
         let check = CheckDefinition {
             kind: CiCheckKind::Validation,
-            platforms: BTreeSet::from([os.into()]),
+            platforms,
             kinds: BTreeSet::from([PipelineKind::MergeRequest.name().into()]),
             capabilities: BTreeSet::new(),
-            reports: if name == "sample" {
-                BTreeSet::from(["sample-junit".into()])
-            } else {
-                BTreeSet::new()
-            },
+            reports,
             needs: BTreeSet::new(),
             parameters: BTreeSet::new(),
             timeout_minutes: Some(5),
@@ -195,6 +197,8 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
     request.identity.policy_revision = request.identity.base.clone();
     let mut policy = policy(&catalog, &request);
     policy.mode = PlacementMode::GitlabOnly;
+    let linux = policy.pools["pool-linux-x86-64"].platform.clone();
+    policy.portable.insert("audit".into(), linux);
     let mut routes = Routes::new();
     for (index, (id, pool)) in policy.pools.iter_mut().enumerate() {
         pool.provider = Fleet::Gitlab;
@@ -216,6 +220,7 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
     assert_eq!(assignment.jobs, BTreeSet::from(["verify:probe".to_owned()]));
     assert_eq!(assignment.acceptance, "native-exit");
     assert!(plan.checks.contains_key("audit@merge/linux/x86_64"));
+    assert!(!plan.checks.contains_key("audit@merge/macos/aarch64"));
     assert!(plan.checks.contains_key("sample@merge/macos/aarch64"));
     plan
 }
