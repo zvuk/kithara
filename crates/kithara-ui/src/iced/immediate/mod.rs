@@ -12,6 +12,8 @@ mod wheel;
 
 pub(crate) use anchored::{Anchored, Placement, opened};
 pub(crate) use chrome::{ModuleChrome, corner_radius, drop_outline, frame_overlay};
+#[cfg(test)]
+pub(super) use custom::tests::press_kinds;
 pub(crate) use custom::{
     Custom, blur_custom, cancel_captures, draw_viewport, overflows, press_viewport,
     reconcile_captures,

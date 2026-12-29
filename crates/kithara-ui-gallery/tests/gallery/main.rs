@@ -64,23 +64,18 @@ mod tests {
     fn turning_to_another_skin_compiles_the_pages_again() {
         let mut gallery = Gallery::mounted();
         gallery.select(shot("skins"));
-        let next = builtin::skins()
-            .iter()
-            .find(|skin| skin.id() != gallery.skin().id())
-            .expect("another skin");
+        let dark = gallery.compiled().min;
 
         drop(update(
             &mut gallery,
             Message::Ui(Published::Gesture {
-                path: format!("skins/{}/item", next.id()),
+                path: "skins/kithara-neon/item".to_owned(),
                 action: ControlAction::Activate,
             }),
         ));
 
-        assert_eq!(gallery.skin().id(), next.id());
-        let shown = gallery.compiled().min;
-        gallery.dress();
-        assert_eq!(gallery.compiled().min, shown);
+        assert_eq!(gallery.skin().id(), "kithara-neon");
+        assert_ne!(gallery.compiled().min, dark);
     }
 
     #[kithara::test]

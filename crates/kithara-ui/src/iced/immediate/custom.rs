@@ -391,10 +391,9 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         }
         let hit = self.hit(layout, input, cursor);
         match input {
+            Input::Pointer(p) if state.holds.is_some_and(|press| !press.owns(p)) => return,
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
-                if shell.is_event_captured()
-                    || state.holds.is_some_and(|press| !press.owns(pointer))
-                {
+                if shell.is_event_captured() {
                     return;
                 }
                 let admitted = pointer
@@ -416,19 +415,21 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             _ => {}
         }
         let outcome = widget.input(input, hit);
-        if matches!(input, Input::KeyPressed { .. })
-            && outcome.ownership() == PointerOwnership::Release
-        {
-            state.key_release = state.holds.map(|press| press.id);
-        }
-        match outcome.ownership() {
-            PointerOwnership::Claim => {
-                if let Input::Pointer(pointer) = input {
+        if outcome.ownership() == PointerOwnership::Release {
+            if matches!(input, Input::KeyPressed { .. }) {
+                state.key_release = state.holds.map(|press| press.id);
+            }
+            state.holds = None;
+        } else if let Input::Pointer(pointer) = input {
+            match pointer.phase {
+                PointerPhase::Down if outcome.ownership() == PointerOwnership::Claim => {
                     state.holds = Some(pointer);
                 }
+                PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => {
+                    state.holds = None;
+                }
+                _ => {}
             }
-            PointerOwnership::Release => state.holds = None,
-            PointerOwnership::Unchanged => {}
         }
         let captured = outcome.is_captured();
         if let Some(published) = outcome.value() {
@@ -589,7 +590,7 @@ impl<'a> From<Custom<'a>> for Element<'a, Published> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use iced::{
         Pixels, Point, Size,
         advanced::{
@@ -681,8 +682,12 @@ mod tests {
     }
 
     fn kinds(repaint: Repaint) -> CustomKinds {
+        press_kinds(consts::KIND, repaint)
+    }
+
+    pub(in crate::iced) fn press_kinds(kind: &str, repaint: Repaint) -> CustomKinds {
         CustomKinds::default().with(
-            consts::KIND,
+            kind,
             move || PressExtension(repaint),
             |()| UiEvent::Window(WindowCommand::Minimize),
         )
@@ -882,13 +887,9 @@ mod tests {
             let mut custom =
                 Custom::new("pad", Some(&kinds), builtin::skin()).posed(name, name, pose);
             let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
-            let node = custom
-                .layout(
-                    &mut tree,
-                    &renderer,
-                    &Limits::new(Size::ZERO, consts::VIEWPORT),
-                )
-                .move_to(Point::new(x, 0.0));
+            let limits = Limits::new(Size::ZERO, consts::VIEWPORT);
+            let mut node = custom.layout(&mut tree, &renderer, &limits);
+            node.move_to_mut(Point::new(x, 0.0));
             (custom, tree, node)
         });
         let mut messages = Vec::new();
@@ -919,14 +920,8 @@ mod tests {
             let (custom, tree, node) = &mut mounted[1];
             let mut readings = Readings::default();
             custom.operate(tree, Layout::new(node), &renderer, &mut readings);
-            assert_eq!(
-                readings
-                    .0
-                    .iter()
-                    .map(|axis| (axis.value, axis.focused))
-                    .collect::<Vec<_>>(),
-                [(values[0], !second), (values[1], second)]
-            );
+            let axes = readings.0.iter().map(|axis| (axis.value, axis.focused));
+            assert!(axes.eq([(values[0], !second), (values[1], second)]));
             let state = tree.state.downcast_mut::<CustomState>();
             assert_eq!(state.repaint(), Repaint::NextFrame);
             pictures.push(custom.list(state, Rectangle::with_size(consts::VIEWPORT).into()));
@@ -1017,11 +1012,8 @@ mod tests {
         let mut custom =
             Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", "pair", pose);
         let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
-        let node = custom.layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, Size::new(100.0, 100.0)),
-        );
+        let size = Size::new(100.0, 100.0);
+        let node = custom.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, size));
         let state = tree.state.downcast_ref::<CustomState>();
         let list = custom.list(state, Rectangle::with_size(node.size()).into());
         let clip = paint_region(pose, node.size(), &list);
@@ -1029,14 +1021,7 @@ mod tests {
         assert!(clip.y < 0.0);
         let mut bounds = FocusBounds(Vec::new());
         custom.operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
-        assert_eq!(
-            bounds.0,
-            [Rectangle {
-                x: 120.0,
-                y: -30.0,
-                width: 100.0,
-                height: 100.0
-            }; 2]
-        );
+        let expected = Rectangle::new(Point::new(120.0, -30.0), size);
+        assert_eq!(bounds.0, [expected; 2]);
     }
 }

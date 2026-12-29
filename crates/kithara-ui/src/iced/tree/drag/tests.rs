@@ -22,7 +22,7 @@ use crate::{
     draw::{Pt, Transform},
     hosts::scroll::Window,
     iced::{
-        immediate::{Custom, Viewport, viewport_window},
+        immediate::{Custom, Viewport, press_kinds, viewport_window},
         placed::placed,
         testing::{Readings, headless_renderer, key, pair_kinds, touch},
         tree::measure::{Flex, Measured},
@@ -33,8 +33,9 @@ use crate::{
     },
     module::MeasureAxis,
     render::{
-        Published, ScrollPhase, ScrollPosition, ScrollSnap, SnapMode, UiEvent, WriteValue,
-        custom::{AxisValue, CustomKinds, Half, Size2, Surface, TwoAxis},
+        Published, ScrollPhase, ScrollPosition, ScrollSnap, SnapMode, UiEvent, WindowCommand,
+        WriteValue,
+        custom::{AxisValue, CustomKinds, Half, Repaint, Size2, Surface, TwoAxis},
         document::{Band, GroupMount, Measured as Plan},
     },
     size::SizeSpec,
@@ -336,6 +337,23 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
     }
     assert_eq!(rig.touch(5, Down, 50.0), [write("preview")]);
     assert_eq!(rig.touch(5, Up, 50.0), [write("commit")]);
+}
+
+#[kithara::test]
+#[case::lift(Up)]
+#[case::lost(Cancel)]
+fn a_pager_accepts_a_swipe_after_a_child_ignores_release(#[case] end: PointerPhase) {
+    let kinds = press_kinds("pair", Repaint::None);
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    let pressed = Published::window(WindowCommand::Minimize);
+    assert_eq!(rig.touch(1, Down, 10.0), [pressed]);
+    for phase in [Down, end, Down, Up] {
+        assert!(rig.touch(2, phase, 10.0).is_empty());
+    }
+    assert!(rig.touch(1, end, 10.0).is_empty());
+    assert!(rig.touch(2, Down, 95.0).is_empty());
+    rig.touch(2, Move, 75.0);
+    assert_eq!(page(&rig.tree).expect("moving page").offset, 20.0);
 }
 
 #[kithara::test]
