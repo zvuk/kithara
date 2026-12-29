@@ -101,6 +101,13 @@ impl<'a> Rig<'a> {
         self.event(touch(id, phase, Point::new(x, 50.0)))
     }
 
+    fn edit(&mut self, id: u64, phase: PointerPhase, x: f32, expected: &str) {
+        let messages = self.touch(id, phase, x);
+        assert!(
+            matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)
+        );
+    }
+
     fn readings(&mut self) -> Vec<AxisValue> {
         let mut readings = Readings::default();
         self.element.as_widget_mut().operate(
@@ -189,11 +196,10 @@ fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Elemen
         .into(),
     };
     let child = row![pair, Space::new().width(100).height(100)];
-    let viewport = viewport(child.into(), "pages", pages);
-    drag_root(
-        container(viewport).width(300).height(100).into(),
-        builtin::skin(),
-    )
+    let panel = container(viewport(child.into(), "pages", pages))
+        .width(300)
+        .height(100);
+    drag_root(panel.into(), builtin::skin())
 }
 
 fn snap(keys: Vec<u64>) -> ScrollSnap {
@@ -237,15 +243,10 @@ fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
         .into()
     };
     let mut rig = Rig::new(drag_root(child, builtin::skin()), 200.0);
-    let messages = rig.touch(1, Down, 100.0);
-    assert!(
-        matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "preview")
-    );
+    rig.edit(1, Down, 100.0, "preview");
     rig.layout(100.0);
-    assert_eq!(
-        rig.tree.state.downcast_ref::<Root>().pending,
-        [write("cancel")]
-    );
+    let root = rig.tree.state.downcast_ref::<Root>();
+    assert_eq!(root.pending, [write("cancel")]);
     assert_eq!(rig.touch(1, Up, 100.0), [write("cancel")]);
     assert!(rig.touch(1, Up, 100.0).is_empty());
 }
@@ -309,18 +310,11 @@ fn an_empty_pager_cancels_once_and_keeps_accepted_values() {
     assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
     rig.replace(pages(Vec::new()));
     assert_eq!(rig.touch(2, Up, 50.0), [write_at("cancel", 1.0)]);
-    assert!(
-        rig.event(Event::Window(window::Event::Unfocused))
-            .is_empty()
-    );
+    let blur = Event::Window(window::Event::Unfocused);
+    assert!(rig.event(blur).is_empty());
     rig.replace(pages(vec![1, 2]));
-    assert_eq!(
-        rig.readings()
-            .iter()
-            .map(|axis| axis.value)
-            .collect::<Vec<_>>(),
-        [1.0, 0.5]
-    );
+    let values: Vec<_> = rig.readings().iter().map(|axis| axis.value).collect();
+    assert_eq!(values, [1.0, 0.5]);
     assert_eq!(rig.touch(3, Down, 50.0), [write("preview")]);
     assert_eq!(rig.touch(3, Up, 50.0), [write("commit")]);
 }
@@ -333,17 +327,9 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
     assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
     assert!(rig.touch(3, Down, 95.0).is_empty());
     assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
-    assert!(
-        rig.tree
-            .state
-            .downcast_mut::<Root>()
-            .dispatch(
-                &touch(4, Down, Point::new(260.0, 50.0)),
-                Cursor::Unavailable,
-                false
-            )
-            .is_none()
-    );
+    let root = rig.tree.state.downcast_mut::<Root>();
+    let extra = touch(4, Down, Point::new(260.0, 50.0));
+    assert!(root.dispatch(&extra, Cursor::Unavailable, false).is_none());
     for id in [2, 3, 1] {
         assert!(rig.touch(id, Up, 50.0).is_empty());
     }
@@ -468,6 +454,40 @@ fn cell(output: Element<'_, Published>) -> GroupMount<Element<'_, Published>> {
     }
 }
 
+fn shifted_pad<'a>(kinds: &'a CustomKinds, path: &'a str, by: Pt) -> Element<'a, Published> {
+    let pair = Custom::new("pair", Some(kinds), builtin::skin());
+    container(pair.posed(path, path, Transform::translate(by)))
+        .width(100)
+        .height(100)
+        .into()
+}
+
+#[kithara::test]
+#[case::visible(200, true)]
+#[case::culled(100, false)]
+fn column_overflow_respects_container_culling(#[case] height: u32, #[case] visible: bool) {
+    let kinds = pair_kinds();
+    let moved = shifted_pad(&kinds, "front", Pt { x: 0.0, y: 80.0 });
+    let column = Flex::column([cell(moved)]).width(Length::Fixed(100.0));
+    let content = container(column).width(100).height(height);
+    let stage = Stack::new()
+        .push(Space::new().width(100).height(200))
+        .push(content);
+    let mut pages = snap(vec![1, 2]);
+    pages.axis = ScrollAxis::Vertical;
+    pages.selected = Some(2);
+    let page = viewport(stage.into(), "pages", &pages);
+    let mut rig = Rig::new(drag_root(page, builtin::skin()), 100.0);
+    let at = Point::new(50.0, 30.0);
+    let pixels = rig.pixels(100);
+    let start = (30 * 100 + 50) * 4;
+    assert_eq!(pixels[start..start + 4] != [255; 4], visible);
+    for (phase, key) in [(Down, "preview"), (Up, "commit")] {
+        let messages = rig.event(touch(1, phase, at));
+        assert_eq!(messages, visible.then(|| write(key)).as_slice());
+    }
+}
+
 #[kithara::test]
 #[case::overflow(false, false, false)]
 #[case::stage(false, true, false)]
@@ -491,12 +511,7 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
         Space::new().into()
     };
     let fixed = cell(container(fixed).width(100).height(100).into());
-    let moved = Custom::new("pair", Some(&kinds), builtin::skin()).posed(
-        shifted,
-        shifted,
-        Transform::translate(Pt { x, y: 0.0 }),
-    );
-    let moved = container(moved).width(100).height(100).into();
+    let moved = shifted_pad(&kinds, shifted, Pt { x, y: 0.0 });
     let moved = cell(if stage {
         Stack::from_vec(vec![Space::new().into(), layer(shifted, 0.0, moved)])
             .width(100)
@@ -520,11 +535,8 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     .width(Length::Fixed(200.0))
     .height(Length::Fixed(100.0));
     let viewport = viewport(row.into(), "pages", &pages);
-    let element = drag_root(
-        container(viewport).width(200).height(100).into(),
-        builtin::skin(),
-    );
-    let mut rig = Rig::new(element, 200.0);
+    let panel = container(viewport).width(200).height(100);
+    let mut rig = Rig::new(drag_root(panel.into(), builtin::skin()), 200.0);
     let pixels = rig.pixels(200);
     let pixel = |x: usize, y: usize| &pixels[(y * 200 + x) * 4..(y * 200 + x + 1) * 4];
     let center = if reversed { 50 } else { 70 };
@@ -549,10 +561,8 @@ fn a_culled_stage_child_leaves_the_press_to_the_visible_pad(
     #[case] value: f32,
 ) {
     let kinds = pair_kinds();
-    let pose = Transform::translate(Pt { x: dx, y: 0.0 });
-    let front = Custom::new("pair", Some(&kinds), builtin::skin()).posed("front", "front", pose);
+    let front = shifted_pad(&kinds, "front", Pt { x: dx, y: 0.0 });
     let rear = container(pad(&kinds, "rear")).width(100).height(100);
-    let front = container(front).width(100).height(100).into();
     let rear = layer("rear", if direct { 100.0 } else { 0.0 }, rear.into());
     let front = if direct {
         front
@@ -584,10 +594,7 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
     }
     let offset = page(&rig.tree).expect("pager").offset;
     assert!(offset > 0.0 && offset < 50.0);
-    let messages = rig.touch(2, Down, 50.0);
-    assert!(
-        matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "preview")
-    );
+    rig.edit(2, Down, 50.0, "preview");
     let now = Instant::now();
     let frame = |millis| {
         Event::Window(window::Event::RedrawRequested(
@@ -599,10 +606,7 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
         rig.layout(300.0);
         assert_eq!(page(&rig.tree).expect("frozen pager").offset, offset);
     }
-    let messages = rig.touch(2, Up, 50.0);
-    assert!(
-        matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "commit")
-    );
+    rig.edit(2, Up, 50.0, "commit");
     let mut resumed = Vec::new();
     for millis in [1000, 1500, 2000] {
         resumed.extend(rig.event(frame(millis)));

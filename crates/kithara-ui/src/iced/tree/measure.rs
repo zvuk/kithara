@@ -17,7 +17,7 @@ use crate::{
         solve::{self, Distribution, Input, Item, Measure},
         surface::SteppingSurface,
     },
-    iced::immediate::WheelSurface,
+    iced::immediate::{WheelSurface, draw_viewport, overflows, press_viewport},
     interact::{Input as ControlInput, PointerId, PointerPhase, iced as iced_interact},
     layout::Axis,
     module::MeasureAxis,
@@ -57,6 +57,7 @@ struct ChildLayout {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) surface: Option<(String, Box<SteppingSurface>)>,
+    container: Size,
     retired: Vec<(PointerId, Option<Published>)>,
     shown: Vec<bool>,
     slots: Vec<usize>,
@@ -349,23 +350,18 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let Some(traversal) =
-            crate::iced::immediate::draw_viewport(tree, layout.bounds(), viewport)
-        else {
+        let Some(traversal) = draw_viewport(tree, layout.bounds(), viewport) else {
             return;
         };
         let mut layered = false;
         for (child, tree, layout) in self.shown(tree, layout) {
-            if let Some(area) =
-                crate::iced::immediate::draw_viewport(tree, layout.bounds(), &traversal)
-            {
+            if let Some(area) = draw_viewport(tree, layout.bounds(), &traversal) {
                 let draw = |renderer: &mut Renderer| {
                     child
                         .as_widget()
                         .draw(tree, renderer, theme, style, layout, cursor, &area);
                 };
-                // Iced paints layers in allocation order, even after a nested layer closes.
-                layered = layered || crate::iced::immediate::overflows(tree, None);
+                layered = layered || overflows(tree, None);
                 if layered {
                     renderer.with_layer(*viewport, draw);
                 } else {
@@ -442,7 +438,9 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             nodes[*slot].move_to_mut(placement.offset);
         }
 
-        layout::Node::with_children(size.into(), nodes)
+        let size = size.into();
+        state.container = limits.resolve(Length::Fill, Length::Fill, size);
+        layout::Node::with_children(size, nodes)
     }
 
     fn mouse_interaction(
@@ -544,13 +542,14 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
     ) {
         let input = iced_interact::input_at(event, cursor);
         let press = matches!(input, Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
-        if press && !layout.bounds().intersects(viewport) {
+        let container = tree.state.downcast_ref::<State>().container;
+        if press && !Rectangle::new(layout.position(), container).intersects(viewport) {
             return;
         }
+        let traversal = press_viewport(tree, layout.bounds(), *viewport, input);
         let mut deliver =
             |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
-                let area =
-                    crate::iced::immediate::press_viewport(tree, layout.bounds(), *viewport, input);
+                let area = press_viewport(tree, layout.bounds(), traversal, input);
                 child.as_widget_mut().update(
                     tree, event, layout, cursor, renderer, clipboard, shell, &area,
                 );
