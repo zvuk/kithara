@@ -13,7 +13,11 @@ use iced::{
 };
 
 use crate::{
-    hosts::solve::{self, Distribution, Input, Item, Measure},
+    hosts::{
+        solve::{self, Distribution, Input, Item, Measure},
+        surface::SteppingSurface,
+    },
+    iced::immediate::WheelSurface,
     layout::Axis,
     module::MeasureAxis,
     render::{
@@ -23,6 +27,7 @@ use crate::{
 };
 
 pub(super) struct Flex<'a> {
+    pub(super) wheel: Option<WheelSurface<'a>>,
     align: Alignment,
     axis: Axis,
     height: Length,
@@ -49,7 +54,8 @@ struct ChildLayout {
 /// last time the room was measured, and which slots the solver was given. Both
 /// refill in place on each resizing frame when widgets rebuild.
 #[derive(Default)]
-struct State {
+pub(super) struct State {
+    pub(super) surface: Option<(String, Box<SteppingSurface>)>,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -120,9 +126,9 @@ impl<'a> Flex<'a> {
         if !size_hint.is_void() {
             self.width = self.width.enclose(size_hint.width);
             self.height = self.height.enclose(size_hint.height);
-            self.children.push(child);
-            self.child_layouts.push(layout);
         }
+        self.children.push(child);
+        self.child_layouts.push(layout);
 
         self
     }
@@ -179,6 +185,7 @@ impl<'a> Flex<'a> {
         let capacity = iterator.size_hint().0;
         let mut flex = Self {
             axis,
+            wheel: None,
             measure: None,
             spacing: 0.0,
             padding: Padding::ZERO,
@@ -198,8 +205,19 @@ impl<'a> Flex<'a> {
 }
 
 impl<'a> Flex<'a> {
-    fn record(&self, limits: &layout::Limits, state: &mut State) {
-        self.stand(limits, &mut state.shown);
+    fn record(&self, limits: &layout::Limits, state: &mut State, trees: &mut [Tree]) {
+        state.shown.resize(self.children.len(), true);
+        let room = self.measure.map(|axis| match axis {
+            MeasureAxis::Width => limits.max().width,
+            MeasureAxis::Height => limits.max().height,
+        });
+        for (index, shown) in state.shown.iter_mut().enumerate() {
+            let visible = room.is_none_or(|room| self.child_layouts[index].band.stands(room));
+            if *shown && !visible {
+                trees[index] = Tree::new(&self.children[index]);
+            }
+            *shown = visible;
+        }
         state.slots.clear();
         state.slots.extend(
             state
@@ -245,23 +263,6 @@ impl<'a> Flex<'a> {
                 standing(stood, index).then_some((child, state, bounds))
             })
     }
-
-    fn stand(&self, limits: &layout::Limits, into: &mut Vec<bool>) {
-        into.clear();
-        let Some(axis) = self.measure else {
-            into.resize(self.children.len(), true);
-            return;
-        };
-        let room = match axis {
-            MeasureAxis::Width => limits.max().width,
-            MeasureAxis::Height => limits.max().height,
-        };
-        into.extend(
-            self.child_layouts
-                .iter()
-                .map(|child| child.band.stands(room)),
-        );
-    }
 }
 
 fn fitted_padding(padding: Padding, room: Size) -> Padding {
@@ -273,6 +274,23 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
         bottom: padding.bottom.min(room.height - top),
         left,
     }
+}
+
+pub(super) fn opened(tree: &mut Tree) -> bool {
+    if tree.tag == Tag::of::<Drawn>() {
+        return tree
+            .children
+            .get_mut(tree.state.downcast_ref::<Drawn>().drawn)
+            .is_some_and(opened);
+    }
+    let mut changed = crate::iced::immediate::opened(tree);
+    let shown = (tree.tag == Tag::of::<State>())
+        .then(|| stood(&tree.state, tree.children.len()))
+        .flatten();
+    for (index, child) in tree.children.iter_mut().enumerate() {
+        changed |= standing(shown, index) && opened(child);
+    }
+    changed
 }
 
 /// Returns the last layout record, or `None` if child counts differ. Unlaid
@@ -333,8 +351,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             ..
         } = tree;
         let state = state.downcast_mut::<State>();
-        self.record(&limits, state);
-        let State { shown, slots } = &*state;
+        let path = self.wheel.as_ref().map(|wheel| &wheel.path);
+        if state.surface.as_ref().map(|(id, _)| id) != path {
+            state.surface = path.map(|id| (id.clone(), Box::default()));
+        }
+        self.record(&limits, state, trees);
+        let State { shown, slots, .. } = &*state;
         let padding = fitted_padding(self.padding, limits.max());
         let solver_limits = limits.into();
         let items = slots
@@ -391,6 +413,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> Interaction {
+        let state = tree.state.downcast_ref::<State>();
         self.shown(tree, layout)
             .map(|(child, tree, layout)| {
                 child
@@ -398,6 +421,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
                     .mouse_interaction(tree, layout, cursor, viewport, renderer)
             })
             .max()
+            .filter(|hand| *hand != Interaction::None)
+            .or_else(|| {
+                let (_, surface) = state.surface.as_ref()?;
+                let hit = crate::interact::iced::hit(layout.bounds(), cursor);
+                Some(surface.cursor(&hit).into())
+            })
             .unwrap_or_default()
     }
 
@@ -426,6 +455,15 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Published, Theme, Renderer>> {
+        let state = tree.state.downcast_ref::<State>();
+        if state.surface.as_ref().is_some_and(|(_, s)| s.editing()) {
+            let surface = &mut tree.state.downcast_mut::<State>().surface.as_mut()?.1;
+            return Some(self.wheel.as_ref()?.editor(
+                surface,
+                layout.bounds() + translation,
+                *viewport + translation,
+            ));
+        }
         let floating: Vec<_> = self
             .shown_mut(tree, layout)
             .filter_map(|(child, tree, layout)| {
@@ -468,6 +506,12 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
             child.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
+        }
+        if !shell.is_event_captured()
+            && let Some(wheel) = &self.wheel
+            && let Some((_, surface)) = &mut tree.state.downcast_mut::<State>().surface
+        {
+            wheel.dispatch(surface, event, layout.bounds(), cursor, shell);
         }
     }
 }
@@ -648,7 +692,11 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
     ) -> layout::Node {
         let limits = limits.width(self.size.width).height(self.size.height);
         let drawn = self.pick(limits.max());
-        tree.state.downcast_mut::<Drawn>().drawn = drawn;
+        let previous = self.drawn(tree);
+        if previous != drawn {
+            tree.children[previous] = Tree::new(&self.branches[previous]);
+            tree.state.downcast_mut::<Drawn>().drawn = drawn;
+        }
 
         let mut nodes = vec![LayoutNode::default(); self.branches.len()];
         let node = self.branches[drawn].as_widget_mut().layout(

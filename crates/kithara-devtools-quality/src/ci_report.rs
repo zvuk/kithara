@@ -3,7 +3,6 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result};
@@ -11,6 +10,7 @@ use clap::Args;
 use kithara_devtools_context::{
     Ctx,
     common::project::{HealthConfig, ProjectConfig},
+    git,
 };
 use serde_json::Value;
 
@@ -33,7 +33,7 @@ pub fn run(args: &CiReportArgs, ctx: &Ctx) -> Result<()> {
     let revision = if let Some(revision) = &args.revision {
         revision.clone()
     } else {
-        let output = Command::new("git")
+        let output = git::command(&ctx.root, &ctx.config.tools)
             .args(["rev-parse", "HEAD"])
             .current_dir(&ctx.root)
             .output()
@@ -139,7 +139,11 @@ fn similarity_report(artifacts: &Path, revision: &str) -> Result<Option<(PathBuf
         (report, false)
     } else {
         let Some(report) = find(artifacts, &|path| {
-            named(path, consts::SIMILARITY_REPORT) && at_revision(path, revision)
+            named(path, consts::SIMILARITY_REPORT)
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| matches_revision(name, revision))
         })?
         else {
             return Ok(None);
@@ -343,13 +347,16 @@ fn under(path: &Path, name: &str) -> bool {
 }
 
 fn at_revision(path: &Path, revision: &str) -> bool {
-    path.components().any(|component| {
-        component.as_os_str().to_str().is_some_and(|name| {
-            name == revision
-                || name.strip_prefix(revision).is_some_and(|tail| {
-                    tail.starts_with("-dirty-") || tail.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-        })
+    path.components()
+        .any(|component| matches_revision(component.as_os_str(), revision))
+}
+
+fn matches_revision(name: &OsStr, revision: &str) -> bool {
+    name.to_str().is_some_and(|name| {
+        name == revision
+            || name.strip_prefix(revision).is_some_and(|tail| {
+                tail.starts_with("-dirty-") || tail.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     })
 }
 
@@ -800,6 +807,34 @@ mod tests {
     }
 
     #[test]
+    fn merged_reports_select_similarity_at_the_revision_root() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("abc1234def/report.md"), &similarity_report(1, 1));
+        write(
+            &root.join("quality-lab/abc1234def/cargo-crap/report.md"),
+            "coverage risk\n",
+        );
+
+        let pairs = duplication(root, usize::MAX, "abc1234").expect("duplication section");
+        let chains = parallel_chains(root, usize::MAX, "abc1234").expect("parallel chains");
+
+        assert!(pairs.contains("| pair 0 |"), "{pairs}");
+        assert!(chains.contains("- Chains: 1"), "{chains}");
+    }
+
+    #[test]
+    fn duplicate_flattened_similarity_reports_are_ambiguous() {
+        let temp = tempdir().expect("tempdir");
+        for path in ["one/abc1234/report.md", "two/abc1234/report.md"] {
+            write(&temp.path().join(path), &similarity_report(1, 1));
+        }
+
+        let error = duplication(temp.path(), usize::MAX, "abc1234").expect_err("duplicate reports");
+        assert!(error.to_string().contains("ambiguous report artifacts"));
+    }
+
+    #[test]
     fn duplication_section_does_not_read_the_crap_report() {
         let temp = tempdir().expect("tempdir");
         write(
@@ -938,5 +973,26 @@ mod tests {
     #[test]
     fn the_default_configuration_carries_chain_rows() {
         assert!(ProjectConfig::default().ci_report.chain_rows > 0);
+    }
+
+    #[test]
+    fn report_revision_requires_the_configured_git() -> Result<()> {
+        let temp = tempdir()?;
+        let mut ctx = Ctx::new(temp.path().to_owned(), ProjectConfig::default());
+        ctx.config.tools = serde_json::from_value(serde_json::json!({
+            "git": { "program": "bin/missing-git" }
+        }))?;
+        let args = CiReportArgs {
+            artifacts: temp.path().to_owned(),
+            revision: None,
+        };
+        let error = run(&args, &ctx).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        Ok(())
     }
 }

@@ -94,7 +94,9 @@ pub fn input(event: &Event) -> Option<Input<'_>> {
 #[must_use]
 pub fn input_at(event: &Event, cursor: Cursor) -> Option<Input<'_>> {
     Some(match input(event)? {
-        Input::Pointer(mut pointer) if pointer.at.is_none() => {
+        Input::Pointer(mut pointer)
+            if pointer.at.is_none() && pointer.phase != PointerPhase::Cancel =>
+        {
             pointer.at = cursor.position().map(Into::into);
             Input::Pointer(pointer)
         }

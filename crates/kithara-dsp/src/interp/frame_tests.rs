@@ -1,4 +1,6 @@
-use kithara_sample::{FullScale, Sample, SampleError, SamplePolicy};
+use kithara_sample::{
+    FloatSample, FullScale, I24, IntSample, Sample, SampleError, SamplePolicy, U24,
+};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
@@ -11,6 +13,136 @@ use crate::{
     pcm::Store,
     stateful::{StatefulError, StatefulSample},
 };
+
+fn from_code<T: IntSample>(code: i128) -> Sample<T> {
+    let storage = T::from_i128_checked(code).expect("code");
+    Sample::new(T::to_raw(storage)).expect("sample")
+}
+
+fn integer_contract<T>()
+where
+    T: IntSample + StatefulSample<History = i128>,
+    T::Raw: PartialEq + core::fmt::Debug,
+{
+    let hi = from_code::<T>(T::MAX_I128);
+    let lo = from_code::<T>(T::MAX_I128.checked_sub(2).expect("low"));
+    let min = from_code::<T>(T::MIN_I128);
+    let mid = from_code::<T>(T::MAX_I128.checked_sub(1).expect("mid"));
+    let opposite = from_code::<T>(T::EQUILIBRIUM_I128.checked_sub(1).expect("eq"));
+    for fraction in [0.0, -0.0] {
+        let mut output = [min];
+        let count =
+            T::interpolate_typed_frame(&[lo], &[hi], fraction, &mut output).expect("zero phase");
+        assert_eq!(count, 1);
+        assert_eq!(output.map(Sample::get), [lo.get()]);
+    }
+    let mut output = [min];
+    T::interpolate_typed_frame(&[lo], &[hi], 0.5, &mut output).expect("low bits");
+    assert_eq!(output.map(Sample::get), [mid.get()]);
+    T::interpolate_typed_frame(&[min], &[hi], 0.5, &mut output).expect("extremes");
+    assert_eq!(output.map(Sample::get), [opposite.get()]);
+    let taps = [lo, hi, lo, hi].map(|s| T::input(s).expect("unpacked"));
+    for method in [Linear, Quadratic, Hermite, Watte] {
+        let value = interpolate_working::<T>(method, taps, 0.0).expect("zero phase");
+        assert_eq!(
+            T::output::<FullScale>(value, Store::Checked)
+                .expect("store")
+                .get(),
+            hi.get()
+        );
+    }
+    let linear_taps = [lo, lo, hi, hi].map(|s| T::input(s).expect("unpacked"));
+    let linear = interpolate_working::<T>(Linear, linear_taps, 0.5).expect("linear");
+    assert_eq!(
+        T::output::<FullScale>(linear, Store::Checked)
+            .expect("store")
+            .get(),
+        mid.get()
+    );
+    let mut sums = [T::ZERO];
+    T::weighted_typed_frames(&[lo, hi], &[0, 1], &[0.5, 0.5], 1, &mut sums).expect("ordered sum");
+    assert_eq!(
+        T::output::<FullScale>(sums[0], Store::Checked)
+            .expect("store")
+            .get(),
+        mid.get()
+    );
+    T::weighted_typed_frames(&[min, hi, min, hi], &[0, 1, 2, 3], &[0.25; 4], 1, &mut sums)
+        .expect("alternating extremes");
+    assert_eq!(
+        T::output::<FullScale>(sums[0], Store::Checked)
+            .expect("store")
+            .get(),
+        opposite.get()
+    );
+    let positive = from_code::<T>(T::EQUILIBRIUM_I128.checked_add(1).expect("positive"));
+    let pair = [opposite, positive];
+    let weights = [2.0_f64.powi(-17); 2];
+    for (offsets, expected) in [([0, 1], -1), ([1, 0], 1)] {
+        T::weighted_typed_frames(&pair, &offsets, &weights, 1, &mut sums)
+            .expect("ordered rounding");
+        assert_eq!(sums, [expected]);
+    }
+    let saved = sums;
+    assert!(T::weighted_typed_frames(&[lo], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
+    assert_eq!(sums, saved);
+}
+
+fn float_contract<T>([min, max]: [T; 2], neg_zero: T, one: T, two_ulp: T, ulp: T)
+where
+    T: FloatSample + StatefulSample + PartialEq + core::fmt::Debug,
+    T::History: PartialEq + core::fmt::Debug,
+{
+    let hi = Sample::<T>::new(max).expect("max");
+    let lo = Sample::<T>::new(min).expect("min");
+    let current = Sample::<T>::new(neg_zero).expect("neg zero");
+    let next = Sample::<T>::new(one).expect("one");
+    for fraction in [0.0, -0.0] {
+        let mut output = [hi];
+        let count = T::interpolate_typed_frame(&[current], &[next], fraction, &mut output)
+            .expect("zero phase");
+        assert_eq!(count, 1);
+        assert_eq!(
+            output[0].get().to_f64().to_bits(),
+            neg_zero.to_f64().to_bits()
+        );
+    }
+    let mut output = [hi];
+    T::interpolate_typed_frame(&[lo], &[hi], 0.5, &mut output).expect("extremes");
+    assert_eq!(output.map(Sample::get), [T::from_ratio(0, 1)]);
+    let start = Sample::<T>::new(one).expect("one");
+    let end = Sample::<T>::new(two_ulp).expect("two ulp");
+    T::interpolate_typed_frame(&[start], &[end], 0.5, &mut output).expect("low bits");
+    assert_eq!(output.map(Sample::get), [ulp]);
+    let taps = [start, end, start, end].map(|s| T::input(s).expect("unpacked"));
+    for method in [Linear, Quadratic, Hermite, Watte] {
+        let value = interpolate_working::<T>(method, taps, 0.0).expect("zero phase");
+        assert_eq!(value, T::input(end).expect("end"));
+    }
+    let linear_taps = [start, start, end, end].map(|s| T::input(s).expect("unpacked"));
+    let linear = interpolate_working::<T>(Linear, linear_taps, 0.5).expect("linear");
+    assert_eq!(
+        linear,
+        T::input(Sample::<T>::new(ulp).expect("ulp")).expect("ulp")
+    );
+    let mut sums = [T::ZERO];
+    T::weighted_typed_frames(&[start, end], &[0, 1], &[0.5, 0.5], 1, &mut sums)
+        .expect("ordered sum");
+    assert_eq!(
+        sums[0],
+        T::input(Sample::<T>::new(ulp).expect("ulp")).expect("ulp")
+    );
+    let samples = [hi, lo, start];
+    T::weighted_typed_frames(&samples, &[0, 2, 1], &[1.0; 3], 1, &mut sums)
+        .expect("small term between extremes");
+    assert_eq!(sums[0], T::ZERO);
+    T::weighted_typed_frames(&samples, &[0, 1, 2], &[1.0; 3], 1, &mut sums)
+        .expect("small term after cancellation");
+    assert_eq!(sums[0], T::input(start).expect("one"));
+    let saved = sums;
+    assert!(T::weighted_typed_frames(&[start], &[usize::MAX], &[1.0], 1, &mut sums).is_err());
+    assert_eq!(sums, saved);
+}
 
 #[kithara::test]
 fn frame_interpolation_preserves_f64_phase_and_common_prefix() {
@@ -342,4 +474,36 @@ fn typed_frame_preserves_output_on_late_policy_error() {
     let result = i16::interpolate_typed_frame(&[a, a], &[a, b], 0.5, &mut output);
     assert_eq!(result, Err(SampleError::OutOfRange.into()));
     assert_eq!(output.map(Sample::get), [2; 3]);
+}
+
+#[kithara::test]
+fn typed_interpolation_covers_every_integer_format() {
+    integer_contract::<i8>();
+    integer_contract::<u8>();
+    integer_contract::<i16>();
+    integer_contract::<u16>();
+    integer_contract::<I24>();
+    integer_contract::<U24>();
+    integer_contract::<i32>();
+    integer_contract::<u32>();
+    integer_contract::<i64>();
+    integer_contract::<u64>();
+}
+
+#[kithara::test]
+fn typed_interpolation_covers_every_float_format() {
+    float_contract(
+        [f32::MIN, f32::MAX],
+        -0.0,
+        1.0,
+        1.0 + 2.0 * f32::EPSILON,
+        1.0 + f32::EPSILON,
+    );
+    float_contract(
+        [f64::MIN, f64::MAX],
+        -0.0,
+        1.0,
+        1.0 + 2.0 * f64::EPSILON,
+        1.0 + f64::EPSILON,
+    );
 }

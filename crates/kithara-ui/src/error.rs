@@ -1,11 +1,24 @@
 use ron::error::SpannedError;
 use thiserror::Error;
 
-use crate::ids::SourceUri;
+use crate::{ids::SourceUri, layout::GeometryError};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UiDocError {
+    #[error("{origin}: disabled at {path} requires art or graphical segments")]
+    DisabledWithoutArt { origin: SourceUri, path: String },
+    #[error("{origin}: one gesture at {path} has conflicting write targets")]
+    ConflictingWrite { origin: SourceUri, path: String },
+    #[cfg(feature = "render")]
+    #[error(transparent)]
+    ControlArt(Box<crate::render::ArtError>),
+    #[error("{origin}: {path}: {source}")]
+    Geometry {
+        origin: SourceUri,
+        path: String,
+        source: GeometryError,
+    },
     #[error("{origin}: required artwork {name:?} at {path} is not declared or built in")]
     UnknownArtwork {
         origin: SourceUri,
@@ -335,6 +348,8 @@ pub enum UiDocError {
     },
     #[error("{origin}: ContextBar at {path} requires scope_items, scope, and write together")]
     InvalidContextScope { origin: SourceUri, path: String },
+    #[error("{origin}: a Small Knob at {path} takes no label; write the caption beside it")]
+    SmallKnobLabel { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares write but has no id to address it by")]
     UnaddressedSurface { origin: SourceUri, path: String },
     #[error("{origin}: container at {path} declares entry, which needs a write and no reset")]

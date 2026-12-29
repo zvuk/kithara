@@ -1,4 +1,4 @@
-use masonry::vello::Scene;
+use masonry::{accesskit::TreeUpdate, vello::Scene};
 
 use crate::masonry::{
     external::ExternalImageDeclaration, shader::ShaderDeclaration, vis::VisDeclaration,
@@ -8,6 +8,7 @@ use crate::masonry::{
 /// commands, then native Vis draws.
 #[non_exhaustive]
 pub struct Frame {
+    access: Option<TreeUpdate>,
     scene: Scene,
     external_images: Vec<ExternalImageDeclaration>,
     shaders: Vec<ShaderDeclaration>,
@@ -20,8 +21,10 @@ impl Frame {
         external_images: Vec<ExternalImageDeclaration>,
         shaders: Vec<ShaderDeclaration>,
         vis: Vec<VisDeclaration>,
+        access: Option<TreeUpdate>,
     ) -> Self {
         Self {
+            access,
             scene,
             external_images,
             shaders,
@@ -49,6 +52,12 @@ impl Frame {
         &self.shaders
     }
 
+    /// Returns the scene and its `AccessKit` update when the host enabled the tree.
+    #[must_use]
+    pub fn split(self) -> (Scene, Option<TreeUpdate>) {
+        (self.scene, self.access)
+    }
+
     /// Native visualiser draws for the same frame, in logical window coordinates.
     #[must_use]
     pub fn vis(&self) -> &[VisDeclaration] {
@@ -58,6 +67,6 @@ impl Frame {
 
 impl From<Frame> for Scene {
     fn from(frame: Frame) -> Self {
-        frame.scene
+        frame.split().0
     }
 }

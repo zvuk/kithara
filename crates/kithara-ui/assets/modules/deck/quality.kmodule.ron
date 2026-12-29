@@ -3,22 +3,22 @@
     version: 1,
     id: "deck-quality",
     chrome: Plain,
-    parameters: ["deck"],
+    parameters: ["deck", "menu"],
     root: Popover(
         id: "pop",
-        open: View(id: "quality"),
+        open: View(id: "$menu"),
         align: End,
         dismiss: OnAnyAction,
         anchor: Pressable(
             id: "cell",
-            press: View(id: "quality"),
+            press: View(id: "$menu"),
             child: Row(
                 size: (w: Shrink, h: Fill),
                 pad_x: 9.0,
                 gap: 5.0,
                 frame: (top: false, right: false, bottom: false, left: true),
                 frame_color: LineInner,
-                active: View(id: "quality"),
+                active: View(id: "$menu"),
                 active_background: BgSelect,
                 children: [
                     Row(

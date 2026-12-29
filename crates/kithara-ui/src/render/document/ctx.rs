@@ -1,14 +1,16 @@
-use kithara_platform::time::Duration;
+use kithara_platform::{sync::Arc, time::Duration};
 use num_traits::cast::AsPrimitive;
 
 use super::Band;
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Pt, Rect},
-    expand::{Binding, BindingKind, BlockSpec, ColorSpec},
+    expand::{Binding, BindingKind, BlockSpec, ColorSpec, HintSpec},
     module::MeasureAxis,
     registry::SECONDS,
-    render::{DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
+    render::{
+        ArtFrame, ControlArt, DEFAULT_ZOOM, ReadValue, Reads, ScrollSnap, custom::CustomKinds,
+    },
     size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
     skin::{ColorRole, SkinDoc},
     solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
@@ -85,6 +87,39 @@ pub struct Ctx<'a: 'r, 'r> {
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
+    pub(crate) fn art_at(self, path: &str, occurrence: usize) -> Option<ArtFrame> {
+        let controls = self.ui.art.controls.get(path)?;
+        let control = controls.get(occurrence)?.as_ref()?;
+        Some(self.art_frame(control, (controls.len() > 1).then_some(occurrence)))
+    }
+
+    fn art_frame(self, control: &Arc<ControlArt>, occurrence: Option<usize>) -> ArtFrame {
+        let value = control.read.as_ref().and_then(|binding| self.read(binding));
+        let active = match value {
+            Some(ReadValue::Bool(true)) if !control.keyed => Some(0),
+            Some(ReadValue::Text(key)) => control.index_of(key),
+            _ => None,
+        };
+        ArtFrame {
+            library: Arc::clone(&self.ui.art),
+            occurrence,
+            control: Arc::clone(control),
+            active,
+            disabled: self.flag(control.disabled.as_ref()),
+            seconds: if self.ui.art.animates() {
+                self.clock.seconds()
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Reads one illustrated control if its path is unambiguous.
+    #[must_use]
+    pub fn control_art(self, path: &str) -> Option<ArtFrame> {
+        Some(self.art_frame(self.ui.control_art(path)?, None))
+    }
+
     #[must_use]
     pub const fn new(
         ui: &'a CompiledUi,
@@ -105,12 +140,6 @@ impl<'a, 'r> Ctx<'a, 'r> {
         }
     }
 
-    /// Module instance highlighted by an active OS file drag, if any.
-    #[must_use]
-    pub const fn os_drop_zone(self) -> Option<&'a str> {
-        self.os_drop_zone
-    }
-
     /// Resolves a colour source for this frame.
     #[must_use]
     pub fn color_role(self, color: Option<&ColorSpec>) -> Option<ColorRole> {
@@ -121,6 +150,25 @@ impl<'a, 'r> Ctx<'a, 'r> {
                 _ => *base,
             }),
         }
+    }
+
+    /// The instance of the module that takes drops and contains `at`.
+    ///
+    /// A module that is laid out here but does not take drops is skipped, so a
+    /// point over ordinary content names nothing. The near and far edges of the
+    /// box both count.
+    #[must_use]
+    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
+        self.modules_at(viewport)
+            .into_iter()
+            .find(|(name, rect)| {
+                rect.x <= at.x
+                    && at.x <= rect.x + rect.w
+                    && rect.y <= at.y
+                    && at.y <= rect.y + rect.h
+                    && takes_drops(&self.ui.root, self.ui, name)
+            })
+            .map(|(name, _)| name)
     }
 
     /// The endpoint a binding reads from, or nothing when it only writes.
@@ -171,6 +219,21 @@ impl<'a, 'r> Ctx<'a, 'r> {
         self.reads.get(endpoint)
     }
 
+    /// The words of a hover title for this frame. An empty read shows none.
+    #[must_use]
+    pub fn hint(self, hint: Option<&HintSpec>) -> Option<&'r str>
+    where
+        'a: 'r,
+    {
+        match hint? {
+            HintSpec::Text(text) => Some(self.ui.resolve(*text)),
+            HintSpec::Read(binding) => match self.read(binding) {
+                Some(ReadValue::Text(text)) => Some(text).filter(|text| !text.is_empty()),
+                _ => None,
+            },
+        }
+    }
+
     /// Solves the layout's module boxes using the same weighted solver as the hosts.
     /// User-hidden modules and branches outside their size band are absent.
     /// This is a read of this frame, never a second visibility state.
@@ -189,23 +252,10 @@ impl<'a, 'r> Ctx<'a, 'r> {
         modules
     }
 
-    /// The instance of the module that takes drops and contains `at`.
-    ///
-    /// A module that is laid out here but does not take drops is skipped, so a
-    /// point over ordinary content names nothing. The near and far edges of the
-    /// box both count.
+    /// Module instance highlighted by an active OS file drag, if any.
     #[must_use]
-    pub fn drop_zone_at(self, viewport: Rect, at: Pt) -> Option<&'a str> {
-        self.modules_at(viewport)
-            .into_iter()
-            .find(|(name, rect)| {
-                rect.x <= at.x
-                    && at.x <= rect.x + rect.w
-                    && rect.y <= at.y
-                    && at.y <= rect.y + rect.h
-                    && takes_drops(&self.ui.root, self.ui, name)
-            })
-            .map(|(name, _)| name)
+    pub const fn os_drop_zone(self) -> Option<&'a str> {
+        self.os_drop_zone
     }
 
     /// The point one binding answers with, or nothing when there is no
@@ -297,6 +347,10 @@ impl Snapshot for Ctx<'_, '_> {
 impl Reads for Ctx<'_, '_> {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         Self::get(*self, endpoint)
+    }
+
+    fn scroll(&self, path: &str) -> Option<&ScrollSnap> {
+        self.reads.scroll(path)
     }
 }
 

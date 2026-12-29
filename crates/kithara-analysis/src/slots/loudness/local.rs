@@ -251,3 +251,84 @@ impl LocalStream {
         Ok(())
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_signal::ChannelLayout;
+    use kithara_test_fixtures::analysis_fixtures::{LocalPeakCase, local_peak_cases};
+    use kithara_test_utils::kithara;
+
+    use super::{LOOKAHEAD, LocalStream, Oversampler, TAPS};
+    use crate::BlobError;
+
+    #[kithara::rtsan_forbid_blocking]
+    fn push_warmed(
+        stream: &mut LocalStream,
+        pcm: &[f32],
+        filter: &Oversampler,
+    ) -> Result<(), BlobError> {
+        stream.push(pcm, stream.cursor(), ChannelLayout::STEREO, filter)
+    }
+
+    #[kithara::test]
+    fn local_peak_rms_bounds_history_and_pending_frames() {
+        const RATE: u32 = 2_000;
+        const PUSHES: usize = 16;
+        const PCM: [f32; 2 * (TAPS + 1)] = [0.5; 2 * (TAPS + 1)];
+        let mut stream = LocalStream::new(NonZeroU32::new(RATE).expect("fixed rate"));
+        stream.set_origin(0, None);
+        let filter = Oversampler::default();
+        stream
+            .push(&PCM, 0, ChannelLayout::STEREO, &filter)
+            .expect("warm the filter history");
+        stream.state.blocks.reserve(1);
+        let history_capacity = stream.capture().history.capacity();
+        let block_capacity = stream.capture().blocks.capacity();
+        for _ in 0..PUSHES {
+            push_warmed(&mut stream, &PCM, &filter).expect("contiguous stereo");
+            let state = stream.capture();
+            assert_eq!(state.history.len(), 2 * TAPS);
+            assert_eq!(state.history.capacity(), history_capacity);
+            assert_eq!(state.blocks.capacity(), block_capacity);
+            let pending = state.next * 4 - state.output;
+            assert_eq!(pending, 4 * u64::try_from(LOOKAHEAD).expect("tap count"));
+        }
+        assert_eq!(stream.capture().blocks.len(), 1);
+        assert_eq!(stream.capture().blocks[0].range(), 0..2 * u64::from(RATE));
+    }
+
+    #[kithara::test]
+    fn asymmetric_stereo_preserves_ffmpeg_peak_and_scales_mean_power(
+        local_peak_cases: [LocalPeakCase; 3],
+    ) {
+        const RATE: u32 = 44_100;
+        const SOURCE_FRAMES: u64 = 45_100;
+        const LEFT_GAIN: f32 = 0.5;
+        const RELATIVE_TOLERANCE: f64 = 1e-9;
+        let [(mut pcm, reference), _, _] = local_peak_cases;
+        let (frames, remainder) = pcm.as_chunks_mut::<2>();
+        assert!(remainder.is_empty());
+        for [left, _] in frames {
+            *left *= LEFT_GAIN;
+        }
+        let mut stream = LocalStream::new(NonZeroU32::new(RATE).expect("fixture rate"));
+        stream.set_origin(0, None);
+        let filter = Oversampler::default();
+        stream
+            .push(&pcm, 0, ChannelLayout::STEREO, &filter)
+            .expect("asymmetric stereo");
+        let series = stream
+            .snapshot(ChannelLayout::STEREO, Some(SOURCE_FRAMES), &filter)
+            .expect("complete series");
+        assert_eq!(series.blocks().len(), reference.len());
+        let power_scale = f64::midpoint(1.0, f64::from(LEFT_GAIN).powi(2));
+        for (block, (peak, power)) in series.blocks().iter().zip(reference) {
+            let mean = power * power_scale;
+            assert!((block.peak() - peak).abs() <= RELATIVE_TOLERANCE * peak);
+            assert!((block.power() - mean).abs() <= RELATIVE_TOLERANCE * mean);
+            assert!((block.rms() - mean.sqrt()).abs() <= RELATIVE_TOLERANCE * mean.sqrt());
+        }
+    }
+}

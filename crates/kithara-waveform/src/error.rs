@@ -7,8 +7,14 @@ use kithara_dsp::filter::FilterError;
 #[non_exhaustive]
 pub enum AnalyzerError {
     #[cfg(feature = "dsp")]
+    #[error("extent cuts a completed spectrogram window from a checkpoint")]
+    ClippedResume,
+    #[cfg(feature = "dsp")]
     #[error("waveform filter failed: {0}")]
     Filter(#[from] FilterError),
+    #[cfg(feature = "dsp")]
+    #[error("spectrogram transform failed: {0}")]
+    Spectrum(#[from] kithara_dsp::spectrum::SpectrumError),
     #[error("waveform analysis buffer allocation failed: {0}")]
     Pool(#[from] PoolError),
 }

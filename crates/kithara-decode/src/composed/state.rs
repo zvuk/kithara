@@ -1,13 +1,13 @@
 use std::sync::atomic::AtomicU64;
 
-use kithara_bufpool::{PoolRegion, SampleBuffer};
+use kithara_bufpool::{PoolKey, PoolRegion, SampleBuffer};
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SignalError};
 use kithara_stream::{BoxedEventSink, PendingReason};
 
 use crate::{
     PcmOrigin,
-    codec::FrameCodec,
+    codec::{FrameBuffer, FrameCodec},
     demuxer::{Demuxer, Frame},
     error::DecodeResult,
     traits::DecoderChunkOutcome,
@@ -33,11 +33,48 @@ pub(super) enum SeekTrim {
     Prefix(Duration),
 }
 
+pub(crate) trait PacketBuffer: FrameBuffer + Sized {
+    type Chunk;
+    type Key: PoolKey<Buffer = Self>;
+
+    fn finish(self, meta: AudioChunkInfo, frames: u32, pts: Duration) -> DecodeResult<Self::Chunk>;
+}
+
+impl PacketBuffer for SampleBuffer {
+    type Chunk = AudioChunk;
+    type Key = f32;
+
+    fn finish(
+        mut self,
+        meta: AudioChunkInfo,
+        frames: u32,
+        _: Duration,
+    ) -> DecodeResult<AudioChunk> {
+        if frames > meta.frames {
+            let samples = |n| meta.spec.sample_count(FrameCount::new(n));
+            let start = samples(usize::try_from(frames - meta.frames)?)?.get();
+            let end = samples(usize::try_from(frames)?)?.get();
+            if end > self.len() {
+                return Err(SignalError::Shape {
+                    expected_samples: end,
+                    actual_samples: self.len(),
+                }
+                .into());
+            }
+            self.copy_within(start..end, 0);
+            self.truncate(end - start);
+        }
+        Ok(AudioChunk::new(meta, self))
+    }
+}
+
 /// Generic decoder built by composition: a [`Demuxer`] feeds raw frames
 /// into a [`FrameCodec`] which produces PCM. One implementation, one
 /// dispatch path - no per-backend duplication.
-pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
+pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec<B>, S, B: PacketBuffer = SampleBuffer> {
     pub(super) spec: AudioSpec,
+    pub(super) source_revision: u64,
+    pub(super) variant_index: Option<usize>,
     pub(super) encoder_delay: Option<crate::delay::EncoderDelay>,
     pub(super) codec: C,
     pub(super) demuxer: D,
@@ -45,14 +82,14 @@ pub(crate) struct ComposedDecoder<D: Demuxer, C: FrameCodec, S> {
     pub(super) byte_len_handle: Option<Arc<AtomicU64>>,
     pub(super) origin: PcmOriginState,
     pub(super) hooks: Option<BoxedEventSink>,
-    pub(super) output: Option<DecodeResult<SampleBuffer>>,
+    pub(super) output: Option<DecodeResult<B>>,
     /// When `Some`, frames whose decode-time end is `<= target` are
     /// dropped before the next chunk is emitted. Cleared after the
     /// first frame past the target is consumed. The intent selects nearest
     /// PCM for ordinary seeks or preserves a native prefix for rendering.
     pub(super) pending_seek_target: Option<SeekTrim>,
     pub(super) pools: PoolRegion<S>,
-    pub(super) prefill: Prefill,
+    pub(super) prefill: Prefill<B::Chunk>,
     pub(super) past_eof: bool,
     /// The `(timestamp, frame)` the decoded PCM timeline is anchored at.
     /// `None` after open and every seek: the next emitted chunk anchors it on
@@ -83,10 +120,10 @@ pub(super) enum PcmOriginState {
     Sealed,
 }
 
-pub(super) enum Prefill {
+pub(super) enum Prefill<C> {
     Seeking(PendingReason),
     Needed,
-    Buffered(DecodeResult<DecoderChunkOutcome>),
+    Buffered(DecodeResult<DecoderChunkOutcome<C>>),
     Complete,
 }
 

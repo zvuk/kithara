@@ -50,6 +50,15 @@ pub enum BindingRef {
     },
 }
 
+/// The words of a hover title: written in the document, or read as text.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum HintSource {
+    Text(String),
+    Read(BindingRef),
+}
+
 /// What a write on a [`BindingRef::View`] does to the state it names.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]

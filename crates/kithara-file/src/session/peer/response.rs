@@ -7,6 +7,7 @@ use std::{
 
 use kithara_assets::{ReadSide, WriterEpoch};
 use kithara_bufpool::HasPool;
+use kithara_download::OnResponseFn;
 use kithara_events::EventBus;
 use kithara_net::{Headers, NetError, Retryability};
 use kithara_platform::{
@@ -32,6 +33,26 @@ impl<S> FetchWriter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(super) fn on_response(
+        self: &Arc<Self>,
+        start: u64,
+        end_exclusive: Option<u64>,
+    ) -> OnResponseFn {
+        let writer = Arc::clone(self);
+        Box::new(move |headers| {
+            if !writer.epoch.is_current() {
+                return;
+            }
+            let invalid = writer.inner.upgrade().map_or_else(
+                || response_contract(headers, start, end_exclusive).invalid,
+                |inner| {
+                    !inner.capture_content_metadata(headers, start, end_exclusive, &writer.epoch)
+                },
+            );
+            writer.invalid_response.store(invalid, Ordering::Release);
+        })
+    }
+
     pub(super) fn write(&self, chunk: &[u8]) -> io::Result<()> {
         if self.invalid_response.load(Ordering::Acquire) {
             return Err(Error::other(
@@ -135,6 +156,16 @@ where
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
+            self.fail_current_epoch(
+                epoch,
+                FileIoError::from(format!(
+                    "ranged response did not identify the requested interval at offset {}",
+                    completion.resume_from
+                )),
+            );
+            return;
+        }
         let known_total = self.declared_total_bytes();
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if completion.error.is_some_and(is_unsatisfiable)
@@ -147,16 +178,6 @@ where
                     "HTTP 416 did not confirm a contiguous prefix".into(),
                 );
             }
-            return;
-        }
-        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
-            self.fail_current_epoch(
-                epoch,
-                FileIoError::from(format!(
-                    "ranged response did not identify the requested interval at offset {}",
-                    completion.resume_from
-                )),
-            );
             return;
         }
         if completion.error.is_none()

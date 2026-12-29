@@ -1,5 +1,3 @@
-//! Committed native admission rules, derived from the lane catalog.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -78,7 +76,6 @@ enum RuleMode {
     Protected,
     Automatic,
     Required,
-    Optional,
     Manual,
 }
 
@@ -92,7 +89,6 @@ fn rule(output: &mut String, condition: &str, mode: RuleMode) -> Result<()> {
     match mode {
         RuleMode::Manual => write!(output, ", when: manual, allow_failure: true")?,
         RuleMode::Required => write!(output, ", allow_failure: false")?,
-        RuleMode::Optional => write!(output, ", allow_failure: true")?,
         RuleMode::Automatic | RuleMode::Protected => {}
     }
     writeln!(output, "}}")?;
@@ -286,12 +282,7 @@ fn render_lane(
     }
     manual_admission(name, lane, config, output)?;
     write_draft_reuse_skip(lane, producer, output)?;
-    let review_offer = if gitlab_artifact_producer {
-        RuleMode::Optional
-    } else {
-        RuleMode::Manual
-    };
-    render_membership(lane, review_offer, output)
+    render_membership(name, lane, output)
 }
 
 /// Whether declared Draft and Ready steps permit reuse with job evidence.
@@ -412,18 +403,22 @@ fn scheduled_reference(name: &str, config: &CiProjectConfig, output: &mut String
     Ok(())
 }
 
-fn render_membership(
-    lane: &CiLaneConfig,
-    review_offer: RuleMode,
-    output: &mut String,
-) -> Result<()> {
+fn render_membership(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
     let offer_before_platform = native.platform.is_some() && native.offer_review;
+    let (changes, remaining) = lane.kinds_gitlab.iter().partition::<Vec<_>, _>(|kind| {
+        offer_before_platform
+            && !lane.path_globs.is_empty()
+            && consts::REVIEW_KINDS.contains(&kind.as_str())
+    });
+    for kind in changes {
+        render_kind(name, lane, kind, output)?;
+    }
     if offer_before_platform {
         rule(
             output,
             "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
-            review_offer,
+            RuleMode::Manual,
         )?;
     }
     if let Some(platform) = &native.platform {
@@ -432,8 +427,8 @@ fn render_membership(
     if let Some(condition) = &native.request_if {
         rule(output, condition, RuleMode::Automatic)?;
     }
-    for kind in &lane.kinds_gitlab {
-        render_kind(lane, kind, output)?;
+    for kind in remaining {
+        render_kind(name, lane, kind, output)?;
     }
     if lane.role == "release" {
         writeln!(output, "    - !reference [.release-verification, rules]")?;
@@ -451,13 +446,13 @@ fn render_membership(
         rule(
             output,
             "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
-            review_offer,
+            RuleMode::Manual,
         )?;
     }
     Ok(())
 }
 
-fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
+fn render_kind(name: &str, lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
     let review = consts::REVIEW_KINDS.contains(&kind);
     let automatic = lane
@@ -478,6 +473,8 @@ fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<(
     let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
     if review && !lane.path_globs.is_empty() {
         render_paths(lane, kind, output)?;
+    } else if kind == "release" && name == consts::APPLE_TEST {
+        rule(output, &condition, RuleMode::Required)?;
     } else if kind != "bench" || native.request_if.is_none() {
         rule(
             output,
@@ -506,6 +503,13 @@ fn render_paths(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<
     } else {
         "$KITHARA_QUARANTINE_BASE_SHA"
     };
+    if lane.gitlab.platform.is_some() {
+        rule(
+            output,
+            &format!("{condition} && ({base} == null || {base} == \"\")"),
+            RuleMode::Required,
+        )?;
+    }
     writeln!(
         output,
         "    - if: '{condition} && {base}'\n      interruptible: true"
@@ -581,18 +585,7 @@ fn render_residuals(config: &CiProjectConfig, root: &Path, output: &mut String) 
             if config.planning.scheduled_devices.contains(binding) {
                 writeln!(output, "    - !reference [.scheduled-{job}, rules]")?;
             }
-            let admission = super::plan::frontend::admission_variable(name);
-            rule(
-                output,
-                &format!(
-                    "$KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\""
-                ),
-                RuleMode::Required,
-            )?;
-            writeln!(
-                output,
-                "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
-            )?;
+            frozen_admission(name, output)?;
             if !producers.contains(job) {
                 writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
             }
@@ -685,7 +678,7 @@ fn resolve_job_stage(
 fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Result<()> {
     let stages = pipeline_stages(root)?;
     let definitions = gitlab_definitions(root)?;
-    let shared = shared_nightly_jobs(config)?;
+    let shared = shared_weekly_jobs(config)?;
     let mut previous: Option<&str> = None;
     for entrypoint in &config.planning.scheduled_devices {
         ensure!(
@@ -747,7 +740,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
         let admission = super::plan::frontend::admission_variable(target);
         writeln!(
             output,
-            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"nightly\" && (($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\") && ($KITHARA_PLAN_VERIFIED == null || $KITHARA_PLAN_VERIFIED == \"\") || ($KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\"))'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
+            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"weekly\" && (($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\") && ($KITHARA_PLAN_VERIFIED == null || $KITHARA_PLAN_VERIFIED == \"\") || ($KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\"))'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
         )?;
         for need in needs {
             let mut need = serde_json::to_value(need)?;
@@ -759,7 +752,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
     Ok(())
 }
 
-fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
+fn shared_weekly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
     let mut jobs = BTreeSet::new();
     for (binding, targets) in &config.planning.bindings {
         if !binding.starts_with(".gitlab/") || config.planning.scheduled_devices.contains(binding) {
@@ -767,7 +760,7 @@ fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
         }
         if targets
             .iter()
-            .any(|target| shared_nightly_check(config, target))
+            .any(|target| shared_weekly_check(config, target))
         {
             let (_, name) = binding
                 .split_once("::")
@@ -778,10 +771,10 @@ fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
     Ok(jobs)
 }
 
-fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
+fn shared_weekly_check(config: &CiProjectConfig, name: &str) -> bool {
     if let Some(lane) = config.lanes.get(name) {
         return lane.os == ["macos"]
-            && lane.kinds_gitlab.iter().any(|kind| kind == "nightly")
+            && lane.kinds_gitlab.iter().any(|kind| kind == "weekly")
             && lane
                 .semantics
                 .as_ref()
@@ -790,14 +783,14 @@ fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
     config.planning.residuals.get(name).is_some_and(|check| {
         check.semantics.kind.validates()
             && check.platforms == BTreeSet::from(["macos".to_owned()])
-            && check.kinds.contains("nightly")
+            && check.kinds.contains("weekly")
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::CiLaneStep, testing::workspace::root};
+    use crate::config::{CiGitlabSelection, CiLaneStep};
 
     fn no_suite_lane() -> CiLaneConfig {
         CiLaneConfig {
@@ -850,12 +843,57 @@ mod tests {
     }
 
     #[test]
-    fn committed_rules_match_the_catalog() {
-        let config = KitharaExt::load(&root()).unwrap();
-        assert_eq!(
-            fs::read_to_string(root().join(consts::GITLAB_CATALOG_OUTPUT)).unwrap(),
-            render(&config.ci, &root()).unwrap()
-        );
+    fn changes_run_before_the_manual_offer_and_platform_filter() {
+        let lane = CiLaneConfig {
+            kinds_gitlab: vec!["merge-request".to_owned(), "quarantine".to_owned()],
+            path_globs: vec!["sample/**/*".to_owned(), "input/*.rs".to_owned()],
+            gitlab: CiGitlabSelection {
+                platform: Some(".sample-platform".to_owned()),
+                offer_review: true,
+                ..CiGitlabSelection::default()
+            },
+            ..CiLaneConfig::default()
+        };
+        let mut rules = String::new();
+        render_membership("sample", &lane, &mut rules).unwrap();
+        let (automatic, rest) = rules
+            .split_once("when: manual, allow_failure: true")
+            .unwrap();
+        assert!(rest.contains("!reference [.sample-platform, rules]"));
+        for (kind, base) in [
+            ("merge-request", "$KITHARA_MERGE_REQUEST_BASE_SHA"),
+            ("quarantine", "$KITHARA_QUARANTINE_BASE_SHA"),
+        ] {
+            let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && ");
+            assert!(automatic.contains(&format!("{condition}({base} == null || {base} == \"\")")));
+            assert!(automatic.contains(&format!("{condition}{base}'")));
+            assert!(automatic.contains(&format!("changes:\n        compare_to: {base}")));
+        }
+        for path in &lane.path_globs {
+            assert_eq!(
+                automatic.matches(path.as_str()).count(),
+                lane.kinds_gitlab.len()
+            );
+        }
+    }
+
+    #[test]
+    fn review_offers_are_manual_for_producers_and_consumers() {
+        let lane = CiLaneConfig {
+            gitlab: CiGitlabSelection {
+                offer_review: true,
+                ..CiGitlabSelection::default()
+            },
+            ..CiLaneConfig::default()
+        };
+        let config = CiProjectConfig::default();
+        for producer in [true, false] {
+            let mut rules = String::new();
+            render_lane("sample", "sample", &lane, &config, producer, &mut rules).unwrap();
+            let offer = rules.lines().last().expect("review offer");
+            assert!(offer.contains("$KITHARA_PIPELINE_KIND =~"));
+            assert!(offer.ends_with("when: manual, allow_failure: true}"));
+        }
     }
 
     fn validation_lane(

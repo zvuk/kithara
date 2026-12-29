@@ -17,8 +17,12 @@ mod packets;
 mod tests;
 pub(crate) mod track;
 
+#[cfg(all(feature = "symphonia", any(test, feature = "mock")))]
+pub use codec::reversed_stereo;
 #[cfg(feature = "symphonia")]
-pub(crate) use codec::{SymphoniaCodec, SymphoniaConfig};
+pub use codec::{Admission, PcmFormat};
+#[cfg(feature = "symphonia")]
+pub(crate) use codec::{SymphoniaCodec, SymphoniaConfig, TypedDecoder};
 pub(crate) use demuxer::SymphoniaDemuxer;
 #[cfg(feature = "symphonia")]
 pub(crate) use open::FileOpen;

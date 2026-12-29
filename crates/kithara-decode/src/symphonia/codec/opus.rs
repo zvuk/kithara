@@ -20,15 +20,23 @@ pub(in crate::symphonia) struct OpusDecoder {
     params: AudioCodecParameters,
     /// Symphonia requires Sync; codec operations retain exclusive access.
     decoder: Mutex<Decoder>,
-    output: AudioBuffer<f32>,
-    pcm: Vec<f32>,
+    output: Output,
     channels: usize,
     reset_error: Option<Error>,
 }
 
+enum Output {
+    Integer(AudioBuffer<i16>, Vec<i16>),
+    Float(AudioBuffer<f32>, Vec<f32>),
+}
+
 impl OpusDecoder {
+    pub(super) fn integer(params: &AudioCodecParameters) -> Result<Self> {
+        Self::new(params, true)
+    }
+
     /// Allocate output for Opus's maximum packet duration: 120 ms at 48 kHz.
-    fn new(params: &AudioCodecParameters) -> Result<Self> {
+    fn new(params: &AudioCodecParameters, integer: bool) -> Result<Self> {
         let channels = params
             .channels
             .as_ref()
@@ -56,11 +64,16 @@ impl OpusDecoder {
             .map_err(|_| Error::DecodeError("opus: output gain rejected"))?;
         let frames = 5_760;
         let count = channels.count();
+        let spec = AudioSpec::new(48_000, channels.clone());
+        let output = if integer {
+            Output::Integer(AudioBuffer::new(spec, frames), vec![0; frames * count])
+        } else {
+            Output::Float(AudioBuffer::new(spec, frames), vec![0.0; frames * count])
+        };
         Ok(Self {
             params: params.clone(),
             decoder: Mutex::new(decoder),
-            output: AudioBuffer::new(AudioSpec::new(48_000, channels.clone()), frames),
-            pcm: vec![0.0; frames * count],
+            output,
             channels: count,
             reset_error: None,
         })
@@ -80,16 +93,30 @@ impl AudioDecoder for OpusDecoder {
         if let Some(error) = self.reset_error.take() {
             return Err(error);
         }
-        let frames = self
-            .decoder
-            .lock()
-            .decode_float(packet.data, &mut self.pcm, false)
-            .map_err(|_| Error::DecodeError("opus: invalid audio packet"))?;
-        self.output.clear();
-        self.output.render_uninit(Some(frames));
-        self.output
-            .copy_from_slice_interleaved(&&self.pcm[..frames * self.channels]);
-        Ok(self.output.as_generic_audio_buffer_ref())
+        match &mut self.output {
+            Output::Integer(output, pcm) => {
+                let frames = self
+                    .decoder
+                    .lock()
+                    .decode(packet.data, pcm, false)
+                    .map_err(|_| Error::DecodeError("opus: invalid audio packet"))?;
+                output.clear();
+                output.render_uninit(Some(frames));
+                output.copy_from_slice_interleaved(&&pcm[..frames * self.channels]);
+                Ok(output.as_generic_audio_buffer_ref())
+            }
+            Output::Float(output, pcm) => {
+                let frames = self
+                    .decoder
+                    .lock()
+                    .decode_float(packet.data, pcm, false)
+                    .map_err(|_| Error::DecodeError("opus: invalid audio packet"))?;
+                output.clear();
+                output.render_uninit(Some(frames));
+                output.copy_from_slice_interleaved(&&pcm[..frames * self.channels]);
+                Ok(output.as_generic_audio_buffer_ref())
+            }
+        }
     }
 
     fn finalize(&mut self) -> FinalizeResult {
@@ -97,7 +124,10 @@ impl AudioDecoder for OpusDecoder {
     }
 
     fn last_decoded(&self) -> GenericAudioBufferRef<'_> {
-        self.output.as_generic_audio_buffer_ref()
+        match &self.output {
+            Output::Integer(output, _) => output.as_generic_audio_buffer_ref(),
+            Output::Float(output, _) => output.as_generic_audio_buffer_ref(),
+        }
     }
 
     fn reset(&mut self) {
@@ -107,7 +137,10 @@ impl AudioDecoder for OpusDecoder {
             .reset_state()
             .err()
             .map(|_| Error::DecodeError("opus: reset failed"));
-        self.output.clear();
+        match &mut self.output {
+            Output::Integer(output, _) => output.clear(),
+            Output::Float(output, _) => output.clear(),
+        }
     }
 }
 
@@ -120,7 +153,7 @@ impl RegisterableAudioDecoder for OpusDecoder {
         params: &AudioCodecParameters,
         _opts: &AudioDecoderOptions,
     ) -> Result<Box<dyn AudioDecoder>> {
-        Ok(Box::new(Self::new(params)?))
+        Ok(Box::new(Self::new(params, false)?))
     }
 }
 
@@ -146,6 +179,10 @@ mod tests {
             .with_extra_data(Box::from(
                 &b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00"[..],
             ));
+        let mut integer = OpusDecoder::integer(&params).expect("integer decoder");
+        let decoded = integer.decode_ref(&packet).expect("integer packet");
+        assert!(matches!(decoded, GenericAudioBufferRef::S16(_)));
+        assert_eq!(decoded.frames(), 960);
         let mut decoder = super::super::registry::get_codecs()
             .make_audio_decoder(&params, &AudioDecoderOptions::default())
             .expect("registered Opus decoder");

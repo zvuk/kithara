@@ -1,5 +1,6 @@
 //! Progressive source-signal analysis and reusable analysis artifacts.
 
+#![cfg_attr(all(test, rtsan, not(rtsan_standalone)), feature(sanitize))]
 #![forbid(unsafe_code)]
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]

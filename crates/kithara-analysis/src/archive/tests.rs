@@ -6,7 +6,8 @@ use kithara_resampler::NoResamplerBackend;
 #[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
 use kithara_resampler::rubato::RubatoBackend;
 use kithara_signal::ChannelLayout;
-use kithara_test_utils::kithara;
+use kithara_test_utils::{bufpool::pools, kithara};
+use kithara_waveform::{AnalysisParams, WaveformAnalyzer};
 use rangemap::RangeSet;
 
 use super::{AnalysisFile, AnalysisFileError, AnalysisFileSpec, AnalysisFileUpdate};
@@ -103,14 +104,17 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
     let resume = if analysis.is_settled() {
         None
     } else {
-        let section = || {
+        let waveform = analysis.fingerprint().waveform().map(|_| {
+            let analyzer = WaveformAnalyzer::new(
+                analysis.source_sample_rate().get(),
+                AnalysisParams::default(),
+                &pools(),
+            )
+            .expect("valid archive sample rate");
             let mut out = Vec::new();
-            let mut writer = Writer::new(&mut out);
-            writer.write_len(0);
-            writer.write_len(0);
-            writer.write_u64(0);
+            analyzer.write_resume(&mut out);
             out
-        };
+        });
         let beat = || {
             let mut out = Vec::new();
             let mut writer = Writer::new(&mut out);
@@ -121,7 +125,6 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
             writer.write_bool(false);
             out
         };
-        let waveform = analysis.fingerprint().waveform().map(|_| section());
         let beat = analysis.fingerprint().beat().map(|_| beat());
         Some(AnalysisResume::capture(
             chunk_frames,
@@ -193,11 +196,10 @@ fn create_bytes(analysis: TrackAnalysis) -> Vec<u8> {
 
 #[kithara::test(native, cfg(all(feature = "beat-nn", feature = "analysis-waveform")))]
 fn effective_application_fingerprint_fits_the_compact_header() {
-    let fingerprint =
-        AnalyzerBuilder::<RubatoBackend, _>::new(kithara_test_utils::bufpool::pools())
-            .with_beat()
-            .with_waveform(NonZeroU32::MIN)
-            .fingerprint();
+    let fingerprint = AnalyzerBuilder::<RubatoBackend, _>::new(pools())
+        .with_beat()
+        .with_waveform(NonZeroU32::MIN)
+        .fingerprint();
     assert!(
         fingerprint.beat().is_some_and(|value| value.len() <= 64),
         "active tags must remain short and hardware agnostic"
@@ -641,7 +643,7 @@ fn parser_rejects_index_coverage_disagreement() {
 #[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_stored_waveform_is_served_only_for_its_requested_factor() {
     let fingerprint = |fold| {
-        AnalyzerBuilder::<NoResamplerBackend, _>::new(kithara_test_utils::bufpool::pools())
+        AnalyzerBuilder::<NoResamplerBackend, _>::new(pools())
             .with_waveform(fold)
             .fingerprint()
     };

@@ -50,6 +50,7 @@ pub(crate) mod host {
     use kithara_ui_shaping::Elision;
 
     use crate::{
+        draw::Rect,
         expand::{Binding, ColorSpec},
         ids::InternId,
         module::{TextAlign, TextStyle},
@@ -61,6 +62,7 @@ pub(crate) mod host {
     pub(crate) struct Text<'a> {
         pub(crate) elide: Option<Elision>,
         pub(crate) active: Option<&'a Binding>,
+        pub(crate) hide_when_active: bool,
         pub(crate) active_color: Option<ColorRole>,
         pub(crate) color: Option<&'a ColorSpec>,
         pub(crate) font: Option<FontFamily>,
@@ -68,5 +70,16 @@ pub(crate) mod host {
         pub(crate) weight: Option<FontWeight>,
         pub(crate) align: TextAlign,
         pub(crate) style: TextStyle,
+    }
+
+    pub(crate) fn text_x(align: TextAlign, bounds: Rect, width: f32, padding_x: f32) -> f32 {
+        let free = (bounds.w - padding_x * 2.0 - width).max(0.0);
+        bounds.x
+            + padding_x
+            + match align {
+                TextAlign::Start => 0.0,
+                TextAlign::Center => free / 2.0,
+                TextAlign::End => free,
+            }
     }
 }

@@ -87,9 +87,9 @@ pub enum SeekOutcome {
 /// spec/timing metadata), a typed non-progress signal, or natural
 /// EOF. Failures surface as `Err(AudioReadError)`.
 #[derive(Debug)]
-pub enum ChunkOutcome {
+pub enum ChunkOutcome<C = AudioChunk> {
     /// Next decoded chunk.
-    Chunk(Box<AudioChunk>),
+    Chunk(Box<C>),
     /// Reader is alive but has no chunk ready this tick. See
     /// [`PendingReason`] for the precise cause; callers can sleep,
     /// yield, or retry depending on the reason.
