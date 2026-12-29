@@ -22,7 +22,7 @@ struct Enrichment {
     drums: Vec<String>,
 }
 
-pub(super) fn reconcile(legacy: &[Value], tracks: &[Track]) -> Value {
+pub(super) fn reconcile(legacy: &[String], tracks: &[Track]) -> Value {
     let mut recordings = HashSet::new();
     let mut artists = HashSet::new();
     let mut years = HashSet::new();
@@ -69,7 +69,7 @@ pub(super) fn reconcile(legacy: &[Value], tracks: &[Track]) -> Value {
     for (index, original) in legacy.iter().enumerate() {
         let track = tracks
             .iter()
-            .find(|t| original["id"] == t.id)
+            .find(|t| &t.id == original)
             .expect("legacy track");
         if track.class == "techno" {
             techno += 1;
@@ -104,25 +104,44 @@ pub(super) fn control(id: &str, class: &str, split: &str) -> Entry {
 #[kithara::test]
 fn curation_requires_receipts_diversity_and_distinct_recordings() {
     let rejects = |change: fn(&mut [Track])| {
-        let mut tracks = control_corpus();
-        change(&mut tracks);
-        assert!(catch_unwind(|| validate(&tracks)).is_err());
+        let mut manifest = control_corpus();
+        change(&mut manifest.tracks);
+        assert!(catch_unwind(|| validate(&manifest)).is_err());
     };
-    rejects(|tracks| tracks[41].audit.listening_id.clear());
-    rejects(|tracks| tracks[51].audit.reference_id = " ".into());
-    rejects(|tracks| tracks[51].audit.recording_id = tracks[48].audit.recording_id.clone());
-    rejects(|tracks| tracks[52].reference.backbeats_s.clear());
-    rejects(|tracks| tracks[53].audit.enrichment = None);
-    rejects(|tracks| tracks[48].id = "01".into());
+    rejects(|tracks| tracks[0].audit.listening_id.clear());
+    rejects(|tracks| tracks[0].audit.reference_id = " ".into());
+    rejects(|tracks| tracks[1].audit.recording_id = tracks[0].audit.recording_id.clone());
     rejects(|tracks| {
-        for track in &mut tracks[48..] {
-            let pop = track.audit.enrichment.as_mut().expect("enrichment");
+        tracks
+            .iter_mut()
+            .find(|t| t.class == "backbeat")
+            .expect("backbeat")
+            .reference
+            .backbeats_s
+            .clear();
+    });
+    rejects(|tracks| {
+        tracks
+            .iter_mut()
+            .find(|t| t.audit.enrichment.is_some())
+            .expect("addition")
+            .audit
+            .enrichment = None;
+    });
+    rejects(|tracks| tracks[0].id = "01".into());
+    rejects(|tracks| {
+        for pop in tracks
+            .iter_mut()
+            .filter_map(|t| t.audit.enrichment.as_mut())
+        {
             pop.drums = vec!["programmed".into()];
         }
     });
     rejects(|tracks| {
-        for track in &mut tracks[48..] {
-            let pop = track.audit.enrichment.as_mut().expect("enrichment");
+        for pop in tracks
+            .iter_mut()
+            .filter_map(|t| t.audit.enrichment.as_mut())
+        {
             pop.vocals = vec!["male".into()];
         }
     });

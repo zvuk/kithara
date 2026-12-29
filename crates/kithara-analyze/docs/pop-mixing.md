@@ -27,7 +27,12 @@ Keep credentials, audio, reports, annotations and catalogs outside Git.
 Only the authorized operator can select recordings and approve their distribution.
 
 Store each delivered rendition as `<id>.mp3`.
-Freeze `corpus.json` as an ordered array of entries with these fields.
+Freeze `corpus.json` as an object with two ordered arrays.
+Use `original_ids` for the 48 decimal ID strings in the original study order.
+Take this roster from the archived study input before classification.
+Keep it fixed when the demo playlist changes. The corpus digest binds the
+roster and the annotations together. Use `tracks` for all original and
+additional entries with these fields.
 
 - `id` is a positive decimal Zvuk ID string without leading zeros.
   `sha256` is the lowercase digest of the delivered MP3. Both must be unique.

@@ -153,9 +153,10 @@ mod tests {
         }
     }
 
-    async fn controls(root: &Path) {
-        let tracks = control_corpus();
-        let bytes = serde_json::to_vec(&tracks).expect("corpus");
+    async fn controls(root: &Path) -> [usize; 2] {
+        let manifest = control_corpus();
+        let bytes = serde_json::to_vec(&manifest).expect("corpus");
+        let tracks = &manifest.tracks;
         fs::write(root.join("corpus.json"), &bytes).expect("corpus");
         for name in ["before", "after"] {
             for split in SPLITS {
@@ -176,20 +177,18 @@ mod tests {
                 );
             }
         }
+        SPLITS.map(|split| tracks.iter().filter(|track| track.split == split).count())
     }
 
     #[kithara::test(native, tokio, flash(false), timeout(Long))]
     async fn comparison_replays_both_splits_and_preserves_every_denominator() {
         let dir = tempfile::tempdir().expect("comparison");
         let root = dir.path();
-        controls(root).await;
+        let counts = controls(root).await;
         let result = compare(root, "before", "after");
-        for (split, count) in result["splits"]
-            .as_array()
-            .expect("splits")
-            .iter()
-            .zip([63, 5])
-        {
+        let splits = result["splits"].as_array().expect("splits");
+        assert_eq!(splits.len(), counts.len());
+        for (split, count) in splits.iter().zip(counts) {
             assert_eq!(split["before"]["tracks"], count);
             assert_eq!(split["after"]["not_run"], count - 1);
             assert_eq!(split["after"]["extreme_pair"]["status"], "not run");

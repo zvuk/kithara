@@ -35,9 +35,14 @@ mod score;
 mod windows;
 
 const CLASSES: [&str; 5] = ["dance", "backbeat", "halftime", "kickless", "syncopated"];
-const LEGACY: &str =
-    include_str!("../../../../apple/Examples/KitharaDemo/Resources/MixPlaylist/playlist.json");
+const ORIGINAL_RECORDINGS: usize = 48;
 const MODEL: &str = "beat_this_full_v1";
+
+#[derive(Deserialize, Serialize)]
+struct Manifest {
+    original_ids: Vec<String>,
+    tracks: Vec<Track>,
+}
 
 #[derive(Deserialize, Serialize)]
 struct Reference {
@@ -98,15 +103,12 @@ fn file_digest(path: &Path) -> io::Result<String> {
     }
 }
 
-fn validate(tracks: &[Track]) -> Value {
-    let playlist: Value = serde_json::from_str(LEGACY).expect("legacy demo");
-    let legacy = playlist["tracks"].as_array().expect("tracks");
-    assert_eq!(legacy.len(), 48);
-    let mut original: HashSet<_> = legacy
-        .iter()
-        .map(|row| row["id"].as_str().expect("legacy id"))
-        .collect();
-    assert_eq!(original.len(), legacy.len());
+fn validate(manifest: &Manifest) -> Value {
+    let tracks = &manifest.tracks;
+    let roster = &manifest.original_ids;
+    assert_eq!(roster.len(), ORIGINAL_RECORDINGS, "frozen study cohort");
+    let mut original: HashSet<_> = roster.iter().map(String::as_str).collect();
+    assert_eq!(original.len(), roster.len(), "duplicate original ID");
     let mut ids = HashSet::new();
     let mut hashes = HashSet::new();
     let mut low = 150.0_f64;
@@ -153,7 +155,7 @@ fn validate(tracks: &[Track]) -> Value {
             assert!(rows.iter().any(|row| row.split == split));
         }
     }
-    audit::reconcile(legacy, tracks)
+    audit::reconcile(roster, tracks)
 }
 
 fn analyze(path: &Path) -> Value {
@@ -549,63 +551,82 @@ async fn unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
     );
 }
 
-fn control_corpus() -> Vec<Track> {
-    let source: Value = serde_json::from_str(LEGACY).expect("legacy");
-    let mut tracks = Vec::new();
-    for (index, row) in source["tracks"]
-        .as_array()
-        .expect("tracks")
+fn control_corpus() -> Manifest {
+    let original_ids: Vec<_> = (1..=ORIGINAL_RECORDINGS).map(|id| id.to_string()).collect();
+    let mut tracks: Vec<_> = original_ids
         .iter()
-        .enumerate()
-    {
-        let class = if [2, 3, 4, 5, 6, 11, 12, 14, 18, 19, 27, 29, 35].contains(&(index + 1)) {
-            "techno"
-        } else {
-            "pop"
-        };
-        tracks.push(control_track(
-            row["id"].as_str().expect("id"),
-            class,
-            "dev",
-            120.0,
-        ));
-    }
-    for (index, class) in CLASSES.iter().enumerate() {
-        for (slot, bpm) in [80.0, 100.0, 120.0, 150.0].into_iter().enumerate() {
-            let id = (index * 4 + slot + 1).to_string();
-            let split = if slot == 3 { "heldout" } else { "dev" };
+        .zip(["pop", "techno"].into_iter().cycle())
+        .map(|(id, class)| control_track(id, class, "dev", 120.0))
+        .collect();
+    for class in CLASSES {
+        for (split, bpm) in [
+            ("dev", 80.0),
+            ("dev", 100.0),
+            ("dev", 120.0),
+            ("heldout", 150.0),
+        ] {
+            let id = (tracks.len() + 1).to_string();
             tracks.push(control_track(&id, class, split, bpm));
         }
     }
-    tracks
+    Manifest {
+        original_ids,
+        tracks,
+    }
 }
 
 #[kithara::test]
-fn legacy_and_enrichment_form_a_disjoint_partition() {
-    let mut tracks = control_corpus();
-    let audit = validate(&tracks);
-    assert_eq!(audit["legacy"].as_array().expect("reconciled").len(), 48);
-    assert_eq!(audit["legacy"][0]["position"], 1);
-    assert_eq!(audit["legacy"][47]["position"], 48);
-    assert_eq!(audit["legacy"][0]["id"], tracks[0].id);
-    assert_eq!(audit["legacy"][0]["class"], "pop");
-    assert_eq!(audit["legacy"][1]["class"], "techno");
-    assert_eq!(audit["additions"].as_array().expect("Pop").len(), 20);
-    assert_eq!(
-        tracks.iter().filter(|row| row.class == "techno").count(),
-        13
+fn reconciliation_uses_frozen_id_order_and_listening_labels() {
+    let mut manifest = control_corpus();
+    manifest.tracks[0].class = "techno".into();
+    manifest.original_ids.rotate_left(1);
+    manifest.tracks.reverse();
+    let audit = validate(&manifest);
+    let rows = audit["legacy"].as_array().expect("reconciled");
+    assert_eq!(rows.len(), manifest.original_ids.len());
+    for (index, (id, row)) in manifest.original_ids.iter().zip(rows).enumerate() {
+        let track = manifest
+            .tracks
+            .iter()
+            .find(|t| t.id == *id)
+            .expect("original");
+        assert_eq!(row["position"], index + 1);
+        assert_eq!(row["id"], track.id);
+        assert_eq!(row["class"], track.class);
+    }
+    let count = |class: &str| manifest.tracks.iter().filter(|t| t.class == class).count();
+    assert_eq!(audit["techno_count"], count("techno"));
+    assert_eq!(audit["legacy_pop_count"], count("pop"));
+    let additions = audit["additions"].as_array().expect("additions");
+    assert_eq!(additions.len() + rows.len(), manifest.tracks.len());
+    assert!(
+        additions
+            .iter()
+            .all(|row| CLASSES.iter().any(|class| row["class"] == *class))
     );
-    assert_eq!(tracks.iter().filter(|row| row.class == "pop").count(), 35);
-    tracks[0].class = "techno".into();
-    tracks.reverse();
-    assert_eq!(validate(&tracks)["legacy"][0]["class"], "techno");
-    tracks.reverse();
-    assert!(catch_unwind(|| validate(&tracks[1..])).is_err());
-    tracks[51].split = "dev".into();
-    assert!(catch_unwind(|| validate(&tracks)).is_err());
-    tracks[51].split = "heldout".into();
-    tracks[51].sha256 = tracks[48].sha256.clone();
-    assert!(catch_unwind(|| validate(&tracks)).is_err());
+}
+
+#[kithara::test]
+fn frozen_roster_and_enrichment_require_disjoint_complete_membership() {
+    let rejects = |change: fn(&mut Manifest)| {
+        let mut manifest = control_corpus();
+        change(&mut manifest);
+        assert!(catch_unwind(|| validate(&manifest)).is_err());
+    };
+    rejects(|m| {
+        m.original_ids.remove(0);
+    });
+    rejects(|m| m.original_ids[0] = m.original_ids[1].clone());
+    rejects(|m| m.original_ids[0] = m.tracks.last().expect("addition").id.clone());
+    rejects(|m| {
+        m.tracks.remove(0);
+    });
+    rejects(|m| {
+        for track in m.tracks.iter_mut().filter(|t| t.class == "dance") {
+            track.split = "dev".into();
+        }
+    });
+    rejects(|m| m.tracks[0].sha256 = m.tracks[1].sha256.clone());
 }
 
 fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
@@ -754,10 +775,7 @@ fn independent_receipts() {
     check_private(root);
     let bytes = fs::read(&source).expect("immutable baseline");
     let mut baseline: Value = serde_json::from_slice(&bytes).expect("baseline");
-    assert_eq!(
-        baseline["corpus_sha256"],
-        digest(&fs::read(root.join("corpus.json")).expect("corpus"))
-    );
+    assert_eq!(baseline["corpus_sha256"], run::Corpus::read(root).hash);
     assert!(score_file(&mut baseline, root, Path::new(&path)) > 0);
     baseline["baseline_sha256"] = json!(digest(&bytes));
     run::write(&source.with_extension("scored.json"), &baseline);

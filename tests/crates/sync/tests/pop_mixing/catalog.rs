@@ -15,6 +15,10 @@ use tempfile::NamedTempFile;
 
 use super::{Track, digest, file_digest, run, score};
 
+const MAX_TRACKS: usize = 250;
+const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
+const DELIVERY_ROOT: &str = "https://media.silvercomet.top/kithara/demo";
+
 pub(super) struct Grid {
     pub(super) model: BeatGridModel,
     pub(super) hash: String,
@@ -157,7 +161,7 @@ fn manifests(
         } else {
             ("pop", &mut pop)
         };
-        let prefix = format!("https://media.silvercomet.top/kithara/demo/{version}/{catalog}");
+        let prefix = format!("{DELIVERY_ROOT}/{version}/{catalog}");
         entries.push(check_delivery(root, &prefix, track, row, &item));
     }
     assert!(delivery.tracks.is_empty(), "duplicate or unknown delivery");
@@ -170,9 +174,9 @@ fn manifests(
 
 fn encode(playlist: &Value) -> Vec<u8> {
     let count = playlist["tracks"].as_array().expect("catalog tracks").len();
-    assert!((1..=250).contains(&count), "iOS track limit");
+    assert!((1..=MAX_TRACKS).contains(&count), "iOS track limit");
     let bytes = serde_json::to_vec_pretty(playlist).expect("v1 manifest");
-    assert!(bytes.len() <= 2 * 1024 * 1024, "iOS manifest size");
+    assert!(bytes.len() <= MAX_MANIFEST_BYTES, "iOS manifest size");
     bytes
 }
 
@@ -194,14 +198,14 @@ pub(super) fn stage(root: &Path, path: &Path) {
 
 #[kithara::test]
 fn demo_caps_apply_to_the_exact_serialized_manifest() {
-    let mut playlist = json!({"tracks":vec![json!({"id":"1"});250]});
+    let mut playlist = json!({"tracks":vec![json!({"id":"1"});MAX_TRACKS]});
     assert!(!encode(&playlist).is_empty());
     playlist["tracks"]
         .as_array_mut()
         .expect("tracks")
         .push(json!({}));
     assert!(catch_unwind(|| encode(&playlist)).is_err());
-    let oversized = json!({"tracks":[{"title":"x".repeat(2 * 1024 * 1024)}]});
+    let oversized = json!({"tracks":[{"title":"x".repeat(MAX_MANIFEST_BYTES)}]});
     assert!(catch_unwind(|| encode(&oversized)).is_err());
 }
 
@@ -268,17 +272,12 @@ fn playlists_require_both_catalogs_and_matching_delivery_receipts() {
         super::control_track("2", "dance", "heldout", 120.0),
     ];
     let mut delivered = Vec::new();
-    let reports = tracks.each_ref().map(|track| {
+    let reports = [(&tracks[0], "techno"), (&tracks[1], "pop")].map(|(track, catalog)| {
         let id = &track.id;
         fs::write(root.join(format!("{id}.mp3")), id.as_bytes()).expect("hash input");
         let record = control_record(id);
         let grid = extract(root, id, &record).expect("final");
-        let catalog = if track.class == "techno" {
-            "techno"
-        } else {
-            "pop"
-        };
-        let prefix = format!("https://media.silvercomet.top/kithara/demo/v2/{catalog}");
+        let prefix = format!("{DELIVERY_ROOT}/v2/{catalog}");
         delivered.push(json!({
             "id":id, "audio_url":format!("{prefix}/audio/{id}.mp3"),
             "grid_url":format!("{prefix}/grids/{id}.json"),
@@ -299,12 +298,12 @@ fn playlists_require_both_catalogs_and_matching_delivery_receipts() {
     let [techno, pop] = build(&input);
     assert_eq!(techno["v"], 1);
     assert_eq!(techno["id"], "techno");
-    assert_eq!(techno["tracks"][0]["id"], "1");
+    assert_eq!(techno["tracks"][0]["id"], tracks[0].id);
     assert_eq!(pop["v"], 1);
     assert_eq!(pop["id"], "pop");
     assert_eq!(pop["tracks"][0]["grid"], delivered[1]["grid_url"]);
     assert_eq!(pop["tracks"][0]["url"], delivered[1]["audio_url"]);
-    assert_eq!(pop["tracks"][0]["title"], "Control 2");
+    assert_eq!(pop["tracks"][0]["title"], tracks[1].audit.title);
     for (field, value) in [
         ("/version", json!("v1")),
         ("/version", json!("../v2")),

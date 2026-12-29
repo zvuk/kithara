@@ -3,7 +3,9 @@ use std::{env, fs, io::Write, path::Path};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use super::{MODEL, Track, capture_id, catalog, digest, extremes, pairs, score, validate, windows};
+use super::{
+    MODEL, Manifest, Track, capture_id, catalog, digest, extremes, pairs, score, validate, windows,
+};
 
 pub(super) const SPLITS: [&str; 2] = ["dev", "heldout"];
 
@@ -16,12 +18,12 @@ pub(super) struct Corpus {
 impl Corpus {
     pub(super) fn read(root: &Path) -> Self {
         let bytes = fs::read(root.join("corpus.json")).expect("private manifest");
-        let tracks: Vec<Track> = serde_json::from_slice(&bytes).expect("annotations");
+        let manifest: Manifest = serde_json::from_slice(&bytes).expect("annotations");
         let hash = digest(&bytes);
-        let mut audit = validate(&tracks);
+        let mut audit = validate(&manifest);
         audit["corpus_sha256"] = json!(hash);
         Self {
-            tracks,
+            tracks: manifest.tracks,
             hash,
             audit,
         }
