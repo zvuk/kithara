@@ -1,0 +1,293 @@
+use kithara_test_utils::kithara;
+use kithara_ui::{
+    interact::PointerPhase::{Down, Move, Up},
+    render::{
+        UiEvent, WriteValue,
+        WriteValue::{Index, Scalar},
+    },
+};
+
+use super::dial::{
+    Act::{
+        self, Blur, Disable, Finger, HoldEnter, Press, Release, RightUp, Secondary, Touch, Travel,
+        Wheel,
+    },
+    DIAL, DOWN, Desk, END, ENTER, ESC, HOME, MODULES, SPACE, UP, WIDE, adaptive, documents,
+    published, row, write,
+};
+
+const RING: Act = Travel(17.0, 0.0);
+const BACK: Act = Travel(-17.0, 0.0);
+
+fn check(kind: &str, mode: usize, acts: &[Act], expected: &[WriteValue]) {
+    let (control, extra) = match kind {
+        "Menu" | "Scroll" => ("DualRingKnob", r#"selector: Menu, title: "ROUTE""#),
+        "Step" => ("DualRingKnob", "selector: Step"),
+        _ => ("RouteBar", "size: (w: Fixed(112.0), h: Fixed(16.0))"),
+    };
+    let node = format!(
+        r#"{control}(id: "dial", read: Model(id: "fixture.dial"),
+        write: Parameter(id: "fixture.dial"), disabled: Model(id: "fixture.disabled"),
+        mode: Model(id: "fixture.mode"), write_mode: Command(id: "fixture.mode"),
+        items: ["OFF", "SND", "INS"], off_index: Some(0), {extra})"#
+    );
+    for module in MODULES {
+        let resolver = if kind == "Scroll" {
+            documents(
+                module,
+                &format!(
+                    r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+                Scroll(id: "list", size: (w: Fill, h: Fill), child:
+                    Stage(id: "stage", size: Some((w: Fill, h: Fixed(230.0))), children: [
+                        Placed(id: "anchor", at: (2.0, 74.0), child: {node})
+                    ]))
+            ])"#
+                ),
+            )
+        } else {
+            row(module, 0.0, 2.0, &node)
+        };
+        let mut desk = Desk::at(0.5);
+        desk.front = mode;
+        for (host, events) in published(&resolver, desk, DIAL, acts) {
+            assert_eq!(
+                events.len(),
+                expected.len(),
+                "{module} {host} {kind}: {events:?}, expected {expected:?}"
+            );
+            for (event, wanted) in events.iter().zip(expected) {
+                let UiEvent::Write { key, value } = event else {
+                    panic!("{module} {host} {kind}: unexpected {event:?}");
+                };
+                let matches = match (key.as_str(), value, wanted) {
+                    ("fixture.dial", Scalar(v), Scalar(w)) => (v - w).abs() < 1e-5,
+                    ("fixture.mode", Index(v), Index(w)) => v == w,
+                    _ => false,
+                };
+                assert!(
+                    matches,
+                    "{module} {host} {kind}: {event:?} expected {wanted:?}"
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn routing_step_wraps_and_held_keys_do_not_repeat() {
+    check(
+        "Step",
+        2,
+        &[Press, Release, HoldEnter, HoldEnter, ENTER, SPACE, UP],
+        &[Index(0), Index(1), Index(2), Scalar(0.55)],
+    );
+}
+
+#[kithara::test]
+fn routing_ring_keeps_the_hand_across_the_disc_and_restores_the_first_value() {
+    for selector in ["Step", "Menu"] {
+        check(
+            selector,
+            1,
+            &[
+                RING,
+                Press,
+                BACK,
+                Travel(0.0, 14.0),
+                Press,
+                Travel(0.0, 14.0),
+                ENTER,
+                Blur,
+                Release,
+            ],
+            &[Scalar(0.6), Scalar(0.7), Scalar(0.5)],
+        );
+        check(
+            selector,
+            1,
+            &[Secondary, RightUp, END, HOME, Wheel],
+            &[Scalar(1.0), Scalar(0.0), Scalar(0.02)],
+        );
+        check(
+            selector,
+            0,
+            &[RING, Press, Travel(0.0, 14.0), Release, Wheel, UP, END],
+            &[],
+        );
+        check(
+            selector,
+            1,
+            &[Disable, Touch, Press, Release, Wheel, END, ENTER],
+            &[],
+        );
+    }
+}
+
+#[kithara::test]
+fn routing_touch_uses_the_whole_dial_and_never_resumes_a_tap() {
+    check(
+        "Step",
+        1,
+        &[RING, Finger(Down, 0.0), Finger(Move, 4.0), Finger(Up, 0.0)],
+        &[Index(2)],
+    );
+    check(
+        "Step",
+        1,
+        &[
+            Finger(Down, 0.0),
+            Finger(Move, 5.0),
+            Finger(Move, -5.0),
+            Finger(Up, 0.0),
+        ],
+        &[Scalar(0.5 + 5.0 / 140.0), Scalar(0.5)],
+    );
+    check(
+        "Step",
+        0,
+        &[Finger(Down, 0.0), Finger(Move, 5.0), Finger(Up, 0.0), Touch],
+        &[Index(1)],
+    );
+}
+
+#[kithara::test]
+fn routing_menu_uses_the_disc_of_the_visible_branch() {
+    const MENU: &str = r#"DualRingKnob(id: "dial", read: Model(id: "fixture.dial"),
+        write: Parameter(id: "fixture.dial"), mode: Model(id: "fixture.mode"),
+        write_mode: Command(id: "fixture.mode"), items: ["OFF", "SND", "INS"], selector: Menu)"#;
+    let wide = MENU.replace("fixture.dial", "fixture.gain");
+    for module in MODULES {
+        let resolver = adaptive(module, MENU, &wide);
+        let acts = [WIDE, Travel(14.0, 0.0), Press, Release, DOWN, ENTER];
+        for (host, events) in published(&resolver, Desk::styled(0.5), DIAL, &acts) {
+            assert_eq!(events, [write("fixture.mode", Index(1))], "{module} {host}");
+        }
+    }
+}
+
+#[kithara::test]
+fn routing_menu_cannot_take_the_release_from_a_turn() {
+    check(
+        "Menu",
+        1,
+        &[
+            RING,
+            Press,
+            Travel(0.0, 14.0),
+            SPACE,
+            Release,
+            ESC,
+            Travel(0.0, 14.0),
+            ENTER,
+            DOWN,
+            ENTER,
+        ],
+        &[Scalar(0.6), Index(2)],
+    );
+}
+
+#[kithara::test]
+fn routing_menu_choice_and_dismissal_leave_the_keys_on_the_dial() {
+    check(
+        "Menu",
+        1,
+        &[Press, Release, DOWN, ENTER, END],
+        &[Index(2), Scalar(1.0)],
+    );
+    check("Menu", 1, &[Touch, DOWN, ESC, UP], &[Scalar(0.55)]);
+    check(
+        "Menu",
+        1,
+        &[
+            Press,
+            Release,
+            WIDE,
+            Travel(100.0, 0.0),
+            Press,
+            Release,
+            HOME,
+        ],
+        &[Scalar(0.0)],
+    );
+    check("Menu", 1, &[Press, Release, Disable, DOWN, ENTER], &[]);
+}
+
+#[kithara::test]
+fn routing_bar_selects_directly_and_stops_at_its_ends() {
+    let last = Travel(45.0, 0.0);
+    let first = Travel(-55.0, 0.0);
+    check("Bar", 0, &[first, Press, Release, Wheel, END], &[]);
+    check(
+        "Bar",
+        0,
+        &[last, Press, Release, SPACE],
+        &[Index(2), Index(2)],
+    );
+    check(
+        "Bar",
+        1,
+        &[first, Press, Travel(110.0, 0.0), Blur, Release],
+        &[Scalar(0.0), Scalar(1.0), Scalar(0.5)],
+    );
+    check("Bar", 1, &[Disable, last, Press, Release, ENTER], &[]);
+}
+
+#[kithara::test]
+fn routing_menu_follows_the_dial_when_its_parent_scrolls() {
+    check(
+        "Scroll",
+        0,
+        &[
+            Press,
+            Release,
+            Travel(92.0, 0.0),
+            Wheel,
+            Travel(-70.0, -79.0),
+            Press,
+            Release,
+        ],
+        &[Index(2)],
+    );
+}
+
+#[kithara::test]
+#[case::below((240, 320), -169.0)]
+#[case::small_window((80, 70), 40.0)]
+fn routing_menu_hit_follows_the_visible_list_after_resize(
+    #[case] size: (u32, u32),
+    #[case] up: f32,
+) {
+    check(
+        "Menu",
+        0,
+        &[
+            Press,
+            Release,
+            Act::Resize(size),
+            Travel(12.0, up),
+            Press,
+            Release,
+            UP,
+        ],
+        &[Index(2), Scalar(0.55)],
+    );
+}
+
+#[kithara::test]
+fn routing_off_keeps_the_amount_until_the_mode_changes() {
+    check(
+        "Step",
+        0,
+        &[RING, Wheel, Press, Release, END, BACK, Press, Release, UP],
+        &[Index(1), Scalar(0.55)],
+    );
+    check(
+        "Menu",
+        0,
+        &[Touch, WIDE, DOWN, SPACE, UP],
+        &[Index(1), Scalar(0.55)],
+    );
+    for control in ["Step", "Menu", "Bar"] {
+        check(control, 3, &[Touch, Press, Release, END, ENTER, Wheel], &[]);
+    }
+}

@@ -33,6 +33,7 @@ use kithara_ui::{
     skin::{ColorRole, parse_skin_over},
     source::MemResolver,
 };
+use num_traits::cast::AsPrimitive;
 
 use self::Act::{
     Blur, Commit, Disable, Hide, HoldEnter, Press, Release, Resize, Shift, Touch, Travel, Wheel,
@@ -51,7 +52,7 @@ pub(super) const DIAL: &str = "demo/dial";
 pub(super) const MASTER: &str = r#"TabLarge(id: "tab", side: Left, label: "MASTER", read: Model(id: "fixture.front1"), write: Command(id: "fixture.show1"))"#;
 const TAB: &str = "demo/tab";
 pub(super) const MODULES: [&str; 2] = ["page", "app-bar"];
-const DOWN: Act = Act::Key(Key::ArrowDown, Named::ArrowDown, Code::ArrowDown);
+pub(super) const DOWN: Act = Act::Key(Key::ArrowDown, Named::ArrowDown, Code::ArrowDown);
 const KEYS: &[Act] = &[
     UP, RIGHT, DOWN, LEFT, HOME, DOWN, UP, END, UP, ENTER, UP, SPACE,
 ];
@@ -60,7 +61,7 @@ pub(super) const UP: Act = Act::Key(Key::ArrowUp, Named::ArrowUp, Code::ArrowUp)
 pub(super) const LEFT: Act = Act::Key(Key::ArrowLeft, Named::ArrowLeft, Code::ArrowLeft);
 const RIGHT: Act = Act::Key(Key::ArrowRight, Named::ArrowRight, Code::ArrowRight);
 pub(super) const HOME: Act = Act::Key(Key::Home, Named::Home, Code::Home);
-const ESC: Act = Act::Key(Key::Escape, Named::Escape, Code::Escape);
+pub(super) const ESC: Act = Act::Key(Key::Escape, Named::Escape, Code::Escape);
 pub(super) const END: Act = Act::Key(Key::End, Named::End, Code::End);
 pub(super) const ENTER: Act = Act::Key(Key::Enter, Named::Enter, Code::Enter);
 pub(super) const SPACE: Act = Act::Key(Key::Space, Named::Space, Code::Space);
@@ -89,6 +90,7 @@ pub(super) enum Act {
     Unnamed,
     Hide,
     Touch,
+    Finger(PointerPhase, f32),
 }
 
 pub(super) const CLICK: [Act; 2] = [Press, Release];
@@ -99,7 +101,7 @@ pub(super) struct Desk {
     answer: Option<f64>,
     disabled: Cell<bool>,
     gone: Cell<bool>,
-    front: usize,
+    pub(super) front: usize,
     skin: &'static Skin,
     pub(super) published: Vec<UiEvent>,
 }
@@ -121,7 +123,8 @@ impl Desk {
         static SKIN: LazyLock<Skin> = LazyLock::new(|| {
             let origin = SourceUri("dial.kskin.ron".to_owned());
             let patch = r#"(schema: "kithara.skin", version: 1, id: "dial",
-            overrides: {"demo/dial": (bipolar_knob: (step: 0.25))})"#;
+            overrides: {"demo/dial": (bipolar_knob: (step: 0.25),
+                dual_ring_knob: (inner_disc_ratio: 0.9))})"#;
             let doc = parse_skin_over(builtin::skin_doc(), patch, &origin).unwrap();
             Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver()).unwrap()
         });
@@ -142,6 +145,7 @@ impl Reads for Desk {
             "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
             "fixture.disabled" => Some(ReadValue::Bool(self.disabled.get())),
             "fixture.locked" => Some(ReadValue::Bool(self.value > 0.65)),
+            "fixture.mode" => Some(ReadValue::Scalar(self.front.as_())),
             "fixture.front0" => Some(ReadValue::Bool(self.front == 0)),
             "fixture.front1" => Some(ReadValue::Bool(self.front == 1)),
             "fixture.front2" => (!self.gone.get()).then_some(ReadValue::Bool(self.front == 2)),
@@ -175,6 +179,7 @@ impl App for Desk {
                     self.value = self.answer.unwrap_or(*value);
                 }
                 ("fixture.reset", WriteValue::Trigger) => self.value = 0.975,
+                ("fixture.mode", WriteValue::Index(mode)) => self.front = *mode,
                 ("fixture.show0", WriteValue::Trigger) => self.front = 0,
                 ("fixture.show1", WriteValue::Trigger) => self.front = 1,
                 ("fixture.show2", WriteValue::Trigger) => self.front = 2,
@@ -201,6 +206,8 @@ fn endpoints() -> MapEndpoints {
     for name in ["reset", "show0", "show1", "show2"] {
         add(Command, &format!("fixture.{name}"), ValueKind::Trigger);
     }
+    add(Model, "fixture.mode", ValueKind::Scalar);
+    add(Command, "fixture.mode", ValueKind::Index);
     add(Model, "fixture.title", ValueKind::Text);
     add(Parameter, "ui.preset", ValueKind::Text);
     endpoints
@@ -304,6 +311,10 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
                 ui.input(Input::Pointer(input));
             }
         }
+        Act::Finger(phase, up) => {
+            at.y -= up;
+            ui.input(point(PointerId::finger(0), phase, *at));
+        }
         Touch => {
             ui.input(point(PointerId::finger(0), PointerPhase::Down, *at));
             ui.input(point(PointerId::finger(0), PointerPhase::Up, *at));
@@ -359,6 +370,10 @@ pub(super) fn immediate<R>(
             }
             Disable | Act::Enable => host.app().disabled.replace(matches!(act, Disable)),
             Hide => host.app().gone.replace(true),
+            Act::Finger(phase, up) => {
+                at.y -= up;
+                host.finger_at(0, phase, at)
+            }
             Touch => host.touch_at(at),
         };
     }

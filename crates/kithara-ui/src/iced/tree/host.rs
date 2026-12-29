@@ -21,8 +21,10 @@ use super::geometry::HostedLayout;
 use crate::{
     backends::rect_rectangle,
     consts,
+    draw::Rect,
     engine::{Engine, Target},
     expand::ExpandedNode,
+    hosts::picker::Menu,
     iced::{
         controls::{blur_artwork, snapped, sync_tree_scroll},
         immediate::{Pressed, clipped},
@@ -497,9 +499,14 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         if !open {
             return Some(child);
         }
-        Some(hosted_picker_overlay(child, move |event, cursor, shell| {
-            route_open_picker(layout_tree, &mut state.engine, layout, event, cursor, shell)
-        }))
+        Some(hosted_picker_overlay(
+            child,
+            move |event, (cursor, room), shell| {
+                let room = Rectangle::with_size(room) - translation;
+                let at = (layout, cursor - translation, room.into());
+                route_open_picker(layout_tree, &mut state.engine, at, event, shell)
+            },
+        ))
     }
 
     fn state(&self) -> widget::tree::State {
@@ -650,9 +657,8 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
 fn route_open_picker(
     layout_tree: &HostedLayout,
     engine: &mut Engine,
-    layout: Layout<'_>,
+    (layout, cursor, room): (Layout<'_>, Cursor, Rect),
     event: &Event,
-    cursor: Cursor,
     shell: &mut Shell<'_, Published>,
 ) -> bool {
     let Some(input @ Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
@@ -665,7 +671,7 @@ fn route_open_picker(
     if !before.iter().any(|(_, snapshot)| snapshot.open) {
         return false;
     }
-    let targets = layout_tree.targets_with_engine(layout, cursor, Some(engine));
+    let targets = layout_tree.targets_in(Some(room), layout, cursor, Some(engine));
     let Some(emission) = engine.handle(input, &targets, Instant::now()) else {
         return false;
     };
@@ -717,10 +723,8 @@ fn sync_pickers(
     layout_tree: &HostedLayout,
     engine: &Engine,
 ) {
-    for (path, _, _) in layout_tree.pickers() {
-        let Some(snapshot) = engine.picker_snapshot(path) else {
-            continue;
-        };
+    for Menu { path, .. } in layout_tree.menus() {
+        let snapshot = engine.picker_snapshot(path).unwrap_or_default();
         let mut sync = sync_picker(path, snapshot);
         child
             .as_widget_mut()
@@ -1977,9 +1981,12 @@ mod tests {
                 ControlSpec::Fader { .. } => {
                     components.push("fader");
                 }
-                ControlSpec::Knob { .. } | ControlSpec::BipolarKnob { .. } => {
+                ControlSpec::Knob { .. }
+                | ControlSpec::BipolarKnob { .. }
+                | ControlSpec::RouteBar { .. } => {
                     components.push("knob");
                 }
+                ControlSpec::DualRingKnob { .. } => components.push("route"),
                 ControlSpec::VuStereo { .. } => {
                     components.push("stereo-meter");
                 }
@@ -2018,6 +2025,7 @@ mod tests {
             | Descriptor::Fader { path, .. }
             | Descriptor::Crossfader { path }
             | Descriptor::Knob { path, .. }
+            | Descriptor::Route { path, .. }
             | Descriptor::StereoMeter { path }
             | Descriptor::VerticalVu { path }
             | Descriptor::Wave { path }

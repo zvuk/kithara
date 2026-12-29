@@ -9,14 +9,17 @@ use super::{
     engine::*,
 };
 use crate::{
+    atoms::route::Disc,
+    builtin,
     draw::{Pt, Rect},
-    engine::{KnobInput, ScrollConfig, SignedInput},
+    engine::{KnobInput, KnobOwner, OwnedInput, RouteInput, ScrollConfig, Travel},
     interact::{
         CursorShape, Hit, Hover, Input, InputMethod, Key, LeadPointer, MOUSE, Modifiers, Outcome,
         PointerButton, PointerId, PointerInput, PointerOwnership, PointerPhase, Scroll, ScrollAxis,
         TextInputLayout, mouse as mouse_input,
         recognizers::{DragEvent, WheelStep},
     },
+    module::DualRingSelector,
 };
 
 fn knob(path: &str, current: f32) -> Descriptor {
@@ -28,11 +31,14 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
         path.to_owned(),
         KnobInput {
             current,
-            drag_range,
-            step,
+            travel: Travel::Up {
+                range: drag_range,
+                fine: 0.25,
+            },
+            key_step: step,
+            wheel_step: step,
             owner_resets,
-            fine_drag: 0.25,
-            signed: None,
+            owned: None,
         },
         None,
     )
@@ -42,20 +48,26 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
 fn signed(owner: &str, position: f64) -> Descriptor {
     let input = KnobInput {
         current: KnobInput::RESET,
-        drag_range: 200.0,
-        step: 0.025,
-        fine_drag: 0.25,
+        travel: Travel::Up {
+            range: 200.0,
+            fine: 0.25,
+        },
+        key_step: 0.025,
+        wheel_step: 0.025,
         owner_resets: false,
-        signed: Some(SignedInput {
-            detent: 0.04,
+        owned: Some(OwnedInput {
+            detent: Some(0.04),
             presses: true,
-            position: 0.0,
+            value: 0.0,
         }),
     };
     Descriptor::knob(
         "studio/route".to_owned(),
         input.at(position).expect("a position on the dial"),
-        Some(owner.to_owned()),
+        Some(KnobOwner {
+            amount: owner.to_owned(),
+            mode: None,
+        }),
     )
 }
 
@@ -372,6 +384,45 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_hand() {
     assert!(!engine.captures_pointer());
     for phase in [PointerPhase::Move, PointerPhase::Cancel, PointerPhase::Up] {
         assert_eq!(route(&mut engine, phase, 0.0), None, "{phase:?}");
+    }
+}
+
+#[kithara::test]
+fn a_touch_on_off_cannot_select_a_mode_on_a_replacement_dial() {
+    let path = "studio/route";
+    let off = |amount: &str, mode: &str| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), true),
+                mode: Some(0),
+                modes: 3,
+                selector: DualRingSelector::Step,
+                touch_slop: 4.0,
+            },
+            Some(KnobOwner {
+                amount: amount.to_owned(),
+                mode: Some(mode.to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    for replacement in [off("b", "mode"), off("a", "other")] {
+        let mut engine = Engine::default();
+        engine.reconcile([off("a", "mode")]);
+        let _ = touch(&mut engine, Hand::Touch);
+        assert!(engine.captures_pointer());
+        engine.reconcile([replacement]);
+        assert!(touch(&mut engine, Hand::Lift).is_none());
+        assert!(!engine.captures_pointer());
     }
 }
 

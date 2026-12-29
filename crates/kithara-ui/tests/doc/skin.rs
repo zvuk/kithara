@@ -231,9 +231,55 @@ fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
     refuse("knob", line, field);
 }
 
+#[kithara::test]
+#[case::no_ring("dual_ring_knob", "ring_width: 0.0", "dual_ring_knob.ring_width")]
+#[case::negative_ring("dual_ring_knob", "ring_width: -3.0", "dual_ring_knob.ring_width")]
+#[case::no_disc(
+    "dual_ring_knob",
+    "inner_disc_ratio: 0.0",
+    "dual_ring_knob.inner_disc_ratio"
+)]
+#[case::disc_over_the_ring(
+    "dual_ring_knob",
+    "inner_disc_ratio: 1.0",
+    "dual_ring_knob.inner_disc_ratio"
+)]
+#[case::unknown_disc(
+    "dual_ring_knob",
+    "inner_disc_ratio: NaN",
+    "dual_ring_knob.inner_disc_ratio"
+)]
+#[case::no_travel("dual_ring_knob", "drag_range: 0.0", "dual_ring_knob.drag_range")]
+#[case::negative_touch("dual_ring_knob", "touch_slop: -1.0", "dual_ring_knob.touch_slop")]
+#[case::endless_touch("dual_ring_knob", "touch_slop: inf", "dual_ring_knob.touch_slop")]
+#[case::no_list(
+    "dual_ring_knob",
+    "menu_item_height: 0.0",
+    "dual_ring_knob.menu_item_height"
+)]
+#[case::flat_dial(
+    "dual_ring_knob",
+    "step_size: (w: Fixed(42.0), h: Fixed(0.0))",
+    "dual_ring_knob.step_size"
+)]
+#[case::flat_bar(
+    "route_bar",
+    "size: (w: Fixed(132.0), h: Fixed(0.0))",
+    "route_bar.size"
+)]
+#[case::no_step("route_bar", "step: 0.0", "route_bar.step")]
+#[case::negative_padding("route_bar", "mode_padding: -4.0", "route_bar.mode_padding")]
+fn a_control_of_a_mode_that_cannot_work_is_refused(
+    #[case] section: &str,
+    #[case] line: &str,
+    #[case] field: &str,
+) {
+    refuse(section, line, field);
+}
+
 /// A theme sets the font of every text, so the texts are not compared.
 #[kithara::test]
-fn every_shipped_skin_inherits_the_signed_dial() {
+fn every_shipped_skin_inherits_the_routing_controls() {
     let [dark, themes @ ..] = builtin::skins() else {
         panic!("the crate must ship a dark skin")
     };
@@ -247,6 +293,18 @@ fn every_shipped_skin_inherits_the_signed_dial() {
         dial.code_text = dark.bipolar_knob.code_text;
         dial.amount_text = dark.bipolar_knob.amount_text;
         assert_eq!(dial, dark.bipolar_knob, "{}", theme.id());
+
+        let mut ring = theme.dual_ring_knob;
+        ring.code_text = dark.dual_ring_knob.code_text;
+        ring.amount_text = dark.dual_ring_knob.amount_text;
+        ring.menu_text = dark.dual_ring_knob.menu_text;
+        ring.menu_title_text = dark.dual_ring_knob.menu_title_text;
+        assert_eq!(ring, dark.dual_ring_knob, "{}", theme.id());
+
+        let mut bar = theme.route_bar;
+        bar.value_text = dark.route_bar.value_text;
+        bar.mode_text = dark.route_bar.mode_text;
+        assert_eq!(bar, dark.route_bar, "{}", theme.id());
     }
 }
 

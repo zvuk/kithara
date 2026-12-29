@@ -2,7 +2,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::dial::{Dial, Face, Turn};
 use crate::{
-    draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
+    draw::{DrawListBuilder, Pt, Rect, Rgba},
     render::Skin,
     shaping::TextContext,
     skin::{BipolarKnobSkin, TextRoleSkin},
@@ -157,15 +157,11 @@ impl BipolarKnob {
             return;
         };
         let mut word = |word: &str, role: TextRoleSkin, color: Rgba, y: f32| {
-            let run = text.shape(word, role, None);
-            list.text(
-                &run,
-                word,
-                Transform::translate(Pt {
-                    x: center.x - run.width() / 2.0,
-                    y: y - run.height() / 2.0,
-                }),
+            super::dial::centred(
+                (list, text),
+                (word, role),
                 shown(if off { self.off } else { color }),
+                Pt { y, ..center },
             );
         };
         word(code, metrics.code_text, self.code, center.y);

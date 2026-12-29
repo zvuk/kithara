@@ -318,6 +318,7 @@ impl Census {
             site.status,
             site.query,
             site.scope,
+            site.mode,
             site.zoom,
         ]
         .into_iter()

@@ -163,11 +163,23 @@ pub(super) fn check_context_scope(
 
 /// A routing control shows and writes what it turns, so it cannot stand unbound.
 fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {
-    if !matches!(site.control, ControlNode::BipolarKnob { .. }) {
-        return Ok(());
-    }
-    for (field, binding) in [("read", site.read), ("write", site.write)] {
-        if binding.is_none() {
+    let modes = match site.control {
+        ControlNode::BipolarKnob { .. } => None,
+        ControlNode::DualRingKnob {
+            items, off_index, ..
+        }
+        | ControlNode::RouteBar {
+            items, off_index, ..
+        } => Some((items, off_index)),
+        _ => return Ok(()),
+    };
+    for (field, binding, needed) in [
+        ("read", site.read, true),
+        ("write", site.write, true),
+        ("mode", site.mode, modes.is_some()),
+        ("write_mode", site.writes.mode, modes.is_some()),
+    ] {
+        if needed && binding.is_none() {
             return Err(UiDocError::MissingBinding {
                 field,
                 origin: origin.clone(),
@@ -175,7 +187,25 @@ fn check_routing_bindings(site: ControlSite<'_>, origin: &SourceUri) -> Result<(
             });
         }
     }
-    Ok(())
+    let Some((items, off)) = modes else {
+        return Ok(());
+    };
+    let (field, detail) = if items.is_empty() {
+        ("items", "names no mode".to_owned())
+    } else if let Some(off) = off.filter(|off| *off >= items.len()) {
+        (
+            "off_index",
+            format!("{off} is outside the {} modes", items.len()),
+        )
+    } else {
+        return Ok(());
+    };
+    Err(UiDocError::InvalidModes {
+        field,
+        detail,
+        origin: origin.clone(),
+        path: site.path.to_owned(),
+    })
 }
 
 fn check_knob_label(site: ControlSite<'_>, origin: &SourceUri) -> Result<(), UiDocError> {

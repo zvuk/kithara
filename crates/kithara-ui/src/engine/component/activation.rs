@@ -30,6 +30,13 @@ impl ActivationComponent {
         }
     }
 
+    fn command(&self) -> EngineEvent {
+        match self.press {
+            Press::Select { index, .. } => EngineEvent::Index(index),
+            Press::Activate(_) | Press::Texts(_) => EngineEvent::Activate,
+        }
+    }
+
     fn press(
         &mut self,
         button: Option<PointerButton>,
@@ -42,13 +49,13 @@ impl ActivationComponent {
         };
         let declared = match &self.press {
             Press::Activate(presses) => *presses,
-            Press::Texts(_) => Presses::default(),
+            Press::Select { .. } | Press::Texts(_) => Presses::default(),
         };
         match button {
             Some(PointerButton::Primary) | None => {
                 self.double = self.clicks.register(at, now) && declared.double;
                 match &self.press {
-                    Press::Activate(_) => Outcome::set(EngineEvent::Activate),
+                    Press::Activate(_) | Press::Select { .. } => Outcome::set(self.command()),
                     Press::Texts(texts) => index
                         .and_then(|index| texts.get(index))
                         .and_then(Option::as_ref)
@@ -95,8 +102,19 @@ impl Component for ActivationComponent {
         self.hover.cursor(false, hit)
     }
 
+    fn event_path(&self) -> &str {
+        match &self.press {
+            Press::Select { owner, .. } => owner,
+            Press::Activate(_) | Press::Texts(_) => &self.path,
+        }
+    }
+
     fn focusable(&self) -> bool {
-        matches!(&self.press, Press::Activate(presses) if presses.keys)
+        match &self.press {
+            Press::Activate(presses) => presses.keys,
+            Press::Select { .. } => true,
+            Press::Texts(_) => false,
+        }
     }
 
     fn handle(
@@ -137,7 +155,7 @@ impl Component for ActivationComponent {
             return (Outcome::captured(), None);
         }
         self.clicks = DoubleClick::default();
-        (Outcome::set(EngineEvent::Activate), None)
+        (Outcome::set(self.command()), None)
     }
 
     fn kind(&self) -> Kind {

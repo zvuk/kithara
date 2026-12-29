@@ -12,7 +12,7 @@ use masonry::{
 use tracing::{Span, trace_span};
 
 use super::{custom::HostAction, leaf::replay_and_append, picker::HostedEngine};
-use crate::{hosts::picker::PickerMenu, render::Skin, shaping::TextContext};
+use crate::{render::Skin, shaping::TextContext};
 
 /// The open scope menu, drawn above the tree that raised it.
 ///
@@ -24,7 +24,6 @@ use crate::{hosts::picker::PickerMenu, render::Skin, shaping::TextContext};
 /// It takes no pointer events. The root handles an open menu before the
 /// tree sees the press. A recognizer here would duplicate ownership.
 pub(crate) struct PickerLayer {
-    menu: PickerMenu,
     engine: Rc<HostedEngine>,
     /// Encoding buffer the paint pass refills instead of allocating a new one
     /// per frame; `Scene::reset` keeps the capacity already grown into.
@@ -36,7 +35,6 @@ impl PickerLayer {
     pub(crate) fn new(engine: Rc<HostedEngine>, skin: &Skin) -> Self {
         Self {
             engine,
-            menu: PickerMenu::new(skin),
             scratch: Scene::new(),
             text: TextContext::from(skin.text_resources.as_ref()),
         }
@@ -80,7 +78,9 @@ impl Widget for PickerLayer {
         _props: &mut PropertiesMut<'_>,
         constraints: &BoxConstraints,
     ) -> Size {
-        constraints.max()
+        let room = constraints.max();
+        self.engine.set_menu_room(room.to_rect());
+        room
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -99,11 +99,11 @@ impl Widget for PickerLayer {
         let Some(open) = self.engine.open_picker() else {
             return;
         };
-        let layer = self.menu.layer(
+        let layer = open.look.layer(
             &mut self.text,
-            open.anchor,
+            open.bounds,
             open.items.iter().map(String::as_str),
-            open.highlighted,
+            (open.highlighted, open.selected),
         );
         replay_and_append(
             &mut self.scratch,

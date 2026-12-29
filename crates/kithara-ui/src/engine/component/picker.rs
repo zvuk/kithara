@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct PickerSnapshot {
     pub(crate) highlighted: Option<usize>,
     pub(crate) open: bool,
@@ -95,6 +95,13 @@ impl PickerComponent {
         if self.highlighted.is_none() {
             self.highlighted = self.selected.or_else(|| (self.item_count > 0).then_some(0));
         }
+    }
+
+    /// Open at the live selection after a previous visit to another row.
+    pub(super) fn open_selected(&mut self) {
+        self.blur();
+        self.highlighted = self.selected;
+        self.open();
     }
 
     fn pointer_down(&mut self, hit: &Hit, index: Option<usize>) -> Outcome<EngineEvent> {
