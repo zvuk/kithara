@@ -116,8 +116,8 @@ struct PlayerView: View {
 
     private var playlist: some View {
         VStack(spacing: 16) {
-            if !model.availablePlaylists.isEmpty {
-                Picker("Playlist", selection: Binding(
+            if let selected = model.availablePlaylists.first(where: { $0.id == model.selectedPlaylistId }) {
+                Picker(selection: Binding(
                     get: { model.selectedPlaylistId },
                     set: { id in
                         guard id != model.selectedPlaylistId else { return }
@@ -132,12 +132,15 @@ struct PlayerView: View {
                     ForEach(model.availablePlaylists) { catalog in
                         Text(catalog.title).tag(catalog.id).accessibilityIdentifier("playlistOption_\(catalog.id)")
                     }
+                } label: {
+                    EmptyView()
                 }
                 .pickerStyle(.menu)
-                .labelsHidden()
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .accessibilityIdentifier("playlistSelector")
+                .accessibilityLabel("Playlist")
+                .accessibilityValue(Text(verbatim: selected.title))
                 .padding(.top, 16)
             }
             HStack(spacing: 8) {
