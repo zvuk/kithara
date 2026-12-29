@@ -97,9 +97,16 @@ fn unknown_parent_requires_bound_termination_evidence() {
             .is_err()
     );
     assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
+    ledger.bind_cancellation_parent(&reference, 99).unwrap();
+    let reopened = Ledger::new(directory.path()).unwrap();
+    assert_eq!(
+        reopened.entry_for_ref(&reference).unwrap().pipeline_id,
+        Some(99)
+    );
+    assert!(reopened.bind_cancellation_parent(&reference, 100).is_err());
     assert!(
         ledger
-            .record_cancellation(&reference, &StopReport::BoundTerminal(99), None)
+            .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
             .unwrap()
     );
     assert_eq!(

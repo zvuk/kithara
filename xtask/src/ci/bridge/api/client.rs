@@ -436,10 +436,14 @@ impl Gitlab {
         Ok(())
     }
 
-    pub(in crate::ci::bridge) fn cancel_placement(
+    pub(in crate::ci::bridge) fn cancel_placement<F>(
         &self,
         entry: &LedgerEntry,
-    ) -> Result<StopReport> {
+        bind: F,
+    ) -> Result<StopReport>
+    where
+        F: FnOnce(u64) -> Result<()>,
+    {
         let run = entry.execution.as_ref().context("missing execution")?;
         if !run.gitlab_requested {
             return Ok(StopReport::Terminal(vec![]));
@@ -465,7 +469,7 @@ impl Gitlab {
             "wrong placement parent response"
         );
         let mut pipelines = vec![parent_receipt];
-        for bridge in bridges {
+        for bridge in &bridges {
             ensure!(
                 bridge["name"] == dispatcher(placement.scope().kind()),
                 "wrong placement dispatcher"
@@ -481,8 +485,9 @@ impl Gitlab {
                 pipelines.push(child);
             }
         }
+        bind(parent)?;
         let mut requested = false;
-        for pipeline in pipelines {
+        for pipeline in &pipelines {
             let state = pipeline["status"]
                 .as_str()
                 .context("missing pipeline status")?;
@@ -492,11 +497,28 @@ impl Gitlab {
                 requested = true;
             }
         }
-        Ok(if requested {
-            StopReport::Requested
-        } else {
-            StopReport::BoundTerminal(parent)
-        })
+        if requested {
+            return Ok(StopReport::Requested);
+        }
+        ensure!(
+            termination_graph(&pipelines[0], &bridges),
+            "incomplete terminal placement graph"
+        );
+        ensure!(
+            self.pipeline_bridges(parent)? == bridges,
+            "placement graph changed while confirming stop"
+        );
+        for pipeline in &pipelines {
+            let id = pipeline["id"].as_u64().context("missing pipeline ID")?;
+            let current = self.pipeline(id)?;
+            ensure!(
+                ["id", "status", "sha", "ref", "source", "project_id"]
+                    .iter()
+                    .all(|field| current[*field] == pipeline[*field]),
+                "placement termination changed"
+            );
+        }
+        Ok(StopReport::Terminal(vec![parent]))
     }
 
     /// Pipeline variables GitLab stored for `pipeline_id`.
@@ -1237,6 +1259,15 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
+fn termination_graph(parent: &Value, bridges: &[Value]) -> bool {
+    let status = parent["status"].as_str().unwrap_or_default();
+    pipeline_finished(status)
+        && status != "manual"
+        && (status != "success"
+            || matches!(bridges,
+        [bridge] if bridge["downstream_pipeline"]["id"].as_u64().is_some_and(|id| id > 0)))
+}
+
 fn placement_parent(recorded: Option<u64>, candidates: &[u64]) -> Result<u64> {
     let id = match (recorded, candidates) {
         (Some(id), _) => id,
@@ -1351,6 +1382,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn terminal_success_requires_a_child_and_early_cancellation_does_not() {
+        let success = json!({"status":"success"});
+        assert!(!termination_graph(&success, &[]));
+        assert!(!termination_graph(
+            &success,
+            &[json!({"downstream_pipeline":null})]
+        ));
+        assert!(termination_graph(
+            &success,
+            &[json!({"downstream_pipeline":{"id":12}})]
+        ));
+        assert!(termination_graph(&json!({"status":"canceled"}), &[]));
+        assert!(termination_graph(&json!({"status":"failed"}), &[]));
+        assert!(!termination_graph(&json!({"status":"running"}), &[]));
+    }
 
     #[test]
     fn placement_cancellation_selects_only_the_recorded_or_unique_parent() {

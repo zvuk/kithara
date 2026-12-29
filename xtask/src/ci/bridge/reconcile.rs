@@ -240,7 +240,9 @@ impl PullBridge for Bridge {
             let ledger = Ledger::new(&self.config.state_dir)?;
             let entry = ledger.entry_for_ref(reference)?;
             let run = entry.execution.as_ref().context("missing execution")?;
-            let report = self.gitlab.cancel_placement(&entry)?;
+            let report = self
+                .gitlab
+                .cancel_placement(&entry, |id| ledger.bind_cancellation_parent(reference, id))?;
             let hosted = self.github.stop_placement(run);
             let observed = hosted.as_ref().copied().unwrap_or(run.github_cancellation);
             let stopped = ledger.record_cancellation(reference, &report, observed)?;
@@ -589,25 +591,24 @@ fn verify_open_pulls_with<B: PullBridge>(
     ledger: &Ledger,
     base_sha: &str,
 ) -> Result<()> {
-    let suspend = || match ledger.placements() {
-        Ok(placements) => {
-            for placement in placements {
-                let retired = ledger
-                    .owns_default_context(&placement.plan.request.identity.head, base_sha)
-                    .and_then(|owned| bridge.retire_placement(&placement, owned));
-                if let Err(failure) = retired {
-                    warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
-                }
+    let placements = ledger.placements(base_sha)?;
+    let suspend = || {
+        for (placement, owned) in &placements {
+            if let Err(failure) = bridge.retire_placement(placement, *owned) {
+                warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
             }
         }
-        Err(failure) => warn!(%failure, "cannot read current placement identities"),
     };
     let pulls = bridge.open_pull_requests().inspect_err(|_| suspend())?;
-    for placement in ledger.placements()? {
+    let open_heads = pulls
+        .iter()
+        .map(|pull| pull.head_sha.as_str())
+        .collect::<BTreeSet<_>>();
+    for (placement, owned) in &placements {
         let head = &placement.plan.request.identity.head;
-        if !pulls.iter().any(|pull| &pull.head_sha == head)
-            && ledger.owns_default_context(head, base_sha)?
-            && let Err(error) = bridge.retire_placement(&placement, true)
+        if !open_heads.contains(head.as_str())
+            && *owned
+            && let Err(error) = bridge.retire_placement(placement, true)
         {
             warn!(%head, %error, "closed default-owned placement could not be retired");
         }
@@ -689,8 +690,9 @@ fn judge_pull<B: PullBridge>(
     let pull = input.pull;
     if ledger.owns_default_context(&pull.head_sha, input.base_sha)? {
         if let Some(placement) = ledger
-            .placements()?
+            .placements(input.base_sha)?
             .into_iter()
+            .map(|(placement, _)| placement)
             .find(|placement| placement.plan.request.identity.head == pull.head_sha)
             && let Err(error) = bridge.retire_placement(&placement, true)
         {
@@ -727,8 +729,9 @@ fn judge_pull<B: PullBridge>(
         let (_, source) = bridge.observe_source(pull);
         let reason = untrusted_reason(pull, input.trusted);
         let placement = ledger
-            .placements()?
+            .placements(input.base_sha)?
             .into_iter()
+            .map(|(placement, _)| placement)
             .find(|placement| placement.plan.request.identity.head == pull.head_sha);
         let reported = if placement.is_some() {
             bridge.report_review_size(pull, input.base_sha)

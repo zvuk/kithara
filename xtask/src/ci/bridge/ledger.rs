@@ -247,18 +247,26 @@ impl Ledger {
         })
     }
 
-    pub(super) fn placements(&self) -> Result<Vec<Placement>> {
+    pub(super) fn placements(&self, current: &str) -> Result<Vec<(Placement, bool)>> {
         self.with_locked_data(|data| {
-            Ok(data
-                .verifications
-                .values()
-                .filter_map(|entry| entry.execution.as_ref())
-                .filter(|run| {
-                    let identity = &run.placement.plan.request.identity;
-                    latest_verification(data, &identity.head)
-                        .is_some_and(|(base, _)| base == identity.base)
+            let mut latest = BTreeMap::new();
+            for (key, entry) in &data.verifications {
+                if let Some((head, base)) = key.split_once(':') {
+                    let prior = latest.entry(head).or_insert((base, entry));
+                    if (entry.updated_at, base) > (prior.1.updated_at, prior.0) {
+                        *prior = (base, entry);
+                    }
+                }
+            }
+            Ok(latest
+                .into_iter()
+                .filter_map(|(head, (_, entry))| {
+                    let run = entry.execution.as_ref()?;
+                    let owned = head == current
+                        || data.default_contexts.contains(head)
+                        || data.default_branch.contains_key(head);
+                    Some((run.placement.clone(), owned))
                 })
-                .map(|run| run.placement.clone())
                 .collect())
         })
     }
@@ -418,6 +426,26 @@ impl Ledger {
         self.with_locked_data(|data| Ok(data.placement_for_ref(reference)?.clone()))
     }
 
+    pub(super) fn bind_cancellation_parent(&self, reference: &str, id: u64) -> Result<()> {
+        self.with_locked_data(|data| {
+            let entry = data.placement_for_ref(reference)?;
+            ensure!(
+                id > 0
+                    && entry.pipeline_id.is_none_or(|bound| bound == id)
+                    && entry
+                        .execution
+                        .as_ref()
+                        .is_some_and(|run| run.gitlab_requested),
+                "wrong bound parent"
+            );
+            if entry.pipeline_id.is_none() {
+                entry.pipeline_id = Some(id);
+                self.write(data)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn record_cancellation(
         &self,
         reference: &str,
@@ -426,15 +454,6 @@ impl Ledger {
     ) -> Result<bool> {
         self.with_locked_data(|data| {
             let entry = data.placement_for_ref(reference)?;
-            let recovered =
-                matches!(report, StopReport::BoundTerminal(_)) && entry.pipeline_id.is_none();
-            if let StopReport::BoundTerminal(id) = report {
-                ensure!(
-                    *id > 0 && entry.pipeline_id.is_none_or(|bound| bound == *id),
-                    "wrong bound parent"
-                );
-                entry.pipeline_id = Some(*id);
-            }
             let run = entry.execution.as_mut().context("missing placement")?;
             let state = match report {
                 StopReport::Requested => Cancellation::Requested,
@@ -448,7 +467,6 @@ impl Ledger {
                     );
                     Cancellation::Observed
                 }
-                StopReport::BoundTerminal(_) => Cancellation::Observed,
             };
             let stopped = state == Cancellation::Observed
                 && (!run.github_requested || github == Some(Cancellation::Observed));
@@ -461,7 +479,7 @@ impl Ledger {
             if settle {
                 entry.state = VerificationState::Cancelled;
             }
-            if recovered || changed || settle || run.github_cancellation != github {
+            if changed || settle || run.github_cancellation != github {
                 run.github_cancellation = github;
                 self.write(data)?;
             }

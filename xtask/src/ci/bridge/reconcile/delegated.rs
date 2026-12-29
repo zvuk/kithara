@@ -80,8 +80,9 @@ impl Bridge {
             return Ok(());
         }
         let previous = ledger
-            .placements()?
+            .placements(&current)?
             .into_iter()
+            .map(|(placement, _)| placement)
             .find(|current| current.plan.request.identity.head == identity.head);
         self.retire_placement(
             previous.as_ref().unwrap_or(&placement),
