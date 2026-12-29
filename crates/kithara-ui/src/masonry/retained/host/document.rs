@@ -6,7 +6,7 @@ use std::{
 
 use masonry::core::{NewWidget, Widget, WidgetId};
 
-use super::{
+use super::super::{
     CustomWidget, MasonryNode,
     built::{BlockState, ColorTarget, LayerParts},
     controls::Painted,

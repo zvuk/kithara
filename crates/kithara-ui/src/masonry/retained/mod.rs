@@ -6,7 +6,6 @@ mod host;
 pub(super) mod leaf;
 pub(super) mod menu;
 pub(super) mod node;
-mod paths;
 pub(super) mod picker;
 pub(super) mod popover;
 #[cfg(all(test, feature = "capture"))]
@@ -14,7 +13,7 @@ mod tests;
 
 pub use built::MasonryNode;
 pub(crate) use controls::{MasonryControl, Painted};
-pub use host::{MasonryHost, MasonryState};
+pub use host::document::{MasonryHost, MasonryState};
 
 pub use super::root::{MasonryRoot, MasonryRootError};
 pub(crate) use super::widgets::mount;
