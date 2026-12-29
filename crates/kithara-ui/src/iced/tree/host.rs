@@ -5739,17 +5739,17 @@ mod tests {
     }
 
     mod two_axis {
-        use iced::widget::{button, row};
+        use iced::widget::{Row, button, row};
 
         use super::*;
         use crate::{
             iced::{
                 immediate::{Custom, Modal, Viewport},
                 testing::{pair_kinds, pair_write, snap, touch},
-                tree::drag::drag_root,
+                tree::{drag::drag_root, measure::width_switch},
             },
             interact::PointerPhase::{Down, Move, Up},
-            render::{UiEvent, WriteValue, custom::CustomKinds},
+            render::{UiEvent, custom::CustomKinds},
         };
 
         fn pad(kinds: &CustomKinds) -> Element<'_, Published> {
@@ -5759,32 +5759,65 @@ mod tests {
                 .into()
         }
 
+        #[derive(Clone, Copy, Debug)]
+        enum Mount {
+            Modal,
+            Offset(u32),
+            Adaptive,
+        }
+
         #[kithara::test]
-        #[case::moved(1, "cancel")]
-        #[case::unchanged(2, "commit")]
-        fn a_modal_checks_the_measured_page_before_release(#[case] page: u64, #[case] end: &str) {
+        #[case::modal_moved(Mount::Modal, 1, "cancel")]
+        #[case::modal_unchanged(Mount::Modal, 2, "commit")]
+        #[case::offset_moved(Mount::Offset(100), 1, "cancel")]
+        #[case::offset_unchanged(Mount::Offset(100), 2, "commit")]
+        #[case::parent_moved(Mount::Offset(80), 2, "cancel")]
+        #[case::hidden(Mount::Adaptive, 2, "cancel")]
+        fn measured_page_release(#[case] mount: Mount, #[case] page: u64, #[case] end: &str) {
             let kinds = pair_kinds();
             let skin = builtin::skin();
-            let view = |selected| {
+            let adaptive = matches!(mount, Mount::Adaptive);
+            let view = |selected, mount| {
                 let mut pages = snap(vec![1, 2]);
                 pages.selected = Some(selected);
-                let row = row![Space::new().width(100), pad(&kinds)];
+                let mut cells = [Space::new().width(100).into(), pad(&kinds)];
+                if adaptive {
+                    cells.reverse();
+                }
+                let row = Row::with_children(cells);
                 let edge = Length::Fixed(100.0);
                 let scroll =
                     Viewport::new(row.into(), edge, edge, skin).bind("pages", Some(&pages));
+                let content = match mount {
+                    Mount::Offset(x) => {
+                        let root = drag_root(scroll.into(), skin);
+                        return row![Space::new().width(x), root].into();
+                    }
+                    Mount::Modal => scroll.into(),
+                    Mount::Adaptive => {
+                        let branches = [Space::new().into(), scroll.into()];
+                        width_switch(branches, 150.0, Length::Shrink)
+                    }
+                };
                 let close = Published::window(WindowCommand::Close);
-                drag_root(Modal::new(scroll.into(), true, close, skin).into(), skin)
+                drag_root(Modal::new(content, true, close, skin).into(), skin)
             };
             let renderer = headless_renderer();
-            let size = Size::new(240.0, 240.0);
-            let at = Point::new(120.0, 120.0);
-            let mut root = view(2);
+            let mut size = Size::new(240.0, 240.0);
+            let (initial, at) = match mount {
+                Mount::Offset(_) => (Mount::Offset(100), Point::new(150.0, 50.0)),
+                _ => (mount, Point::new(120.0, 120.0)),
+            };
+            let mut root = view(if adaptive { 1 } else { 2 }, initial);
             let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
             let down = touch(1, Down, at);
             let start = dispatch(&mut root, &mut tree, &node, &renderer, size, &down, at);
             assert_eq!(start.0, [pair_write("preview", 0.5, 0.5)]);
-            root = view(page);
+            root = view(page, mount);
             tree.diff(root.as_widget());
+            if adaptive {
+                size.width = 160.0;
+            }
             let limits = Limits::new(Size::ZERO, size);
             node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
             let up = touch(1, Up, at);
@@ -5800,10 +5833,7 @@ mod tests {
             let kinds = pair_kinds();
             let skin = builtin::skin();
             let view = |open| {
-                let close = Published::Host(UiEvent::Write {
-                    key: "close".into(),
-                    value: WriteValue::Trigger,
-                });
+                let close = Published::window(WindowCommand::Close);
                 let veil = Modal::new(pad(&kinds), open, close, skin);
                 drag_root(row![pad(&kinds), veil].into(), skin)
             };

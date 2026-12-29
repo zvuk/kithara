@@ -478,6 +478,8 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let retired = &mut tree.state.downcast_mut::<State>().retired;
+        operation.custom(None, layout.bounds(), retired);
         operation.container(None, layout.bounds());
         operation.traverse(&mut |operation| {
             for (child, state, layout) in self.shown_mut(tree, layout) {
@@ -803,6 +805,8 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let retired = &mut tree.state.downcast_mut::<Drawn>().retired;
+        operation.custom(None, layout.bounds(), retired);
         let drawn = self.drawn(tree);
         let Some(bounds) = layout.children().nth(drawn) else {
             return;
@@ -876,6 +880,20 @@ impl<'a> From<Measured<'a>> for Element<'a, Published> {
     fn from(measured: Measured<'a>) -> Self {
         Self::new(measured)
     }
+}
+
+#[cfg(test)]
+pub(super) fn width_switch(
+    branches: [Element<'_, Published>; 2],
+    threshold: f32,
+    edge: Length,
+) -> Element<'_, Published> {
+    let plan = Plan {
+        axis: MeasureAxis::Width,
+        size: crate::size::SizeSpec::FILL,
+        steps: vec![threshold],
+    };
+    Measured::new(branches.into(), plan, Size::new(edge, edge)).into()
 }
 
 #[cfg(test)]

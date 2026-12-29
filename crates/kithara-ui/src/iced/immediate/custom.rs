@@ -521,6 +521,8 @@ impl Operation for Release {
             if state.press_bounds != bounds {
                 state.cancel(&mut self.0);
             }
+        } else if let Some(retired) = state.downcast_mut::<Retired>() {
+            self.0.append(retired);
         }
     }
 

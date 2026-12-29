@@ -93,10 +93,8 @@ fn both_arcs_keep_the_angle_at_the_pole_and_clamp_without_wrap() {
             (PointerPhase::Move, 80.0, -10.0, [1.0, 1.0]),
             (PointerPhase::Move, -10.0, -10.0, [0.0, 0.0]),
         ] {
-            assert_eq!(
-                point(&mut control, phase, 70.0 + dx, y + dy * sign).value(),
-                Some(PairAction::Preview(7, pair))
-            );
+            let out = point(&mut control, phase, 70.0 + dx, y + dy * sign);
+            assert_eq!(out.value(), Some(PairAction::Preview(7, pair)));
             let handle = control.handle(BOX).expect("handle");
             assert!((5.0..=125.0).contains(&handle.x));
             assert!((4.999..=85.001).contains(&handle.y));
@@ -108,16 +106,15 @@ fn both_arcs_keep_the_angle_at_the_pole_and_clamp_without_wrap() {
 fn invalid_surfaces_cannot_claim_input() {
     const POLE: Pt = Pt { x: 70.0, y: 70.0 };
 
+    let size = Size2::new(BOX.w, BOX.h);
+    let handle = Size2::new(10.0, 10.0);
     for margin in [-1.0, f32::NAN, f32::INFINITY, 45.0] {
-        assert!(
-            Surface::rectangle(
-                Size2::new(140.0, 100.0),
-                [margin; 4],
-                Size2::new(10.0, 10.0)
-            )
-            .is_none()
-        );
+        assert!(Surface::rectangle(size, [margin; 4], handle).is_none());
     }
+    let invalid = Pt {
+        x: f32::NAN,
+        ..POLE
+    };
     for (pole, inner, outer, center) in [
         (POLE, -1.0, 60.0, None),
         (POLE, 20.0, 20.0, None),
@@ -125,31 +122,18 @@ fn invalid_surfaces_cannot_claim_input() {
         (POLE, 20.0, 60.0, Some(20.0)),
         (POLE, 20.0, f32::NAN, None),
         (Pt { x: 70.0, y: 69.0 }, 20.0, 60.0, None),
-        (
-            Pt {
-                x: f32::NAN,
-                y: 70.0,
-            },
-            20.0,
-            60.0,
-            None,
-        ),
+        (invalid, 20.0, 60.0, None),
     ] {
-        assert!(
-            surface(None)
-                .semicircle(Half::Upper, pole, inner, outer, center)
-                .is_none()
-        );
+        let arc = surface(None).semicircle(Half::Upper, pole, inner, outer, center);
+        assert!(arc.is_none());
     }
 }
 
 #[kithara::test]
 fn center_activates_only_on_press() {
     let mut control = pad(surface(Some(Half::Upper)));
-    assert_eq!(
-        point(&mut control, PointerPhase::Down, 70.0, 70.0).value(),
-        Some(PairAction::Activate(7))
-    );
+    let out = point(&mut control, PointerPhase::Down, 70.0, 70.0);
+    assert_eq!(out.value(), Some(PairAction::Activate(7)));
     for phase in [PointerPhase::Move, PointerPhase::Up] {
         let out = point(&mut control, phase, 70.0, 10.0);
         assert!(out.is_captured() && !out.has_value());
@@ -160,15 +144,11 @@ fn center_activates_only_on_press() {
 fn cancellation_retires_the_owner_and_restores_the_last_commit() {
     let mut control = pad(surface(None));
     point(&mut control, PointerPhase::Down, 10.0, 10.0);
-    assert_eq!(
-        point(&mut control, PointerPhase::Up, 130.0, 90.0).value(),
-        Some(PairAction::Commit(7, [1.0, 1.0]))
-    );
+    let out = point(&mut control, PointerPhase::Up, 130.0, 90.0);
+    assert_eq!(out.value(), Some(PairAction::Commit(7, [1.0, 1.0])));
     point(&mut control, PointerPhase::Down, 10.0, 10.0);
-    assert_eq!(
-        point(&mut control, PointerPhase::Cancel, 0.0, 0.0).value(),
-        Some(PairAction::Cancel(7, [1.0, 1.0]))
-    );
+    let out = point(&mut control, PointerPhase::Cancel, 0.0, 0.0);
+    assert_eq!(out.value(), Some(PairAction::Cancel(7, [1.0, 1.0])));
     assert_eq!(control.values(), [1.0, 1.0]);
     for phase in [PointerPhase::Cancel, PointerPhase::Move, PointerPhase::Up] {
         assert_eq!(point(&mut control, phase, 90.0, 10.0), Outcome::IGNORED);
@@ -193,16 +173,10 @@ fn keyboard_steps_match_absolute_edits_and_expose_each_axis() {
             let out = keys.input(input, Hit::new(None, BOX));
             assert_eq!(out.value(), Some(PairAction::Commit(7, pair)));
             assert_eq!(keys.axis(axis), (name, 0.75, true));
-            let reading = keys
-                .axes()
-                .expect("axes")
-                .into_iter()
-                .find(|a| a.focused)
-                .expect("focus");
-            assert_eq!(
-                (reading.name, reading.value, reading.step),
-                (name, 0.75, 0.25)
-            );
+            let axes = keys.axes().expect("axes");
+            let reading = axes.into_iter().find(|a| a.focused).expect("focus");
+            let actual = (reading.name, reading.value, reading.step);
+            assert_eq!(actual, (name, 0.75, 0.25));
             let handle = keys.handle(BOX).expect("handle");
             for phase in [PointerPhase::Down, PointerPhase::Up] {
                 let action = point(&mut pointer, phase, handle.x + 5.0, handle.y + 5.0).value();
@@ -243,15 +217,10 @@ fn skins_preserve_the_external_pair_trace() {
             &drawing.commands()[2],
             DrawCmd::Fill { paint: Paint::Solid(ink), .. } if Some(*ink) == skin.color("ink")
         ));
-        assert_eq!(
-            control.handle(BOX),
-            Some(Rect {
-                x: 65.0,
-                y: if count == 0 { 25.0 } else { 5.0 },
-                w: 10.0,
-                h: 10.0
-            })
-        );
+        let handle = control.handle(BOX).expect("handle");
+        let y = if count == 0 { 25.0 } else { 5.0 };
+        let actual = (handle.x, handle.y, handle.w, handle.h);
+        assert_eq!(actual, (65.0, y, 10.0, 10.0));
         let cancelled = Some(Cancel(7, [0.5, 1.0]));
         for (phase, x, y, expected) in [
             (Down, 70.0, 70.0, Some(Activate(7))),

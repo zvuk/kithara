@@ -25,7 +25,7 @@ use crate::{
         immediate::{Custom, Viewport, press_kinds, viewport_window},
         placed::placed,
         testing::{Readings, headless_renderer, key, pair_kinds, pair_write, snap, touch},
-        tree::measure::{Flex, Measured},
+        tree::measure::{Flex, width_switch},
     },
     interact::{
         PointerPhase::{self, Cancel, Down, Move, Up},
@@ -33,11 +33,10 @@ use crate::{
     },
     module::MeasureAxis,
     render::{
-        Published, ScrollPhase, ScrollPosition, ScrollSnap, UiEvent, WindowCommand, WriteValue,
+        Published, ScrollPhase, ScrollPosition, ScrollSnap, UiEvent, WindowCommand,
         custom::{AxisValue, CustomKinds, Half, Repaint, Size2, Surface, TwoAxis},
-        document::{Band, GroupMount, Measured as Plan},
+        document::{Band, GroupMount},
     },
-    size::SizeSpec,
 };
 
 fn pad<'a>(kinds: &'a CustomKinds, path: &'a str) -> Element<'a, Published> {
@@ -66,11 +65,9 @@ impl<'a> Rig<'a> {
     }
 
     fn layout(&mut self, width: f32) {
-        self.node = self.element.as_widget_mut().layout(
-            &mut self.tree,
-            &self.renderer,
-            &Limits::new(Size::ZERO, Size::new(width, 100.0)),
-        );
+        let limits = Limits::new(Size::ZERO, Size::new(width, 100.0));
+        let widget = self.element.as_widget_mut();
+        self.node = widget.layout(&mut self.tree, &self.renderer, &limits);
     }
 
     fn replace(&mut self, element: Element<'a, Published>) {
@@ -179,16 +176,7 @@ fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Elemen
             .width(100)
             .height(100)
             .into(),
-        Mount::Adaptive => Measured::new(
-            vec![pad(kinds, "pair"), pair],
-            Plan {
-                axis: MeasureAxis::Width,
-                size: SizeSpec::FILL,
-                steps: vec![0.0],
-            },
-            Size::new(Length::Fixed(100.0), Length::Fixed(100.0)),
-        )
-        .into(),
+        Mount::Adaptive => width_switch([pad(kinds, "pair"), pair], 0.0, Length::Fixed(100.0)),
     };
     let child = row![pair, Space::new().width(100).height(100)];
     let viewport = viewport(child.into(), "pages", pages);
@@ -213,16 +201,8 @@ fn page(tree: &Tree) -> Option<ScrollPosition> {
 fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
     let kinds = pair_kinds();
     let child: Element<'_, Published> = if adaptive {
-        Measured::new(
-            vec![Space::new().into(), pad(&kinds, "pair")],
-            Plan {
-                axis: MeasureAxis::Width,
-                size: SizeSpec::FILL,
-                steps: vec![150.0],
-            },
-            Size::new(Length::Fill, Length::Fill),
-        )
-        .into()
+        let branches = [Space::new().into(), pad(&kinds, "pair")];
+        width_switch(branches, 150.0, Length::Fill)
     } else {
         Flex::row([GroupMount {
             band: Band::new(150.0, None),
@@ -382,10 +362,8 @@ fn a_mouse_press_cannot_take_escape_from_a_touch_edit() {
     let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Stage), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
     let mouse = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
-    assert!(
-        rig.send(mouse, Cursor::Available(Point::new(95.0, 50.0)))
-            .is_empty()
-    );
+    let cursor = Cursor::Available(Point::new(95.0, 50.0));
+    assert!(rig.send(mouse, cursor).is_empty());
     assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
     assert!(rig.touch(1, Up, 50.0).is_empty());
 }
@@ -446,10 +424,7 @@ fn a_scaled_polar_band_preserves_both_edges() {
                 .expect("upper band");
             TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair")
         },
-        |_| UiEvent::Write {
-            key: "edit".into(),
-            value: WriteValue::Trigger,
-        },
+        |_| UiEvent::Window(WindowCommand::Minimize),
     );
     let scale = Transform::scale(Pt { x: 2.0, y: 0.5 });
     let pair = Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", "pair", scale);
