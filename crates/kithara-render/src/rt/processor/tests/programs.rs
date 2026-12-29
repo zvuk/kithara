@@ -543,6 +543,63 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
 }
 
 #[kithara::test]
+#[case::mute(true)]
+#[case::unmute(false)]
+fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted: bool) {
+    let mix = crate::bridge::DeckMixSettings::builder()
+        .muted(!muted)
+        .crossfader(crate::bridge::CrossfaderGain::checked(0.5).expect("crossfader"))
+        .build();
+    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+    let (mut mixer, mut ends) = mixer_with_config(config, 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let volume = part(
+        &mut ends,
+        program(DeckParameter::Volume, BLOCK, BLOCK + 2, 0.5, 0.5),
+    );
+    let held = send(&mut ends, at(BLOCK), vec![volume]);
+    render_frames(&mut mixer, BLOCK, 4);
+    let start = BLOCK + 4;
+    send(
+        &mut ends,
+        at(start),
+        vec![DeckPart::Mix(DeckMixSettingsChange::Muted(muted))],
+    );
+    let smoother = |value| {
+        kithara_dsp::param::SmoothedParam::new(
+            value,
+            crate::consts::GAIN_SPAN,
+            SmootherConfig::default(),
+            shape().sample_rate,
+        )
+    };
+    let mut mute = smoother(if muted { 1.0 } else { 0.0 });
+    mute.set_value(if muted { 0.0 } else { 1.0 });
+    for sample in render_frames(&mut mixer, start, 8) {
+        assert_eq!(sample, mute.next_smoothed() * 0.125);
+    }
+    let at_write = start + 8;
+    let parameter = DeckParameter::Crossfader;
+    let cross = part(
+        &mut ends,
+        program(parameter, at_write, at_write + 32, 0.5, 0.0),
+    );
+    send(&mut ends, at(at_write), vec![cross]);
+    let owner = send(&mut ends, at(at_write), vec![channel_mix(parameter, 1.0)]);
+    let mut manual = smoother(0.5);
+    manual.set_value(1.0);
+    for sample in render_frames(&mut mixer, at_write, 8) {
+        let expected = mute.next_smoothed() * 0.25 * manual.next_smoothed();
+        assert_eq!(sample.to_bits(), expected.to_bits());
+    }
+    let snapshot = ends.deck.snapshot.read();
+    let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
+    let cross = snapshot.parameter(parameter).expect("crossfader");
+    assert_eq!(volume.program(), Some(held));
+    assert_eq!((cross.program(), cross.authority()), (None, Some(owner)));
+}
+
+#[kithara::test]
 #[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
 #[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
 fn entering_program_preserves_the_other_output_glide(

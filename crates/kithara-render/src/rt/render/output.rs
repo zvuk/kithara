@@ -46,6 +46,7 @@ impl RenderPass {
         }
         let target = output_target(self.mix, &self.output_factors);
         if entering {
+            self.mute_gain = mute_amplitude(self.mix);
             for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
                 let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
                     continue;
@@ -85,13 +86,9 @@ impl RenderPass {
     }
 
     pub(super) fn advance_combined(&mut self, frames: usize) {
-        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
-                continue;
-            };
-            let target = manual_amplitude(self.mix, index);
+        let advance = |current: &mut f32, target: f32| {
             if *current == target {
-                continue;
+                return;
             }
             let mut glide = self.output;
             glide.set_value(*current);
@@ -104,6 +101,13 @@ impl RenderPass {
                     break;
                 }
             }
+        };
+        advance(&mut self.mute_gain, mute_amplitude(self.mix));
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+                continue;
+            };
+            advance(current, manual_amplitude(self.mix, index));
         }
     }
 
@@ -119,6 +123,10 @@ impl RenderPass {
         self.output.reset_to_target();
         self.output_current = value;
     }
+}
+
+pub(super) fn mute_amplitude(mix: DeckMixSettings) -> f32 {
+    if mix.muted() { 0.0 } else { 1.0 }
 }
 
 pub(super) fn manual_amplitude(mix: DeckMixSettings, index: usize) -> f32 {

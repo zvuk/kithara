@@ -12,7 +12,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     fx::{FxBuffers, FxUnit},
-    output::{OutputFactor, manual_amplitude, output_amplitude, output_target},
+    output::{OutputFactor, manual_amplitude, mute_amplitude, output_amplitude, output_target},
 };
 use crate::{
     bridge::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange, DeckParameter},
@@ -37,6 +37,8 @@ pub(crate) struct RenderPass {
     /// Fader times crossfader after the units, cutting their tails; programmed factors stay outside its target.
     pub(super) output: SmoothedParam,
     pub(super) output_current: f32,
+    /// Retain the mute ramp when both faders leave the combined gain.
+    pub(super) mute_gain: f32,
     pub(super) output_factors: [OutputFactor; DeckParameter::CHANNELS],
     priming: bool,
 }
@@ -73,6 +75,7 @@ impl RenderPass {
             trim: smoothed(f32::from(mix.trim()), shape.sample_rate),
             output: smoothed(mix.output_gain(), shape.sample_rate),
             output_current: mix.output_gain(),
+            mute_gain: mute_amplitude(mix),
             output_factors: [
                 OutputFactor::Combined(1.0),
                 OutputFactor::Combined(manual_amplitude(mix, DeckParameter::VOLUME)),
@@ -153,6 +156,7 @@ impl RenderPass {
         self.trim_takeover = false;
         self.trim.reset_to_target();
         self.trim_value = self.trim.target_value();
+        self.mute_gain = mute_amplitude(self.mix);
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
             if matches!(self.output_factors[index], OutputFactor::Program(_)) {
                 continue;
@@ -313,7 +317,7 @@ impl RenderPass {
         if entering {
             let current = match self.output_factors[other] {
                 OutputFactor::Combined(gain) => gain,
-                _ => output_target(self.mix, &self.output_factors),
+                _ => self.mute_gain,
             };
             self.snap_output(current);
         }
