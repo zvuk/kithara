@@ -24,9 +24,13 @@ jobs:
       ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
            || vars.KITHARA_RUNNER_LABELS == '') && 'ubuntu-24.04' || fromJSON(vars.KITHARA_RUNNER_LABELS) }}
     timeout-minutes: 360
+    defaults:
+      run:
+        working-directory: candidate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          path: candidate
           persist-credentials: false
 
       - name: Find the latest successful main assessment
@@ -38,14 +42,17 @@ jobs:
           python3 -I - <<'PY'
           import json, os, urllib.error, urllib.request
           repo = os.environ["GITHUB_REPOSITORY"]
-          url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}/actions/workflows/quality-assessment.yml/runs"
-          request = urllib.request.Request(
-              url + "?branch=main&status=success&per_page=100",
-              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]},
-          )
-          try:
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}/actions"
+
+          def get(path):
+              request = urllib.request.Request(
+                  f"{url}/{path}", headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]},
+              )
               with urllib.request.urlopen(request, timeout=30) as response:
-                  runs = json.load(response)["workflow_runs"]
+                  return json.load(response)
+
+          try:
+              runs = get("workflows/quality-assessment.yml/runs?branch=main&status=success&per_page=100")["workflow_runs"]
           except urllib.error.HTTPError as error:
               if error.code != 404:
                   raise
@@ -54,9 +61,13 @@ jobs:
               for run in runs:
                   if (run["event"] in ("push", "schedule", "workflow_dispatch")
                           and run["head_branch"] == "main" and run["head_repository"]["full_name"] == repo):
+                      name = f"quality-assessment-{run['id']}-{run['run_attempt']}"
+                      artifacts = get(f"runs/{run['id']}/artifacts?name={name}")["artifacts"]
+                      if not any(a["name"] == name and not a["expired"] for a in artifacts):
+                          continue
                       print(f"run={run['id']}", file=output)
                       print(f"sha={run['head_sha']}", file=output)
-                      print(f"attempt={run['run_attempt']}", file=output)
+                      print(f"name={name}", file=output)
                       break
           PY
 
@@ -66,8 +77,16 @@ jobs:
         with:
           github-token: ${{ github.token }}
           run-id: ${{ steps.main.outputs.run }}
-          name: quality-assessment-${{ steps.main.outputs.run }}-${{ steps.main.outputs.attempt }}
+          name: ${{ steps.main.outputs.name }}
           path: ${{ runner.temp }}/baseline
+
+      - name: Check out the PR base if main has no assessment
+        if: github.event_name == 'pull_request' && steps.main.outputs.run == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
 
       - name: Install pinned tools on GitHub-hosted runners
         if: runner.environment == 'github-hosted'
@@ -87,6 +106,10 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a") as env:
               print(f"RUSTUP_TOOLCHAIN={stable}", file=env)
               print(f"KITHARA_NIGHTLY_TOOLCHAIN={nightly}", file=env)
+              print(f"CARGO_TARGET_DIR={os.environ['RUNNER_TEMP']}/quality-target", file=env)
+              print("CARGO_INCREMENTAL=0", file=env)
+              print("CARGO_PROFILE_DEV_DEBUG=0", file=env)
+              print("CARGO_PROFILE_TEST_DEBUG=0", file=env)
           tools = ("just", "ast-grep", "cargo-modules", "cargo-nextest", "cargo-sort",
                    "md-formatter", "similarity-rs", "taplo-cli", "tidy-json", "typos-cli")
           subprocess.run(["cargo", "+" + stable, "install", "--locked",
@@ -97,17 +120,28 @@ jobs:
         id: assess
         env:
           BASE_RUN: ${{ steps.main.outputs.run }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
-          args=()
-          if [[ -n "$BASE_RUN" ]]; then
-            args+=(--baseline "$RUNNER_TEMP/baseline/assessment.json")
-          fi
+          command=(cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- quality assess)
           if [[ "${{ runner.environment }}" == self-hosted ]]; then
-            just ci cache-exec quality-assess just quality assess "${args[@]}"
-          else
-            just quality assess "${args[@]}"
+            command=(just ci cache-exec quality-assess "${command[@]}")
           fi
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            baseline="$RUNNER_TEMP/baseline/assessment.json"
+            if [[ -z "$BASE_RUN" ]]; then
+              (
+                cd "$GITHUB_WORKSPACE/base"
+                test "$(git rev-parse HEAD)" = "$PR_BASE"
+                "${command[@]}"
+                mkdir -p "$RUNNER_TEMP/baseline"
+                cp "target/quality-assessment/${PR_BASE:0:12}/product-standard/assessment.json" "$baseline"
+              )
+            fi
+            args+=(--baseline "$baseline")
+          fi
+          "${command[@]}" "${args[@]}"
 
       - name: Collect reports for the checked-out revision
         if: always() && (steps.assess.outcome == 'success' || steps.assess.outcome == 'failure')
@@ -129,7 +163,7 @@ jobs:
 
       - name: Check evidence and reject regressions
         env:
-          BASE_SHA: ${{ steps.main.outputs.sha }}
+          BASE_SHA: ${{ steps.main.outputs.sha || github.event.pull_request.base.sha }}
         run: |
           python3 -I - <<'PY'
           import json, os
@@ -167,8 +201,6 @@ jobs:
           after = metrics(current)
           if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
               raise SystemExit(0)
-          if not os.environ["BASE_SHA"]:
-              raise SystemExit("::error::No successful main assessment is available for comparison")
           base = read("baseline", os.environ["BASE_SHA"])
           before = metrics(base)
           delta = current["comparison"]["debt_delta"]

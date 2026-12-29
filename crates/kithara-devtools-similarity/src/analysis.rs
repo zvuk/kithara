@@ -544,9 +544,11 @@ fn wrapper_method(owner: &str, body: &syn::Block) -> bool {
             && segments.next().is_none()
     };
     match expression {
-        Expr::Call(call) if call.args.len() == 1 => {
-            matches!(call.func.as_ref(), Expr::Path(path) if constructor(&path.path))
-                && call.args.first().is_some_and(wrapper_value)
+        Expr::Call(call)
+            if call.args.len() == 1
+                && matches!(call.func.as_ref(), Expr::Path(path) if constructor(&path.path)) =>
+        {
+            call.args.first().is_some_and(wrapper_value)
         }
         Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => {
             constructor(&value.path)
@@ -564,6 +566,18 @@ fn wrapper_value(expression: &Expr) -> bool {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(field) => matches!(field.base.as_ref(), Expr::Path(_)),
         Expr::Reference(reference) => wrapper_value(&reference.expr),
+        Expr::Call(call) if call.args.len() == 1 => {
+            let Expr::Path(callee) = call.func.as_ref() else {
+                return false;
+            };
+            callee.path.segments.len() > 1
+                && callee
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|last| last.ident == "from" || last.ident == "into")
+                && call.args.first().is_some_and(wrapper_value)
+        }
         Expr::MethodCall(call) if call.args.is_empty() => {
             (call.method == "get" || call.method == "into" || call.method == "clone")
                 && wrapper_value(&call.receiver)
@@ -1047,6 +1061,31 @@ mod tests {
             assert_eq!(pair.left.name, "TrackId");
             assert_eq!(pair.right.name, "LaneId");
             assert_eq!(pair.recommendation, Recommendation::ReviewStructuralOverlap);
+        }
+    }
+
+    #[test]
+    fn nested_conversions_do_not_supply_shared_behavior() {
+        for (value, expected) in [
+            ("u64::from(id)", Recommendation::ReviewStructuralOverlap),
+            (
+                "u64::from(u32::from(id))",
+                Recommendation::ReviewStructuralOverlap,
+            ),
+            ("Into::into(id)", Recommendation::ReviewStructuralOverlap),
+            ("u64::from(id.saturating_add(1))", Recommendation::Merge),
+            ("u64::from(normalize(id))", Recommendation::Merge),
+        ] {
+            let source = format!(
+                "fn normalize(id: u32) -> u64 {{ u64::from(id) + 1 }}
+                 struct TrackId(u64);
+                 impl From<u32> for TrackId {{ fn from(id: u32) -> Self {{ Self({value}) }} }}
+                 struct LaneId(u64);
+                 impl From<u32> for LaneId {{ fn from(id: u32) -> Self {{ Self({value}) }} }}"
+            );
+            let report = twins(&[("src/lib.rs", &source)]);
+            assert_eq!(report.candidates.len(), 1);
+            assert_eq!(report.candidates[0].recommendation, expected, "{value}");
         }
     }
 
