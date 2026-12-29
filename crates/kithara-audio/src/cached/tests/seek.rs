@@ -2,11 +2,46 @@ use kithara_audio_cache::TrackScope;
 use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::kithara;
 
-use super::fixtures::{Chunked, PAGE, cache, deferred, drain, setup, time};
+use super::fixtures::{Chunked, PAGE, cache, decoder_change, deferred, drain, setup, time};
 use crate::{
-    AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderBackend, DecoderChangeCause,
-    DecoderEvent, ReadOutcome, SeekOutcome,
+    AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, ReadOutcome,
+    SeekOutcome,
 };
+
+#[kithara::test]
+fn ram_eviction_discards_only_the_missing_packet_interval() {
+    let scope = CancelScope::new(None);
+    let mut reader = cache(&scope)
+        .wrap_reader(Chunked::default(), TrackScope::new(1))
+        .expect("reader");
+    let held = {
+        drain(&mut reader, 1);
+        reader.pin_window(0..1).expect("hold first")
+    };
+    drain(&mut reader, 5);
+    assert!(held.view(0).is_some());
+    assert!(!reader.cache().contains_page(reader.key(), 1));
+    assert!(reader.cache().packet_at(PAGE).is_none());
+    for page in [0, 2] {
+        let frame = page * PAGE;
+        let (packet, _) = reader.cache().packet_at(frame).expect("retained packet");
+        assert_eq!(packet.frame_offset, u64::try_from(frame).expect("frame"));
+    }
+}
+
+#[kithara::test]
+#[case::cold(1)]
+#[case::resident(2)]
+fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
+    let (_scope, mut reader) = setup();
+    drain(&mut reader, pages);
+    reader.inner.coarse_back = 1;
+    reader.seek(Duration::from_nanos(1_343_750)).expect("seek");
+    let mut out = [0.; 4];
+    reader.read(&mut out).expect("read");
+    assert_eq!(&out[..2], &[65., -65.]);
+    assert_eq!(reader.inner.seeks, 2 - pages);
+}
 
 #[kithara::test]
 #[case::buffer(false)]
@@ -78,20 +113,10 @@ fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
     let (_scope, mut reader) = setup();
     drain(&mut reader, 1);
     let key = reader.key().clone();
-    reader.inner.bus.publish(DecoderEvent::DecoderChanged {
-        backend: DecoderBackend::Symphonia,
-        codec: None,
-        container: None,
-        sample_rate: reader.spec().sample_rate.get(),
-        channels: reader.spec().channels(),
-        bit_depth: None,
-        bitrate: None,
-        cause: DecoderChangeCause::VariantSwitch,
-        variant: Some(7),
-        base_offset: 0,
-        duration: None,
-        gapless: None,
-    });
+    reader.inner.bus.publish(decoder_change(
+        reader.spec(),
+        DecoderChangeCause::VariantSwitch,
+    ));
     reader.inner.offset = 1_000.;
     reader.seek(Duration::ZERO).expect("new variant");
     assert_ne!(reader.key().params_hash(), key.params_hash());

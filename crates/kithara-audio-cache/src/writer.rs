@@ -2,7 +2,7 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, OnceLock},
 };
-use kithara_signal::{PlaneStorage, SourceSpan};
+use kithara_signal::{AudioChunkInfo, PlaneStorage, SourceSpan};
 
 use crate::{
     AudioCache, AudioProducer, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
@@ -148,6 +148,47 @@ impl AudioCacheWriter {
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)
+    }
+
+    /// Publish packet boundaries only for PCM admitted to RAM or disk.
+    ///
+    /// # Errors
+    /// Returns a page write error or an invalid packet range.
+    pub fn write_packets<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        span: SourceSpan,
+        packets: &[(usize, AudioChunkInfo)],
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
+        let frames =
+            usize::try_from(span.output_frames()).map_err(|_| CacheError::Configuration)?;
+        let start = index
+            .checked_mul(cache.page_frames())
+            .ok_or(CacheError::Configuration)?;
+        let end = start.checked_add(frames).ok_or(CacheError::Configuration)?;
+        if cache.packets.as_ref().is_none_or(|t| t.key != self.key)
+            || packets.first().is_none_or(|(at, _)| *at != start)
+            || packets.last().is_none_or(|(at, _)| *at >= end)
+            || !packets.is_sorted_by(|left, right| left.0 < right.0)
+        {
+            return Err(CacheError::Configuration);
+        }
+        let status = self.write(cache, index, frames, Some(span), producer)?;
+        if matches!(
+            status,
+            WriteStatus::Resident | WriteStatus::Disk(SpillStatus::Stored)
+        ) {
+            cache.record_packets(&self.key, end, packets);
+        }
+        Ok(status)
     }
 }
 

@@ -6,7 +6,7 @@ use std::{
 
 use kithara_audio_cache::{
     AudioCache, AudioCacheReader, CacheElement, CacheError, MaterializationKey, MaterializedAudio,
-    TrackScope,
+    ScanReuse, TrackScope,
 };
 use kithara_bufpool::SampleBuffer;
 use kithara_decode::{DecodeError, TrackMetadata};
@@ -22,8 +22,8 @@ use super::{
 };
 use crate::{
     AudioControl, AudioEvent, AudioLaneEvent, AudioRead, AudioReadError, AudioReader, AudioSession,
-    ChunkOutcome, DecoderEvent, FailureSource, PendingReason, ReadOutcome, SeekOutcome,
-    SourceDiscontinuity, SourceRead, TrackFailureKind,
+    ChunkOutcome, DecoderChangeCause, DecoderEvent, FailureSource, PendingReason, ReadOutcome,
+    SeekOutcome, SourceDiscontinuity, SourceRead, TrackFailureKind,
 };
 
 enum Decoder {
@@ -52,6 +52,7 @@ pub struct CachedAudioReader<
     failure: Option<FailureSource>,
     host_rate: Option<NonZeroU32>,
     observed: Option<SourceDiscontinuity>,
+    awaiting_packet: bool,
     variant: Option<usize>,
     cursor: SourceSpan,
 }
@@ -286,7 +287,9 @@ where
         frames: usize,
     ) -> Result<usize, AudioReadError> {
         let target = match self.decoder {
-            Decoder::Seeking(requested) if span.is_some() => time_point(requested),
+            Decoder::Seeking(requested) if span.is_some() => {
+                self.cache_point(frame(self.spec(), requested).map_err(cache_error)?)?
+            }
             Decoder::Resuming => self.cursor,
             _ => return Ok(0),
         };
@@ -514,7 +517,16 @@ where
             return Ok(false);
         }
         let change = SourceDiscontinuity::new(revision, spec);
-        if self.observed.map(|source| source.revision()) != Some(revision)
+        if self.awaiting_packet
+            && current == Some(change)
+            && self.observed == current
+            && spec == self.spec()
+        {
+            self.window
+                .reset(self.key().revision(), change, variant, ScanReuse::Verified)?;
+            self.variant = variant;
+            self.awaiting_packet = false;
+        } else if self.observed.map(|source| source.revision()) != Some(revision)
             || spec != self.spec()
             || variant != self.variant
         {
@@ -550,9 +562,9 @@ where
             .ok_or(CacheError::Configuration)?;
         let revision = source.map_or(0, |source| source.revision());
         let change = SourceDiscontinuity::new(revision, spec);
-        let reported = self.inner.source_discontinuity() == Some(change);
         self.window
-            .reset(next.max(revision), change, variant, reported)?;
+            .reset(next.max(revision), change, variant, ScanReuse::Isolate)?;
+        self.awaiting_packet = false;
         self.eof = None;
         self.observed = source.map(|_| change);
         self.variant = variant;
@@ -617,33 +629,34 @@ where
         }
         let session_variant = self.abr_variant();
         let current = self.inner.source_discontinuity();
-        let buffered = delivered
-            .is_none()
-            .then(|| self.inner.buffered_packet())
-            .flatten();
-        let mut variant = session_variant
-            .or_else(|| buffered.and_then(|info| info.variant_index))
-            .or(self.variant);
+        let mut variant = session_variant.or(self.variant);
+        let reported_variant = |reported: Option<u32>| {
+            reported
+                .map(usize::try_from)
+                .transpose()
+                .map_err(|_| CacheError::Configuration)
+        };
         let spec = delivered
             .unwrap_or_else(|| current.map_or_else(|| self.inner.spec(), |source| *source.spec()));
         let mut changed = spec != self.spec()
-            || variant.is_some_and(|variant| Some(variant) != self.variant)
+            || (!self.awaiting_packet && variant != self.variant)
             || current.is_some_and(|source| Some(source) != self.observed);
         loop {
             match self.events.try_recv() {
                 Ok(env) => match env.event {
                     AudioLaneEvent::Decoder(DecoderEvent::DecoderChanged {
                         variant: reported,
+                        cause,
                         ..
-                    })
-                    | AudioLaneEvent::Audio(AudioEvent::DecoderReady {
+                    }) => {
+                        variant = session_variant.or(reported_variant(reported)?).or(variant);
+                        changed |= cause != DecoderChangeCause::Initial
+                            || (!self.awaiting_packet && variant != self.variant);
+                    }
+                    AudioLaneEvent::Audio(AudioEvent::DecoderReady {
                         variant: reported, ..
                     }) => {
-                        let reported = reported
-                            .map(usize::try_from)
-                            .transpose()
-                            .map_err(|_| CacheError::Configuration)?;
-                        variant = session_variant.or(reported).or(variant);
+                        variant = session_variant.or(reported_variant(reported)?).or(variant);
                         changed = true;
                     }
                     AudioLaneEvent::Audio(AudioEvent::FormatChanged { .. }) => changed = true,
@@ -659,6 +672,17 @@ where
         }
         if changed {
             self.reset_generation(current.or(self.observed), spec, variant.or(self.variant))?;
+        } else if self.failure.is_none() {
+            if self.awaiting_packet
+                && let (Some(source), Some(index)) = (current, variant)
+            {
+                self.reconcile_packet(source.revision(), spec, Some(index))?;
+            }
+            if delivered.is_none()
+                && let Some(packet) = self.inner.current_packet()
+            {
+                self.reconcile_packet(packet.source_revision, packet.spec, packet.variant_index)?;
+            }
         }
         if self.failure.is_some() {
             self.inner.abort_seek();
@@ -702,8 +726,8 @@ where
     B::Element: CacheElement,
     C: CachedChunk<B>,
 {
-    fn buffered_packet(&self) -> Option<AudioChunkInfo> {
-        self.inner.buffered_packet()
+    fn current_packet(&self) -> Option<AudioChunkInfo> {
+        self.inner.current_packet()
     }
 
     fn cached_span(&self) -> Duration {
@@ -739,7 +763,11 @@ where
         self.align()?;
         loop {
             let result = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
-            self.sync_generation(None).map_err(cache_error)?;
+            self.sync_generation(match &result {
+                ChunkOutcome::Chunk(chunk) => Some(chunk.info().spec),
+                _ => None,
+            })
+            .map_err(cache_error)?;
             match result {
                 ChunkOutcome::Chunk(chunk) => {
                     let meta = chunk.info();
@@ -895,8 +923,16 @@ where
 {
     fn from(reader: CachedAudioReader<R, S, B, C>) -> Self {
         let current = reader.inner.source_discontinuity();
-        let stable = reader.failure.is_none() && current.is_some() && current == reader.observed;
-        (reader.inner, reader.window.into_cache(stable))
+        let reuse = if reader.failure.is_none()
+            && !reader.awaiting_packet
+            && current.is_some()
+            && current == reader.observed
+        {
+            ScanReuse::Verified
+        } else {
+            ScanReuse::Isolate
+        };
+        (reader.inner, reader.window.into_cache(reuse))
     }
 }
 
@@ -925,22 +961,17 @@ where
         let observed = reader.source_discontinuity();
         let revision = observed.map(|source| source.revision());
         let variant = reader.abr_handle().and_then(|h| h.current_variant_index());
+        let chunks = reader.supports_chunks();
         let spec = observed.map_or_else(|| reader.spec(), |source| *source.spec());
         let cursor = time_point(reader.position());
         let events = reader.event_bus().subscribe::<AudioLaneEvent>();
-        let window = Window::try_new(
-            self,
-            track_scope,
-            spec,
-            revision,
-            variant,
-            reader.supports_chunks(),
-        )?;
+        let window = Window::try_new(self, track_scope, spec, revision, variant, chunks)?;
         Ok(CachedAudioReader {
             chunk: PhantomData,
             cursor,
             events,
             observed,
+            awaiting_packet: chunks && variant.is_none() && observed.is_some(),
             variant,
             window,
             decoder: Decoder::Aligned,

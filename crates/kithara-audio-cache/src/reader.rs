@@ -9,7 +9,7 @@ use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SignalError, SourceSpa
 
 use crate::{
     AudioCache, CacheElement, CacheError, CacheWritePolicy, ConversionPolicy, ConversionProvenance,
-    MaterializationKey, PacketTimeline, PageKey, SamplePrepare,
+    MaterializationKey, PageKey, SamplePrepare,
     cache::{AnyPage, Page, page_bytes},
 };
 
@@ -186,22 +186,10 @@ where
         key: &MaterializationKey,
         pages: Range<usize>,
     ) -> Result<MaterializedAudio<B>, CacheError> {
-        self.pin_with_timeline(key, pages, None)
-    }
-
-    /// Pin only verified pages. Excluded slots remain misses in the RT table.
-    ///
-    /// # Errors
-    /// Returns the same errors as [`Self::pin`].
-    pub fn pin_with_timeline(
-        &mut self,
-        key: &MaterializationKey,
-        pages: Range<usize>,
-        timeline: Option<&PacketTimeline>,
-    ) -> Result<MaterializedAudio<B>, CacheError> {
         self.validate_key(key)?;
         self.check_window(&pages, size_of::<B::Element>(), key.spec)?;
         let first_page = pages.start;
+        let timeline = self.packets.as_ref().filter(|t| &t.key == key);
         let table = pages
             .map(|idx| {
                 let entry = self.pages.get_mut(&(key.clone(), idx))?;

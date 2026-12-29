@@ -18,8 +18,9 @@ mod kithara {
 pub type SourceRead = (ReadOutcome, Option<(AudioChunkInfo, u64)>);
 
 pub trait AudioRead<C: ReadChunk = AudioChunk> {
-    /// Return the retained packet before a cache lookup can bypass it.
-    fn buffered_packet(&self) -> Option<AudioChunkInfo> {
+    /// Return a packet that identifies the current source and variant.
+    /// Return `None` until the reader can confirm the packet identity.
+    fn current_packet(&self) -> Option<AudioChunkInfo> {
         None
     }
 

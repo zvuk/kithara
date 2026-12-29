@@ -13,8 +13,9 @@ use kithara_stream::{NotReadyCause, PendingReason as StreamPending, PlayheadStat
 
 use crate::{
     Audio, AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession,
-    AudioSource, CachedAudioReader, ChunkOutcome, Fetch, PendingReason, ReadBuffer, ReadOutcome,
-    SeekOutcome, SourceDiscontinuity, SourceRead, SourceSpan, TrackStep, test_pools,
+    AudioSource, CachedAudioReader, ChunkOutcome, DecoderBackend, DecoderChangeCause, DecoderEvent,
+    Fetch, PendingReason, ReadBuffer, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceRead,
+    SourceSpan, TrackStep, test_pools,
 };
 
 pub(super) const PAGE: usize = 64;
@@ -74,6 +75,23 @@ impl Default for Decoder {
 pub(super) fn time(spec: AudioSpec, n: usize) -> Duration {
     spec.duration_for(u64::try_from(n).expect("frame"))
         .expect("time")
+}
+
+pub(super) fn decoder_change(spec: AudioSpec, cause: DecoderChangeCause) -> DecoderEvent {
+    DecoderEvent::DecoderChanged {
+        backend: DecoderBackend::Symphonia,
+        codec: None,
+        container: None,
+        sample_rate: spec.sample_rate.get(),
+        channels: spec.channels(),
+        bit_depth: None,
+        bitrate: None,
+        cause,
+        variant: Some(7),
+        base_offset: 0,
+        duration: None,
+        gapless: None,
+    }
 }
 
 struct TestAbr {
@@ -256,6 +274,8 @@ impl AudioControl for Decoder {
 #[derive(Default)]
 pub(super) struct Chunked {
     pub(super) decoder: Decoder,
+    pub(super) last_packet: Option<AudioChunkInfo>,
+    pub(super) restart_lane: bool,
     pub(super) reported: Option<SourceDiscontinuity>,
     pub(super) variant: Option<usize>,
 }
@@ -285,6 +305,14 @@ impl AudioControl for Chunked {
 }
 
 impl AudioRead for Chunked {
+    fn current_packet(&self) -> Option<AudioChunkInfo> {
+        self.last_packet.filter(|meta| {
+            meta.spec == self.spec()
+                && meta.source_revision == self.decoder.revision
+                && meta.variant_index == self.variant
+        })
+    }
+
     fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
         let mut data = [0.; 6];
         let (read, packet) = self.read_with_source(ReadBuffer::Interleaved(&mut data))?;
@@ -321,11 +349,12 @@ impl AudioRead for Chunked {
             timestamp,
             end_timestamp: position,
             frames: u32::try_from(count.get() / 2).expect("frames"),
-            lane_frame: frame_offset,
+            lane_frame: if self.restart_lane { 0 } else { frame_offset },
             source_revision: self.decoder.revision,
             variant_index: self.variant,
             ..AudioChunkInfo::default()
         };
+        self.last_packet = Some(info);
         Ok((result, Some((info, 0))))
     }
 

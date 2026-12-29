@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, AudioReader, AudioSession, ChunkOutcome, Fetch,
-    ReadBuffer, ReadOutcome, TrackFailureKind, TrackStep, mock::scripted_chunks,
+    ReadBuffer, ReadOutcome, TrackFailureKind, TrackStep, WaitingReason, mock::scripted_chunks,
 };
 
 const fn spec() -> AudioSpec {
@@ -78,40 +78,56 @@ fn adjacent_variants_end_the_current_read_before_the_new_packet() {
 }
 
 #[kithara::test]
-#[case::before_wrap(true)]
-#[case::after_wrap(false)]
-fn preloaded_variant_takes_precedence_over_a_scan(#[case] before_wrap: bool) {
+#[case::before_wrap(true, false, false)]
+#[case::after_wrap(false, true, false)]
+#[case::no_preload(false, false, false)]
+#[case::pending(false, true, true)]
+fn playback_identifies_its_packet_before_reusing_a_scan(
+    #[case] before_wrap: bool,
+    #[case] after_wrap: bool,
+    #[case] pending: bool,
+) {
     let scope = CancelScope::new(None);
     let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
         AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
             .expect("cache");
     let track = TrackScope::new(7);
-    let packet = |variant, sample: i64| {
+    let packet = |variant, sample: i64, wait: bool| {
         let info = AudioChunkInfo {
             variant_index: variant,
             ..meta(spec(), 2)
         };
         let data = chunk::<i64>(info, &[sample, -sample, sample, -sample]);
-        scripted_chunks(&scope.token(), spec(), [produced(data)])
+        let blocked = wait.then_some(TrackStep::Blocked(WaitingReason::OperationPending));
+        scripted_chunks(
+            &scope.token(),
+            spec(),
+            blocked.into_iter().chain([produced(data)]),
+        )
     };
     let mut scan = cache
         .wrap_reader(
-            packet(None, 1),
+            packet(None, 1, false),
             track.with_policy(CacheWritePolicy::BackgroundScan),
         )
         .expect("scan");
     assert!(matches!(scan.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
     assert!(scan.cache().contains_page(scan.key(), 0));
     let (_, cache): (_, AudioCache<_, PooledVec<Sample<i64>, 8>>) = scan.into();
-    let mut audio = packet(Some(1), 9);
+    let mut audio = packet(Some(1), 9, pending);
     if before_wrap {
         audio.preload().expect("preload");
     }
     let mut play = cache.wrap_reader(audio, track).expect("play");
-    if !before_wrap {
+    if after_wrap {
         play.preload().expect("preload");
     }
     assert!(play.pin_window(0..1).expect("window").view(0).is_none());
+    assert_eq!(
+        play.read_reverse_planar(2, &mut [&mut fill::<i64>(2)])
+            .expect("reverse"),
+        0
+    );
     let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("packet") else {
         panic!("missing preloaded packet");
     };
@@ -176,10 +192,11 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
     let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
         AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 4), pools(), &scope.token())
             .expect("cache");
-    let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
-    let packets = [(0_u64, 100, 1_i64), (2, 102, 3)].map(|(start, frame_offset, sample)| {
+    let span = SourceSpan::new(0, 256, spec().sample_rate, 256).expect("span");
+    let packets = (0_u64..256).step_by(2).map(|start| {
+        let sample = i64::try_from(start + 1).expect("sample");
         let info = AudioChunkInfo {
-            frame_offset,
+            frame_offset: 100 + start,
             timestamp: span.position_at(start).expect("start"),
             end_timestamp: span.position_at(start + 2).expect("end"),
             source_span: span.for_output_range(start..start + 2),
@@ -195,7 +212,7 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
         .wrap_reader(audio, TrackScope::new(7))
         .expect("reader");
     let mut out = fill::<i64>(8);
-    for sample in [1, 3] {
+    for sample in (1..=255).step_by(2) {
         assert!(
             matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
         );
@@ -210,16 +227,19 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
         4
     );
     reader.seek(Duration::ZERO).expect("resident seek");
-    for (offset, sample) in [(100, 1), (102, 3)] {
+    for start in (0_u64..256).step_by(2) {
         let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
             panic!("missing packet");
         };
         let meta = chunk.meta();
         assert_eq!(
             (meta.frame_offset, meta.lane_frame, meta.frames),
-            (offset, 0, 2)
+            (100 + start, 0, 2)
         );
-        assert_eq!(chunk.samples().expect("samples")[0].get(), sample);
+        assert_eq!(
+            chunk.samples().expect("samples")[0].get(),
+            i64::try_from(start + 1).expect("sample")
+        );
     }
 }
 

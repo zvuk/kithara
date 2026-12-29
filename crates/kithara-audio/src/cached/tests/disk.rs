@@ -6,9 +6,10 @@ use kithara_audio_cache::{
 use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::{TestTempDir, kithara, temp_dir};
 
-use super::{BYTES, Chunked, Decoder, PAGE, drain};
+use super::{BYTES, Chunked, Decoder, PAGE, abr_handle, drain, fixtures::decoder_change};
 use crate::{
-    AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, SourceDiscontinuity, test_pools,
+    AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, SourceDiscontinuity,
+    test_pools,
 };
 
 fn disk_cache(root: &TestTempDir, scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
@@ -63,26 +64,48 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
 }
 
 #[kithara::test]
-fn playback_recovers_a_scan_when_the_first_packet_identifies_the_variant() {
+#[case::packet_only(false, false, false)]
+#[case::scanner_abr(true, false, false)]
+#[case::playback_abr(false, true, false)]
+#[case::decoder_initial(true, false, true)]
+fn playback_recovers_a_scan_across_variant_discovery(
+    #[case] scanner_abr: bool,
+    #[case] playback_abr: bool,
+    #[case] initial: bool,
+) {
     let root = temp_dir();
     let scope = CancelScope::new(None);
     let cache = disk_cache(&root, &scope);
     let track = TrackScope::new(4);
-    let source = || Chunked {
+    let source = |abr: bool| Chunked {
+        decoder: Decoder {
+            abr: abr.then(|| abr_handle(7, scope.token())),
+            ..Decoder::default()
+        },
         reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
         variant: Some(7),
         ..Chunked::default()
     };
     let mut scan = cache
         .wrap_reader(
-            source(),
+            source(scanner_abr),
             track.with_policy(CacheWritePolicy::BackgroundScan),
         )
         .expect("scan");
     drain(&mut scan, 12);
     let key = scan.key().clone();
     let (_, cache): (_, AudioCache<_>) = scan.into();
-    let mut play = cache.wrap_reader(source(), track).expect("play");
+    let mut play = cache
+        .wrap_reader(source(playback_abr), track)
+        .expect("play");
+    if initial {
+        play.inner
+            .decoder
+            .bus
+            .publish(decoder_change(play.spec(), DecoderChangeCause::Initial));
+    }
+    let identified = playback_abr || initial;
+    play.inner.decoder.fail_reads = identified;
     drain(&mut play, 1);
     assert_eq!(play.key(), &key);
     play.inner.decoder.fail_reads = true;
@@ -95,7 +118,57 @@ fn playback_recovers_a_scan_when_the_first_packet_identifies_the_variant() {
         (Some(7), 64)
     );
     assert_eq!(&chunk.samples[..4], &[64., -64., 65., -65.]);
-    assert_eq!((play.inner.decoder.calls, play.inner.decoder.seeks), (1, 0));
+    assert_eq!(
+        (play.inner.decoder.calls, play.inner.decoder.seeks),
+        (usize::from(!identified), 0)
+    );
+}
+
+#[kithara::test]
+#[case::spill(CacheWritePolicy::Playback)]
+#[case::scan(CacheWritePolicy::BackgroundScan)]
+fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: CacheWritePolicy) {
+    let root = temp_dir();
+    let scope = CancelScope::new(None);
+    let track = TrackScope::new(5);
+    let source = Chunked {
+        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
+        restart_lane: true,
+        ..Chunked::default()
+    };
+    let mut reader = disk_cache(&root, &scope)
+        .wrap_reader(source, track.with_policy(policy))
+        .expect("reader");
+    let mut data = [0.; 2 * PAGE / 4];
+    for _ in 0..48 {
+        reader.read(&mut data).expect("decode");
+    }
+    assert!(!reader.cache().contains_page(reader.key(), 0));
+    if policy == CacheWritePolicy::BackgroundScan {
+        let (source, cache): (_, AudioCache<_>) = reader.into();
+        reader = cache.wrap_reader(source, track).expect("play");
+    }
+    reader.inner.decoder.fail_reads = true;
+    reader.inner.decoder.fail_seeks = true;
+    reader.seek(Duration::ZERO).expect("reload");
+    for start in [0_u16, 16, 32, 48, 64] {
+        let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
+            panic!("missing packet");
+        };
+        assert_eq!(
+            (
+                chunk.meta.frame_offset,
+                chunk.meta.lane_frame,
+                chunk.frames()
+            ),
+            (u64::from(start), 0, 16)
+        );
+        assert_eq!(chunk.samples[0], f32::from(start));
+    }
+    assert_eq!(
+        (reader.inner.decoder.calls, reader.inner.decoder.seeks),
+        (48, 0)
+    );
 }
 
 #[kithara::test]

@@ -608,6 +608,7 @@ fn conflicting_chunks_do_not_enter_the_canonical_generation() {
             },
             reported: Some(SourceDiscontinuity::new(2, Decoder::default().spec)),
             variant: variants.then_some(1),
+            ..Chunked::default()
         };
         let mut reader = cache(&scope)
             .wrap_reader(source, TrackScope::new(1).with_revision(99))

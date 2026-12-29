@@ -51,7 +51,8 @@ where
     retired_derived: Vec<AnyPage>,
     allocate: PageAllocator<S, B>,
     staging_bytes: usize,
-    pub(crate) scan: Option<(MaterializationKey, PacketTimeline)>,
+    pub(crate) packets: Option<PacketTimeline>,
+    pub(crate) scan: Option<PacketTimeline>,
 }
 
 impl<S, B> AudioCache<S, B>
@@ -181,7 +182,9 @@ where
             (None, Some((_, dk))) => drop(self.derived.remove(&dk)),
             (Some((_, pk)), _) => {
                 let entry = self.pages.remove(&pk).ok_or(CacheError::Budget)?;
-                self.spill(&pk.0, pk.1, &entry.page, None);
+                if self.spill(&pk.0, pk.1, &entry.page, None) != SpillStatus::Stored {
+                    self.discard_packets(&pk.0, pk.1);
+                }
             }
             (None, None) => return Err(CacheError::Budget),
         }
@@ -190,12 +193,8 @@ where
 
     /// Remove unpinned pages and defer active disk deletion until window retirement.
     pub fn evict_source(&mut self, source_id: u64) {
-        if self
-            .scan
-            .as_ref()
-            .is_some_and(|(key, _)| key.source_id == source_id)
-        {
-            self.scan = None;
+        for timeline in [&mut self.packets, &mut self.scan] {
+            let _ = timeline.take_if(|t| t.key.source_id == source_id);
         }
         if let Some((_, w)) = self.writers.remove(&source_id)
             && let Some(t) = w.upgrade()
@@ -338,6 +337,7 @@ where
                 break;
             };
             let Some(read) = disk.load_page(key, (idx, frames), codec, loaded == 0)? else {
+                self.discard_packets(key, idx);
                 continue;
             };
             let mut page = self.allocate_page(key, CacheWritePolicy::Playback)?;
@@ -437,6 +437,7 @@ where
             retired: Retired::default(),
             retired_derived: Vec::new(),
             staging_bytes: 0,
+            packets: None,
             scan: None,
             writers: HashMap::new(),
         })
