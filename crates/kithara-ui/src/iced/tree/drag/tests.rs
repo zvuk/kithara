@@ -223,16 +223,23 @@ fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
 }
 
 #[kithara::test]
-#[case::same_path("first", "commit")]
-#[case::new_path("second", "cancel")]
-fn a_reconciled_capture_follows_only_its_original_path(#[case] path: &str, #[case] terminal: &str) {
+#[case::same_path("first", 0.0, "commit")]
+#[case::new_path("second", 0.0, "cancel")]
+#[case::translated("first", 40.0, "cancel")]
+fn capture_requires_the_same_path_and_transform(
+    #[case] path: &str,
+    #[case] x: f32,
+    #[case] terminal: &str,
+) {
     let kinds = pair_kinds();
-    let mut rig = Rig::new(drag_root(pad(&kinds, "first"), builtin::skin()), 100.0);
+    let first = shifted_pad(&kinds, "first", Pt { x: 0.0, y: 0.0 });
+    let mut rig = Rig::new(drag_root(first, builtin::skin()), 100.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
-    rig.replace(drag_root(pad(&kinds, path), builtin::skin()));
+    let moved = shifted_pad(&kinds, path, Pt { x, y: 0.0 });
+    rig.replace(drag_root(moved, builtin::skin()));
     assert_eq!(rig.touch(1, Up, 50.0), [write(terminal)]);
-    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
-    assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
+    assert_eq!(rig.touch(2, Down, 50.0 + x), [write("preview")]);
+    assert_eq!(rig.touch(2, Up, 50.0 + x), [write("commit")]);
 }
 
 #[kithara::test]
@@ -252,8 +259,12 @@ fn an_independently_admitted_pair_keeps_its_release_and_blocks_page_keys(#[case]
         assert!(rig.event(key(named)).is_empty());
     }
     assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
-    let messages = rig.event(key(Named::End));
-    assert!(messages.iter().any(|message| matches!(message, Published::Host(UiEvent::Scroll { position, .. }) if position.offset == 100.0)));
+    for (named, offset) in [(Named::End, 100.0), (Named::ArrowLeft, 0.0)] {
+        let messages = rig.event(key(named));
+        assert!(messages.iter().any(|message| matches!(message, Published::Host(UiEvent::Scroll { position, .. }) if position.offset == offset)));
+        rig.layout(300.0);
+    }
+    assert!(rig.readings().iter().all(|axis| !axis.focused));
 }
 
 #[kithara::test]

@@ -22,11 +22,11 @@ pub(super) fn arc() -> TwoAxis {
     TwoAxis::new(7, ["Angle", "Radius"], [0.5; 2], 0.25, band).expect("arc")
 }
 
-fn rectangle() -> TwoAxis {
+pub(super) fn rectangle() -> TwoAxis {
     TwoAxis::new(8, ["X", "Y"], [0.5; 2], 0.25, area()).expect("rectangle")
 }
 
-fn map(action: PairAction) -> UiEvent {
+pub(super) fn map(action: PairAction) -> UiEvent {
     match action {
         PairAction::Preview(_, [x, y]) => write("preview", x, y),
         PairAction::Commit(_, [x, y]) => write("commit", x, y),
@@ -73,10 +73,8 @@ fn skin_switch_restores_commit_and_cancels_only_the_live_preview() {
         assert_eq!(values(ui), [1.0, 0.0]);
         assert_eq!(ui.app().events.last(), Some(&write("cancel", 1.0, 0.0)));
         send(ui, rect, PointerPhase::Up, 70.0, 50.0);
-        assert_eq!(
-            ui.app().events[2..],
-            [write("preview", 0.5, 0.5), write("cancel", 1.0, 0.0)]
-        );
+        let trace = [write("preview", 0.5, 0.5), write("cancel", 1.0, 0.0)];
+        assert_eq!(ui.app().events[2..], trace);
     });
 }
 
@@ -157,17 +155,12 @@ fn modal_retires_the_pair_once_and_accepts_a_different_finger() {
         ui.input(finger(2, PointerPhase::Down, button));
         ui.input(finger(2, PointerPhase::Up, button));
         ui.input(finger(1, PointerPhase::Up, rect));
-        assert_eq!(
-            ui.app().events,
-            [
-                write("preview", 0.5, 0.5),
-                write("cancel", 0.5, 0.5),
-                UiEvent::Write {
-                    key: "fixture.close".into(),
-                    value: WriteValue::Trigger
-                }
-            ]
-        );
+        let close = UiEvent::Write {
+            key: "fixture.close".into(),
+            value: WriteValue::Trigger,
+        };
+        let trace = [write("preview", 0.5, 0.5), write("cancel", 0.5, 0.5), close];
+        assert_eq!(ui.app().events, trace);
     });
 }
 
@@ -190,14 +183,9 @@ fn double_click_admits_a_finger(#[case] explicit: bool) {
         }
         ui.input(Input::Pointer(end));
         ui.input(finger(2, PointerPhase::Down, rect));
-        assert_eq!(
-            ui.app().events,
-            [
-                write("preview", 0.0, 0.0),
-                write("commit", 1.0, 1.0),
-                write("preview", 0.5, 0.5)
-            ]
-        );
+        let start = write("preview", 0.0, 0.0);
+        let end = write("commit", 1.0, 1.0);
+        assert_eq!(ui.app().events, [start, end, write("preview", 0.5, 0.5)]);
     });
 }
 
@@ -215,10 +203,8 @@ fn hiding_a_captured_leaf_delivers_cancel_once(#[case] remount: bool) {
         ui.app().open.set(true);
         frame(ui);
         assert_eq!(ui.axes("demo/rect"), None);
-        assert_eq!(
-            ui.app().events[2..],
-            [write("preview", 0.5, 0.5), write("cancel", 1.0, 0.0)]
-        );
+        let trace = [write("preview", 0.5, 0.5), write("cancel", 1.0, 0.0)];
+        assert_eq!(ui.app().events[2..], trace);
         ui.input(finger(1, PointerPhase::Up, rect));
         if remount {
             switch(ui);

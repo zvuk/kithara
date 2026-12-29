@@ -257,7 +257,7 @@ where
             self.cancel_for_layout();
         }
         let blocks = self.stand_blocks(ctx);
-        self.refresh_scrolls(ctx);
+        let scrolled = self.refresh_scrolls(ctx);
         let shown = self.show_values(ctx);
         self.reread_plans(ctx);
         let placed = !poses.is_empty() && self.place_objects(ctx, &poses);
@@ -265,7 +265,7 @@ where
         self.sync_outlines();
         let carried = self.carry_ghost();
         self.moved = shown || placed || carried;
-        if placed || shown || blocks || surfaces {
+        if placed || shown || blocks || surfaces || scrolled {
             self.sync_popovers();
             self.sync_boxes();
             self.sync_menus();

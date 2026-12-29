@@ -24,7 +24,7 @@ impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
-    pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) {
+    pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) -> bool {
         if let Some(owner) = self.contact_owner()
             && self.aligned.iter().any(|item| {
                 if !self.captured_in(item.target.node) {
@@ -43,6 +43,7 @@ where
         {
             self.cancel_for_layout();
         }
+        let mut rebound = false;
         for item in &self.aligned {
             let (changed, retired) = item
                 .view
@@ -55,10 +56,12 @@ where
                     .push_back(RenderRootSignal::Action(Box::new(action), item.target.node));
             }
             if changed {
+                rebound = true;
                 self.root
                     .edit_widget(item.target.node, |mut widget| widget.ctx.request_layout());
             }
         }
+        rebound
     }
 
     pub(super) fn scroll_active(&self, item: &AlignedWindow) -> bool {

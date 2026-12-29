@@ -109,9 +109,9 @@ struct CustomState {
     route: String,
     slot_path: String,
     holds: Option<PointerInput>,
-    press_bounds: Rectangle,
+    press_geometry: (Rectangle, Transform),
     key_release: Option<PointerId>,
-    overflows: bool,
+    transform: Transform,
     clip: Cell<Option<Rectangle>>,
     focused: bool,
     drawn: Option<IcedInstant>,
@@ -180,6 +180,21 @@ impl CustomState {
 }
 
 impl Custom<'_> {
+    fn posed_bounds(&self, bounds: Rectangle) -> Rectangle {
+        let span = |a: f32, b: f32| {
+            let (x, y) = (a * bounds.width, b * bounds.height);
+            (x.min(0.0) + y.min(0.0), x.abs() + y.abs())
+        };
+        let (left, width) = span(self.transform.xx, self.transform.xy);
+        let (top, height) = span(self.transform.yx, self.transform.yy);
+        Rectangle {
+            x: bounds.x + self.transform.dx + left,
+            y: bounds.y + self.transform.dy + top,
+            width,
+            height,
+        }
+    }
+
     fn hit(&self, layout: Layout<'_>, input: Input<'_>, cursor: Cursor) -> Hit {
         let bounds = snapped(layout.bounds());
         let at = match input {
@@ -280,7 +295,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         if state.widget.get_mut().is_none() {
             *state = CustomState::new(self);
         }
-        state.overflows = !self.transform.is_identity();
+        state.transform = self.transform;
         state.clip.set(None);
         let asked = SizeLimits::new(
             Size2::new(limits.min().width, limits.min().height),
@@ -310,18 +325,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         operation: &mut dyn Operation,
     ) {
         let bounds = snapped(layout.bounds());
-        let span = |a: f32, b: f32| {
-            let (x, y) = (a * bounds.width, b * bounds.height);
-            (x.min(0.0) + y.min(0.0), x.abs() + y.abs())
-        };
-        let (left, width) = span(self.transform.xx, self.transform.xy);
-        let (top, height) = span(self.transform.yx, self.transform.yy);
-        let posed = Rectangle {
-            x: bounds.x + self.transform.dx + left,
-            y: bounds.y + self.transform.dy + top,
-            width,
-            height,
-        };
+        let posed = self.posed_bounds(bounds);
         let state = self.state_for(tree);
         if state.holds.is_some() || state.key_release.is_some() {
             operation.custom(None, bounds, state);
@@ -417,7 +421,16 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             Input::Pointer(pointer) if pointer == PointerInput::cancel_every() => {
                 state.focused = false;
             }
-            Input::KeyPressed { .. } | Input::KeyReleased { .. } if !state.focused => return,
+            Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
+                if !state.focused {
+                    return;
+                }
+                let bounds = self.posed_bounds(snapped(layout.bounds()));
+                if state.holds.is_none() && !bounds.intersects(viewport) {
+                    state.focused = false;
+                    return;
+                }
+            }
             _ => {}
         }
         let outcome = widget.input(input, hit);
@@ -430,7 +443,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             match pointer.phase {
                 PointerPhase::Down if outcome.ownership() == PointerOwnership::Claim => {
                     state.holds = Some(pointer);
-                    state.press_bounds = snapped(layout.bounds());
+                    state.press_geometry = (snapped(layout.bounds()), self.transform);
                 }
                 PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => {
                     state.holds = None;
@@ -518,7 +531,7 @@ impl Operation for Release {
             if let Some(id) = state.key_release.take() {
                 self.0.push((id, None));
             }
-            if state.press_bounds != bounds {
+            if state.press_geometry != (bounds, state.transform) {
                 state.cancel(&mut self.0);
             }
         } else if let Some(retired) = state.downcast_mut::<Retired>() {
@@ -553,7 +566,7 @@ pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {
         if clip.is_some() {
             state.clip.set(state.clip.get().or(clip));
         }
-        return state.overflows;
+        return !state.transform.is_identity();
     }
     let mut overflow = false;
     for child in &tree.children {
