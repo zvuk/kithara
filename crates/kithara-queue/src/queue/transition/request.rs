@@ -56,7 +56,7 @@ where
         let snapshot = active.track.snapshot();
         let position = self
             .held_position
-            .map_or(snapshot.as_ref().position, SeekPosition::target);
+            .map_or_else(|| snapshot.as_ref().position, SeekPosition::target);
         let playing = matches!(snapshot.as_ref().status, PlayingStatus::Playing { .. });
         self.cancel_auto(out)?;
         self.tracks.stage_source(id, source, position)?;
