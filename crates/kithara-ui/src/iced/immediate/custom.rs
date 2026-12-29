@@ -445,45 +445,53 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     }
 }
 
-fn visit(
-    tree: &mut Tree,
-    parent: Option<&Window>,
-    apply: &mut impl FnMut(&mut CustomState, Option<&Window>),
+fn visit<'a>(
+    tree: &'a mut Tree,
+    windows: &mut Vec<&'a Window>,
+    apply: &mut impl FnMut(&mut CustomState, &[&Window]),
 ) {
     if tree.tag == Tag::of::<CustomState>() {
-        apply(tree.state.downcast_mut(), parent);
+        apply(tree.state.downcast_mut(), windows);
         return;
     }
-    let window = super::viewport::window(tree.tag, &tree.state)
-        .filter(|window| window.snapping())
-        .or(parent);
+    let depth = windows.len();
+    windows
+        .extend(super::viewport::window(tree.tag, &tree.state).filter(|window| window.snapping()));
     for child in crate::iced::tree::visible_children(tree.tag, &tree.state, &mut tree.children) {
-        visit(child, window, apply);
+        visit(child, windows, apply);
     }
+    windows.truncate(depth);
 }
 
 pub(crate) fn reconcile_captures(
     tree: &mut Tree,
     child: &Element<'_, Published>,
 ) -> Vec<(PointerId, Option<Published>)> {
-    let mut active: Vec<(Option<u64>, CustomState)> = Vec::new();
-    visit(tree, None, &mut |state, window| {
+    type Slots = Vec<(String, u64)>;
+    let slots = |windows: &[&Window], path: &str| -> Slots {
+        windows
+            .iter()
+            .filter_map(|window| window.slot_identity(path))
+            .collect()
+    };
+    let mut active: Vec<(Slots, CustomState)> = Vec::new();
+    visit(tree, &mut Vec::new(), &mut |state, windows| {
         if state.holds.is_some() {
-            let key = window.and_then(|window| window.slot_key(&state.slot_path));
+            let keys = slots(windows, &state.slot_path);
             let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
-            active.push((key, std::mem::replace(state, vacant)));
+            active.push((keys, std::mem::replace(state, vacant)));
         }
     });
     tree.diff(child.as_widget());
     let mut retired = Vec::new();
     if !active.is_empty() {
-        visit(tree, None, &mut |state, window| {
-            if let Some(index) = active.iter().position(|(key, old)| {
+        visit(tree, &mut Vec::new(), &mut |state, windows| {
+            if let Some(index) = active.iter().position(|(keys, old)| {
                 old.kind == state.kind
                     && old.route == state.route
                     && old.slot_path == state.slot_path
-                    && (window.is_some_and(Window::empty)
-                        || *key == window.and_then(|window| window.slot_key(&state.slot_path)))
+                    && (windows.iter().any(|window| window.empty())
+                        || *keys == slots(windows, &state.slot_path))
             }) {
                 *state = active.swap_remove(index).1;
             }
@@ -496,7 +504,7 @@ pub(crate) fn reconcile_captures(
 }
 
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Option<Published>)>) {
-    visit(tree, None, &mut |state, _| state.cancel(retired));
+    visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
 }
 
 pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {

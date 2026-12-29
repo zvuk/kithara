@@ -1,9 +1,7 @@
 use kithara_test_utils::kithara;
 use kithara_ui::{
     draw::{Pt, Rect},
-    interact::{
-        Input, Key, Modifiers, PointerButton, PointerId, PointerInput, PointerPhase, mouse,
-    },
+    interact::{Input, Key, PointerButton, PointerId, PointerInput, PointerPhase, mouse},
     render::{
         UiEvent, WriteValue,
         custom::{Axis, CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
@@ -90,11 +88,7 @@ fn only_the_focused_axis_steps_in_a_mounted_pair() {
             }
             let start = ui.app().events.len();
             for key in [Key::ArrowRight, Key::Space, Key::ArrowDown] {
-                ui.input(Input::KeyPressed {
-                    key,
-                    modifiers: Modifiers::default(),
-                    text: None,
-                });
+                ui.input(super::key_press(key));
             }
             assert_eq!(
                 ui.app().events[start..],
@@ -139,11 +133,7 @@ fn escape_and_blur_admit_a_new_finger_before_the_old_one_lifts() {
             let rect = ui.rect_of("demo/rect").expect("rectangle");
             ui.input(finger(1, PointerPhase::Down, rect));
             if escape {
-                ui.input(Input::KeyPressed {
-                    key: Key::Escape,
-                    modifiers: Modifiers::default(),
-                    text: None,
-                });
+                ui.input(super::key_press(Key::Escape));
             } else {
                 ui.blur();
             }
@@ -274,11 +264,7 @@ fn escape_transfers_geometry_tracking_to_the_next_pair() {
         let a = ui.rect_of("demo/a").expect("first");
         let b = ui.rect_of("demo/b").expect("second");
         ui.input(finger(1, PointerPhase::Down, a));
-        ui.input(Input::KeyPressed {
-            key: Key::Escape,
-            modifiers: Modifiers::default(),
-            text: None,
-        });
+        ui.input(super::key_press(Key::Escape));
         ui.input(finger(2, PointerPhase::Down, b));
         ui.app().open.set(true);
         frame(ui);

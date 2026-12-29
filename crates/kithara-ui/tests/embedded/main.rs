@@ -21,12 +21,20 @@ use kithara_ui::{
     builtin,
     draw::Pt,
     ids::SourceUri,
-    interact::{Input, PointerPhase, Scroll, mouse},
+    interact::{Input, Key, Modifiers, PointerPhase, Scroll, mouse},
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{ReadValue, Reads, Skin, TableCell, TableRow, UiEvent, WriteValue},
     shaping::FontPolicy,
     source::MemResolver,
 };
+
+fn key_press(key: Key<'_>) -> Input<'_> {
+    Input::KeyPressed {
+        key,
+        modifiers: Modifiers::default(),
+        text: None,
+    }
+}
 
 #[derive(Default)]
 struct Editor {

@@ -6,7 +6,7 @@ use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
     draw::Pt,
-    interact::{Input, Key, Modifiers, PointerId, PointerInput, PointerPhase, ScrollAxis, mouse},
+    interact::{Input, Key, PointerId, PointerInput, PointerPhase, ScrollAxis, mouse},
     registry::MapEndpoints,
     render::{
         ReadValue, Reads, ScrollPhase, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue,
@@ -83,6 +83,24 @@ fn offset(ui: &Ui<'_, Pages>) -> f32 {
         .offset
 }
 
+fn assert_edit(trace: &[PairAction], dy: f32, cancel: bool, previews: usize) {
+    if dy == 70.0 {
+        assert_eq!(trace, [PairAction::Activate(7)]);
+        return;
+    }
+    let (end, edits) = trace.split_last().expect("terminal action");
+    assert_eq!(edits.len(), previews);
+    assert!(
+        edits
+            .iter()
+            .all(|edit| matches!(edit, PairAction::Preview(7, _)))
+    );
+    assert!(matches!(
+        (cancel, end),
+        (true, PairAction::Cancel(7, _)) | (false, PairAction::Commit(7, _))
+    ));
+}
+
 #[kithara::test]
 fn the_page_moves_only_on_free_swipes() {
     let mut resolver = MemResolver::default();
@@ -138,11 +156,7 @@ fn the_page_moves_only_on_free_swipes() {
             assert_eq!(offset(&ui), 0.0);
         }
         for key in [Key::ArrowRight, Key::PageDown, Key::End] {
-            ui.input(Input::KeyPressed {
-                key,
-                modifiers: Modifiers::default(),
-                text: None,
-            });
+            ui.input(super::key_press(key));
             assert_eq!(offset(&ui), 0.0);
         }
         send(&mut ui, PointerPhase::Move, -40.0, y);
@@ -157,34 +171,10 @@ fn the_page_moves_only_on_free_swipes() {
         }
         send(&mut ui, PointerPhase::Up, -40.0, y);
         assert_eq!(offset(&ui), 0.0);
-        let trace = actions.take();
-        if dy == 70.0 {
-            assert_eq!(trace, [PairAction::Activate(7)]);
-        } else {
-            assert!(
-                matches!(
-                    trace.as_slice(),
-                    [
-                        PairAction::Preview(7, _),
-                        PairAction::Preview(7, _),
-                        PairAction::Preview(7, _),
-                        _
-                    ]
-                ),
-                "{trace:?}"
-            );
-            assert!(matches!(
-                (blur, trace.last()),
-                (true, Some(PairAction::Cancel(7, _))) | (false, Some(PairAction::Commit(7, _)))
-            ));
-        }
+        assert_edit(&actions.take(), dy, blur, 3);
     }
     send(&mut ui, PointerPhase::Down, x, bounds.y + 30.0);
-    ui.input(Input::KeyPressed {
-        key: Key::Escape,
-        modifiers: Modifiers::default(),
-        text: None,
-    });
+    ui.input(super::key_press(Key::Escape));
     assert!(matches!(
         actions.take().as_slice(),
         [PairAction::Preview(7, _), PairAction::Cancel(7, _)]
@@ -199,25 +189,13 @@ fn the_page_moves_only_on_free_swipes() {
     };
     finger(&mut ui, 1, PointerPhase::Down, edit);
     finger(&mut ui, 2, PointerPhase::Down, free);
-    finger(
-        &mut ui,
-        2,
-        PointerPhase::Move,
-        Pt {
-            x: free.x - 100.0,
-            ..free
-        },
-    );
+    let end = Pt {
+        x: free.x - 100.0,
+        ..free
+    };
+    finger(&mut ui, 2, PointerPhase::Move, end);
     advance(&mut ui, Duration::from_millis(500));
-    finger(
-        &mut ui,
-        2,
-        PointerPhase::Up,
-        Pt {
-            x: free.x - 100.0,
-            ..free
-        },
-    );
+    finger(&mut ui, 2, PointerPhase::Up, end);
     assert_eq!(offset(&ui), 0.0);
     assert!(matches!(
         actions.borrow().as_slice(),
@@ -255,48 +233,26 @@ fn the_page_moves_only_on_free_swipes() {
                 .all(|event| !matches!(event, UiEvent::Scroll { .. }))
         );
         if cancel {
-            ui.input(Input::KeyPressed {
-                key: Key::Escape,
-                modifiers: Modifiers::default(),
-                text: None,
-            });
+            ui.input(super::key_press(Key::Escape));
         }
         send(&mut ui, PointerPhase::Up, at.x, at.y);
-        let trace = actions.take();
-        if dy == 70.0 {
-            assert_eq!(trace, [PairAction::Activate(7)]);
-        } else {
-            assert!(matches!(trace.as_slice(), [PairAction::Preview(7, _), _]));
-            assert!(matches!(
-                (cancel, trace.last()),
-                (true, Some(PairAction::Cancel(7, _))) | (false, Some(PairAction::Commit(7, _)))
-            ));
-        }
+        assert_edit(&actions.take(), dy, cancel, 1);
         for _ in 0..2 {
             advance(&mut ui, Duration::from_millis(500));
         }
         assert_eq!(offset(&ui), 0.0);
         let events = ui.app().events.borrow();
-        let rests = events
+        let rests: Vec<_> = events
             .iter()
-            .filter(|event| {
-                matches!(
-                    event,
-                    UiEvent::Scroll {
-                        phase: ScrollPhase::Rest { .. },
-                        ..
-                    }
-                )
+            .filter_map(|event| match event {
+                UiEvent::Scroll {
+                    phase: ScrollPhase::Rest { changed },
+                    ..
+                } => Some(*changed),
+                _ => None,
             })
-            .collect::<Vec<_>>();
-        assert_eq!(rests.len(), 1);
-        assert!(matches!(
-            rests[0],
-            UiEvent::Scroll {
-                phase: ScrollPhase::Rest { changed: false },
-                ..
-            }
-        ));
+            .collect();
+        assert_eq!(rests, [false]);
     }
     send(&mut ui, PointerPhase::Down, free.x, free.y);
     send(&mut ui, PointerPhase::Move, free.x - 200.0, free.y);

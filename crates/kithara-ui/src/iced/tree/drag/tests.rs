@@ -128,9 +128,13 @@ impl<'a> Rig<'a> {
 }
 
 fn write(key: &str) -> Published {
+    write_at(key, 0.5)
+}
+
+fn write_at(key: &str, x: f32) -> Published {
     Published::Host(UiEvent::Write {
         key: key.into(),
-        value: WriteValue::Point(Pt { x: 0.5, y: 0.5 }),
+        value: WriteValue::Point(Pt { x, y: 0.5 }),
     })
 }
 
@@ -143,9 +147,21 @@ enum Mount {
     Direct,
     Adaptive,
     Stage,
+    Nested,
 }
 
-fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, mount: Mount) -> Element<'a, Published> {
+fn viewport<'a>(
+    child: Element<'a, Published>,
+    path: &'a str,
+    snap: &ScrollSnap,
+) -> Element<'a, Published> {
+    let edge = Length::Fixed(100.0);
+    Viewport::new(child, edge, edge, builtin::skin())
+        .bind(path, Some(snap))
+        .into()
+}
+
+fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Element<'a, Published> {
     let route = if matches!(mount, Mount::Adaptive) {
         "pair//1"
     } else {
@@ -156,6 +172,7 @@ fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, mount: Mount) -> Element
     let pair: Element<'_, Published> = container(pair).width(100).height(100).into();
     let pair = match mount {
         Mount::Direct => pair,
+        Mount::Nested => viewport(pair, "inner", &snap(vec![7])),
         Mount::Stage => Stack::from_vec(vec![Space::new().into(), layer("pair", 0.0, pair)])
             .width(100)
             .height(100)
@@ -172,13 +189,7 @@ fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, mount: Mount) -> Element
         .into(),
     };
     let child = row![pair, Space::new().width(100).height(100)];
-    let viewport = Viewport::new(
-        child.into(),
-        Length::Fixed(100.0),
-        Length::Fixed(100.0),
-        builtin::skin(),
-    )
-    .bind("pages", Some(snap));
+    let viewport = viewport(child.into(), "pages", pages);
     drag_root(
         container(viewport).width(300).height(100).into(),
         builtin::skin(),
@@ -218,11 +229,7 @@ fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
     } else {
         Flex::row([GroupMount {
             band: Band::new(150.0, None),
-            block: None,
-            minimum: None,
-            maximum: None,
-            floats: false,
-            output: pad(&kinds, "pair"),
+            ..cell(pad(&kinds, "pair"))
         }])
         .measure(Some(MeasureAxis::Width))
         .width(Length::Fill)
@@ -298,16 +305,10 @@ fn an_empty_pager_cancels_once_and_keeps_accepted_values() {
     let pages = |keys| pager(&kinds, &snap(keys), Mount::Direct);
     let mut rig = Rig::new(pages(vec![1, 2]), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
-    let accepted = |key: &str| {
-        Published::Host(UiEvent::Write {
-            key: key.into(),
-            value: WriteValue::Point(Pt { x: 1.0, y: 0.5 }),
-        })
-    };
-    assert_eq!(rig.touch(1, Up, 90.0), [accepted("commit")]);
+    assert_eq!(rig.touch(1, Up, 90.0), [write_at("commit", 1.0)]);
     assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
     rig.replace(pages(Vec::new()));
-    assert_eq!(rig.touch(2, Up, 50.0), [accepted("cancel")]);
+    assert_eq!(rig.touch(2, Up, 50.0), [write_at("cancel", 1.0)]);
     assert!(
         rig.event(Event::Window(window::Event::Unfocused))
             .is_empty()
@@ -383,10 +384,8 @@ fn focus_loss_cancels_both_stage_layers() {
     let kinds = pair_kinds();
     let mut layers = vec![Space::new().into()];
     for (path, x) in [("first", 0.0), ("second", 100.0)] {
-        let size = Length::Fixed(100.0);
-        let page = Viewport::new(pad(&kinds, path), size, size, builtin::skin())
-            .bind(path, Some(&snap(vec![1])));
-        layers.push(layer(path, x, page.into()));
+        let page = viewport(pad(&kinds, path), path, &snap(vec![1]));
+        layers.push(layer(path, x, page));
     }
     let stage = Stack::from_vec(layers).width(200).height(100);
     let mut rig = Rig::new(drag_root(stage.into(), builtin::skin()), 200.0);
@@ -403,6 +402,7 @@ fn focus_loss_cancels_both_stage_layers() {
 #[kithara::test]
 #[case::direct(Mount::Direct)]
 #[case::adaptive(Mount::Adaptive)]
+#[case::nested(Mount::Nested)]
 fn a_reused_slot_retires_only_the_previous_edit(#[case] mount: Mount) {
     let kinds = pair_kinds();
     let pages = |key| {
@@ -420,6 +420,10 @@ fn a_reused_slot_retires_only_the_previous_edit(#[case] mount: Mount) {
     assert!(rig.touch(1, Up, 50.0).is_empty());
     rig.replace(pages(3));
     assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
+    assert_eq!(rig.touch(3, Down, 50.0), [write("preview")]);
+    rig.replace(pages(1));
+    assert_eq!(rig.touch(3, Up, 50.0), [write("cancel")]);
+    assert!(rig.touch(3, Up, 50.0).is_empty());
 }
 
 #[kithara::test]
@@ -515,13 +519,7 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     })
     .width(Length::Fixed(200.0))
     .height(Length::Fixed(100.0));
-    let viewport = Viewport::new(
-        row.into(),
-        Length::Fixed(100.0),
-        Length::Fixed(100.0),
-        builtin::skin(),
-    )
-    .bind("pages", Some(&pages));
+    let viewport = viewport(row.into(), "pages", &pages);
     let element = drag_root(
         container(viewport).width(200).height(100).into(),
         builtin::skin(),
@@ -537,14 +535,31 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     assert_eq!(rig.touch(1, Down, x), [write("preview")]);
     assert_eq!(rig.touch(1, Up, x), [write("commit")]);
     if overlap {
-        assert_eq!(
-            rig.touch(2, Down, 25.0),
-            [Published::Host(UiEvent::Write {
-                key: "preview".into(),
-                value: WriteValue::Point(Pt { x: 0.1875, y: 0.5 })
-            })]
-        );
+        assert_eq!(rig.touch(2, Down, 25.0), [write_at("preview", 0.1875)]);
     }
+}
+
+#[kithara::test]
+fn a_culled_stage_child_leaves_the_press_to_the_visible_pad() {
+    let kinds = pair_kinds();
+    let pose = Transform::translate(Pt { x: -80.0, y: 0.0 });
+    let front = Custom::new("pair", Some(&kinds), builtin::skin()).posed("front", "front", pose);
+    let rear = container(pad(&kinds, "rear")).width(100).height(100);
+    let front = container(front).width(100).height(100);
+    let stage = Stack::from_vec(vec![
+        layer("rear", 0.0, rear.into()),
+        layer("front", 100.0, front.into()),
+    ])
+    .width(200)
+    .height(100);
+    let page = viewport(stage.into(), "pages", &snap(vec![1, 2]));
+    let mut rig = Rig::new(drag_root(page, builtin::skin()), 100.0);
+    let pixels = rig.pixels(100);
+    let pixel = |x: usize| &pixels[(47 * 100 + x) * 4..(47 * 100 + x + 1) * 4];
+    assert_ne!(pixel(50), pixel(70));
+    assert_eq!(pixel(70), pixel(30));
+    assert_eq!(rig.touch(1, Down, 70.0), [write_at("preview", 0.75)]);
+    assert_eq!(rig.touch(1, Up, 70.0), [write_at("commit", 0.75)]);
 }
 
 #[kithara::test]

@@ -379,8 +379,10 @@ impl Window {
             .is_some_and(|snap| matches!(snap.motion, Motion::Contact(_)))
     }
 
-    pub(crate) fn slot_key(&self, path: &str) -> Option<u64> {
-        self.snap.as_ref()?.binding.slot_key(path)
+    pub(crate) fn slot_identity(&self, path: &str) -> Option<(String, u64)> {
+        let snap = self.snap.as_ref()?;
+        let key = snap.binding.slot_key(path)?;
+        Some((snap.path.clone(), key))
     }
 
     pub(crate) fn coasting(&self) -> bool {
