@@ -666,6 +666,7 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     let control = queue.control();
     queue.held_position = Some(SeekPosition::Pending {
         item: current,
+        signal_origin: queue.bus.id(),
         sent: Some(SeekBatch::Deck(fixture_seq())),
         to: Duration::from_secs(2),
         segment: Some(SegmentId::FIRST.next()),

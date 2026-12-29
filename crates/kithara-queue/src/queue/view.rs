@@ -205,9 +205,7 @@ where
                 track.duration = self.tracks.known_duration(track.item, track.duration);
             }
         }
-        let requested_position = self.held_position.map(|position| match position {
-            SeekPosition::Held(to) | SeekPosition::Pending { to, .. } => to,
-        });
+        let requested_position = self.held_position.map(SeekPosition::target);
         let slot = track
             .as_ref()
             .and_then(|track| track.slot)

@@ -237,3 +237,34 @@ impl LinkedDeck<FfiPools> for PreparedQueue {
         LinkedPlayer::synced(&self.queue)
     }
 }
+
+#[cfg(all(test, feature = "uniffi"))]
+mod tests {
+    use kithara_test_utils::kithara;
+    use uniffi::FfiConverter;
+
+    use super::FfiSyncStatus;
+    use crate::UniFfiTag;
+
+    #[kithara::test]
+    fn native_sync_status_round_trips_its_wire_tag() {
+        let statuses = [
+            FfiSyncStatus::Off,
+            FfiSyncStatus::On,
+            FfiSyncStatus::WaitingForGrid,
+            FfiSyncStatus::Unsyncable,
+            FfiSyncStatus::Correcting,
+            FfiSyncStatus::Preparing,
+            FfiSyncStatus::Scheduled,
+        ];
+        for (tag, status) in (1_i32..).zip(statuses) {
+            let mut bytes = Vec::new();
+            <FfiSyncStatus as FfiConverter<UniFfiTag>>::write(status, &mut bytes);
+            assert_eq!(bytes, tag.to_be_bytes());
+            let mut input = bytes.as_slice();
+            let decoded = <FfiSyncStatus as FfiConverter<UniFfiTag>>::try_read(&mut input);
+            assert_eq!(decoded.expect("native sync status"), status);
+            assert!(input.is_empty());
+        }
+    }
+}

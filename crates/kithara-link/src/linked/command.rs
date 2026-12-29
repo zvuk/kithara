@@ -313,7 +313,7 @@ impl<P: Track> Linked<P> {
     ) -> Result<Option<SeekBatch>, PlayError> {
         let status = self.inner.snapshot().as_ref().status;
         if status == TrackStatus::Loading && self.cue.is_some() {
-            self.cue = Some(Cue::Beat(to));
+            self.cue = Some(Cue::Seek(to));
             if let Some(Waiting::Load { required } | Waiting::Play { required, .. }) =
                 self.waiting.as_mut()
             {

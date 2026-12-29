@@ -274,6 +274,7 @@ impl Player for ScriptedTrack {
             }
             TrackCommand::Load { position, .. } => Command::Load(position),
             TrackCommand::Play { at } => Command::Play(at),
+            TrackCommand::PlayAfter { .. } => Command::Play(When::Deferred),
             TrackCommand::Pause { at } => Command::Pause(at),
             TrackCommand::Fade { at, dir, .. }
                 if dir == kithara_play::FadeDir::In
@@ -327,7 +328,6 @@ impl Player for ScriptedTrack {
             TrackCommand::Supersede
             | TrackCommand::AdmitSpeed { .. }
             | TrackCommand::GainProgram(_)
-            | TrackCommand::PlayAfter { .. }
             | TrackCommand::Seat { .. } => {
                 panic!("unexpected command in synchronization fixture")
             }

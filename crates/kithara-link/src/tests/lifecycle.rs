@@ -296,6 +296,56 @@ fn a_replacement_hides_the_old_start_only_on_admission(#[case] group: Option<boo
 }
 
 #[kithara::test]
+fn a_repeat_changes_the_accepted_program_only_after_the_next_segment_plays() {
+    use kithara_render::bridge::{DeckPart, Slot};
+
+    let (mut deck, control, mut rig, _) = silent();
+    let [initial, repeated] = Sequence::revisions();
+    rig.revision = Some(initial);
+    let play = rig
+        .run(|out| deck.apply(TrackCommand::Play { at: When::Next }, out))
+        .expect("play")
+        .expect("start");
+    rig.apply(&mut deck, play, 0);
+    sound(&control, &mut rig, 0, 1);
+    let slot = Slot::new(0);
+    rig.revision = Some(repeated);
+    let repeat = rig
+        .run(|out| deck.apply(TrackCommand::PlayAfter { track: slot }, out))
+        .expect("repeat")
+        .expect("deferred adoption");
+    consume(&control, 32);
+    rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
+    assert_eq!(observation(&deck).accepted, Some(initial));
+    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+
+    let segment = deck.snapshot().as_ref().segment.next();
+    control.edit(|script| {
+        script.snapshot.mark = None;
+        script.snapshot.segment = segment;
+    });
+    let at = SessionFrame::new(64);
+    rig.settle_parts(
+        &mut deck,
+        repeat,
+        &Outcome::Applied { at, data: () },
+        vec![DeckPart::Adopt { slot, segment }],
+    );
+    assert_eq!(observation(&deck).accepted, None);
+    sound(&control, &mut rig, 64, 1);
+    control.edit(|script| {
+        script
+            .snapshot
+            .mark
+            .as_mut()
+            .expect("next mark")
+            .lane
+            .segment = segment
+    });
+    assert_eq!(observation(&deck).accepted, Some(repeated));
+}
+
+#[kithara::test]
 #[case::rejected(false)]
 #[case::applied(true)]
 fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied: bool) {

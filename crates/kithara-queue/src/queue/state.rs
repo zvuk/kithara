@@ -248,37 +248,47 @@ where
             .collect()
     }
 
-    /// Lets a pending seek's held position go once the shown track applied
-    /// the seek or shows another item.
     fn settle_held_position(&mut self) {
-        let Some(SeekPosition::Pending {
-            item,
-            sent,
-            segment,
-            ..
-        }) = self.held_position
-        else {
+        let Some(seek) = self.held_position else {
             return;
         };
-
-        let active = self
+        let (item, signal_origin) = match seek {
+            SeekPosition::Held(_) => return,
+            SeekPosition::Opening {
+                item,
+                signal_origin,
+                ..
+            }
+            | SeekPosition::Pending {
+                item,
+                signal_origin,
+                ..
+            } => (item, signal_origin),
+        };
+        let Some(active) = self
             .shown_index()
-            .and_then(|index| self.active.get_mut(index));
+            .and_then(|index| self.active.get_mut(index))
+            .filter(|active| active.item == item && active.signal_origin == signal_origin)
+        else {
+            self.held_position = None;
+            return;
+        };
+        let SeekPosition::Pending { sent, segment, .. } = seek else {
+            return;
+        };
         let epoch = self.deck.mixer.epoch;
-        if active.is_none_or(|active| {
-            active.item != item
-                || match sent {
-                    Some(SeekBatch::Deck(_)) => segment.is_some_and(|segment| {
-                        let mut snapshot = active.track.snapshot();
-                        let track = snapshot.as_mut();
-                        track.retain_epoch(epoch);
-                        track.mark.is_some_and(|mark| mark.lane.segment >= segment)
-                    }),
-                    _ => !active
-                        .track
-                        .has_pending_seek(sent.map(SeekBatch::seq), epoch),
-                }
-        }) {
+        let settled = match sent {
+            Some(SeekBatch::Deck(_)) => segment.is_some_and(|segment| {
+                let mut snapshot = active.track.snapshot();
+                let track = snapshot.as_mut();
+                track.retain_epoch(epoch);
+                track.mark.is_some_and(|mark| mark.lane.segment >= segment)
+            }),
+            _ => !active
+                .track
+                .has_pending_seek(sent.map(SeekBatch::seq), epoch),
+        };
+        if settled {
             self.held_position = None;
         }
     }

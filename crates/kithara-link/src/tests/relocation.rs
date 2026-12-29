@@ -30,6 +30,51 @@ fn final_grid_without_beats() -> BeatGridModel {
 }
 
 #[kithara::test]
+#[case::consumed(true)]
+#[case::rejected(false)]
+fn a_loading_seek_waits_for_the_grid_and_the_cued_pcm(#[case] applied: bool) {
+    let (mut deck, control, mut rig, _) = synced(grid(24_000, 0, None, 480_000));
+    let loading = load(&mut deck, &mut rig, 0);
+    let epoch = rig.observation.epoch;
+    for frame in [24_000, 48_000] {
+        assert!(
+            rig.run(|out| deck.seek(position(frame), out))
+                .expect("seek")
+                .is_none()
+        );
+        assert!(deck.has_pending_seek(None, epoch));
+    }
+    rig.apply(&mut deck, loading, 0);
+    assert!(deck.has_pending_seek(None, epoch));
+    control.clear();
+    answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
+    let commands = control.commands();
+    let cue = commands[0].0;
+    assert_eq!(commands[1], (cue, Command::Seek(position(48_000))));
+    assert!(deck.has_pending_seek(None, epoch));
+    if applied {
+        rig.apply(&mut deck, cue, 0);
+        assert!(deck.has_pending_seek(None, epoch));
+        let replacement = rig
+            .run(|out| deck.cue(position(48_000), SpeedCurve::Constant(1.25), out))
+            .expect("new cue")
+            .expect("replacement");
+        assert_ne!(replacement, cue);
+        sound(&control, &mut rig, 1, 48_001);
+        assert!(deck.has_pending_seek(None, epoch));
+        rig.apply(&mut deck, replacement, 0);
+        assert!(deck.has_pending_seek(None, None));
+    } else {
+        rig.settle(
+            &mut deck,
+            cue,
+            &kithara_command::Outcome::Rejected(Rejection::Stale),
+        );
+    }
+    assert!(!deck.has_pending_seek(None, epoch));
+}
+
+#[kithara::test]
 #[case::pending_applied(false, true)]
 #[case::pending_rejected(false, false)]
 #[case::completed_stays_completed(true, false)]

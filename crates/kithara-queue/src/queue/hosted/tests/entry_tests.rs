@@ -347,6 +347,59 @@ async fn finish_disarms_and_ignores_stale_ticket(#[by_ref] worker_owner: &Worker
 }
 
 #[kithara::test(tokio)]
+#[case::unopened(false)]
+#[case::opening_in_background(true)]
+async fn a_seek_during_open_does_not_change_the_next_selection(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] background: bool,
+) {
+    let (mut queue, first, parked, mut rig, dir) = pending_selection(&worker_owner.0);
+    let control = queue.control();
+    let shown = control.snapshot();
+    assert_eq!(shown.track.as_ref().expect("opening track").item, first);
+    let seek = shown.seek_command(0.01).expect("bound seek");
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, seek, out)
+    })
+    .expect("deferred seek");
+    assert_eq!(
+        control.snapshot().requested_position,
+        Some(Position::from_millis(10))
+    );
+    let second = if background {
+        parked
+    } else {
+        let id = TrackId::allocate();
+        queue.insert_entry(
+            id,
+            TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
+            Position::ZERO,
+            crate::queue::types::Placement::Append,
+        );
+        id
+    };
+    let select = QueueCommand::Select {
+        id: second,
+        transition: crate::Transition::None,
+    };
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, select, out)
+    })
+    .expect("select another track");
+    let seq = crate::mock::selected_load_seq(&queue);
+    let request = crate::mock::requested_load(&mut rig, seq);
+    assert_eq!(request.position, Position::ZERO);
+    let replacement = control.snapshot();
+    assert_eq!(
+        replacement.track.as_ref().expect("replacement").item,
+        second
+    );
+    assert_eq!(replacement.requested_position, None);
+    drop((request, queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
 async fn a_seek_accepted_while_opening_is_adopted_before_the_first_start(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {

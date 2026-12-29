@@ -54,10 +54,9 @@ where
             .and_then(|index| self.active.get(index))
             .ok_or(QueueError::NotReady(id))?;
         let snapshot = active.track.snapshot();
-        let position = match self.held_position {
-            Some(SeekPosition::Held(to) | SeekPosition::Pending { to, .. }) => to,
-            None => snapshot.as_ref().position,
-        };
+        let position = self
+            .held_position
+            .map_or(snapshot.as_ref().position, SeekPosition::target);
         let playing = matches!(snapshot.as_ref().status, PlayingStatus::Playing { .. });
         self.cancel_auto(out)?;
         self.tracks.stage_source(id, source, position)?;
@@ -565,7 +564,22 @@ where
         {
             return Ok(false);
         }
-        if let Some(SeekPosition::Held(to)) = self.held_position {
+        let seek = match self.held_position {
+            Some(SeekPosition::Held(to)) => Some(to),
+            Some(SeekPosition::Opening {
+                item,
+                signal_origin,
+                to,
+            }) if self.shown_index() == Some(index)
+                && self.active.get(index).is_some_and(|active| {
+                    active.item == item && active.signal_origin == signal_origin
+                }) =>
+            {
+                Some(to)
+            }
+            _ => None,
+        };
+        if let Some(to) = seek {
             self.seek_to(to, out).map_err(play_error)?;
         }
         Ok(true)

@@ -1423,7 +1423,8 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
             .inflight
             .last()
             .expect("repeat adoption")
-            .parked,
+            .parked
+            .map(|(segment, position)| (segment.id, position)),
         Some((original, Duration::from_millis(expected_raw_ms)))
     );
     rig.with_outbox(|out| track.apply(TrackCommand::Supersede, out))

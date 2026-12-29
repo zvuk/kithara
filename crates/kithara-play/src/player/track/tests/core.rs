@@ -417,6 +417,57 @@ fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
 }
 
 #[kithara::test]
+fn a_deferred_repeat_keeps_the_consumed_segment_and_its_speed_until_eof() {
+    use super::gain::{ORIGIN, PreparedOutputs, prepared_outputs};
+
+    let PreparedOutputs {
+        mut mixer,
+        mut dispatcher,
+        mut tracks,
+        _lanes,
+        ..
+    } = prepared_outputs();
+    let track = &mut tracks[1];
+    let epoch = mixer.ends.snapshot.read().epoch.expect("mixer epoch");
+    let original = track.segment.id;
+    track.segment.speed = 1.25;
+    let at = LaneFrame {
+        segment: original,
+        frame: 32,
+    };
+    let speed = track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(0.75)),
+            When::At(at),
+        )
+        .expect("tail speed");
+    assert_eq!(track.lane_commands.applied(speed, at).count(), 1);
+    with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 2), |out| {
+        track.apply(TrackCommand::PlayAfter { track: B }, out)
+    })
+    .expect("repeat")
+    .expect("deferred adoption");
+    assert_ne!(track.segment.id, original);
+    let armed = track.snapshot();
+    assert_eq!(armed.segment, original);
+    assert_eq!(armed.consumed_epoch, Some(epoch));
+    assert_eq!(armed.speed, 1.25);
+
+    mixer
+        .block_frames(frame(ORIGIN + 2), [&mut [0.0; 64], &mut [0.0; 64]])
+        .expect("original tail");
+    with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 66), |out| {
+        track.tick(frame(ORIGIN + 66), out);
+    });
+    let tail = track.snapshot();
+    assert_eq!(tail.segment, original);
+    assert_eq!(tail.consumed_epoch, Some(epoch));
+    assert_eq!(tail.speed, 0.75);
+    assert!(tail.mark.expect("tail").lane.frame > armed.mark.expect("start").lane.frame);
+    assert!(tail.position > armed.position);
+}
+
+#[kithara::test]
 fn an_idle_player_does_not_require_a_pool_schema() {
     let config = PlayerConfig::builder()
         .item(TrackId::allocate())
@@ -5231,7 +5282,6 @@ fn planned_end_projects_a_raw_jump_through_the_same_original_origin() {
                 segment: track.segment.id,
                 frame: 40_000,
             },
-            track.segment.id,
         )
         .for_each(drop);
     assert_eq!(

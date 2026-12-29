@@ -190,12 +190,13 @@ impl Player for PlayerImpl {
 
     fn snapshot(&self) -> TrackSnapshot {
         let speed = self.consumed_speed();
+        let segment = self.playback_segment().id;
         TrackSnapshot {
             sync: None,
             consumed_epoch: self
                 .mark_epoch
                 .filter(|_| speed.is_ok() && self.consumed_mark().is_some()),
-            segment: self.segment.id,
+            segment,
             output: self.output,
             item: self.item,
             slot: self.seat.slot(),
@@ -218,7 +219,7 @@ impl Player for PlayerImpl {
                 .map_or(Position::ZERO, |playhead| playhead.cached()),
             abr: self.abr.clone(),
             metadata: self.metadata.clone(),
-            mark: self.mark,
+            mark: self.mark.filter(|mark| mark.lane.segment == segment),
             engine_latency: self.engine_latency,
             ring_depth: self.geometry.ring_depth,
             lane_room: self.lane_room(),
@@ -386,7 +387,7 @@ impl PlayerImpl {
             Some(mark) if mark.lane.segment == self.segment.id => mark.position,
             _ => self.raw_position(self.position)?,
         };
-        let parked = (self.segment.id, parked_position);
+        let parked = (self.segment, parked_position);
         let segment = self.issued_segment.next();
         let lane_seq = self.send_lane(
             LaneCommand::Segment {

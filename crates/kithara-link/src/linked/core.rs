@@ -113,6 +113,16 @@ impl<P: Track> Linked<P> {
             "preparing synchronized load cue"
         );
         let sent = self.send_cue(position, value, Some((at, coverage)), out)?;
+        if let Cue::Seek(required) = cue {
+            let Some(seq) = sent else {
+                return Ok(None);
+            };
+            self.relocation = Some(Relocation {
+                caller: seq,
+                required,
+                sent: Some(Reissued::Cue(seq)),
+            });
+        }
         self.cue = None;
         self.withdraw_start(position);
         self.waiting = self.waiting.and_then(|waiting| waiting.cued(position));
@@ -333,6 +343,12 @@ impl<P: Track> Player for Linked<P> {
             TrackCommand::Configure(change, at) => self
                 .synced_speed(change)
                 .and_then(|()| self.inner.apply(TrackCommand::Configure(change, at), out)),
+            TrackCommand::Supersede if self.synced() => {
+                let sent = self.inner.apply(TrackCommand::Supersede, out)?;
+                self.entries
+                    .retain(|entry| !matches!(entry.admission, EntryAdmission::Chain(_)));
+                Ok(sent)
+            }
             TrackCommand::PlayAfter { track } if self.synced() => {
                 let sent = self.inner.apply(TrackCommand::PlayAfter { track }, out)?;
                 if let Some(seq) = sent {
@@ -389,6 +405,13 @@ impl<P: Track> Player for Linked<P> {
                 _ => None,
             }))
         });
+        let adopted = match &receipt {
+            TrackReceipt::Deck { batch, .. } => batch.commands.iter().find_map(|part| match part {
+                DeckPart::Adopt { segment, .. } => Some(*segment),
+                _ => None,
+            }),
+            _ => None,
+        };
         let settled = self.inner.settle(receipt, out);
         if let Some(cut) = continuation
             && let Some(entry) = self.continuation.take()
@@ -396,7 +419,7 @@ impl<P: Track> Player for Linked<P> {
             self.settle_continuation(&entry, &settled, cut);
         }
         self.answer_reissued(&settled);
-        self.settle_entry(&settled);
+        self.settle_entry(&settled, adopted);
         if self.cue.is_none() && matches!(self.waiting, Some(Waiting::Load { .. })) {
             self.resume_wait(out);
         }
@@ -555,7 +578,7 @@ impl<P: Track> Track for Linked<P> {
         match self.relocation {
             Some(Relocation {
                 caller,
-                sent: Some(Reissued::Lane(sent)),
+                sent: Some(Reissued::Lane(sent) | Reissued::Cue(sent)),
                 ..
             }) if caller == seq => {
                 let answer = self.inner.seek_applied(sent);
@@ -585,19 +608,27 @@ impl<P: Track> Track for Linked<P> {
 
     fn has_pending_seek(&mut self, caller: Option<Seq>, epoch: Option<SessionEpoch>) -> bool {
         let Some(seq) = caller.or_else(|| self.relocation.map(|seek| seek.caller)) else {
-            return matches!(self.waiting, Some(Waiting::Seek { .. }));
+            return matches!(self.waiting, Some(Waiting::Seek { .. }))
+                || matches!(self.cue, Some(Cue::Seek(_)));
         };
-        let sent = self.relocation.filter(|seek| seek.caller == seq);
-        if let Some(Reissued::Deck {
-            applied: Some(true),
-            ..
-        }) = sent.and_then(|seek| seek.sent)
-        {
+        let Some(applied) = self.seek_applied(seq) else {
+            return true;
+        };
+        let sent = self
+            .relocation
+            .filter(|seek| seek.caller == seq)
+            .and_then(|seek| seek.sent);
+        if applied && matches!(sent, Some(Reissued::Cue(_) | Reissued::Deck { .. })) {
             let mut snapshot = self.inner.snapshot();
             snapshot.as_mut().retain_epoch(epoch);
-            return snapshot.as_ref().consumed_epoch.is_none();
+            if snapshot.as_ref().consumed_epoch.is_none() {
+                return true;
+            }
         }
-        self.seek_applied(seq).is_none()
+        if matches!(sent, Some(Reissued::Cue(_))) {
+            self.relocation = None;
+        }
+        false
     }
 
     delegate::delegate! {

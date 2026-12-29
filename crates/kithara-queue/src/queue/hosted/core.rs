@@ -84,11 +84,13 @@ where
                 );
                 if let Some(super::super::types::SeekPosition::Pending {
                     item,
+                    signal_origin,
                     sent: Some(SeekBatch::Deck(caller)),
                     segment,
                     ..
                 }) = &mut self.held_position
                     && *item == active.item
+                    && *signal_origin == active.signal_origin
                 {
                     match settled {
                         Settled::Rejected { seq: answered, .. } if answered == *caller => {

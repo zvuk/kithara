@@ -209,6 +209,16 @@ impl PlayerImpl {
         }
     }
 
+    /// A deferred repeat prepares the next segment while the deck plays the current one.
+    pub(super) fn playback_segment(&self) -> &Segment {
+        self.adoptions
+            .inflight
+            .iter()
+            .find(|adoption| adoption.segment == self.segment.id)
+            .and_then(|adoption| adoption.parked.as_ref())
+            .map_or(&self.segment, |(segment, _)| segment)
+    }
+
     pub(super) fn observe(&mut self, out: &Outbox<'_>) {
         self.mark_epoch = None;
         if self.loading.is_some() || self.seat.attached_at().is_none() {
@@ -218,27 +228,28 @@ impl PlayerImpl {
             && let Some(pass) = out.pass()
             && let Some(slot) = pass.deck.slots.get(seat.index())
         {
+            let segment = slot
+                .binding
+                .map_or(self.segment.id, |binding| binding.segment());
             if let Some(binding) = slot.binding {
                 if binding.item() != self.item
                     || Some(binding.attachment()) != self.seat.attachment()
                     || Some(binding.epoch()) != pass.deck.epoch
-                    || binding.segment() != self.segment.id
+                    || (segment != self.segment.id && segment != self.playback_segment().id)
                 {
                     self.mark = None;
                     return;
                 }
                 self.output = slot.output;
             }
-            self.mark = slot
-                .mark
-                .filter(|mark| mark.lane.segment == self.segment.id);
-            if let Some(source) = slot.source.filter(|info| info.segment == self.segment.id)
+            self.mark = slot.mark.filter(|mark| mark.lane.segment == segment);
+            if let Some(source) = slot.source.filter(|info| info.segment == segment)
                 && !matches!(self.status, TrackStatus::Released)
             {
                 if slot.state == SlotState::Playing {
                     self.mark_epoch = slot.binding.map(|binding| binding.epoch());
                 }
-                if self.segment.origin.is_none() {
+                if self.segment.id == segment && self.segment.origin.is_none() {
                     self.segment.origin = Some(source.timestamp);
                 }
                 self.observed_source = Some(source);
@@ -300,7 +311,7 @@ impl PlayerImpl {
             self.cancel_speed();
         }
         self.segment = segment;
-        self.lane_commands.select(self.segment.id);
+        self.lane_commands.invalidate_end();
     }
 
     pub(super) fn speed_position(&self) -> Result<Position, PlayError> {

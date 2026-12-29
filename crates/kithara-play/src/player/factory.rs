@@ -183,7 +183,7 @@ pub trait Track:
     fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
 
     /// A seek can wait for a grid before it has a sequence number.
-    /// A replacement deck batch waits for consumed PCM in the current epoch.
+    /// A loading cue or replacement deck batch waits for PCM in the current epoch.
     fn has_pending_seek(&mut self, caller: Option<Seq>, _epoch: Option<SessionEpoch>) -> bool {
         caller.is_some_and(|seq| self.seek_applied(seq).is_none())
     }

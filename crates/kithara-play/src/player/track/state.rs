@@ -394,14 +394,23 @@ impl LaneOperation {
         self.applied || self.basis.is_empty() || current.contains(&self.seq)
     }
 
-    pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
+    fn effective_at(&self) -> Option<LaneFrame> {
         match self.command {
-            LaneCommand::Segment { id, .. } if id == segment => Some(0),
+            LaneCommand::Segment { id, .. } => Some(LaneFrame {
+                segment: id,
+                frame: 0,
+            }),
             _ => match self.when {
-                When::At(at) if at.segment == segment => Some(at.frame),
+                When::At(at) => Some(at),
                 _ => None,
             },
         }
+    }
+
+    pub(super) fn frame_for(&self, segment: SegmentId) -> Option<u64> {
+        self.effective_at()
+            .filter(|at| at.segment == segment)
+            .map(|at| at.frame)
     }
 }
 
@@ -455,7 +464,7 @@ pub(super) struct ProjectedEnd {
     pub(super) frame: u64,
 }
 
-/// Live operations ordered for the selected segment, with one-shot feedback.
+/// Live operations in lane order, with untimed operations first.
 #[derive(Default)]
 pub(super) struct LaneCommands {
     pub(super) admission: Option<super::super::publication::SpeedAdmission>,
@@ -481,24 +490,34 @@ impl LaneCommands {
         *self.projected_end.borrow_mut() = Some(ProjectedEnd { plan, frame });
     }
 
-    pub(super) fn select(&mut self, segment: SegmentId) {
-        self.commands.sort_unstable_by_key(|operation| {
-            (
-                operation.frame_for(segment),
-                operation.seq,
-                operation.ordinal,
-            )
-        });
+    pub(super) fn timed(&self, segment: SegmentId) -> &[LaneOperation] {
+        let first = self
+            .commands
+            .partition_point(|op| op.effective_at().is_none_or(|at| at.segment < segment));
+        let rest = &self.commands[first..];
+        let count = rest.partition_point(|op| op.frame_for(segment).is_some());
+        &rest[..count]
+    }
+
+    pub(super) fn untimed(&self) -> impl Iterator<Item = &LaneOperation> {
+        self.commands
+            .iter()
+            .take_while(|op| op.effective_at().is_none())
+    }
+
+    pub(super) fn invalidate_end(&mut self) {
         *self.projected_end.get_mut() = None;
     }
 
-    pub(super) fn submit(
-        &mut self,
-        segment: SegmentId,
-        operations: impl IntoIterator<Item = LaneOperation>,
-    ) {
+    fn order(&mut self) {
+        self.commands
+            .sort_unstable_by_key(|op| (op.effective_at(), op.seq, op.ordinal));
+        self.invalidate_end();
+    }
+
+    pub(super) fn submit(&mut self, operations: impl IntoIterator<Item = LaneOperation>) {
         self.commands.extend(operations);
-        self.select(segment);
+        self.order();
     }
 
     pub(super) fn clear(&mut self) {
@@ -569,7 +588,6 @@ impl LaneCommands {
         &mut self,
         seq: Seq,
         at: LaneFrame,
-        segment: SegmentId,
     ) -> impl Iterator<Item = (When<LaneFrame>, &LaneOperation)> {
         let mut requested = None;
         for operation in self
@@ -580,7 +598,7 @@ impl LaneCommands {
             requested = Some(std::mem::replace(&mut operation.when, When::At(at)));
             operation.applied = true;
         }
-        self.select(segment);
+        self.order();
         self.commands
             .iter()
             .filter(move |operation| operation.seq == seq)

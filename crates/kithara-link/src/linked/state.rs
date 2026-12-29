@@ -196,6 +196,7 @@ pub(super) struct Relocation {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Reissued {
     Lane(Seq),
+    Cue(Seq),
     Deck { seq: Seq, applied: Option<bool> },
 }
 
@@ -212,6 +213,7 @@ impl From<SeekBatch> for Reissued {
 pub(super) enum Cue {
     Covered(Position),
     Beat(Position),
+    Seek(Position),
 }
 
 #[derive(Clone, Copy)]

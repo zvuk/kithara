@@ -797,17 +797,23 @@ where
             self.held_position = None;
             return Ok(None);
         }
+        let item = active.item;
+        let signal_origin = active.signal_origin;
         if matches!(active.load, Some(LoadState::Opening(_))) {
             self.yield_staged_source(changing, out)?;
-            self.held_position = Some(SeekPosition::Held(to));
+            self.held_position = Some(SeekPosition::Opening {
+                item,
+                signal_origin,
+                to,
+            });
             return Ok(None);
         }
-        let item = active.item;
         let sent = active.track.seek(to, out)?;
         self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
         self.held_position = Some(SeekPosition::Pending {
             item,
+            signal_origin,
             sent,
             to,
             segment: None,

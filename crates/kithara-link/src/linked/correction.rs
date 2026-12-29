@@ -357,8 +357,10 @@ impl<P: Track> Linked<P> {
         });
         let sent = self.inner.cue(position, speed, out)?;
         if let Some(seq) = sent {
-            if pending_seek && let Some(relocation) = &mut self.relocation {
-                relocation.sent = Some(Reissued::Lane(seq));
+            match self.relocation.as_mut().and_then(|seek| seek.sent.as_mut()) {
+                Some(Reissued::Cue(sent)) => *sent = seq,
+                Some(Reissued::Lane(sent)) if pending_seek => *sent = seq,
+                _ => {}
             }
             match plan {
                 Some((at, coverage)) => self.plan_sent(at, coverage),

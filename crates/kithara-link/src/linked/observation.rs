@@ -83,7 +83,7 @@ impl<P: Track> Linked<P> {
         self.entries.push(entry);
     }
 
-    pub(super) fn settle_entry(&mut self, settled: &Settled) {
+    pub(super) fn settle_entry(&mut self, settled: &Settled, adopted: Option<SegmentId>) {
         let seq = match settled {
             Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => *seq,
             Settled::Pending => return,
@@ -101,7 +101,11 @@ impl<P: Track> Linked<P> {
         let TrackStatus::Playing { since } = self.inner.snapshot().as_ref().status else {
             return;
         };
-        if at != since && !matches!(entry.admission, Chain(_)) {
+        if matches!(entry.admission, Chain(_)) {
+            if let Some(segment) = adopted {
+                entry.segment = segment;
+            }
+        } else if at != since {
             return;
         }
         self.entries
