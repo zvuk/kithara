@@ -5716,18 +5716,16 @@ mod tests {
     }
 
     mod two_axis {
-        use iced::{
-            touch::{Event as Touch, Finger},
-            widget::{Row, button},
-        };
+        use iced::widget::{Row, button};
 
         use super::*;
         use crate::{
             iced::{
                 immediate::{Custom, Modal, Viewport},
-                testing::pair_kinds,
+                testing::{pair_kinds, touch},
                 tree::drag::drag_root,
             },
+            interact::PointerPhase::{Down, Move, Up},
             render::{ScrollSnap, SnapMode, UiEvent, WriteValue, custom::CustomKinds},
         };
 
@@ -5758,25 +5756,13 @@ mod tests {
             let size = Size::new(100.0, 100.0);
             let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
             let position = Point::new(50.0, 50.0);
-            let down = |id| {
-                Event::Touch(Touch::FingerPressed {
-                    id: Finger(id),
-                    position,
-                })
-            };
-            let up = |id| {
-                Event::Touch(Touch::FingerLifted {
-                    id: Finger(id),
-                    position,
-                })
-            };
             let mut trace = dispatch(
                 &mut root,
                 &mut tree,
                 &node,
                 &renderer,
                 size,
-                &down(1),
+                &touch(1, Down, position),
                 position,
             )
             .0;
@@ -5801,7 +5787,8 @@ mod tests {
                     .0,
                 );
             }
-            for event in [down(2), up(2), up(1)] {
+            for (id, phase) in [(2, Down), (2, Up), (1, Up)] {
+                let event = touch(id, phase, position);
                 trace.extend(
                     dispatch(
                         &mut root, &mut tree, &node, &renderer, size, &event, position,
@@ -5829,64 +5816,20 @@ mod tests {
             let renderer = headless_renderer();
             let size = Size::new(100.0, 100.0);
             let (mut tree, node) = layout_tree(&mut root, &renderer, size);
-            let mut send = |event, point| {
-                dispatch(
-                    &mut root,
-                    &mut tree,
-                    &node,
-                    &renderer,
-                    size,
-                    &Event::Touch(event),
-                    point,
-                )
+            let mut send = |phase, point| {
+                let event = touch(1, phase, point);
+                dispatch(&mut root, &mut tree, &node, &renderer, size, &event, point)
             };
             let hidden = Point::new(50.0, 80.0);
             let visible = Point::new(50.0, 40.0);
-            let id = Finger(1);
-            assert_eq!(
-                send(
-                    Touch::FingerPressed {
-                        id,
-                        position: hidden
-                    },
-                    hidden
-                ),
-                (vec![], false)
-            );
-            send(
-                Touch::FingerLifted {
-                    id,
-                    position: hidden,
-                },
-                hidden,
-            );
-            for (event, at, expected) in [
-                (
-                    Touch::FingerPressed {
-                        id,
-                        position: visible,
-                    },
-                    visible,
-                    "preview",
-                ),
-                (
-                    Touch::FingerMoved {
-                        id,
-                        position: hidden,
-                    },
-                    hidden,
-                    "preview",
-                ),
-                (
-                    Touch::FingerLifted {
-                        id,
-                        position: hidden,
-                    },
-                    hidden,
-                    "commit",
-                ),
+            assert_eq!(send(Down, hidden), (vec![], false));
+            send(Up, hidden);
+            for (phase, at, expected) in [
+                (Down, visible, "preview"),
+                (Move, hidden, "preview"),
+                (Up, hidden, "commit"),
             ] {
-                let (messages, captured) = send(event, at);
+                let (messages, captured) = send(phase, at);
                 assert!(captured);
                 assert!(
                     matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == expected)

@@ -6,8 +6,9 @@ mod column;
 mod custom_frames;
 mod custom_route;
 mod external_image;
+mod mounted_pair;
+mod pair_host;
 mod snap;
-#[path = "../fixtures/two_axis_pager.rs"]
 mod two_axis_pager;
 mod viewport;
 

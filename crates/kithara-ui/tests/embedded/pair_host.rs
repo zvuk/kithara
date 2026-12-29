@@ -5,14 +5,19 @@ use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
     draw::{Pt, Rect},
-    ids::SourceUri,
     interact::{Input, Modifiers, PointerPhase, mouse},
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{ReadValue, Reads, Skin, UiEvent, WriteValue, custom::CustomKinds},
-    shaping::FontPolicy,
-    skin::load_skin,
-    source::{Limits, MemResolver},
+    source::MemResolver,
 };
+
+#[path = "../parity/pair_skins.rs"]
+mod pair_skins;
+
+pub(super) const MODULE: &str = r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,
+root:Row(pad:0.0,gap:0.0,children:[
+Custom(id:"pair",kind:"two-axis",size:(w:Fixed(140.0),h:Fixed(100.0))),
+Custom(id:"rect",kind:"two-axis-rect",size:(w:Fixed(140.0),h:Fixed(100.0)))]))"#;
 
 pub(super) struct Panel {
     skins: [Skin; 2],
@@ -61,11 +66,6 @@ pub(super) fn mount(kinds: &CustomKinds, module: &str, run: impl FnOnce(&mut Ui<
     resolver.insert("panel.kmodule.ron", module);
     let mut endpoints = MapEndpoints::default();
     endpoints.insert(
-        EndpointCategory::Command,
-        "gallery.module.collapse",
-        EndpointDesc::new(ValueKind::Trigger).with_scope("module"),
-    );
-    endpoints.insert(
         EndpointCategory::Model,
         "fixture.open",
         EndpointDesc::new(ValueKind::Bool),
@@ -81,21 +81,9 @@ pub(super) fn mount(kinds: &CustomKinds, module: &str, run: impl FnOnce(&mut Ui<
         .kinds(kinds)
         .text(builtin::text_doc())
         .build();
-    let skins = ["kithara-dark.kskin.ron", "kithara-light.kskin.ron"].map(|path| {
-        let source = builtin::resolver();
-        let doc = load_skin(&source, path, &Limits::default()).expect("document");
-        Skin::resolve_with_font_policy(
-            doc,
-            builtin::text_doc(),
-            &SourceUri(path.into()),
-            &source,
-            FontPolicy::Embedded,
-        )
-        .expect("skin")
-    });
     let mut ui = Ui::new(
         Panel {
-            skins,
+            skins: pair_skins::skins(),
             light: Cell::new(false),
             open: Cell::new(false),
             events: Vec::new(),

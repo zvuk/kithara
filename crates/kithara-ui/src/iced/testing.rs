@@ -3,12 +3,13 @@
 use std::any::Any;
 
 use iced::{
-    Event, Pixels, Rectangle, Renderer,
+    Event, Pixels, Point, Rectangle, Renderer,
     advanced::widget::{Id, Operation},
     keyboard::{
         self, Key, Location, Modifiers,
         key::{Code, Named, Physical},
     },
+    touch::{Event as Touch, Finger},
 };
 use iced_renderer::fallback::Renderer as FallbackRenderer;
 use iced_tiny_skia::Renderer as TinySkiaRenderer;
@@ -16,6 +17,7 @@ use iced_tiny_skia::Renderer as TinySkiaRenderer;
 use super::fonts::{SANS, load_once};
 use crate::{
     draw::Pt,
+    interact::PointerPhase::{self, Cancel, Down, Move, Up},
     render::{
         UiEvent, WriteValue,
         custom::{AxisValue, CustomKinds, PairAction, Size2, Surface, TwoAxis},
@@ -78,4 +80,15 @@ pub(super) fn pair_kinds() -> CustomKinds {
             }
         },
     )
+}
+
+pub(super) fn touch(id: u64, phase: PointerPhase, position: Point) -> Event {
+    let id = Finger(id);
+    Event::Touch(match phase {
+        Down => Touch::FingerPressed { id, position },
+        Up => Touch::FingerLifted { id, position },
+        Move => Touch::FingerMoved { id, position },
+        Cancel => Touch::FingerLost { id, position },
+        _ => panic!("pointer phase"),
+    })
 }

@@ -1,21 +1,24 @@
-#[path = "pair_host.rs"]
+#[path = "../../../kithara-ui/tests/embedded/pair_host.rs"]
 mod pair_host;
 
+use kithara_test_utils::kithara;
 use kithara_ui::{
     app::Ui,
     interact::{Input, Key, Modifiers, PointerPhase},
-    render::{UiEvent, WriteValue, custom::CustomKinds},
+    render::{UiEvent, WriteValue},
 };
+use kithara_ui_gallery::custom;
 use vello::{
     Scene,
     kurbo::{Affine, Rect, RoundedRect},
     peniko::{Color, Fill},
 };
 
-use self::pair_host::{Panel, frame, mount, send, switch, write};
+use self::pair_host::{MODULE, Panel, frame, mount, send, switch, write};
 
-pub(super) fn compare(kinds: &CustomKinds, module: &str) {
-    mount(kinds, module, |ui| {
+#[kithara::test]
+fn gallery_matches_external_pair_bounds_and_actions() {
+    mount(&custom::kinds(), MODULE, |ui| {
         let bounds = |ui: &Ui<'_, Panel>| {
             ["demo/pair", "demo/rect"].map(|path| ui.rect_of(path).expect("pair"))
         };
@@ -64,8 +67,9 @@ pub(super) fn compare(kinds: &CustomKinds, module: &str) {
     });
 }
 
-pub(super) fn visuals(kinds: &CustomKinds, module: &str) {
-    mount(kinds, module, |ui| {
+#[kithara::test(timeout(Long))]
+fn gallery_repaints_each_pair_change_then_goes_idle() {
+    mount(&custom::kinds(), MODULE, |ui| {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
         let picture = |ui: &mut Ui<'_, Panel>, value: f32, second: bool| {
             frame(ui);

@@ -1,6 +1,3 @@
-#[path = "pair_host.rs"]
-mod pair_host;
-
 use kithara_test_utils::kithara;
 use kithara_ui::{
     draw::{Pt, Rect},
@@ -13,7 +10,7 @@ use kithara_ui::{
     },
 };
 
-use self::pair_host::{frame, mount, send, switch, write};
+use super::pair_host::{MODULE, frame, mount, send, switch, write};
 
 fn example(rectangle: bool) -> TwoAxis {
     let area = Surface::rectangle(Size2::new(140.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
@@ -47,11 +44,6 @@ fn kinds() -> CustomKinds {
         .with("two-axis", || example(false), map)
         .with("two-axis-rect", || example(true), map)
 }
-
-const MODULE: &str = r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,
-root:Row(pad:0.0,gap:0.0,children:[
-Custom(id:"pair",kind:"two-axis",size:(w:Fixed(140.0),h:Fixed(100.0))),
-Custom(id:"rect",kind:"two-axis-rect",size:(w:Fixed(140.0),h:Fixed(100.0)))]))"#;
 
 #[kithara::test]
 fn skin_switch_restores_commit_and_cancels_only_the_live_preview() {

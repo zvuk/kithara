@@ -1,9 +1,9 @@
 use std::cell::{Cell, RefCell};
 
 use iced::{
-    Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme,
+    Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme, Vector,
     advanced::{
-        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
+        Clipboard, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node},
         renderer,
         widget::{
@@ -36,7 +36,8 @@ use crate::{
 /// Each frame rebuilds the list and drops geometry only on change. Retained
 /// hosts do the same.
 pub(crate) struct Custom<'a> {
-    path: &'a str,
+    route: &'a str,
+    slot_path: &'a str,
     transform: Transform,
     skin: &'a Skin,
     kind: &'a str,
@@ -49,13 +50,20 @@ impl<'a> Custom<'a> {
             skin,
             kind,
             kinds,
-            path: kind,
+            route: kind,
+            slot_path: kind,
             transform: Transform::IDENTITY,
         }
     }
 
-    pub(crate) const fn posed(mut self, path: &'a str, transform: Transform) -> Self {
-        self.path = path;
+    pub(crate) const fn posed(
+        mut self,
+        route: &'a str,
+        slot_path: &'a str,
+        transform: Transform,
+    ) -> Self {
+        self.route = route;
+        self.slot_path = slot_path;
         self.transform = transform;
         self
     }
@@ -91,8 +99,10 @@ impl Focusable for CustomState {
     }
 }
 
+#[derive(Default)]
 struct CustomState {
-    path: String,
+    route: String,
+    slot_path: String,
     holds: Option<PointerInput>,
     key_release: Option<PointerId>,
     overflows: bool,
@@ -105,27 +115,21 @@ struct CustomState {
 }
 
 impl CustomState {
-    fn new(path: &str, kind: &str, kinds: Option<&CustomKinds>) -> Self {
-        let mut state = Self::vacant(path, kind);
-        *state.widget.get_mut() = kinds.and_then(|kinds| kinds.make(kind));
+    fn new(custom: &Custom<'_>) -> Self {
+        let mut state = Self::vacant(custom.route, custom.slot_path, custom.kind);
+        *state.widget.get_mut() = custom.kinds.and_then(|kinds| kinds.make(custom.kind));
         if state.widget.get_mut().is_none() {
-            tracing::error!(kind, "no registered widget for this kind");
+            tracing::error!(kind = custom.kind, "no registered widget for this kind");
         }
         state
     }
 
-    fn vacant(path: &str, kind: &str) -> Self {
+    fn vacant(route: &str, slot_path: &str, kind: &str) -> Self {
         Self {
-            path: path.to_owned(),
-            holds: None,
-            key_release: None,
-            overflows: false,
-            clip: Cell::new(None),
-            focused: false,
+            route: route.to_owned(),
+            slot_path: slot_path.to_owned(),
             kind: kind.to_owned(),
-            widget: RefCell::new(None),
-            paint: PaintState::default(),
-            drawn: None,
+            ..Self::default()
         }
     }
 
@@ -215,8 +219,9 @@ impl Custom<'_> {
 
     fn state_for<'s>(&self, tree: &'s mut Tree) -> &'s mut CustomState {
         let state = tree.state.downcast_mut::<CustomState>();
-        if state.kind != self.kind || state.path != self.path {
-            *state = CustomState::new(self.path, self.kind, self.kinds);
+        if state.kind != self.kind || state.route != self.route || state.slot_path != self.slot_path
+        {
+            *state = CustomState::new(self);
         }
         state
     }
@@ -246,26 +251,28 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         state.paint.mark(Redrawn, || {
             self.list(state, Rectangle::with_size(bounds.size()).into())
         });
-        let replay = |renderer: &mut Renderer| {
-            state.paint.replay(
-                renderer,
-                bounds,
-                |list| paint_region(self.transform, bounds.size(), list),
-                self.skin.text_resources.as_ref(),
-            );
-        };
-        if let Some(clip) = state.clip.take() {
-            renderer.with_layer(clip, replay);
-        } else {
-            replay(renderer);
-        }
+        let clip = state
+            .clip
+            .take()
+            .map(|area| area - Vector::new(bounds.x, bounds.y));
+        state.paint.replay(
+            renderer,
+            bounds,
+            |list| {
+                let region = paint_region(self.transform, bounds.size(), list);
+                clip.map_or(region, |clip| {
+                    region.intersection(&clip).unwrap_or_default()
+                })
+            },
+            self.skin.text_resources.as_ref(),
+        );
     }
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
         let resources = self.skin.text_resources.as_ref();
         let state = self.state_for(tree);
         if state.widget.get_mut().is_none() {
-            *state = CustomState::new(self.path, self.kind, self.kinds);
+            *state = CustomState::new(self);
         }
         state.overflows = !self.transform.is_identity();
         state.clip.set(None);
@@ -326,7 +333,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         let mut selected = None;
         let mut focused_id = None;
         for mut axis in axes {
-            let id = Id::from(format!("{}/{:?}", self.path, axis.axis));
+            let id = Id::from(format!("{}/{:?}", self.route, axis.axis));
             state.focused = focused && axis.focused;
             operation.focusable(Some(&id), posed, state);
             axis.focused = state.focused;
@@ -350,7 +357,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     }
 
     fn state(&self) -> State {
-        State::new(CustomState::new(self.path, self.kind, self.kinds))
+        State::new(CustomState::new(self))
     }
 
     fn tag(&self) -> Tag {
@@ -462,8 +469,8 @@ pub(crate) fn reconcile_captures(
     let mut active: Vec<(Option<u64>, CustomState)> = Vec::new();
     visit(tree, None, &mut |state, window| {
         if state.holds.is_some() {
-            let key = window.and_then(|window| window.slot_key(&state.path));
-            let vacant = CustomState::vacant(&state.path, &state.kind);
+            let key = window.and_then(|window| window.slot_key(&state.slot_path));
+            let vacant = CustomState::vacant(&state.route, &state.slot_path, &state.kind);
             active.push((key, std::mem::replace(state, vacant)));
         }
     });
@@ -473,9 +480,10 @@ pub(crate) fn reconcile_captures(
         visit(tree, None, &mut |state, window| {
             if let Some(index) = active.iter().position(|(key, old)| {
                 old.kind == state.kind
-                    && old.path == state.path
+                    && old.route == state.route
+                    && old.slot_path == state.slot_path
                     && (window.is_some_and(Window::empty)
-                        || *key == window.and_then(|window| window.slot_key(&state.path)))
+                        || *key == window.and_then(|window| window.slot_key(&state.slot_path)))
             }) {
                 *state = active.swap_remove(index).1;
             }
@@ -491,18 +499,23 @@ pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Opt
     visit(tree, None, &mut |state, _| state.cancel(retired));
 }
 
-fn overflows(tree: &Tree, clip: Rectangle) -> bool {
+pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {
     if super::viewport_window(tree).is_some() {
         return false;
     }
     if tree.tag == Tag::of::<CustomState>() {
         let state = tree.state.downcast_ref::<CustomState>();
-        state.clip.set(state.clip.get().or(Some(clip)));
+        if clip.is_some() {
+            state.clip.set(state.clip.get().or(clip));
+        }
         return state.overflows;
     }
     let mut overflow = false;
     for child in &tree.children {
         overflow |= overflows(child, clip);
+        if overflow && clip.is_none() {
+            break;
+        }
     }
     overflow
 }
@@ -517,7 +530,7 @@ pub(crate) fn draw_viewport(
     } else if bounds.intersects(viewport) {
         Some(*viewport)
     } else {
-        overflows(tree, *viewport).then(|| viewport.union(&bounds))
+        overflows(tree, Some(*viewport)).then(|| viewport.union(&bounds))
     }
 }
 
@@ -544,7 +557,6 @@ mod tests {
         },
         keyboard::key::Named,
         mouse::Button,
-        touch::{Event as Touch, Finger},
     };
     use iced_renderer::fallback::Renderer as FallbackRenderer;
     use iced_tiny_skia::Renderer as TinySkiaRenderer;
@@ -557,7 +569,7 @@ mod tests {
         draw::{DrawCmd, Geom, Rgba},
         iced::{
             fonts::SANS,
-            testing::{Readings, key},
+            testing::{Readings, key, pair_kinds, touch},
         },
         ids::SourceUri,
         interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
@@ -656,7 +668,7 @@ mod tests {
     fn drawn(skin: &Skin) -> DrawList {
         let kinds = kinds(Repaint::None);
         let custom = Custom::new(consts::KIND, Some(&kinds), skin);
-        let state = CustomState::new(consts::KIND, consts::KIND, Some(&kinds));
+        let state = CustomState::new(&custom);
         custom.list(
             &state,
             Rect {
@@ -693,10 +705,7 @@ mod tests {
     fn unavailable_cursor_does_not_hide_touch() {
         let (events, captured) = deliver(
             &kinds(Repaint::None),
-            &Event::Touch(Touch::FingerPressed {
-                id: Finger(1),
-                position: Point::new(10.0, 10.0),
-            }),
+            &touch(1, PointerPhase::Down, Point::new(10.0, 10.0)),
             Cursor::Unavailable,
         );
         assert!(captured);
@@ -828,7 +837,8 @@ mod tests {
         let pose = Transform::scale(Pt { x: 0.5, y: 0.5 })
             .then(Transform::translate(Pt { x: 20.0, y: 10.0 }));
         let mut mounted = [("one", 0.0), ("two", 200.0)].map(|(name, x)| {
-            let mut custom = Custom::new("pad", Some(&kinds), builtin::skin()).posed(name, pose);
+            let mut custom =
+                Custom::new("pad", Some(&kinds), builtin::skin()).posed(name, name, pose);
             let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
             let node = custom
                 .layout(
@@ -840,29 +850,16 @@ mod tests {
             (custom, tree, node)
         });
         let mut messages = Vec::new();
-        let id = Finger(1);
         let start = Point::new(270.0, 40.0);
         let mut pictures = Vec::new();
         let outside = Point::new(500.0, 200.0);
         for event in [
-            Event::Touch(Touch::FingerPressed {
-                id,
-                position: start,
-            }),
-            Event::Touch(Touch::FingerMoved {
-                id,
-                position: outside,
-            }),
-            Event::Touch(Touch::FingerLifted {
-                id,
-                position: outside,
-            }),
+            touch(1, PointerPhase::Down, start),
+            touch(1, PointerPhase::Move, outside),
+            touch(1, PointerPhase::Up, outside),
             key(Named::Space),
             key(Named::ArrowUp),
-            Event::Touch(Touch::FingerPressed {
-                id,
-                position: start,
-            }),
+            touch(1, PointerPhase::Down, start),
             key(Named::Escape),
         ] {
             for (custom, tree, node) in &mut mounted {
@@ -991,19 +988,11 @@ mod tests {
                 operate(self);
             }
         }
-        let kinds = CustomKinds::default().with(
-            "pair",
-            || {
-                let surface =
-                    Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
-                        .expect("surface");
-                TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, surface).expect("pair")
-            },
-            |_| UiEvent::Window(WindowCommand::Minimize),
-        );
+        let kinds = pair_kinds();
         let renderer = renderer();
         let pose = Transform::translate(Pt { x: 120.0, y: -30.0 });
-        let mut custom = Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", pose);
+        let mut custom =
+            Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", "pair", pose);
         let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
         let node = custom.layout(
             &mut tree,

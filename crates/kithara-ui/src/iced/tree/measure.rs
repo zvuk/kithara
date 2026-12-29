@@ -1,7 +1,7 @@
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
-        Clipboard, Shell, Widget as IcedWidget,
+        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node as LayoutNode},
         mouse,
         mouse::Interaction,
@@ -354,13 +354,23 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         else {
             return;
         };
+        let mut layered = false;
         for (child, tree, layout) in self.shown(tree, layout) {
-            if let Some(viewport) =
+            if let Some(area) =
                 crate::iced::immediate::draw_viewport(tree, layout.bounds(), &traversal)
             {
-                child
-                    .as_widget()
-                    .draw(tree, renderer, theme, style, layout, cursor, &viewport);
+                let draw = |renderer: &mut Renderer| {
+                    child
+                        .as_widget()
+                        .draw(tree, renderer, theme, style, layout, cursor, &area);
+                };
+                // Iced paints layers in allocation order, even after a nested layer closes.
+                layered = layered || crate::iced::immediate::overflows(tree, None);
+                if layered {
+                    renderer.with_layer(*viewport, draw);
+                } else {
+                    draw(renderer);
+                }
             }
         }
     }

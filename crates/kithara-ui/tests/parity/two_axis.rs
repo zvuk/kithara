@@ -1,7 +1,7 @@
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
-    draw::{Pt, Rect},
+    draw::{DrawCmd, DrawListBuilder, Paint, Pt, Rect},
     interact::{
         Hit, Input, Key, Modifiers, Outcome, PointerButton, PointerId, PointerInput, PointerPhase,
         mouse,
@@ -222,12 +222,55 @@ fn keyboard_steps_match_absolute_edits_and_expose_each_axis() {
     }
 }
 
-#[path = "../fixtures/two_axis.rs"]
-mod external;
+#[path = "pair_skins.rs"]
+mod pair_skins;
 
 #[kithara::test]
 fn skins_preserve_the_external_pair_trace() {
-    external::compare(pad(surface(Some(Half::Upper))));
+    let mut control = pad(surface(Some(Half::Upper)));
+    for (count, skin) in pair_skins::skins().into_iter().enumerate() {
+        let skin = skin.custom("two-axis");
+        let mut list = DrawListBuilder::default();
+        control.draw(&mut list, BOX, skin);
+        let drawing = list.finish();
+        assert_eq!(drawing.commands().len(), 4);
+        assert!(matches!(
+            &drawing.commands()[2],
+            DrawCmd::Fill { paint: Paint::Solid(ink), .. } if Some(*ink) == skin.color("ink")
+        ));
+        assert_eq!(
+            control.handle(BOX),
+            Some(Rect {
+                x: 65.0,
+                y: if count == 0 { 25.0 } else { 5.0 },
+                w: 10.0,
+                h: 10.0
+            })
+        );
+        let mut trace = Vec::new();
+        for (phase, x, y) in [
+            (PointerPhase::Down, 70.0, 70.0),
+            (PointerPhase::Up, 130.0, 70.0),
+            (PointerPhase::Down, 10.0, 70.0),
+            (PointerPhase::Move, 70.0, 10.0),
+            (PointerPhase::Up, 70.0, 10.0),
+            (PointerPhase::Down, 130.0, 70.0),
+            (PointerPhase::Cancel, 130.0, 70.0),
+        ] {
+            trace.extend(point(&mut control, phase, x, y).value());
+        }
+        assert_eq!(
+            trace,
+            [
+                PairAction::Activate(7),
+                PairAction::Preview(7, [0.0, 1.0]),
+                PairAction::Preview(7, [0.5, 1.0]),
+                PairAction::Commit(7, [0.5, 1.0]),
+                PairAction::Preview(7, [1.0, 1.0]),
+                PairAction::Cancel(7, [0.5, 1.0]),
+            ]
+        );
+    }
 }
 
 #[kithara::test]

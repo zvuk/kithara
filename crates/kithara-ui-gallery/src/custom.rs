@@ -199,6 +199,10 @@ fn pair_event(action: PairAction) -> UiEvent {
 }
 
 #[cfg(test)]
+#[path = "../../kithara-ui/tests/parity/pair_skins.rs"]
+mod pair_skins;
+
+#[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
     use kithara_ui::draw::{DrawCmd, Paint};
@@ -209,11 +213,7 @@ mod tests {
     fn gallery_two_axis_handles_change_color_with_the_skin() {
         for (kind, rectangle) in [("two-axis", false), ("two-axis-rect", true)] {
             let control = pair(rectangle);
-            let colors = ["kithara-dark", "kithara-light"].map(|id| {
-                let skin = builtin::skins()
-                    .iter()
-                    .find(|skin| skin.id() == id)
-                    .expect("skin");
+            let colors = pair_skins::skins().map(|skin| {
                 let mut list = DrawListBuilder::default();
                 control.draw(
                     &mut list,

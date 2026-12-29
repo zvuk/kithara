@@ -45,6 +45,7 @@ pub(crate) trait ViewControl {
 pub(crate) struct Cx<'a, 'ctx, 'value> {
     pub(super) skin: &'a Skin,
     pub(super) path: &'a str,
+    pub(super) slot_path: &'a str,
     pub(super) scope: &'a str,
     pub(super) ctx: Ctx<'a, 'ctx>,
     pub(super) owner: InputOwner,
@@ -167,7 +168,7 @@ impl ViewControl for mount::panel::custom::host::Custom {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         Rendered::leading(
             Custom::new(cx.ctx.ui.resolve(self.kind), cx.ctx.kinds, cx.skin)
-                .posed(cx.path, cx.transform)
+                .posed(cx.path, cx.slot_path, cx.transform)
                 .into(),
         )
     }

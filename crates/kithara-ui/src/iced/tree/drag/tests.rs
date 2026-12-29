@@ -10,7 +10,6 @@ use iced::{
     keyboard::key::Named,
     mouse::{self, Cursor},
     time::Instant,
-    touch::{Event as Touch, Finger},
     widget::{Space, Stack, container, row},
     window,
 };
@@ -24,7 +23,7 @@ use crate::{
     iced::{
         immediate::{Custom, Viewport, viewport_window},
         placed::placed,
-        testing::{Readings, headless_renderer, key, pair_kinds},
+        testing::{Readings, headless_renderer, key, pair_kinds, touch},
         tree::measure::{Flex, Measured},
     },
     interact::{
@@ -42,20 +41,8 @@ use crate::{
 
 fn pad<'a>(kinds: &'a CustomKinds, path: &'a str) -> Element<'a, Published> {
     Custom::new("pair", Some(kinds), builtin::skin())
-        .posed(path, Transform::IDENTITY)
+        .posed(path, path, Transform::IDENTITY)
         .into()
-}
-
-fn touch(id: u64, phase: PointerPhase, x: f32) -> Event {
-    let id = Finger(id);
-    let position = Point::new(x, 50.0);
-    Event::Touch(match phase {
-        Down => Touch::FingerPressed { id, position },
-        Up => Touch::FingerLifted { id, position },
-        Move => Touch::FingerMoved { id, position },
-        Cancel => Touch::FingerLost { id, position },
-        _ => panic!("pointer phase"),
-    })
 }
 
 struct Rig<'view> {
@@ -111,7 +98,7 @@ impl<'a> Rig<'a> {
     }
 
     fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
-        self.event(touch(id, phase, x))
+        self.event(touch(id, phase, Point::new(x, 50.0)))
     }
 
     fn readings(&mut self) -> Vec<AxisValue> {
@@ -159,7 +146,14 @@ enum Mount {
 }
 
 fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, mount: Mount) -> Element<'a, Published> {
-    let pair: Element<'_, Published> = container(pad(kinds, "pair")).width(100).height(100).into();
+    let route = if matches!(mount, Mount::Adaptive) {
+        "pair//1"
+    } else {
+        "pair"
+    };
+    let pair =
+        Custom::new("pair", Some(kinds), builtin::skin()).posed(route, "pair", Transform::IDENTITY);
+    let pair: Element<'_, Published> = container(pair).width(100).height(100).into();
     let pair = match mount {
         Mount::Direct => pair,
         Mount::Stage => Stack::from_vec(vec![Space::new().into(), layer("pair", 0.0, pair)])
@@ -342,7 +336,11 @@ fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
         rig.tree
             .state
             .downcast_mut::<Root>()
-            .dispatch(&touch(4, Down, 260.0), Cursor::Unavailable, false)
+            .dispatch(
+                &touch(4, Down, Point::new(260.0, 50.0)),
+                Cursor::Unavailable,
+                false
+            )
             .is_none()
     );
     for id in [2, 3, 1] {
@@ -403,12 +401,14 @@ fn focus_loss_cancels_both_stage_layers() {
 }
 
 #[kithara::test]
-fn a_reused_slot_retires_only_the_previous_edit() {
+#[case::direct(Mount::Direct)]
+#[case::adaptive(Mount::Adaptive)]
+fn a_reused_slot_retires_only_the_previous_edit(#[case] mount: Mount) {
     let kinds = pair_kinds();
     let pages = |key| {
         let mut pages = snap(vec![key, 2]);
         pages.slots.insert("pair".into(), key);
-        pager(&kinds, &pages, Mount::Direct)
+        pager(&kinds, &pages, mount)
     };
     let mut rig = Rig::new(pages(1), 300.0);
     assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
@@ -440,8 +440,11 @@ fn a_scaled_polar_band_preserves_both_edges() {
             value: WriteValue::Trigger,
         },
     );
-    let pair = Custom::new("pair", Some(&kinds), builtin::skin())
-        .posed("pair", Transform::scale(Pt { x: 2.0, y: 0.5 }));
+    let pair = Custom::new("pair", Some(&kinds), builtin::skin()).posed(
+        "pair",
+        "pair",
+        Transform::scale(Pt { x: 2.0, y: 0.5 }),
+    );
     let mut rig = Rig::new(drag_root(pair.into(), builtin::skin()), 280.0);
     let pixels = rig.pixels(280);
     for (y, inside) in [(1_usize, false), (7, true), (23, true), (27, false)] {
@@ -462,39 +465,54 @@ fn cell(output: Element<'_, Published>) -> GroupMount<Element<'_, Published>> {
 }
 
 #[kithara::test]
-#[case::overflow(false, false)]
-#[case::stage(false, true)]
-#[case::overlap(true, false)]
+#[case::overflow(false, false, false)]
+#[case::stage(false, true, false)]
+#[case::overlap(true, false, false)]
+#[case::rear_overflow(true, false, true)]
+#[case::rear_stage(true, true, true)]
 fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     #[case] overlap: bool,
     #[case] stage: bool,
+    #[case] reversed: bool,
 ) {
     let kinds = pair_kinds();
-    let rear = if overlap {
-        pad(&kinds, "rear")
+    let (shifted, fixed, x) = if reversed {
+        ("rear", "front", 80.0)
+    } else {
+        ("front", "rear", -80.0)
+    };
+    let fixed = if overlap {
+        pad(&kinds, fixed)
     } else {
         Space::new().into()
     };
-    let front = Custom::new("pair", Some(&kinds), builtin::skin())
-        .posed("front", Transform::translate(Pt { x: -80.0, y: 0.0 }));
-    let front = container(front).width(100).height(100).into();
-    let front = if overlap {
-        front
-    } else if stage {
-        Stack::from_vec(vec![Space::new().into(), layer("front", 0.0, front)])
+    let fixed = cell(container(fixed).width(100).height(100).into());
+    let moved = Custom::new("pair", Some(&kinds), builtin::skin()).posed(
+        shifted,
+        shifted,
+        Transform::translate(Pt { x, y: 0.0 }),
+    );
+    let moved = container(moved).width(100).height(100).into();
+    let moved = cell(if stage {
+        Stack::from_vec(vec![Space::new().into(), layer(shifted, 0.0, moved)])
             .width(100)
             .height(100)
             .into()
+    } else if overlap {
+        moved
     } else {
-        Flex::column([cell(front)])
+        Flex::column([cell(moved)])
             .width(Length::Fixed(100.0))
             .height(Length::Fixed(100.0))
             .into()
-    };
-    let row = Flex::row([
-        cell(container(rear).width(100).height(100).into()),
-        cell(front),
-    ])
+    });
+    let mut pages = snap(vec![1, 2]);
+    pages.selected = reversed.then_some(2);
+    let row = Flex::row(if reversed {
+        [moved, fixed]
+    } else {
+        [fixed, moved]
+    })
     .width(Length::Fixed(200.0))
     .height(Length::Fixed(100.0));
     let viewport = Viewport::new(
@@ -503,18 +521,21 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
         Length::Fixed(100.0),
         builtin::skin(),
     )
-    .bind("pages", Some(&snap(vec![1, 2])));
+    .bind("pages", Some(&pages));
     let element = drag_root(
         container(viewport).width(200).height(100).into(),
         builtin::skin(),
     );
     let mut rig = Rig::new(element, 200.0);
     let pixels = rig.pixels(200);
-    let pixel = |x: usize| &pixels[(50 * 200 + x) * 4..(50 * 200 + x + 1) * 4];
-    assert_ne!(pixel(70), &[255; 4]);
-    assert_eq!(pixel(105), &[255; 4]);
-    assert_eq!(rig.touch(1, Down, 70.0), [write("preview")]);
-    assert_eq!(rig.touch(1, Up, 70.0), [write("commit")]);
+    let pixel = |x: usize, y: usize| &pixels[(y * 200 + x) * 4..(y * 200 + x + 1) * 4];
+    let center = if reversed { 50 } else { 70 };
+    assert_ne!(pixel(center, 50), &[255; 4]);
+    assert_ne!(pixel(center, 47), pixel(center, 50));
+    assert_eq!(pixel(105, 50), &[255; 4]);
+    let x = if reversed { 50.0 } else { 70.0 };
+    assert_eq!(rig.touch(1, Down, x), [write("preview")]);
+    assert_eq!(rig.touch(1, Up, x), [write("commit")]);
     if overlap {
         assert_eq!(
             rig.touch(2, Down, 25.0),

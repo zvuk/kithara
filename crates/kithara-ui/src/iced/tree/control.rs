@@ -52,6 +52,7 @@ pub(super) fn render_control<'a>(
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
         path: route,
+        slot_path: path,
         ctx,
         scope: ctx.scope(read),
         skin: skin.at(path),

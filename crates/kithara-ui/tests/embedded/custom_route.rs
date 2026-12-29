@@ -720,6 +720,3 @@ fn translated_scaled_pair_commits_once_and_returns_to_idle(
         [Out::Probe(Probe::Pair(PairAction::Preview(9, [0.5, 0.5])))]
     );
 }
-
-#[path = "../fixtures/mounted_pair.rs"]
-mod mounted_pair;

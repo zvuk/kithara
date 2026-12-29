@@ -6,20 +6,17 @@ use kithara_ui::{
     app::{App, Config, Ui},
     builtin,
     draw::Pt,
-    ids::SourceUri,
     interact::{Input, Key, Modifiers, PointerId, PointerInput, PointerPhase, ScrollAxis, mouse},
     registry::MapEndpoints,
     render::{
         ReadValue, Reads, ScrollPhase, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue,
         custom::{CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
     },
-    shaping::FontPolicy,
     source::MemResolver,
 };
 
 struct Pages {
     snap: ScrollSnap,
-    skin: Skin,
     events: RefCell<Vec<UiEvent>>,
 }
 
@@ -43,7 +40,7 @@ impl App for Pages {
     }
 
     fn skin(&self) -> &Skin {
-        &self.skin
+        super::skin()
     }
 
     fn update(&mut self, event: UiEvent) {
@@ -114,27 +111,16 @@ fn the_page_moves_only_on_free_swipes() {
         .kinds(&kinds)
         .text(builtin::text_doc())
         .build();
-    let skin = Skin::resolve_with_font_policy(
-        builtin::skin_doc().clone(),
-        builtin::text_doc(),
-        &SourceUri("fixture:pair".to_owned()),
-        &builtin::resolver(),
-        FontPolicy::Embedded,
-    )
-    .expect("skin");
     let pages = Pages {
         snap: ScrollSnap::builder()
             .axis(ScrollAxis::Horizontal)
             .snap(SnapMode::Page)
             .keys(vec![1, 2])
             .build(),
-        skin,
         events: RefCell::default(),
     };
     let mut ui = Ui::new(pages, config, (240, 160), 1.0).expect("pager");
-    ui.frame(Duration::ZERO);
-    ui.render().expect("layout");
-    ui.complete_frame();
+    advance(&mut ui, Duration::ZERO);
     let bounds = ui.rect_of("demo/pad").expect("visible pad");
     let x = bounds.x + 70.0;
     for (dy, blur) in [(30.0, false), (70.0, false), (30.0, true)] {
