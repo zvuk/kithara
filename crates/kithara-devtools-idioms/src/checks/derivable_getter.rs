@@ -229,11 +229,11 @@ fn method_attr_is_reproducible(attr: &Attribute, kind: AccessorKind) -> bool {
     if attr.path().is_ident("doc") {
         return matches!(
             &attr.meta,
-            syn::Meta::NameValue(value)
+            Meta::NameValue(value)
                 if matches!(&value.value, Expr::Lit(literal) if matches!(&literal.lit, syn::Lit::Str(_)))
         );
     }
-    matches!(&attr.meta, syn::Meta::Path(_))
+    matches!(&attr.meta, Meta::Path(_))
         && (attr.path().is_ident("inline")
             || (kind == AccessorKind::With && attr.path().is_ident("must_use")))
 }
