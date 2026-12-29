@@ -69,5 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(view[2].get(), 123);
     view.fill_silence()?;
     assert!(view.iter().all(|s| s.get() == 0));
+    for raw in [I20::MIN, I20::MAX] {
+        assert_eq!(Sample::<I20>::new(raw)?.get(), raw);
+    }
     Ok(())
 }
