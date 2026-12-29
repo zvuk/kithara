@@ -3,6 +3,7 @@
 use std::{
     num::{NonZeroU16, NonZeroU32, NonZeroUsize},
     ops::Range,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
@@ -17,7 +18,8 @@ use kithara_platform::{
     time::{Duration, Instant},
 };
 use kithara_sampler::{
-    Clip, Command, Refusal, Sampler, SamplerConfig, SlotConfig, SlotId, Start, SubmitError, VoiceId,
+    Adsr, Clip, Command, Refusal, Sampler, SamplerConfig, SlotConfig, SlotId, Start, SubmitError,
+    VoiceId,
 };
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SessionFrame};
 use kithara_test_utils::{
@@ -26,7 +28,7 @@ use kithara_test_utils::{
 };
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
-    traits::{Consumer, Split},
+    traits::{Consumer, Producer, Split},
 };
 
 use super::{
@@ -913,6 +915,7 @@ fn multi_bus_outputs_isolate_pcm_sum_on_master_and_count_callbacks() {
             .insert_sampler_with_outputs(sampler, outputs)
             .expect("attach");
         assert_eq!(render(&mut host, 0..64), [0.0; 128]);
+        assert_bus_pcm(&mut readers, 64, &vec![0.0; buses]);
         assert_eq!(control.snapshot().expect("clock").processed_blocks(), 1);
         start_buses(&mut control);
         let pcm = render(&mut host, 64..128);
@@ -990,10 +993,15 @@ fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
         .insert_sampler(bank(rate(), &[0.25; 64], 448))
         .expect("warm");
     render(&mut probe, 0..64);
-    let live_one = measure.stats().allocated_bytes;
     remove(&mut probe, &warm);
+    let fitted = probe
+        .insert_sampler(bus_bank(2, &[0.25, 0.125]))
+        .expect("two buses");
+    let budget_for_two = measure.stats().allocated_bytes;
+    remove(&mut probe, &fitted);
     drop(probe);
-    let pools = pools_with_budget(live_one);
+
+    let pools = pools_with_budget(budget_for_two);
     let mut host = Host::new(
         HostConfig::offline(pools.clone())
             .max_block_frames(NonZeroU32::new(64).expect("block"))
@@ -1012,22 +1020,233 @@ fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
     render(&mut host, 0..64);
     remove(&mut host, &warm);
     let before = pools.stats().allocated_bytes;
+    for _ in 0..2 {
+        let sampler = bus_bank(3, &[0.25, 0.125, 0.0625]);
+        let (outputs, _) = attach_all(&sampler);
+        assert!(matches!(
+            host.insert_sampler_with_outputs(sampler, outputs),
+            Err(SamplerError::Pool)
+        ));
+        assert!(host.is_empty());
+        assert_eq!(pools.stats().allocated_bytes, before);
+    }
     let sampler = bus_bank(2, &[0.25, 0.125]);
-    let (outputs, _) = attach_all(&sampler);
-    assert!(matches!(
-        host.insert_sampler_with_outputs(sampler, outputs),
-        Err(SamplerError::Pool)
-    ));
-    assert!(host.is_empty());
-    let after = pools.stats().allocated_bytes;
-    assert!(after <= before);
-    let sampler = bus_bank(2, &[0.25, 0.125]);
-    let (outputs, _) = attach_all(&sampler);
-    assert!(matches!(
-        host.insert_sampler_with_outputs(sampler, outputs),
-        Err(SamplerError::Pool)
-    ));
-    assert_eq!(pools.stats().allocated_bytes, after);
+    let (outputs, mut readers) = attach_all(&sampler);
+    let mut admitted = host
+        .insert_sampler_with_outputs(sampler, outputs)
+        .expect("two-bus admission after three-bus rollback");
+    assert_eq!(pools.stats().allocated_bytes, budget_for_two);
+    assert_eq!(render(&mut host, 64..128), [0.0; 128]);
+    assert_bus_pcm(&mut readers, 64, &[0.0, 0.0]);
+    start_buses(&mut admitted);
+    assert_master_sum(&render(&mut host, 128..192), 0.375);
+    assert_bus_pcm(&mut readers, 64, &[0.25, 0.125]);
+    remove(&mut host, &admitted);
+}
+
+struct CallCounter(Arc<AtomicUsize>);
+
+impl LiveOutput for CallCounter {
+    fn reconfigure(&mut self, _spec: AudioSpec) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn write_stereo(&mut self, _frames: usize, _left: &[f32], _right: &[f32]) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[kithara::test(native)]
+fn exhausted_scope_rejects_sampler_before_publishing_bus_taps() {
+    let mut host = Host::new(
+        HostConfig::offline(pools())
+            .max_decks(NonZeroU16::MIN)
+            .max_block_frames(NonZeroU32::new(64).expect("block"))
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .limiter(
+                LimiterConfig::builder()
+                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+                    .build(),
+            )
+            .build(),
+    )
+    .expect("single-scope host");
+    let first = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("first occupies sole scope");
+    render(&mut host, 0..64);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let second = bus_bank(2, &[0.125, 0.0625]);
+    let bus0 = second.bus(0).expect("bus0");
+    let mut group = OutputGroup::new();
+    group.push(CallCounter(Arc::clone(&calls)));
+    let mut outputs = SamplerOutputs::new();
+    outputs.attach(bus0, group).expect("attach");
+    assert!(host.insert_sampler_with_outputs(second, outputs).is_err());
+    render(&mut host, 64..128);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    remove(&mut host, &first);
+}
+
+fn live_graph_at(block: u32, hz: NonZeroU32) -> (GraphSession<RingBackend>, RingReader) {
+    let (writer, reader) = MasterRing::open(block, 16);
+    let mut config = Some(RingBackendConfig::new(hz, RingLayout::Stereo, writer));
+    let mut graph = GraphSession::with_sample_rate(hz, move |ctx, _, _| {
+        let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
+            .map_err(|error| error.to_string())?;
+        backend.arm();
+        Ok(backend)
+    });
+    ensure_ctx(&mut graph).expect("session");
+    (graph, reader)
+}
+
+fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<f32>>, Vec<f32>) {
+    const TOTAL: usize = 480;
+    let mut pcm =
+        PlanarBuffer::new(&pools(), AudioSpec::stereo(hz), FrameCount::new(48)).expect("stereo");
+    let mut left_src = Vec::with_capacity(48);
+    let mut right_src = Vec::with_capacity(48);
+    for idx in 0..48 {
+        let l = ((idx % 8) as f32 + 1.0) * 0.031_25;
+        let r = -l * 0.5;
+        left_src.push(l);
+        right_src.push(r);
+    }
+    pcm.channel_mut(0).expect("left").copy_from_slice(&left_src);
+    pcm.channel_mut(1)
+        .expect("right")
+        .copy_from_slice(&right_src);
+    let clip = Clip::try_new(Arc::new(pcm)).expect("clip");
+    let sampler = Sampler::new(
+        SamplerConfig::builder()
+            .buses(NonZeroUsize::new(5).expect("buses"))
+            .voices(NonZeroUsize::new(34).expect("voices"))
+            .horizon(NonZeroUsize::new(512).expect("horizon"))
+            .initial_slots(vec![Some(clip.into())])
+            .build(),
+    )
+    .expect("sampler");
+    let (outputs, mut readers) = attach_all(&sampler);
+    let (mut graph, mut master_reader) = live_graph_at(64, hz);
+    let (registration, mut control) = SamplerRegistration::prepare(
+        graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        sampler,
+        outputs,
+    )
+    .expect("prepared");
+    install_sampler(&mut graph, registration).expect("install");
+    live_frames(&mut graph, 0, 64);
+    let mut bus_pcm: Vec<Vec<f32>> = readers.iter_mut().map(|r| drain_bus(r, 64)).collect();
+    let mut master_pcm = master_reader.drain(64);
+    let plan = control.snapshot().expect("clock");
+    let buses = control.buses().to_vec();
+    let adsr = Adsr::builder().release(Duration::from_millis(1)).build();
+    let schedule_note =
+        |ctrl: &mut HostedSampler, bus_idx: usize, gain: f32, env: Option<Adsr>, at: i64| {
+            let mut batch = ctrl.batch();
+            let mut st = Start::new(SlotId(0)).with_bus(buses[bus_idx]).with_gain(gain);
+            if let Some(env) = env {
+                st = st.with_adsr(env);
+            }
+            let voice = batch.start(st).expect("voice");
+            batch
+                .submit_at(&plan, SessionFrame::new(at))
+                .expect("schedule");
+            voice
+        };
+    schedule_note(&mut control, 0, 0.5, None, 128);
+    schedule_note(&mut control, 1, 0.25, None, 131);
+    schedule_note(&mut control, 2, 0.5, None, 135);
+    schedule_note(&mut control, 3, 0.25, None, 139);
+    schedule_note(&mut control, 4, 0.5, None, 130);
+    schedule_note(&mut control, 0, 0.25, Some(adsr), 144);
+    let direct = schedule_note(&mut control, 4, 0.25, Some(adsr), 144);
+    let mut rel = control.batch();
+    rel.push(Command::Release(direct)).expect("release");
+    rel.submit_at(&plan, SessionFrame::new(150))
+        .expect("release at");
+
+    let mut clock = 64_u64;
+    let mut step = 0_usize;
+    let mut callbacks = 1_u64;
+    while (clock as usize) < TOTAL {
+        let rem = u32::try_from(TOTAL - clock as usize).expect("rem");
+        let frames = partitions[step % partitions.len()].min(rem);
+        live_frames(&mut graph, clock, frames);
+        callbacks += 1;
+        assert_eq!(
+            control.snapshot().expect("clock").processed_blocks(),
+            callbacks
+        );
+        let count = usize::try_from(frames).expect("count");
+        for (dst, cons) in bus_pcm.iter_mut().zip(&mut readers) {
+            dst.extend(drain_bus(cons, count));
+        }
+        master_pcm.extend(master_reader.drain(count));
+        clock += u64::from(frames);
+        step += 1;
+    }
+    assert_eq!(control.receipts().count(), 8);
+
+    let rel_len = AudioSpec::mono(hz)
+        .frame_at(Duration::from_millis(1))
+        .expect("rel");
+    let specs: [(usize, f32, usize, Option<usize>); 7] = [
+        (0, 0.5, 128, None),
+        (1, 0.25, 131, None),
+        (2, 0.5, 135, None),
+        (3, 0.25, 139, None),
+        (4, 0.5, 130, None),
+        (0, 0.25, 144, None),
+        (4, 0.25, 144, Some(150)),
+    ];
+    let mut oracle = vec![vec![0.0_f32; TOTAL * 2]; 5];
+    for (bus, gain, onset, release_at) in specs {
+        for frame in onset..TOTAL.min(onset + left_src.len()) {
+            let env = match release_at {
+                Some(r_at) if frame >= r_at => {
+                    let s = u64::try_from(frame - r_at).expect("s");
+                    if rel_len == 0 || s >= rel_len {
+                        continue;
+                    }
+                    let pos = ((s + 1) as f64 / rel_len as f64).clamp(0.0, 1.0);
+                    (1.0 - pos) as f32
+                }
+                _ => 1.0,
+            };
+            let local = frame - onset;
+            oracle[bus][frame * 2] += left_src[local] * gain * env;
+            oracle[bus][frame * 2 + 1] += right_src[local] * gain * env;
+        }
+    }
+    assert_eq!(bus_pcm, oracle);
+    let delay = usize::try_from(plan.graph_delay().get()).expect("delay");
+    let mut expected_master = vec![0.0_f32; TOTAL * 2];
+    for frame in 0..TOTAL.saturating_sub(delay) {
+        for bus in &oracle {
+            expected_master[(frame + delay) * 2] += bus[frame * 2];
+            expected_master[(frame + delay) * 2 + 1] += bus[frame * 2 + 1];
+        }
+    }
+    assert!(expected_master.iter().any(|&sample| sample != 0.0));
+    for (got, want) in master_pcm.iter().zip(&expected_master) {
+        assert!((got - want).abs() <= 1e-6);
+    }
+    (bus_pcm, master_pcm)
+}
+
+#[kithara::test(native)]
+fn controlled_live_uneven_callbacks_match_two_rate_five_bus_stereo_oracle() {
+    for hz in [44_100, 48_000] {
+        let hz = NonZeroU32::new(hz).expect("rate");
+        let (single_buses, single_master) = run_controlled_five_bus_live(hz, &[64]);
+        let (uneven_buses, uneven_master) =
+            run_controlled_five_bus_live(hz, &[19, 37, 8, 53, 29, 46]);
+        assert_eq!(single_buses, uneven_buses);
+        assert_eq!(single_master, uneven_master);
+    }
 }
 
 #[kithara::test(native)]
@@ -1112,7 +1331,7 @@ fn replacement_refuses_a_retired_bus_id_without_emitting_pcm() {
     let mut host = offline(64, 0.0);
     let first = bus_bank(2, &[0.25, 0.125]);
     let stale = first.bus(1).expect("stale");
-    let mut old = host.insert_sampler(first).expect("first");
+    let old = host.insert_sampler(first).expect("first");
     render(&mut host, 0..64);
     remove(&mut host, &old);
     let mut fresh = host

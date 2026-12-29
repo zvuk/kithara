@@ -105,7 +105,7 @@ fn resident_commands_cross_the_real_session_callback() {
 
 #[derive(Clone)]
 struct LockFreeStereoTap {
-    cursor: Arc<AtomicUsize>,
+    published: Arc<AtomicUsize>,
     reconfigured_hz: Arc<AtomicU32>,
     samples: Arc<[AtomicU32]>,
 }
@@ -113,7 +113,7 @@ struct LockFreeStereoTap {
 impl LockFreeStereoTap {
     fn with_frames(frames: usize) -> Self {
         Self {
-            cursor: Arc::new(AtomicUsize::new(0)),
+            published: Arc::new(AtomicUsize::new(0)),
             reconfigured_hz: Arc::new(AtomicU32::new(0)),
             samples: (0..frames.saturating_mul(2))
                 .map(|_| AtomicU32::new(0.0_f32.to_bits()))
@@ -122,14 +122,18 @@ impl LockFreeStereoTap {
         }
     }
 
+    fn frames(&self) -> usize {
+        self.published.load(Ordering::Acquire).min(self.samples.len()) / 2
+    }
+
     fn hz(&self) -> u32 {
         self.reconfigured_hz.load(Ordering::Acquire)
     }
 
     fn pcm(&self) -> Vec<f32> {
-        let n = self.cursor.load(Ordering::Acquire).min(self.samples.len());
+        let n = self.published.load(Ordering::Acquire).min(self.samples.len());
         (0..n)
-            .map(|index| f32::from_bits(self.samples[index].load(Ordering::Acquire)))
+            .map(|index| f32::from_bits(self.samples[index].load(Ordering::Relaxed)))
             .collect()
     }
 }
@@ -141,20 +145,15 @@ impl LiveOutput for LockFreeStereoTap {
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let base = self
-            .cursor
-            .fetch_add(frames.saturating_mul(2), Ordering::Relaxed);
-        for index in 0..frames {
-            if let (Some(&sample_l), Some(&sample_r), Some(slot_l), Some(slot_r)) = (
-                left.get(index),
-                right.get(index),
-                self.samples.get(base + index * 2),
-                self.samples.get(base + index * 2 + 1),
-            ) {
-                slot_l.store(sample_l.to_bits(), Ordering::Release);
-                slot_r.store(sample_r.to_bits(), Ordering::Release);
-            }
+        let base = self.published.load(Ordering::Relaxed);
+        let available = self.samples.len().saturating_sub(base) / 2;
+        let count = frames.min(available).min(left.len()).min(right.len());
+        for index in 0..count {
+            self.samples[base + index * 2].store(left[index].to_bits(), Ordering::Relaxed);
+            self.samples[base + index * 2 + 1].store(right[index].to_bits(), Ordering::Relaxed);
         }
+        self.published
+            .store(base + count * 2, Ordering::Release);
     }
 }
 
@@ -622,11 +621,17 @@ fn run_live_five(rate: NonZeroU32) {
     .expect("clock");
     let plan = control.snapshot().expect("clock");
     assert_eq!(plan.graph_delay().get(), 0);
+    let bus_origin = frame_of(plan.applied().output_frames().end)
+        - i64::try_from(plan.processed_blocks()).expect("blocks") * 64;
+    assert!(bus_origin >= 0);
     let base_frame = plan.interval().start + FrameCount::new(128);
     let base = frame_of(base_frame);
     let buses = control.buses().to_vec();
     schedule_five(&mut control, &plan, &buses, base);
-    let done = SessionFrame::new(base + 96 + 16);
+    let frames = 112_usize;
+    let done_i64 = base + i64::try_from(frames).expect("frames");
+    let done = SessionFrame::new(done_i64);
+    let needed_bus_frames = usize::try_from(done_i64 - bus_origin).expect("needed");
     let mut receipts = 0;
     wait_until_blocking(Duration::from_secs(2), "live buses", || {
         receipts += control
@@ -636,18 +641,39 @@ fn run_live_five(rate: NonZeroU32) {
         control.snapshot().is_ok_and(|snapshot| {
             snapshot.applied().output_frames().end >= done && snapshot.processed_blocks() > 0
         }) && receipts >= 8
-            && master.pcm().len() >= usize::try_from(base + 112).expect("len") * 2
+            && taps.iter().all(|tap| tap.frames() >= needed_bus_frames)
+            && master.frames() >= needed_bus_frames
     })
     .expect("live");
-    let frames = 112;
-    let expected = mix_buses(
-        &five_bus_notes(base, release_frames(rate)),
-        &clip,
-        usize::try_from(base).expect("base") + frames,
-        5,
-    );
-    assert_taps(&taps, &master, &expected, base, frames, rate);
     retire(&mut host, &control);
+    drop(host);
+
+    let bus_total_frames = taps[0].frames();
+    assert!(bus_total_frames >= needed_bus_frames);
+    for tap in &taps {
+        assert_eq!(tap.hz(), rate.get());
+        assert_eq!(tap.frames(), bus_total_frames);
+    }
+    let end_frame = bus_origin + i64::try_from(bus_total_frames).expect("bus total");
+    let master_total_frames = master.frames();
+    assert!(master_total_frames >= bus_total_frames);
+    let master_origin = end_frame - i64::try_from(master_total_frames).expect("master total");
+    assert!(master_origin >= 0 && master_origin <= bus_origin);
+
+    let total = usize::try_from(end_frame).expect("end");
+    let expected = mix_buses(&five_bus_notes(base, release_frames(rate)), &clip, total, 5);
+    let expected_master = master_sum(&expected);
+    for (tap, bus_expected) in taps.iter().zip(&expected) {
+        assert_eq!(
+            tap.pcm().as_slice(),
+            slice_pcm(bus_expected, bus_origin, bus_total_frames)
+        );
+    }
+    assert_eq!(master.hz(), rate.get());
+    assert_eq!(
+        master.pcm().as_slice(),
+        slice_pcm(&expected_master, master_origin, master_total_frames)
+    );
 }
 
 #[kithara::test(native)]
@@ -703,11 +729,13 @@ fn run_pool_case(buses: usize, voices: usize, check_storage: bool) {
     let mut control = host
         .insert_sampler_with_outputs(sampler, outputs)
         .expect("attach");
-    let reserved_bytes = session_pools.stats().allocated_bytes;
+    let after_insert = session_pools.stats().allocated_bytes;
     if check_storage {
-        assert!(reserved_bytes > before_insert);
+        assert!(after_insert > before_insert);
     }
     render_span(&mut host, rate, 0..64, &mut capture);
+    let steady_allocated = session_pools.stats().allocated_bytes;
+    let steady_peak = session_pools.stats().peak_allocated_bytes;
     let plan = control.snapshot().expect("clock");
     let t0 = plan.interval().start;
     let hosted_buses = control.buses().to_vec();
@@ -715,9 +743,11 @@ fn run_pool_case(buses: usize, voices: usize, check_storage: bool) {
     let t0_u = u64::try_from(frame_of(t0)).expect("t0");
     render_span(&mut host, rate, 64..t0_u + 8, &mut capture);
     drain_applied(&mut control, voices);
-    let peak_during = session_pools.stats().peak_allocated_bytes;
     render_span(&mut host, rate, t0_u + 8..t0_u + 16, &mut capture);
-    assert_eq!(session_pools.stats().peak_allocated_bytes, peak_during);
+    if check_storage {
+        assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
+        assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
+    }
     let before_refuse: Vec<_> = taps.iter().map(LockFreeStereoTap::pcm).collect();
     let master_before = master.pcm();
     let mut extra = control.batch();
@@ -774,15 +804,18 @@ fn run_pool_case(buses: usize, voices: usize, check_storage: bool) {
         )
     );
     retire(&mut host, &control);
+    render_span(&mut host, rate, end..end + 64, &mut capture);
     if check_storage {
-        assert!(session_pools.stats().allocated_bytes <= reserved_bytes);
+        assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
         let mut replacement = make_sampler(clip.clip, buses, voices);
         let replacement_ids = bus_ids(&mut replacement, buses);
         let replacement_outputs = attach_buses(&replacement_ids, &taps);
         let again = host
             .insert_sampler_with_outputs(replacement, replacement_outputs)
             .expect("reuse reclaimed storage");
-        assert!(session_pools.stats().allocated_bytes <= reserved_bytes);
+        render_span(&mut host, rate, end + 64..end + 128, &mut capture);
+        assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
+        assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
         retire(&mut host, &again);
     }
 }

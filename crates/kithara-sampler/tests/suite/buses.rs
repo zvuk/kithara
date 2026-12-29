@@ -73,8 +73,7 @@ impl BusRig {
             .receipts()
             .last()
             .expect("receipt")
-            .outcome()
-            .clone()
+            .into()
     }
 
     fn render(&mut self, frames: usize) -> Vec<Vec<f32>> {
@@ -123,7 +122,7 @@ fn four_destinations_share_one_backing_and_advance_once() {
     for (bus, expected) in want.iter().enumerate() {
         assert_eq!(pair(&out, bus), (expected.as_slice(), expected.as_slice()));
     }
-    let outcomes: Vec<_> = rig.control.receipts().map(|r| r.outcome().clone()).collect();
+    let outcomes: Vec<Outcome<Voices>> = rig.control.receipts().map(Into::into).collect();
     assert_eq!(outcomes.len(), 5);
     assert!(outcomes.iter().all(|o| matches!(o, Outcome::Applied { .. })));
     assert_eq!(rig.render.bus_count(), 4);
@@ -158,7 +157,7 @@ fn releasing_the_direct_voice_leaves_the_strip_voice() {
     assert_eq!(pair(&released, 0).0, [0.75, 0.5]);
     assert_eq!(pair(&released, 1).0, [1.0, 1.0]);
     assert_eq!(rig.render.active_voices(), 2);
-    let outcomes: Vec<_> = rig.control.receipts().map(|r| r.outcome().clone()).collect();
+    let outcomes: Vec<Outcome<Voices>> = rig.control.receipts().map(Into::into).collect();
     assert_eq!(outcomes[0], applied_at(4));
     assert_eq!(outcomes[1], refused(Refusal::Voices));
 }
@@ -189,7 +188,7 @@ fn omitted_bus_matches_single_output_and_multi_bus_refuses_fold() {
             pcm.extend(out);
             cursor += i64::try_from(frames).expect("frames");
         }
-        let outcomes: Vec<_> = control.receipts().map(|r| r.outcome().clone()).collect();
+    let outcomes: Vec<Outcome<Voices>> = control.receipts().map(Into::into).collect();
         (pcm, outcomes)
     };
     let (one, one_out) = run(&[16]);

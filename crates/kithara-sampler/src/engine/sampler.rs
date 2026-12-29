@@ -582,6 +582,6 @@ pub enum RenderError {
     Channels,
     #[error("output plane holds {len} frames; block requires {frames}")]
     Plane { frames: usize, len: usize },
-    #[error("output provides {planes} planes; sampler requires {buses} stereo buses")]
+    #[error("output has {planes} planes; sampler requires {buses} stereo buses")]
     Buses { buses: usize, planes: usize },
 }

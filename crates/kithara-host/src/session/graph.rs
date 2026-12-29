@@ -105,6 +105,7 @@ fn connect_deck<T, S>(
 ) -> Result<(), SessionError> {
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     let node = deck.node;
+    let mut opened_scope = None;
     let installed = prepared.and_then(|()| {
         let master = state
             .session_output_node_id
@@ -124,20 +125,28 @@ fn connect_deck<T, S>(
         }
         ctx.cycle_detected()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
-        ctx.update()
-            .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
-        if let Some((port, _, _)) = sampler {
+        if sampler.is_some() {
             let channel = state.channel.as_mut().ok_or(SessionError::NoContext)?;
             let scope = channel
                 .open(0)
                 .map_err(|error| SessionError::Graph(error.to_string()))?;
+            opened_scope = Some(scope);
+        }
+        ctx.update()
+            .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
+        if let (Some((port, _, _)), Some(scope)) = (sampler, opened_scope) {
             deck.sampler = Some(port.bind(scope, state.sampler_interruption));
         }
         Ok(())
     });
     if let Err(error) = installed {
+        if let (Some(scope), Some(channel)) = (opened_scope, state.channel.as_mut()) {
+            let _ = channel.close(scope);
+        }
         let staged = retire_deck_nodes(ctx, &mut deck);
-        state.retired_decks.push(RetiredDeck { deck, staged });
+        if !staged {
+            state.retired_decks.push(RetiredDeck { deck, staged });
+        }
         return Err(error);
     }
     state.deck_nodes.push(deck);

@@ -22,7 +22,6 @@ impl MasterRing {
         (
             RingWriter {
                 block_frames,
-                block_samples,
                 producer,
                 staging: vec![0.0; block_samples],
             },
@@ -35,18 +34,9 @@ pub(crate) struct RingWriter {
     producer: HeapProd<f32>,
     staging: Vec<f32>,
     block_frames: u32,
-    block_samples: usize,
 }
 
 impl RingWriter {
-    pub(crate) fn reserve(&mut self, block_frames: u32) -> Option<ReservedBlock<'_>> {
-        assert_eq!(
-            block_frames, self.block_frames,
-            "invariant: master ring accepts only its configured block size"
-        );
-        self.reserve_frames(block_frames as usize)
-    }
-
     pub(crate) fn reserve_frames(&mut self, frames: usize) -> Option<ReservedBlock<'_>> {
         let samples = frames.checked_mul(consts::STEREO_CHANNELS)?;
         if frames == 0 || samples > self.staging.len() || self.producer.vacant_len() < samples {
