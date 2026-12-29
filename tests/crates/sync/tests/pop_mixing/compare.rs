@@ -76,6 +76,7 @@ fn summary(report: &Value) -> Value {
     json!({
         "baseline_sha256":report["baseline_sha256"], "receipts_sha256":report["receipts_sha256"],
         "receipt_count":report["receipt_count"], "tracks":tracks.len(), "pairs":pairs.len(),
+        "extreme_pair":report["extreme_pair"],
         "meter_confirmations":report["meter_confirmations"],
         "false_confirmation_rate":report["false_confirmation_rate"],
         "not_run":tracks.iter().filter(|row| row["metrics"]["status"]=="not run").count(),
@@ -191,6 +192,7 @@ mod tests {
         {
             assert_eq!(split["before"]["tracks"], count);
             assert_eq!(split["after"]["not_run"], count - 1);
+            assert_eq!(split["after"]["extreme_pair"]["status"], "not run");
             assert_eq!(split["before"]["octave_errors"], 1);
             assert_eq!(split["after"]["meter_confirmations"], 1);
             assert_eq!(split["before"]["indeterminate"], split["before"]["pairs"]);
@@ -233,6 +235,8 @@ mod tests {
             ("/pin/analyzer_sha256", json!(digest(b"changed binary"))),
             ("/pin/features/0", json!("beat-nn-small")),
             ("/tracks/0/metrics/fingerprint/beat", json!("other:control")),
+            ("/tracks/0/metrics/missing", json!([[5, 10]])),
+            ("/tracks/0/metrics/source/media_origin_s", json!(0.0)),
             ("/tracks/1/sha256", json!(digest(b"changed MP3"))),
             ("/tracks", json!([])),
             ("/pairs", json!([])),

@@ -25,6 +25,8 @@ mod catalog;
 mod compare;
 #[path = "pop_mixing/controls.rs"]
 mod controls;
+#[path = "pop_mixing/phase.rs"]
+mod phase;
 #[path = "pop_mixing/run.rs"]
 mod run;
 #[path = "pop_mixing/score.rs"]
@@ -67,12 +69,13 @@ struct Sections {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Receipt {
     from: String,
     to: String,
     mode: String,
     capture_sha256: String,
-    windows: Vec<windows::Window>,
+    sides: Option<[phase::Notes; 2]>,
     listening_id: Option<String>,
     vocal_clashes: Option<u32>,
 }
@@ -217,8 +220,27 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
     }
 }
 
+fn endpoints(tracks: &[&Track]) -> Option<(usize, usize)> {
+    let at = |bpm: f64| {
+        tracks.iter().position(|track| {
+            CLASSES.contains(&track.class.as_str()) && track.reference.bpm.total_cmp(&bpm).is_eq()
+        })
+    };
+    Some((at(80.0)?, at(150.0)?))
+}
+
+fn extremes(tracks: &[&Track]) -> Value {
+    let Some((a, b)) = endpoints(tracks) else {
+        return json!({"status":"not run","reason":"split lacks 80 or 150 BPM addition"});
+    };
+    json!({"status":"scheduled","bpm_80":tracks[a].id,"bpm_150":tracks[b].id})
+}
+
 fn pairs(tracks: &[&Track]) -> BTreeSet<(usize, usize)> {
     let mut pairs = BTreeSet::new();
+    if let Some((a, b)) = endpoints(tracks) {
+        pairs.extend([(a, b), (b, a)]);
+    }
     for techno in [false, true] {
         let mut indices: Vec<_> = tracks
             .iter()
@@ -256,7 +278,7 @@ async fn report(rows: &[Row<'_>], root: &Path) -> Value {
         }
     }
     json!({
-        "tracks": tracks, "pairs": transitions,
+        "tracks": tracks, "pairs": transitions, "extreme_pair":extremes(&members),
         "meter_confirmations": confirmed,
         "false_confirmation_rate": rate,
     })
@@ -443,6 +465,7 @@ async fn missing_renditions_preserve_pairs_and_split_denominators() {
     let result = report(&rows, dir.path()).await;
     assert_eq!(result["tracks"].as_array().expect("track rows").len(), 3);
     assert!(result["false_confirmation_rate"].is_null());
+    assert_eq!(result["extreme_pair"]["status"], "scheduled");
     let pairs = result["pairs"].as_array().expect("pair rows");
     assert_eq!(pairs.len(), 8);
     for pair in pairs {
@@ -514,6 +537,7 @@ async fn unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
     let observed = capture::capture([&path, &path], [&grid, &grid], true, root.path()).await;
     assert_eq!(observed["status"], "captured", "{observed}");
     verify_master(&observed, root.path());
+    assert_eq!(observed["phase"]["status"], "isolated", "{observed}");
     assert_eq!(observed["target_speed_ratios"], json!([1.0, 1.0]));
     assert!(observed["incoming_first"]["media_s"].is_number());
     assert!(observed["outgoing_last"]["media_s"].is_number());
@@ -673,21 +697,8 @@ fn verify_master(host: &Value, root: &Path) {
 }
 
 fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
-    for receipt in receipts
-        .iter()
-        .filter(|receipt| !receipt.windows.is_empty())
-    {
-        let tracks = report["tracks"].as_array().expect("measured tracks");
-        let sources = [&receipt.from, &receipt.to].map(|id| {
-            let track = tracks
-                .iter()
-                .find(|row| row["id"] == id.as_str())
-                .expect("measured pair member");
-            &track["metrics"]["source"]
-        });
-        windows::check_sources(&receipt.windows, sources);
-    }
-    for pair in report["pairs"].as_array_mut().expect("pair rows") {
+    let mut pairs = report["pairs"].take();
+    for pair in pairs.as_array_mut().expect("pair rows") {
         let Some(index) = receipts
             .iter()
             .position(|r| pair["from"] == r.from && pair["to"] == r.to && pair["mode"] == r.mode)
@@ -707,15 +718,27 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
                 .is_none_or(|id| !id.trim().is_empty())
         );
         assert!(receipt.vocal_clashes.is_none() || receipt.listening_id.is_some());
-        let rate = u32::try_from(host["sample_rate"].as_u64().expect("sample rate")).expect("rate");
-        let first = host["start_frames"][1].as_i64().expect("incoming start");
-        let end = host["outgoing_end_frame"].as_i64().expect("outgoing end");
-        windows::check_coverage(&receipt.windows, rate, first..end);
-        pair["pcm"] = windows::score(&receipt.windows);
+        let windows = receipt
+            .sides
+            .as_ref()
+            .map_or_else(Vec::new, |notes| phase::measure(root, host, notes));
+        let tracks = report["tracks"].as_array().expect("measured tracks");
+        let sources = [&receipt.from, &receipt.to].map(|id| {
+            let track = tracks
+                .iter()
+                .find(|row| row["id"] == id.as_str())
+                .expect("measured pair member");
+            &track["metrics"]["source"]
+        });
+        windows::check_sources(&windows, sources);
+        windows::check_coverage(&windows, capture::RATE, phase::overlap(host));
+        pair["pcm"] = windows::score(&windows);
+        pair["pcm"]["annotations"] = json!(receipt.sides);
         pair["listening_id"] = json!(receipt.listening_id);
         pair["vocal_clashes"] = json!(receipt.vocal_clashes);
     }
     assert!(receipts.is_empty(), "unmatched or duplicate evidence");
+    report["pairs"] = pairs;
 }
 
 #[kithara::test(native, flash(false), timeout(Network))]
@@ -775,35 +798,21 @@ fn independent_evidence_binds_to_the_recorded_master() {
     let key = capture_id(&baseline["pairs"][0]);
     baseline["pairs"][0]["capture_sha256"] = json!(key);
     let receipt = || {
-        let notes: Vec<_> = (4..20)
-            .map(|beat| {
-                json!({
-                    "host":beat*24000, "source":beat*24000, "consumed":beat*24000
-                })
-            })
-            .collect();
-        let side = json!({
-            "profile":"Backbeat", "annotations":notes, "offsets":vec![384;16],
-            "candidates":(4..20).map(|beat| beat*24000+384).collect::<Vec<_>>(),
-            "inverted":[], "p95":384
-        });
+        let attacks: Vec<_> = (4..20).map(|beat| [beat * 24000, beat * 24000]).collect();
+        let side = json!({"profile":"Backbeat","provenance":"control","attacks":attacks});
         Receipt {
             from: "a".into(),
             to: "b".into(),
             mode: "next".into(),
             capture_sha256: key.clone(),
-            windows: vec![windows::Window {
-                sample_rate: 48_000,
-                oracle: json!({
-                    "frames":{"start":96000, "end":480000}, "verdict":"Failed",
-                    "sides":[side,side], "mutual":vec![0;16], "mutual_p95":0,
-                    "min_kick_correlation":null, "min_kick_host_correlation":null
-                }),
-            }],
+            sides: Some(serde_json::from_value(json!([side, side])).expect("annotations")),
             listening_id: Some("audit".into()),
             vocal_clashes: Some(0),
         }
     };
+    let mut forged = json!(receipt());
+    forged["windows"] = json!([{"oracle":{"verdict":"Passed","offsets":vec![96;16]}}]);
+    assert!(serde_json::from_value::<Receipt>(forged).is_err());
     let evidence = dir.path().join("control.receipts.json");
     run::write(&evidence, &json!([receipt()]));
     assert_eq!(score_file(&mut baseline, dir.path(), &evidence), 1);
@@ -813,8 +822,8 @@ fn independent_evidence_binds_to_the_recorded_master() {
         file_digest(&evidence).expect("receipts")
     );
     let pair = &baseline["pairs"][0];
-    assert_eq!(pair["pcm"]["status"], "failed");
-    assert_eq!(pair["pcm"]["aggregate"]["mutual_abs_p95_ms"], 0.0);
+    assert_eq!(pair["pcm"]["status"], "indeterminate");
+    assert!(pair["pcm"]["aggregate"]["mutual_abs_p95_ms"].is_null());
     assert_eq!(pair["listening_id"], "audit");
     assert_eq!(pair["vocal_clashes"], 0);
     let omitted = &baseline["pairs"][1];
@@ -834,17 +843,14 @@ fn independent_evidence_binds_to_the_recorded_master() {
     changed["pairs"][0]["host"]["start_frames"][1] = json!(95_999);
     rejects(changed, vec![receipt()]);
     rejects(baseline.clone(), vec![receipt(), receipt()]);
-    let mut impossible = receipt();
-    impossible.windows[0].oracle["sides"][0]["annotations"][15]["source"] = json!(2_880_000);
-    rejects(baseline.clone(), vec![impossible]);
-    let mut shifted = receipt();
-    shifted.windows[0].oracle["frames"]["start"] = json!(0);
-    rejects(baseline.clone(), vec![shifted]);
+    let mut unbound = receipt();
+    unbound.capture_sha256 = digest(b"another pair");
+    rejects(baseline.clone(), vec![unbound]);
     let mut missing_audit = receipt();
     missing_audit.listening_id = None;
     rejects(baseline.clone(), vec![missing_audit]);
     let mut listening_only = receipt();
-    listening_only.windows.clear();
+    listening_only.sides = None;
     let mut rescored = baseline.clone();
     attach(&mut rescored, vec![listening_only], dir.path());
     assert_eq!(rescored["pairs"][0]["pcm"]["status"], "indeterminate");

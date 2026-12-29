@@ -35,6 +35,8 @@ Freeze `corpus.json` as an ordered array of entries with these fields.
   `class` value `techno` or `pop`. New recordings use `dance`, `backbeat`,
   `halftime`, `kickless` or `syncopated`. Each new class needs at least four
   recordings and both splits. The additions span 80 through 150 BPM.
+  Include both endpoints in each split to schedule both directions.
+  If a split lacks either endpoint, its `extreme_pair` reports `not run`.
 - `reference` contains independent `bpm`, nullable `beats_per_bar`, and sorted
   `beats_s`, `downbeats_s`, `backbeats_s` arrays in media seconds. Use null
   for a reference with no provable meter. Never derive labels from CLI output.
@@ -96,6 +98,15 @@ Both `skipped_intro_s` and `skipped_outro_s` are null.
 Captured Master PCM uses 48 kHz stereo interleaved little-endian floats in
 `<pcm_sha256>.f32le` beside the report. Keep these files private.
 
+The deck uses a crossfader gain of 0.25 for headroom. The harness repeats
+each captured transition with the outgoing slot muted before the overlap.
+Both passes must have the same timing, consumed source mapping and speed
+measurements. Neither pass can apply limiter reduction.
+For a verified replay, the capture binds two private files by digest.
+`<mapping_sha256>.mapping.json` contains both consumed source traces.
+`<incoming_sha256>.incoming.f32le` contains the isolated incoming overlap.
+An unavailable replay leaves phase indeterminate.
+
 ## Independent scoring
 
 Run `independent_receipts` with `KITHARA_POP_BASELINE` set to the baseline
@@ -106,14 +117,19 @@ Each scoring pass uses only the supplied receipts. For each omitted pair,
 it resets PCM to indeterminate and clears the listening ID and clash count.
 
 Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
-`capture_sha256` from the measured pair. Each element of `windows` contains
-`sample_rate` and `oracle`. Store the serialized
-`kithara_integration_tests::cochlea::phase::Window` in `oracle` without changes.
-Keep its verdict, signed frame offsets, and annotation Host frames.
-Each candidate needs one consumed owner within the oracle search radius.
-Shared annotations and offsets must agree across overlapping windows.
+`capture_sha256` from the measured pair. Set `sides` to null for listening
+alone. Otherwise supply two objects in outgoing and incoming order.
+Each object contains a nonempty `provenance`, a `profile` of `Kick` or
+`Backbeat`, and sorted `attacks` as pairs of media frame and planned
+absolute Host frame. Use 48 kHz on both axes. Include only Host beats in
+the overlap. At 120 BPM each Host beat is a multiple of 24,000 frames.
+Do not submit consumed positions, offsets, windows or verdicts.
 
-Annotation `source` uses media frames at the receipt `sample_rate`.
+The scorer checks both digests. It subtracts the incoming overlap from
+the recorded Master and maps each attack through the consumed source spans.
+An attack needs a unique mapping. The native oracle measures both channels
+of each deck. Each candidate needs one consumed owner in the search radius.
+Shared annotations and offsets must agree across overlapping windows.
 The scorer subtracts the decoded origin frame from the recorded raw extent.
 It rescales this exclusive endpoint to the oracle rate with ceiling division.
 Both source rate and media origin come from the measured track record.
@@ -124,10 +140,9 @@ A backbeat window can contain eight attacks. Oracle failures remain failed,
 and oracle indeterminate verdicts remain indeterminate with their original reason.
 A nonzero analyzer exit remains a process failure even with complete JSON output.
 
-Run the oracle across the entire overlap, from the incoming start to the
-outgoing end. Supply every returned window in order, including overlapping
-four-bar windows and boundary windows. The scorer checks this coverage through
-the same oracle. A failure in any window keeps the pair failed, even with
+The oracle runs across the entire overlap from the incoming start to the
+outgoing end. The scorer keeps all four-bar and boundary windows in order.
+A failure in any window keeps the pair failed, even with
 incomplete evidence elsewhere. Empty evidence is indeterminate.
 
 Candidate and consumed coordinates must lie inside the full captured overlap.
@@ -179,7 +194,8 @@ Include at least one entry per catalog. Each entry contains these fields.
   `sample_rate`, `media_origin_s` and `extent_frames`.
   Use the raw Symphonia clock with gapless trimming disabled.
 
-`private_catalog` checks the receipts and local files. It writes the two
+`private_catalog` checks the receipts and local files. Each manifest must
+contain at most 250 tracks and fit in 2 MiB. The harness writes the two
 v1 manifests to `<version>/<catalog>/playlist.json` under the private root.
 It cannot attest to remote delivery. The publisher must publish the manifests
 last and check the iOS build with `KITHARA_DEMO_PLAYLIST_URLS`.

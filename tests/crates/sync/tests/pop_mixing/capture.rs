@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::{ErrorKind, Write},
     num::{NonZeroU32, NonZeroUsize},
     path::Path,
@@ -22,14 +21,15 @@ use kithara::{
         tokio::sync::broadcast::error::TryRecvError,
     },
     play::{
-        DeckMixerConfig, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc,
+        CrossfaderGain, CurveShape, DeckMixSettings, DeckMixerConfig, ParameterKnot, PlayWorker,
+        PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc, SlotGainProgram,
     },
     queue::{
         AdvanceReason, CrossfadeLength, CrossfadeSettings, Queue, QueueConfig, QueueError,
         QueueEvent, QueueSettings, TrackSource, TrackStatus, Transition,
     },
     render::bridge::{SlotSnapshot, SlotState},
-    signal::AudioSpec,
+    signal::{AudioSpec, SessionFrame},
     stretch::StretchKind,
     warp::WarpConfig,
 };
@@ -51,8 +51,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
+use super::phase::{self, Trace};
+
 const BLOCK: usize = 512;
-const RATE: u32 = 48_000;
+pub(super) const RATE: u32 = 48_000;
 const TARGET_BPM: f64 = 120.0;
 const FADE_S: f32 = 10.0;
 
@@ -140,6 +142,35 @@ pub(super) async fn capture(
     manual: bool,
     destination: &Path,
 ) -> Value {
+    let mut master = MasterCapture::new(destination, false);
+    let mut report = match render(paths, models, manual, &mut master).await {
+        Ok(report) => report,
+        Err(error) => return error,
+    };
+    let mut solo = MasterCapture::new(destination, true);
+    let replay = render(paths, models, manual, &mut solo).await;
+    report["phase"] = match (replay, solo.muted_since) {
+        (Ok(replay), Some(muted))
+            if replay == report
+                && report["limiter_reduction_db"] == 0.0
+                && master.trace == solo.trace
+                && muted <= phase::overlap(&report).start =>
+        {
+            phase::save(destination, &master.trace, solo.file.path(), &report, muted)
+        }
+        (Ok(_), _) => json!({"status":"unavailable","reason":"unverified isolated replay"}),
+        (Err(error), _) => json!({"status":"unavailable","replay":error}),
+    };
+    report["pcm_sha256"] = json!(master.finish());
+    report
+}
+
+async fn render(
+    paths: [&Path; 2],
+    models: [&BeatGridModel; 2],
+    manual: bool,
+    pcm: &mut MasterCapture,
+) -> Result<Value, Value> {
     let pools = pools();
     let rate = NonZeroU32::new(RATE).expect("positive sample rate");
     let settings = HostSettings::builder()
@@ -166,6 +197,11 @@ pub(super) async fn capture(
         .eq_bands(0)
         .sample_rate(rate)
         .slots(NonZeroUsize::new(2).expect("pair"))
+        .mix(
+            DeckMixSettings::builder()
+                .crossfader(CrossfaderGain::checked(0.25).expect("headroom"))
+                .build(),
+        )
         .build();
     let warp = WarpConfig::builder()
         .backend(StretchKind::Signalsmith)
@@ -201,20 +237,9 @@ pub(super) async fn capture(
         .insert_linked(queue, observation.clone())
         .await
         .expect("linked deck");
-    let result = drive(
-        &host,
-        &deck,
-        paths,
-        models,
-        manual,
-        destination,
-        &observation,
-    )
-    .await;
+    let result = drive(&host, &deck, paths, models, manual, pcm, &observation).await;
     host.close().await;
-    match result {
-        Ok(report) | Err(report) => report,
-    }
+    result
 }
 
 async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value> {
@@ -300,6 +325,7 @@ fn consume(
     observed: &mut LinkObservation,
     items: [TrackId; 2],
     voices: &mut [Voice; 2],
+    pcm: &mut MasterCapture,
 ) -> Result<Option<i64>, Value> {
     let capture = observed.capture.as_mut().expect("native queue capture");
     for (_, owner, _, slot) in capture.consumed.drain(..) {
@@ -310,6 +336,14 @@ fn consume(
                 .expect("pair owner");
             voices[index].first.get_or_insert(point);
             voices[index].last = Some(point);
+            pcm.trace[index].record(&slot);
+            if index == 0 && pcm.isolate {
+                if slot.output.gain() == 0.0 && slot.output.program().is_some() {
+                    pcm.muted_since.get_or_insert(point.session_frame);
+                } else {
+                    pcm.muted_since = None;
+                }
+            }
         }
     }
     if !capture.faults.is_empty() {
@@ -352,15 +386,21 @@ struct MasterCapture {
     digest: Sha256,
     bytes: Vec<u8>,
     signal: bool,
+    isolate: bool,
+    muted_since: Option<i64>,
+    trace: [Trace; 2],
 }
 
 impl MasterCapture {
-    fn new(destination: &Path) -> Self {
+    fn new(destination: &Path, isolate: bool) -> Self {
         Self {
             file: NamedTempFile::new_in(destination).expect("Master PCM"),
             digest: Sha256::new(),
             bytes: Vec::with_capacity(BLOCK * 8),
             signal: false,
+            isolate,
+            muted_since: None,
+            trace: [Trace::default(), Trace::default()],
         }
     }
 
@@ -387,13 +427,20 @@ impl MasterCapture {
         let target = self.file.path().with_file_name(format!("{hash}.f32le"));
         if let Err(error) = self.file.persist_noclobber(&target) {
             assert_eq!(error.error.kind(), ErrorKind::AlreadyExists);
-            assert_eq!(
-                super::digest(&fs::read(target).expect("existing PCM")),
-                hash
-            );
+            assert_eq!(super::file_digest(&target).expect("existing PCM"), hash);
         }
         hash
     }
+}
+
+async fn mute(host: &Host, deck: &Deck, item: TrackId) -> Result<(), Value> {
+    let at = SessionFrame::new(i64::try_from(host.position() + 8192).expect("future frame"));
+    let knot = ParameterKnot::new(at, 0.0, CurveShape::HOLD).expect("mute");
+    let program = SlotGainProgram::new(vec![knot]).expect("held gain");
+    let control = deck.control().clone();
+    host.run(move || control.gain_program(item, program))
+        .await
+        .map_err(queue_error)
 }
 
 async fn drive(
@@ -402,7 +449,7 @@ async fn drive(
     paths: [&Path; 2],
     models: [&BeatGridModel; 2],
     manual: bool,
-    destination: &Path,
+    pcm: &mut MasterCapture,
     observation: &Mutex<LinkObservation>,
 ) -> Result<Value, Value> {
     let mut master = host
@@ -420,7 +467,7 @@ async fn drive(
         append(host, deck, paths[1]).await?,
     ];
     let mut events = deck.control().subscribe();
-    let mut pcm = MasterCapture::new(destination);
+    let mut mute_sent = false;
     let mut voices = [Voice::default(), Voice::default()];
     let mut answered = Vec::new();
     let mut play_sent = false;
@@ -458,7 +505,11 @@ async fn drive(
             play_sent = true;
         }
         let playing = observe_voices(deck, items, &mut voices).await?;
-        terminal = consume(&mut observation.lock(), items, &mut voices)?;
+        terminal = consume(&mut observation.lock(), items, &mut voices, pcm)?;
+        if pcm.isolate && !mute_sent && playing[0] {
+            mute(host, deck, items[0]).await?;
+            mute_sent = true;
+        }
         read_advance(&mut events, items[1], &mut advance)?;
         for item in items {
             if let Some(TrackStatus::Failed(reason)) = deck.track(item).map(|t| t.status) {
@@ -510,7 +561,7 @@ async fn drive(
     if !settled
         || !pcm.signal
         || manual != next_frame.is_some()
-        || starts.contains(&None)
+        || !matches!((starts, terminal), ([Some(a), Some(b)], Some(end)) if 0 <= a && a < b && b < end)
         || voices
             .iter()
             .any(|v| v.first.is_none() || v.min_speed.is_none() || v.unsynced)
@@ -523,9 +574,10 @@ async fn drive(
     let overlap = spec
         .duration_for(u64::from(overlap_blocks) * block_frames)
         .expect("overlap");
-    let hash = pcm.finish();
+    let reduction = host.with(|h| h.take_limiter_reduction()).await;
     Ok(json!({
-        "status":"captured", "sample_rate": RATE, "channels":2, "pcm_sha256":hash,
+        "status":"captured", "sample_rate": RATE, "channels":2,
+        "limiter_reduction_db":reduction, "crossfader_gain":0.25,
         "decoder_backend": DecoderBackend::Symphonia.to_string(),
         "advance_reason": format!("{expected:?}"),
         "target_bpm":TARGET_BPM, "requested_crossfade_s":FADE_S, "next_frame":next_frame,
@@ -546,7 +598,7 @@ fn consumed_mark_uses_the_matching_source_clock() {
 
     use kithara::{
         render::{LaneFrame, bridge::SlotMark},
-        signal::{AudioChunkInfo, SegmentId, SessionFrame, SourceSpan},
+        signal::{AudioChunkInfo, SegmentId, SourceSpan},
     };
 
     let lane = LaneFrame {

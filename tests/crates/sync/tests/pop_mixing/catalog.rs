@@ -42,6 +42,16 @@ fn eligible(id: &str, metrics: &Value, model: &BeatGridModel) -> bool {
         && duration == Some(frames)
 }
 
+pub(super) fn check_candidate(root: &Path, row: &Value) {
+    let id = row["id"].as_str().expect("candidate ID");
+    let hash = row["grid_sha256"].as_str().expect("candidate grid");
+    run::check_hash(hash);
+    let bytes = fs::read(root.join(format!("{hash}.grid.json"))).expect("extracted grid");
+    assert_eq!(digest(&bytes), hash);
+    let model = serde_json::from_slice(&bytes).expect("v1 grid");
+    assert!(eligible(id, &row["metrics"], &model));
+}
+
 pub(super) fn extract(root: &Path, id: &str, record: &Value) -> Option<Grid> {
     if record["status"] != "complete" || record["grid"]["state"] != "final" {
         return None;
@@ -114,12 +124,6 @@ fn check_delivery(
         item.audio_sha256
     );
     assert_eq!(row["grid_sha256"], item.grid_sha256);
-    run::check_hash(&item.grid_sha256);
-    let path = root.join(format!("{}.grid.json", item.grid_sha256));
-    let grid = fs::read(path).expect("extracted grid");
-    assert_eq!(digest(&grid), item.grid_sha256);
-    let model = serde_json::from_slice(&grid).expect("v1 grid");
-    assert!(eligible(id, &row["metrics"], &model));
     json!({"id":id, "title":track.audit.title, "url":item.audio_url, "grid":item.grid_url})
 }
 
@@ -164,6 +168,14 @@ fn manifests(
     ]
 }
 
+fn encode(playlist: &Value) -> Vec<u8> {
+    let count = playlist["tracks"].as_array().expect("catalog tracks").len();
+    assert!((1..=250).contains(&count), "iOS track limit");
+    let bytes = serde_json::to_vec_pretty(playlist).expect("v1 manifest");
+    assert!(bytes.len() <= 2 * 1024 * 1024, "iOS manifest size");
+    bytes
+}
+
 pub(super) fn stage(root: &Path, path: &Path) {
     let corpus = run::Corpus::read(root);
     let reports = corpus.reports(root, &run::name("KITHARA_POP_REPORT"));
@@ -171,12 +183,26 @@ pub(super) fn stage(root: &Path, path: &Path) {
         .expect("private delivery");
     let edition = root.join(&delivery.version);
     let playlists = manifests(root, &corpus.tracks, &reports, delivery);
+    let encoded = playlists.each_ref().map(encode);
     fs::create_dir(&edition).expect("new local edition");
-    for playlist in playlists {
+    for (playlist, bytes) in playlists.iter().zip(encoded) {
         let dir = edition.join(playlist["id"].as_str().expect("catalog"));
         fs::create_dir(&dir).expect("new catalog");
-        run::write(&dir.join("playlist.json"), &playlist);
+        run::write_bytes(&dir.join("playlist.json"), &bytes);
     }
+}
+
+#[kithara::test]
+fn demo_caps_apply_to_the_exact_serialized_manifest() {
+    let mut playlist = json!({"tracks":vec![json!({"id":"1"});250]});
+    assert!(!encode(&playlist).is_empty());
+    playlist["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(json!({}));
+    assert!(catch_unwind(|| encode(&playlist)).is_err());
+    let oversized = json!({"tracks":[{"title":"x".repeat(2 * 1024 * 1024)}]});
+    assert!(catch_unwind(|| encode(&oversized)).is_err());
 }
 
 pub(super) fn control_record(id: &str) -> Value {

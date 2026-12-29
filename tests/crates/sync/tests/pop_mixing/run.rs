@@ -3,7 +3,7 @@ use std::{env, fs, io::Write, path::Path};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use super::{MODEL, Track, capture_id, digest, pairs, score, validate, windows};
+use super::{MODEL, Track, capture_id, catalog, digest, extremes, pairs, score, validate, windows};
 
 pub(super) const SPLITS: [&str; 2] = ["dev", "heldout"];
 
@@ -35,7 +35,7 @@ impl Corpus {
             assert_eq!(report["corpus_sha256"], self.hash);
             assert_eq!(report["split"], split);
             let members: Vec<_> = self.tracks.iter().filter(|t| t.split == split).collect();
-            check_report(&report, &members);
+            check_report(root, &report, &members);
             report["baseline_sha256"] = json!(digest(&bytes));
             report
         });
@@ -61,9 +61,15 @@ pub(super) fn name(variable: &str) -> String {
 }
 
 pub(super) fn write(path: &Path, value: &Value) {
+    write_bytes(
+        path,
+        &serde_json::to_vec_pretty(value).expect("report JSON"),
+    );
+}
+
+pub(super) fn write_bytes(path: &Path, bytes: &[u8]) {
     let mut file = NamedTempFile::new_in(path.parent().expect("directory")).expect("report");
-    file.write_all(&serde_json::to_vec_pretty(value).expect("report JSON"))
-        .expect("private output");
+    file.write_all(bytes).expect("private output");
     file.persist_noclobber(path).expect("immutable report");
 }
 
@@ -140,7 +146,7 @@ fn check_track(row: &Value, track: &Track, version: &str) {
     assert!(!candidate || complete);
 }
 
-fn check_report(report: &Value, members: &[&Track]) {
+fn check_report(root: &Path, report: &Value, members: &[&Track]) {
     let settings = &report["pin"];
     let version = settings["tool_version"].as_str().expect("analyzer version");
     let binary = settings["analyzer_sha256"].as_str().expect("binary digest");
@@ -149,7 +155,11 @@ fn check_report(report: &Value, members: &[&Track]) {
     assert_eq!(tracks.len(), members.len());
     for (row, track) in tracks.iter().zip(members) {
         check_track(row, track, version);
+        if row["candidate"] == true {
+            catalog::check_candidate(root, row);
+        }
     }
+    assert_eq!(report["extreme_pair"], extremes(members));
     let (confirmed, rate) = score::confirmations(tracks);
     assert_eq!(report["meter_confirmations"], confirmed);
     assert_eq!(report["false_confirmation_rate"], json!(rate));

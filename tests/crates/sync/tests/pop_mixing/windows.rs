@@ -240,16 +240,20 @@ fn check_overlap(window: &Window, frames: &Range<i64>) {
     }
 }
 
+pub(super) fn beats(rate: u32, frames: &Range<i64>) -> Vec<i64> {
+    assert!(matches!(rate, 44_100 | 48_000));
+    assert!(frames.start >= 0 && frames.start < frames.end);
+    let period = i64::from(rate) / 2;
+    (frames.start / period..=frames.end / period + 1)
+        .map(|beat| beat * period)
+        .collect()
+}
+
 pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) {
     if windows.is_empty() {
         return;
     }
-    assert!(matches!(rate, 44_100 | 48_000));
-    assert!(frames.start >= 0 && frames.start < frames.end);
-    let period = i64::from(rate) / 2;
-    let beats: Vec<_> = (frames.start / period..=frames.end / period + 1)
-        .map(|beat| beat * period)
-        .collect();
+    let beats = beats(rate, &frames);
     let empty = Deck {
         profile: Percussion::Backbeat,
         pcm: &[],
@@ -439,7 +443,7 @@ pub(super) fn score(windows: &[Window]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::{f32::consts::TAU, ops::Range, panic::catch_unwind};
+    use std::{ops::Range, panic::catch_unwind};
 
     use kithara_integration_tests::cochlea::phase::{
         Attack, Deck, Percussion, Side, Verdict, Window as OracleWindow, measure_with_twin,
@@ -708,18 +712,7 @@ mod tests {
                 host,
             })
             .collect();
-        let mut pcm = vec![[0.0_f32; 2]; 384_000];
-        for attack in &attacks {
-            let start = usize::try_from(attack.host).expect("Host frame");
-            for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
-                let time = f32::from(u16::try_from(i).expect("short pulse")) / 48_000.0;
-                let sample = [780.0_f32, 1510.0, 2190.0, 3010.0]
-                    .into_iter()
-                    .map(|hz| (time * hz * TAU).cos() * (-90.0 * time).exp() * 0.12)
-                    .sum();
-                *frame = [sample; 2];
-            }
-        }
+        let pcm = crate::controls::backbeats();
         let deck = Deck {
             profile: Percussion::Backbeat,
             pcm: &pcm,

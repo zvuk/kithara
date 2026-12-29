@@ -1,4 +1,21 @@
+use std::f32::consts::TAU;
+
 use kithara_test_fixtures::signal::{Wave, wav_from_fn};
+
+pub(super) fn backbeats() -> Vec<[f32; 2]> {
+    let mut pcm = vec![[0.0_f32; 2]; 384_000];
+    for beat in (1..16).step_by(2) {
+        for (i, frame) in pcm[beat * 24_000..].iter_mut().take(1920).enumerate() {
+            let time = f32::from(u16::try_from(i).expect("short pulse")) / 48_000.0;
+            let sample = [780.0_f32, 1510.0, 2190.0, 3010.0]
+                .into_iter()
+                .map(|hz| (time * hz * TAU).cos() * (-90.0 * time).exp() * 0.12)
+                .sum();
+            *frame = [sample; 2];
+        }
+    }
+    pcm
+}
 
 mod consts {
     pub(super) const BARS: usize = 16;
