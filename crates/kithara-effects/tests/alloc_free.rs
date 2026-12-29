@@ -768,7 +768,7 @@ fn working_effects_keep_prepared_storage() {
     assert!(left != input && left != [0; 513] && a != left && a != [0; 513]);
     glue.process([&left, &right], [&mut a, &mut b]);
     assert_eq!([a, b], [left, right]);
-    assert!(&cl[240..242] == &ci[..2] && cr == [0; 512] && chorus.tail_exhausted());
+    assert!(cl[240..242] == ci[..2] && cr == [0; 512] && chorus.tail_exhausted());
     assert!(sl != cl && sr != cr && !sub.tail_exhausted());
     assert!(rl == rr && rl.iter().all(|v| v.is_finite()) && rl.iter().any(|v| v.abs() > 0.0));
     assert!(!rev.tail_exhausted());
