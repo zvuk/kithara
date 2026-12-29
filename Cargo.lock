@@ -6530,13 +6530,30 @@ dependencies = [
 name = "kithara-pack"
 version = "0.0.1-alpha5"
 dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
  "clap",
+ "futures",
+ "hex",
+ "http",
  "js-sys",
+ "kithara-abr",
+ "kithara-assets",
+ "kithara-bufpool",
+ "kithara-download",
+ "kithara-net",
+ "kithara-platform",
+ "kithara-storage",
  "kithara-test-utils",
+ "libc",
  "sha2 0.11.3",
  "tar",
+ "tempfile",
  "thiserror 2.0.21",
+ "url",
  "wasm-bindgen",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
