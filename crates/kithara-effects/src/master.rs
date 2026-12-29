@@ -4,8 +4,9 @@ use kithara_bufpool::PoolRegion;
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use crate::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
-    switch::{Cell, Switched, enabled},
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError,
+    FxSlot, FxSlotParam,
+    switch::{Cell, Switched, WorkingPlane, enabled},
 };
 
 /// A built-in processor that can stand in an assignable master slot.
@@ -84,17 +85,18 @@ impl FxChoices {
 /// A slot that prepares every choice, of which at most one stands in it. An edit
 /// of the selection or Enabled crossfades linearly over 5 ms to that choice, or
 /// to the input when off or empty. An absent choice takes edits but no audio.
-pub struct MasterSlot<S> {
-    choices: Vec<Choice<S>>,
+#[non_exhaustive]
+pub struct MasterSlot<S, W: EffectFormat = f32> {
+    choices: Vec<Choice<S, W>>,
     initial: MasterFx,
 }
 
-struct Choice<S> {
+struct Choice<S, W: EffectFormat> {
     fx: MasterFx,
-    slot: Box<dyn FxSlot<S>>,
+    slot: Box<dyn FxSlot<S, W>>,
 }
 
-impl<S> Choice<S> {
+impl<S, W: EffectFormat> Choice<S, W> {
     /// The processor must have the parameters its definition declares, also at
     /// `rate`. The slot lays out its cells per choice, so equal totals over all
     /// choices do not make up for a mismatch.
@@ -103,7 +105,7 @@ impl<S> Choice<S> {
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+    ) -> Result<Box<dyn DeckEffect<W>>, FxPrepareError> {
         let effect = self.slot.prepare(rate, max_rate, pools)?;
         let schemas = [self.slot.parameters(), self.slot.parameters_at(rate)];
         let matches = schemas.iter().all(|schema| {
@@ -118,7 +120,7 @@ impl<S> Choice<S> {
     }
 }
 
-impl<S> MasterSlot<S> {
+impl<S, W: EffectFormat> MasterSlot<S, W> {
     /// A slot that starts off, with `initial` in it. It starts empty while
     /// it does not offer `initial`. A slot that offers nothing stays empty.
     #[must_use]
@@ -129,7 +131,10 @@ impl<S> MasterSlot<S> {
         }
     }
 
-    fn declare(&self, parameters: impl Fn(&dyn FxSlot<S>) -> Vec<FxSlotParam>) -> Vec<FxSlotParam> {
+    fn declare(
+        &self,
+        parameters: impl Fn(&dyn FxSlot<S, W>) -> Vec<FxSlotParam>,
+    ) -> Vec<FxSlotParam> {
         let slot = [
             FxSlotParam::checked(self.selector(), self.position().as_()),
             FxSlotParam::checked(enabled(), 0.0),
@@ -144,7 +149,7 @@ impl<S> MasterSlot<S> {
     /// Adds `fx`, prepared from `slot`, at the end of the menu. A processor
     /// already on the menu keeps its place and takes the new definition.
     #[must_use]
-    pub fn offer<C: FxSlot<S> + 'static>(mut self, fx: MasterFx, slot: C) -> Self {
+    pub fn offer<C: FxSlot<S, W> + 'static>(mut self, fx: MasterFx, slot: C) -> Self {
         let slot = Box::new(slot);
         let choice = Choice { fx, slot };
         let mut choices = self.choices.iter_mut();
@@ -168,7 +173,10 @@ impl<S> MasterSlot<S> {
     }
 }
 
-impl<S> FxSlot<S> for MasterSlot<S> {
+impl<S, W: EffectFormat> FxSlot<S, W> for MasterSlot<S, W>
+where
+    W::Plane: WorkingPlane,
+{
     fn choices(&self) -> Option<FxChoices> {
         let choices = self.choices.iter();
         Some(FxChoices::new(
@@ -189,7 +197,7 @@ impl<S> FxSlot<S> for MasterSlot<S> {
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+    ) -> Result<Box<dyn DeckEffect<W>>, FxPrepareError> {
         let choices = self.choices.iter();
         let choices: Box<[_]> = choices
             .map(|choice| choice.prepare(rate, max_rate, pools))

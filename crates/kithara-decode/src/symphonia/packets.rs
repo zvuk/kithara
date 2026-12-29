@@ -3,7 +3,7 @@ use std::{
     io,
     io::ErrorKind,
     num::{NonZeroU16, NonZeroU64},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use kithara_platform::{
@@ -26,7 +26,7 @@ use symphonia_core::{
     units::{Duration, Timestamp},
 };
 
-use super::track::pcm_bytes_per_sample;
+use super::{adapter::ParserCursor, track::pcm_bytes_per_sample};
 use crate::{
     DecodeError, DecodeResult, InputState, PrepareWait,
     consts::{NATIVE_PARSER_ENCODED_BYTE_TARGET, NATIVE_PARSER_MAX_PREPARED_PACKETS},
@@ -36,7 +36,7 @@ pub(super) struct PacketLayout<'a> {
     pub(super) track_id: u32,
     pub(super) params: &'a AudioCodecParameters,
     pub(super) wav_block_align: Option<NonZeroU16>,
-    pub(super) byte_pos_handle: Option<Arc<AtomicU64>>,
+    pub(super) byte_pos_handle: Option<Arc<ParserCursor>>,
 }
 
 #[derive(Debug)]
@@ -108,6 +108,7 @@ enum Operation {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(super) struct Packets {
+    cursor: Option<Arc<ParserCursor>>,
     requests: Option<mpsc::Sender<Request>>,
     completion: mpsc::Receiver<Reply>,
     operation: Operation,
@@ -468,6 +469,7 @@ impl Packets {
             layout.wav_block_align,
         )?;
         let byte_pos_handle = layout.byte_pos_handle;
+        let cursor = byte_pos_handle.clone();
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
@@ -488,6 +490,7 @@ impl Packets {
             .run();
         });
         Ok(Self {
+            cursor,
             requests: Some(requests),
             completion,
             operation: Operation::Idle,
@@ -619,10 +622,9 @@ impl Packets {
         to: SeekTo,
         wait: PrepareWait,
     ) -> Result<Option<SeekedTo>> {
-        if matches!(
-            self.operation,
-            Operation::Seeking | Operation::Retiring | Operation::Retired
-        ) {
+        if matches!(self.operation, Operation::Retiring | Operation::Retired)
+            || (self.operation == Operation::Seeking && wait == PrepareWait::Wait)
+        {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         drop(drain_replies(self, false));
@@ -631,7 +633,9 @@ impl Packets {
             return Err(interrupted(PendingReason::SessionRetired));
         }
         if matches!(self.operation, Operation::Reading | Operation::Stopping) {
-            if self.control.pending_reason().is_some() || self.control.is_cancelled() {
+            if self.control.is_cancelled()
+                || (wait == PrepareWait::Wait && self.control.pending_reason().is_some())
+            {
                 retire(self);
                 return Err(interrupted(PendingReason::SessionRetired));
             }
@@ -640,6 +644,12 @@ impl Packets {
             }
         }
         finish_op(self, Operation::Seeking);
+        if let Some(cursor) = &self.cursor {
+            cursor
+                .pending_seek
+                .store(self.generation, Ordering::Release);
+            self.control.notify();
+        }
         submit(
             self,
             Request::Seek {
@@ -679,7 +689,7 @@ enum BatchStop {
 struct Worker<'a> {
     reader: Option<Box<dyn FormatReader>>,
     geometry: Option<&'a NativePacketGeometry>,
-    byte_pos_handle: Option<Arc<AtomicU64>>,
+    byte_pos_handle: Option<Arc<ParserCursor>>,
     #[cfg(feature = "symphonia")]
     exhausted_isomp4: bool,
     queued: Option<Request>,
@@ -800,7 +810,7 @@ impl Worker<'_> {
                 generation,
                 read: prepared,
             };
-            if is_err {
+            if is_err && !self.superseded() {
                 return BatchStop::Fail(reply);
             }
             if self.completed.send(reply).is_err() {
@@ -816,14 +826,32 @@ impl Worker<'_> {
         BatchStop::Continue
     }
 
+    fn superseded(&self) -> bool {
+        self.byte_pos_handle
+            .as_ref()
+            .is_some_and(|c| c.pending_seek.load(Ordering::Acquire) != 0)
+    }
+
     fn run_seek(&mut self, generation: u64, mode: SeekMode, to: SeekTo) -> BatchStop {
         #[cfg(feature = "symphonia")]
-        if let Err(error) = isomp4::rewind_if_needed(&mut self.reader, &mut self.exhausted_isomp4) {
+        if let Err(error) = isomp4::rewind_if_needed(
+            &mut self.reader,
+            &mut self.exhausted_isomp4,
+            self.byte_pos_handle.as_deref(),
+        ) {
             return BatchStop::Fail(Reply::Seek {
                 generation,
                 result: Err(error),
                 byte_pos: None,
             });
+        }
+        if let Some(cursor) = &self.byte_pos_handle
+            && cursor
+                .pending_seek
+                .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return BatchStop::Continue;
         }
         let Some(reader) = self.reader.as_deref_mut() else {
             return BatchStop::Exit;
@@ -842,7 +870,7 @@ impl Worker<'_> {
             result,
             byte_pos,
         };
-        if is_err {
+        if is_err && !self.superseded() {
             return BatchStop::Fail(reply);
         }
         if self.completed.send(reply).is_err() {
@@ -857,6 +885,7 @@ impl Worker<'_> {
 mod isomp4 {
     use std::io::{Seek, SeekFrom};
 
+    use symphonia::default::formats::IsoMp4Reader;
     use symphonia_core::{
         errors::Result,
         formats::{FormatOptions, FormatReader, well_known::FORMAT_ID_ISOMP4},
@@ -872,6 +901,7 @@ mod isomp4 {
     pub(super) fn rewind_if_needed(
         reader: &mut Option<Box<dyn FormatReader>>,
         exhausted: &mut bool,
+        cursor: Option<&super::ParserCursor>,
     ) -> Result<()> {
         if !std::mem::take(exhausted) {
             return Ok(());
@@ -879,10 +909,15 @@ mod isomp4 {
         let Some(owned) = reader.take() else {
             return Ok(());
         };
-        let mut stream = owned.into_inner();
-        stream.seek(SeekFrom::Start(0))?;
-        let rebuilt =
-            symphonia::default::formats::IsoMp4Reader::try_new(stream, FormatOptions::default())?;
+        let rebuild = || {
+            let mut stream = owned.into_inner();
+            stream.seek(SeekFrom::Start(0))?;
+            IsoMp4Reader::try_new(stream, FormatOptions::default())
+        };
+        let rebuilt = match cursor {
+            Some(cursor) => cursor.rebuild(rebuild),
+            None => rebuild(),
+        }?;
         *reader = Some(Box::new(rebuilt));
         Ok(())
     }
@@ -932,6 +967,7 @@ mod tests {
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let packets = Packets {
+            cursor: None,
             requests: Some(requests),
             completion,
             operation: Operation::Idle,
@@ -1514,12 +1550,13 @@ mod tests {
 
         assert!(packets.read(PrepareWait::Poll).is_err());
         let (old_gen, ..) = next_read_gen(&requested);
+        control.set_pending(PendingReason::Retry);
         assert!(
             packets
                 .seek(
                     SeekMode::Accurate,
                     SeekTo::Timestamp {
-                        ts: Timestamp::new(50),
+                        ts: Timestamp::new(90),
                         track_id: 0
                     },
                     PrepareWait::Poll,
@@ -1537,6 +1574,24 @@ mod tests {
         else {
             panic!("expected Seek");
         };
+        assert!(!control.is_cancelled());
+        control.set_pending(PendingReason::Retry);
+        let to = SeekTo::Timestamp {
+            ts: Timestamp::new(50),
+            track_id: 0,
+        };
+        assert!(
+            packets
+                .seek(SeekMode::Accurate, to, PrepareWait::Poll)
+                .unwrap()
+                .is_none()
+        );
+        let Ok(Request::Seek { generation, .. }) = requested.try_recv() else {
+            panic!()
+        };
+        assert_ne!(generation, seek_gen);
+        let seek_gen = generation;
+        control.notify();
         send_read(
             &completed,
             old_gen,
@@ -1706,7 +1761,7 @@ mod tests {
             tracks: Vec<Track>,
             items: VecDeque<Result<Option<Packet>>>,
             read_calls: Arc<AtomicUsize>,
-            byte_pos: Arc<AtomicU64>,
+            byte_pos: Arc<ParserCursor>,
             gate_after: Option<usize>,
             gate: Option<Arc<CondvarGate<bool>>>,
             gate_entered: Option<Arc<CondvarGate<bool>>>,
@@ -1725,7 +1780,7 @@ mod tests {
                     tracks: Vec::new(),
                     items: items.into(),
                     read_calls: Arc::new(AtomicUsize::new(0)),
-                    byte_pos: Arc::new(AtomicU64::new(0)),
+                    byte_pos: Arc::new(ParserCursor::default()),
                     gate_after: None,
                     gate: None,
                     gate_entered: None,

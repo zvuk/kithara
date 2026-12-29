@@ -1,3 +1,10 @@
+#[path = "real_music_phase.rs"]
+pub mod phase;
+
+#[cfg(test)]
+#[path = "phase_controls.rs"]
+mod controls;
+
 use std::collections::BTreeMap;
 
 use cochlea_features::{
