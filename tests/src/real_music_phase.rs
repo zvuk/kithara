@@ -378,8 +378,9 @@ impl Percussion {
         let ref_sq = pred_sq.max(act_sq);
         let before = &signal[best.saturating_sub(tail)..best];
         let isolated = dropout && dipped && signal[best] != 0.0 && before.iter().all(|&x| x == 0.0);
-        let ok = matched > 1
-            && (isolated || end - at < 3 * step && matched >= tail)
+        let short = end - at < 3 * step;
+        let ok = matched > 0
+            && (isolated && (short || matched > 1) || short && matched >= tail)
             && ref_sq > 0.0
             && err_sq < 0.25 * ref_sq
             && (err_sq / matched as f64).sqrt() <= limit;
@@ -417,7 +418,7 @@ impl Percussion {
                     || has_peaks(&signal[step..interior.min(13 * step)]))
     }
 
-    fn detect(self, pcm: &[[f32; 2]], rate: u32) -> (Vec<usize>, Option<Vec<f64>>) {
+    fn detect(self, pcm: &[[f32; 2]], rate: u32) -> (Vec<(usize, bool)>, Option<Vec<f64>>) {
         let step = rate as usize / 1000;
         let guard = match self {
             Self::Kick => 20,
@@ -428,7 +429,7 @@ impl Percussion {
         let mut band = vec![0.0; signal.len() + 2 * pad];
         band[pad..pad + signal.len()].copy_from_slice(&signal);
         self.filter(rate, &mut band);
-        let mut hits: Vec<Range<usize>> = Vec::new();
+        let mut hits: Vec<(Range<usize>, bool)> = Vec::new();
         for region in flux_regions(&band[pad..pad + signal.len()], step, guard) {
             let context = region.start.saturating_sub(step);
             let spans = support(&signal[context..region.end], step, self);
@@ -439,42 +440,48 @@ impl Percussion {
                 }
                 let mut end = context + span.end;
                 if at + 7 * step > signal.len() {
-                    hits.push(at..end);
+                    hits.push((at..end, false));
                     continue;
                 }
                 if !self.corroborates(&signal[at..end], rate) {
                     continue;
                 }
                 let raw_len = end - at;
+                let mut trusted = raw_len >= 3 * step;
                 if raw_len < 3 * step || matches!(self, Self::Kick) {
                     let floor = hits
                         .last()
-                        .filter(|hit| hit.len() >= 3 * step)
-                        .map_or(region.start, |hit| hit.end);
-                    at = self.bridge_left(&signal, at..end, floor, step);
+                        .filter(|(hit, _)| hit.len() >= 3 * step)
+                        .map_or(region.start, |(hit, _)| hit.end);
+                    let bridged = self.bridge_left(&signal, at..end, floor, step);
+                    trusted &= bridged == at;
+                    at = bridged;
                     if end - at < 3 * step {
                         let ceil = spans[i + 1..]
                             .iter()
                             .find(|next| next.len() >= 3 * step)
                             .map_or(region.end, |next| context + next.start);
-                        end = self.bridge_right(&signal, at..end, ceil, step);
+                        let bridged = self.bridge_right(&signal, at..end, ceil, step);
+                        trusted &= bridged == end;
+                        end = bridged;
                     }
                 }
-                if let Some(last) = hits.last_mut()
+                if let Some((last, last_trusted)) = hits.last_mut()
                     && at < last.end
                     && (raw_len < 3 * step || last.len() >= 3 * step)
                 {
                     last.start = last.start.min(at);
                     last.end = last.end.max(end);
+                    *last_trusted &= trusted;
                 } else {
-                    hits.push(at..end);
+                    hits.push((at..end, trusted));
                 }
             }
         }
         let edges = hits
             .into_iter()
-            .filter(|hit| hit.len() >= 3 * step || hit.start + 7 * step > signal.len())
-            .map(|hit| hit.start)
+            .filter(|(hit, _)| hit.len() >= 3 * step || hit.start + 7 * step > signal.len())
+            .map(|(hit, trusted)| (hit.start, trusted))
             .collect();
         let kick_band = matches!(self, Self::Kick).then(|| {
             band.copy_within(pad..pad + signal.len(), 0);
@@ -513,9 +520,9 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
     let (positions, kick_band) = deck.profile.detect(deck.pcm, rate);
     let edges = positions
         .into_iter()
-        .map(|at| {
+        .map(|(at, trusted)| {
             let edge = start + at as i64;
-            if at == 0 || at + 7 * (rate as usize / 1000) > deck.pcm.len() {
+            if !trusted || at == 0 || at + 7 * (rate as usize / 1000) > deck.pcm.len() {
                 return (None, edge);
             }
             let mut owners = deck.attacks.iter().filter(|a| {
@@ -531,8 +538,8 @@ fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
         .collect();
     Evidence {
         edges,
-        inverted: inverted_blocks(deck, rate, start),
         kick_band,
+        inverted: inverted_blocks(deck, rate, start),
     }
 }
 
@@ -911,7 +918,11 @@ mod regression {
                             *frame = [frame[0] + (0.05 * hit * decay) as f32; 2];
                         }
                         let (hits, _) = profile.detect(&pcm, rate);
-                        assert_eq!(hits, [960], "{profile:?} {rate} {hz} Hz, {length} frames");
+                        assert_eq!(
+                            hits,
+                            [(960, true)],
+                            "{profile:?} {rate} {hz} Hz, {length} frames"
+                        );
                     }
                 }
             }
@@ -1067,8 +1078,8 @@ mod regression {
         let mut attacks = Vec::new();
         for &host in beats[first..16].iter().step_by(2) {
             attacks.push(Attack {
-                source: host as u64,
                 host,
+                source: host as u64,
                 consumed: Some(host),
             });
         }
@@ -1085,8 +1096,8 @@ mod regression {
         let mut incoming = reference.clone();
         edit(&mut incoming);
         let decks = [&reference, &incoming].map(|pcm| Deck {
-            profile: Percussion::Kick,
             pcm,
+            profile: Percussion::Kick,
             attacks: &attacks,
         });
         measure_with_twin(48_000, 0..384_000, &beats, decks)
@@ -1110,7 +1121,15 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_kick_dropout() {
-        for (len, dip) in [(240, 119), (168, 30), (168, 137), (168, 10), (153, 10)] {
+        for (len, dip) in [
+            (240, 119),
+            (168, 30),
+            (168, 137),
+            (168, 10),
+            (153, 10),
+            (145, 2),
+            (144, 1),
+        ] {
             let [original, twin] = kick_pair(1, |pcm| {
                 for at in (48_000..pcm.len()).step_by(48_000) {
                     kick(&mut pcm[at..], 0);
@@ -1149,30 +1168,43 @@ mod regression {
         let beats: Vec<i64> = (0..=16).map(|i| i * 24_000).collect();
         let attacks = kick_attacks(&beats, 1);
         let crossing = kick_sample(-2.0, 0.3);
+        let mut cases = vec![
+            (2, 0.3, true, 363, 142, false),
+            (2, 0.3, true, 363, 1920, false),
+            (10, 0.3, true, 371, 142, false),
+        ];
         for (prefix, gain) in [(119, 0.05), (119, 0.3), (119, 0.9817), (1, crossing)] {
             for (main, main_len) in [(408, 1920), (408, 120), (408, 137), (362, 142)] {
-                let start = main - 1 - prefix;
-                let mut pcm = vec![[0.0; 2]; 384_000];
-                for attack in &attacks {
-                    let base = attack.host as usize;
-                    for (offset, len, amp) in [(start, prefix, gain), (main, main_len, 0.3)] {
-                        let dst = &mut pcm[base + offset..base + offset + len];
-                        for (i, f) in dst.iter_mut().enumerate() {
-                            *f = [kick_sample(i as f32, amp); 2];
-                        }
+                cases.push((prefix, gain, false, main, main_len, main_len == 1920));
+            }
+        }
+        for (prefix, gain, aligned, main, main_len, expect_main) in cases {
+            let start = main - 1 - prefix;
+            let shift = if aligned { (prefix + 1) as f32 } else { 0.0 };
+            let mut pcm = vec![[0.0; 2]; 384_000];
+            for attack in &attacks {
+                let base = attack.host as usize;
+                for (offset, len, amp, lag) in
+                    [(start, prefix, gain, shift), (main, main_len, 0.3, 0.0)]
+                {
+                    for (i, f) in pcm[base + offset..base + offset + len]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        *f = [kick_sample(i as f32 - lag, amp); 2];
                     }
                 }
-                let deck = Deck {
-                    profile: Percussion::Kick,
-                    pcm: &pcm,
-                    attacks: &attacks,
-                };
-                let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
-                assert!(!original.complete && !original.discriminates_20ms(&twin));
-                let sides = &original.windows[0].sides;
-                let offsets = vec![main as i64; if main_len == 1920 { 8 } else { 0 }];
-                assert_eq!([&sides[0].offsets, &sides[1].offsets], [&offsets; 2]);
             }
+            let deck = Deck {
+                profile: Percussion::Kick,
+                pcm: &pcm,
+                attacks: &attacks,
+            };
+            let [original, twin] = measure_with_twin(48_000, 0..384_000, &beats, [deck, deck]);
+            assert!(!original.complete && !original.discriminates_20ms(&twin));
+            let sides = &original.windows[0].sides;
+            let offsets = vec![main as i64; if expect_main { 8 } else { 0 }];
+            assert_eq!([&sides[0].offsets, &sides[1].offsets], [&offsets; 2]);
         }
     }
 

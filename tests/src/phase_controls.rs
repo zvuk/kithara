@@ -399,9 +399,9 @@ fn real_music_phase_partial_final_beat_requires_evidence() {
     track.render(0);
     let host = track.beats[16];
     track.attacks.push(Attack {
+        host,
         source: host as u64,
         consumed: Some(host),
-        host,
     });
     assert!(!track.check(&track).complete);
     track.strike(host as usize + 361, 75.0, 0.3);
