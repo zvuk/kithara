@@ -20,6 +20,8 @@ use crate::{
     },
 };
 
+type BandSplit<H> = ([H; 2], [H; 2]);
+
 struct Split<T: StatefulSample> {
     stages: [Section<T, 2>; ISOLATOR_CROSSOVER_STAGES * 2],
     allpass: Box<[Section<T, 2>]>,
@@ -36,7 +38,7 @@ impl<T: StatefulSample> Split<T> {
         &mut self,
         mut rem: [T::History; 2],
         allpass_count: usize,
-    ) -> Result<([T::History; 2], [T::History; 2]), StatefulError>
+    ) -> Result<BandSplit<T::History>, StatefulError>
     where
         T::History: PartialEq + ToPrimitive,
     {

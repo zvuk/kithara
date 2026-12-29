@@ -358,9 +358,9 @@ where
     }
 }
 
-fn stage_coefficients<T: StatefulSample>(
-    g: f64,
-) -> Result<([T::History; 2], [T::History; 2], f64), StatefulError> {
+type StageCoeffs<H> = ([H; 2], [H; 2], f64);
+
+fn stage_coefficients<T: StatefulSample>(g: f64) -> Result<StageCoeffs<T::History>, StatefulError> {
     let a = (1.0 - g) / (1.0 + g);
     let b = T::coefficient(2.0 * g.sqrt() / (1.0 + g))?;
     Ok(([T::coefficient(-a)?, b], [b, T::coefficient(a)?], a))

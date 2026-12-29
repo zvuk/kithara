@@ -72,7 +72,7 @@ impl<T: StatefulSample> Band<T> {
             }
             FilterKind::LowShelf => {
                 self.filter
-                    .tune(g / quarter, k, [1.0, k * (root - 1.0), excess])
+                    .tune(g / quarter, k, [1.0, k * (root - 1.0), excess]);
             }
             FilterKind::HighShelf => self.filter.tune(
                 g * quarter,
