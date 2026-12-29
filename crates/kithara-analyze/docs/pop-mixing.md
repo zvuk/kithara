@@ -81,6 +81,10 @@ four-bar windows and boundary windows. The scorer checks this coverage through
 the same oracle. A failure in any window keeps the pair failed, even with
 incomplete evidence elsewhere. Empty evidence is indeterminate.
 
+Candidate and consumed coordinates must lie inside the full captured overlap.
+Qualified candidates must retain the native PCM context at capture boundaries.
+Internal window boundaries do not limit early attacks.
+
 Use a separate `listening_id` and `vocal_clashes` count,
 both nullable. A missing listening receipt cannot attest zero clashes.
 No baseline result authorizes publication or proves a post-fix improvement.

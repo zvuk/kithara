@@ -211,6 +211,34 @@ fn measure_window(window: &Window) -> Result<Measurements, &'static str> {
     })
 }
 
+fn check_overlap(window: &Window, frames: &Range<i64>) {
+    let qualified = matches!(window.oracle["verdict"].as_str(), Some("Passed" | "Failed"));
+    let context = i64::from(window.sample_rate / 1000) * 7;
+    for side in window.oracle["sides"].as_array().expect("oracle sides") {
+        for candidate in side["candidates"].as_array().expect("oracle candidates") {
+            let candidate = candidate.as_i64().expect("candidate frame");
+            assert!(
+                frames.contains(&candidate),
+                "candidate outside captured overlap"
+            );
+            if qualified {
+                assert!(
+                    candidate > frames.start && frames.end - candidate >= context,
+                    "candidate lacks native PCM context"
+                );
+            }
+        }
+        for note in side["annotations"].as_array().expect("oracle annotations") {
+            if let Some(consumed) = note["consumed"].as_i64() {
+                assert!(
+                    frames.contains(&consumed),
+                    "consumed position outside captured overlap"
+                );
+            }
+        }
+    }
+}
+
 pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) {
     if windows.is_empty() {
         return;
@@ -226,10 +254,11 @@ pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) 
         pcm: &[],
         attacks: &[],
     };
-    let expected = measure_phase(rate, frames, &beats, &[empty; 2]);
+    let expected = measure_phase(rate, frames.clone(), &beats, &[empty; 2]);
     assert_eq!(windows.len(), expected.windows.len(), "every oracle window");
     for (actual, expected) in windows.iter().zip(expected.windows) {
         assert_eq!(actual.sample_rate, rate);
+        check_overlap(actual, &frames);
         assert_eq!(
             actual.oracle["frames"]["start"].as_i64(),
             Some(expected.frames.start)
@@ -582,6 +611,7 @@ mod tests {
                 let start = i64::from(first) * 24_000;
                 let hosts: Vec<_> = (0..16)
                     .map(|beat| start + i64::from(beat) * 24_000)
+                    .filter(|&host| host > 96_000)
                     .collect();
                 let offsets: Vec<_> = hosts
                     .iter()
@@ -590,7 +620,7 @@ mod tests {
                 let failed = offsets.contains(&960);
                 input(
                     start..start + 384_000,
-                    [side(&hosts, vec![0; 16]), side(&hosts, offsets)],
+                    [side(&hosts, vec![0; hosts.len()]), side(&hosts, offsets)],
                     if failed {
                         Verdict::Failed
                     } else {
@@ -605,6 +635,42 @@ mod tests {
         assert_eq!(receipt["windows"][0]["status"], "passed");
         assert_eq!(receipt["windows"][4]["status"], "failed");
         assert_eq!(receipt["status"], "failed");
+    }
+
+    #[kithara::test]
+    fn full_overlap_bounds_preserve_early_attacks_at_internal_boundaries() {
+        let invalid: Vec<_> = (4..=8).map(|first| window(first, -96, -96)).collect();
+        assert!(catch_unwind(|| check_coverage(&invalid, 48_000, 96_000..576_000)).is_err());
+        let mut outside: Vec<_> = (4..=8).map(|first| window(first, 96, 96)).collect();
+        outside[0].oracle["sides"][0]["annotations"][0]["consumed"] = json!(95_999);
+        assert!(catch_unwind(|| check_coverage(&outside, 48_000, 96_000..576_000)).is_err());
+        let valid: Vec<_> = (4..=8)
+            .map(|first| {
+                let start = i64::from(first) * 24_000;
+                let hosts: Vec<_> = (0..16)
+                    .map(|beat| start + i64::from(beat) * 24_000)
+                    .filter(|&host| host > 96_000)
+                    .collect();
+                input(
+                    start..start + 384_000,
+                    [
+                        side(&hosts, vec![-96; hosts.len()]),
+                        side(&hosts, vec![-96; hosts.len()]),
+                    ],
+                    Verdict::Passed,
+                )
+            })
+            .collect();
+        check_coverage(&valid, 48_000, 96_000..576_000);
+        assert_eq!(score(&valid)["status"], "passed");
+        assert!(
+            valid[1].oracle["sides"][0]["candidates"][0]
+                .as_i64()
+                .expect("candidate")
+                < valid[1].oracle["frames"]["start"]
+                    .as_i64()
+                    .expect("window start")
+        );
     }
 
     #[kithara::test]
