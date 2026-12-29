@@ -60,6 +60,16 @@ fn first_order_filters_match_routed_stereo_impulse_decay_and_dc() {
 }
 
 #[kithara::test]
+fn a_short_ring_bounds_the_journal_even_for_long_blocks() {
+    for (capacity, block) in [(1, 256), (5, 37), (31, 31), (4096, 17)] {
+        let line = TypedDelay::<i64>::new(n(2), n(capacity), n(block)).unwrap();
+        let history = (capacity + capacity.min(block)) * size_of::<i128>();
+        let output = block * size_of::<Sample<i64>>();
+        assert!(line.storage_bytes() <= 2 * (history + output));
+    }
+}
+
+#[kithara::test]
 fn integral_tap_without_feedback_copies_float_bits_across_wraps() {
     let values = [-0.0, f64::from_bits(1), 1.0 + f64::EPSILON, -f64::MAX];
     let mut line = TypedDelay::<f64>::new(n(1), n(2), n(4)).unwrap();

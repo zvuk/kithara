@@ -103,17 +103,19 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
         store: Store,
     ) -> Result<(), StatefulError> {
         shape(planes, &range, self.history.len(), self.block.get())?;
-        self.candidate.copy_from_slice(&self.history);
-        for ((plane, history), output) in planes
+        for (((plane, &initial), candidate), output) in planes
             .iter()
+            .zip(&self.history)
             .zip(&mut self.candidate)
             .zip(self.output.chunks_exact_mut(self.block.get()))
         {
+            let mut history = initial;
             let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
             for (sample, slot) in input.iter().zip(output) {
-                let y = step::<T>(history, &self.coefficients, T::input(*sample)?)?;
+                let y = step::<T>(&mut history, &self.coefficients, T::input(*sample)?)?;
                 *slot = T::output(y, store)?;
             }
+            *candidate = history;
         }
         for (plane, output) in planes
             .iter_mut()
@@ -122,7 +124,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
             let dest = plane.get_mut(range.clone()).ok_or(StatefulError::Shape)?;
             dest.copy_from_slice(output.get(..range.len()).ok_or(StatefulError::Shape)?);
         }
-        self.history.copy_from_slice(&self.candidate);
+        swap(&mut self.history, &mut self.candidate);
         Ok(())
     }
 
