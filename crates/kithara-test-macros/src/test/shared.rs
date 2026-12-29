@@ -200,7 +200,9 @@ fn make_backtrace_warmup_stmt(args: &TestArgs, remaining_attrs: &[&Attribute]) -
         {
             let _exclusion = ::kithara_test_utils::memory::exclude_current_thread();
             if ::std::env::var_os("RUST_BACKTRACE").is_some_and(|__value| __value != "0") {
-                let _ = ::std::format!("{}", ::std::backtrace::Backtrace::force_capture());
+                let _ = ::std::string::ToString::to_string(
+                    &::std::backtrace::Backtrace::force_capture(),
+                );
             }
         }
     }
@@ -417,14 +419,12 @@ pub(crate) fn wrap_with_timeout(
                         let _exclusion =
                             ::kithara_test_utils::memory::exclude_current_thread();
                         let (tx, rx) = ::std::sync::mpsc::channel();
-                        let (__started_tx, __started_rx) = ::std::sync::mpsc::sync_channel(1);
                         let mut __thread_builder = ::std::thread::Builder::new();
                         if let Some(__thread_name) = ::std::thread::current().name() {
                             __thread_builder = __thread_builder.name(__thread_name.to_owned());
                         }
                         let handle = __thread_builder
                             .spawn(move || {
-                                let _ = __started_tx.send(());
                                 // Only the exit code or panic payload crosses threads. The
                                 // user's Termination type can contain a non-Send error.
                                 let __outcome = ::std::panic::catch_unwind(
@@ -436,7 +436,6 @@ pub(crate) fn wrap_with_timeout(
                                 let _ = tx.send(__outcome);
                             })
                             .expect("kithara sync test thread");
-                        let _ = __started_rx.recv();
                         (handle, rx.recv_timeout(__wall_dur))
                     };
                     match __recv {
@@ -880,9 +879,40 @@ mod tests {
                     .last()
                     .is_some_and(|segment| segment.ident == "make_binary_resident")
             );
+            let Some(warmup_stmt) = block.stmts.get(1) else {
+                panic!("warmup block must follow residency: {expanded}");
+            };
+            let warmup_block = quote!(#warmup_stmt).to_string();
+            assert!(
+                warmup_block.contains("not (target_arch = \"wasm32\")"),
+                "{warmup_block}"
+            );
+            assert!(warmup_block.contains("not (miri)"), "{warmup_block}");
+            let excluded = warmup_block.find("exclude_current_thread ()");
+            let env_check = warmup_block
+                .find("var_os (\"RUST_BACKTRACE\") . is_some_and (| __value | __value != \"0\")");
+            let formatted = warmup_block.find("ToString :: to_string");
+            let captured = warmup_block.find("Backtrace :: force_capture ()");
+            assert!(
+                excluded
+                    .zip(env_check)
+                    .is_some_and(|(excluded, env_check)| excluded < env_check),
+                "{warmup_block}"
+            );
+            assert!(
+                env_check
+                    .zip(formatted)
+                    .is_some_and(|(env_check, formatted)| env_check < formatted),
+                "{warmup_block}"
+            );
+            assert!(
+                formatted
+                    .zip(captured)
+                    .is_some_and(|(formatted, captured)| formatted < captured),
+                "{warmup_block}"
+            );
             let text = expanded.to_string();
-            assert!(text.contains("RUST_BACKTRACE"), "{text}");
-            assert!(text.contains("exclude_current_thread"), "{text}");
+            assert_eq!(text.matches("exclude_current_thread").count(), 2, "{text}");
             let resident = text.find("make_binary_resident");
             let warmup = text.find("Backtrace :: force_capture");
             assert!(
@@ -909,47 +939,12 @@ mod tests {
         let plain = sync_test_body(&quote!({}), &default_args, &name, &ReturnType::Default, &[])
             .to_string();
         assert!(!plain.contains("Backtrace :: force_capture"), "{plain}");
+        assert!(!plain.contains("RUST_BACKTRACE"), "{plain}");
+        assert_eq!(
+            plain.matches("exclude_current_thread").count(),
+            1,
+            "{plain}"
+        );
         Ok(())
-    }
-
-    #[test]
-    fn sync_timeout_waits_for_worker_start_before_arming_deadline() {
-        let name: Ident = parse_quote!(contended_case);
-        let expanded = wrap_with_timeout(
-            &quote!({}),
-            &TestArgs::default(),
-            false,
-            &name,
-            &ReturnType::Default,
-        )
-        .to_string();
-
-        assert!(expanded.contains("sync_channel (1)"), "{expanded}");
-        let spawn = expanded.find(". spawn (");
-        let signal = expanded.find("__started_tx . send (())");
-        let unwind = expanded.find("catch_unwind");
-        let wait = expanded.find("__started_rx . recv ()");
-        let deadline = expanded.find("rx . recv_timeout (__wall_dur)");
-        assert!(
-            spawn
-                .zip(signal)
-                .is_some_and(|(spawn, signal)| spawn < signal),
-            "{expanded}"
-        );
-        assert!(
-            signal
-                .zip(unwind)
-                .is_some_and(|(signal, unwind)| signal < unwind),
-            "{expanded}"
-        );
-        assert!(
-            unwind.zip(wait).is_some_and(|(unwind, wait)| unwind < wait),
-            "{expanded}"
-        );
-        assert!(
-            wait.zip(deadline)
-                .is_some_and(|(wait, deadline)| wait < deadline),
-            "{expanded}"
-        );
     }
 }
