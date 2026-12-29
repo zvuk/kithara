@@ -372,7 +372,7 @@ impl BatchBuilder<'_> {
     /// Adds a voice operation without changing the resident bank.
     ///
     /// # Errors
-    /// Returns the rejected operation for a bank change or a foreign voice.
+    /// Rejects bank changes and voice IDs outside this resident registration.
     pub fn push_resident(&mut self, command: Command) -> Result<(), SubmitError> {
         match command {
             Command::Bind { .. } | Command::SetSlot { .. } => Err(SubmitError::Bank(vec![command])),
@@ -393,7 +393,7 @@ impl BatchBuilder<'_> {
             | Command::Filter { voice, .. }
             | Command::Lfo { voice, .. }
             | Command::Modulate { voice, .. } => {
-                if voice.scope != self.control.scope {
+                if voice.scope.is_none() || voice.scope != self.control.scope {
                     return Err(SubmitError::Foreign(vec![command]));
                 }
                 self.push(command)

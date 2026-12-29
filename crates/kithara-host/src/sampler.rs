@@ -134,6 +134,7 @@ struct Applied {
 }
 
 enum Route {
+    Unbound,
     Retired,
     Geometry(NonZeroU32),
     Unavailable,
@@ -242,6 +243,7 @@ impl SamplerPort {
             interrupted: interruption == Some(InterruptionKind::Began),
         };
         self.binding.write(Some(binding));
+        self.route.store(Arc::new(Route::Unavailable));
         SamplerLink {
             binding,
             port: self,
@@ -302,7 +304,7 @@ impl SamplerRegistration {
         let (publish, applied) = triple_buffer(&None);
         let (request, requests) = triple_buffer(&None);
         let (binding, bindings) = triple_buffer(&None);
-        let route = Arc::new(ArcSwap::from_pointee(Route::Unavailable));
+        let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
         let registration = SamplerRegistration {
             id,
             render,
@@ -386,7 +388,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     /// Browser callers must await the ticket without blocking the owner.
     ///
     /// # Errors
-    /// Rejects a foreign registration or an unsuccessful release.
+    /// Rejects a foreign, unbound, refused or retired registration.
     pub fn remove_sampler(
         &mut self,
         sampler: &HostedSampler,
@@ -394,7 +396,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         if sampler.host_id != self.id() {
             return Err(PlayError::ForeignSession);
         }
-        self.send(HostCommand::Release(sampler.id()).into())
+        self.send(HostCommand::Release(sampler.release_id()?).into())
     }
 }
 

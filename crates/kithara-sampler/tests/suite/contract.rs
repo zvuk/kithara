@@ -21,15 +21,19 @@ fn at(frame: i64) -> SessionFrame {
 
 #[kithara::test]
 fn independent_resident_banks_cannot_address_each_others_voices() {
-    let bank = || {
-        Sampler::new(config(1, 2, 16))
-            .expect("sampler")
-            .split_resident()
-            .expect("fresh bank")
-    };
-    let (mut left, _left_render) = bank();
-    let (mut right, _right_render) = bank();
+    let bank = || Sampler::new(config(1, 2, 16)).expect("sampler");
     let start = || Start::new(SlotId(0));
+    let (mut a, _a_render) = bank().split();
+    let (mut b, _b_render) = bank().split();
+    let unscoped = a.batch().start(start()).expect("standalone voice");
+    let mut other = b.batch();
+    other.start(start()).expect("same serial");
+    assert!(matches!(
+        other.push_resident(Command::Stop(unscoped)),
+        Err(SubmitError::Foreign(_))
+    ));
+    let (mut left, _left_render) = bank().split_resident().expect("left");
+    let (mut right, _right_render) = bank().split_resident().expect("right");
     let first = left.batch().start(start()).expect("first voice");
     let mut batch = right.batch();
     let second = batch.start(start()).expect("second voice");

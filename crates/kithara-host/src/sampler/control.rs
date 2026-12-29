@@ -9,7 +9,7 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use triple_buffer::{Input, Output};
 
 use super::{Applied, Request, Route, SamplerError, SamplerSnapshot, SamplerState};
-use crate::DeckId;
+use crate::{DeckId, PlayError};
 
 struct Observation {
     id: DeckId,
@@ -25,7 +25,7 @@ impl Observation {
         let plan = match &**route {
             Route::Retired => return Err(SamplerError::Retired),
             Route::Geometry(rate) => return Err(SamplerError::Geometry(*rate)),
-            Route::Unavailable => return Err(SamplerError::Unavailable),
+            Route::Unbound | Route::Unavailable => return Err(SamplerError::Unavailable),
             Route::Interrupted => return Err(SamplerError::Interrupted),
             Route::Ready(plan) => plan,
         };
@@ -135,9 +135,12 @@ impl HostedSampler {
         }
     }
 
-    #[must_use]
-    pub const fn id(&self) -> DeckId {
-        self.observation.id
+    pub(super) fn release_id(&self) -> Result<DeckId, PlayError> {
+        match **self.observation.route.load() {
+            Route::Unbound => Err(PlayError::NotReady),
+            Route::Retired | Route::Geometry(_) => Err(PlayError::Closed),
+            _ => Ok(self.observation.id),
+        }
     }
 
     /// # Errors

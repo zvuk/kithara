@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use kithara_command::{Outcome, Rejection, Seq, When};
+use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
 use kithara_config::Configure;
 use kithara_effects::{LimiterConfig, LookaheadMs};
 use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
@@ -27,7 +27,7 @@ use super::{
     HostedSampler, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState, SamplerTarget,
 };
 use crate::{
-    DeckId, Host, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
+    DeckId, Host, HostConfig, HostSettings, HostSettingsChange, InterruptionKind, PlayError,
     api::Tempo,
     session::{
         graph::install_sampler,
@@ -112,12 +112,15 @@ fn immediate(control: &mut HostedSampler) -> Result<Seq, SamplerError> {
     batch.submit_next()
 }
 
-fn remove(host: &mut Host<TestPools>, control: &HostedSampler) {
-    let ticket = host.remove_sampler(control).expect("post release");
+fn wait_for(ticket: Ticket<PlayError>) {
     assert!(matches!(
         ticket.wait_until(Instant::now() + Duration::from_secs(2)),
         Ok(Ok(()))
     ));
+}
+
+fn remove(host: &mut Host<TestPools>, control: &HostedSampler) {
+    wait_for(host.remove_sampler(control).expect("post release"));
 }
 
 fn fixture() -> (Host<TestPools>, HostedSampler) {
@@ -135,10 +138,7 @@ fn sampler_host_retirement_closes_the_producer_before_the_first_pull() {
     let mut host = offline(64, 0.0);
     let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident sampler");
     let (mut control, ticket) = host.post_sampler(sampler).expect("post sampler");
-    assert!(matches!(
-        ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-        Ok(Ok(()))
-    ));
+    wait_for(ticket);
     assert!(!host.is_empty());
     remove(&mut host, &control);
     assert!(host.is_empty());
@@ -237,7 +237,7 @@ fn realtime_null_output_keeps_the_sampler_clock_after_queue_removal() {
     use kithara_queue::{Queue, QueueConfig};
     use kithara_test_utils::wait_until_blocking;
 
-    use crate::RealtimeOutput;
+    use crate::{HostCommand, RealtimeOutput};
 
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
     let mut host = Host::new(
@@ -247,10 +247,11 @@ fn realtime_null_output_keeps_the_sampler_clock_after_queue_removal() {
             .build(),
     )
     .expect("null output");
-    let prep = ResourcePrep::builder().worker(worker).build();
-    let deck = host
-        .insert(Queue::new(QueueConfig::builder().prep(prep).build()))
-        .expect("queue");
+    let queue = || {
+        let prep = ResourcePrep::builder().worker(worker.clone()).build();
+        Queue::new(QueueConfig::builder().prep(prep).build())
+    };
+    let deck = host.insert(queue()).expect("queue");
     let mut control = host
         .insert_sampler(bank(rate(), &[0.25; 64], 448))
         .expect("sampler");
@@ -266,8 +267,19 @@ fn realtime_null_output_keeps_the_sampler_clock_after_queue_removal() {
         })
     })
     .expect("applied");
+    let id = control.release_id().expect("registered");
     remove(&mut host, &control);
     assert!(host.is_empty());
+    let deck = Box::new(queue());
+    wait_for(
+        host.send(HostCommand::Register { id, deck })
+            .expect("reused ID"),
+    );
+    assert!(matches!(
+        host.remove_sampler(&control),
+        Err(PlayError::Closed)
+    ));
+    assert!(!host.is_empty());
 }
 
 #[kithara::test(native)]
@@ -586,32 +598,32 @@ fn device_graph(block: u32, requested: NonZeroU32) -> (GraphSession<RingBackend>
     (graph, reader)
 }
 
+fn device_bank(id: DeckId, hz: NonZeroU32) -> (SamplerRegistration, HostedSampler) {
+    let deck = DeckId::allocate().expect("deck");
+    SamplerRegistration::prepare(id, deck, bank(hz, &[0.25; 64], 448)).expect("prepared")
+}
+
+fn device_block(graph: &mut GraphSession<RingBackend>, frame: u64) {
+    let ring = graph.stream_mut().expect("ring");
+    ring.render_block(frame).expect("callback");
+}
+
 #[kithara::test(native)]
 fn registration_uses_the_negotiated_rate_after_opening_the_device() {
     let requested = NonZeroU32::new(44_100).expect("requested rate");
     let (mut graph, _reader) = device_graph(64, requested);
-    let prepare = |bank_rate| {
-        SamplerRegistration::prepare(
-            graph.root.id(),
-            DeckId::allocate().expect("deck"),
-            bank(bank_rate, &[0.25; 64], 448),
-        )
-        .expect("prepared")
-    };
-    let (wrong, mut rejected) = prepare(requested);
-    let (fresh, mut control) = prepare(rate());
+    let (wrong, mut rejected) = device_bank(graph.root.id(), requested);
+    assert!(matches!(rejected.release_id(), Err(PlayError::NotReady)));
     assert!(install_sampler(&mut graph, wrong).is_err());
+    assert!(matches!(rejected.release_id(), Err(PlayError::Closed)));
     assert!(
         matches!(rejected.snapshot(), Err(SamplerError::Geometry(required)) if required == rate())
     );
+    let (fresh, mut control) = device_bank(graph.root.id(), rate());
     install_sampler(&mut graph, fresh).expect("reprepared");
     graph.tick().expect("owner pass");
     graph.begin_iteration();
-    graph
-        .stream_mut()
-        .expect("backend")
-        .render_block(0)
-        .expect("output");
+    device_block(&mut graph, 0);
     observe_commits(&mut graph);
     graph.publish_root();
     assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
@@ -626,19 +638,10 @@ fn registration_uses_the_negotiated_rate_after_opening_the_device() {
 #[kithara::test(native)]
 fn rejected_tempo_invalidates_the_projection_in_the_same_epoch() {
     let (mut graph, _reader) = device_graph(64, rate());
-    let (registration, mut control) = SamplerRegistration::prepare(
-        graph.root.id(),
-        DeckId::allocate().expect("deck"),
-        bank(rate(), &[0.25; 64], 448),
-    )
-    .expect("prepared");
+    let (registration, mut control) = device_bank(graph.root.id(), rate());
     install_sampler(&mut graph, registration).expect("install");
     graph.tick().expect("owner pass");
-    graph
-        .stream_mut()
-        .expect("backend")
-        .render_block(0)
-        .expect("output");
+    device_block(&mut graph, 0);
     graph.tick().expect("observed");
     graph
         .configure(
@@ -664,12 +667,7 @@ fn rejected_tempo_invalidates_the_projection_in_the_same_epoch() {
 
 fn device_pcm(block: u32) -> Vec<f32> {
     let (mut graph, mut reader) = device_graph(block, rate());
-    let (registration, mut control) = SamplerRegistration::prepare(
-        graph.root.id(),
-        DeckId::allocate().expect("deck"),
-        bank(rate(), &[0.25; 64], 448),
-    )
-    .expect("prepared");
+    let (registration, mut control) = device_bank(graph.root.id(), rate());
     install_sampler(&mut graph, registration).expect("install");
     for frame in (0..192).step_by(block as usize) {
         graph.tick().expect("owner pass");
@@ -683,11 +681,7 @@ fn device_pcm(block: u32) -> Vec<f32> {
             graph.publish_root();
             schedule(&mut control);
         }
-        graph
-            .stream_mut()
-            .expect("ring")
-            .render_block(frame)
-            .expect("callback");
+        device_block(&mut graph, frame);
     }
     assert_eq!(control.receipts().count(), 5);
     reader.drain(192)
