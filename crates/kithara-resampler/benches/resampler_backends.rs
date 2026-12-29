@@ -1,20 +1,23 @@
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    hint::black_box,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, measurement::Measurement};
 use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
-use kithara_dsp::interp::{sinc_hann_weights, weighted_frames, weighted_run};
+use kithara_dsp::interp::{Interpolation, sinc_hann_weights, weighted_frames, weighted_run};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use kithara_resampler::apple::AppleAudioConverterBackend;
 #[cfg(feature = "resample-rubato")]
 use kithara_resampler::rubato::{RubatoAlgorithm, RubatoBackend, RubatoConfig, RubatoSample};
+use kithara_resampler::{
+    MonoStream, MonoStreamConfig, Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode,
+    ResamplerOptions, ResamplerQuality, ResamplerSettings, create_resampler, glide::GlideSample,
+};
 #[cfg(feature = "resample-glide")]
 use kithara_resampler::{
     RatioGlide,
     glide::{GlideBackend, GlideResampler},
-};
-use kithara_resampler::{
-    Resampler, ResamplerBackend, ResamplerConfig, ResamplerMode, ResamplerOptions,
-    ResamplerQuality, ResamplerSettings, create_resampler, glide::GlideSample,
 };
 use kithara_sample::{ConvertFrom, RoundNearest, Sample, SampleRepr};
 use num_traits::cast::ToPrimitive;
@@ -604,8 +607,10 @@ metabench::main!(
     allocator = std::alloc::System,
 );
 
-const TYPED_BLOCK: usize = 1_024;
-const IRREGULAR: usize = 13;
+mod consts {
+    pub(super) const TYPED_BLOCK: usize = 1_024;
+    pub(super) const IRREGULAR: usize = 13;
+}
 
 #[derive(Pool)]
 struct TypedBenchPools {
@@ -639,7 +644,11 @@ fn typed_config<B>(
         .channels(NonZeroUsize::MIN)
         .mode(mode)
         .quality(ResamplerQuality::High)
-        .options(ResamplerOptions::builder().chunk_size(TYPED_BLOCK).build())
+        .options(
+            ResamplerOptions::builder()
+                .chunk_size(consts::TYPED_BLOCK)
+                .build(),
+        )
         .pools(pools)
         .build();
     ResamplerConfig::builder()
@@ -710,7 +719,7 @@ where
 fn apply_glide<T: GlideSample>(resampler: &mut GlideResampler<T>, target: f64) {
     resampler
         .control_mut()
-        .unwrap_or_else(|| panic!("glide control"))
+        .expect("glide control")
         .glide_ratio(RatioGlide::new(non_zero_u32(1_024), target))
         .unwrap_or_else(|err| panic!("glide: {err}"));
 }
@@ -721,8 +730,8 @@ where
     TypedBenchPools: HasPool<T::Pool> + HasPool<T::Positions> + HasPool<T::Output>,
 {
     let pools = typed_pools();
-    let input = vec![fill; TYPED_BLOCK];
-    let irregular = vec![fill; IRREGULAR];
+    let input = vec![fill; consts::TYPED_BLOCK];
+    let irregular = vec![fill; consts::IRREGULAR];
     let mut group = c.benchmark_group(format!("resampler_native/glide_quadratic_rbj/{name}"));
     group.bench_function("startup", |b| {
         b.iter(|| build_typed_glide::<T>(pools.clone(), 1.25));
@@ -735,14 +744,16 @@ where
             b.iter(|| process_mono(&mut resampler, &input, &mut output));
         });
     }
-    let mut ramp = build_typed_glide::<T>(pools.clone(), 1.25);
-    let mut scratch = vec![fill; TYPED_BLOCK];
+    let mut scratch = vec![fill; consts::TYPED_BLOCK];
     group.bench_function("glide", |b| {
-        b.iter(|| {
-            ramp.reset();
-            apply_glide(&mut ramp, 0.8);
-            process_mono(&mut ramp, &input, &mut scratch)
-        });
+        b.iter_batched_ref(
+            || build_typed_glide::<T>(pools.clone(), 1.25),
+            |ramp| {
+                apply_glide(ramp, 0.8);
+                process_mono(ramp, &input, &mut scratch)
+            },
+            BatchSize::PerIteration,
+        );
     });
     let mut filtered = build_typed_glide::<T>(pools.clone(), 1.25);
     let mut span = |frames: usize| {
@@ -775,9 +786,9 @@ fn bench_adaptation<S: SampleRepr, D: SampleRepr>(c: &mut Criterion, name: &str,
 where
     Sample<D>: ConvertFrom<Sample<S>, RoundNearest>,
 {
-    let input = vec![value; TYPED_BLOCK];
+    let input = vec![value; consts::TYPED_BLOCK];
     let mut output =
-        vec![Sample::<D>::convert_from(value, RoundNearest).expect("fixture"); TYPED_BLOCK];
+        vec![Sample::<D>::convert_from(value, RoundNearest).expect("fixture"); consts::TYPED_BLOCK];
     c.bench_function(&format!("resampler_adaptation/{name}"), |b| {
         b.iter(|| {
             for (dst, &src) in output.iter_mut().zip(std::hint::black_box(&input)) {
@@ -786,6 +797,118 @@ where
             std::hint::black_box(&output);
         });
     });
+}
+
+fn bench_glide_adaptation<S: SampleRepr>(c: &mut Criterion, name: &str, input: &[Sample<S>])
+where
+    Sample<S>: GlideSample + ConvertFrom<Sample<f32>, RoundNearest>,
+    Sample<f32>: ConvertFrom<Sample<S>, RoundNearest>,
+    TypedBenchPools: HasPool<<Sample<S> as GlideSample>::Pool>
+        + HasPool<<Sample<S> as GlideSample>::Positions>
+        + HasPool<<Sample<S> as GlideSample>::Output>,
+{
+    let pools = typed_pools();
+    let mut native = build_typed_glide::<Sample<S>>(pools.clone(), 1.25);
+    let mut adapted = build_typed_glide::<f32>(pools, 1.25);
+    let mut single_in = vec![0.0_f32; input.len()];
+    let mut single_out = vec![0.0_f32; 819];
+    let mut direct = vec![input[0]; single_out.len()];
+    let mut converted = direct.clone();
+    let mut render_native = |dst: &mut [Sample<S>]| {
+        native
+            .process_exact_span(&[black_box(input)], &mut [dst])
+            .expect("native span");
+    };
+    let mut render_adapted = |dst: &mut [Sample<S>]| {
+        for (out, &src) in single_in.iter_mut().zip(black_box(input)) {
+            *out = Sample::<f32>::convert_from(src, RoundNearest)
+                .expect("input conversion")
+                .get();
+        }
+        adapted
+            .process_exact_span(&[single_in.as_slice()], &mut [single_out.as_mut_slice()])
+            .expect("adapted span");
+        for (out, &src) in dst.iter_mut().zip(&single_out) {
+            *out = Sample::<f32>::new(src)
+                .expect("finite output")
+                .try_convert(RoundNearest)
+                .expect("output conversion");
+        }
+    };
+    render_native(&mut direct);
+    render_adapted(&mut converted);
+    for (&a, &b) in direct.iter().zip(&converted) {
+        let level = |x| {
+            Sample::<f32>::convert_from(x, RoundNearest)
+                .expect("level")
+                .get()
+        };
+        assert!((level(a) - level(b)).abs() < 1.0e-5);
+    }
+    let mut group = c.benchmark_group(format!("resampler_adaptation/glide_quadratic_rbj/{name}"));
+    group.bench_function("native", |b| {
+        b.iter(|| {
+            render_native(&mut direct);
+            black_box(&direct);
+        })
+    });
+    group.bench_function("via_f32", |b| {
+        b.iter(|| {
+            render_adapted(&mut converted);
+            black_box(&converted);
+        })
+    });
+    group.finish();
+}
+
+fn bench_glide_reads(c: &mut Criterion) {
+    const FRAMES: usize = 524_288;
+    const READS: usize = 8_192;
+    let single = input_buffers(1, FRAMES).remove(0);
+    let double: Vec<_> = single.iter().map(|&x| f64::from(x)).collect();
+    let mut group = c.benchmark_group("resampler_reads/glide_quadratic");
+    group.throughput(Throughput::Elements(READS.to_u64().expect("read count")));
+    for (case, step) in [("sequential", 1), ("scattered", 104_729)] {
+        let mut raw = vec![[0.0_f32; 2]; READS];
+        let mut typed = vec![[(0_usize, 0.0_f64)]; READS];
+        for (i, (a, b)) in raw.iter_mut().zip(&mut typed).enumerate() {
+            let frame = 1 + (i * step + i * 13 / 1024) % (FRAMES - 3);
+            let phase = (i * 13 % 1024).to_f64().expect("phase") / 1024.0;
+            f32::position(a, frame, phase);
+            Sample::<f64>::position(b, frame, phase);
+        }
+        let method = Interpolation::Quadratic;
+        let mut control = vec![0.0_f32; READS];
+        let mut candidate = vec![Sample::<f64>::silence().expect("silence"); READS];
+        let portable = |dst: &mut [f32]| {
+            for (out, pos) in dst.iter_mut().zip(black_box(&raw)) {
+                *out = f32::render(method, &single, pos).expect("raw read");
+            }
+        };
+        let wide = |dst: &mut [Sample<f64>]| {
+            for (out, pos) in dst.iter_mut().zip(black_box(&typed)) {
+                *out = Sample::<f64>::render(method, &double, pos).expect("typed read");
+            }
+        };
+        portable(&mut control);
+        wide(&mut candidate);
+        for (&a, &b) in control.iter().zip(&candidate) {
+            assert!((f64::from(a) - b.get()).abs() < 1.0e-6);
+        }
+        group.bench_function(format!("{case}/f32"), |b| {
+            b.iter(|| {
+                portable(&mut control);
+                black_box(&control);
+            })
+        });
+        group.bench_function(format!("{case}/typed_f64"), |b| {
+            b.iter(|| {
+                wide(&mut candidate);
+                black_box(&candidate);
+            })
+        });
+    }
+    group.finish();
 }
 
 fn bench_tap_reads(c: &mut Criterion) {
@@ -829,6 +952,9 @@ where
     TypedBenchPools: HasPool<T::Pool>,
 {
     const TYPED_RATIOS: &[(u32, u32)] = &[
+        (32_000, 48_000),
+        (48_000, 32_000),
+        (96_000, 48_000),
         (44_100, 48_000),
         (48_000, 44_100),
         (44_100, 22_050),
@@ -851,7 +977,7 @@ where
         let frames = resampler.input_frames_next();
 
         let input = vec![fill; frames];
-        let irregular = vec![fill; IRREGULAR];
+        let irregular = vec![fill; consts::IRREGULAR];
         let mut output = vec![zero; resampler.output_frames_max()];
         process_mono(&mut resampler, &input, &mut output);
         let tag = format!("r{source_rate}_{target_rate}");
@@ -859,13 +985,13 @@ where
         group.bench_function(format!("steady/{tag}"), |b| {
             b.iter(|| process_mono(&mut resampler, &input, &mut output));
         });
-        let mut partial = build();
-        let mut partial_out = vec![zero; partial.output_frames_max()];
+        let mut partial_out = vec![zero; resampler.output_frames_max()];
         group.bench_function(format!("irregular/{tag}"), |b| {
-            b.iter(|| {
-                partial.reset();
-                flush_mono(&mut partial, &irregular, &mut partial_out)
-            });
+            b.iter_batched_ref(
+                &build,
+                |partial| flush_mono(partial, &irregular, &mut partial_out),
+                BatchSize::PerIteration,
+            );
         });
         group.bench_function(format!("tail/{tag}"), |b| {
             b.iter_batched_ref(
@@ -887,6 +1013,68 @@ where
     group.finish();
 }
 
+fn bench_rubato_partitions(c: &mut Criterion) {
+    let pools = pools();
+    let input = input_buffers(1, 4 * consts::TYPED_BLOCK + consts::IRREGULAR).remove(0);
+    let build = || {
+        let config = MonoStreamConfig::builder()
+            .backend(RubatoBackend::new())
+            .source_sample_rate(non_zero_u32(48_000))
+            .target_sample_rate(non_zero_u32(44_100))
+            .quality(ResamplerQuality::High)
+            .options(
+                ResamplerOptions::builder()
+                    .chunk_size(consts::TYPED_BLOCK)
+                    .build(),
+            )
+            .pools(pools.clone())
+            .build();
+        MonoStream::new(config).expect("High mono stream")
+    };
+    let render = |mut stream: MonoStream<RubatoBackend>, sizes: &[usize], dst: &mut Vec<f32>| {
+        let mut rest = input.as_slice();
+        for &size in sizes.iter().cycle() {
+            if rest.is_empty() {
+                break;
+            }
+            let (block, next) = rest.split_at(size.min(rest.len()));
+            stream
+                .push(block.iter().copied(), |samples| {
+                    dst.extend_from_slice(samples)
+                })
+                .expect("push");
+            rest = next;
+        }
+        stream
+            .finish(|samples| dst.extend_from_slice(samples))
+            .expect("finish");
+    };
+    let mut group = c.benchmark_group("resampler_native/rubato_high_mono/r48000_44100");
+    let mut reference = Vec::new();
+    render(build(), &[consts::TYPED_BLOCK], &mut reference);
+    assert_eq!(reference.len(), (input.len() * 147 + 80) / 160);
+    for (case, sizes) in [
+        ("regular", &[consts::TYPED_BLOCK][..]),
+        ("irregular", &[13, 509, 71, 997][..]),
+    ] {
+        let mut output = Vec::with_capacity(input.len());
+        render(build(), sizes, &mut output);
+        assert_eq!(output, reference);
+        group.bench_function(case, |b| {
+            b.iter_batched(
+                &build,
+                |stream| {
+                    output.clear();
+                    render(stream, sizes, &mut output);
+                    black_box(&output);
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+    group.finish();
+}
+
 fn native_precision_controls(c: &mut Criterion) {
     let integer = Sample::<i64>::new((1_i64 << 61) + 1)
         .unwrap_or_else(|err| panic!("integer fixture: {err}"));
@@ -897,7 +1085,21 @@ fn native_precision_controls(c: &mut Criterion) {
     bench_adaptation::<f64, f32>(c, "f64_to_f32", double);
     bench_adaptation::<f32, f64>(c, "f32_to_f64", single);
     bench_adaptation::<f32, i64>(c, "f32_to_i64", single);
+    let wave: Vec<_> = (0..consts::TYPED_BLOCK)
+        .map(|i| {
+            let level = (i.to_f64().expect("frame") * 0.017).sin() * 0.5;
+            Sample::<f64>::new(level).expect("wave")
+        })
+        .collect();
+    let codes: Vec<Sample<i64>> = wave
+        .iter()
+        .map(|&x| x.try_convert(RoundNearest).expect("code"))
+        .collect();
+    bench_glide_adaptation(c, "f64", &wave);
+    bench_glide_adaptation(c, "i64", &codes);
+    bench_glide_reads(c);
     bench_tap_reads(c);
+    bench_rubato_partitions(c);
     bench_glide_paths(c, "f32", 0.25_f32);
     bench_glide_paths(c, "i64", integer);
     bench_glide_paths(c, "f64", double);

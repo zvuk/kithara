@@ -25,6 +25,35 @@ The backend is part of the type at the call site (`B: ResamplerBackend`);
 nothing picks a default or substitutes another backend at run time. Hot paths
 use caller buffers or scratch from the caller's `PoolRegion`.
 
+## Native formats and response
+
+| Backend | PCM input and output | Rate control | Reported delay at 48 to 24 kHz |
+| --- | --- | --- | --- |
+| Apple AudioConverter on macOS and iOS | Planar f32 | Fixed | 0 frames |
+| Rubato High sinc | f32 or f64 | Fixed | 64 frames |
+| Rubato FFT | f32 or f64 | Fixed | 16, 32 or 64 frames for 127, 256 or 511 input frames |
+| Glide | Raw f32 or typed float and integer PCM | Fixed, variable and glide | 0 buffered frames |
+
+Each binding accepts one representation. Apple rejects f64. Apple and
+Rubato reject integer PCM and variable rates. Neither backend provides
+integer dither or an implicit precision conversion. Use an explicit
+conversion at the caller when a format change is acceptable.
+
+The response tests use a 1.5 kHz pass tone and an 18 kHz stop tone at
+48 to 24 kHz. Apple and Rubato must keep pass power in [0.48, 0.52)
+and stop power below one millionth of pass power. Rubato High uses
+256 taps, 256 phases, a Blackman-Harris squared window, a 0.95 cutoff
+and cubic interpolation. Glide uses quadratic interpolation and a
+second-order low-pass filter at 90% of the output Nyquist frequency
+for this ratio. Its i64 test requires pass power in [0.49, 0.51)
+and stop power below 2% of pass power. Buffered delay excludes filter
+phase shift.
+
+The heap checks measure Rust allocations during conversion. They exclude
+native AudioConverter allocations. The Glide read benchmarks compare the
+same positions in f32 and typed f64 windows. The separate weighted sinc
+cases measure DSP kernels. They do not measure Warp playback.
+
 ## Usage
 
 Enable the backend feature you instantiate (`resample-glide` for `GlideBackend`,
