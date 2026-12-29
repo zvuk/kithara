@@ -19,6 +19,8 @@ Use this guide before you finalize a PR, handoff, or non-trivial change.
 
 ## Tests
 
+- Reject tests that copy live repository policy. A change to config values
+  alone must not break a test if the code contract stays the same.
 - Add an automated test for every behavior change unless the task says
   otherwise.
 - Make each regression test fail for the right reason on the old code.
