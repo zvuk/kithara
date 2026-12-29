@@ -1,4 +1,6 @@
 id: arch.no-live-config-in-tests
+metadata:
+  scan_all: true
 message: Test the contract with synthetic fixtures. Do not copy live repository policy.
 severity: error
 language: Rust
@@ -56,6 +58,7 @@ rule:
 id: arch.no-live-config-in-tests.files
 metadata:
   category: arch.no-live-config-in-tests
+  scan_all: true
 message: Test the contract with synthetic fixtures. Do not copy live repository policy.
 severity: error
 language: Rust
