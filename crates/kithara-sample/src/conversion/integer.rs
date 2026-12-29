@@ -91,8 +91,8 @@ fn float<D: IntSample, Q: SamplePolicy<D>, Mode: IntegerRounding>(
     value: f64,
 ) -> Result<Sample<D, Q>, SampleError> {
     let scale = 2.0_f64.powi(i32::from(D::BIT_DEPTH) - 1);
-    let code = cast(Mode::float((value * scale).clamp(-scale, scale)))
-        .ok_or(SampleError::ArithmeticOverflow)?;
+    let scaled = value.clamp(-1.0, 1.0) * scale;
+    let code = cast(Mode::float(scaled)).ok_or(SampleError::ArithmeticOverflow)?;
     finish(code)
 }
 

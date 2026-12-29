@@ -7,16 +7,16 @@ pub trait SamplePolicy<T: SampleRepr>: Copy + 'static {
     const IS_FULL_SCALE_COMPATIBLE: bool;
 
     /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] when a bound is invalid for `T`.
-    fn validate() -> Result<(), SampleError>;
-
-    /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::OutOfRange`].
     fn check(storage: T::Storage) -> Result<(), SampleError>;
 
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] if the policy is invalid.
     fn clip(storage: T::Storage) -> Result<T::Storage, SampleError>;
+
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] when a bound is invalid for `T`.
+    fn validate() -> Result<(), SampleError>;
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,25 +31,20 @@ pub struct Bounded<L>(PhantomData<L>);
 
 pub trait BoundSpec<T: SampleRepr>: Copy + 'static {
     /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] if the bound is invalid.
-    fn validate() -> Result<(), SampleError>;
-
-    /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::OutOfRange`].
     fn check(storage: T::Storage) -> Result<(), SampleError>;
 
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] if the bound is invalid.
     fn clip(storage: T::Storage) -> Result<T::Storage, SampleError>;
+
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] if the bound is invalid.
+    fn validate() -> Result<(), SampleError>;
 }
 
 impl<T: SampleRepr, L: BoundSpec<T>> SamplePolicy<T> for Bounded<L> {
     const IS_FULL_SCALE_COMPATIBLE: bool = false;
-
-    #[inline]
-    fn validate() -> Result<(), SampleError> {
-        L::validate()
-    }
 
     #[inline]
     fn check(storage: T::Storage) -> Result<(), SampleError> {
@@ -59,6 +54,11 @@ impl<T: SampleRepr, L: BoundSpec<T>> SamplePolicy<T> for Bounded<L> {
     #[inline]
     fn clip(storage: T::Storage) -> Result<T::Storage, SampleError> {
         L::clip(storage)
+    }
+
+    #[inline]
+    fn validate() -> Result<(), SampleError> {
+        L::validate()
     }
 }
 
