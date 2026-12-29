@@ -75,6 +75,7 @@ fn observe_timing(p: Prepared) {
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
+    bench_switch_all(c, "chorus_switch_512", 512, ChorusConfig::default());
     let mut group = c.benchmark_group("chorus_process_48khz");
     for frames in [128, 512] {
         group.throughput(Throughput::Elements(
@@ -89,7 +90,6 @@ fn criterion_benchmarks(c: &mut Criterion) {
         );
     }
     group.finish();
-    bench_switch_all(c, "chorus_switch_512", 512, ChorusConfig::default());
 }
 
 metabench::main!(

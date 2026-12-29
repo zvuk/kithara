@@ -41,6 +41,12 @@ fn observe_timing(prepared: Prepared) {
 }
 
 fn criterion_benchmarks(criterion: &mut Criterion) {
+    let config = delay_config(480.0);
+    bench_switch_all(criterion, "feedback_delay_switch_512", 512, config);
+    if env::var_os("KITHARA_BENCH_OBSERVATIONS").is_some() {
+        let obs = json!({"switch": switch_observation(config, 512, 1e-6)});
+        observe_typed("feedback_delay_switch_48khz/frames_512", &obs);
+    }
     let mut group = criterion.benchmark_group(FEEDBACK_COMB.group_name());
     group.throughput(Throughput::Elements(512));
     for (id, frames) in CASES {
@@ -53,13 +59,6 @@ fn criterion_benchmarks(criterion: &mut Criterion) {
         );
     }
     group.finish();
-    let config = delay_config(480.0);
-    let frames = 512;
-    bench_switch_all(criterion, "feedback_delay_switch_512", frames, config);
-    if env::var_os("KITHARA_BENCH_OBSERVATIONS").is_some() {
-        let obs = json!({"switch": switch_observation(config, frames, 1e-6)});
-        observe_typed("feedback_delay_switch_48khz/frames_512", &obs);
-    }
 }
 
 metabench::main!(
