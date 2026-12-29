@@ -346,6 +346,7 @@ async fn repeat_all_natural_advance_wraps_last_track_to_first() {
             mode: kithara::queue::QueueRepeatMode::All,
         })
     ));
+    let mut loads: EventReceiver<TestEvent> = queue.subscribe();
     for _ in 0..MAX_BLOCKS {
         hang_tick!(format!(
             "repeat-all waits for track {first:?}; current={:?}",
@@ -353,6 +354,20 @@ async fn repeat_all_natural_advance_wraps_last_track_to_first() {
         ));
         let _ = harness.run(&queue, QueueControl::tick).await;
         let _ = harness.render(BLOCK_FRAMES).await;
+        while let Ok(envelope) = receiver.try_recv() {
+            if matches!(
+                envelope.event,
+                QueueEvent::TrackStatusChanged {
+                    id,
+                    status: TrackStatus::Pending,
+                } if id == first
+            ) {
+                wait_for_loader_done_event(&mut loads, &queue, first, LOCAL_LOAD_DEADLINE)
+                    .await
+                    .expect("the wrapped track loads before offline callbacks resume");
+                hang_reset!();
+            }
+        }
         if queue.current().is_some_and(|entry| entry.id == first) {
             hang_reset!();
             break;
