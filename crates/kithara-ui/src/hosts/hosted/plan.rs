@@ -398,14 +398,13 @@ impl<S: HostedState> HostedControlPlan<S> {
         cx: Resolving<'_>,
     ) -> Option<Self> {
         let Resolving { ctx, skin } = cx;
-        let skin = skin.at(path);
         match (spec, value) {
             (ControlSpec::Search, value) => {
                 let query = match value {
                     Some(ReadValue::Text(query)) => query,
                     _ => "",
                 };
-                let plan = SearchPlan::new(path, query, read, Resolving { skin, ctx });
+                let plan = SearchPlan::new(path, query, read, cx);
                 Some(Self::Search(Box::new(plan)))
             }
             (ControlSpec::Button { .. } | ControlSpec::SettingsButton, _)

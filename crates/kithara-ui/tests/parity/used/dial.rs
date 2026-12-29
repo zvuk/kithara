@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::{cell::Cell, sync::LazyLock};
 
 use iced::{
     keyboard::{
@@ -20,6 +20,7 @@ use kithara_ui::{
     builtin,
     draw::{Pt, Rect},
     error::UiDocError,
+    ids::SourceUri,
     interact::{
         Input, InputMethod, Key, MOUSE, Modifiers, PointerButton, PointerId, PointerInput,
         PointerPhase,
@@ -29,7 +30,7 @@ use kithara_ui::{
         EndpointDesc, MapEndpoints, ValueKind,
     },
     render::{ReadValue, Reads, ScalarRange, Skin, UiEvent, WriteValue},
-    skin::ColorRole,
+    skin::{ColorRole, parse_skin_over},
     source::MemResolver,
 };
 
@@ -92,13 +93,14 @@ pub(super) enum Act {
 
 pub(super) const CLICK: [Act; 2] = [Press, Release];
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Desk {
     value: f64,
     answer: Option<f64>,
     disabled: Cell<bool>,
     gone: Cell<bool>,
     front: usize,
+    skin: &'static Skin,
     pub(super) published: Vec<UiEvent>,
 }
 
@@ -106,7 +108,26 @@ impl Desk {
     pub(super) fn at(value: f64) -> Self {
         Self {
             value,
-            ..Self::default()
+            answer: None,
+            disabled: Cell::default(),
+            gone: Cell::default(),
+            front: 0,
+            skin: builtin::skin(),
+            published: Vec::new(),
+        }
+    }
+
+    pub(super) fn styled(value: f64) -> Self {
+        static SKIN: LazyLock<Skin> = LazyLock::new(|| {
+            let origin = SourceUri("dial.kskin.ron".to_owned());
+            let patch = r#"(schema: "kithara.skin", version: 1, id: "dial",
+            overrides: {"demo/dial": (bipolar_knob: (step: 0.25))})"#;
+            let doc = parse_skin_over(builtin::skin_doc(), patch, &origin).unwrap();
+            Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver()).unwrap()
+        });
+        Self {
+            skin: &SKIN,
+            ..Self::at(value)
         }
     }
 }
@@ -144,7 +165,7 @@ impl App for Desk {
     }
 
     fn skin(&self) -> &Skin {
-        builtin::skin()
+        self.skin
     }
 
     fn update(&mut self, event: UiEvent) {
@@ -298,7 +319,8 @@ pub(super) fn immediate<R>(
     check: impl FnOnce(&mut Immediate<'_, Desk>) -> R,
 ) -> R {
     let ui = compile_page(resolver, &endpoints()).expect("the desk must compile");
-    let mut host = Immediate::mount(desk, &ui, builtin::skin(), WINDOW);
+    let skin = desk.skin;
+    let mut host = Immediate::mount(desk, &ui, skin, WINDOW);
     let mut at = aim;
     host.hover_at(at);
     for act in acts {

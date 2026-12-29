@@ -294,7 +294,10 @@ impl HostedLayout {
                     read.as_ref().and_then(|binding| ctx.read(binding)),
                     read.as_ref(),
                     ctx.scope(read.as_ref()),
-                    Resolving { skin, ctx },
+                    Resolving {
+                        skin: skin.at(ctx.ui.resolve(*path)),
+                        ctx,
+                    },
                 );
                 if effective_size(node, skin, snapshot).is_none() {
                     Self::SelfMeasuredControl(control)

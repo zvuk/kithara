@@ -7,7 +7,7 @@ use kithara_ui::{
 use super::{
     dial::{
         Act, CLICK, DIAL, Desk, END, ENTER, HOME, LEFT, MODULES, SPACE, UP, WIDE, adaptive,
-        documents, published,
+        documents, published, write,
     },
     modal::{Step, centre, laid, page, with_retained},
     press::trigger,
@@ -115,15 +115,17 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_keys() {
     const DIAL_NODE: &str = r#"BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
         write: Parameter(id: "fixture.dial"))"#;
 
-    let other = DIAL_NODE.replace(
-        r#"Model(id: "fixture.dial")"#,
-        r#"Model(id: "fixture.gain")"#,
-    );
+    let other = DIAL_NODE.replace("fixture.dial", "fixture.gain");
     for module in MODULES {
         let resolver = adaptive(module, DIAL_NODE, &other);
-        let acts = [&CLICK[..], &[WIDE, END]].concat();
-        for (host, events) in published(&resolver, Desk::at(0.0), DIAL, &acts) {
-            assert_eq!(events, [], "{module} {host}");
+        let desk = Desk::styled(0.0);
+        let acts = [&CLICK[..], &[WIDE, END], &CLICK, &[UP]].concat();
+        for (host, events) in published(&resolver, desk, DIAL, &acts) {
+            assert_eq!(
+                events,
+                [write("fixture.gain", WriteValue::Scalar(0.75))],
+                "{module} {host}"
+            );
         }
     }
 }
