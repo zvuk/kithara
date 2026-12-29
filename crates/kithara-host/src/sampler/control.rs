@@ -29,6 +29,9 @@ impl Observation {
             Route::Interrupted => return Err(SamplerError::Interrupted),
             Route::Ready(plan) => plan,
         };
+        if plan.readiness.as_ref().is_some_and(|ready| !ready()) {
+            return Err(SamplerError::Unavailable);
+        }
         let observed = self
             .applied
             .read()
@@ -79,6 +82,16 @@ impl Observation {
         }
         Ok(snapshot)
     }
+}
+
+/// Identifies a cancellable batch within one sampler registration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+#[non_exhaustive]
+pub struct SamplerTarget {
+    registration: DeckId,
+    #[field(get, copy)]
+    seq: Seq,
 }
 
 struct Scheduled {
@@ -184,12 +197,15 @@ impl HostedSampler {
     ///
     /// # Errors
     /// Returns the output, frontier, epoch, or channel refusal.
-    pub fn cancel(&mut self, seq: Seq) -> Result<Seq, SamplerError> {
+    pub fn cancel(&mut self, batch: SamplerTarget) -> Result<Seq, SamplerError> {
         let current = self.observation.active()?;
+        if batch.registration != current.id {
+            return Err(SamplerError::Foreign);
+        }
         let target = self
             .scheduled
             .iter()
-            .find(|item| item.seq == seq)
+            .find(|item| item.seq == batch.seq)
             .ok_or(SamplerError::Committed)?;
         if target.epoch != current.applied.session_epoch() {
             return Err(SamplerError::Epoch);
@@ -197,7 +213,7 @@ impl HostedSampler {
         if target.serial != self.observation.serial || target.at < current.interval.start {
             return Err(SamplerError::Committed);
         }
-        Ok(self.control.cancel(seq)?)
+        Ok(self.control.cancel(batch.seq)?)
     }
 
     /// Drains command credits and resources off the callback.
@@ -246,7 +262,11 @@ impl SamplerBatch<'_> {
     ///
     /// # Errors
     /// Refuses stale plans, missed deadlines, horizon violations, or channel failures.
-    pub fn submit_at(self, plan: &SamplerSnapshot, at: SessionFrame) -> Result<Seq, SamplerError> {
+    pub fn submit_at(
+        self,
+        plan: &SamplerSnapshot,
+        at: SessionFrame,
+    ) -> Result<SamplerTarget, SamplerError> {
         let current = self.observation.snapshot()?;
         if current.id != plan.id {
             return Err(SamplerError::Foreign);
@@ -281,6 +301,9 @@ impl SamplerBatch<'_> {
             epoch,
             serial: self.observation.serial,
         });
-        Ok(seq)
+        Ok(SamplerTarget {
+            registration: current.id,
+            seq,
+        })
     }
 }

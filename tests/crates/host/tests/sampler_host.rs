@@ -58,7 +58,7 @@ fn resident_commands_cross_the_real_session_callback() {
     let plan = control.snapshot().expect("clock");
     let mut start = control.batch();
     let voice = start.start(Start::new(SlotId(0))).expect("voice");
-    let seq = start
+    let target = start
         .submit_at(&plan, SessionFrame::new(129))
         .expect("attack");
     let mut stop = control.batch();
@@ -70,7 +70,7 @@ fn resident_commands_cross_the_real_session_callback() {
     expected[258..274].fill(0.25);
     assert_eq!(capture.0, expected);
     let applied = control.receipts().next().expect("attack receipt");
-    assert_eq!(applied.seq(), seq);
+    assert_eq!(applied.seq(), target.seq());
     assert!(
         matches!(applied.outcome(), Outcome::Applied { at, .. } if *at == SessionFrame::new(129))
     );

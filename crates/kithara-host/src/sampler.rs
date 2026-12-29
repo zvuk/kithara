@@ -14,7 +14,7 @@ use crate::{
     DeckId, Host, HostCommand, HostOwner, InterruptionKind, PlayError,
     session::{
         SessionError,
-        context::SessionGraph,
+        context::OutputReadiness,
         state::{OutputPhase, SessionState},
     },
 };
@@ -22,7 +22,7 @@ use crate::{
 mod control;
 mod node;
 
-pub use control::{HostedSampler, SamplerBatch};
+pub use control::{HostedSampler, SamplerBatch, SamplerTarget};
 use node::{Processor, SamplerNode};
 
 /// Playback as applied by the session processor.
@@ -97,7 +97,7 @@ pub enum SamplerError {
     Inactive(SamplerState),
     #[error("a lifecycle request awaits its output block")]
     Pending,
-    #[error("the snapshot belongs to another sampler")]
+    #[error("the snapshot or cancellation target belongs to another sampler")]
     Foreign,
     #[error("the session epoch changed")]
     Epoch,
@@ -142,6 +142,7 @@ enum Route {
 }
 
 struct Plan {
+    readiness: Option<OutputReadiness>,
     version: u64,
     epoch: SessionEpoch,
     rate: NonZeroU32,
@@ -161,13 +162,14 @@ impl Route {
         let MapAxis::Session(axis) = session.root.grid().axis() else {
             return Self::Unavailable;
         };
+        let Some(graph) = &session.ctx else {
+            return Self::Unavailable;
+        };
         if session.output_phase != OutputPhase::Running
             || session.stream.is_none()
             || session.reserved_session_grid.is_some()
-            || !session
-                .ctx
-                .as_ref()
-                .is_some_and(SessionGraph::has_session_clock)
+            || !graph.has_session_clock()
+            || graph.readiness.as_ref().is_some_and(|ready| !ready())
         {
             return Self::Unavailable;
         }
@@ -179,6 +181,7 @@ impl Route {
             .limiter_at(*session.settings.config())
             .latency_frames(axis.sample_rate());
         Self::Ready(Plan {
+            readiness: graph.readiness.clone(),
             version,
             epoch: axis.epoch(),
             rate: axis.sample_rate(),

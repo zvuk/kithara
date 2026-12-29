@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{
     num::{NonZeroU16, NonZeroU32, NonZeroUsize},
     ops::Range,
@@ -21,7 +23,9 @@ use kithara_test_utils::{
     kithara,
 };
 
-use super::{HostedSampler, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState};
+use super::{
+    HostedSampler, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState, SamplerTarget,
+};
 use crate::{
     DeckId, Host, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
     api::Tempo,
@@ -96,7 +100,7 @@ fn start(
     control: &mut HostedSampler,
     plan: &SamplerSnapshot,
     at: i64,
-) -> Result<(VoiceId, Seq), SamplerError> {
+) -> Result<(VoiceId, SamplerTarget), SamplerError> {
     let mut batch = control.batch();
     let voice = batch.start(Start::new(SlotId(0)))?;
     Ok((voice, batch.submit_at(plan, SessionFrame::new(at))?))
@@ -327,7 +331,7 @@ fn exact_interval_delayed_receipts_and_empty_interval() {
     ));
     let receipts: Vec<_> = control.receipts().collect();
     assert_eq!(receipts.len(), 2);
-    assert_eq!(receipts[0].seq(), first);
+    assert_eq!(receipts[0].seq(), first.seq());
     assert!(
         matches!(receipts[0].outcome(), Outcome::Applied { at, .. } if *at == SessionFrame::new(128))
     );
@@ -462,6 +466,28 @@ fn restart_fences_immediate_and_timed_work_and_requires_rate_preparation() {
 }
 
 #[kithara::test(native)]
+fn cancellation_cannot_target_another_registrations_first_batch() {
+    let (mut host, mut a) = fixture();
+    let mut b = host
+        .insert_sampler(bank(rate(), &[0.125; 64], 448))
+        .expect("second bank");
+    render(&mut host, 64..128);
+    let left = a.snapshot().expect("left clock");
+    let right = b.snapshot().expect("right clock");
+    let (_, first) = start(&mut a, &left, 256).expect("left attack");
+    let (_, second) = start(&mut b, &right, 256).expect("right attack");
+    assert_eq!(first.seq(), second.seq());
+    assert!(matches!(b.cancel(first), Err(SamplerError::Foreign)));
+    a.cancel(first).expect("own batch");
+    let pcm = render(&mut host, 128..260);
+    assert_eq!(&pcm[..256], &[0.0; 256]);
+    assert_eq!(&pcm[256..], &[0.125; 8]);
+    let receipt = b.receipts().next().expect("right attack");
+    assert_eq!(receipt.seq(), second.seq());
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+}
+
+#[kithara::test(native)]
 fn accepted_tempo_moves_projection_before_application_and_cancellation_prevents_duplicates() {
     let (mut host, mut control) = fixture();
     let old = control.snapshot().expect("clock");
@@ -495,8 +521,12 @@ fn accepted_tempo_moves_projection_before_application_and_cancellation_prevents_
     assert!(!control.snapshot().expect("unchanged").pending());
     control.cancel(target).expect("mutable");
     render(&mut host, 64..128);
-    assert!(control.receipts().any(|receipt| receipt.seq() == target
-        && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))));
+    assert!(
+        control
+            .receipts()
+            .any(|receipt| receipt.seq() == target.seq()
+                && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale)))
+    );
     start(&mut control, &plan, i64::from(moved)).expect("replacement");
     let pcm = render(&mut host, 128..384);
     let attack = usize::try_from(i64::from(moved) - 128).expect("future") * 2;

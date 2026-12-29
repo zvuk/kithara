@@ -36,6 +36,7 @@ pub use rt::{
 };
 pub use sampler::{
     HostedSampler, SamplerBatch, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState,
+    SamplerTarget,
 };
 pub use session::TransportEvent;
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};

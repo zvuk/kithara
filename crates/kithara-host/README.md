@@ -91,6 +91,9 @@ On the browser main thread, use `post_sampler` and await the registration
 ticket before use. Send interruption notices with
 `Host::send(HostCommand::SamplerInterruption(kind).into())`.
 Synchronous registration and notices require a worker on browser output.
+The main thread checks the live audio context on submission. Workers receive
+readiness through context state events and owner observations. Suspension
+closes sampler admission and preserves elapsed beats on the session timeline.
 
 Read `snapshot()` after the first processed block. The applied `OutputContext`
 keeps the original frame range, rate, and epoch. Use `trajectory()` and
@@ -105,8 +108,9 @@ Its upper bound is the applied end plus the sampler horizon. An empty
 interval admits no timed command. Graph delay shifts master PCM separately.
 Device presentation latency is outside this calculation.
 
-Drain `receipts()` off the callback. Keep the sequence for each timed batch.
-Cancel before the delivery frontier reaches the target. Replace only after
+Drain `receipts()` off the callback. Keep the `SamplerTarget` from `submit_at`.
+Use `target.seq()` to match a receipt on the same producer. Pass the target to
+`cancel` before the delivery frontier reaches it. Replace only after
 the target receives a stale rejection. Recheck the latest snapshot before
 replacement. Report a missed deadline to the application.
 

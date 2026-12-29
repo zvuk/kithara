@@ -6,6 +6,7 @@ use firewheel::{
     graph::{Edge, EdgeID, PortIdx},
     node::{AudioNode, NodeID, ProcStore},
 };
+use kithara_platform::sync::Arc;
 use kithara_play::{FxRackSnapshot, FxSlotRefusal};
 use kithara_render::rt::{StreamShape, converge_fx_slots};
 use ringbuf::{
@@ -20,6 +21,8 @@ use crate::session::processor::SessionProcessor;
 pub(crate) type FxActivationInit =
     Box<dyn Fn(NonZeroU32) -> Result<FxRackSnapshot, FxSlotRefusal> + Send>;
 
+pub(crate) type OutputReadiness = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Owns every writer of the Host's framework queue, reserving before graph mutation.
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
@@ -30,6 +33,7 @@ pub(crate) struct SessionGraph {
     pub(super) stop: Option<HeapProd<()>>,
     #[field(get, vis = "pub(crate)")]
     pub(super) output_starting: bool,
+    pub(crate) readiness: Option<OutputReadiness>,
     fx_on_first_activate: Option<FxActivationInit>,
     activated_fx_snapshot: Option<FxRackSnapshot>,
     #[cfg(target_arch = "wasm32")]
@@ -44,6 +48,7 @@ impl SessionGraph {
             reserved: false,
             stop: None,
             output_starting: false,
+            readiness: None,
             fx_on_first_activate: None,
             activated_fx_snapshot: None,
             #[cfg(target_arch = "wasm32")]
@@ -125,9 +130,6 @@ impl SessionGraph {
         if let Some(clock) = &self.clock {
             if self.output_starting {
                 return clock.initial();
-            }
-            if !matches!(clock.ready(), Ok(true)) {
-                return false;
             }
         }
         self.stream_info().is_some()

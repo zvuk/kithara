@@ -17,6 +17,11 @@ export class HostDevice {
   get ready() { return this.connected && !this.closed && !this.failure && this.context.state === "running"; }
   get error() { return this.failure; }
 
+  observe(notify) {
+    this.notify = notify;
+    this.context.onstatechange = () => notify(this.ready);
+  }
+
   async initialize(root, script, module, memory, channels) {
     console.debug("KITHARA_BOOTSTRAP audio import-start");
     this.bindings = await import(root);
@@ -53,11 +58,13 @@ export class HostDevice {
                 try {
                   this.node.connect(this.context.destination);
                   this.connected = true;
+                  this.notify?.(this.ready);
                   this.enableResume();
                 } catch (error) { this.fail(error); }
                 break;
               case "error": reject(new Error(data.message)); this.fail(data.message); break;
               case "stopped":
+                this.stopObserving();
                 reject(new Error("output stopped before bootstrap completed"));
                 this.sent = false;
                 this.connected = false;
@@ -125,9 +132,16 @@ export class HostDevice {
     if (this.context.state !== "closed") this.context.close().catch((error) => console.error("Audio context close failed", error));
   }
 
+  stopObserving() {
+    this.context.onstatechange = null;
+    this.notify?.(false);
+    this.notify = null;
+  }
+
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.stopObserving();
     this.removeListeners();
     if (this.owner) { this.owner.free(); this.owner = null; }
     if (this.node) this.node.port.postMessage({ kind: "stop" });
