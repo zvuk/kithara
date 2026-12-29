@@ -486,7 +486,11 @@ impl Percussion {
         }
         let edges = hits
             .into_iter()
-            .filter(|(hit, _)| hit.len() >= 3 * step || hit.start + 7 * step > signal.len())
+            .filter(|(hit, _)| {
+                matches!(self, Self::Kick)
+                    || hit.len() >= 3 * step
+                    || hit.start + 7 * step > signal.len()
+            })
             .map(|(hit, trusted)| (hit.start, trusted))
             .collect();
         let kick_band = matches!(self, Self::Kick).then(|| {
@@ -1139,6 +1143,11 @@ mod regression {
             (0.0, 145, &[2]),
             (0.0, 144, &[1]),
             (0.0, 144, &[1, 10]),
+            (0.0, 144, &[143]),
+            (0.0, 144, &[142, 143]),
+            (0.0, 144, &[1, 4, 10]),
+            (1e-6, 144, &[1, 4, 10]),
+            (0.0, 144, &[1, 10, 143]),
             (1e-6, 168, &[10]),
             (1e-6, 153, &[10]),
             (1e-6, 145, &[2]),
@@ -1164,6 +1173,43 @@ mod regression {
                 assert!(!report.complete);
             }
             assert!(!original.discriminates_20ms(&twin));
+        }
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_sine_kick_dropout() {
+        let [original, twin] = kick_pair(1, |pcm| {
+            for at in (48_000..pcm.len()).step_by(48_000) {
+                for (i, frame) in pcm[at..at + 144].iter_mut().enumerate() {
+                    let time = i as f32 / 48_000.0;
+                    let phase = TAU * 75.0 * time;
+                    *frame = [0.25 * phase.sin() * (-90.0 * time).exp(); 2];
+                }
+                pcm[at + 1] = [0.0; 2];
+                pcm[at + 10] = [0.0; 2];
+            }
+        });
+        for (report, delay) in [(&original, 0), (&twin, 960)] {
+            let expected: Vec<i64> = (1..=15)
+                .map(|i| i * 24_000 + delay + if i % 2 == 0 { 2 } else { 0 })
+                .collect();
+            let side = &report.windows[0].sides[1];
+            assert_eq!(side.candidates, expected);
+            assert_eq!(side.offsets, vec![delay; 8]);
+            assert!(!report.complete);
+        }
+        assert!(!original.discriminates_20ms(&twin));
+    }
+
+    #[kithara::test(native)]
+    fn real_music_phase_short_kick_is_untrusted() {
+        for len in [96, 120, 137, 142, 143] {
+            let mut pcm = vec![[0.0; 2]; 4096];
+            for (i, frame) in pcm[960..960 + len].iter_mut().enumerate() {
+                *frame = [kick_sample(i as f32, 0.3); 2];
+            }
+            let hits = Percussion::Kick.detect(&pcm, 48_000).edges;
+            assert_eq!(hits, [(960, false)], "{len}");
         }
     }
 
