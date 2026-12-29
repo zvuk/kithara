@@ -76,15 +76,19 @@ pub(super) fn dispatcher(kind: PipelineKind) -> String {
     format!("dispatch:{}", kind.name())
 }
 
+pub(super) fn pipeline_finished(status: &str) -> bool {
+    matches!(
+        status,
+        "success" | "failed" | "canceled" | "skipped" | "manual"
+    )
+}
+
 pub(super) fn pipeline_observation(
     kind: PipelineKind,
     parent: &str,
     children: &[(&str, Option<&str>)],
 ) -> PipelineObservation {
-    if !matches!(
-        parent,
-        "success" | "failed" | "canceled" | "skipped" | "manual"
-    ) {
+    if !pipeline_finished(parent) {
         return PipelineObservation::Running;
     }
     if parent == "canceled" {
