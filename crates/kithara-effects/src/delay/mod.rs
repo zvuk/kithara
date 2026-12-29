@@ -5,6 +5,7 @@ mod config;
 mod effect;
 mod error;
 mod param;
+mod typed;
 
 pub use config::FeedbackDelayConfig;
 pub use effect::FeedbackDelay;
