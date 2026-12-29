@@ -67,6 +67,10 @@ One owner per fact. Link to it; do not restate it.
   `println!` or `dbg!`, in production.
 - Optimize hot paths (`docs/guides/performance.md`).
 - Keep test-only items, branches, and no-op USDT probes out of production.
+- Test contracts with synthetic fixtures. Do not copy lane lists, schedules,
+  runner tags, flags, or defaults from live config, CI, workflow, or manifest
+  files into assertions. Only schema and generated-file drift checks can read
+  these files in tests.
 - Do not keep backward compatibility unless asked.
 - Zero lint suppressions and baseline growth (`docs/guides/lint-policy.md`).
 - No destructive git commands without explicit user approval.

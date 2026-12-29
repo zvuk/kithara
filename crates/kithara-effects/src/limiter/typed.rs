@@ -1,0 +1,432 @@
+use std::{
+    f64::consts::PI,
+    marker::PhantomData,
+    mem,
+    num::{NonZeroU32, NonZeroUsize},
+};
+
+use kithara_bufpool::{ByteBuffer, HasPool, PoolError, PoolRegion};
+use kithara_dsp::{StatefulSample, param::SmoothedParam64};
+use kithara_signal::Sample;
+use num_traits::{FromBytes, ToBytes, ToPrimitive};
+
+use super::{
+    Ceiling, CeilingGlide, LimiterConfig, LimiterControls, LimiterError, LowestGain,
+    parameters::parameter_domains,
+};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
+    consts::{
+        LIMITER_DEQUE_ENTRY_BYTES, LIMITER_DETECTOR_CHANNELS, LIMITER_DETECTOR_HALF_WIDTH,
+        LIMITER_DETECTOR_PHASES, LIMITER_DETECTOR_TAPS, LIMITER_TRANSITION, LIMITER_UNITY_EPSILON,
+        MS_PER_SEC, STEREO,
+    },
+    deck_effect::stereo_frame_count,
+    dsp::{Ring, full_scale, sanitize_working, to_unit_f64},
+};
+
+#[derive(Debug)]
+struct MaxWindow {
+    bytes: ByteBuffer,
+    max_len: usize,
+    win: usize,
+    head: usize,
+    len_q: usize,
+    seq: u64,
+}
+
+impl MaxWindow {
+    fn try_new<S: HasPool<u8>>(prepared: usize, pools: &PoolRegion<S>) -> Result<Self, PoolError> {
+        let ovf = |elements, element_size| PoolError::CapacityOverflow {
+            elements,
+            element_size,
+        };
+        let max_len = prepared.checked_add(1).ok_or_else(|| ovf(prepared, 1))?;
+        let len = max_len
+            .checked_mul(LIMITER_DEQUE_ENTRY_BYTES)
+            .ok_or_else(|| ovf(max_len, LIMITER_DEQUE_ENTRY_BYTES))?;
+        Ok(Self {
+            bytes: pools.get_with_len::<u8>(len)?,
+            max_len,
+            win: 1,
+            head: 0,
+            len_q: 0,
+            seq: 0,
+        })
+    }
+
+    fn set_len(&mut self, len: usize) -> bool {
+        if len == 0 || len > self.max_len {
+            return false;
+        }
+        (self.win, self.head, self.len_q, self.seq) = (len, 0, 0, 0);
+        true
+    }
+
+    fn read(&self, idx: usize) -> (u64, f64) {
+        let s = idx * LIMITER_DEQUE_ENTRY_BYTES;
+        let m = s + size_of::<u64>();
+        let (mut seq, mut peak) = ([0_u8; size_of::<u64>()], [0_u8; size_of::<f64>()]);
+        seq.copy_from_slice(&self.bytes[s..m]);
+        peak.copy_from_slice(&self.bytes[m..m + size_of::<f64>()]);
+        (u64::from_ne_bytes(seq), f64::from_ne_bytes(peak))
+    }
+
+    fn write(&mut self, idx: usize, seq: u64, peak: f64) {
+        let s = idx * LIMITER_DEQUE_ENTRY_BYTES;
+        let m = s + size_of::<u64>();
+        self.bytes[s..m].copy_from_slice(&seq.to_ne_bytes());
+        self.bytes[m..m + size_of::<f64>()].copy_from_slice(&peak.to_ne_bytes());
+    }
+
+    fn push(&mut self, peak: f64) -> f64 {
+        let span = self.win.to_u64().unwrap_or(u64::MAX);
+        while self.len_q > 0 && self.read((self.head + self.len_q - 1) % self.max_len).1 <= peak {
+            self.len_q -= 1;
+        }
+        while self.len_q > 0 && self.read(self.head).0.saturating_add(span) <= self.seq {
+            self.head = (self.head + 1) % self.max_len;
+            self.len_q -= 1;
+        }
+        self.write((self.head + self.len_q) % self.max_len, self.seq, peak);
+        self.len_q += 1;
+        let front = self.read(self.head).1;
+        self.seq = self.seq.wrapping_add(1);
+        front
+    }
+}
+
+/// Stereo-linked peak limiter on unpacked [`StatefulSample::History`] planes.
+/// Detector, window and envelope run in `f64`. Unity gain leaves samples unchanged.
+#[non_exhaustive]
+pub struct TypedLimiter<T: StatefulSample> {
+    config: LimiterConfig,
+    taps: [[f64; LIMITER_DETECTOR_TAPS]; LIMITER_DETECTOR_PHASES - 1],
+    history: [[f64; LIMITER_DETECTOR_TAPS]; LIMITER_DETECTOR_CHANNELS],
+    envelope: f64,
+    release: f64,
+    channels: usize,
+    prepared: usize,
+    latency: usize,
+    delay: Option<Ring<T, LIMITER_DETECTOR_CHANNELS>>,
+    window: MaxWindow,
+    glide: CeilingGlide,
+    bypass: SmoothedParam64,
+    lowest: f32,
+    restarted: bool,
+    quiet: usize,
+    parameters: [FxParamDescriptor; 1],
+    sample: PhantomData<fn() -> T>,
+}
+
+impl<T: StatefulSample> TypedLimiter<T>
+where
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
+{
+    /// Builds a limiter for `channels` at `sample_rate` with storage for `max_rate`.
+    /// # Errors
+    /// Returns [`LimiterError::Channels`], [`LimiterError::Latency`] or [`LimiterError::Pool`].
+    pub fn try_new<S: HasPool<u8>>(
+        sample_rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        channels: NonZeroUsize,
+        config: LimiterConfig,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, LimiterError> {
+        if channels.get() > LIMITER_DETECTOR_CHANNELS {
+            return Err(LimiterError::Channels {
+                channels: channels.get(),
+                limit: LIMITER_DETECTOR_CHANNELS,
+            });
+        }
+        let prepared = config.latency_frames(max_rate);
+        let latency = config.latency_frames(sample_rate);
+        if latency > prepared {
+            return Err(LimiterError::Latency {
+                sample_rate,
+                frames: latency,
+                prepared,
+            });
+        }
+        let mut window = MaxWindow::try_new(prepared, pools)?;
+        let _ = window.set_len(latency.saturating_add(1));
+        let delay = NonZeroUsize::new(prepared)
+            .map(|cap| Ring::try_new(cap, pools))
+            .transpose()?;
+        Ok(Self {
+            config,
+            taps: detector_taps(),
+            history: [[0.0; LIMITER_DETECTOR_TAPS]; LIMITER_DETECTOR_CHANNELS],
+            envelope: 1.0,
+            release: release_coeff(config, sample_rate),
+            channels: channels.get(),
+            prepared,
+            latency,
+            delay,
+            window,
+            glide: CeilingGlide::new(config.ceiling(), sample_rate),
+            bypass: SmoothedParam64::new(0.0, 1.0, LIMITER_TRANSITION, sample_rate),
+            lowest: 1.0,
+            restarted: false,
+            quiet: latency + LIMITER_DETECTOR_TAPS,
+            parameters: [parameter_domains()],
+            sample: PhantomData,
+        })
+    }
+
+    /// Retunes to `sample_rate` inside storage from [`try_new`](Self::try_new).
+    /// # Errors
+    /// Returns [`LimiterError::Latency`] when latency exceeds prepared storage.
+    pub fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), LimiterError> {
+        let frames = self.config.latency_frames(sample_rate);
+        if frames > self.prepared || !self.window.set_len(frames.saturating_add(1)) {
+            return Err(LimiterError::Latency {
+                sample_rate,
+                frames,
+                prepared: self.prepared,
+            });
+        }
+        self.latency = frames;
+        self.release = release_coeff(self.config, sample_rate);
+        self.glide.retune(sample_rate);
+        self.bypass.update_sample_rate(sample_rate);
+        self.reset();
+        Ok(())
+    }
+
+    /// Limits planar `channels` in place. Controls apply from `from` onward.
+    pub fn process_planar<I>(&mut self, channels: &mut [&mut [T::History]], controls: I)
+    where
+        I: IntoIterator<Item = LimiterControls>,
+        I::IntoIter: Clone,
+    {
+        let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        let scale = full_scale::<T>();
+        let mut controls = controls.into_iter().peekable();
+        for frame in 0..frames {
+            while let Some(c) = controls.next_if(|c| c.from <= frame) {
+                self.set_ceiling(c.ceiling);
+                self.set_enabled(c.enabled);
+            }
+            self.limit_frame(channels, frame, scale);
+        }
+        for c in controls {
+            self.set_ceiling(c.ceiling);
+            self.set_enabled(c.enabled);
+        }
+    }
+
+    /// Moves the ceiling toward `ceiling` from the next frame.
+    pub fn set_ceiling(&mut self, ceiling: Ceiling) {
+        self.glide.set(ceiling);
+    }
+
+    /// Switches limiting on or off over the limiter transition time.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.bypass.set_value(if enabled { 0.0 } else { 1.0 });
+    }
+
+    /// Lowest gain since the last call, or since the switch last rested off.
+    #[must_use]
+    pub fn take_lowest_gain(&mut self) -> LowestGain {
+        let lowest = mem::replace(&mut self.lowest, 1.0);
+        if mem::take(&mut self.restarted) {
+            LowestGain::Restarted(lowest)
+        } else {
+            LowestGain::Continued(lowest)
+        }
+    }
+
+    /// Clears detector, delay, window and envelope, then snaps controls.
+    pub fn reset(&mut self) {
+        self.envelope = 1.0;
+        self.history = [[0.0; LIMITER_DETECTOR_TAPS]; LIMITER_DETECTOR_CHANNELS];
+        if let Some(delay) = &mut self.delay {
+            delay.reset();
+        }
+        let _ = self.window.set_len(self.latency.saturating_add(1));
+        self.glide.finish();
+        self.bypass.reset_to_target();
+        self.end_interval_if_off();
+        self.quiet = self.latency + LIMITER_DETECTOR_TAPS;
+    }
+
+    /// Frames the output trails the input at the current rate.
+    #[must_use]
+    pub const fn latency(&self) -> usize {
+        self.latency
+    }
+
+    /// Whether silent input stays silent with settled ceiling, switch and envelope.
+    #[must_use]
+    pub fn is_tail_exhausted(&self) -> bool {
+        self.envelope == 1.0
+            && self.glide.settled_f64().is_some()
+            && self.bypass.has_settled()
+            && self.quiet >= self.latency + LIMITER_DETECTOR_TAPS
+    }
+
+    fn end_interval_if_off(&mut self) {
+        if self.bypass.has_settled() && self.bypass.current_value() == 1.0 {
+            (self.lowest, self.restarted) = (1.0, true);
+        }
+    }
+
+    fn limit_frame(&mut self, channels: &mut [&mut [T::History]], frame: usize, scale: f64) {
+        let count = channels.len().min(self.channels);
+        let (mut inputs, mut peak) = ([T::ZERO; LIMITER_DETECTOR_CHANNELS], 0.0_f64);
+        for (i, ch) in channels.iter_mut().enumerate().take(count) {
+            let x = sanitize_working::<T>(ch[frame]);
+            ch[frame] = x;
+            inputs[i] = x;
+            let u = to_unit_f64::<T>(x, scale).unwrap_or(0.0);
+            self.history[i].copy_within(1.., 0);
+            self.history[i][LIMITER_DETECTOR_TAPS - 1] = u;
+            peak = peak.max(u.abs()).max(self.isp(i));
+        }
+        let window_peak = self.window.push(peak);
+        if self.latency > 0
+            && let Some(delay) = &mut self.delay
+        {
+            let delayed = delay.behind(self.latency);
+            delay.write(inputs);
+            for (ch, &sample) in channels[..count].iter_mut().zip(&delayed[..count]) {
+                ch[frame] = sample;
+            }
+        }
+        let applied = self.step_gain(window_peak);
+        if applied < 1.0 {
+            self.lowest = self.lowest.min(applied.to_f32().unwrap_or(1.0));
+            let coeff = T::coefficient(applied).ok();
+            for ch in channels.iter_mut().take(count) {
+                ch[frame] = coeff
+                    .and_then(|g| T::weighted(&[ch[frame]], &[g]).ok())
+                    .unwrap_or(T::ZERO);
+            }
+        }
+        self.quiet = if peak != 0.0 {
+            0
+        } else {
+            self.quiet.saturating_add(1)
+        };
+        self.end_interval_if_off();
+    }
+
+    fn step_gain(&mut self, peak: f64) -> f64 {
+        let g = &mut self.glide;
+        let ceiling = g.settled_f64().unwrap_or_else(|| g.step_f64());
+        let target = if peak > ceiling { ceiling / peak } else { 1.0 };
+        release_envelope(self.release, &mut self.envelope, &[target]);
+        if target == 1.0 && 1.0 - self.envelope <= LIMITER_UNITY_EPSILON {
+            self.envelope = 1.0;
+        }
+        if !self.bypass.has_settled() {
+            self.bypass.next_smoothed();
+            self.bypass.settle();
+        }
+        let share = self.bypass.current_value();
+        if share >= 1.0 || self.envelope == 1.0 {
+            1.0
+        } else {
+            (1.0 - self.envelope).mul_add(share, self.envelope)
+        }
+    }
+
+    fn isp(&self, ch: usize) -> f64 {
+        let h = &self.history[ch];
+        self.taps.iter().fold(0.0, |peak, b| {
+            let sum = b.iter().zip(h).fold(0.0, |s, (&c, &x)| c.mul_add(x, s));
+            peak.max(sum.abs())
+        })
+    }
+}
+
+impl<T> DeckEffect<Sample<T>> for TypedLimiter<T>
+where
+    T: StatefulSample,
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        if self.channels != STEREO.get() || stereo_frame_count(input, &wet).is_none() {
+            for p in wet {
+                p.fill(T::ZERO);
+            }
+            return;
+        }
+        let [left, right] = wet;
+        left.copy_from_slice(input[0]);
+        right.copy_from_slice(input[1]);
+        self.process_planar(&mut [left, right], []);
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let ok = change.index == 0 && self.parameters[0].contains(change.value);
+        if ok && let Some(c) = change.value.to_f32().and_then(Ceiling::checked) {
+            self.set_ceiling(c);
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.is_tail_exhausted()
+    }
+
+    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        let _ = self.retune(sample_rate);
+    }
+}
+
+impl<S: HasPool<u8>, T> FxSlot<S, Sample<T>> for TypedSlot<T, LimiterConfig>
+where
+    T: StatefulSample,
+    T::History: Send + ToPrimitive + ToBytes + FromBytes<Bytes: Default>,
+{
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        let c = f64::from(f32::from(self.config.ceiling()));
+        FxSlotParam::from_domains([parameter_domains()], [c])
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<Sample<T>>>, FxPrepareError> {
+        let lim = TypedLimiter::<T>::try_new(rate, max_rate, STEREO, self.config, pools)?;
+        Ok(Box::new(lim))
+    }
+}
+
+fn release_envelope(release: f64, gain: &mut f64, targets: &[f64]) {
+    for &target in targets {
+        *gain = (1.0 - *gain).mul_add(-release, 1.0).min(target);
+    }
+}
+
+fn release_coeff(config: LimiterConfig, rate: NonZeroU32) -> f64 {
+    let ms = f64::from(f32::from(config.release_ms())) / f64::from(MS_PER_SEC);
+    (-1.0 / (ms * f64::from(rate.get()))).exp()
+}
+
+fn detector_taps() -> [[f64; LIMITER_DETECTOR_TAPS]; LIMITER_DETECTOR_PHASES - 1] {
+    let half = LIMITER_DETECTOR_HALF_WIDTH.to_f64().unwrap_or(1.0);
+    let phases = LIMITER_DETECTOR_PHASES.to_f64().unwrap_or(1.0);
+    std::array::from_fn(|phase| {
+        let frac = phase.saturating_add(1).to_f64().unwrap_or(0.0) / phases;
+        std::array::from_fn(|tap| {
+            let d = frac - (tap.to_f64().unwrap_or(0.0) - half);
+            if d.abs() < f64::EPSILON {
+                return 1.0;
+            }
+            let arg = PI * d;
+            arg.sin() / arg * (0.5 * (1.0 + (arg / half).cos()))
+        })
+    })
+}
