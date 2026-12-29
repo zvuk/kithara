@@ -14,6 +14,10 @@ workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
+    - if: '$KITHARA_PLAN_ATTEMPT && ($CI_PIPELINE_SOURCE != "parent_pipeline" || $CI_COMMIT_REF_PROTECTED != "false" || $CI_COMMIT_SHA != $KITHARA_PLAN_COMMIT || $KITHARA_CACHE_TRUST != "quarantine")'
+      when: never
+    - if: '$CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/plan-/ && ($KITHARA_PLAN_ATTEMPT == null || $KITHARA_PLAN_ATTEMPT == "" || $KITHARA_PLAN_VERIFIED != "1" || $KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")'
+      when: never
     - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision|nightly|weekly|monthly)$/ && $KITHARA_SHARED_MACOS_TAG == "kithara-macos-1"
       auto_cancel:
         on_new_commit: none

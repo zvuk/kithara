@@ -3,14 +3,19 @@
 import Foundation
 import PackageDescription
 
-// Updated automatically by CI on release.
-let version = "0.0.1-alpha4"
-let checksum = "5a023bf4ddd28cfce36bcb60ced451e25e34d9b827a93973b5df014cb64a77e3"
+let version = "0.0.1-alpha5"
+let checksum = "4ed0af87d1853f869a3d204eb09f7dd3a13b8a3149c9380e46bc74aaa8212b70"
 
-// KITHARA_LOCAL_DEV: use local xcframework.
-// KITHARA_BINARY_BASE_URL: override download host.
-// Default: GitHub releases; GitLab mirror uses /api/v4/projects/<id>/packages/generic/kithara.
 let environment = ProcessInfo.processInfo.environment
+var dependencies: [Package.Dependency] = [
+    .package(url: "https://github.com/ReactiveX/RxSwift.git", from: "6.6.0"),
+]
+if environment["KITHARA_DOCS"] == "1" {
+    dependencies.append(
+        .package(url: "https://github.com/swiftlang/swift-docc-plugin.git", from: "1.4.0")
+    )
+}
+
 let localBinaryRelativePath = "apple/KitharaFFIInternal.xcframework"
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let localBinaryAbsolutePath = packageDirectory
@@ -72,9 +77,7 @@ let package = Package(
         .library(name: "KitharaFFI", targets: ["KitharaFFI"]),
         .library(name: "KitharaRx", targets: ["KitharaRx"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/ReactiveX/RxSwift.git", from: "6.6.0"),
-    ],
+    dependencies: dependencies,
     targets: [
         binaryTarget,
 
