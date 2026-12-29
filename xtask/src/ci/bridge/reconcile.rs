@@ -236,17 +236,20 @@ impl PullBridge for Bridge {
     }
 
     fn cancel_pipelines(&self, reference: &str) -> Result<()> {
-        let report = self.gitlab.cancel_pipelines(reference)?;
         if reference.starts_with("quarantine/gh/plan-") {
             let ledger = Ledger::new(&self.config.state_dir)?;
-            let run = ledger.execution_for_ref(reference)?;
-            let hosted = self.github.stop_placement(&run);
+            let entry = ledger.entry_for_ref(reference)?;
+            let run = entry.execution.as_ref().context("missing execution")?;
+            let report = self.gitlab.cancel_placement(&entry)?;
+            let hosted = self.github.stop_placement(run);
             let observed = hosted.as_ref().copied().unwrap_or(run.github_cancellation);
             let stopped = ledger.record_cancellation(reference, &report, observed)?;
             hosted?;
             if !stopped {
                 bail!("waiting for termination of {reference}");
             }
+        } else {
+            self.gitlab.cancel_pipelines(reference)?;
         }
         Ok(())
     }
@@ -600,6 +603,15 @@ fn verify_open_pulls_with<B: PullBridge>(
         Err(failure) => warn!(%failure, "cannot read current placement identities"),
     };
     let pulls = bridge.open_pull_requests().inspect_err(|_| suspend())?;
+    for placement in ledger.placements()? {
+        let head = &placement.plan.request.identity.head;
+        if !pulls.iter().any(|pull| &pull.head_sha == head)
+            && ledger.owns_default_context(head, base_sha)?
+            && let Err(error) = bridge.retire_placement(&placement, true)
+        {
+            warn!(%head, %error, "closed default-owned placement could not be retired");
+        }
+    }
     let trusted = if pulls.is_empty() {
         TrustedAuthors::default()
     } else {
@@ -4660,6 +4672,66 @@ mod tests {
         assert_eq!(bridge.sweep_list_calls.get(), 1);
         assert!(bridge.cancelled_refs.borrow().contains(&reference));
         assert!(bridge.dispatches.borrow().is_empty());
+    }
+
+    #[test]
+    fn closed_verified_placement_retires_its_checks_without_changing_main_verdict() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let plan = crate::ci::lane::plan::tests::ready_placement();
+        let identity = plan.request.identity.clone();
+        let placement = Placement {
+            plan,
+            pull_number: 1,
+            branch: "topic".into(),
+            source_tree: "d".repeat(40),
+            merge_commit: "e".repeat(40),
+            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+        };
+        let entry = ledger.place(placement).unwrap();
+        ledger
+            .attach(&identity.head, &identity.base, entry.attempt, 11)
+            .unwrap();
+        let current = ledger.get(&identity.head, &identity.base).unwrap().unwrap();
+        ledger
+            .finish_placement(
+                &current,
+                VerificationState::Verified,
+                false,
+                "accepted".into(),
+            )
+            .unwrap();
+        ledger
+            .record_default_branch(
+                &identity.head,
+                DefaultBranchStatus {
+                    pipeline_id: 12,
+                    state: "failure".into(),
+                    description: "main failed".into(),
+                },
+            )
+            .unwrap();
+        let receipt = std::fs::read(directory.path().join("verification-ledger.json")).unwrap();
+        let bridge = FakeBridge::new(Vec::new());
+        bridge
+            .report_status(&identity.head, "failure", "main failed", None)
+            .unwrap();
+        for _ in 0..2 {
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[&identity.head].0, "failure");
+        }
+        assert_eq!(bridge.retired_checks.borrow().len(), 2);
+        assert!(
+            bridge
+                .retired_checks
+                .borrow()
+                .iter()
+                .all(|checks| checks.contains("linux-lint@merge/linux/x86_64"))
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+            receipt
+        );
     }
 
     impl PullBridge for FakeBridge {

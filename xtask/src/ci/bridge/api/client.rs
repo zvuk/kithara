@@ -13,10 +13,10 @@ use tracing::warn;
 use super::{
     super::{
         command::BridgeConfig,
-        ledger::Repeat,
+        ledger::{LedgerEntry, Repeat},
         model::{
-            PipelineObservation, PullRequest, Scope, pipeline_finished, pipeline_observation,
-            simple_repository, validate_sha,
+            PipelineObservation, PullRequest, Scope, dispatcher, pipeline_finished,
+            pipeline_observation, simple_repository, validate_sha,
         },
         placement::{Cancellation, Execution, Placement, StopReport},
     },
@@ -411,10 +411,7 @@ impl Gitlab {
 
     /// Cancels unfinished pipelines on `reference` (deleting a branch leaves
     /// queued runs holding resource-group slots).
-    pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<StopReport> {
-        let mut requested = false;
-        let mut parents = Vec::new();
-        let mut children = Vec::new();
+    pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
         for source in [None, Some("parent_pipeline")] {
             let pipelines = paginated(
                 |page| {
@@ -433,37 +430,73 @@ impl Gitlab {
             )?;
             cancel_ref_pipelines(reference, &pipelines, |id| {
                 self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
-                requested = true;
                 Ok(())
             })?;
-            if reference.starts_with("quarantine/gh/plan-") {
-                let ids = if source.is_none() {
-                    &mut parents
-                } else {
-                    &mut children
-                };
-                for pipeline in pipelines {
-                    ids.push(pipeline["id"].as_u64().context("missing pipeline id")?);
-                }
-            }
         }
-        if requested {
-            return Ok(StopReport::Requested);
+        Ok(())
+    }
+
+    pub(in crate::ci::bridge) fn cancel_placement(
+        &self,
+        entry: &LedgerEntry,
+    ) -> Result<StopReport> {
+        let run = entry.execution.as_ref().context("missing execution")?;
+        if !run.gitlab_requested {
+            return Ok(StopReport::Terminal(vec![]));
         }
-        for id in &parents {
-            for bridge in self.pipeline_bridges(*id)? {
-                let child = &bridge["downstream_pipeline"];
+        let placement = &run.placement;
+        let reference = placement.reference(entry.attempt);
+        let identity = &placement.plan.request.identity;
+        let candidates = if entry.pipeline_id.is_none() {
+            self.verification_pipelines(&reference, &identity.head, &identity.base)?
+        } else {
+            Vec::new()
+        };
+        let parent = placement_parent(entry.pipeline_id, &candidates)?;
+        ensure!(
+            self.check_placement(placement, entry.attempt, parent)?,
+            "unowned placement parent"
+        );
+        let bridges = self.pipeline_bridges(parent)?;
+        ensure!(bridges.len() <= 1, "ambiguous placement downstream");
+        let parent_receipt = self.pipeline(parent)?;
+        ensure!(
+            parent_receipt["id"] == parent,
+            "wrong placement parent response"
+        );
+        let mut pipelines = vec![parent_receipt];
+        for bridge in bridges {
+            ensure!(
+                bridge["name"] == dispatcher(placement.scope().kind()),
+                "wrong placement dispatcher"
+            );
+            if !bridge["downstream_pipeline"].is_null() {
+                let child = self.pipeline_child(&bridge["downstream_pipeline"])?;
                 ensure!(
-                    child.is_null()
-                        || (child["project_id"] == self.config.gitlab_project_id
-                            && child["id"]
-                                .as_u64()
-                                .is_some_and(|id| children.contains(&id))),
-                    "missing downstream termination evidence"
+                    child["ref"] == reference
+                        && child["sha"] == placement.merge_commit
+                        && child["source"] == "parent_pipeline",
+                    "unowned placement child"
                 );
+                pipelines.push(child);
             }
         }
-        Ok(StopReport::Terminal(parents))
+        let mut requested = false;
+        for pipeline in pipelines {
+            let state = pipeline["status"]
+                .as_str()
+                .context("missing pipeline status")?;
+            if !pipeline_finished(state) || state == "manual" {
+                let id = pipeline["id"].as_u64().context("missing pipeline ID")?;
+                self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+                requested = true;
+            }
+        }
+        Ok(if requested {
+            StopReport::Requested
+        } else {
+            StopReport::BoundTerminal(parent)
+        })
     }
 
     /// Pipeline variables GitLab stored for `pipeline_id`.
@@ -772,9 +805,7 @@ fn cancel_ref_pipelines(
         let status = pipeline["status"]
             .as_str()
             .context("GitLab pipeline list entry has no status")?;
-        if !pipeline_finished(status)
-            || (reference.starts_with("quarantine/gh/plan-") && status == "manual")
-        {
+        if !pipeline_finished(status) {
             let id = pipeline["id"]
                 .as_u64()
                 .context("GitLab pipeline list entry has no numeric id")?;
@@ -1206,6 +1237,16 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
+fn placement_parent(recorded: Option<u64>, candidates: &[u64]) -> Result<u64> {
+    let id = match (recorded, candidates) {
+        (Some(id), _) => id,
+        (None, [id]) => *id,
+        (None, _) => bail!("unresolved placement parent receipt"),
+    };
+    ensure!(id > 0, "missing placement parent receipt");
+    Ok(id)
+}
+
 fn hosted_finished(run: &Execution, workflow: &Value) -> Result<bool> {
     check_placement_run(run, workflow)?;
     Ok(workflow["status"] == "completed")
@@ -1310,6 +1351,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn placement_cancellation_selects_only_the_recorded_or_unique_parent() {
+        assert_eq!(placement_parent(Some(11), &[11, 99]).unwrap(), 11);
+        assert_eq!(placement_parent(None, &[11]).unwrap(), 11);
+        assert!(placement_parent(None, &[]).is_err());
+        assert!(placement_parent(None, &[11, 99]).is_err());
+        assert!(placement_parent(Some(0), &[11]).is_err());
+    }
 
     #[test]
     fn hosted_cancellation_requires_the_recorded_run_identity() {

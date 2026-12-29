@@ -414,13 +414,8 @@ impl Ledger {
         })
     }
 
-    pub(super) fn execution_for_ref(&self, reference: &str) -> Result<Execution> {
-        self.with_locked_data(|data| {
-            data.placement_for_ref(reference)?
-                .execution
-                .clone()
-                .context("missing placement")
-        })
+    pub(super) fn entry_for_ref(&self, reference: &str) -> Result<LedgerEntry> {
+        self.with_locked_data(|data| Ok(data.placement_for_ref(reference)?.clone()))
     }
 
     pub(super) fn record_cancellation(
@@ -431,6 +426,15 @@ impl Ledger {
     ) -> Result<bool> {
         self.with_locked_data(|data| {
             let entry = data.placement_for_ref(reference)?;
+            let recovered =
+                matches!(report, StopReport::BoundTerminal(_)) && entry.pipeline_id.is_none();
+            if let StopReport::BoundTerminal(id) = report {
+                ensure!(
+                    *id > 0 && entry.pipeline_id.is_none_or(|bound| bound == *id),
+                    "wrong bound parent"
+                );
+                entry.pipeline_id = Some(*id);
+            }
             let run = entry.execution.as_mut().context("missing placement")?;
             let state = match report {
                 StopReport::Requested => Cancellation::Requested,
@@ -439,13 +443,12 @@ impl Ledger {
                         return Ok(true);
                     }
                     ensure!(
-                        entry
-                            .pipeline_id
-                            .map_or(ids.len() == 1, |id| ids.contains(&id)),
+                        entry.pipeline_id.is_some_and(|id| ids.contains(&id)),
                         "missing parent termination evidence"
                     );
                     Cancellation::Observed
                 }
+                StopReport::BoundTerminal(_) => Cancellation::Observed,
             };
             let stopped = state == Cancellation::Observed
                 && (!run.github_requested || github == Some(Cancellation::Observed));
@@ -458,7 +461,7 @@ impl Ledger {
             if settle {
                 entry.state = VerificationState::Cancelled;
             }
-            if changed || settle || run.github_cancellation != github {
+            if recovered || changed || settle || run.github_cancellation != github {
                 run.github_cancellation = github;
                 self.write(data)?;
             }

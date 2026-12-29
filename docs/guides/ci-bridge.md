@@ -42,7 +42,7 @@
 - GitLab verification runs only for open PRs from numeric GitHub user IDs in `trusted_authors` (positive IDs or `$VAR_NAME` GitLab vars read per tick).
 - Dispatch passes `inputs.expected_sha`. `CI authorization` checks `github.sha` before self-hosted jobs. Delegated cancellation uses the recorded run and its verified identity.
 - JSON `404` blocks new runs without sweeping refs; API or parse errors fail closed (default-branch sync runs separately).
-- Untrusted PRs skip GitLab push/dispatch and stay `pending` on `kithara/gitlab-verification` and `GitLab / pipeline`. Removing an ID cancels and sweeps its refs next tick.
+- Untrusted PRs skip GitLab push/dispatch and stay `pending` on `kithara/gitlab-verification` and `GitLab / pipeline`. Removing an ID requests cancellation. Confirmed placement termination releases its ref. Unknown receipts stay unresolved.
 - Native verification restores ledger verdicts when trust returns. Placements with recorded cancellation require explicit `ci bridge retry`, a new placement, or `restore-native`. New attempts require fresh proof.
 
 ### Lifecycle and recovery

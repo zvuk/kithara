@@ -77,6 +77,37 @@ fn execution() -> Execution {
     run
 }
 
+#[test]
+fn unknown_parent_requires_bound_termination_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = Ledger::new(directory.path()).unwrap();
+    let placement = placement();
+    let identity = &placement.plan.request.identity;
+    let entry = ledger.place(placement.clone()).unwrap();
+    let reference = placement.reference(entry.attempt);
+    ledger
+        .update_execution(&identity.head, &identity.base, entry.attempt, |run| {
+            run.gitlab_requested = true
+        })
+        .unwrap();
+    assert!(ledger.entry_for_ref("quarantine/gh/plan-unknown").is_err());
+    assert!(
+        ledger
+            .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
+            .is_err()
+    );
+    assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
+    assert!(
+        ledger
+            .record_cancellation(&reference, &StopReport::BoundTerminal(99), None)
+            .unwrap()
+    );
+    assert_eq!(
+        ledger.entry_for_ref(&reference).unwrap().pipeline_id,
+        Some(99)
+    );
+}
+
 fn attempt(run: &Execution) -> Attempt<'_> {
     let state = VerificationState::Testing;
     Attempt {
@@ -736,7 +767,7 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
         data["retired"][format!("{head}:{base}:3")]["state"],
         "cancelled"
     );
-    let retired = ledger.execution_for_ref(&reference).unwrap();
+    let retired = ledger.entry_for_ref(&reference).unwrap().execution.unwrap();
     assert_eq!(retired.github_cancellation, Some(Cancellation::Observed));
     assert_eq!(retired.cancellation, Some(Cancellation::Observed));
 }

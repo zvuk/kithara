@@ -193,6 +193,7 @@ pub(super) enum Cancellation {
 pub(super) enum StopReport {
     Requested,
     Terminal(Vec<u64>),
+    BoundTerminal(u64),
 }
 
 impl Execution {
