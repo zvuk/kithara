@@ -355,7 +355,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             return;
         };
         let shown = bounds.intersection(viewport);
-        let area = super::press_viewport(
+        let area = super::input_viewport(
             &tree.children[0],
             child.bounds(),
             shown.unwrap_or_default(),

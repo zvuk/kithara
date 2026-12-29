@@ -2,7 +2,7 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use kithara_platform::time::Duration;
 use masonry::{
-    accesskit::{Action as AccessAction, ActionData, Node as AccessNode, Role},
+    accesskit::{Node as AccessNode, Role},
     core::{
         AccessCtx, AccessEvent, AllowRawMut, BoxConstraints, ChildrenIds, ComposeCtx, CursorIcon,
         EventCtx, LayoutCtx, PaintCtx, PointerButton as MasonryPointerButton, PointerEvent,
@@ -16,6 +16,7 @@ use num_traits::cast::AsPrimitive;
 use tracing::{Span, trace_span};
 
 use super::{
+    Repaint,
     custom::{HostAction, describe_axes},
     leaf::{self, Leaf},
     mount::{NodeLayout, local_point},
@@ -29,11 +30,10 @@ use crate::{
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform, replay},
     hosts::solve::{self, Limits, Size},
     interact::{
-        CursorShape, Hit, Input, Key, Modifiers, Outcome, PointerInput, PointerOwnership,
-        PointerPhase,
+        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{
-            cursor_icon, pointer_button, pointer_position, portable_modifiers, portable_pointer_id,
-            portable_scroll, portable_text_input,
+            cursor_icon, pointer_button, pointer_info, pointer_position, portable_modifiers,
+            portable_pointer_id, portable_scroll, portable_text_input,
         },
     },
     layout::{FrameCorners, FrameSides},
@@ -42,11 +42,7 @@ use crate::{
         widgets::draw_rect,
     },
     module::HitRegion,
-    render::{
-        ArtFrame,
-        custom::{Axis, AxisValue},
-        document::Ctx,
-    },
+    render::{ArtFrame, document::Ctx},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -146,13 +142,6 @@ impl Node {
         }
     }
 
-    pub(crate) fn axes(&self) -> Option<[AxisValue; 2]> {
-        let NodeLayout::Leaf(Leaf::Custom { widget, .. }) = &self.layout else {
-            return None;
-        };
-        widget.axes()
-    }
-
     fn bubbles_press(&self) -> bool {
         self.engine.as_ref().is_some_and(|e| e.bubbles_press())
     }
@@ -228,6 +217,54 @@ impl Node {
             | NodeLayout::Stage(_)
             | NodeLayout::Stack => None,
         }
+    }
+
+    fn leaf_input(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        event: &PointerEvent,
+        input: Input<'_>,
+        hit: Hit,
+    ) -> bool {
+        let Some(leaf) = self.layout.leaf() else {
+            return false;
+        };
+        let retained = self.leaf_holds.is_some();
+        let outcome = leaf.input(input, hit);
+        if !matches!(leaf.repaint(), Repaint::None) {
+            ctx.request_anim_frame();
+            ctx.request_render();
+        }
+        if matches!(event, PointerEvent::Down(_)) && hit.over() && self.accepts_focus() {
+            ctx.request_focus();
+            if self.artwork().is_some() {
+                ctx.request_accessibility_update();
+            }
+        }
+        let captured = outcome.is_captured();
+        match outcome.ownership() {
+            PointerOwnership::Claim if matches!(event, PointerEvent::Down(_)) => {
+                ctx.capture_pointer();
+                if let Input::Pointer(press) = input {
+                    self.leaf_holds = Some(press);
+                }
+            }
+            PointerOwnership::Release => self.release_leaf(ctx),
+            PointerOwnership::Unchanged | PointerOwnership::Claim => {}
+        }
+        if let Some(action) = outcome.value() {
+            ctx.request_paint_only();
+            ctx.request_accessibility_update();
+            ctx.submit_action::<HostAction>(action);
+        }
+        let exclusive = captured || retained;
+        if matches!(event, PointerEvent::Up(_) | PointerEvent::Cancel(_)) {
+            self.release_leaf(ctx);
+        }
+        if exclusive {
+            ctx.set_handled();
+        }
+        exclusive
     }
 
     /// Update the face in place and report a visual change.
@@ -344,7 +381,34 @@ impl Node {
         self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx))
     }
 
+    /// A pose with no inverse leaves no point of this node's picture under
+    /// the pointer, so the leaf is handed none. A gesture it was holding ends
+    /// as cancelled, the one thing it can still be told truthfully.
+    fn refuse_pointer(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
+        tracing::warn!(
+            widget = ctx.widget_id().to_raw(),
+            "pointer input refused: the pose has no inverse"
+        );
+        if self.leaf_holds.is_none() {
+            return;
+        }
+        let cancel = PointerEvent::Cancel(*pointer_info(event));
+        let input = Input::Pointer(PointerInput::new(
+            portable_pointer_id(event),
+            None,
+            PointerPhase::Cancel,
+            None,
+            0,
+        ));
+        let size = ctx.size();
+        let area = own_box(size);
+        self.leaf_input(ctx, &cancel, input, Hit::new(None, area));
+    }
+
     fn route_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) {
+        if matches!(self.layout, NodeLayout::Leaf(Leaf::Custom { .. })) && !ctx.is_focus_target() {
+            return;
+        }
         if self.detent_text_input(ctx, input) || self.leaf_text_input(ctx, input) {
             return;
         }
@@ -604,37 +668,7 @@ impl Widget for Node {
         _props: &mut PropertiesMut<'_>,
         event: &AccessEvent,
     ) {
-        if self.axes().is_none() || ctx.is_disabled() {
-            return;
-        }
-        match (&event.action, &event.data) {
-            (AccessAction::CustomAction, Some(ActionData::CustomAction(id @ (0 | 1)))) => {
-                if let Some(Leaf::Custom { widget, .. }) = self.layout.leaf() {
-                    widget.focus_axis(if *id == 0 { Axis::First } else { Axis::Second });
-                    ctx.request_focus();
-                    ctx.request_render();
-                    ctx.request_anim_frame();
-                    ctx.request_accessibility_update();
-                    ctx.set_handled();
-                }
-            }
-            (AccessAction::Increment | AccessAction::Decrement, _) => {
-                let key = if event.action == AccessAction::Increment {
-                    Key::ArrowRight
-                } else {
-                    Key::ArrowLeft
-                };
-                self.leaf_text_input(
-                    ctx,
-                    Input::KeyPressed {
-                        key,
-                        modifiers: Modifiers::default(),
-                        text: None,
-                    },
-                );
-            }
-            _ => {}
-        }
+        self.axis_action(ctx, event);
     }
 
     fn on_anim_frame(

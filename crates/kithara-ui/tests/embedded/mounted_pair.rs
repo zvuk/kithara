@@ -8,6 +8,7 @@ use kithara_ui::{
         custom::{Axis, CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
     },
 };
+use masonry::accesskit::{Action, ActionData, ActionRequest, Role};
 
 use super::pair_host::{MODULE, Panel, frame, mount, point, send, switch, write};
 
@@ -83,6 +84,31 @@ fn skin_switch_restores_commit_and_cancels_only_the_live_preview(#[case] module:
         send(ui, rect, PointerPhase::Up, 70.0, 50.0);
         let trace = [write("preview", 0.5, 0.5), write("cancel", 1.0, 0.0)];
         assert_eq!(ui.app().events[2..], trace);
+    });
+}
+
+#[kithara::test]
+fn access_actions_select_and_step_the_second_axis() {
+    mount(&kinds(), MODULE, |ui| {
+        ui.set_access_tree(true).expect("enable access");
+        let (_, tree) = ui.render().expect("frame").split();
+        let tree = tree.expect("access tree");
+        let (target, slider) = tree
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::Slider && node.label() == Some("X"))
+            .expect("rectangle");
+        let select = Some(ActionData::CustomAction(1));
+        for (action, data) in [(Action::CustomAction, select), (Action::Increment, None)] {
+            assert!(slider.supports_action(action));
+            ui.access_action(ActionRequest {
+                action,
+                target,
+                data,
+            })
+            .expect("axis action");
+        }
+        assert_eq!(ui.app().events, [write("commit", 0.5, 0.75)]);
     });
 }
 

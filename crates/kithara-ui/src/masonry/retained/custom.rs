@@ -1,12 +1,13 @@
 use masonry::{
-    accesskit::{Action as AccessAction, CustomAction, Node as AccessNode},
-    core::ErasedAction,
+    accesskit::{Action as AccessAction, ActionData, CustomAction, Node as AccessNode},
+    core::{AccessEvent, ErasedAction, EventCtx},
 };
 
-use super::{CustomWidget, MasonryHost, MasonryNode, leaf::Leaf, mount::NodeLayout};
+use super::{CustomWidget, MasonryHost, MasonryNode, leaf::Leaf, mount::NodeLayout, node::Node};
 pub(crate) use crate::render::custom::{Repaint, widget::MappedCustom};
 use crate::{
     hosts::solve::{Length, Size},
+    interact::{Input, Key, Modifiers},
     render::{
         CustomSkin,
         custom::{Axis, AxisValue},
@@ -76,6 +77,46 @@ where
         let mut output = self.custom_leaf(widget, None, declared);
         output.watch_custom(path);
         output
+    }
+}
+
+impl Node {
+    pub(crate) fn axes(&self) -> Option<[AxisValue; 2]> {
+        let NodeLayout::Leaf(Leaf::Custom { widget, .. }) = &self.layout else {
+            return None;
+        };
+        widget.axes()
+    }
+
+    pub(super) fn axis_action(&mut self, ctx: &mut EventCtx<'_>, event: &AccessEvent) {
+        let Some(Leaf::Custom { widget, .. }) = self.layout.leaf() else {
+            return;
+        };
+        if ctx.is_disabled() || widget.axes().is_none() {
+            return;
+        }
+        let key = match (&event.action, &event.data) {
+            (AccessAction::CustomAction, Some(ActionData::CustomAction(id @ (0 | 1)))) => {
+                widget.focus_axis(if *id == 0 { Axis::First } else { Axis::Second });
+                ctx.request_focus();
+                ctx.request_render();
+                ctx.request_anim_frame();
+                ctx.request_accessibility_update();
+                ctx.set_handled();
+                return;
+            }
+            (AccessAction::Increment, _) => Key::ArrowRight,
+            (AccessAction::Decrement, _) => Key::ArrowLeft,
+            _ => return,
+        };
+        let input = Input::KeyPressed {
+            key,
+            modifiers: Modifiers::default(),
+            text: None,
+        };
+        if self.leaf_text_input(ctx, input) {
+            ctx.request_focus();
+        }
     }
 }
 

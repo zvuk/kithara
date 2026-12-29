@@ -20,7 +20,7 @@ use crate::{
         surface::SteppingSurface,
     },
     iced::immediate::{
-        self, Retired, WheelSurface, cancel_captures, draw_viewport, overflows, press_viewport,
+        self, Retired, WheelSurface, cancel_captures, draw_viewport, input_viewport, overflows,
     },
     interact::{Input as ControlInput, PointerPhase, iced as iced_interact},
     layout::Axis,
@@ -548,11 +548,15 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         let input = iced_interact::input_at(event, cursor);
         let press = matches!(input, Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
         let container = tree.state.downcast_ref::<State>().container;
-        if press && !Rectangle::new(layout.position(), container).intersects(viewport) {
+        let keys = matches!(
+            input,
+            Some(ControlInput::KeyPressed { .. } | ControlInput::KeyReleased { .. })
+        );
+        if (press || keys) && !Rectangle::new(layout.position(), container).intersects(viewport) {
             blur_skipped(tree, shell);
             return;
         }
-        let traversal = press_viewport(tree, layout.bounds(), *viewport, input);
+        let traversal = input_viewport(tree, layout.bounds(), *viewport, input);
         let children = self.shown_mut(tree, layout);
         let deliver =
             |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
@@ -560,7 +564,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
                     blur_skipped(tree, shell);
                     return;
                 }
-                let area = press_viewport(tree, layout.bounds(), traversal, input);
+                let area = input_viewport(tree, layout.bounds(), traversal, input);
                 child.as_widget_mut().update(
                     tree, event, layout, cursor, renderer, clipboard, shell, &area,
                 );

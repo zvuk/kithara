@@ -422,13 +422,14 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
                 state.focused = false;
             }
             Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
+                let clip = state.clip.take().unwrap_or(*viewport);
                 if !state.focused {
                     return;
                 }
                 let bounds = layout.bounds();
                 if state.holds.is_none()
                     && (!bounds.intersects(viewport)
-                        || !self.posed_bounds(snapped(bounds)).intersects(viewport))
+                        || !self.posed_bounds(snapped(bounds)).intersects(&clip))
                 {
                     state.focused = false;
                     return;
@@ -581,12 +582,15 @@ pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {
     overflow
 }
 
-pub(crate) fn press_viewport(
+pub(crate) fn input_viewport(
     tree: &Tree,
     bounds: Rectangle,
     viewport: Rectangle,
     input: Option<Input<'_>>,
 ) -> Rectangle {
+    if let Some(Input::KeyPressed { .. } | Input::KeyReleased { .. }) = input {
+        return draw_viewport(tree, bounds, &viewport).unwrap_or(viewport);
+    }
     if let Some(Input::Pointer(pointer)) = input
         && pointer.phase == PointerPhase::Down
         && pointer.at.is_some_and(|at| viewport.contains(at.into()))

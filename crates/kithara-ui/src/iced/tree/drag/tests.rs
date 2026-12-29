@@ -576,6 +576,10 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
     let x = if reversed { 50.0 } else { 70.0 };
     assert_eq!(rig.touch(1, Down, x), [write("preview")]);
     assert_eq!(rig.touch(1, Up, x), [write("commit")]);
+    let commits = rig.event(key(Named::ArrowRight));
+    assert_eq!(commits, [pair_write("commit", 0.75, 0.5)]);
+    let offset = if reversed { 100.0 } else { 0.0 };
+    assert_eq!(page(&rig.tree).expect("pager").offset, offset);
     if overlap {
         let preview = rig.touch(2, Down, 25.0);
         assert_eq!(preview, [pair_write("preview", 0.1875, 0.5)]);

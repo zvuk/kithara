@@ -1,4 +1,5 @@
 use masonry::{
+    accesskit::ActionRequest,
     core::{Handled, WidgetId, WindowEvent},
     dpi::PhysicalSize,
     kurbo::{Affine, Rect as MasonryRect, Size},
@@ -71,6 +72,21 @@ where
         self.sync_popovers();
         self.sync()?;
         Ok(handled)
+    }
+
+    pub(crate) fn handle_access_event(
+        &mut self,
+        request: ActionRequest,
+    ) -> Result<(), MasonryRootError> {
+        if let Some(target) = self.boxes.iter().find(|item| item.node == request.target)
+            && !target.shown().is_zero_area()
+            && !self.surface_shuts_out(Some(target.node), true)
+        {
+            self.root.handle_access_event(request);
+            self.sync_popovers();
+            self.sync()?;
+        }
+        Ok(())
     }
 
     /// Dispatches a window event and reflows positioned layers after resize.

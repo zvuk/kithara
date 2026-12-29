@@ -1,5 +1,5 @@
 use kithara_ui_input::PointerInput;
-use masonry::{core::WindowEvent, dpi::PhysicalSize};
+use masonry::{accesskit::ActionRequest, core::WindowEvent, dpi::PhysicalSize};
 
 use super::{
     super::pointer::Pointers,
@@ -92,6 +92,18 @@ where
             commands: Vec::new(),
             pointers: Pointers::default(),
         })
+    }
+
+    /// Routes an `AccessKit` request to a visible control in the current tree.
+    ///
+    /// # Errors
+    /// Returns a host error for an invalid widget action.
+    pub fn access_action(&mut self, request: ActionRequest) -> Result<(), RunError> {
+        if self.access_tree && !self.root.suspended() {
+            self.root.handle_access_event(request)?;
+            self.settle();
+        }
+        Ok(())
     }
 
     /// Tells the UI how big its rectangle is now, in physical pixels.
