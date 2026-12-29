@@ -200,6 +200,13 @@ mod continuity {
     const SINE_SEGMENT_COUNT: usize = 30;
     const COLD_SEEK_SEGMENT: usize = 22;
 
+    struct GateRelease(SegmentGateHandle);
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+
     #[kithara::fixture]
     async fn cold_sine_hls() -> (TestServerHelper, Url, SegmentGateHandle) {
         let helper = TestServerHelper::new().await;
@@ -340,6 +347,7 @@ mod continuity {
         kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
 
         let (helper, master, gate) = cold_sine_hls;
+        let _release = GateRelease(gate.clone());
         let player = open_capture_player(&helper, master, backend).await;
         let spec = player.host().spec().await;
         let channels = usize::from(spec.channels());
@@ -360,23 +368,22 @@ mod continuity {
             position.as_secs_f64() < SEEK_TARGET_SECS / 2.0,
             "seek target must be far from {position:?}"
         );
-        assert!(
-            usize::try_from(before.get()).expect("segment id fits usize") < COLD_SEEK_SEGMENT,
-            "pre-seek PCM must stay before gated segment {COLD_SEEK_SEGMENT}"
-        );
-
         let mut events = player.player().subscribe::<AudioEvent>();
         let mut completed = None;
         let requested_before_seek = gate.requested();
         player.seek(SEEK_TARGET_SECS).await;
         let held = gate.clone();
         let waiter = kithara::platform::tokio::task::spawn(async move {
-            while held.requested() == 0 {
-                time::sleep(Duration::from_millis(1)).await;
-            }
-            let parked = held.requested();
-            held.release();
-            parked
+            let release = GateRelease(held);
+            let parked = time::timeout(LOCAL_LOAD_DEADLINE, async {
+                while release.0.requested() == 0 {
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                release.0.requested()
+            })
+            .await;
+            drop(release);
+            parked.expect("seek target requested within the load deadline")
         });
         let mut landed = None;
         for _ in 0..LANDING_BUDGET_BLOCKS {

@@ -86,6 +86,16 @@ pub trait Protocol {
         true
     }
 
+    /// Moment at which a dispatched batch shifts its targets.
+    /// The result must not precede `dispatch`.
+    #[must_use]
+    fn projection_when(
+        dispatch: When<Self::Clock>,
+        _commands: &[Self::Command],
+    ) -> When<Self::Clock> {
+        dispatch
+    }
+
     /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
     fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
 

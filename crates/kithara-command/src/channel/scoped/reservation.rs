@@ -33,7 +33,7 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
         }
         self.root.cancel(reserved.seq);
         self.root.spend(
-            When::At(at),
+            R::projection_when(When::At(at), &reserved.batch.commands),
             reserved.seq,
             &reserved.batch.basis,
             Some(Arc::clone(participant.decision())),

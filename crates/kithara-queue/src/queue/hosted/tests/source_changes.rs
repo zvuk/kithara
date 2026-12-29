@@ -152,7 +152,10 @@ fn applied_frame(outcome: &Outcome<DeckProtocol>, parts: &[DeckPart]) -> Option<
         return None;
     };
     Some(match parts.first() {
-        Some(DeckPart::MaterialCut { .. }) => *at + cut_frames(),
+        Some(DeckPart::MaterialCut { entry, .. }) => {
+            assert_eq!(*at + cut_frames(), *entry);
+            *entry
+        }
         _ => *at,
     })
 }
@@ -385,14 +388,24 @@ impl Material {
 
     fn handover(&mut self) -> (SessionFrame, Vec<Receipt<DeckProtocol>>) {
         let seq = self.queue.pending_handover.expect("submitted entry").seq;
-        let receipts = self.run(4_096);
-        let receipt = receipts
-            .iter()
-            .find(|receipt| receipt.seq() == seq)
-            .expect("entry receipt");
-        let parts = &receipt.batch().commands;
-        let at = applied_frame(receipt.outcome(), parts).expect("the entry applies");
-        (at, receipts)
+        let mut receipts = Vec::new();
+        loop {
+            self.deck.ring.publish().expect("publish handover");
+            self.deck.inbox.drain();
+            let wait = self
+                .deck
+                .inbox
+                .scope(self.deck.scope)
+                .unwrap()
+                .frames_until_due(SessionFrame::new(0))
+                .expect("scheduled handover");
+            receipts.extend(self.run(i64::try_from(wait).expect("scheduled frame fits i64")));
+            if let Some(receipt) = receipts.iter().find(|receipt| receipt.seq() == seq) {
+                let at = applied_frame(receipt.outcome(), &receipt.batch().commands)
+                    .expect("the entry applies");
+                return (at, receipts);
+            }
+        }
     }
 
     fn enter(&mut self) -> SessionFrame {
@@ -411,7 +424,9 @@ impl Material {
             .unwrap()
             .batch()
             .commands;
-        assert!(matches!(parts.first(), Some(DeckPart::MaterialCut { from: cut }) if *cut == from));
+        assert!(
+            matches!(parts.first(), Some(DeckPart::MaterialCut { from: cut, .. }) if *cut == from)
+        );
         assert!(
             !parts
                 .iter()
@@ -444,12 +459,14 @@ impl Material {
         for &(id, name, millis) in steps {
             assert_eq!(self.queue.track_ids(), [id]);
             assert_eq!(self.queue.target.map(|target| target.to), Some(id));
+            let (source, _) = self.queue.tracks.load_spec(id).expect("activated source");
+            assert_eq!(source.uri(), Some(self.uri(name).as_str()));
             let opened = self.open();
             assert_eq!(opened.position, Position::from_millis(millis));
             self.attach();
             self.enter_cut();
             assert_eq!(self.queue.current, Some(id));
-            assert_eq!(self.url(), Some(self.uri(name)));
+            assert_eq!(self.queue.current_track().unwrap().snapshot().item, id);
             lanes.push(opened);
         }
     }
@@ -804,7 +821,9 @@ async fn a_full_backlog_refuses_and_teardown_drops_it(
 ) {
     let mut rig = Material::playing(&worker_owner.0, 4).await;
     rig.replace("b.wav").unwrap();
-    assert_eq!(rig.replace("c.wav"), None);
+    for _ in 0..consts::MATERIAL_BACKLOG {
+        assert_eq!(rig.replace("c.wav"), None);
+    }
     assert!(matches!(
         rig.apply(rig.replacement("d.wav")),
         Err(PlayError::Full("material"))
@@ -819,5 +838,23 @@ async fn a_full_backlog_refuses_and_teardown_drops_it(
     .unwrap();
     assert!(!rig.queue.material.is_waiting());
     assert!(rig.queue.target.is_none());
+    rig.close().await;
+}
+
+#[kithara::test(tokio)]
+#[case::same_slot(1)]
+#[case::free_slot(4)]
+async fn indexed_material_without_a_seek_uses_the_cut(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] slots: usize,
+) {
+    let mut rig = Material::playing(&worker_owner.0, slots).await;
+    let next = TrackId::allocate();
+    rig.replace_at(next, "b.wav").unwrap();
+    let opened = rig.open();
+    assert_eq!(opened.position, Position::ZERO);
+    rig.attach();
+    rig.enter_cut();
+    assert_eq!(rig.queue.current, Some(next));
     rig.close().await;
 }

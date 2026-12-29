@@ -84,9 +84,11 @@ impl<P: Protocol> Docket<P> {
     ) -> bool {
         self.preparation.copy_from(&self.ledger);
         for earlier in self.schedule.before(key).filter(|sent| {
-            sent.publication
-                .as_ref()
-                .is_none_or(|participant| participant.state() == PublicationState::Published)
+            P::projection_when(sent.when, &sent.batch.commands) <= key.0
+                && sent
+                    .publication
+                    .as_ref()
+                    .is_none_or(|participant| participant.state() == PublicationState::Published)
                 && !matches!(sent.when, When::At(at) if P::frames_since(at, start).is_none())
         }) {
             if self.preparation.is_current(&earlier.batch.basis) {

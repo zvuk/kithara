@@ -203,6 +203,7 @@ impl<P: Protocol> Sender<P> {
         }
         let seq = self.next;
         let basis = batch.basis.clone();
+        let projected = P::projection_when(when, &batch.commands);
         let decision = publication
             .as_ref()
             .map(|participant| Arc::clone(participant.decision()));
@@ -214,7 +215,7 @@ impl<P: Protocol> Sender<P> {
         }) {
             return Err(SendError::Full(sent.batch));
         }
-        self.book.spend(when, seq, &basis, decision);
+        self.book.spend(projected, seq, &basis, decision);
         self.next = seq.next();
         Ok(seq)
     }

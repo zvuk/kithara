@@ -1,5 +1,7 @@
 #[path = "admission.rs"]
 mod admission;
+#[path = "projection_tests.rs"]
+mod projection;
 
 use std::{
     mem,

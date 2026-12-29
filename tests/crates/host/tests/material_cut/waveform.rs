@@ -129,6 +129,10 @@ impl Law {
             }
             let end = fade + self.ramp;
             require(end < frames.len(), Fault::Short)?;
+            require(
+                frames[fade..end].iter().all(|&f| pure(f, marker)),
+                Fault::Residue,
+            )?;
             let top = level(frames[fade - 1], marker);
             let linear = frames[fade..end].iter().enumerate().all(|(k, &f)| {
                 let gain = top * (1.0 - number(k + 1) / number(self.ramp));
@@ -194,6 +198,13 @@ impl Law {
             let span = stop - cut.entry;
             assert!(span > EDGE, "incoming ramp {index} ends at its onset");
             let at = cut.entry + (span / 2).max(EDGE);
+            leak[at][0] += 0.006 * OLD[0];
+            assert_eq!(verdict(&leak, &ENTRIES), Some(Fault::Residue));
+            leak[at] = frames[at];
+        }
+
+        for cut in &cuts[1..] {
+            let at = cut.fade + self.ramp / 2;
             leak[at][0] += 0.006 * OLD[0];
             assert_eq!(verdict(&leak, &ENTRIES), Some(Fault::Residue));
             leak[at] = frames[at];

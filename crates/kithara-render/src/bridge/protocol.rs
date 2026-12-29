@@ -27,6 +27,13 @@ impl Protocol for DeckProtocol {
     type Refusal = DeckRefusal;
     type Target = Slot;
 
+    fn projection_when(dispatch: When<SessionFrame>, commands: &[DeckPart]) -> When<SessionFrame> {
+        match commands.first() {
+            Some(DeckPart::MaterialCut { entry, .. }) => When::At(*entry).max(dispatch),
+            _ => dispatch,
+        }
+    }
+
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
     }
@@ -160,6 +167,7 @@ pub enum DeckPart {
     /// Fades the outgoing slot to silence in 4 ms, then applies the rest of the batch.
     MaterialCut {
         from: Slot,
+        entry: SessionFrame,
     },
     Attach {
         slot: Slot,
@@ -371,9 +379,10 @@ impl fmt::Debug for DeckPart {
                 .field("envelope", envelope)
                 .field("dir", dir)
                 .finish(),
-            Self::MaterialCut { from } => formatter
+            Self::MaterialCut { from, entry } => formatter
                 .debug_struct("MaterialCut")
                 .field("from", from)
+                .field("entry", entry)
                 .finish(),
             Self::Chain { from, to } => formatter
                 .debug_struct("Chain")

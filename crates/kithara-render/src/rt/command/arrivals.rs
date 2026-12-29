@@ -168,15 +168,9 @@ impl Deck {
         read_pcm: ReadPcm,
         prefix: Option<super::super::track::CutPrefix>,
     ) -> bool {
-        let validation_at = if matches!(due.commands().first(), Some(DeckPart::MaterialCut { .. }))
-        {
-            due.at()
-                + kithara_signal::FrameCount::for_seconds(
-                    crate::bridge::protocol::MATERIAL_CUT_SECONDS,
-                    self.sample_rate,
-                )
-        } else {
-            due.at()
+        let validation_at = match due.commands().first() {
+            Some(DeckPart::MaterialCut { entry, .. }) => *entry,
+            _ => due.at(),
         };
         let musical_anchor = match self.validate_due(due.commands(), validation_at, clock) {
             Ok(anchor) => anchor,
@@ -185,8 +179,8 @@ impl Deck {
                 return false;
             }
         };
-        if let Some(DeckPart::MaterialCut { from }) = due.commands().first() {
-            let from = *from;
+        if let Some(DeckPart::MaterialCut { from, entry }) = due.commands().first() {
+            let (from, entry) = (*from, *entry);
             if self.armed[from.index()].is_some() {
                 due.refuse(DeckRefusal::Occupied { slot: from });
                 return false;
@@ -196,6 +190,10 @@ impl Deck {
                 crate::bridge::protocol::MATERIAL_CUT_SECONDS,
                 self.sample_rate,
             );
+            if entry != due.at() + frames {
+                due.refuse(DeckRefusal::AxisRestarted);
+                return false;
+            }
             let playing = self
                 .tracks
                 .at(from)
@@ -205,7 +203,7 @@ impl Deck {
                 if playing && let Some(track) = self.tracks.at_mut(from) {
                     track.material_cut();
                 }
-                let deadline = due.at() + frames;
+                let deadline = entry;
                 self.armed[from.index()] = Some(Armed {
                     seq: due.defer(),
                     action: EndAction::MaterialCut {
@@ -309,7 +307,7 @@ impl Deck {
                     };
                     *entry = Some(*segment);
                 }
-                DeckPart::MaterialCut { from } => {
+                DeckPart::MaterialCut { from, .. } => {
                     if self.held.get(from.index()).is_none() {
                         return Err(DeckRefusal::Empty { slot: *from });
                     }

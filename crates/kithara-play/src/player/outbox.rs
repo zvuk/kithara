@@ -215,7 +215,7 @@ impl<'a> Outbox<'a> {
         &mut self,
         pools: &kithara_bufpool::PoolRegion<S>,
         bands: &[crate::EqBandConfig],
-        rate: std::num::NonZeroU32,
+        rate: NonZeroU32,
     ) -> Result<Option<Seq>, PlayError>
     where
         S: kithara_bufpool::HasPool<f32>,
@@ -307,7 +307,10 @@ impl<'a> Outbox<'a> {
     /// Requires a timed group and an outgoing slot.
     pub fn material_cut(&mut self, from: Slot) -> Result<(), PlayError> {
         let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
-        self.deck(at, vec![DeckPart::MaterialCut { from }])?;
+        let When::At(entry) = at else {
+            return Err(PlayError::Untimed);
+        };
+        self.deck(at, vec![DeckPart::MaterialCut { from, entry }])?;
         Ok(())
     }
 
@@ -571,13 +574,20 @@ impl<'a> Outbox<'a> {
                     return Err(PlayError::Untimed);
                 };
                 let pass = self.pass().ok_or(PlayError::Untimed)?;
-                let rate = NonZeroU32::new(pass.deck.sample_rate).ok_or(PlayError::Untimed)?;
+                let rate =
+                    NonZeroU32::new(pass.output.sample_rate.output()).ok_or(PlayError::Untimed)?;
                 let ramp = FrameCount::for_seconds(
                     kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS,
                     rate,
                 );
                 let start = When::At(entry - ramp);
                 self.check_when(start)?;
+                if basis
+                    .iter()
+                    .any(|&(slot, expected)| self.deck.basis(slot, start) != expected)
+                {
+                    return Err(PlayError::NotReady);
+                }
                 Ok(start)
             })();
             match prepared {
@@ -617,7 +627,7 @@ impl<'a> Outbox<'a> {
 
 pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
     let (first, second) = match *part {
-        DeckPart::MaterialCut { from: slot }
+        DeckPart::MaterialCut { from: slot, .. }
         | DeckPart::Attach { slot, .. }
         | DeckPart::Detach { slot }
         | DeckPart::Start { slot, .. }

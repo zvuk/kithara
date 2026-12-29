@@ -182,7 +182,7 @@ where
         if old.is_some() && old == self.listed_material() {
             return self.queue_material(id, source, self.material_owner());
         }
-        self.start_material((id, MaterialEntry::Unbound), |queue| {
+        self.start_material((id, MaterialEntry::Held(Position::ZERO)), |queue| {
             queue.replace_entry(index, id, source, output, out)
         })
     }
@@ -290,7 +290,10 @@ where
             replaces,
             id,
         } = pending;
-        let start = (id, MaterialEntry::from_seek(entry));
+        let start = (
+            id,
+            MaterialEntry::from_seek(entry.or(replaces.map(|_| Position::ZERO))),
+        );
         let result = self.start_material(start, |queue| match replaces {
             None => queue.replace_current_source(id, source, output, out),
             Some(old) => queue.enter_queued_material((old, id), source, output, out),

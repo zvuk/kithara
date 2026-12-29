@@ -77,7 +77,10 @@ async fn material_cut_enters_once_after_a_linear_fade(
         at(BLOCK + OFFSET),
         &basis,
         vec![
-            DeckPart::MaterialCut { from: A },
+            DeckPart::MaterialCut {
+                from: A,
+                entry: frame_at(BLOCK + OFFSET + FADE),
+            },
             entry,
             DeckPart::Start {
                 slot: incoming,
@@ -139,7 +142,10 @@ async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half
         &mut ends,
         When::Next,
         vec![
-            DeckPart::MaterialCut { from: A },
+            DeckPart::MaterialCut {
+                from: A,
+                entry: frame_at(BLOCK + 176),
+            },
             DeckPart::Start {
                 slot: B,
                 fade: Fade::Declick,
@@ -168,7 +174,10 @@ async fn cancelled_material_cut_restores_the_original_audio(
         &mut ends,
         When::Next,
         vec![
-            DeckPart::MaterialCut { from: A },
+            DeckPart::MaterialCut {
+                from: A,
+                entry: frame_at(BLOCK + 176),
+            },
             DeckPart::Replace {
                 slot: A,
                 item_id: TrackId::allocate(),

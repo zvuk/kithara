@@ -34,10 +34,11 @@ use self::core::{
     DeckMixerConfig, DeckPart, DeckRefusal, DeckReply, Duration, EqConfig, Fade, FadeDir, GainDb,
     InstantSamples, LEVEL, Outcome, OutputContext, PacketRing, PcmPacket, ProcStore, RATE,
     Rejection, Returned, Seconds, SessionEpoch, SessionFrame, SilenceMask, TestEnds, TestMixer,
-    ToPrimitive, When, assert_applied_at, at, cast, chunk, constant_half, dc_start, eq_layout,
-    frame_at, mixer, mixer_with_config, mixer_with_shape, mixer_without_declick, outcome_of, pcm,
-    pcm_samples, pcm_start, pools, proc_info, receipts, render, render_frames, render_frames_in,
-    render_realtime, render_stereo, send, send_on, shape, start_dc,
+    ToPrimitive, When, assert_applied_at, assert_stopped_once, at, cast, chunk, constant_half,
+    dc_start, eq_layout, frame_at, mixer, mixer_with_config, mixer_with_shape,
+    mixer_without_declick, outcome_of, pcm, pcm_samples, pcm_start, pools, proc_info, receipts,
+    render, render_frames, render_frames_in, render_realtime, render_stereo, send, send_on, shape,
+    start_dc,
 };
 use super::{
     super::{context::read_render_context, track::PlayerTrack},

@@ -15,7 +15,7 @@ use kithara::{
     },
     play::{
         Bound, DeckControl, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker,
-        ResourcePrep, TempoBounds, TempoProposal, TempoTrajectory, Track, TrackReceipt,
+        Player, ResourcePrep, TempoBounds, TempoProposal, TempoTrajectory, Track, TrackReceipt,
         TrackStatus,
     },
     queue::{Queue, QueueCommand, QueueConfig, QueueControl, TrackSource, Transition},
