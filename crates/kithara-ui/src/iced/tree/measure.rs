@@ -1,7 +1,7 @@
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
-        Clipboard, Shell, Widget as IcedWidget,
+        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node as LayoutNode},
         mouse,
         mouse::Interaction,
@@ -18,6 +18,7 @@ use crate::{
         surface::SteppingSurface,
     },
     iced::immediate::WheelSurface,
+    interact::{Input as ControlInput, PointerId, PointerPhase, iced as iced_interact},
     layout::Axis,
     module::MeasureAxis,
     render::{
@@ -56,8 +57,7 @@ struct ChildLayout {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) surface: Option<(String, Box<SteppingSurface>)>,
-    retired: Vec<Published>,
-    cancelled: bool,
+    retired: Vec<(PointerId, Option<Published>)>,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -216,8 +216,7 @@ impl<'a> Flex<'a> {
         for (index, shown) in state.shown.iter_mut().enumerate() {
             let visible = room.is_none_or(|room| self.child_layouts[index].band.stands(room));
             if *shown && !visible {
-                state.cancelled |=
-                    crate::iced::immediate::cancel_captures(&mut trees[index], &mut state.retired);
+                crate::iced::immediate::cancel_captures(&mut trees[index], &mut state.retired);
                 trees[index] = Tree::new(&self.children[index]);
             }
             *shown = visible;
@@ -253,7 +252,8 @@ impl<'a> Flex<'a> {
         &'t mut self,
         tree: &'t mut Tree,
         layout: Layout<'t>,
-    ) -> impl Iterator<Item = (&'t mut Element<'a, Published>, &'t mut Tree, Layout<'t>)> {
+    ) -> impl DoubleEndedIterator<Item = (&'t mut Element<'a, Published>, &'t mut Tree, Layout<'t>)>
+    {
         let Tree {
             state, children, ..
         } = tree;
@@ -297,22 +297,18 @@ pub(super) fn opened(tree: &mut Tree) -> bool {
     changed
 }
 
-pub(super) fn retired(tree: &mut Tree, pending: &mut Vec<Published>) -> bool {
-    let mut cancelled = if tree.tag == Tag::of::<State>() {
-        let state = tree.state.downcast_mut::<State>();
-        pending.append(&mut state.retired);
-        std::mem::take(&mut state.cancelled)
+pub(super) fn retired(tree: &mut Tree, pending: &mut Vec<(PointerId, Option<Published>)>) {
+    if tree.tag == Tag::of::<State>() {
+        pending.append(&mut tree.state.downcast_mut::<State>().retired);
     } else if tree.tag == Tag::of::<Drawn>() {
-        let state = tree.state.downcast_mut::<Drawn>();
-        pending.append(&mut state.retired);
-        std::mem::take(&mut state.cancelled)
-    } else {
-        false
-    };
-    for child in &mut tree.children {
-        cancelled |= retired(child, pending);
+        pending.append(&mut tree.state.downcast_mut::<Drawn>().retired);
     }
-    cancelled
+    if crate::iced::immediate::viewport_window(tree).is_some_and(|window| window.empty()) {
+        crate::iced::immediate::cancel_captures(tree, pending);
+    }
+    for child in &mut tree.children {
+        retired(child, pending);
+    }
 }
 
 /// Returns the last layout record, or `None` if child counts differ. Unlaid
@@ -345,16 +341,22 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if layout.bounds().intersection(viewport).is_some() {
-            for (child, tree, layout) in self
-                .shown(tree, layout)
-                .filter(|(_, _, layout)| layout.bounds().intersects(viewport))
-            {
-                child
-                    .as_widget()
-                    .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        let Some(traversal) =
+            crate::iced::immediate::draw_viewport(tree, layout.bounds(), viewport)
+        else {
+            return;
+        };
+        renderer.with_layer(*viewport, |renderer| {
+            for (child, tree, layout) in self.shown(tree, layout) {
+                if let Some(viewport) =
+                    crate::iced::immediate::draw_viewport(tree, layout.bounds(), &traversal)
+                {
+                    child
+                        .as_widget()
+                        .draw(tree, renderer, theme, style, layout, cursor, &viewport);
+                }
             }
-        }
+        });
     }
 
     fn layout(
@@ -524,10 +526,24 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        for (child, tree, layout) in self.shown_mut(tree, layout) {
-            child.as_widget_mut().update(
-                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-            );
+        let press = matches!(iced_interact::input(event), Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
+        let mut deliver =
+            |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
+                child.as_widget_mut().update(
+                    tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+                );
+                shell.is_event_captured()
+            };
+        if press {
+            for child in self.shown_mut(tree, layout).rev() {
+                if deliver(child) {
+                    break;
+                }
+            }
+        } else {
+            for child in self.shown_mut(tree, layout) {
+                deliver(child);
+            }
         }
         if !shell.is_event_captured()
             && let Some(wheel) = &self.wheel
@@ -639,8 +655,7 @@ pub(super) struct Measured<'a> {
 #[derive(Default)]
 struct Drawn {
     drawn: usize,
-    retired: Vec<Published>,
-    cancelled: bool,
+    retired: Vec<(PointerId, Option<Published>)>,
 }
 
 impl<'a> Measured<'a> {
@@ -719,7 +734,7 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
         let previous = self.drawn(tree);
         if previous != drawn {
             let state = tree.state.downcast_mut::<Drawn>();
-            state.cancelled |= crate::iced::immediate::cancel_captures(
+            crate::iced::immediate::cancel_captures(
                 &mut tree.children[previous],
                 &mut state.retired,
             );
@@ -759,6 +774,28 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
                     renderer,
                 )
             })
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let drawn = self.drawn(tree);
+        let Some(bounds) = layout.children().nth(drawn) else {
+            return;
+        };
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.branches[drawn].as_widget_mut().operate(
+                &mut tree.children[drawn],
+                bounds,
+                renderer,
+                operation,
+            );
+        });
     }
 
     fn overlay<'b>(

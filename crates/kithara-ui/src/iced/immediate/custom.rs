@@ -20,7 +20,9 @@ use iced::{
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
     iced::controls::{PaintState, Probe, paint_region, snapped},
-    interact::{Hit, Input, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact},
+    interact::{
+        Hit, Input, PointerId, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact,
+    },
     render::{
         Published, Skin,
         custom::{CustomKinds, CustomWidget, Repaint, Size2, SizeLimits, TextMeasurer},
@@ -91,7 +93,8 @@ impl Focusable for CustomState {
 struct CustomState {
     path: String,
     holds: Option<PointerInput>,
-    key_ownership: PointerOwnership,
+    key_release: Option<PointerId>,
+    overflows: bool,
     focused: bool,
     drawn: Option<IcedInstant>,
     paint: PaintState<()>,
@@ -113,7 +116,8 @@ impl CustomState {
         Self {
             path: path.to_owned(),
             holds: None,
-            key_ownership: PointerOwnership::Unchanged,
+            key_release: None,
+            overflows: false,
             focused: false,
             kind: kind.to_owned(),
             widget: RefCell::new(None),
@@ -235,6 +239,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
         let resources = self.skin.text_resources.as_ref();
         let state = self.state_for(tree);
+        state.overflows = !self.transform.is_identity();
         let asked = SizeLimits::new(
             Size2::new(limits.min().width, limits.min().height),
             Size2::new(limits.max().width, limits.max().height),
@@ -290,9 +295,8 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             height: bottom - top,
         };
         let state = self.state_for(tree);
-        operation.custom(None, posed, &mut state.holds);
-        if state.key_ownership == PointerOwnership::Release {
-            operation.custom(None, layout.bounds(), &mut state.key_ownership);
+        if state.key_release.is_some() {
+            operation.custom(None, posed, &mut state.key_release);
         }
         let Some(axes) = state
             .widget
@@ -300,10 +304,12 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             .as_ref()
             .and_then(|widget| widget.axes())
         else {
+            operation.custom(None, posed, &mut state.holds);
             return;
         };
         let focused = state.focused;
         let mut selected = None;
+        let mut focused_id = None;
         for mut axis in axes {
             let id = Id::from(format!("{}/{:?}", self.path, axis.axis));
             state.focused = focused && axis.focused;
@@ -312,6 +318,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             operation.custom(Some(&id), posed, &mut axis);
             if axis.focused {
                 selected = Some(axis.axis);
+                focused_id = Some(id);
             }
         }
         state.focused = selected.is_some();
@@ -320,6 +327,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         {
             widget.focus_axis(axis);
         }
+        operation.custom(focused_id.as_ref(), posed, &mut state.holds);
     }
 
     fn size(&self) -> IcedSize<Length> {
@@ -362,6 +370,11 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         let hit = self.hit(layout, input, cursor);
         match input {
             Input::Pointer(pointer) if pointer.phase == PointerPhase::Down => {
+                if shell.is_event_captured()
+                    || state.holds.is_some_and(|press| !press.owns(pointer))
+                {
+                    return;
+                }
                 let admitted = pointer
                     .at
                     .is_some_and(|point| viewport.contains(point.into()))
@@ -380,8 +393,10 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             _ => {}
         }
         let outcome = widget.input(input, hit);
-        if matches!(input, Input::KeyPressed { .. }) {
-            state.key_ownership = outcome.ownership();
+        if matches!(input, Input::KeyPressed { .. })
+            && outcome.ownership() == PointerOwnership::Release
+        {
+            state.key_release = state.holds.map(|press| press.id);
         }
         match outcome.ownership() {
             PointerOwnership::Claim => {
@@ -440,29 +455,47 @@ pub(crate) fn restore_captures(tree: &mut Tree, captured: &mut Vec<Tree>) {
     }
 }
 
-pub(crate) fn cancel_captures(tree: &mut Tree, pending: &mut Vec<Published>) -> bool {
-    let mut released = false;
+pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Option<Published>)>) {
     if tree.tag == Tag::of::<CustomState>() {
         let state = tree.state.downcast_mut::<CustomState>();
-        if state.holds.take().is_some() {
-            released = true;
+        if let Some(press) = state.holds.take() {
             state.focused = false;
-            if let Some(widget) = state.widget.get_mut().as_mut()
-                && let Some(action) = widget
+            let action = state.widget.get_mut().as_mut().and_then(|widget| {
+                widget
                     .input(
                         Input::Pointer(PointerInput::cancel_every()),
                         Hit::new(None, Rectangle::default().into()),
                     )
                     .value()
-            {
-                pending.push(action);
-            }
+            });
+            retired.push((press.id, action));
         }
     }
     for child in &mut tree.children {
-        released |= cancel_captures(child, pending);
+        cancel_captures(child, retired);
     }
-    released
+}
+
+fn overflows(tree: &Tree) -> bool {
+    if super::viewport_window(tree).is_some() {
+        return false;
+    }
+    (tree.tag == Tag::of::<CustomState>() && tree.state.downcast_ref::<CustomState>().overflows)
+        || tree.children.iter().any(overflows)
+}
+
+pub(crate) fn draw_viewport(
+    tree: &Tree,
+    bounds: Rectangle,
+    viewport: &Rectangle,
+) -> Option<Rectangle> {
+    if viewport.width <= 0.0 || viewport.height <= 0.0 {
+        None
+    } else if bounds.intersects(viewport) {
+        Some(*viewport)
+    } else {
+        overflows(tree).then(|| viewport.union(&bounds))
+    }
 }
 
 #[derive(Default)]
@@ -967,6 +1000,10 @@ mod tests {
         impl Operation for FocusBounds {
             fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
                 self.0.push(bounds);
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
             }
         }
         let kinds = CustomKinds::default().with(

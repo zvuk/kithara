@@ -101,14 +101,18 @@ where
         let Some(index) = self.aligned.iter().position(|item| item.target.node == id) else {
             return Ok(false);
         };
-        if self.root.pointer_capture_target().is_some_and(|owner| {
-            self.root
-                .get_widget(id)
-                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
-        }) {
+        if self.captured_in(id) {
             return Ok(true);
         }
         self.scroll_input(index, input, None)
+    }
+
+    pub(super) fn captured_in(&self, id: WidgetId) -> bool {
+        self.root.pointer_capture_target().is_some_and(|owner| {
+            self.root
+                .get_widget(id)
+                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+        })
     }
 
     pub(crate) fn scroll_pointer(
@@ -193,6 +197,9 @@ where
             && let Some(at) = pointer.at
             && let Some(index) = self.scroll_at(at)
         {
+            if self.captured_in(self.aligned[index.0].target.node) {
+                return Ok(true);
+            }
             self.focus_viewport(at, self.aligned[index.0].target.node);
             index
         } else {

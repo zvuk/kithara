@@ -49,13 +49,24 @@ where
             .is_some_and(|widget| !widget.ctx().is_stashed())
     }
 
+    pub(in crate::masonry) fn arrest_scroll_coasts(&self) {
+        for item in &self.aligned {
+            if self.scroll_active(item) && self.captured_in(item.target.node) {
+                item.view.borrow_mut().arrest_coast();
+            }
+        }
+    }
+
     pub(crate) fn scroll_frame(
         &mut self,
         elapsed: Duration,
         inclusive: bool,
     ) -> Result<(), MasonryRootError> {
         for index in 0..self.aligned.len() {
-            if !self.scroll_active(&self.aligned[index]) {
+            let item = &self.aligned[index];
+            if !self.scroll_active(item)
+                || (item.view.borrow().coasting() && self.captured_in(item.target.node))
+            {
                 continue;
             }
             let event = self.aligned[index]
@@ -96,8 +107,11 @@ where
     }
 
     pub(in crate::masonry) fn scrolling(&self) -> bool {
-        self.aligned
-            .iter()
-            .any(|item| item.view.borrow().needs_tick() && self.scroll_active(item))
+        self.aligned.iter().any(|item| {
+            let window = item.view.borrow();
+            window.needs_tick()
+                && self.scroll_active(item)
+                && !(window.coasting() && self.captured_in(item.target.node))
+        })
     }
 }

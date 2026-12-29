@@ -24,9 +24,7 @@ use crate::{
         window::DragGhost,
     },
     iced::{immediate::Admission, layer::draw_host_layer, table::carried},
-    interact::{
-        Input, LeadPointer, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact,
-    },
+    interact::{Input, LeadPointer, PointerId, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
@@ -83,7 +81,22 @@ impl Root {
         let before = (pointer.phase == PointerPhase::Down).then_some(Event::Keyboard(
             keyboard::Event::ModifiersChanged(self.modifiers),
         ));
-        (independent || self.lead.routes(pointer)).then_some((at, before))
+        let allowed = if independent && pointer.phase == PointerPhase::Down {
+            true
+        } else {
+            self.lead.routes(pointer) || independent
+        };
+        allowed.then_some((at, before))
+    }
+
+    fn retire(&mut self, retired: Vec<(PointerId, Option<Published>)>) {
+        for (id, action) in retired {
+            self.lead.admits(PointerInput {
+                id,
+                ..PointerInput::cancel_every()
+            });
+            self.pending.extend(action);
+        }
     }
 
     fn flush(&mut self, shell: &mut Shell<'_, Published>) {
@@ -106,11 +119,9 @@ impl Root {
         if local.is_event_captured()
             && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
         {
-            let mut release = Release(false);
+            let mut release = Release(Vec::new());
             operate(&mut release);
-            if release.0 {
-                self.lead.admits(PointerInput::cancel_every());
-            }
+            self.retire(release.0.into_iter().map(|id| (id, None)).collect());
         }
         let mut followed = false;
         for event in published {
@@ -227,12 +238,14 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
     }
 }
 
-struct Release(bool);
+struct Release(Vec<PointerId>);
 
 impl Operation for Release {
     fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
-        if let Some(ownership) = state.downcast_mut::<PointerOwnership>() {
-            self.0 |= std::mem::take(ownership) == PointerOwnership::Release;
+        if let Some(released) = state.downcast_mut::<Option<PointerId>>()
+            && let Some(id) = released.take()
+        {
+            self.0.push(id);
         }
     }
 
@@ -290,11 +303,11 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         tree.diff_children(std::slice::from_ref(&self.child));
         crate::iced::immediate::restore_captures(&mut tree.children[0], &mut captured);
         let root = tree.state.downcast_mut::<Root>();
-        for mut retired in captured {
-            if crate::iced::immediate::cancel_captures(&mut retired, &mut root.pending) {
-                root.lead.admits(PointerInput::cancel_every());
-            }
+        let mut retired = Vec::new();
+        for mut captured in captured {
+            crate::iced::immediate::cancel_captures(&mut captured, &mut retired);
         }
+        root.retire(retired);
     }
 
     fn draw(
@@ -345,9 +358,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .as_widget_mut()
             .layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
-        if super::measure::retired(&mut children[0], &mut root.pending) {
-            root.lead.admits(PointerInput::cancel_every());
-        }
+        let mut retired = Vec::new();
+        super::measure::retired(&mut children[0], &mut retired);
+        root.retire(retired);
         if super::measure::opened(&mut children[0]) {
             root.session = DragSession::default();
             root.lead.admits(PointerInput::cancel_every());
@@ -463,13 +476,14 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } = tree;
         let root = state.downcast_mut::<Root>();
         root.flush(shell);
-        let independent = if let Event::Touch(_) = event
+        let (independent, preserve_focus) = if let Event::Touch(_) = event
             && let Some(Input::Pointer(pointer)) = iced_interact::input(event)
         {
             let mut admission = Admission {
                 shell,
                 pointer,
                 claimed: false,
+                preserve_focus: None,
             };
             self.child
                 .as_widget_mut()
@@ -477,9 +491,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             if admission.shell.is_event_captured() {
                 return;
             }
-            admission.claimed
+            (admission.claimed, admission.preserve_focus)
         } else {
-            false
+            (false, None)
         };
         let Some((cursor, before)) = root.dispatch(event, cursor, independent) else {
             shell.capture_event();
@@ -487,6 +501,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         };
         if let Some(Input::Pointer(pointer)) = iced_interact::input(event)
             && pointer.presses_primary()
+            && preserve_focus.is_none()
         {
             self.child.as_widget_mut().operate(
                 &mut children[0],
@@ -519,6 +534,12 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
+        if let Some(id) = preserve_focus {
+            let (child, tree) = &mut *child.borrow_mut();
+            child
+                .as_widget_mut()
+                .operate(tree, layout, renderer, &mut focusable::focus::<()>(id));
+        }
     }
 
     delegate::delegate! {

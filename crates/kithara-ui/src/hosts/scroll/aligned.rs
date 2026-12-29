@@ -373,6 +373,24 @@ impl Alignment {
 }
 
 impl Window {
+    pub(crate) fn coasting(&self) -> bool {
+        self.snap
+            .as_ref()
+            .is_some_and(|snap| matches!(snap.motion, Motion::Coast { .. }))
+    }
+
+    pub(crate) fn arrest_coast(&mut self) {
+        if let Some(snap) = &mut self.snap
+            && matches!(snap.motion, Motion::Coast { .. })
+        {
+            snap.motion = Motion::Coast {
+                from: self.offset,
+                target: snap.accepted,
+                elapsed: Duration::ZERO,
+            };
+        }
+    }
+
     pub(crate) fn advance(&mut self, elapsed: Duration, inclusive: bool) -> Option<Published> {
         self.snap
             .as_mut()?

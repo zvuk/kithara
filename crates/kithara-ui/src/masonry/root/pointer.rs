@@ -169,8 +169,11 @@ where
             }
         }
         let result = self.dispatch_pointer(event);
-        if pressed && self.contact.is_none() {
-            self.contact = self.capture(info);
+        if pressed {
+            if self.contact.is_none() {
+                self.contact = self.capture(info);
+            }
+            self.arrest_scroll_coasts();
         }
         result
     }
