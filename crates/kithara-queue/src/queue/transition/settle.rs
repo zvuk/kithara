@@ -12,7 +12,7 @@ use super::super::{
     Queue,
     command::play_error,
     slots::Role,
-    types::{Continuation, SeekPosition, Target, TargetBound},
+    types::{Continuation, MaterialEntry, SeekPosition, Target, TargetBound},
 };
 use crate::{AdvanceReason, CrossfadeLength::Seconds, QueueEvent, TrackStatus};
 
@@ -41,6 +41,7 @@ where
     ) -> Result<(), PlayError> {
         self.transition_applied(seq, index, at)?;
         if let Some(target) = self.target.filter(|target| !target.auto)
+            && self.current != Some(target.to)
             && self.incoming_index(target.to).is_none()
             && let Some(requested) = self
                 .active
@@ -98,7 +99,9 @@ where
                 settings: target.settings,
             });
         }
-        self.target = None;
+        self.target = self
+            .target
+            .filter(|target| target.material.and_then(MaterialEntry::held).is_some());
         if !source_changed {
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
             self.announce(QueueEvent::CurrentTrackAdvance {
@@ -418,7 +421,7 @@ where
         }
         self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
         self.enter_target(index, self.earliest()?, target.reason)?;
-        if target.playing {
+        if target.playing && self.target.is_none() {
             let at = match target.bound {
                 Some(TargetBound::At(frame)) => When::At(frame),
                 _ => When::Next,

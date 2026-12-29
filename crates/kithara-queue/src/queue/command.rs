@@ -118,14 +118,6 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         self.validate_command(&command)?;
-        if let QueueCommand::Remove(id) = &command {
-            let dependent = self.depends_on_material(*id);
-            let result = self.dispatch_command(command, output, out);
-            if result.is_ok() && dependent {
-                self.material.clear();
-            }
-            return result;
-        }
         if matches!(
             command,
             QueueCommand::Select { .. }
@@ -609,8 +601,11 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if self.target.is_some_and(|target| target.seated()) {
-            return self.play_seated_at(at);
+        if self.target.is_some_and(|target| {
+            target.seated() || target.material.is_some() && self.current == Some(target.to)
+        }) {
+            self.play_seated_at(at)?;
+            return self.enter_armed(out).map_err(Into::into);
         }
         let requested = self
             .target

@@ -186,7 +186,6 @@ mod continuity {
     };
     use kithara_test_fixtures::signal::rms;
     use kithara_test_utils::pcm_oracle::{ContinuityOracle, OracleProfile};
-    use url::Url;
 
     use super::{
         AssetStore, AudioEvent, DecoderBackend, DelayRule, Duration, HlsFixtureBuilder, HostConfig,
@@ -231,8 +230,7 @@ mod continuity {
         let block = player.render(CONTINUITY_BLOCK_FRAMES).await;
         assert_eq!(
             block.len(),
-            CONTINUITY_BLOCK_FRAMES * usize::from(spec.channels()),
-            "render must return every frame of the block"
+            CONTINUITY_BLOCK_FRAMES * usize::from(spec.channels())
         );
         pcm.extend_from_slice(&block);
     }
@@ -306,10 +304,7 @@ mod continuity {
                 .build(),
         )
         .await;
-        player
-            .set_volume(0.9)
-            .await
-            .expect("the player takes the volume");
+        player.set_volume(0.9).await.expect("volume");
         let id = player.load_config(config).await;
         player
             .render_until_current(
@@ -356,10 +351,7 @@ mod continuity {
         }
         assert_active_context(&pcm[pcm.len() - context..], spec, "before seek");
         let (before, _, position) = consumed_mark(&player).expect("consumed PCM before seek");
-        assert!(
-            position.as_secs_f64() < SEEK_TARGET_SECS / 2.0,
-            "seek target must be far from {position:?}"
-        );
+        assert!(position.as_secs_f64() < SEEK_TARGET_SECS / 2.0);
         let mut events = player.player().subscribe::<AudioEvent>();
         let mut completed = None;
         let requested_before_seek = gate.requested();
@@ -387,10 +379,7 @@ mod continuity {
             }
         }
         let parked = waiter.await.expect("withheld seek-target waiter");
-        assert!(
-            parked > 0 && parked >= requested_before_seek,
-            "gate requests {requested_before_seek} -> {parked}"
-        );
+        assert!(parked > 0 && parked >= requested_before_seek);
         let completed = completed.expect("SeekComplete inside the capture");
         let (segment, played, position) =
             landed.expect("consumed post-seek PCM inside the capture");
@@ -408,22 +397,17 @@ mod continuity {
         }
         drain_seek_completion(&mut events, &mut None);
         let (after, advanced, _) = consumed_mark(&player).expect("consumed PCM after seek");
-        assert_eq!(after, segment, "the sought segment keeps playing");
-        assert!(advanced > played, "post-seek PCM must advance");
-        assert!(
-            player.position() > SEEK_TARGET_SECS,
-            "queue position {} must pass the seek target",
-            player.position()
-        );
+        assert_eq!(after, segment);
+        assert!(advanced > played);
+        assert!(player.position() > SEEK_TARGET_SECS);
         assert_active_context(&pcm[pcm.len() - context..], spec, "after seek");
 
         let rendered = player.host().position() - start;
         assert_eq!(
             u64::try_from(pcm.len() / channels).expect("frames fit u64"),
-            rendered,
-            "capture must hold every rendered frame"
+            rendered
         );
-        assert_eq!(player.host().spec().await, spec, "output format changed");
+        assert_eq!(player.host().spec().await, spec);
         drop(events);
         player.close().await;
         ContinuityOracle::check(

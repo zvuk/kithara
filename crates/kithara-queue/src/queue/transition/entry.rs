@@ -9,11 +9,11 @@ use super::{
     super::{
         Queue,
         slots::{LoadState, Role},
-        types::{Target, TargetBound},
+        types::{MaterialEntry, Target, TargetBound},
     },
     request::{TransitionRequest, idle_preload},
 };
-use crate::{QueueError, TrackStatus};
+use crate::{AdvanceReason, QueueError, TrackStatus};
 
 impl<S, F> Queue<S, F>
 where
@@ -211,7 +211,10 @@ where
         }
         let replace_pending_manual =
             matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));
-        if self.target.is_some_and(|target| target.auto) || replace_pending_manual {
+        if self.target.is_some_and(|target| target.auto)
+            || replace_pending_manual
+            || reason == AdvanceReason::RemovedCurrent && withdrawn
+        {
             self.withdraw_transition(out)?;
         }
         let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
@@ -228,6 +231,9 @@ where
         target.settings = settings;
         target.transition = transition;
         target.reason = reason;
+        if reason == AdvanceReason::RemovedCurrent {
+            target.material.get_or_insert(MaterialEntry::Origin);
+        }
         let load = self
             .incoming_index(id)
             .and_then(|index| self.active.get(index))

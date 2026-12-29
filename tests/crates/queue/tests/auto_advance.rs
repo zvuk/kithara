@@ -109,11 +109,8 @@ fn peak_abs(pcm: &[f32], frame_offset: usize, frames: usize) -> Option<f32> {
     let channels = usize::from(CHANNELS);
     let start = frame_offset.checked_mul(channels)?;
     let end = start.checked_add(frames.checked_mul(channels)?)?;
-    if end > pcm.len() {
-        return None;
-    }
     Some(
-        pcm[start..end]
+        pcm.get(start..end)?
             .iter()
             .copied()
             .map(f32::abs)
@@ -326,10 +323,7 @@ async fn repeat_one_natural_advance_keeps_current_track() {
                 } if repeated == id => {
                     repeats += 1;
                     assert_eq!(queue.current().map(|entry| entry.id), Some(id));
-                    assert!(
-                        max_position > TRACK_SECONDS * 0.8,
-                        "NaturalEof follows a render that reached the track end: {max_position:.3}"
-                    );
+                    assert!(max_position > TRACK_SECONDS * 0.8);
                     wrap_samples.get_or_insert(pcm.len());
                     awaiting_reset = true;
                     max_position = 0.0;
@@ -346,10 +340,7 @@ async fn repeat_one_natural_advance_keeps_current_track() {
         }
     }
     assert!(repeats > 0, "natural EOF must restart the selected track");
-    assert!(
-        saw_reset,
-        "NaturalEof resets the source position after the wrap render"
-    );
+    assert!(saw_reset);
     assert_eq!(queue.current().map(|entry| entry.id), Some(id));
     assert!(
         queue.is_playing(),
@@ -360,18 +351,12 @@ async fn repeat_one_natural_advance_keeps_current_track() {
         receiver.try_recv().map(|envelope| envelope.event),
     );
     let onset = first_onset_frame(&pcm, 0.005).expect("the repeated track is audible");
-    assert!(
-        start_marker_after(&pcm, onset),
-        "the first play carries the marked track start"
-    );
+    assert!(start_marker_after(&pcm, onset));
     let wrap_at = wrap_samples.expect("NaturalEof records the wrap capture");
     let wrap_onset = first_onset_frame(&pcm[wrap_at..], 0.005)
         .map(|offset| wrap_at / usize::from(CHANNELS) + offset)
         .expect("the wrap restart is audible");
-    assert!(
-        start_marker_after(&pcm, wrap_onset),
-        "the wrap restarts the marked track start rather than stale PCM"
-    );
+    assert!(start_marker_after(&pcm, wrap_onset));
     ContinuityOracle::check(OracleProfile::StrictUnit, &pcm, CHANNELS, SAMPLE_RATE)
         .assert_clean("loop_wrap");
     drop(queue);

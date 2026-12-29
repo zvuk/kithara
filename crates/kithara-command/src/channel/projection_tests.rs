@@ -49,30 +49,33 @@ fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool)
     let other = if intervene {
         let seq = sender.send(When::At(7), make(7)).unwrap();
         assert_eq!(sender.basis(Slot(0), When::At(10)), Some(seq));
-        let (proposal, mut votes) = Publication::new(std::num::NonZeroUsize::MIN);
-        sender
-            .propose(
-                12,
-                Batch {
-                    basis: vec![(Slot(0), Some(seq))],
-                    commands: vec![12],
-                },
-                votes.pop().unwrap(),
-            )
-            .unwrap();
-        inbox.drain();
-        inbox.prepare_timed(if parked { 5 } else { 0 }, |_| Ok(()));
-        assert_eq!(proposal.state(), PublicationState::Ready);
+        Some(seq)
+    } else {
+        None
+    };
+    let (proposal, mut votes) = Publication::new(std::num::NonZeroUsize::MIN);
+    sender
+        .propose(
+            12,
+            Batch {
+                basis: vec![(Slot(0), Some(other.unwrap_or(held)))],
+                commands: vec![12],
+            },
+            votes.pop().unwrap(),
+        )
+        .unwrap();
+    inbox.drain();
+    inbox.prepare_timed(if parked { 5 } else { 0 }, |_| Ok(()));
+    assert_eq!(proposal.state(), PublicationState::Ready);
+    if intervene {
         if !parked {
             assert_eq!(inbox.next_due(5, 1).unwrap().defer(), held);
         }
         inbox.next_due(7, 1).unwrap().apply(());
         assert!(inbox.resume(held, 10, 10).is_none());
-        Some(seq)
     } else {
         inbox.resume(held, 10, 10).unwrap().apply(());
-        None
-    };
+    }
     let replies: Vec<_> = sender
         .receipts()
         .map(|reply| {

@@ -156,8 +156,10 @@ pub(crate) fn pending_selection(
     (queue, first, second, rig, dir)
 }
 
-const FIXTURE_FRAMES: u64 = 1_024;
-const FIXTURE_QUANTUM: u64 = 256;
+mod consts {
+    pub(super) const FRAMES: u64 = 1_024;
+    pub(super) const QUANTUM: u64 = 256;
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FixtureSource {
@@ -173,14 +175,14 @@ pub(crate) fn fixture_chunk() -> AudioChunkInfo {
     let unit = std::num::NonZeroU128::MIN;
     AudioChunkInfo {
         spec: AudioSpec::stereo(rate),
-        end_timestamp: at(FIXTURE_QUANTUM),
+        end_timestamp: at(consts::QUANTUM),
         media_origin: Some(Duration::ZERO),
-        media_end: Some(at(FIXTURE_FRAMES)),
+        media_end: Some(at(consts::FRAMES)),
         visible_origin: Some(Duration::ZERO),
         source_span: Some(
-            SourceSpan::try_from((0, 1, unit, rate, FIXTURE_QUANTUM)).expect("fixture source span"),
+            SourceSpan::try_from((0, 1, unit, rate, consts::QUANTUM)).expect("fixture source span"),
         ),
-        frames: u32::try_from(FIXTURE_QUANTUM).expect("fixture quantum fits u32"),
+        frames: u32::try_from(consts::QUANTUM).expect("fixture quantum fits u32"),
         ..AudioChunkInfo::default()
     }
 }
@@ -191,8 +193,8 @@ fn fixture_prep(worker: PlayWorker<TestPools>) -> ResourcePrep<TestPools> {
             .expect("fixture block")
     };
     let warp = WarpConfig::builder()
-        .source_block_frames(block(FIXTURE_FRAMES))
-        .render_quantum_frames(block(FIXTURE_QUANTUM))
+        .source_block_frames(block(consts::FRAMES))
+        .render_quantum_frames(block(consts::QUANTUM))
         .build();
     ResourcePrep::builder().worker(worker).warp(warp).build()
 }
@@ -405,12 +407,7 @@ pub(crate) fn answer_loaded(
 }
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-pub(crate) fn answer_open(
-    queue: &mut Queue<TestPools>,
-    rig: &mut DeckRig<TestPools>,
-    wanted: Seq,
-    loaded: kithara_render::Loaded<kithara_play::OpenedTrack>,
-) {
+pub(crate) fn answer_maintenance(queue: &mut Queue<TestPools>, rig: &mut DeckRig<TestPools>) {
     rig.opens.drain();
     loop {
         hang_tick!();
@@ -435,8 +432,19 @@ pub(crate) fn answer_open(
         with_outbox(queue, rig, |queue, out| {
             Player::settle(queue, TrackReceipt::Loaded(receipt), out)
         });
+        rig.opens.drain();
         hang_reset!();
     }
+}
+
+#[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+pub(crate) fn answer_open(
+    queue: &mut Queue<TestPools>,
+    rig: &mut DeckRig<TestPools>,
+    wanted: Seq,
+    loaded: kithara_render::Loaded<kithara_play::OpenedTrack>,
+) {
+    answer_maintenance(queue, rig);
     rig.opens
         .resume(wanted, (), ())
         .expect("owner dispatcher command")

@@ -131,6 +131,9 @@ where
             self.cancel_target(out)?;
         }
         let (sent, removal_seq) = self.release_removed_item(id, replacement, pending, out)?;
+        if !replaced && self.depends_on_material(id) {
+            self.material.clear();
+        }
         self.remove_record(index, id, replacement);
         if let Some((new_id, source)) = incoming {
             self.insert_entry(new_id, source, Position::ZERO, Placement::At(index));

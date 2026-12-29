@@ -1032,8 +1032,7 @@ fn decoder_changes(events: &[TestEvent]) -> Vec<(DecoderChangeCause, Option<Audi
             }) => Some((
                 *cause,
                 *codec,
-                usize::try_from(variant.expect("HLS decoder names its variant"))
-                    .expect("variant fits usize"),
+                usize::try_from(variant.expect("variant")).expect("variant index"),
             )),
             _ => None,
         })
@@ -1070,10 +1069,7 @@ async fn open_seam_capture(
             .build(),
     )
     .await;
-    player
-        .set_volume(0.9)
-        .await
-        .expect("the player takes the volume");
+    player.set_volume(0.9).await.expect("volume");
     let bus = EventBus::new(4_096);
     let mut events = bus.subscribe();
     let store = AssetStore::builder(pools())
@@ -1101,13 +1097,12 @@ async fn open_seam_capture(
     let abr = player
         .with_queue(QueueControl::current_abr_handle)
         .await
-        .expect("HLS track must expose AbrHandle");
+        .expect("ABR handle");
     let mut seen = Vec::new();
     drain_seam_events(&mut events, &mut seen);
     assert_eq!(
         decoder_changes(&seen),
-        [(DecoderChangeCause::Initial, Some(AudioCodec::AacLc), 0)],
-        "capture must start on the AAC decoder of variant 0"
+        [(DecoderChangeCause::Initial, Some(AudioCodec::AacLc), 0)]
     );
     assert_eq!(abr.current_variant_index(), Some(0));
     assert_eq!(heard_variant(&player), Some(0));
@@ -1129,7 +1124,7 @@ impl SeamCapture {
         let expected = CONTINUITY_BLOCK_FRAMES * usize::from(self.spec.channels());
         for _ in 0..blocks {
             let block = self.player.render(CONTINUITY_BLOCK_FRAMES).await;
-            assert_eq!(block.len(), expected, "render must return a full block");
+            assert_eq!(block.len(), expected);
             self.pcm.extend_from_slice(&block);
             drain_seam_events(&mut self.events, &mut self.seen);
         }
@@ -1165,7 +1160,7 @@ impl SeamCapture {
         let context = self
             .spec
             .frames_for(Duration::from_millis(30))
-            .expect("context window fits frames")
+            .expect("context")
             .get();
         let tail = &self.pcm[self.pcm.len() - context * channels..];
         for channel in 0..channels {
@@ -1198,10 +1193,7 @@ pub(crate) async fn manual_switch_keeps_pcm_continuity(
     let mut capture = open_seam_capture(&server, url, backend).await;
     capture.capture(LEAD_BLOCKS).await;
     capture.assert_active_tail("before switch");
-    assert!(
-        decoder_changes(&capture.seen).is_empty(),
-        "{label}: decoder changed before the switch request"
-    );
+    assert!(decoder_changes(&capture.seen).is_empty());
     assert_eq!(heard_variant(&capture.player), Some(0));
 
     capture
@@ -1223,47 +1215,28 @@ pub(crate) async fn manual_switch_keeps_pcm_continuity(
             _ => None,
         })
         .collect();
-    assert_eq!(
-        applied,
-        [(0, target, AbrReason::ManualOverride)],
-        "{label}: one manual VariantApplied inside the capture"
-    );
+    assert_eq!(applied, [(0, target, AbrReason::ManualOverride)]);
     assert_eq!(
         decoder_changes(&capture.seen),
-        [(DecoderChangeCause::VariantSwitch, Some(codec), target)],
-        "{label}: one decoder switch to the target codec inside the capture"
+        [(DecoderChangeCause::VariantSwitch, Some(codec), target)]
     );
     assert_eq!(capture.abr.current_variant_index(), Some(target));
     assert_eq!(heard_variant(&capture.player), Some(target));
-    assert!(
-        capture.player.position() > heard_at,
-        "{label}: playback must advance after the switch"
-    );
-
-    let SeamCapture {
-        player,
-        abr,
-        events,
-        spec,
-        pcm,
-        start,
-        ..
-    } = capture;
-    let frames = pcm.len() / usize::from(spec.channels());
+    assert!(capture.player.position() > heard_at);
+    let frames = capture.pcm.len() / usize::from(capture.spec.channels());
     assert_eq!(
         u64::try_from(frames).expect("frames fit u64"),
-        player.host().position() - start,
-        "{label}: capture must hold every rendered frame"
+        capture.player.host().position() - capture.start
     );
-    assert_eq!(player.host().spec().await, spec, "output format changed");
-    drop(abr);
-    drop(events);
-    player.close().await;
+    assert_eq!(capture.player.host().spec().await, capture.spec);
+    drop(capture.abr);
+    drop(capture.events);
+    capture.player.close().await;
     ContinuityOracle::check(
         OracleProfile::StreamingRealworld,
-        &pcm,
-        spec.channels(),
-        spec.sample_rate.get(),
+        &capture.pcm,
+        capture.spec.channels(),
+        capture.spec.sample_rate.get(),
     )
     .assert_clean(label);
 }

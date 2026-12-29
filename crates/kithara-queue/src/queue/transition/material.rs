@@ -270,13 +270,7 @@ where
         self.material.starting = None;
         result
     }
-}
 
-impl<S, F> Queue<S, F>
-where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    F: TrackFactory,
-{
     fn activate_material(
         &mut self,
         pending: PendingMaterial<S>,
@@ -347,13 +341,7 @@ where
                     && (target.material.is_some() || self.incoming_index(target.to).is_some())
             })
     }
-}
 
-impl<S, F> Queue<S, F>
-where
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    F: TrackFactory,
-{
     pub(super) fn continues_source(&self, id: TrackId) -> bool {
         self.tracks.is_changing_source(id) && self.target.is_none_or(|target| !target.needs_cut())
     }

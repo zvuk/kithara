@@ -122,10 +122,10 @@ impl Trend {
                 noise: root_mean(residual, count),
             };
         }
-        if let Some(period) = repeated_period(pcm) {
+        if let Some((period, noise)) = repeated_period(pcm, self.power) {
             return Prediction {
                 model: Model::Cycle(period),
-                noise: 0.0,
+                noise,
             };
         }
         let sum = (self.far_outer - ratio * self.far_center) / residual;
@@ -147,12 +147,18 @@ impl Trend {
     }
 }
 
-/// A measured period needs at least two cycles that agree to PCM precision.
-fn repeated_period(pcm: &[f64]) -> Option<usize> {
-    (consts::MIN_PERIOD..=pcm.len() / 2).find(|&lag| {
-        pcm.iter()
-            .zip(&pcm[lag..])
-            .all(|(a, b)| (a - b).abs() <= f64::from(f32::EPSILON))
+/// A period needs two cycles with prediction error bounded by flank energy.
+fn repeated_period(pcm: &[f64], power: f64) -> Option<(usize, f64)> {
+    let limit = f64::from(f32::EPSILON) * power;
+    (consts::MIN_PERIOD..=pcm.len() / 2).find_map(|lag| {
+        let error = pcm
+            .array_windows::<2>()
+            .zip(pcm[lag..].array_windows::<2>())
+            .try_fold(0.0, |sum, ([a, b], [c, d])| {
+                let error = sum + ((b - a) - (d - c)).powi(2);
+                (error <= limit).then_some(error)
+            })?;
+        Some((lag, root_mean(error, pcm.len() - lag - 1)))
     })
 }
 

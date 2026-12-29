@@ -53,22 +53,14 @@ fn assert_crossfade_blend(pcm: &[f32]) {
     const MIN_BLEND_WINDOWS: usize = 8;
     let width = BLOCK_FRAMES * usize::from(CHANNELS);
     let mut blend_windows = 0usize;
-    let mut offset = 0usize;
-    while offset + width <= pcm.len() {
-        let level = rms(&pcm[offset..offset + width]);
-        assert!(
-            level > ACTIVE_RMS,
-            "crossfade window at sample {offset} is silent: rms {level}"
-        );
+    for window in pcm.chunks_exact(width) {
+        let level = rms(window);
+        assert!(level > ACTIVE_RMS);
         if level > BLEND_MIN && level < BLEND_MAX {
             blend_windows += 1;
         }
-        offset += width;
     }
-    assert!(
-        blend_windows >= MIN_BLEND_WINDOWS,
-        "crossfade capture lacks intermediate quiet/loud blending: {blend_windows} windows"
-    );
+    assert!(blend_windows >= MIN_BLEND_WINDOWS);
 }
 
 /// Renders `blocks` output blocks, giving the queue an owner pass before each

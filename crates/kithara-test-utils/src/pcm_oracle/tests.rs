@@ -48,9 +48,7 @@ fn matching(
         .artifacts
         .iter()
         .find(|hit| hit.kind == kind && hit.frame == frame && hit.channel == channel)
-        .unwrap_or_else(|| {
-            panic!("missing {kind:?} at frame {frame}, channel {channel}: {report:?}")
-        })
+        .unwrap_or_else(|| panic!("missing {kind:?} at {frame}/{channel}: {report:?}"))
 }
 
 #[kithara::test]
@@ -82,21 +80,23 @@ fn carrier_preserves_fault_onsets(#[case] hz: f64, #[case] direction: f64) {
     let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (amplitude * tone(frame, hz, RATE)).as_())
         .collect();
-    check_carrier(&pcm, SEAM);
+    check_carrier(&pcm, SEAM, 0.01);
 }
 
 #[kithara::test]
-fn two_tones_cannot_mask_an_impulse_or_dc_edge() {
-    let treble: Vec<_> = [0.0, 0.5, 0.0, 0.0, 0.0, -0.5]
-        .into_iter()
-        .cycle()
-        .take(2 * SEAM)
-        .collect();
+#[case::two_tones(&[0.0, 0.5, 0.0, 0.0, 0.0, -0.5])]
+#[case::three_tones(&[0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5])]
+fn multitone_cycles_keep_edges(#[case] cycle: &[f32]) {
+    let pcm: Vec<_> = cycle.iter().copied().cycle().take(2 * SEAM).collect();
+    check_carrier(&pcm, SEAM, 0.01);
+}
+
+#[kithara::test]
+fn bass_and_treble_keep_edges() {
     let bass: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (-0.5 * tone(frame, 40.0, RATE) + 0.01 * tone(frame, 12_000.0, RATE)).as_())
         .collect();
-    check_carrier(&treble, SEAM);
-    check_carrier(&bass, SEAM);
+    check_carrier(&bass, SEAM, 0.01);
 }
 
 #[kithara::test]
@@ -104,17 +104,7 @@ fn whole_cycles_preserve_the_measured_dc_shift() {
     let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_())
         .collect();
-    check_carrier(&pcm, SEAM);
-}
-
-#[kithara::test]
-fn repeated_three_tone_carrier_preserves_both_defects() {
-    let pcm: Vec<_> = [0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5]
-        .into_iter()
-        .cycle()
-        .take(2 * SEAM)
-        .collect();
-    check_carrier(&pcm, SEAM);
+    check_carrier(&pcm, SEAM, 0.01);
 }
 
 #[kithara::test]
@@ -126,20 +116,10 @@ fn full_dc_windows_resolve_a_cycle_longer_than_half_the_step_window() {
             (0.25 * (square + (TAU * 3.0 * number(pair) / 16.0).sin())).as_()
         })
         .collect();
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("32-frame cycle");
-    for offset in [-0.25, 0.25] {
-        let mut shifted = pcm.clone();
-        for sample in &mut shifted[480..] {
-            *sample += offset;
-        }
-        let report = ContinuityOracle::check(STRICT, &shifted, 1, RATE);
-        let jump = matching(&report, ContinuityArtifactKind::DcJump, 480, 0);
-        assert!((jump.magnitude - 0.25).abs() < 1e-6);
-        assert!(report.artifacts.iter().all(|hit| hit.frame == 480));
-    }
+    check_carrier(&pcm, 480, 1e-6);
 }
 
-fn check_carrier(pcm: &[f32], seam: usize) {
+fn check_carrier(pcm: &[f32], seam: usize, tolerance: f64) {
     ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {
         let mut impulse = pcm.to_vec();
@@ -154,7 +134,7 @@ fn check_carrier(pcm: &[f32], seam: usize) {
         }
         let jumps = ContinuityOracle::check(STRICT, &shifted, 1, RATE);
         let jump = matching(&jumps, ContinuityArtifactKind::DcJump, seam, 0);
-        assert!((jump.magnitude - 0.25).abs() < 0.01, "{jumps:?}");
+        assert!((jump.magnitude - 0.25).abs() < tolerance, "{jumps:?}");
         assert!(jumps.artifacts.iter().all(|hit| hit.frame == seam));
     }
 }
@@ -519,13 +499,11 @@ fn failure_identifies_the_capture_and_first_defect() {
 }
 
 #[kithara::test]
-fn a_period_not_aligned_to_the_dc_window_keeps_impulse_and_offset_edges() {
-    let cycle: Vec<_> = [-0.5; 6]
-        .into_iter()
-        .chain([0.5; 6])
-        .chain([-0.5; 7])
-        .chain([0.5; 7])
-        .collect();
-    let pcm: Vec<f32> = (0..960).map(|i| cycle[(i + 2) % cycle.len()]).collect();
-    check_carrier(&pcm, 480);
+#[case::exact(0.0)]
+#[case::quantized(1.0 / 32768.0)]
+fn nonaligned_cycle_keeps_edges(#[case] error: f32) {
+    let cycle = [&[-0.5; 6][..], &[0.5; 6], &[-0.5; 7], &[0.5; 7]].concat();
+    let mut pcm: Vec<f32> = (0..960).map(|i| cycle[(i + 2) % cycle.len()]).collect();
+    pcm[0] += error;
+    check_carrier(&pcm, 480, 0.01);
 }
