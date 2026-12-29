@@ -1,0 +1,153 @@
+use kithara_command::Seq;
+use kithara_config::LiveConfig;
+use kithara_dsp::param::SmoothedParam;
+use kithara_signal::FaderValue;
+
+use super::RenderPass;
+use crate::{
+    bridge::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange, DeckParameter},
+    rt::command::DeckPrograms,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum OutputFactor {
+    /// Retain the single-control gain if the other control leaves the combined ramp.
+    Combined(f32),
+    Program(Seq),
+    Takeover(SmoothedParam),
+    /// Keep a settled manual factor outside a moving output ramp.
+    Fixed,
+}
+
+impl OutputFactor {
+    pub(super) fn separate(&self) -> bool {
+        !matches!(self, Self::Combined(_))
+    }
+
+    pub(super) fn manual_factor(&self) -> bool {
+        matches!(self, Self::Takeover(_) | Self::Fixed)
+    }
+}
+
+impl RenderPass {
+    pub(super) fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
+        let mut entering = false;
+        for (index, parameter) in [
+            (DeckParameter::VOLUME, DeckParameter::Volume),
+            (DeckParameter::CROSSFADER, DeckParameter::Crossfader),
+        ] {
+            let factor = self.output_factors[index];
+            if let Some(seq) = programs.and_then(|rows| rows.owner(parameter)) {
+                entering |= !matches!(factor, OutputFactor::Program(old) if old == seq);
+                self.output_factors[index] = OutputFactor::Program(seq);
+            } else if matches!(factor, OutputFactor::Program(_)) {
+                self.release_output(index);
+            }
+        }
+        let target = output_target(self.mix, &self.output_factors);
+        if entering {
+            for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+                let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+                    continue;
+                };
+                *current = manual_amplitude(self.mix, index);
+            }
+            self.snap_output(target);
+        } else {
+            self.output.set_value(target);
+        }
+    }
+
+    pub(super) fn release_output(&mut self, index: usize) {
+        self.output_factors[index] = OutputFactor::Combined(manual_amplitude(self.mix, index));
+        let (volume, cross) = if index == DeckParameter::VOLUME {
+            (f32::from(self.mix.volume()), 1.0)
+        } else {
+            (1.0, f32::from(self.mix.crossfader()))
+        };
+        let mut current = [self.output_current];
+        kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
+        self.snap_output(current[0]);
+    }
+
+    pub(super) fn finish_takeovers(&mut self) {
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            let factor = &mut self.output_factors[index];
+            if let OutputFactor::Takeover(glide) = factor
+                && glide.has_settled()
+            {
+                *factor = OutputFactor::Fixed;
+            }
+            if matches!(factor, OutputFactor::Fixed) && self.output.has_settled() {
+                self.release_output(index);
+            }
+        }
+    }
+
+    pub(super) fn advance_combined(&mut self, frames: usize) {
+        for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+                continue;
+            };
+            let target = manual_amplitude(self.mix, index);
+            if *current == target {
+                continue;
+            }
+            let mut glide = self.output;
+            glide.set_value(*current);
+            glide.reset_to_target();
+            glide.set_value(target);
+            for _ in 0..frames {
+                *current = glide.next_smoothed();
+                if glide.settle() {
+                    *current = target;
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(super) fn start_output_glide(&mut self, index: usize) {
+        let mut glide = self.output;
+        glide.set_value(output_amplitude(self.mix, index));
+        glide.reset_to_target();
+        self.output_factors[index] = OutputFactor::Takeover(glide);
+    }
+
+    pub(super) fn snap_output(&mut self, value: f32) {
+        self.output.set_value(value);
+        self.output.reset_to_target();
+        self.output_current = value;
+    }
+}
+
+pub(super) fn manual_amplitude(mix: DeckMixSettings, index: usize) -> f32 {
+    if mix.muted() {
+        0.0
+    } else {
+        output_amplitude(mix, index)
+    }
+}
+
+pub(super) fn output_amplitude(mix: DeckMixSettings, index: usize) -> f32 {
+    if index == DeckParameter::VOLUME {
+        let volume = f32::from(mix.volume());
+        volume * volume
+    } else {
+        f32::from(mix.crossfader())
+    }
+}
+
+pub(super) fn output_target(
+    mix: DeckMixSettings,
+    factors: &[OutputFactor; DeckParameter::CHANNELS],
+) -> f32 {
+    let mut remainder = mix;
+    if factors[DeckParameter::VOLUME].separate() {
+        remainder.apply_change(DeckMixSettingsChange::Volume(FaderValue::DEFAULT));
+    }
+    if factors[DeckParameter::CROSSFADER].separate() {
+        remainder.apply_change(DeckMixSettingsChange::Crossfader(CrossfaderGain::DEFAULT));
+    }
+    remainder.output_gain()
+}

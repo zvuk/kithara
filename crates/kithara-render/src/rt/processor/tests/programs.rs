@@ -241,11 +241,11 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
         Some(seq)
     );
     let change = if parameter == DeckParameter::Volume {
-        crate::bridge::DeckMixSettingsChange::Volume(
+        DeckMixSettingsChange::Volume(
             kithara_signal::FaderValue::checked(0.25).expect("manual volume"),
         )
     } else {
-        crate::bridge::DeckMixSettingsChange::Crossfader(
+        DeckMixSettingsChange::Crossfader(
             crate::bridge::CrossfaderGain::checked(0.25).expect("manual crossfader"),
         )
     };
