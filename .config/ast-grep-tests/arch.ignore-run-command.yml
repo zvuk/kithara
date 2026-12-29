@@ -1,0 +1,7 @@
+id: arch.ignore-run-command
+valid:
+  - '#[::kithara::test(native, tokio, ignore(all(), "run: just test run --run-ignored all"))] async fn absolute() {}'
+  - '#[kithara::test(native, tokio, ignore(all(), "run: just test run --run-ignored all"))] async fn relative() {}'
+invalid:
+  - '#[::kithara::test(native, tokio, ignore(all(), "parked"))] async fn absolute() {}'
+  - '#[kithara::test(native, tokio, ignore(all(), "parked"))] async fn relative() {}'

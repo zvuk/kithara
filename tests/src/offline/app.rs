@@ -69,19 +69,6 @@ impl AppQueueFixture {
     }
 }
 
-pub struct LazyAppQueueFixture(tokio::sync::OnceCell<AppQueueFixture>);
-
-impl LazyAppQueueFixture {
-    #[must_use]
-    pub const fn const_new() -> Self {
-        Self(tokio::sync::OnceCell::const_new())
-    }
-
-    pub async fn get(&self) -> &AppQueueFixture {
-        self.0.get_or_init(|| live_app_queue(prod_document())).await
-    }
-}
-
 /// The shipped document, which mounts the Zvuk source.
 #[must_use]
 pub fn prod_document() -> Config {

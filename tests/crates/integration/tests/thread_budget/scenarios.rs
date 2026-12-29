@@ -369,7 +369,7 @@ async fn three_tracks_shared_worker(temp_dir: &TestTempDir) {
         .expect("native shared-worker thread budget");
 }
 
-#[ignore = "requires isolated process-wide quiescence"]
+#[ignore = "run: just test run -p kithara-integration-tests --test suite_light --run-ignored=only --test-threads=1 -E 'test(~thread_budget_process_ceiling)'"]
 #[kithara::test(serial)]
 fn thread_budget_process_ceiling() {
     let count = wait_for_named_threads(0, Duration::from_secs(30));

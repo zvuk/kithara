@@ -1,0 +1,76 @@
+id: arch.ignore-run-command
+language: Rust
+severity: error
+message: 'An ignored test must name its runner with #[ignore = "run: <command>"].'
+metadata:
+  scan_all: true
+utils:
+  attribute-body:
+    any:
+      - kind: attribute
+      - all:
+          - kind: token_tree
+          - regex: '^\['
+          - follows:
+              regex: '^#$'
+          - inside:
+              stopBy: end
+              kind: macro_definition
+rule:
+  any:
+    - all:
+        - matches: attribute-body
+        - regex: '^(?:\[\s*)?ignore\b'
+        - not:
+            regex: '^(?:\[\s*)?ignore\s*=\s*"run: [^"\s]'
+    - all:
+        - kind: identifier
+        - regex: '^ignore$'
+        - inside:
+            kind: token_tree
+            any:
+              - inside:
+                  matches: attribute-body
+                  regex: '^(?:\[\s*)?cfg_attr\b'
+              - follows:
+                  regex: '^cfg_attr$'
+                  kind: identifier
+                  inside:
+                    stopBy: end
+                    matches: attribute-body
+                    regex: '^(?:\[\s*)?cfg_attr\b'
+        - follows:
+            stopBy: end
+            regex: '^,$'
+        - not:
+            precedes:
+              regex: '^=$'
+              precedes:
+                kind: string_literal
+                regex: '^"run: [^"\s]'
+    - all:
+        - kind: token_tree
+        - follows:
+            kind: identifier
+            regex: '^ignore$'
+        - inside:
+            stopBy: end
+            matches: attribute-body
+            regex: '^(?:\[\s*)?(?:(?:::\s*)?(?:\w+\s*::\s*)*test|case|cfg_attr)\b'
+        - not:
+            has:
+              kind: string_literal
+              follows:
+                regex: '^,$'
+              regex: '^"run: [^"\s]'
+        - not:
+            all:
+              - regex: '^\(\s*(?:all\s*\(\s*)?flash\s*,'
+              - inside:
+                  kind: token_tree
+                  has:
+                    kind: token_tree
+                    regex: '^\(\s*false\s*\)$'
+                    follows:
+                      kind: identifier
+                      regex: '^flash$'

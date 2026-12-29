@@ -75,7 +75,7 @@ mod tests {
     }
 
     #[kithara::test(native, cfg(feature = "beat-cuda"))]
-    #[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
+    #[ignore = "run: just test run --flash=off --net-backend=none --features beat-cuda,beat-nn-small --run-ignored=only '--narrow=binary_id(=kithara-analysis) & test(~the_caller_environment_reaches_cuda_detector_construction)'"]
     fn the_caller_environment_reaches_cuda_detector_construction(nn_tone: Vec<f32>) {
         let beat = BeatConfig::builder()
             .backend(kithara_beat::BeatBackend::Cuda { device_id: 0 })

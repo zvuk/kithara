@@ -367,7 +367,7 @@ fn manifest_aliases_use_semantic_target_identity() {
 }
 
 #[test]
-#[ignore = "fixture adapter invoked only by the asserted portable command tests"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools) & test(=clippy_honors_selected_workspace_tool_and_neutral_features)'"]
 fn portable_command_child() {
     let root = PathBuf::from(std::env::var_os("PORTABLE_ROOT").expect("fixture target"));
     let args: Vec<String> =

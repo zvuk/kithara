@@ -1,309 +1,398 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     abr::AbrMode,
+    audio::{AudioDecoderConfig, AudioEvent},
     decode::DecoderBackend,
-    host::{HostConfig, HostSettings},
-    platform::time::{Duration, WallInstant, sleep},
+    events::{EventReceiver, TrackId},
+    platform::{
+        time::{Duration, timeout},
+        tokio::sync::broadcast::{Receiver, error::TryRecvError},
+    },
     play::{ResourceConfig, ResourceSrc},
+    render::{
+        LaneFrame,
+        bridge::{DeckEvent, SlotMark, SlotSnapshot},
+    },
     stream::AudioCodec,
 };
 use kithara_integration_tests::{
-    HlsFixtureBuilder, TestServerHelper,
+    CreatedHls, HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
     fixture_protocol::DelayRule,
     hls_fixture::create_test_downloader,
-    offline::OfflinePlayer,
+    memory_asset_store,
+    offline::{OfflinePlayer, OfflinePlayerOptions},
     phase_continuity::{
-        CHANNELS, FREQ_HZ, PhaseDrift, READ_FRAMES_AFTER_SEEK, SAMPLE_RATE, SinePhaseSpec,
-        check_against_previous,
+        CHANNELS, FREQ_HZ, MIN_SIGNAL_AMP, READ_FRAMES_AFTER_SEEK, SAMPLE_RATE, SinePhaseSpec,
+        TOLERANCE_SAMPLES, measure_phase_rad_window, phase_jump_samples,
     },
 };
-use kithara_test_utils::TestTempDir;
-use num_traits::AsPrimitive;
-use tracing::{info, warn};
-use url::Url;
+use num_traits::ToPrimitive;
 
-use crate::bufpool_ext::{TestPools, pools};
+use crate::bufpool_ext::TestPools;
 
-const VARIANT_COUNT: usize = 3;
-const TOP_VARIANT: usize = VARIANT_COUNT - 1;
-/// Render this many seconds of sustained playback - long enough to cover the
-/// "10-30 s after switching to FLAC" window where the production skip recurs.
-const PLAY_SECS: f64 = 40.0;
+const FLAC: usize = 2;
+const HELD_SEGMENT: usize = 1;
+const HELD_FRAME: u32 = 92_160;
+const FLAC_PACKET: u32 = 4608;
+const BLOCK: usize = 512;
+const RESUMED_FRAMES: usize = 8192;
 
-#[derive(Debug, Clone, Copy)]
-enum Scenario {
-    SustainedFlac,
-    SwitchToFlac,
-}
-
-/// Build a sine HLS fixture: AAC ladder with a FLAC lossless top variant
-/// (mirrors zvuk masters). The same 440 Hz full-scale sine is encoded into
-/// every variant, phase-aligned across them.
-fn build_fixture(delay_ms: Option<u64>) -> HlsFixtureBuilder {
-    const SEGMENT_DURATION_SECS: f64 = 2.0;
-    const SEGMENTS_PER_VARIANT: usize = 30;
-
-    let mut b = HlsFixtureBuilder::new()
-        .variant_count(VARIANT_COUNT)
-        .segments_per_variant(SEGMENTS_PER_VARIANT)
-        .segment_duration_secs(SEGMENT_DURATION_SECS)
+#[kithara::fixture]
+async fn flac_source() -> (TestServerHelper, CreatedHls, SegmentGateHandle) {
+    let helper = TestServerHelper::new().await;
+    let ladder = HlsFixtureBuilder::new()
+        .variant_count(3)
+        .segments_per_variant(30)
+        .segment_duration_secs(2.0)
         .packaged_audio_sine_aac_lc(SAMPLE_RATE, CHANNELS, FREQ_HZ)
-        .override_variant_codec(TOP_VARIANT, AudioCodec::Flac);
-    if let Some(ms) = delay_ms {
-        b = b.delay_rules(vec![DelayRule {
-            variant: None,
-            segment_eq: None,
-            segment_gte: Some(1),
-            delay_ms: ms,
-        }]);
-    }
-    b
+        .override_variant_codec(FLAC, AudioCodec::Flac)
+        .push_delay_rule(DelayRule {
+            variant: Some(FLAC),
+            segment_eq: Some(HELD_SEGMENT),
+            segment_gte: None,
+            delay_ms: 40,
+        });
+    let created = helper.create_hls(ladder).await.expect("sine HLS fixture");
+    let gate = helper.register_segment_gate(created.token(), FLAC, HELD_SEGMENT);
+    (helper, created, gate)
 }
 
-async fn render_into(
-    player: &mut OfflinePlayer,
-    out: &mut Vec<f32>,
-    target_secs: f64,
-    out_rate: u32,
-    wall_budget_ms: u64,
-) {
-    const BLOCK_FRAMES: usize = 512;
+fn slot(player: &OfflinePlayer, id: TrackId) -> Option<SlotSnapshot> {
+    player
+        .deck_snapshot()
+        .slots
+        .into_iter()
+        .find(|slot| slot.binding.is_some_and(|binding| binding.item() == id))
+}
 
-    const BATCH: u32 = 8;
-    const TICK_MS: u64 = 10;
-    let block_frames: f64 = BLOCK_FRAMES.as_();
-    let target_blocks =
-        num_traits::cast::<f64, u32>((target_secs * f64::from(out_rate) / block_frames).ceil())
-            .unwrap_or(u32::MAX);
-    let deadline = WallInstant::now() + Duration::from_millis(wall_budget_ms);
-    let mut rendered = 0u32;
-    while rendered < target_blocks {
-        for _ in 0..BATCH {
-            out.extend_from_slice(&player.render(BLOCK_FRAMES).await);
-            rendered += 1;
+async fn refill(events: &mut EventReceiver<AudioEvent>, budget: Duration) -> bool {
+    timeout(budget, async {
+        loop {
+            let event = events.recv().await.expect("complete audio event stream");
+            if matches!(event.event, AudioEvent::OutputAvailable) {
+                break;
+            }
         }
-        if WallInstant::now() >= deadline {
-            break;
+    })
+    .await
+    .is_ok()
+}
+
+fn assert_progress(origin: SlotMark, after: SlotSnapshot, played: usize, rate: u32) {
+    let mark = after.mark.expect("continuous FLAC track");
+    assert_eq!(mark.lane.segment, origin.lane.segment);
+    assert_eq!(after.source.expect("FLAC source").variant_index, Some(FLAC));
+    assert_eq!(
+        mark.lane.frame.checked_sub(origin.lane.frame),
+        played.to_u64()
+    );
+    let elapsed = mark
+        .position
+        .checked_sub(origin.position)
+        .expect("monotonic source position");
+    let frames = elapsed.as_secs_f64() * f64::from(rate);
+    assert!(
+        (frames - played.to_f64().expect("played frames")).abs() <= 2.0,
+        "source position diverged from PCM at frame {played}"
+    );
+}
+
+async fn recover(
+    player: &OfflinePlayer,
+    id: TrackId,
+    gate: &SegmentGateHandle,
+    events: &mut Receiver<DeckEvent>,
+    start: DeckEvent,
+    origin: SlotMark,
+    pcm: &mut Vec<f32>,
+) -> usize {
+    let DeckEvent::UnderrunStarted {
+        item,
+        slot: owner,
+        at,
+        position: Some(position),
+    } = start
+    else {
+        panic!("unexpected first edge {start:?}");
+    };
+    assert_eq!(item, id);
+    assert!(gate.requested() > 0);
+    let starved = slot(player, id).expect("starved track");
+    let mark = starved.mark.expect("starved track mark");
+    let raw = mark.position.as_secs_f64() * f64::from(SAMPLE_RATE);
+    assert!(
+        (f64::from(HELD_FRAME - 2 * FLAC_PACKET)..=f64::from(HELD_FRAME) + 1.0).contains(&raw),
+        "unexpected starvation frame {raw}"
+    );
+    let offset = at.frames_since(origin.session).expect("gap follows FLAC");
+    let offset = usize::try_from(offset).expect("capture offset");
+    assert!(offset >= READ_FRAMES_AFTER_SEEK);
+    assert_progress(origin, starved, offset, player.deck_snapshot().sample_rate);
+    let channels = usize::from(CHANNELS);
+    pcm.extend_from_slice(&player.render(BLOCK).await);
+    assert_eq!(
+        slot(player, id)
+            .expect("held track")
+            .mark
+            .expect("held mark")
+            .position,
+        mark.position
+    );
+    assert!((player.position() - position.as_secs_f64()).abs() <= 1.0 / f64::from(SAMPLE_RATE));
+    let silent = pcm.len() / channels - offset;
+    assert!((BLOCK..=2 * BLOCK).contains(&silent));
+    assert!(pcm[offset * channels..].iter().all(|sample| *sample == 0.0));
+    pcm.truncate(offset * channels);
+    let mut audio = player.player().subscribe::<AudioEvent>();
+    gate.release();
+    assert!(
+        refill(&mut audio, Duration::from_secs(1)).await,
+        "FLAC did not resume"
+    );
+    pcm.extend_from_slice(&player.render(BLOCK).await);
+    let end = events
+        .try_recv()
+        .expect("recovery edge on first ready block");
+    let DeckEvent::UnderrunEnded {
+        item,
+        slot,
+        at: ended,
+        position: Some(resumed),
+        frames,
+        recovered: true,
+    } = end
+    else {
+        panic!("unexpected recovery edge {end:?}");
+    };
+    assert_eq!((item, slot, resumed), (id, owner, position));
+    assert_eq!(ended.frames_since(at), Some(u64::from(frames)));
+    assert_eq!(usize::try_from(frames).expect("gap frames"), silent);
+    offset
+}
+
+fn flac_start(
+    after: SlotSnapshot,
+    start_variant: usize,
+    rate: u32,
+    output: &[f32],
+    pcm: &mut Vec<f32>,
+) -> Option<SlotMark> {
+    let source = after.source.expect("PCM source");
+    if source.variant_index != Some(FLAC) {
+        return None;
+    }
+    let mark = after.mark.expect("FLAC mark");
+    let frame = if start_variant == FLAC {
+        0
+    } else {
+        source.lane_frame
+    };
+    let lane = LaneFrame { frame, ..mark.lane };
+    let frames = mark
+        .lane
+        .frame
+        .checked_sub(frame)
+        .expect("FLAC packet start");
+    let frames = usize::try_from(frames).expect("FLAC frames");
+    assert!(frames <= BLOCK);
+    pcm.extend_from_slice(&output[(BLOCK - frames) * usize::from(CHANNELS)..]);
+    Some(SlotMark {
+        session: mark.session_at(lane).expect("FLAC session start"),
+        lane,
+        position: source.media_origin.expect("FLAC media origin")
+            + Duration::from_secs_f64(frame.to_f64().expect("lane frame") / f64::from(rate)),
+    })
+}
+
+#[kithara::flash(io)]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+async fn capture(
+    player: &OfflinePlayer,
+    id: TrackId,
+    gate: &SegmentGateHandle,
+    rate: u32,
+    start_variant: usize,
+) -> (LaneFrame, Vec<f32>) {
+    let mut pcm = Vec::new();
+    let mut recovered_at = None;
+    let mut events = player.subscribe_underruns();
+    let mut audio = player.player().subscribe::<AudioEvent>();
+    let mut before = SlotSnapshot::default();
+    let mut initial = None;
+    loop {
+        hang_tick!();
+        let frontier = (before.frontier - before.position) * f64::from(rate);
+        if before.mark.is_some() && frontier < 2.0 * BLOCK.to_f64().expect("block size") {
+            let at_gate = recovered_at.is_none()
+                && gate.requested() > 0
+                && before.position * f64::from(SAMPLE_RATE)
+                    >= f64::from(HELD_FRAME - 2 * FLAC_PACKET);
+            let budget = if at_gate {
+                Duration::from_millis(10)
+            } else {
+                __hang_detector.remaining()
+            };
+            assert!(
+                refill(&mut audio, budget).await || at_gate,
+                "producer stalled outside the held segment"
+            );
         }
-        sleep(Duration::from_millis(TICK_MS)).await;
+        audio = player.player().subscribe::<AudioEvent>();
+        let output = player.render(BLOCK).await;
+        let Some(mut after) =
+            slot(player, id).filter(|s| s.mark.is_some_and(|mark| mark.lane.frame > 0))
+        else {
+            assert!(before.mark.is_none(), "track detached during playback");
+            continue;
+        };
+        let mark = after.mark.expect("playback mark");
+        if initial.is_some() {
+            pcm.extend_from_slice(&output);
+        } else {
+            if let Some(previous) = before.mark {
+                assert_eq!(mark.lane.segment, previous.lane.segment);
+                assert_eq!(
+                    mark.lane.frame.checked_sub(previous.lane.frame),
+                    BLOCK.to_u64()
+                );
+            } else {
+                assert!(mark.lane.frame <= BLOCK.to_u64().expect("block frames"));
+                let abr = player.player().current_abr_handle().expect("HLS ABR");
+                assert_eq!(abr.current_variant_index(), Some(start_variant));
+                if start_variant != FLAC {
+                    abr.set_mode(AbrMode::manual(FLAC)).expect("switch to FLAC");
+                }
+            }
+            initial = flac_start(after, start_variant, rate, &output, &mut pcm);
+        }
+        match events.try_recv() {
+            Ok(start) => {
+                let origin = initial.expect("FLAC must play before starvation");
+                assert!(recovered_at.is_none(), "second underrun {start:?}");
+                recovered_at =
+                    Some(recover(player, id, gate, &mut events, start, origin, &mut pcm).await);
+                after = slot(player, id).expect("recovered track");
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(error) => panic!("lost underrun event {error}"),
+        }
+        if let Some(origin) = initial {
+            let played = pcm.len() / usize::from(CHANNELS);
+            assert_progress(origin, after, played, rate);
+            if recovered_at.is_some_and(|end| played >= end + RESUMED_FRAMES) {
+                return (origin.lane, pcm);
+            }
+        }
+        assert!(after.position < 2.5, "missing FLAC underrun or recovery");
+        if after.position > before.position {
+            hang_reset!();
+        }
+        before = after;
     }
 }
 
-async fn run_case(
-    scenario: Scenario,
-    backend: DecoderBackend,
-    source: (TestServerHelper, Url, Option<u64>),
-    out_rate: u32,
-) {
-    const SWITCH_AT_SECS: f64 = 4.0;
-    /// Skip this output after switch before scanning. Prevents the one-time
-    /// ~1024-sample recreate seam from masking periodic playback skips.
-    const SWITCH_SETTLE_SECS: f64 = 2.5;
-    const SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
+fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
+    let sine = SinePhaseSpec {
+        sample_rate: rate,
+        ..SinePhaseSpec::default_440()
+    };
+    let delta = sine.delta_rad_per_sample();
+    let crossing = (TOLERANCE_SAMPLES * delta).sin();
+    let first_frame = first.frame.to_f64().expect("first FLAC frame");
+    let origin = first_frame * delta;
+    for channel in 0..usize::from(CHANNELS) {
+        let mono: Vec<f64> = pcm
+            .iter()
+            .skip(channel)
+            .step_by(usize::from(CHANNELS))
+            .copied()
+            .map(f64::from)
+            .collect();
+        for (frame, sample) in mono.iter().copied().enumerate() {
+            let expected = delta
+                .mul_add(frame.to_f64().expect("capture frame"), origin)
+                .sin();
+            assert!(sample.is_finite());
+            if expected.abs() > crossing {
+                assert!(
+                    sample * expected > 0.0,
+                    "FLAC polarity changed at frame {frame} on channel {channel}"
+                );
+            }
+        }
+        let steady = if first.frame == 0 { BLOCK } else { 0 };
+        for (window, samples) in mono[steady..]
+            .chunks_exact(READ_FRAMES_AFTER_SEEK)
+            .enumerate()
+        {
+            let (phase, amplitude) = measure_phase_rad_window(samples, delta);
+            let frame = steady + window * READ_FRAMES_AFTER_SEEK;
+            assert!(
+                amplitude >= MIN_SIGNAL_AMP,
+                "missing FLAC signal at {frame}"
+            );
+            let measured = (
+                (first_frame + frame.to_f64().expect("capture frame")) / f64::from(rate),
+                phase,
+            );
+            let jump = phase_jump_samples((0.0, 0.0), measured, sine);
+            assert!(
+                jump.abs() <= TOLERANCE_SAMPLES,
+                "FLAC phase jump of {jump} samples at {frame}"
+            );
+        }
+    }
+}
 
+#[kithara::test(tokio, multi_thread, timeout(Heavy), hang_timeout_secs(1))]
+#[case::sustained_flac_symphonia(platform = not(android), FLAC, DecoderBackend::Symphonia, 44_100)]
+#[case::sustained_flac_android(platform = android, FLAC, DecoderBackend::default(), 44_100)]
+#[case::switch_to_flac_symphonia(platform = not(android), 0, DecoderBackend::Symphonia, 44_100)]
+#[case::switch_to_flac_android(platform = android, 0, DecoderBackend::default(), 44_100)]
+#[case::sustained_flac_symphonia_resamp(platform = not(android), FLAC, DecoderBackend::Symphonia, 48_000)]
+#[case::sustained_flac_android_resamp(platform = android, FLAC, DecoderBackend::default(), 48_000)]
+#[case::switch_to_flac_symphonia_resamp(platform = not(android), 0, DecoderBackend::Symphonia, 48_000)]
+#[case::switch_to_flac_android_resamp(platform = android, 0, DecoderBackend::default(), 48_000)]
+#[case::switch_to_flac_apple_resamp(platform = apple, 0, DecoderBackend::Apple, 48_000)]
+async fn flac_realtime_player_continuity(
+    #[case] initial: usize,
+    #[case] backend: DecoderBackend,
+    #[case] out_rate: u32,
+    #[future(awt)] flac_source: (TestServerHelper, CreatedHls, SegmentGateHandle),
+) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
-
-    let (_helper, master, delay_ms) = source;
-
-    let temp = TestTempDir::new();
-    let store = kithara_integration_tests::disk_asset_store(temp.path());
-    let downloader = create_test_downloader();
-
-    let initial_mode = match scenario {
-        Scenario::SustainedFlac => AbrMode::manual(TOP_VARIANT),
-        Scenario::SwitchToFlac => AbrMode::manual(0),
-    };
-    let cfg: ResourceConfig<TestPools> =
-        ResourceConfig::for_src(ResourceSrc::parse(master.as_str()).expect("valid master URL"))
-            .downloader(downloader)
-            .discriminator("t0")
-            .store(store)
-            .decoder(
-                kithara::audio::AudioDecoderConfig::builder()
-                    .backend(backend)
-                    .build(),
-            )
-            .initial_abr_mode(initial_mode)
-            .build();
-
-    let mut player = OfflinePlayer::new(
-        HostConfig::offline(pools())
-            .settings(
-                HostSettings::builder()
-                    .sample_rate(NonZeroU32::new(out_rate).expect("output rate is non-zero"))
-                    .build(),
+    let (_helper, created, gate) = flac_source;
+    let config: ResourceConfig<TestPools> = ResourceConfig::for_src(
+        ResourceSrc::parse(created.master_url().as_str()).expect("master URL"),
+    )
+    .downloader(create_test_downloader())
+    .store(memory_asset_store())
+    .preload_chunks(NonZeroUsize::new(8).expect("preload"))
+    .audio_buffer_chunks(NonZeroUsize::new(16).expect("ring capacity"))
+    .decoder(AudioDecoderConfig::builder().backend(backend).build())
+    .initial_abr_mode(AbrMode::manual(initial))
+    .build();
+    let player = OfflinePlayer::with_sample_rate(
+        OfflinePlayerOptions::builder()
+            .crossfade_duration(0.0)
+            .output_block_frames(
+                NonZeroU32::new(u32::try_from(BLOCK).expect("block size")).expect("nonzero block"),
             )
             .build(),
+        out_rate,
     )
     .await;
-    let id = player.load_config(cfg).await;
-    player
-        .render_until_current(
-            id,
-            512,
-            WallInstant::now() + kithara_integration_tests::offline::LOCAL_LOAD_DEADLINE,
-        )
-        .await;
-    let abr = player.player().current_abr_handle();
-
-    let chan = CHANNELS as usize;
-    let wall_budget_ms = num_traits::cast::<f64, u64>(PLAY_SECS * 1000.0 / 4.0).unwrap_or(u64::MAX)
-        + delay_ms.unwrap_or(0) * 8
-        + 5_000;
-    let mut pcm: Vec<f32> = Vec::new();
-    let scan_from_frame: u64 = match scenario {
-        Scenario::SustainedFlac => {
-            render_into(&mut player, &mut pcm, PLAY_SECS, out_rate, wall_budget_ms).await;
-            0
-        }
-        Scenario::SwitchToFlac => {
-            render_into(
-                &mut player,
-                &mut pcm,
-                SWITCH_AT_SECS,
-                out_rate,
-                wall_budget_ms,
-            )
-            .await;
-            let switch_at_frame = (pcm.len() / chan) as u64;
-            let handle = abr.as_ref().expect("HLS resource exposes an ABR handle");
-            if let Err(e) = handle.set_mode(AbrMode::manual(TOP_VARIANT)) {
-                warn!(?e, "switch to FLAC top failed");
-            }
-            render_into(
-                &mut player,
-                &mut pcm,
-                PLAY_SECS - SWITCH_AT_SECS,
-                out_rate,
-                wall_budget_ms,
-            )
-            .await;
-            switch_at_frame
-                + num_traits::cast::<f64, u64>(SWITCH_SETTLE_SECS * f64::from(out_rate))
-                    .unwrap_or(u64::MAX)
-        }
-    };
-
-    let frames = pcm.len() / chan;
-    let frames_f: f64 = frames.as_();
-    let played_secs = frames_f / f64::from(out_rate);
-    info!(
-        ?scenario,
-        ?backend,
-        delay_ms,
-        out_rate,
-        played_secs,
-        position = player.position(),
-        scan_from_frame,
-        "render captured"
-    );
-    assert!(
-        played_secs > PLAY_SECS * 0.5,
-        "captured only {played_secs:.1}s of {PLAY_SECS:.0}s — player starved/stalled",
-    );
-
-    let scan_from = (usize::try_from(scan_from_frame).unwrap_or(usize::MAX) * chan).min(pcm.len());
-    let sine = SinePhaseSpec {
-        freq_hz: FREQ_HZ,
-        sample_rate: out_rate,
-        channels: CHANNELS,
-    };
-    let drifts: Vec<PhaseDrift> = scan_rendered_pcm(&pcm[scan_from..], sine, SCAN_INTERVAL_FRAMES);
-
-    assert!(
-        drifts.is_empty(),
-        "rendered FLAC playback has {} phase discontinuit(ies) (scenario={scenario:?} backend={backend:?} delay_ms={delay_ms:?}): {drifts:?}",
-        drifts.len(),
-    );
+    let id = player.load_config(config).await;
+    let (first, pcm) = capture(&player, id, &gate, out_rate, initial).await;
+    let abr = player.player().current_abr_handle().expect("HLS ABR");
+    assert_eq!(abr.current_variant_index(), Some(FLAC));
+    assert_eq!(player.metrics().underruns(), 1);
+    assert_eq!(player.metrics().event_overflows(), 0);
+    assert_eq!(player.metrics().decode_errors(), 0);
     player.close().await;
-}
-
-/// Phase-continuity guard for `PlayerProcessor` driven through
-/// `OfflinePlayer::render`. Scans stereo output for seams: positive jumps mark
-/// forward skips; negative jumps mark lag or silence.
-///
-/// Targets the desktop cpal bug: 1-5 s forward jumps every 10-30 s during
-/// sustained lossless FLAC playback.
-///
-/// Ignored as non-deterministic: idle runs pass, while load starves the worker
-/// under ~4x pacing (~40 jumps). Needs a deterministic `DelayRule` trigger
-/// before unignoring. Run with `--run-ignored`.
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
-#[ignore = "load-dependent flake, not yet deterministic — paced offline render starves decode under host load and trips the player underrun path; needs a forced-underrun trigger to become a reliable RED for the production forward-skip"]
-#[case::sustained_flac_symphonia(platform = not(android), Scenario::SustainedFlac, DecoderBackend::Symphonia, flac_source().await, 44_100)]
-#[case::sustained_flac_android(platform = android, Scenario::SustainedFlac, DecoderBackend::default(), flac_source().await, 44_100)]
-#[case::switch_to_flac_symphonia(platform = not(android), Scenario::SwitchToFlac, DecoderBackend::Symphonia, flac_source().await, 44_100)]
-#[case::switch_to_flac_android(platform = android, Scenario::SwitchToFlac, DecoderBackend::default(), flac_source().await, 44_100)]
-#[case::switch_to_flac_symphonia_delay(platform = not(android), Scenario::SwitchToFlac, DecoderBackend::Symphonia, delayed_flac_source().await, 44_100)]
-#[case::switch_to_flac_android_delay(platform = android, Scenario::SwitchToFlac, DecoderBackend::default(), delayed_flac_source().await, 44_100)]
-// Host output rate 48 kHz ≠ content 44.1 kHz: activates the playback-pipeline
-// resampler, the dominant real-cpal condition absent from same-rate offline
-// pulls. This is where a periodic forward jump during sustained FLAC would live.
-#[case::sustained_flac_symphonia_resamp(platform = not(android), Scenario::SustainedFlac, DecoderBackend::Symphonia, flac_source().await, 48_000)]
-#[case::sustained_flac_android_resamp(platform = android, Scenario::SustainedFlac, DecoderBackend::default(), flac_source().await, 48_000)]
-#[case::switch_to_flac_symphonia_resamp(platform = not(android), Scenario::SwitchToFlac, DecoderBackend::Symphonia, flac_source().await, 48_000)]
-#[case::switch_to_flac_android_resamp(platform = android, Scenario::SwitchToFlac, DecoderBackend::default(), flac_source().await, 48_000)]
-#[case::switch_to_flac_apple_resamp(platform = apple, Scenario::SwitchToFlac, DecoderBackend::Apple, flac_source().await, 48_000)]
-async fn flac_realtime_player_continuity(
-    #[case] scenario: Scenario,
-    #[case] backend: DecoderBackend,
-    #[case] source: (TestServerHelper, Url, Option<u64>),
-    #[case] out_rate: u32,
-) {
-    run_case(scenario, backend, source, out_rate).await;
-}
-
-async fn prepare_flac_source(delay_ms: Option<u64>) -> (TestServerHelper, Url, Option<u64>) {
-    let helper = TestServerHelper::new().await;
-    let created = helper
-        .create_hls(build_fixture(delay_ms))
-        .await
-        .expect("create sine HLS fixture");
-    let master = created.master_url();
-
-    (helper, master, delay_ms)
-}
-
-#[kithara::fixture]
-async fn flac_source() -> (TestServerHelper, Url, Option<u64>) {
-    prepare_flac_source(None).await
-}
-
-#[kithara::fixture]
-async fn delayed_flac_source() -> (TestServerHelper, Url, Option<u64>) {
-    prepare_flac_source(Some(150)).await
-}
-
-fn scan_rendered_pcm(
-    pcm: &[f32],
-    sine: SinePhaseSpec,
-    scan_interval_frames: u64,
-) -> Vec<PhaseDrift> {
-    let chan = sine.channels as usize;
-    let total_frames = (pcm.len() / chan) as u64;
-    let want = READ_FRAMES_AFTER_SEEK;
-    let mut anchor: Option<(f64, f64)> = None;
-    let mut drifts: Vec<PhaseDrift> = Vec::new();
-    let mut at: u64 = 0;
-    while at + want as u64 <= total_frames {
-        let start = usize::try_from(at).unwrap_or(0) * chan;
-        let end = start + want * chan;
-        if let Some(drift) = check_against_previous(
-            &mut anchor,
-            f64::from(u32::try_from(at).expect("render scan frame fits u32"))
-                / f64::from(sine.sample_rate),
-            &pcm[start..end],
-            chan,
-            sine,
-            "render phase",
-        ) {
-            drifts.push(drift);
-        }
-        at = at.saturating_add(scan_interval_frames);
-    }
-    drifts
+    assert_phase(first, &pcm, out_rate);
 }

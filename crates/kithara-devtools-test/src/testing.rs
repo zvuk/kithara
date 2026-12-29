@@ -55,7 +55,7 @@ fn active_toolchain_ignores_whitespace_only_override() {
 }
 
 #[test]
-#[ignore = "executed by the whitespace-override subprocess"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-test) & test(=testing::active_toolchain_ignores_whitespace_only_override)'"]
 fn active_toolchain_whitespace_override_falls_back() {
     let toolchain = active_toolchain(&root());
     assert!(
