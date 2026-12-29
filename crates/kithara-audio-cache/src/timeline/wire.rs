@@ -139,6 +139,10 @@ pub(crate) struct PacketLayout {
 }
 
 impl PacketLayout {
+    pub(crate) fn owner(&self) -> Option<u64> {
+        self.header.map(|_| self.owner)
+    }
+
     pub(crate) fn parse(header: Descriptor, frames: usize) -> Result<Self, CacheError> {
         let mut fields = Counts::default();
         for (n, bytes) in fields.iter_mut().zip(header.as_chunks::<8>().0) {

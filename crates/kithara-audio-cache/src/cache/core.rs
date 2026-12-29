@@ -329,7 +329,10 @@ where
         self.validate_key(key)?;
         let (frames, mut loaded) = (self.config.page_frames, 0);
         for idx in indices {
-            if let Some(e) = self.pages.get_mut(&(key.clone(), idx)) {
+            let session = self.packets.as_ref().filter(|s| &s.key == key);
+            if let Some(e) = self.pages.get_mut(&(key.clone(), idx))
+                && e.page.packets.visible(session)
+            {
                 self.clock = self.clock.saturating_add(1);
                 e.touched = self.clock;
                 continue;
@@ -340,7 +343,12 @@ where
             let (Some(disk), Some(codec)) = (&self.config.disk, &self.config.codec) else {
                 break;
             };
-            let Some((metadata, read)) = disk.load_page(key, (idx, frames), codec, loaded == 0)?
+            let Some((metadata, read)) = crate::timeline::PacketSession::owners(session)
+                .find_map(|owner| {
+                    disk.load_page(key, (idx, frames), codec, loaded == 0, owner)
+                        .transpose()
+                })
+                .transpose()?
             else {
                 continue;
             };

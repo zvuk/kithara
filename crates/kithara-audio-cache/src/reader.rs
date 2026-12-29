@@ -193,7 +193,7 @@ where
         let table = pages
             .map(|idx| {
                 let entry = self.pages.get_mut(&(key.clone(), idx))?;
-                if timeline.is_some_and(|t| !t.accepts(&entry.page.packets)) {
+                if !entry.page.packets.visible(timeline) {
                     return None;
                 }
                 self.clock = self.clock.saturating_add(1);

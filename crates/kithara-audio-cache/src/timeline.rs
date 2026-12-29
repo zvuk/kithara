@@ -62,6 +62,14 @@ pub struct PacketTimeline {
 }
 
 impl PacketTimeline {
+    pub(crate) fn owner(&self) -> Option<u64> {
+        (!self.runs.is_empty()).then_some(self.owner)
+    }
+
+    pub(crate) fn visible(&self, session: Option<&PacketSession>) -> bool {
+        PacketSession::owners(session).any(|owner| owner == self.owner())
+    }
+
     pub(crate) fn bytes(&self) -> usize {
         usize::from(!self.runs.is_empty()) * size_of::<Self>()
             + self.runs.capacity() * size_of::<Run>()
@@ -116,10 +124,10 @@ pub(crate) struct PacketSession {
 }
 
 impl PacketSession {
-    pub(crate) fn accepts(&self, packets: &PacketTimeline) -> bool {
-        !packets.runs.is_empty()
-            && (self.owner == packets.owner
-                || (self.reuse == ScanReuse::Verified && packets.owner == 0))
+    pub(crate) fn owners(session: Option<&Self>) -> impl Iterator<Item = Option<u64>> {
+        let own = session.map(|s| s.owner);
+        let shared = session.is_some_and(|s| s.reuse == ScanReuse::Verified && s.owner != 0);
+        std::iter::once(own).chain(shared.then_some(Some(0)))
     }
 }
 
@@ -168,7 +176,7 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
         let session = self.packets.as_ref()?;
         let pf = self.config.page_frames;
         let page = &self.pages.get(&(session.key.clone(), frame / pf))?.page;
-        if frame % pf >= page.frames || !session.accepts(&page.packets) {
+        if frame % pf >= page.frames || !page.packets.visible(Some(session)) {
             return None;
         }
         page.packets.at(session.key.spec, frame % pf, page.frames)

@@ -375,23 +375,26 @@ where
             return Ok(true);
         }
         let playback = self.scope.policy() == CacheWritePolicy::Playback;
+        if playback && let Err(error) = self.admit(|w| w.cache.prefetch(&w.key, [index])) {
+            return match error {
+                CacheError::Budget | CacheError::DiskPage => Ok(false),
+                other => Err(cache_error(other)),
+            };
+        }
         if !self.cache.contains_page(&self.key, index) {
-            if !playback {
-                return Ok(false);
-            }
-            match self.admit(|w| w.cache.prefetch(&w.key, [index])) {
-                Ok(0) | Err(CacheError::Budget | CacheError::DiskPage) => return Ok(false),
-                Err(e) => return Err(cache_error(e)),
-                Ok(_) => {}
-            }
+            return Ok(false);
         }
         let end = index
             .checked_add(1)
             .ok_or_else(|| cache_error(CacheError::Configuration))?;
         let slots = if playback { self.slots.max(1) } else { 1 };
-        self.pinned = self
+        let pinned = self
             .pin(end.saturating_sub(slots)..end)
             .map_err(cache_error)?;
+        if pinned.view(index).is_none() {
+            return Ok(false);
+        }
+        self.pinned = pinned;
         Ok(self.page(index).is_some())
     }
 

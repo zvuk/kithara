@@ -74,7 +74,7 @@ impl AudioCacheWriter {
     /// Publish one complete page. An existing page is never mutated.
     ///
     /// # Errors
-    /// Returns an error for cancellation, invalid samples, budget refusal, or failed disk invalidation.
+    /// Returns an error for cancellation, invalid samples or budget refusal.
     pub fn write<S, B, P>(
         &self,
         cache: &mut AudioCache<S, B>,
@@ -119,18 +119,22 @@ impl AudioCacheWriter {
         if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
             let matches = entry.page.frames == frames
                 && entry.page.span == span
-                && (packets.bytes() == 0
-                    || cache
-                        .packets
-                        .as_ref()
-                        .is_some_and(|s| s.accepts(&entry.page.packets)));
-            if !matches && self.policy == CacheWritePolicy::BackgroundScan {
-                return Ok(WriteStatus::Skipped);
-            }
+                && entry
+                    .page
+                    .packets
+                    .visible(cache.packets.as_ref().filter(|s| s.key == self.key));
             if matches {
                 cache.clock = cache.clock.saturating_add(1);
                 entry.touched = cache.clock;
                 return Ok(WriteStatus::Resident);
+            }
+            if self.policy == CacheWritePolicy::BackgroundScan
+                && (packets.owner() != Some(0)
+                    || entry.page.packets.owner() == Some(0)
+                    || cache.config.disk.is_none()
+                    || cache.config.codec.is_none())
+            {
+                return Ok(WriteStatus::Skipped);
             }
         }
         let mut page = match cache.allocate_page(&self.key, self.policy, packets.bytes()) {
@@ -161,7 +165,7 @@ impl AudioCacheWriter {
             frames,
             span,
         };
-        if let (Some(disk), Some(_)) = (&cache.config.disk, &cache.config.codec) {
+        if let (Some(disk), Some(_)) = (&mut cache.config.disk, &cache.config.codec) {
             if self.policy == CacheWritePolicy::BackgroundScan {
                 return Ok(WriteStatus::Disk(cache.spill(
                     &self.key,
@@ -170,7 +174,11 @@ impl AudioCacheWriter {
                     Some(&self.lease),
                 )));
             }
-            disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)?;
+            if let Err(error) =
+                disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)
+            {
+                tracing::warn!(%error, "stale audio page quarantined");
+            }
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)

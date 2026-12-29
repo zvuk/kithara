@@ -1,7 +1,4 @@
-use std::{
-    mem,
-    num::{NonZeroU32, NonZeroU128, NonZeroUsize},
-};
+use std::num::{NonZeroU32, NonZeroU128, NonZeroUsize};
 
 use kithara_abr::{Abr, AbrController, AbrHandle, AbrMode, AbrSettings, AbrState, VariantIndex};
 use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
@@ -17,11 +14,9 @@ use crate::{
     Fetch, PendingReason, ReadBuffer, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceRead,
     SourceSpan, TrackStep, test_pools,
 };
-
 pub(super) const PAGE: usize = 64;
 pub(super) const BYTES: usize = PAGE * 2 * size_of::<f32>();
 type Cached<R = Decoder> = CachedAudioReader<R, test_pools::TestPools>;
-
 pub(super) struct Decoder {
     pub(super) bus: EventBus,
     pub(super) metadata: TrackMetadata,
@@ -44,7 +39,6 @@ pub(super) struct Decoder {
     pub(super) offset: f32,
     pub(super) abr: Option<AbrHandle>,
 }
-
 impl Default for Decoder {
     fn default() -> Self {
         Self {
@@ -71,12 +65,10 @@ impl Default for Decoder {
         }
     }
 }
-
 pub(super) fn time(spec: AudioSpec, n: usize) -> Duration {
     spec.duration_for(u64::try_from(n).expect("frame"))
         .expect("time")
 }
-
 pub(super) fn decoder_change(spec: AudioSpec, cause: DecoderChangeCause) -> DecoderEvent {
     DecoderEvent::DecoderChanged {
         backend: DecoderBackend::Symphonia,
@@ -93,22 +85,24 @@ pub(super) fn decoder_change(spec: AudioSpec, cause: DecoderChangeCause) -> Deco
         gapless: None,
     }
 }
-
 struct TestAbr {
     state: Arc<AbrState>,
     cancel: CancelToken,
 }
-
 impl Abr for TestAbr {
     fn cancel(&self) -> CancelToken {
         self.cancel.clone()
     }
-
     fn state(&self) -> Option<Arc<AbrState>> {
         Some(self.state.clone())
     }
 }
-
+const READ_FAILED: DecodeError = DecodeError::InvalidData {
+    detail: "read failed",
+};
+const SEEK_FAILED: DecodeError = DecodeError::SeekFailed {
+    detail: "seek failed",
+};
 pub(super) fn abr_handle(variant: usize, cancel: CancelToken) -> AbrHandle {
     let state = Arc::new(AbrState::new(AbrMode::Manual(VariantIndex::new(variant))));
     let peer: Arc<dyn Abr> = Arc::new(TestAbr {
@@ -117,65 +111,51 @@ pub(super) fn abr_handle(variant: usize, cancel: CancelToken) -> AbrHandle {
     });
     AbrController::new(AbrSettings::builder().cancel(cancel).build()).register(&peer)
 }
-
 impl AudioSession for Decoder {
     fn abr_handle(&self) -> Option<AbrHandle> {
         self.abr.clone()
     }
-
     fn duration(&self) -> Option<Duration> {
         None
     }
-
     fn event_bus(&self) -> &EventBus {
         &self.bus
     }
-
     fn metadata(&self) -> &TrackMetadata {
         &self.metadata
     }
-
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
         Some(SourceDiscontinuity::new(self.revision, self.spec))
     }
 }
-
 impl AudioRead for Decoder {
     fn position(&self) -> Duration {
-        if let Some(mapping) = self.mapping {
-            if self.cursor == 0 && self.seeks == 0 {
-                return Duration::ZERO;
-            }
-            return mapping
-                .position_at(u64::try_from(self.cursor).expect("cursor"))
-                .expect("mapped position");
+        let Some(mapping) = self.mapping else {
+            return time(self.spec, self.cursor);
+        };
+        if self.cursor == 0 && self.seeks == 0 {
+            return Duration::ZERO;
         }
-        time(self.spec, self.cursor)
+        let frame = u64::try_from(self.cursor).expect("cursor");
+        mapping.position_at(frame).expect("mapped position")
     }
-
     fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
         self.calls += 1;
-        if mem::take(&mut self.pending) {
+        if std::mem::take(&mut self.pending) {
             return Ok(ReadOutcome::Pending {
                 reason: PendingReason::Buffering,
                 position: self.position(),
             });
         }
-        if let Some(cursor) = self.landing.take() {
-            self.cursor = cursor;
-        }
+        self.cursor = self.landing.take().unwrap_or(self.cursor);
         if self.fail_reads {
-            return Err(DecodeError::InvalidData {
-                detail: "read failed",
-            }
-            .into());
+            return Err(READ_FAILED.into());
         }
-        if self.switch {
+        if std::mem::replace(&mut self.switch, false) {
             self.bus.publish(AudioEvent::DecoderReady {
                 base_offset: 0,
                 variant: self.event_variant,
             });
-            self.switch = false;
         }
         let channels = usize::from(self.spec.channels());
         let frames = (buf.len() / channels).min(self.end.saturating_sub(self.cursor));
@@ -187,12 +167,8 @@ impl AudioRead for Decoder {
         let start = u64::try_from(self.cursor).expect("frame");
         for frame in buf.chunks_exact_mut(channels).take(frames) {
             let value = f32::from(u16::try_from(self.cursor).expect("sample")) + self.offset;
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                *sample = if channel.is_multiple_of(2) {
-                    value
-                } else {
-                    -value
-                };
+            for (ch, sample) in frame.iter_mut().enumerate() {
+                *sample = if ch.is_multiple_of(2) { value } else { -value };
             }
             self.cursor += 1;
         }
@@ -201,7 +177,7 @@ impl AudioRead for Decoder {
             Some(mapping) => mapping.for_output_range(start..start + n),
             None => SourceSpan::new(start, start + n, self.spec.sample_rate, n),
         };
-        if mem::take(&mut self.fail_after_prefix) {
+        if std::mem::take(&mut self.fail_after_prefix) {
             self.bus.publish(AudioEvent::TrackFailed {
                 failure: crate::TrackFailureKind::ChannelClosed,
             });
@@ -212,65 +188,52 @@ impl AudioRead for Decoder {
             position: self.position(),
         })
     }
-
     fn read_planar<'a>(
         &mut self,
         _: &'a mut [&'a mut [f32]],
     ) -> Result<ReadOutcome, AudioReadError> {
         panic!("cached planar read reached the decoder")
     }
-
     fn spec(&self) -> AudioSpec {
         self.spec
     }
 }
-
 impl AudioControl for Decoder {
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seeks += 1;
         if self.fail_seeks {
-            return Err(DecodeError::SeekFailed {
-                detail: "seek failed",
-            }
-            .into());
+            return Err(SEEK_FAILED.into());
         }
         let n = usize::try_from(self.spec.frame_at(target).expect("frame")).expect("index");
-        let n = n
-            .saturating_sub(self.coarse_back)
-            .saturating_add(self.overshoot);
-        let cursor = match self.mapping {
-            Some(mapping) => mapping
-                .source_inverse(0)
-                .expect("affine fixture seek")
-                .output_at((
-                    u128::try_from(n).expect("target") * u128::from(mapping.sample_rate().get()),
-                    NonZeroU128::from(self.spec.sample_rate),
-                ))
-                .map_or(0, |(n, d)| {
-                    usize::try_from(n / d.get()).expect("output index")
-                }),
-            None => n,
-        };
+        let n = n.saturating_sub(self.coarse_back);
+        let n = n.saturating_add(self.overshoot);
+        let cursor = self.mapping.map_or(n, |mapping| {
+            let inverse = mapping.source_inverse(0).expect("affine fixture seek");
+            let scale = u128::from(mapping.sample_rate().get());
+            let num = u128::try_from(n).expect("target") * scale;
+            let den = NonZeroU128::from(self.spec.sample_rate);
+            let out = inverse.output_at((num, den));
+            out.map_or(0, |(n, d)| {
+                usize::try_from(n / d.get()).expect("output index")
+            })
+        });
+        self.landing = self.pending.then_some(cursor);
         if self.pending {
-            self.landing = Some(cursor);
             return Ok(SeekOutcome::Pending {
                 target,
                 reason: StreamPending::NotReady(NotReadyCause::OperationPending),
             });
         }
-        self.landing = None;
         self.cursor = cursor;
         Ok(SeekOutcome::Landed {
             target,
             landed_at: self.position(),
         })
     }
-
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.spec = self.spec.with_sample_rate(rate);
     }
 }
-
 #[derive(Default)]
 pub(super) struct Chunked {
     pub(super) decoder: Decoder,
@@ -279,7 +242,6 @@ pub(super) struct Chunked {
     pub(super) reported: Option<SourceDiscontinuity>,
     pub(super) variant: Option<usize>,
 }
-
 pub(super) fn identified(abr: Option<&CancelScope>, offset: f32) -> Chunked {
     Chunked {
         decoder: Decoder {
@@ -292,12 +254,10 @@ pub(super) fn identified(abr: Option<&CancelScope>, offset: f32) -> Chunked {
         ..Chunked::default()
     }
 }
-
 impl AudioSession for Chunked {
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
         self.reported
     }
-
     delegate::delegate! {
         to self.decoder {
             fn abr_handle(&self) -> Option<AbrHandle>;
@@ -307,7 +267,6 @@ impl AudioSession for Chunked {
         }
     }
 }
-
 impl AudioControl for Chunked {
     delegate::delegate! {
         to self.decoder {
@@ -316,7 +275,6 @@ impl AudioControl for Chunked {
         }
     }
 }
-
 impl AudioRead for Chunked {
     fn current_packet(&self) -> Option<AudioChunkInfo> {
         self.last_packet.filter(|meta| {
@@ -325,7 +283,6 @@ impl AudioRead for Chunked {
                 && meta.variant_index == self.variant
         })
     }
-
     fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
         let mut data = [0.; 6];
         let (read, packet) = self.read_with_source(ReadBuffer::Interleaved(&mut data))?;
@@ -339,7 +296,6 @@ impl AudioRead for Chunked {
             ReadOutcome::Pending { position, reason } => ChunkOutcome::Pending { position, reason },
         })
     }
-
     fn read_with_source<'a>(
         &mut self,
         output: ReadBuffer<'a, 'a>,
@@ -370,11 +326,9 @@ impl AudioRead for Chunked {
         self.last_packet = Some(info);
         Ok((result, Some((info, 0))))
     }
-
     fn supports_chunks(&self) -> bool {
         true
     }
-
     delegate::delegate! {
         to self.decoder {
             fn position(&self) -> Duration;
@@ -384,35 +338,28 @@ impl AudioRead for Chunked {
         }
     }
 }
-
 struct Deferred {
     inner: Chunked,
     playhead: Arc<PlayheadState>,
     report: bool,
 }
-
 impl AudioSource for Deferred {
     type Chunk = AudioChunk;
-
     fn discontinuity(&self) -> Option<SourceDiscontinuity> {
         self.report
             .then(|| SourceDiscontinuity::new(0, self.inner.spec()))
     }
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(self.inner.spec().sample_rate)
     }
-
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         let outcome = self.inner.seek(target)?;
         self.playhead.set_position(self.inner.position());
         Ok(outcome)
     }
-
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.inner.set_host_sample_rate(rate);
     }
-
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         let ChunkOutcome::Chunk(chunk) = self.inner.next_chunk().expect("chunk") else {
             panic!("expected data");
@@ -420,7 +367,6 @@ impl AudioSource for Deferred {
         TrackStep::Produced(Fetch::data(*chunk))
     }
 }
-
 pub(super) fn deferred(
     scope: &CancelScope,
     report: bool,
@@ -443,41 +389,33 @@ pub(super) fn deferred(
         playhead: playhead.clone(),
         report,
     };
-    (
-        Audio::with_source(source, spec, playhead, Some(abr.clone()), &scope.token()),
-        abr,
-    )
+    let audio = Audio::with_source(source, spec, playhead, Some(abr.clone()), &scope.token());
+    (audio, abr)
 }
-
 pub(super) fn cache(scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let budget = 6 * BYTES;
     let cfg = AudioCacheConfig::new(budget, PAGE);
-    AudioCache::try_new::<f32>(cfg, test_pools::pools_with_budget(budget), &scope.token())
-        .expect("cache")
+    let pools = test_pools::pools_with_budget(budget);
+    AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("cache")
 }
-
 pub(super) fn wrap<R: crate::AudioReader>(
     cache: AudioCache<test_pools::TestPools>,
     source: R,
 ) -> Cached<R> {
-    cache
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader")
+    let track = TrackScope::new(1);
+    cache.wrap_reader(source, track).expect("reader")
 }
-
 pub(super) fn setup() -> (CancelScope, Cached) {
     let scope = CancelScope::new(None);
-    let reader = wrap(cache(&scope), Decoder::default());
-    (scope, reader)
+    let cache = cache(&scope);
+    (scope, wrap(cache, Decoder::default()))
 }
-
 pub(super) fn drain(reader: &mut impl AudioRead, pages: usize) {
     for _ in 0..pages {
         let read = reader.read(&mut [0.; PAGE * 2]).expect("read");
         assert!(matches!(read, ReadOutcome::Frames { count, .. } if count.get() == PAGE * 2));
     }
 }
-
 pub(super) fn assert_failed(r: &mut Cached) {
     assert!(r.read(&mut [0.; 4]).is_err());
     assert!(r.seek(Duration::ZERO).is_err());

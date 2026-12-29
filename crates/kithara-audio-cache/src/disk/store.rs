@@ -74,6 +74,7 @@ pub struct AudioDisk<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     retention: DiskRetentionPolicy,
     roots: Arc<RootRegistry<S>>,
+    quarantined: HashSet<ResourceKey>,
 }
 
 type RootRegistry<S> = CondvarGate<HashMap<MaterializationKey, Weak<ActiveRoot<S>>>>;
@@ -114,7 +115,7 @@ pub(crate) trait DiskStore<E>: Send + Sync {
     fn evict_source(&mut self, source_id: u64);
 
     fn invalidate_superseded(
-        &self,
+        &mut self,
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
@@ -127,6 +128,7 @@ pub(crate) trait DiskStore<E>: Send + Sync {
         coord: (usize, usize),
         codec: &DiskCodec<E>,
         refresh: bool,
+        owner: Option<u64>,
     ) -> Result<Option<PageRead<E>>, CacheError>;
 
     fn write_page(
@@ -144,7 +146,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     fn activate(
         &mut self,
         k: &MaterializationKey,
-        page: Option<(usize, u64)>,
+        page: Option<(&AssetResource, u64)>,
     ) -> Result<Arc<ActiveRoot<S>>, CacheError> {
         if let Some(active) = self.active_root(k)? {
             return Ok(active);
@@ -209,10 +211,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     fn admission_bytes(
         &self,
         scope: &AssetScope<S>,
-        index: usize,
+        page: &AssetResource,
         bytes: u64,
     ) -> Result<u64, CacheError> {
-        let resource = dp(scope.key(&Self::resource(index)))?;
+        let resource = dp(scope.key(page))?;
         let current = self
             .store
             .final_len(&resource)
@@ -280,6 +282,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             deferred.insert(active.scope.asset_root().to_owned());
         }
         let pfx = format!("s{source_id:016x}-");
+        self.quarantined
+            .retain(|r| !r.asset_root().is_some_and(|a| a.starts_with(&pfx)));
         let evict = |r: &str| r.starts_with(&pfx) && !deferred.contains(r);
         if let Err(error) = self.store.evict_assets(evict) {
             tracing::warn!(%error, "audio source eviction failed");
@@ -327,11 +331,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             end += descriptor.len();
         }
         Ok((out, end))
-    }
-
-    fn invalidate(&self, k: &MaterializationKey, idx: usize) -> Result<(), CacheError> {
-        let res = dp(self.scope(k)?.key(&Self::resource(idx)))?;
-        dp(self.store.remove_resource(&res))
     }
 
     fn matches_page(
@@ -390,16 +389,20 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             retention,
             store,
             roots: Arc::new(CondvarGate::default()),
+            quarantined: HashSet::new(),
         })
     }
 
     fn open_page(
         &self,
         k: &MaterializationKey,
-        idx: usize,
+        resource: &AssetResource,
     ) -> Result<Option<OpenPage<S>>, CacheError> {
         let scope = self.scope(k)?;
-        let res = dp(scope.key(&Self::resource(idx)))?;
+        let res = dp(scope.key(resource))?;
+        if self.quarantined.contains(&res) {
+            return Ok(None);
+        }
         let Some(idx_len) = self.store.final_len(&res) else {
             return Ok(None);
         };
@@ -442,10 +445,15 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         }
     }
 
-    fn resource(index: usize) -> AssetResource {
+    fn resource(index: usize, owner: Option<u64>) -> AssetResource {
+        let prefix = match owner {
+            None => "v1",
+            Some(0) => "scan",
+            Some(_) => "private",
+        };
         AssetResource::Named {
             namespace: "audio-pages".into(),
-            name: format!("v1-{index:06}.raw"),
+            name: format!("{prefix}-{index:06}.raw"),
         }
     }
 
@@ -512,24 +520,41 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
     }
 
     fn invalidate_superseded(
-        &self,
+        &mut self,
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
         packets: &PacketTimeline,
     ) -> Result<(), CacheError> {
-        let res = dp(self.scope(k)?.key(&Self::resource(coord.0)))?;
-        let Some(len) = self.store.final_len(&res) else {
+        let res = dp(self
+            .scope(k)?
+            .key(&Self::resource(coord.0, packets.owner())))?;
+        let Some(len) = self
+            .store
+            .final_len(&res)
+            .or_else(|| self.on_disk_len(&res))
+        else {
             return Ok(());
         };
-        let Ok(descriptor) = packets.descriptor() else {
-            return dp(self.store.remove_resource(&res)).map(|_| ());
-        };
-        let (header, size) = Self::header(k, coord, span, descriptor)?;
-        if len < to_u64(size)? || !self.matches_page(&res, len, &header[..size])? {
-            dp(self.store.remove_resource(&res))?;
+        if !self.quarantined.contains(&res)
+            && let Ok(descriptor) = packets.descriptor()
+            && let Ok((header, size)) = Self::header(k, coord, span, descriptor)
+            && self
+                .matches_page(&res, len, &header[..size])
+                .unwrap_or(false)
+        {
+            return Ok(());
         }
-        Ok(())
+        match dp(self.store.remove_resource(&res)) {
+            Ok(()) => {
+                self.quarantined.remove(&res);
+                Ok(())
+            }
+            Err(err) => {
+                self.quarantined.insert(res);
+                Err(err)
+            }
+        }
     }
 
     fn load_page(
@@ -538,27 +563,32 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         coord: (usize, usize),
         codec: &DiskCodec<E>,
         refresh: bool,
+        owner: Option<u64>,
     ) -> Result<Option<PageRead<E>>, CacheError> {
         let Ok(active) = self.active_root(k) else {
             return Ok(None);
         };
-        let Some((scope, reader)) = self.open_page(k, coord.0)? else {
+        let resource = Self::resource(coord.0, owner);
+        let Some((scope, reader)) = self.open_page(k, &resource)? else {
             return Ok(None);
         };
         if refresh {
             scope.refresh_recency().map_err(|_| CacheError::DiskPage)?;
         }
+        let res = dp(scope.key(&resource))?;
         let (start, len, valid, span, layout) =
             match Self::verify_header(&reader, k, coord, codec.width) {
                 Ok(v) => v,
                 Err(err) => {
                     drop(reader);
-                    self.invalidate(k, coord.0)?;
+                    dp(self.store.remove_resource(&res))?;
                     return Err(err);
                 }
             };
+        if layout.owner() != owner {
+            return Ok(None);
+        }
         let store = self.store.clone();
-        let res = dp(scope.key(&Self::resource(coord.0)))?;
         let codec = codec.clone();
         Ok(Some((
             layout.bytes()?,
@@ -603,9 +633,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 .and_then(|n| n.checked_add(packets.wire_bytes()))
                 .ok_or(CacheError::Budget)?;
             let page_bytes = to_u64(len)?;
-            let page = Some((coord.0, page_bytes));
+            let resource = Self::resource(coord.0, packets.owner());
+            let page = Some((&resource, page_bytes));
             if let Some(lease) = scan {
-                let res = dp(self.scope(k)?.key(&Self::resource(coord.0)))?;
+                let res = dp(self.scope(k)?.key(&resource))?;
                 if let Some(current) = self.store.final_len(&res)
                     && current != page_bytes
                 {
@@ -625,7 +656,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 }
                 DiskRetentionPolicy::QuotaLru => self.activate(k, page)?,
             };
-            let res = dp(active.scope.key(&Self::resource(coord.0)))?;
+            let res = dp(active.scope.key(&resource))?;
+            if self.quarantined.contains(&res) {
+                dp(self.store.remove_resource(&res))?;
+                self.quarantined.remove(&res);
+            }
             if scan.is_some() && self.store.final_len(&res).is_some() {
                 return if self.matches_page(&res, page_bytes, &hdr[..hlen])? {
                     Ok(())
