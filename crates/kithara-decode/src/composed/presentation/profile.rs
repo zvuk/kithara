@@ -10,11 +10,12 @@ use crate::{
     demuxer::Demuxer,
 };
 
-impl<D, C, S> ComposedDecoder<D, C, S>
+impl<D, C, S, B> ComposedDecoder<D, C, S, B>
 where
     D: Demuxer,
-    C: FrameCodec,
-    S: HasPool<f32>,
+    B: crate::composed::state::PacketBuffer,
+    C: FrameCodec<B>,
+    S: HasPool<B::Key>,
 {
     pub(in crate::composed) fn codec_delay_profile(&self) -> Option<crate::delay::DelayProfile> {
         let codec = self.codec_kind();

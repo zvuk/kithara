@@ -2,9 +2,11 @@ use std::{f64::consts::TAU, num::NonZeroU32};
 
 use kithara_bufpool::PoolRegion;
 use kithara_dsp::{
-    filter::{AllPassCascade, FilterError, SVF_CHUNK_FRAMES},
+    StatefulSample,
+    filter::{AllPassCascade, FilterError, SVF_CHUNK_FRAMES, StatefulError},
     last_loud, sine_f64,
 };
+use num_traits::ToPrimitive;
 
 use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate, parameters::PhaserParam};
 use crate::{
@@ -37,8 +39,9 @@ pub enum PhaserError {
 /// tail starts exhausted and arms on nonzero input. It retires on the first
 /// silent frame with residual energy <= -120 dBFS per channel.
 #[derive(Debug)]
-pub struct Phaser {
-    cascade: AllPassCascade<{ consts::STEREO.get() }, { consts::PHASER_STAGES }>,
+#[non_exhaustive]
+pub struct Phaser<C = AllPassCascade<2, { consts::PHASER_STAGES }>> {
+    cascade: C,
     sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
     lfo_rate: Rate,
@@ -52,7 +55,7 @@ pub struct Phaser {
 
 impl<S> crate::FxSlot<S> for PhaserConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains().expect("phaser parameter domains");
+        let domains = parameter_domains().expect("invariant: phaser parameter domains");
         let vals = [
             f64::from(self.rate()),
             f64::from(self.depth()),
@@ -81,12 +84,23 @@ impl Phaser {
         max_rate: NonZeroU32,
         config: PhaserConfig,
     ) -> Result<Self, PhaserError> {
+        Self::prepare(rate, max_rate, config, AllPassCascade::new())
+    }
+}
+
+impl<C> Phaser<C> {
+    fn prepare(
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        config: PhaserConfig,
+        cascade: C,
+    ) -> Result<Self, PhaserError> {
         if max_rate < rate {
             return Err(PhaserError::SampleRate(max_rate));
         }
         let lfo_rate = config.rate();
         Ok(Self {
-            cascade: AllPassCascade::new(),
+            cascade,
             sample_rate: rate,
             max_rate,
             lfo_rate,
@@ -104,7 +118,9 @@ impl Phaser {
     pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
+}
 
+impl Phaser {
     /// Writes the stereo wet phaser signal across arbitrary block partitions.
     /// # Errors
     /// [`PhaserError::Shape`] when frame counts differ; no signal or state is
@@ -133,7 +149,7 @@ impl Phaser {
             out_right.fill(0.0);
             return Ok(());
         }
-        let mut cutoffs = [[0.0; SVF_CHUNK_FRAMES]; 2];
+        let mut cutoffs = [[0.0; SVF_CHUNK_FRAMES]; consts::STEREO.get()];
         let [cut_left, cut_right] = &mut cutoffs;
         let (Some(cut_left), Some(cut_right)) =
             (cut_left.get_mut(..count), cut_right.get_mut(..count))
@@ -153,7 +169,9 @@ impl Phaser {
         )?;
         Ok(())
     }
+}
 
+impl<C> Phaser<C> {
     fn sweep(&mut self, left: &mut [f64], right: &mut [f64]) -> Result<(), PhaserError> {
         let mut angles = [0.0; SVF_CHUNK_FRAMES];
         let angles = angles.get_mut(..left.len()).ok_or(PhaserError::Shape)?;
@@ -185,12 +203,6 @@ impl Phaser {
             *cutoff = (center * (swing * *cutoff).exp2()).min(ceiling);
         }
         Ok(())
-    }
-
-    /// Clears the cascade history and restarts the LFO.
-    pub fn reset(&mut self) {
-        self.cascade.reset();
-        self.phase = 0.0;
     }
 
     /// Moves the running phaser to `sample_rate`, keeping its history and center.
@@ -231,6 +243,14 @@ impl Phaser {
         }
         Ok(())
     }
+}
+
+impl Phaser {
+    /// Clears the cascade history and restarts the LFO.
+    pub fn reset(&mut self) {
+        self.cascade.reset();
+        self.phase = 0.0;
+    }
 
     /// Whether the cascade holds no history since its residual retired.
     #[must_use]
@@ -265,4 +285,205 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
         ),
     ])
     .ok_or(PhaserError::ParameterDomain)
+}
+
+struct Cascade<T: StatefulSample> {
+    stages: [[T::History; 2]; consts::PHASER_STAGES],
+    previous: [T::History; 2],
+    silent: bool,
+}
+
+impl<T: StatefulSample> Cascade<T>
+where
+    T::History: ToPrimitive + PartialEq,
+{
+    fn clear(&mut self) {
+        self.stages.fill([T::ZERO; consts::STEREO.get()]);
+        self.previous = [T::ZERO; consts::STEREO.get()];
+        self.silent = true;
+    }
+
+    fn check_quiet(&mut self, channel: usize, a: f64, feedback: f64) -> Result<(), StatefulError> {
+        if !self.silent {
+            return Ok(());
+        }
+        let mut energy = 0.0;
+        for stage in &self.stages {
+            energy += stage[channel].to_f64().ok_or(StatefulError::Shape)?.powi(2);
+        }
+        energy += self.previous[channel]
+            .to_f64()
+            .ok_or(StatefulError::Shape)?
+            .powi(2);
+        let stages = consts::PHASER_STAGES.to_f64().ok_or(StatefulError::Shape)?;
+        let rounding = stages * stages.sqrt() / ((1.0 - a.abs()) * (1.0 - feedback));
+        let floor = crate::dsp::residual::<T>(
+            consts::PHASER_TAIL_FLOOR,
+            rounding.min(consts::PHASER_RESIDUAL_UNITS),
+        );
+        self.silent &= energy <= floor * floor;
+        Ok(())
+    }
+
+    fn frame(
+        &mut self,
+        input: [T::History; 2],
+        cutoffs: [f64; 2],
+        rate: f64,
+        feedback: f64,
+    ) -> Result<[T::History; 2], StatefulError> {
+        let silent = input == [T::ZERO; consts::STEREO.get()];
+        if silent && self.silent {
+            return Ok(input);
+        }
+        let gains = [T::coefficient(1.0)?, T::coefficient(feedback)?];
+        self.silent = silent;
+        for (channel, cutoff) in cutoffs.into_iter().enumerate() {
+            let g = (std::f64::consts::PI * cutoff / rate).tan();
+            let (output, memory, a) = stage_coefficients::<T>(g)?;
+            let mut x = T::weighted(&[input[channel], self.previous[channel]], &gains)?;
+            for stage in &mut self.stages {
+                let pair = [x, stage[channel]];
+                x = T::weighted(&pair, &output)?;
+                stage[channel] = T::weighted(&pair, &memory)?;
+            }
+            self.previous[channel] = x;
+            self.check_quiet(channel, a, feedback)?;
+        }
+        let result = self.previous;
+        if self.silent {
+            self.clear();
+        }
+        Ok(result)
+    }
+}
+
+type StageCoeffs<H> = ([H; 2], [H; 2], f64);
+
+fn stage_coefficients<T: StatefulSample>(g: f64) -> Result<StageCoeffs<T::History>, StatefulError> {
+    let a = (1.0 - g) / (1.0 + g);
+    let b = T::coefficient(2.0 * g.sqrt() / (1.0 + g))?;
+    Ok(([T::coefficient(-a)?, b], [b, T::coefficient(a)?], a))
+}
+
+impl<S, T> crate::FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, PhaserConfig>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + ToPrimitive,
+{
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        crate::FxSlot::<S>::parameters(&self.config)
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, crate::FxPrepareError> {
+        let cascade = Cascade::<T> {
+            stages: [[T::ZERO; consts::STEREO.get()]; consts::PHASER_STAGES],
+            previous: [T::ZERO; consts::STEREO.get()],
+            silent: true,
+        };
+        Ok(Box::new(Phaser::prepare(
+            rate,
+            max_rate,
+            self.config,
+            cascade,
+        )?))
+    }
+}
+
+impl<T> DeckEffect<kithara_signal::Sample<T>> for Phaser<Cascade<T>>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + ToPrimitive,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        let Some(frames) = crate::deck_effect::stereo_frame_count(input, &wet) else {
+            for plane in wet {
+                plane.fill(T::ZERO);
+            }
+            return;
+        };
+        let rate = f64::from(self.sample_rate.get());
+        let feedback = f64::from(self.feedback);
+        let [left, right] = wet;
+        for start in (0..frames).step_by(SVF_CHUNK_FRAMES) {
+            let count = (frames - start).min(SVF_CHUNK_FRAMES);
+            let [mut a, mut b] = [[0.0; SVF_CHUNK_FRAMES]; consts::STEREO.get()];
+            if self.sweep(&mut a[..count], &mut b[..count]).is_err() {
+                left.fill(T::ZERO);
+                right.fill(T::ZERO);
+                return;
+            }
+            for (i, (&a, &b)) in a[..count].iter().zip(&b).enumerate() {
+                let frame = start + i;
+                let dry = input.map(|plane| plane[frame]);
+                [left[frame], right[frame]] = self
+                    .cascade
+                    .frame(dry, [a, b], rate, feedback)
+                    .unwrap_or_else(|_| {
+                        self.cascade.clear();
+                        [T::ZERO; consts::STEREO.get()]
+                    });
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.cascade.clear();
+        self.phase = 0.0;
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let _ = Self::set(self, change);
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.cascade.silent
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        let _ = self.retune(rate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::{bufpool::pools, kithara};
+
+    use super::{Center, Depth, PhaserConfig, PhaserFeedback};
+    use crate::{FxSlot, TypedSlot, consts::TEST_RATE};
+
+    #[kithara::test]
+    fn overflow_clears_only_the_failed_stereo_frame() {
+        let config = PhaserConfig::builder()
+            .center(Center::MIN)
+            .depth(Depth::MIN)
+            .feedback(PhaserFeedback::checked(0.5).unwrap())
+            .build();
+        let slot = TypedSlot::<f64, _>::new(config);
+        let mut fx = slot.prepare(TEST_RATE, TEST_RATE, &pools()).unwrap();
+        let dry = [f64::MAX, f64::MAX, 0.25];
+        let [mut left, mut right] = [[0.0; 3]; 2];
+        fx.process([&dry; 2], [&mut left, &mut right]);
+        assert_eq!(left, right);
+        assert!(left[0].is_finite() && left[0] > 0.0);
+        assert_eq!(left[1], 0.0);
+        assert!(left[2] > 0.0 && left[2] < 0.25);
+        fx.reset();
+        let split = dry.map(|sample| {
+            let [mut a, mut b] = [[0.0]; 2];
+            fx.process([&[sample]; 2], [&mut a, &mut b]);
+            assert_eq!(a, b);
+            a[0]
+        });
+        assert_eq!(left, split);
+    }
 }

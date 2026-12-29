@@ -24,7 +24,7 @@ use crate::consts;
 
 /// Why [`PeakLimiter::new`] built no limiter, or [`PeakLimiter::retune`] kept the old rate.
 #[non_exhaustive]
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum LimiterError {
     #[error("limiter carries {channels} channels, more than the {limit} the detector tracks")]
     Channels { channels: usize, limit: usize },
@@ -530,7 +530,10 @@ mod tests {
     };
     use kithara_test_utils::kithara;
 
-    use super::{super::scalar, *};
+    use super::{
+        super::scalar, Ceiling, LimiterConfig, LimiterError, LookaheadMs, NonZeroU32, NonZeroUsize,
+        PeakLimiter, PoolError, ReleaseMs, consts,
+    };
     use crate::test_pools::{pools, pools_with_budget};
 
     fn limiter(sample_rate: u32, release_ms: f32) -> PeakLimiter {

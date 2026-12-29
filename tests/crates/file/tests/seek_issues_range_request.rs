@@ -5,7 +5,7 @@
 //! not wait for the sequential fetch to walk the skipped span.
 use std::{
     convert::Infallible,
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -43,6 +43,12 @@ fn body() -> Vec<u8> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RangeMode {
+    Honoured,
+    Ignored,
+}
+
 #[derive(Clone)]
 struct RangeState {
     /// Start offset of the first ranged request, or `u64::MAX` while the server
@@ -50,6 +56,7 @@ struct RangeState {
     /// skipped-span backfill also uses a ranged request. The test claims the
     /// seek is served first.
     first_range_start: Arc<AtomicU64>,
+    mode: RangeMode,
 }
 
 /// `bytes=start-end` bounds, the inclusive end absent for an open-ended range.
@@ -71,6 +78,7 @@ fn range_bounds(headers: &HeaderMap) -> Option<(u64, Option<u64>)> {
 async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response {
     /// Bytes the stalled head fetch delivers before it goes quiet forever.
     const HEAD_PREFIX: usize = 64;
+    const CHUNK_SIZE: usize = 64;
 
     let bytes = body();
     let Some((start, end)) = range_bounds(&headers).filter(|(start, _)| *start > 0) else {
@@ -93,6 +101,18 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
         Ordering::SeqCst,
         Ordering::SeqCst,
     );
+    if state.mode == RangeMode::Ignored {
+        let chunks: Vec<Result<Bytes, Infallible>> = bytes
+            .chunks(CHUNK_SIZE)
+            .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+            .collect();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_LENGTH, TOTAL.to_string())
+            .header(header::CONTENT_TYPE, "audio/mpeg")
+            .body(Body::from_stream(stream::iter(chunks)))
+            .expect("ignored range response");
+    }
     let start = usize::try_from(start).expect("range start fits usize");
     let end = end.map_or(TOTAL - 1, |end| {
         usize::try_from(end)
@@ -113,12 +133,15 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
 }
 
 #[kithara::test(tokio, multi_thread, timeout(Long), hang_timeout_secs(5))]
-async fn a_forward_seek_is_served_by_a_range_request() {
+#[case::honoured(RangeMode::Honoured)]
+#[case::ignored(RangeMode::Ignored)]
+async fn a_forward_seek_asks_for_a_range_from_its_target(#[case] mode: RangeMode) {
     let first_range_start = Arc::new(AtomicU64::new(u64::MAX));
     let app = Router::new()
         .route("/audio.mp3", get(serve))
         .with_state(RangeState {
             first_range_start: Arc::clone(&first_range_start),
+            mode,
         });
     let server = ModeledServer::new(app);
     let pools = pools();
@@ -135,32 +158,51 @@ async fn a_forward_seek_is_served_by_a_range_request() {
         .await
         .expect("remote stream");
 
-    let seeked = spawn_blocking(move || {
+    let sought = spawn_blocking(move || -> io::Result<Vec<u8>> {
         let mut head = [0u8; 16];
         stream.read_exact(&mut head).expect("head bytes arrive");
-        stream.seek(SeekFrom::Start(SEEK_TO)).expect("seek forward");
-        let mut at_target = [0u8; 16];
-        stream
-            .read_exact(&mut at_target)
-            .expect("seeked bytes arrive");
-        at_target
+        stream.seek(SeekFrom::Start(SEEK_TO))?;
+        match mode {
+            RangeMode::Honoured => {
+                let mut at_target = vec![0u8; 16];
+                stream.read_exact(&mut at_target)?;
+                Ok(at_target)
+            }
+            RangeMode::Ignored => {
+                let mut byte = [0u8; 1];
+                let n = stream.read(&mut byte)?;
+                Ok(byte[..n].to_vec())
+            }
+        }
     });
 
-    let at_target = timeout(Duration::from_secs(10), seeked)
+    let result = timeout(Duration::from_secs(10), sought)
         .await
         .expect("a forward seek must be served by a range request, not by the stalled head fetch")
         .expect("reader task");
 
-    let expected = body();
-    let target = usize::try_from(SEEK_TO).expect("seek target fits usize");
-    assert_eq!(
-        at_target,
-        expected[target..target + 16],
-        "the seeked read must return the bytes under the new cursor"
-    );
     assert_eq!(
         first_range_start.load(Ordering::SeqCst),
         SEEK_TO,
         "the seek must be fetched with a range request anchored at the seek target"
     );
+
+    match mode {
+        RangeMode::Honoured => {
+            let at_target = result.expect("sought bytes arrive");
+            let expected = body();
+            let target = usize::try_from(SEEK_TO).expect("seek target fits usize");
+            assert_eq!(
+                at_target.as_slice(),
+                &expected[target..target + 16],
+                "the sought read must return the bytes under the new cursor"
+            );
+        }
+        RangeMode::Ignored => {
+            assert!(
+                result.is_err(),
+                "an ignored range past offset zero must fail the seek or read"
+            );
+        }
+    }
 }
