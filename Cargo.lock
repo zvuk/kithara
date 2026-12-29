@@ -6950,6 +6950,7 @@ dependencies = [
  "kithara-test-utils",
  "kithara-worker",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "ringbuf 0.6.0",
  "thiserror 2.0.21",
