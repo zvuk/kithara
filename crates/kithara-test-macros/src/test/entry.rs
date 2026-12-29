@@ -1,8 +1,3 @@
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "proc_macro parse_macro_input! produces owned values"
-)]
-
 use kithara_test_args::{
     PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, default_platforms,
 };
@@ -32,13 +27,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as TestArgs);
     let func = parse_macro_input!(item as ItemFn);
 
-    match generate(args, func) {
+    match generate(&args, &func) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }
 }
 
-fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
+fn generate(args: &TestArgs, func: &ItemFn) -> syn::Result<TokenStream2> {
     if args.flags().contains(TestFlags::LOOM) && func.sig.asyncness.is_some() {
         return Err(Error::new_spanned(
             func.sig.asyncness,
@@ -70,22 +65,22 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
     if let Some(condition) = args.cfg() {
         attributes.push(parse_quote!(#[cfg(#condition)]));
     }
-    let params = extract_params(&func)?;
+    let params = extract_params(func)?;
 
     // The emit paths enter dynamic flash after installing ambient. Ordinary
     // platform time calls then use the same mode in the body and its callees.
 
     let mut tests = TokenStream2::new();
     let variant = Variant {
-        func: &func,
+        func,
         params: &params,
     };
     if cases.is_empty() {
-        for (platform, default_guard) in platform_variants(&args, args.platform())? {
+        for (platform, default_guard) in platform_variants(args, args.platform())? {
             let mut attributes = attributes.clone();
             attributes.extend(default_guard);
             let name = resolve_platform(&func.sig.ident, platform, &mut attributes)?;
-            tests.extend(variant.emit(&args, attributes, &name, None, false));
+            tests.extend(variant.emit(args, attributes, &name, None, false));
         }
     } else {
         for case in &cases {
@@ -150,10 +145,10 @@ fn platform_variants(
             .filter(|entry| entry.selector != PlatformSelector::Default)
             .map(|entry| {
                 let condition = platform_cfg(entry.selector);
-                match &entry.feature {
-                    Some(feature) => quote!(all(#condition, feature = #feature)),
-                    None => condition,
-                }
+                let Some(feature) = &entry.feature else {
+                    return condition;
+                };
+                quote!(all(#condition, feature = #feature))
             })
             .collect();
         let guard: Option<Attribute> =
@@ -203,9 +198,9 @@ fn resolve_platform(
     ))
 }
 
-struct Variant<'a> {
-    func: &'a ItemFn,
-    params: &'a [ParamInfo],
+struct Variant<'source> {
+    func: &'source ItemFn,
+    params: &'source [ParamInfo],
 }
 
 impl Variant<'_> {
@@ -269,15 +264,15 @@ fn generate_branch(ctx: &GenCtx<'_>) -> TokenStream2 {
     generate_default(ctx)
 }
 
-pub(crate) struct GenCtx<'a> {
-    pub(crate) fn_name: &'a Ident,
-    pub(crate) ret_type: &'a ReturnType,
-    pub(crate) args: &'a TestArgs,
-    pub(crate) vis: &'a syn::Visibility,
-    pub(crate) remaining_attrs: &'a [&'a Attribute],
-    pub(crate) case_values: Option<&'a [Expr]>,
-    pub(crate) params: &'a [ParamInfo],
-    pub(crate) body_stmts: &'a [syn::Stmt],
+pub(crate) struct GenCtx<'input> {
+    pub(crate) fn_name: &'input Ident,
+    pub(crate) ret_type: &'input ReturnType,
+    pub(crate) args: &'input TestArgs,
+    pub(crate) vis: &'input syn::Visibility,
+    pub(crate) remaining_attrs: &'input [&'input Attribute],
+    pub(crate) case_values: Option<&'input [Expr]>,
+    pub(crate) params: &'input [ParamInfo],
+    pub(crate) body_stmts: &'input [syn::Stmt],
     pub(crate) is_async: bool,
 }
 
@@ -387,14 +382,20 @@ mod tests {
         visit_mut::{self, VisitMut},
     };
 
-    use super::{TestArgs, emitted_name, generate};
+    use super::{TestArgs, TokenStream2, emitted_name, generate};
+
+    fn expand_source(attrs: &str, source: &str) -> syn::Result<TokenStream2> {
+        generate(&syn::parse_str(attrs)?, &syn::parse_str(source)?)
+    }
+
+    fn expanded_file(attrs: &str, source: &str) -> syn::Result<syn::File> {
+        syn::parse2(expand_source(attrs, source)?)
+    }
 
     #[test]
     fn unmarked_tests_are_visible_but_ignored_under_miri() -> syn::Result<()> {
         for attrs in ["", "tokio", "native", "wasm", "browser", "loom", "serial"] {
-            let args = syn::parse_str::<TestArgs>(attrs)?;
-            let function = syn::parse_str("fn contract() {}")?;
-            let expanded = generate(args, function)?.to_string();
+            let expanded = expand_source(attrs, "fn contract() {}")?.to_string();
             assert!(
                 expanded.contains("cfg_attr (miri , ignore = \"not selected for Miri\")"),
                 "{attrs}: {expanded}"
@@ -407,17 +408,11 @@ mod tests {
     fn marked_tests_keep_their_native_expansion() -> syn::Result<()> {
         for attrs in ["", "tokio", "native", "serial"] {
             let source = "fn contract() {}";
-            let original = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?
-                .to_string()
-                .replace(
-                    "# [cfg_attr (miri , ignore = \"not selected for Miri\")] ",
-                    "",
-                );
-            let marked = generate(
-                syn::parse_str(&format!("miri, {attrs}"))?,
-                syn::parse_str(source)?,
-            )?
-            .to_string();
+            let original = expand_source(attrs, source)?.to_string().replace(
+                "# [cfg_attr (miri , ignore = \"not selected for Miri\")] ",
+                "",
+            );
+            let marked = expand_source(&format!("miri, {attrs}"), source)?.to_string();
             assert_eq!(marked, original, "{attrs}");
         }
         Ok(())
@@ -455,9 +450,10 @@ mod tests {
 
     #[test]
     fn borrowed_native_fixture_is_created_outside_async_poll() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("tokio, native")?;
-        let function = syn::parse_str("async fn contract(#[by_ref] owner: &Owner) {}")?;
-        let mut expanded = syn::parse2::<syn::File>(generate(args, function)?)?;
+        let mut expanded = expanded_file(
+            "tokio, native",
+            "async fn contract(#[by_ref] owner: &Owner) {}",
+        )?;
         let mut context = FixtureContext::default();
         context.visit_file_mut(&mut expanded);
 
@@ -467,9 +463,10 @@ mod tests {
 
     #[test]
     fn borrowed_timeout_fixture_is_created_outside_async_poll() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("tokio, native, timeout(Quick)")?;
-        let function = syn::parse_str("async fn contract(#[by_ref] owner: &Owner) {}")?;
-        let mut expanded = syn::parse2::<syn::File>(generate(args, function)?)?;
+        let mut expanded = expanded_file(
+            "tokio, native, timeout(Quick)",
+            "async fn contract(#[by_ref] owner: &Owner) {}",
+        )?;
         let mut context = FixtureContext::default();
         context.visit_file_mut(&mut expanded);
 
@@ -479,9 +476,7 @@ mod tests {
 
     #[test]
     fn ordinary_fixture_stays_inside_async_poll() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("tokio, native")?;
-        let function = syn::parse_str("async fn contract(owner: Owner) {}")?;
-        let mut expanded = syn::parse2::<syn::File>(generate(args, function)?)?;
+        let mut expanded = expanded_file("tokio, native", "async fn contract(owner: Owner) {}")?;
         let mut context = FixtureContext::default();
         context.visit_file_mut(&mut expanded);
 
@@ -491,9 +486,10 @@ mod tests {
 
     #[test]
     fn borrowed_fixture_accepts_raw_parameter_names() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("tokio, native")?;
-        let function = syn::parse_str("async fn contract(#[by_ref] r#type: &Owner) {}")?;
-        syn::parse2::<syn::File>(generate(args, function)?)?;
+        expanded_file(
+            "tokio, native",
+            "async fn contract(#[by_ref] r#type: &Owner) {}",
+        )?;
         Ok(())
     }
 
@@ -521,9 +517,7 @@ mod tests {
                 vec![false, true],
             ),
         ] {
-            let args = syn::parse_str::<TestArgs>(attrs)?;
-            let function = syn::parse_str(source)?;
-            let mut expanded = syn::parse2::<syn::File>(generate(args, function)?)?;
+            let mut expanded = expanded_file(attrs, source)?;
             let mut context = FixtureContext::default();
             context.visit_file_mut(&mut expanded);
 
@@ -543,7 +537,7 @@ mod tests {
         ] {
             let args = syn::parse_str::<TestArgs>("native")?;
             let function = syn::parse_str(source)?;
-            assert!(generate(args, function).is_err(), "accepted `{source}`");
+            assert!(generate(&args, &function).is_err(), "accepted `{source}`");
         }
         Ok(())
     }
@@ -557,81 +551,104 @@ mod tests {
         Ok(())
     }
 
-    fn emitted_tests(attrs: &str, source: &str) -> syn::Result<Vec<(String, bool)>> {
-        let expanded = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?;
-        let file = syn::parse2::<syn::File>(expanded)?;
-        Ok(file
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                syn::Item::Fn(function) => Some((
-                    function.sig.ident.to_string(),
-                    function.attrs.iter().any(|attr| {
-                        quote::quote!(#attr).to_string()
-                            == "# [cfg (any (target_os = \"macos\" , target_os = \"ios\"))]"
-                    }),
-                )),
-                _ => None,
-            })
-            .collect())
-    }
-
     #[test]
     fn declared_case_is_apple_only_and_carries_the_platform_segment() -> syn::Result<()> {
         let source = "#[case::portable(1)]\n#[case::native(platform = apple, 2)]\n\
-                      #[case(platform = apple, 3)]\nfn contract(value: u8) {}";
+                      #[case(platform = apple, 3)]\nfn contract(#[case] value: u8) {}";
         for attrs in ["native", "tokio, native"] {
-            let tests = emitted_tests(attrs, source)?;
-            assert_eq!(
-                tests,
-                [
-                    ("contract_portable".to_owned(), false),
-                    ("platform_apple_contract_native".to_owned(), true),
-                    ("platform_apple_contract_case_3".to_owned(), true),
-                ],
-                "{attrs}"
-            );
+            let file = expanded_file(attrs, source)?;
+            for os in ["macos", "ios"] {
+                assert_eq!(
+                    selected_tests(&file, os, &[])?,
+                    [
+                        "contract_portable",
+                        "platform_apple_contract_native",
+                        "platform_apple_contract_case_3",
+                    ],
+                    "{attrs}, {os}"
+                );
+            }
+            for os in ["linux", "windows", "android", "freebsd"] {
+                assert_eq!(
+                    selected_tests(&file, os, &[])?,
+                    ["contract_portable"],
+                    "{attrs}, {os}"
+                );
+            }
+            assert!(selected_tests(&file, "wasm32", &[])?.is_empty(), "{attrs}");
         }
         Ok(())
     }
 
     #[test]
     fn declared_case_of_a_dual_target_test_keeps_only_its_native_entry() -> syn::Result<()> {
-        let source = "#[case::portable(1)]\n#[case::native(platform = apple, 2)]\n\
-                      async fn contract(value: u8) {}";
-        let tests = emitted_tests("tokio, browser", source)?;
-        assert!(
-            tests
-                .iter()
-                .filter(|(name, _)| name.starts_with("platform_apple_"))
-                .all(|(_, apple)| *apple),
-            "{tests:?}"
-        );
-        assert!(
-            tests
-                .iter()
-                .any(|(name, apple)| name == "contract_portable" && !apple),
-            "{tests:?}"
-        );
+        for (attrs, signature, workers) in [
+            ("", "fn", 0),
+            ("tokio", "async fn", 0),
+            ("native, browser", "fn", 1),
+            ("tokio, browser", "async fn", 1),
+        ] {
+            let source = format!(
+                "#[case::portable(1)] #[case::native(platform = apple, 2)] \
+                 {signature} contract(#[case] value: u8) {{}}"
+            );
+            let file = expanded_file(attrs, &source)?;
+            assert_eq!(enabled_worker_configs(&file, &[])?, workers, "{attrs}");
+            for os in ["macos", "ios"] {
+                assert_eq!(
+                    selected_tests(&file, os, &[])?,
+                    ["contract_portable", "platform_apple_contract_native"],
+                    "{attrs}, {os}"
+                );
+            }
+            for os in ["linux", "windows", "android", "freebsd", "wasm32"] {
+                assert_eq!(
+                    selected_tests(&file, os, &[])?,
+                    ["contract_portable"],
+                    "{attrs}, {os}"
+                );
+            }
+        }
         Ok(())
     }
 
     #[test]
     fn declared_test_applies_its_platform_to_every_case() -> syn::Result<()> {
-        assert_eq!(
-            emitted_tests("native, platform = apple", "fn contract() {}")?,
-            [("platform_apple_contract".to_owned(), true)]
-        );
-        assert_eq!(
-            emitted_tests(
-                "native, platform = apple",
-                "#[case(1)]\n#[case(2)]\nfn contract(value: u8) {}"
-            )?,
-            [
-                ("platform_apple_contract_case_1".to_owned(), true),
-                ("platform_apple_contract_case_2".to_owned(), true),
-            ]
-        );
+        for attrs in [
+            "native, platform = apple",
+            "platform = apple",
+            "tokio, browser, platform = apple",
+        ] {
+            let function = expanded_file(attrs, "fn contract() {}")?;
+            let cases = expanded_file(
+                attrs,
+                "#[case(1)] #[case(2)] fn contract(#[case] value: u8) {}",
+            )?;
+            assert_eq!(enabled_worker_configs(&function, &[])?, 0, "{attrs}");
+            assert_eq!(enabled_worker_configs(&cases, &[])?, 0, "{attrs}");
+            for os in ["macos", "ios"] {
+                assert_eq!(
+                    selected_tests(&function, os, &[])?,
+                    ["platform_apple_contract"],
+                    "{attrs}, {os}"
+                );
+                assert_eq!(
+                    selected_tests(&cases, os, &[])?,
+                    [
+                        "platform_apple_contract_case_1",
+                        "platform_apple_contract_case_2"
+                    ],
+                    "{attrs}, {os}"
+                );
+            }
+            for os in ["linux", "windows", "android", "freebsd", "wasm32"] {
+                assert!(
+                    selected_tests(&function, os, &[])?.is_empty(),
+                    "{attrs}, {os}"
+                );
+                assert!(selected_tests(&cases, os, &[])?.is_empty(), "{attrs}, {os}");
+            }
+        }
         Ok(())
     }
 
@@ -664,11 +681,8 @@ mod tests {
     fn default_platform_is_identical_to_an_omitted_platform() -> syn::Result<()> {
         for attrs in ["", "tokio", "native", "wasm", "browser", "loom"] {
             let function = "fn contract() {}";
-            let implicit = generate(syn::parse_str(attrs)?, syn::parse_str(function)?)?;
-            let explicit = generate(
-                syn::parse_str(&format!("platform = default, {attrs}"))?,
-                syn::parse_str(function)?,
-            )?;
+            let implicit = expand_source(attrs, function)?;
+            let explicit = expand_source(&format!("platform = default, {attrs}"), function)?;
             assert_eq!(explicit.to_string(), implicit.to_string(), "{attrs}");
         }
         Ok(())
@@ -688,38 +702,125 @@ mod tests {
     }
 
     #[test]
+    fn apple_case_overrides_partition_native_and_wasm_targets() -> syn::Result<()> {
+        let file = expanded_file(
+            "platform = apple",
+            "#[case::inherited(1)] \
+             #[case::portable(platform = default, 2)] \
+             #[case::phone(platform = ios, 3)] \
+             #[case::other(platform = not(apple), 4)] \
+             #[case::shared(platform = all, 5)] \
+             fn contract(#[case] value: u8) {}",
+        )?;
+        assert_eq!(
+            selected_tests(&file, "macos", &[])?,
+            [
+                "platform_apple_contract_inherited",
+                "contract_portable",
+                "platform_all_contract_shared",
+            ]
+        );
+        assert_eq!(
+            selected_tests(&file, "ios", &[])?,
+            [
+                "platform_apple_contract_inherited",
+                "contract_portable",
+                "platform_ios_contract_phone",
+                "platform_all_contract_shared",
+            ]
+        );
+        for os in ["linux", "windows", "android", "freebsd", "wasm32"] {
+            assert_eq!(
+                selected_tests(&file, os, &[])?,
+                [
+                    "contract_portable",
+                    "platform_not_apple_contract_other",
+                    "platform_all_contract_shared",
+                ],
+                "{os}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apple_and_default_select_one_variant_per_enabled_case() -> syn::Result<()> {
+        for (platforms, override_list) in [
+            (
+                "[default, apple]",
+                r#"[default, apple(feature = "decoder")]"#,
+            ),
+            (
+                "[apple, default]",
+                r#"[apple(feature = "decoder"), default]"#,
+            ),
+        ] {
+            let file = expanded_file(
+                &format!(r#"feature = "suite", platform = {platforms}"#),
+                &format!(
+                    "#[case::base(1)] \
+                     #[case::extra(platform = {override_list}, feature = \"extra\", 2)] \
+                     fn contract(#[case] value: u8) {{}}"
+                ),
+            )?;
+            for os in [
+                "macos", "ios", "linux", "windows", "android", "freebsd", "wasm32",
+            ] {
+                for features in [
+                    &[][..],
+                    &["decoder"][..],
+                    &["extra"][..],
+                    &["decoder", "extra"][..],
+                ] {
+                    assert!(
+                        selected_tests(&file, os, features)?.is_empty(),
+                        "{platforms}, {os}, {features:?}"
+                    );
+                }
+                let (base, extra) = if matches!(os, "macos" | "ios") {
+                    (
+                        "platform_apple_contract_base",
+                        "platform_apple_contract_extra",
+                    )
+                } else {
+                    ("contract_base", "contract_extra")
+                };
+                for features in [&["suite"][..], &["suite", "decoder"][..]] {
+                    assert_eq!(
+                        selected_tests(&file, os, features)?,
+                        [base],
+                        "{platforms}, {os}, {features:?}"
+                    );
+                }
+                assert_eq!(
+                    selected_tests(&file, os, &["suite", "extra"])?,
+                    [base, "contract_extra"],
+                    "{platforms}, {os}"
+                );
+                assert_eq!(
+                    selected_tests(&file, os, &["suite", "extra", "decoder"])?,
+                    [base, extra],
+                    "{platforms}, {os}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn default_and_android_share_inputs_with_one_case_per_target() -> syn::Result<()> {
         for attrs in [
             "native, platform = [default, android]",
             "native, platform = [android, default]",
         ] {
-            let expanded = generate(
-                syn::parse_str(attrs)?,
-                syn::parse_str(
-                    "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
-                )?,
+            let file = expanded_file(
+                attrs,
+                "#[case::short(16)] #[case::regular(1000)] fn contract(#[case] frames: u32) {}",
             )?;
-            let file = syn::parse2::<syn::File>(expanded)?;
             for os in [
                 "macos", "ios", "linux", "windows", "android", "freebsd", "wasm32",
             ] {
-                let mut selected = Vec::<String>::new();
-                for item in &file.items {
-                    let syn::Item::Fn(function) = item else {
-                        continue;
-                    };
-                    let mut enabled = true;
-                    for attr in function
-                        .attrs
-                        .iter()
-                        .filter(|attr| attr.path().is_ident("cfg"))
-                    {
-                        enabled &= test_cfg_matches(&attr.parse_args()?, os, &[])?;
-                    }
-                    if enabled {
-                        selected.push(function.sig.ident.to_string());
-                    }
-                }
+                let selected = selected_tests(&file, os, &[])?;
                 let expected = match os {
                     "android" => vec![
                         "platform_android_contract_short",
@@ -734,6 +835,38 @@ mod tests {
         Ok(())
     }
 
+    fn selected_tests(file: &syn::File, os: &str, features: &[&str]) -> syn::Result<Vec<String>> {
+        let harness: syn::Path = if os == "wasm32" {
+            syn::parse_quote!(wasm_bindgen_test::wasm_bindgen_test)
+        } else {
+            syn::parse_quote!(test)
+        };
+        let mut selected = Vec::new();
+        for item in &file.items {
+            let syn::Item::Fn(function) = item else {
+                continue;
+            };
+            if cfg_enabled(&function.attrs, os, features)? {
+                assert!(
+                    function.attrs.iter().any(|attr| attr.path() == &harness),
+                    "{} has no test attribute for {os}",
+                    function.sig.ident
+                );
+                selected.push(function.sig.ident.to_string());
+            }
+        }
+        Ok(selected)
+    }
+
+    fn cfg_enabled(attrs: &[syn::Attribute], os: &str, features: &[&str]) -> syn::Result<bool> {
+        let guards = attrs.iter().filter(|attr| attr.path().is_ident("cfg"));
+        let mut enabled = true;
+        for attr in guards {
+            enabled &= test_cfg_matches(&attr.parse_args()?, os, features)?;
+        }
+        Ok(enabled)
+    }
+
     fn test_cfg_matches(meta: &Meta, os: &str, features: &[&str]) -> syn::Result<bool> {
         match meta {
             Meta::NameValue(value) => {
@@ -744,7 +877,7 @@ mod tests {
                     panic!("unexpected cfg literal")
                 };
                 if value.path.is_ident("feature") {
-                    return Ok(features.iter().any(|name| *name == value_string.value()));
+                    return Ok(features.contains(&value_string.value().as_str()));
                 }
                 let target = if value.path.is_ident("target_os") {
                     os
@@ -782,13 +915,10 @@ mod tests {
 
     #[test]
     fn feature_qualified_android_preserves_the_portable_fallback() -> syn::Result<()> {
-        let expanded = generate(
-            syn::parse_str("native, platform = [default, android(feature = \"client-host\")]")?,
-            syn::parse_str(
-                "#[case::not_found(404)] #[case::retryable(500)] fn contract(#[case] status: u16) {}",
-            )?,
+        let file = expanded_file(
+            "native, platform = [default, android(feature = \"client-host\")]",
+            "#[case::not_found(404)] #[case::retryable(500)] fn contract(#[case] status: u16) {}",
         )?;
-        let file = syn::parse2::<syn::File>(expanded)?;
         for os in ["macos", "ios", "linux", "windows", "android"] {
             for enabled_feature in [false, true] {
                 let features = if enabled_feature {
@@ -796,23 +926,7 @@ mod tests {
                 } else {
                     &[][..]
                 };
-                let mut selected = Vec::<String>::new();
-                for item in &file.items {
-                    let syn::Item::Fn(function) = item else {
-                        continue;
-                    };
-                    let mut enabled = true;
-                    for attr in function
-                        .attrs
-                        .iter()
-                        .filter(|attr| attr.path().is_ident("cfg"))
-                    {
-                        enabled &= test_cfg_matches(&attr.parse_args()?, os, features)?;
-                    }
-                    if enabled {
-                        selected.push(function.sig.ident.to_string());
-                    }
-                }
+                let selected = selected_tests(&file, os, features)?;
                 let prefix = if os == "android" && enabled_feature {
                     "platform_android_"
                 } else {
@@ -845,17 +959,26 @@ mod tests {
         Ok(())
     }
 
+    fn enabled_worker_configs(file: &syn::File, features: &[&str]) -> syn::Result<usize> {
+        let mut enabled = 0;
+        for item in &file.items {
+            let syn::Item::Const(config) = item else {
+                continue;
+            };
+            enabled += usize::from(cfg_enabled(&config.attrs, "wasm32", features)?);
+        }
+        Ok(enabled)
+    }
+
     #[test]
     fn worker_configuration_requires_an_enabled_wasm_case() -> syn::Result<()> {
         for mode in ["wasm", "browser", "native, browser", "tokio, browser"] {
-            let file = syn::parse2::<syn::File>(generate(
-                syn::parse_str(&format!("{mode}, feature = \"extra\""))?,
-                syn::parse_str(
-                    "#[case::first(feature = \"first\", 1)] \
-                     #[case::second(feature = \"second\", 2)] \
-                     fn contract(#[case] value: u8) {}",
-                )?,
-            )?)?;
+            let file = expanded_file(
+                &format!("{mode}, feature = \"extra\""),
+                "#[case::first(feature = \"first\", 1)] \
+                 #[case::second(feature = \"second\", 2)] \
+                 fn contract(#[case] value: u8) {}",
+            )?;
             for features in [
                 &[][..],
                 &["first", "second"][..],
@@ -864,21 +987,7 @@ mod tests {
                 &["extra", "second"][..],
                 &["extra", "first", "second"][..],
             ] {
-                let mut enabled = 0;
-                for item in &file.items {
-                    let syn::Item::Const(config) = item else {
-                        continue;
-                    };
-                    let mut included = true;
-                    for attr in config
-                        .attrs
-                        .iter()
-                        .filter(|attr| attr.path().is_ident("cfg"))
-                    {
-                        included &= test_cfg_matches(&attr.parse_args()?, "wasm32", features)?;
-                    }
-                    enabled += usize::from(included);
-                }
+                let enabled = enabled_worker_configs(&file, features)?;
                 let expected = if features.contains(&"extra") {
                     usize::from(features.contains(&"first"))
                         + usize::from(features.contains(&"second"))
@@ -1007,6 +1116,11 @@ mod tests {
             "[default, default]",
             "[default, all]",
             "[apple, ios]",
+            "[ios, apple]",
+            "[apple, not(ios)]",
+            "[not(ios), apple]",
+            r#"[apple, apple(feature = "decoder")]"#,
+            r#"[apple(feature = "decoder"), ios(feature = "phone")]"#,
             "[not(android), linux]",
             "[not(android), not(ios)]",
             "not()",
@@ -1054,25 +1168,27 @@ mod tests {
 
     #[test]
     fn unknown_platform_diagnostic_lists_supported_values() -> syn::Result<()> {
-        let function_error = syn::parse_str::<TestArgs>("platform = unknown_os")
-            .err()
-            .expect("unknown function platform must fail");
-        let case_error = generate(
-            syn::parse_str("native")?,
-            syn::parse_str("#[case(platform = unknown_os, 1)] fn contract(#[case] value: u8) {}")?,
-        )
-        .expect_err("unknown case platform must fail");
-
-        for error in [function_error, case_error] {
-            let message = error.to_string();
-            assert!(
-                message.contains("unknown platform `unknown_os`"),
-                "{message}"
-            );
-            assert!(
-                message.contains("apple, ios, android, linux, windows"),
-                "{message}"
-            );
+        let args = syn::parse_str("native, platform = apple")?;
+        for value in ["unknown_os", "[apple, unknown_os]", "not(unknown_os)"] {
+            let declaration = format!("platform = {value}");
+            let function_error = syn::parse_str::<TestArgs>(&declaration)
+                .err()
+                .expect("unknown function platform must fail");
+            let case = syn::parse_str(&format!(
+                "#[case({declaration}, 1)] fn contract(#[case] value: u8) {{}}"
+            ))?;
+            let case_error = generate(&args, &case).expect_err("unknown case platform must fail");
+            for error in [function_error, case_error] {
+                let message = error.to_string();
+                assert!(
+                    message.contains("unknown platform `unknown_os`"),
+                    "{declaration}: {message}"
+                );
+                assert!(
+                    message.contains("apple, ios, android, linux, windows"),
+                    "{declaration}: {message}"
+                );
+            }
         }
         Ok(())
     }
@@ -1094,16 +1210,22 @@ mod tests {
         for (attrs, source) in [
             (
                 "wasm",
-                "#[case(platform = apple, 1)]\nasync fn contract(value: u8) {}",
+                "#[case(platform = apple, 1)]\nasync fn contract(#[case] value: u8) {}",
+            ),
+            (
+                "browser",
+                "#[case::device(platform = apple, 1)]\nasync fn contract(#[case] value: u8) {}",
             ),
             (
                 "loom",
-                "#[case(platform = apple, 1)]\nfn contract(value: u8) {}",
+                "#[case(platform = apple, 1)]\nfn contract(#[case] value: u8) {}",
             ),
         ] {
-            assert!(
-                generate(syn::parse_str(attrs)?, syn::parse_str(source)?).is_err(),
-                "accepted `{attrs}` `{source}`"
+            let error = generate(&syn::parse_str(attrs)?, &syn::parse_str(source)?)
+                .expect_err("platform requires a native test");
+            assert_eq!(
+                error.to_string(),
+                format!("`platform = apple` and `{attrs}` are mutually exclusive")
             );
         }
         Ok(())
@@ -1118,17 +1240,15 @@ mod tests {
             let args = syn::parse_str::<TestArgs>("loom")?;
             let function = syn::parse_str(source)?;
 
-            assert!(generate(args, function).is_err(), "accepted `{source}`");
+            assert!(generate(&args, &function).is_err(), "accepted `{source}`");
         }
         Ok(())
     }
 
     #[test]
     fn serial_browser_guard_precedes_body_timeout() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("browser, serial, timeout(Long)")?;
-        let function = syn::parse_str("async fn stress() {}")?;
-
-        let expanded = generate(args, function)?.to_string();
+        let expanded =
+            expand_source("browser, serial, timeout(Long)", "async fn stress() {}")?.to_string();
         let guard = expanded.find("wasm_serial_guard").expect("serial guard");
         let timeout = expanded.find("time :: timeout").expect("body timeout");
 
@@ -1138,10 +1258,7 @@ mod tests {
 
     #[test]
     fn serial_sync_wasm_test_becomes_async() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("serial")?;
-        let function = syn::parse_str("fn contract() {}")?;
-
-        let expanded = generate(args, function)?.to_string();
+        let expanded = expand_source("serial", "fn contract() {}")?.to_string();
 
         assert!(expanded.contains("async fn contract"));
         assert!(expanded.contains("wasm_serial_guard"));
@@ -1165,8 +1282,7 @@ mod tests {
             ("flash(false)", "fn contract() {}"),
             ("", "#[case::default(1)] fn contract(#[case] value: u8) {}"),
         ] {
-            let expanded = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?;
-            let file = syn::parse2::<syn::File>(expanded)?;
+            let file = expanded_file(attrs, source)?;
             assert!(!file.items.is_empty(), "{attrs}: no entries emitted");
             for item in &file.items {
                 let syn::Item::Fn(function) = item else {
@@ -1192,10 +1308,7 @@ mod tests {
             ("tokio, native, timeout(Long)", "async fn contract() {}"),
             ("browser", "async fn contract() {}"),
         ] {
-            let args = syn::parse_str::<TestArgs>(attrs)?;
-            let function = syn::parse_str(source)?;
-
-            let expanded = generate(args, function)?.to_string();
+            let expanded = expand_source(attrs, source)?.to_string();
             assert_eq!(
                 expanded.matches("LoadGuard").count(),
                 expanded.matches("fn contract").count(),
@@ -1211,10 +1324,7 @@ mod tests {
             "#[should_panic]\nfn contract() {}",
             "#[should_panic(expected = \"boom\")]\nasync fn contract() {}",
         ] {
-            let args = syn::parse_str::<TestArgs>("")?;
-            let function = syn::parse_str(source)?;
-
-            let expanded = generate(args, function)?.to_string();
+            let expanded = expand_source("", source)?.to_string();
             assert!(
                 expanded.contains("suppress_expected_panic_dumps"),
                 "`{source}` must suppress panic dumps"
@@ -1225,10 +1335,7 @@ mod tests {
 
     #[test]
     fn ordinary_test_keeps_panic_dumps_armed() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("")?;
-        let function = syn::parse_str("fn contract() {}")?;
-
-        let expanded = generate(args, function)?.to_string();
+        let expanded = expand_source("", "fn contract() {}")?.to_string();
 
         assert!(!expanded.contains("suppress_expected_panic_dumps"));
         Ok(())
@@ -1243,10 +1350,7 @@ mod tests {
             "native, browser",
             "native, timeout(Long)",
         ] {
-            let args = syn::parse_str::<TestArgs>(attrs)?;
-            let function = syn::parse_str("fn contract() -> Result<(), String> { Ok(()) }")?;
-            let expanded = generate(args, function)?;
-            let file = syn::parse2::<syn::File>(expanded)?;
+            let file = expanded_file(attrs, "fn contract() -> Result<(), String> { Ok(()) }")?;
             let native = file
                 .items
                 .iter()
@@ -1276,9 +1380,7 @@ mod tests {
             ("native, flash(false)", "fn contract() {}"),
             ("native, browser, flash(false)", "fn contract() {}"),
         ] {
-            let args = syn::parse_str::<TestArgs>(attrs)?;
-            let function = syn::parse_str(source)?;
-            let expanded = generate(args, function)?.to_string();
+            let expanded = expand_source(attrs, source)?.to_string();
             assert!(
                 !expanded.contains("participate_sync"),
                 "{attrs}: {expanded}"
@@ -1288,8 +1390,7 @@ mod tests {
     }
 
     fn emitted_test_sources(attrs: &str, source: &str) -> syn::Result<Vec<(String, String)>> {
-        let expanded = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?;
-        Ok(syn::parse2::<syn::File>(expanded)?
+        Ok(expanded_file(attrs, source)?
             .items
             .into_iter()
             .filter_map(|item| match item {
@@ -1352,14 +1453,12 @@ mod tests {
                 "fn contract() {}",
                 "#[case::one(1)] #[case::two(2)] fn contract(#[case] value: u8) {}",
             ] {
-                let bare = generate(
-                    syn::parse_str(mode)?,
-                    syn::parse_str(&format!("#[cfg(all(unix, feature = \"x\"))] {source}"))?,
+                let bare = expand_source(
+                    mode,
+                    &format!("#[cfg(all(unix, feature = \"x\"))] {source}"),
                 )?;
-                let native = generate(
-                    syn::parse_str(&format!("{mode}, cfg(all(unix, feature = \"x\"))"))?,
-                    syn::parse_str(source)?,
-                )?;
+                let native =
+                    expand_source(&format!("{mode}, cfg(all(unix, feature = \"x\"))"), source)?;
                 assert_eq!(bare.to_string(), native.to_string(), "{mode}: {source}");
             }
         }
@@ -1501,7 +1600,7 @@ mod tests {
         ] {
             let function = syn::parse_str(&format!("{case}\nfn contract(#[case] value: u8) {{}}"))?;
             assert!(
-                generate(syn::parse_str("native")?, function).is_err(),
+                generate(&syn::parse_str("native")?, &function).is_err(),
                 "accepted {case}"
             );
         }
