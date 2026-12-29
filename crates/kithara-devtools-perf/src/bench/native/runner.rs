@@ -618,10 +618,20 @@ pub(super) fn read_invocation(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use serde_json::{Value, json};
+
     use super::{
-        super::{declaration::Artifact, tests::declaration},
-        *,
+        super::{
+            admission::{Phase, Record},
+            analysis::Verdict,
+            declaration::{Artifact, Declaration},
+            tests::declaration,
+        },
+        control_arms, guards, sample_of, warmup_arms,
     };
+    use crate::bench::command::sha256;
 
     #[test]
     fn control_and_warmup_arms_bind_reference_then_candidate() {
@@ -686,7 +696,7 @@ mod tests {
             channels: 2,
             eof: true,
             pcm_sha256: None,
-            phase: admission::Phase {
+            phase: Phase {
                 user_seconds: 0.1,
                 system_seconds: 0.05,
                 wall_seconds: 0.2,

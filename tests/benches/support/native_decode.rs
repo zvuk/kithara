@@ -62,6 +62,23 @@ impl Workload {
         ) || (matches!(self, Self::Apple) && cfg!(any(target_os = "macos", target_os = "ios")))
     }
 
+    fn factory_config(self) -> Option<DecoderConfig<NoResamplerBackend, TestPools>> {
+        if !matches!(self, Self::FactoryFile | Self::FactoryMemory | Self::Apple) {
+            return None;
+        }
+        let backend = match self {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            Self::Apple => DecoderBackend::Apple,
+            _ => DecoderBackend::Symphonia,
+        };
+        Some(
+            DecoderConfig::builder()
+                .pools(pools())
+                .backend(backend)
+                .build(),
+        )
+    }
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::FactoryFile => "native_decode/case/factory_file",
@@ -130,6 +147,63 @@ impl Output {
         }
         Ok(())
     }
+
+    fn decode_direct(
+        &mut self,
+        path: &Path,
+        memory: Option<Vec<u8>>,
+        start: Instant,
+    ) -> Result<(f64, Owner<'static>)> {
+        let source: Box<dyn MediaSource> = if let Some(memory) = memory {
+            Box::new(Cursor::new(memory))
+        } else {
+            Box::new(File::open(path)?)
+        };
+        let mut format = symphonia::default::get_probe().probe(
+            &Hint::new(),
+            MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .context("no direct audio track")?;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .context("no direct audio parameters")?;
+        let mut codec = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let track_id = track.id;
+        let open = start.elapsed().as_secs_f64();
+        let mut samples = Vec::<f32>::new();
+        loop {
+            self.calls += 1;
+            let Some(packet) = format.next_packet()? else {
+                break;
+            };
+            if packet.track_id != track_id {
+                continue;
+            }
+            let decoded = codec.decode(&packet)?;
+            samples.resize(decoded.samples_interleaved(), 0.0);
+            decoded.copy_to_slice_interleaved(&mut samples);
+            self.add(
+                &samples,
+                decoded.spec().rate(),
+                u32::try_from(decoded.spec().channels().count())?,
+                start,
+            )?;
+        }
+        Ok((
+            open,
+            Owner::Direct {
+                _format: format,
+                _codec: codec,
+            },
+        ))
+    }
 }
 
 fn cpu() -> Result<(f64, f64)> {
@@ -175,24 +249,7 @@ pub(crate) fn execute_admitted(
     } else {
         None
     };
-    let config: Option<DecoderConfig<NoResamplerBackend, TestPools>> = if matches!(
-        work,
-        Workload::FactoryFile | Workload::FactoryMemory | Workload::Apple
-    ) {
-        let backend = match work {
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            Workload::Apple => DecoderBackend::Apple,
-            _ => DecoderBackend::Symphonia,
-        };
-        Some(
-            DecoderConfig::builder()
-                .pools(pools())
-                .backend(backend)
-                .build(),
-        )
-    } else {
-        None
-    };
+    let config = work.factory_config();
     let mut output = Output {
         frames: 0,
         rate: 0,
@@ -249,55 +306,7 @@ pub(crate) fn execute_admitted(
         ensure!(output.frames == expected, "early Yuby EOF");
         (open, Owner::Yuby { _session: session })
     } else if matches!(work, Workload::DirectFile | Workload::DirectMemory) {
-        let source: Box<dyn MediaSource> = if let Some(memory) = memory {
-            Box::new(Cursor::new(memory))
-        } else {
-            Box::new(File::open(path)?)
-        };
-        let mut format = symphonia::default::get_probe().probe(
-            &Hint::new(),
-            MediaSourceStream::new(source, MediaSourceStreamOptions::default()),
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )?;
-        let track = format
-            .default_track(TrackType::Audio)
-            .context("no direct audio track")?;
-        let params = track
-            .codec_params
-            .as_ref()
-            .and_then(|p| p.audio())
-            .context("no direct audio parameters")?;
-        let mut codec = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
-        let track_id = track.id;
-        let open = start.elapsed().as_secs_f64();
-        let mut samples = Vec::<f32>::new();
-        loop {
-            output.calls += 1;
-            let Some(packet) = format.next_packet()? else {
-                break;
-            };
-            if packet.track_id != track_id {
-                continue;
-            }
-            let decoded = codec.decode(&packet)?;
-            samples.resize(decoded.samples_interleaved(), 0.0);
-            decoded.copy_to_slice_interleaved(&mut samples);
-            output.add(
-                &samples,
-                decoded.spec().rate(),
-                u32::try_from(decoded.spec().channels().count())?,
-                start,
-            )?;
-        }
-        (
-            open,
-            Owner::Direct {
-                _format: format,
-                _codec: codec,
-            },
-        )
+        output.decode_direct(path, memory, start)?
     } else {
         let config = config.context("factory configuration")?;
         let mut decoder = if let Some(memory) = memory {

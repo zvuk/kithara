@@ -36,11 +36,9 @@ pub(super) struct Record {
     pub(super) stages: String,
 }
 
-const YUBY: &str = "native_decode/case/yuby";
-
 impl Record {
     pub(super) fn validate_sdk(&self, arm: &Arm) -> Result<()> {
-        if arm.id != YUBY {
+        if !arm.is_yuby() {
             ensure!(
                 arm.sdk.is_none() && self.sdk_sha256.is_none() && self.frames_created.is_none(),
                 "unexpected external SDK"
@@ -202,7 +200,7 @@ pub(super) fn arm_available(inventory: &Value, arm: &Arm) -> Result<bool> {
         entry["status"] == "available" && entry["precision"].as_str() == Some(&arm.precision),
         "native inventory precision/status mismatch"
     );
-    if arm.id == YUBY {
+    if arm.is_yuby() {
         let Some(sdk) = &arm.sdk else {
             return Ok(false);
         };
