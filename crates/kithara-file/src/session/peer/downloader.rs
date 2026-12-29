@@ -943,6 +943,48 @@ mod tests {
         }
 
         #[kithara::test]
+        #[case::known_length(Some("12"))]
+        #[case::unknown_length(None)]
+        fn a_416_after_an_ignored_range_cannot_commit_the_cached_prefix(
+            #[case] length: Option<&str>,
+        ) {
+            let (store, key, inner, writer) = fresh_session(None);
+            inner.source.coord.note_accepts_ranges();
+            let epoch = writer.epoch();
+            assert!(matches!(
+                epoch.write_at(0, b"prefix", None),
+                WriterOutcome::Current(Ok(()))
+            ));
+            inner.complete_fetch(&epoch, completion(0, 6, None, None));
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("unknown body must get one continuation");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, None);
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let mut headers = Headers::default();
+            if let Some(length) = length {
+                headers.insert("content-length", length);
+            }
+            fetch.take_on_response().expect("response callback")(&headers);
+            let error = NetError::Status {
+                status: NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            };
+            fetch.take_on_complete().expect("completion callback")(0, Some(&headers), Some(&error));
+            assert!(!epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+        }
+
+        #[kithara::test]
         fn unknown_total_partial_bodies_wait_for_confirmed_eof() {
             let (store, key, inner, writer) = fresh_session(None);
             inner.source.coord.note_accepts_ranges();

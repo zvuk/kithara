@@ -14,7 +14,7 @@ use kithara_platform::{
 use url::{Position, Url};
 
 use crate::{
-    HttpBody,
+    ByteStream, HttpBody,
     backend::{
         SelectedTransport,
         common::{normalize_head_headers, status_error},
@@ -22,9 +22,9 @@ use crate::{
     error::{NetError, truncate_error_body},
     metrics::ConnectionMetrics,
     observe::Observer,
-    platform::consts,
-    range_response::{accepts_response_status, validate_range_response},
-    resumable::{Refetch, Resumed, resumable_body},
+    platform::{Refetch, consts},
+    range_response::ResponseRange,
+    resumable::resumable_body,
     retry::{RawNet, RetryClient, RetryNet},
     transport::HttpTransport,
     types::{AcceptEncodingPolicy, Headers, NetOptions, RangeSpec, RetryPolicy},
@@ -103,7 +103,7 @@ impl RawHttp {
         headers: Option<Headers>,
         fresh_session: bool,
         observer: Option<&Observer>,
-    ) -> Result<crate::ByteStream, NetError> {
+    ) -> Result<ByteStream, NetError> {
         let mut req = Self::request(
             Method::GET,
             &url,
@@ -124,7 +124,7 @@ impl RawHttp {
         let resp = self
             .send_checked(req, url.clone(), range.is_some(), observer)
             .await?;
-        Self::response_to_stream(resp, range.as_ref(), &url)
+        Self::response_to_stream(resp, range, &url)
     }
 
     fn request(
@@ -160,17 +160,17 @@ impl RawHttp {
 
     fn response_to_stream(
         resp: Response<HttpBody>,
-        range: Option<&RangeSpec>,
+        range: Option<RangeSpec>,
         url: &Url,
-    ) -> Result<crate::ByteStream, NetError> {
+    ) -> Result<ByteStream, NetError> {
         let headers = extract_headers(&resp);
-        let partial = resp.status() == StatusCode::PARTIAL_CONTENT;
-        validate_range_response(resp.status().as_u16(), range, &headers, url)?;
-        let effective_url = resp.extensions().get::<Url>().cloned();
-        let stream = resp.into_body();
-        let mut response = crate::ByteStream::with_partial(headers, stream, partial);
-        response.url = effective_url;
-        Ok(response)
+        let response = ResponseRange::describe(resp.status(), range, &headers, url)?;
+        Ok(ByteStream {
+            headers,
+            url: resp.extensions().get::<Url>().cloned(),
+            inner: resp.into_body(),
+            response,
+        })
     }
 
     async fn send_checked(
@@ -191,8 +191,7 @@ impl RawHttp {
             );
         }
 
-        let ok = accepts_response_status(status.as_u16(), accept_partial);
-        if !ok {
+        if !status.is_success() || (!accept_partial && status == StatusCode::PARTIAL_CONTENT) {
             let retry_after_secs = NetError::retry_after_for_status(
                 status.as_u16(),
                 resp.headers()
@@ -219,41 +218,26 @@ impl RawHttp {
 
     fn wrap_resumable(
         &self,
-        first: crate::ByteStream,
+        first: ByteStream,
         url: Url,
-        base_start: u64,
-        end: Option<u64>,
         headers: Option<Headers>,
         observer: Option<&Observer>,
-    ) -> crate::ByteStream {
-        let out_headers = first.headers.clone();
-        let effective_url = first.url.clone();
-        let partial = first.is_partial();
+    ) -> ByteStream {
         let me = self.clone();
         let resource = url.clone();
         let observer = observer.cloned();
         let refetch_observer = observer.clone();
-        let (resume_base, resume_end) = if partial {
-            (base_start, end)
-        } else {
-            (0, None)
-        };
-        let refetch: Refetch = Box::new(move |consumed| {
+        let refetch: Refetch = Box::new(move |range| {
             let me = me.clone();
             let url = url.clone();
             let headers = headers.clone();
             let observer = refetch_observer.clone();
-            let abs = resume_base.saturating_add(consumed);
-            let resume = RangeSpec::new(abs, resume_end);
             Box::pin(async move {
-                let stream = me
-                    .raw_body(url, Some(resume), headers, true, observer.as_ref())
-                    .await?;
-                let skip = if stream.is_partial() { 0 } else { abs };
-                Ok(Resumed { stream, skip })
+                me.raw_body(url, Some(range), headers, true, observer.as_ref())
+                    .await
             })
         });
-        let body = resumable_body(
+        resumable_body(
             first,
             refetch,
             resource,
@@ -261,10 +245,7 @@ impl RawHttp {
             self.options.retry_policy,
             self.cancel.clone(),
             observer,
-        );
-        let mut response = crate::ByteStream::with_partial(out_headers, body, partial);
-        response.url = effective_url;
-        response
+        )
     }
 }
 
@@ -393,17 +374,17 @@ impl RawNet for RawHttp {
         headers: Option<Headers>,
         observer: Option<&Observer>,
         fresh_session: bool,
-    ) -> Result<crate::ByteStream, NetError> {
+    ) -> Result<ByteStream, NetError> {
         let first = self
             .raw_body(
                 url.clone(),
-                Some(range.clone()),
+                Some(range),
                 headers.clone(),
                 fresh_session,
                 observer,
             )
             .await?;
-        Ok(self.wrap_resumable(first, url, range.start, range.end, headers, observer))
+        Ok(self.wrap_resumable(first, url, headers, observer))
     }
 
     async fn head(
@@ -453,10 +434,10 @@ impl RawNet for RawHttp {
         headers: Option<Headers>,
         observer: Option<&Observer>,
         fresh_session: bool,
-    ) -> Result<crate::ByteStream, NetError> {
+    ) -> Result<ByteStream, NetError> {
         let first = self
             .raw_body(url.clone(), None, headers.clone(), fresh_session, observer)
             .await?;
-        Ok(self.wrap_resumable(first, url, 0, None, headers, observer))
+        Ok(self.wrap_resumable(first, url, headers, observer))
     }
 }
