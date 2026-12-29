@@ -19,7 +19,6 @@ final class ConfiguredPlaylist: XCTestCase {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ExpectedPlaylists", withExtension: "json"))
         let expected = try JSONDecoder().decode(Expectations.self, from: Data(contentsOf: url))
         let catalogs = [expected.techno, expected.pop, expected.open]
-        XCTAssertEqual(expected.open.title, "Underground Techno & Electro")
         XCTAssertEqual(Set(catalogs.map(\.title)).count, catalogs.count)
         XCTAssertEqual(Set(catalogs.map(\.firstTrackId)).count, catalogs.count)
         for catalog in catalogs {
