@@ -229,6 +229,14 @@ fn check_report(root: &Path, report: &Value, members: &[&Track]) {
                     row["host"]["status"].as_str(),
                     Some("captured" | "failed" | "refused")
                 ));
+                if row["host"]["status"] == "captured" {
+                    for index in [a, b] {
+                        assert_eq!(
+                            row["host"]["decoder_backend"],
+                            tracks[index]["metrics"]["decoder_backend"]
+                        );
+                    }
+                }
             }
             assert_eq!(row["pcm"], empty, "use the raw report");
             assert!(row["listening_id"].is_null() && row["vocal_clashes"].is_null());

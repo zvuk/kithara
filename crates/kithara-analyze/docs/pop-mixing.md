@@ -97,8 +97,10 @@ reference beat. Count each track once.
 Phase errors use the nearest published markers without a fitted offset.
 Half and double tempo tags use a relative tolerance of two percent.
 
-Both passes select Symphonia with gapless trimming disabled. The Host uses
-120 BPM and a ten-second crossfade.
+Both passes select Symphonia with gapless trimming disabled.
+`decoder_backend` records the requested backend. The public WAV controls
+check decoded rates and frame counts against the input files.
+The Host uses 120 BPM and a ten-second crossfade.
 The report records the queue advance reason and the consumed source marks
 relative to the media origin. It samples speed and overlap every 512 frames.
 

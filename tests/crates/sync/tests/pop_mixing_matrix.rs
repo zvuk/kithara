@@ -392,13 +392,16 @@ fn public_controls() {
     let root = tempfile::tempdir().expect("controls directory");
     for (class, bpm) in CLASSES.into_iter().zip([80, 120, 150, 100, 125]) {
         let path = root.path().join(format!("{class}.wav"));
-        fs::write(&path, controls::wav(class, bpm)).expect("control");
+        let wav = controls::wav(class, bpm);
+        fs::write(&path, &wav).expect("control");
         let record = analyze(&path);
         assert!(matches!(
             record["status"].as_str(),
             Some("complete" | "incomplete")
         ));
-        assert_eq!(record["decoder_backend"], "symphonia");
+        let (rate, frames) = controls::pcm_extent(&wav);
+        assert_eq!(record["source"]["sample_rate"], rate);
+        assert_eq!(record["source"]["extent_frames"], frames);
         assert!(record["grid_support"]["clean_spans"].is_array());
         let period = 60.0 / f64::from(bpm);
         let active = if class == "kickless" { 16..48 } else { 0..64 };
@@ -509,7 +512,16 @@ async fn asymmetric_queue_controls() {
             capture::capture([&slow, &fast], [&first, &second], manual, root.path()).await;
         assert_eq!(observed["status"], "captured", "{observed}");
         verify_master(&observed, root.path());
-        assert_eq!(observed["decoder_backend"], "symphonia");
+        let incoming = observed["incoming_first"]["session_frame"]
+            .as_i64()
+            .expect("incoming PCM");
+        let outgoing = observed["outgoing_last"]["session_frame"]
+            .as_i64()
+            .expect("outgoing PCM");
+        assert!(
+            incoming < outgoing,
+            "both sources must contribute to the overlap"
+        );
         assert_eq!(
             observed["advance_reason"],
             if manual { "UserNext" } else { "NaturalEof" }

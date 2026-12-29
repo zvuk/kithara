@@ -163,35 +163,39 @@ fn scale(sample: i16, numer: i16, denom: i16) -> i16 {
     sat(i32::from(sample) * i32::from(numer) / i32::from(denom))
 }
 
+const HEADER: usize = 44;
+
+pub(super) fn pcm_extent(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    assert_eq!(
+        u16::from_le_bytes(bytes[20..22].try_into().expect("fmt")),
+        1
+    );
+    assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().expect("ch")), 1);
+    let rate = u32::from_le_bytes(bytes[24..28].try_into().expect("rate"));
+    assert!(rate > 0);
+    assert_eq!(
+        u16::from_le_bytes(bytes[34..36].try_into().expect("bits")),
+        16
+    );
+    let declared = u32::from_le_bytes(bytes[40..44].try_into().expect("data length"));
+    assert_eq!(
+        usize::try_from(declared).expect("data size"),
+        bytes.len() - HEADER
+    );
+    assert!(declared.is_multiple_of(2));
+    (rate, declared / 2)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{beat_frames, consts, wav};
+    use super::{HEADER, pcm_extent, wav};
 
-    const HEADER: usize = 44;
     const WINDOW: usize = 512;
+    const BEATS: usize = 64;
 
     fn decode(bytes: &[u8]) -> Vec<i16> {
-        assert_eq!(&bytes[..4], b"RIFF");
-        assert_eq!(&bytes[8..12], b"WAVE");
-        assert_eq!(
-            u16::from_le_bytes(bytes[20..22].try_into().expect("fmt")),
-            1
-        );
-        assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().expect("ch")), 1);
-        assert_eq!(
-            u32::from_le_bytes(bytes[24..28].try_into().expect("rate")),
-            consts::SAMPLE_RATE
-        );
-        assert_eq!(
-            u16::from_le_bytes(bytes[34..36].try_into().expect("bits")),
-            16
-        );
-        let declared = u32::from_le_bytes(bytes[40..44].try_into().expect("data length"));
-        assert_eq!(
-            usize::try_from(declared).expect("data size"),
-            bytes.len() - HEADER
-        );
-        assert!(declared.is_multiple_of(2));
         bytes[HEADER..]
             .as_chunks::<2>()
             .0
@@ -241,9 +245,12 @@ mod tests {
         ] {
             let bytes = wav(class, bpm);
             let samples = decode(&bytes);
-            let beat = beat_frames(bpm);
-            assert_eq!(samples.len(), beat * consts::BARS * consts::BEATS_PER_BAR);
-            assert_eq!(bytes.len(), HEADER + samples.len() * 2);
+            let (rate, frames) = pcm_extent(&bytes);
+            assert_eq!(usize::try_from(frames).expect("PCM frames"), samples.len());
+            assert_eq!(
+                u64::from(frames) * u64::from(bpm),
+                u64::from(rate) * 60 * u64::try_from(BEATS).expect("beats")
+            );
             assert!(peak(at(&samples, 0)) > 0, "{class} beat 0");
         }
     }
@@ -251,7 +258,7 @@ mod tests {
     #[kithara::test]
     fn dance_places_kick_on_every_beat_and_snare_on_the_backbeat() {
         let samples = decode(&wav("dance", 120));
-        let beat = beat_frames(120);
+        let beat = samples.len() / BEATS;
         let gap = beat / 2;
         for index in 0..8 {
             let on = peak(at(&samples, index * beat));
@@ -266,7 +273,7 @@ mod tests {
     fn backbeat_is_kickless_with_snare_on_two_and_four() {
         let dance = decode(&wav("dance", 120));
         let samples = decode(&wav("backbeat", 120));
-        let beat = beat_frames(120);
+        let beat = samples.len() / BEATS;
         assert!(crossings(at(&samples, 0)) > crossings(at(&dance, 0)));
         assert!(peak(at(&samples, beat)) > peak(at(&samples, beat / 2)));
         assert!(peak(at(&samples, beat * 3)) > peak(at(&samples, beat * 2 + beat / 2)));
@@ -276,7 +283,7 @@ mod tests {
     #[kithara::test]
     fn halftime_places_the_snare_on_beat_three() {
         let samples = decode(&wav("halftime", 120));
-        let beat = beat_frames(120);
+        let beat = samples.len() / BEATS;
         assert!(crossings(at(&samples, 0)) < crossings(at(&samples, beat * 2)));
         assert!(peak(at(&samples, beat * 2)) > peak(at(&samples, beat)));
         assert!(peak(at(&samples, beat * 2)) > peak(at(&samples, beat * 3)));
@@ -286,8 +293,8 @@ mod tests {
     #[kithara::test]
     fn kickless_keeps_a_tone_when_drums_are_silent() {
         let samples = decode(&wav("kickless", 120));
-        let beat = beat_frames(120);
-        let bar = beat * consts::BEATS_PER_BAR;
+        let beat = samples.len() / BEATS;
+        let bar = beat * 4;
         let head = &samples[..bar * 4];
         let body = &samples[bar * 4..bar * 12];
         let tail = &samples[bar * 12..];
@@ -303,7 +310,7 @@ mod tests {
     fn syncopated_hits_land_halfway_between_beats() {
         let dance = decode(&wav("dance", 120));
         let samples = decode(&wav("syncopated", 120));
-        let beat = beat_frames(120);
+        let beat = samples.len() / BEATS;
         let half = beat / 2;
         assert!(peak(at(&samples, 0)) > 0);
         assert!(peak(at(&samples, half)) > peak(at(&dance, half)) * 2);

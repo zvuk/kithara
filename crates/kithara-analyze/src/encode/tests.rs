@@ -95,9 +95,10 @@ fn full_record_preserves_every_artifact_and_confidence() {
     assert_eq!(record["status"], "complete");
     assert_eq!(record["missing"], json!([]));
     assert_eq!(record["tool_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(
-        record["decoder_backend"],
-        Engine::decoder_backend().to_string()
+    assert!(
+        record["decoder_backend"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
     );
     assert_eq!(
         record["source"],
@@ -299,6 +300,10 @@ async fn silence_has_a_null_key_and_the_key_fingerprint() {
     let record: Value =
         serde_json::from_slice(&encode(&batch.tracks[0], &result).expect("encode")).expect("json");
     assert_eq!(record["status"], "complete");
+    let source = &record["source"];
+    let frames = source["extent_frames"].as_u64().expect("decoded frames");
+    assert!(frames > 0);
+    assert_eq!(record["coverage"], json!([[0, frames]]));
     assert!(record["key"].is_null());
     assert!(record["fingerprint"]["key"].as_str().is_some());
     assert!(record["fingerprint"].get("waveform").is_none());

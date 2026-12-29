@@ -54,6 +54,7 @@ use tempfile::NamedTempFile;
 use super::phase::{self, Trace};
 
 const BLOCK: usize = 512;
+const DECODER: DecoderBackend = DecoderBackend::Symphonia;
 pub(super) const RATE: u32 = 48_000;
 const TARGET_BPM: f64 = 120.0;
 const FADE_S: f32 = 10.0;
@@ -244,11 +245,7 @@ async fn render(
 
 async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value> {
     let source = ResourceConfig::for_src(ResourceSrc::Path(path.to_path_buf()))
-        .decoder(
-            AudioDecoderConfig::builder()
-                .backend(DecoderBackend::Symphonia)
-                .build(),
-        )
+        .decoder(AudioDecoderConfig::builder().backend(DECODER).build())
         .store(memory_asset_store())
         .build();
     let control = deck.control().clone();
@@ -578,7 +575,7 @@ async fn drive(
     Ok(json!({
         "status":"captured", "sample_rate": RATE, "channels":2,
         "limiter_reduction_db":reduction, "crossfader_gain":0.25,
-        "decoder_backend": DecoderBackend::Symphonia.to_string(),
+        "decoder_backend": DECODER.to_string(),
         "advance_reason": format!("{expected:?}"),
         "target_bpm":TARGET_BPM, "requested_crossfade_s":FADE_S, "next_frame":next_frame,
         "start_frames":starts, "outgoing_end_frame":terminal, "frames":host.position(),
