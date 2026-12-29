@@ -106,18 +106,23 @@ pub(in crate::ci::bridge) fn report_pull(
             gitlab::observe(gitlab, gitlab_target, scope, repeat),
         ),
     ];
+    let mut statuses = native_retirements(&latest, gitlab_target);
+    for (prefix, summary, observed) in sources {
+        statuses.extend(project_source(prefix, summary, observed, &latest));
+    }
+    github.report_checks(&pull.head_sha, &statuses, &latest)
+}
+
+fn native_retirements(latest: &BTreeMap<String, Value>, target: GitlabTarget) -> Vec<CheckStatus> {
     let mut statuses = Vec::new();
+    super::planned::retire_missing(&mut statuses, latest);
     let verdict = crate::consts::STATUS_CONTEXT;
-    if gitlab_target == GitlabTarget::Untrusted
+    if target == GitlabTarget::Untrusted
         && latest.get(verdict).is_some_and(|s| s["state"] == "success")
     {
         statuses.push(check(verdict, "pending", "No trusted owner", None));
     }
-    for (prefix, summary, observed) in sources {
-        statuses.extend(project_source(prefix, summary, observed, &latest));
-    }
-    super::planned::retire_missing(&mut statuses, &latest);
-    github.report_checks(&pull.head_sha, &statuses, &latest)
+    statuses
 }
 
 pub(super) fn project_source(
@@ -262,6 +267,34 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn native_retirement_precedes_every_raw_mirror() {
+        let latest = BTreeMap::from([
+            ("kithara/ci".into(), json!({"state":"success"})),
+            ("kithara/check/lint".into(), json!({"state":"success"})),
+            (
+                crate::consts::STATUS_CONTEXT.into(),
+                json!({"state":"success"}),
+            ),
+        ]);
+        let mut statuses = native_retirements(&latest, GitlabTarget::Untrusted);
+        assert_eq!(statuses[0].context, "kithara/ci");
+        statuses.push(check("GitHub / raw", "failure", "failed", None));
+        assert_eq!(statuses.len(), 4);
+        for name in [
+            "kithara/ci",
+            "kithara/check/lint",
+            crate::consts::STATUS_CONTEXT,
+        ] {
+            let index = statuses
+                .iter()
+                .position(|status| status.context == name)
+                .unwrap();
+            assert!(index < 3);
+            assert_eq!(statuses[index].state, "pending");
+        }
+    }
 
     #[test]
     fn only_a_finished_red_github_ci_holds_the_verification() {

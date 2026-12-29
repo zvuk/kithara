@@ -7,7 +7,10 @@ use anyhow::{Result, ensure};
 use kithara_devtools::common::git::is_valid_git_sha;
 use serde::{Deserialize, Serialize};
 
-use crate::ci::{lane::select::Fleet, run::PipelineKind};
+use crate::{
+    ci::{lane::select::Fleet, run::PipelineKind},
+    consts,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +186,9 @@ pub(crate) struct PlanningPolicy {
     /// Select one required platform for a portable definition.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) portable: BTreeMap<String, Platform>,
+    /// Frozen Ready filters. An empty map requires full suites.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ready_narrow: Option<BTreeMap<String, String>>,
     pub(crate) pools: BTreeMap<String, Pool>,
     pub(crate) assignments: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -193,6 +199,14 @@ pub(crate) struct PlanningPolicy {
 
 impl PlanningPolicy {
     pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.ready_narrow
+                .as_ref()
+                .is_none_or(|filters| filters.iter().all(|(lane, filter)| {
+                    consts::READY_CLOCK_LANES.contains(&lane.as_str()) && !filter.is_empty()
+                })),
+            "frozen Ready filters name an unsupported lane or empty filter"
+        );
         ensure!(
             is_valid_git_sha(&self.revision),
             "placement requires an immutable trusted revision"

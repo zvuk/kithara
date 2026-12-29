@@ -100,6 +100,16 @@ struct JudgeInput<'a> {
     uncertain: bool,
 }
 
+impl JudgeInput<'_> {
+    fn owns(&self, number: u64) -> bool {
+        !self.uncertain
+            && self.pull.number == number
+            && self
+                .owners
+                .is_some_and(|ids| ids.len() == 1 && ids.contains(&number))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct StartAttempt<'a> {
     pull: &'a PullRequest,
@@ -2121,6 +2131,30 @@ mod tests {
             author_id: 42,
             author: "fork".into(),
             tests: Ok(None),
+        }
+    }
+
+    #[test]
+    fn placement_admission_requires_the_recorded_singleton_owner() {
+        let pull = ready_pull();
+        let trusted = TrustedAuthors::default();
+        for ids in [vec![], vec![7], vec![8], vec![7, 8]] {
+            let owners = ids.into_iter().collect();
+            let mut input = JudgeInput {
+                pull: &pull,
+                verified_base: Some("b".repeat(40)),
+                base_sha: "base",
+                trusted: &trusted,
+                owners: Some(&owners),
+                uncertain: false,
+            };
+            assert_eq!(input.owns(7), owners == BTreeSet::from([7]));
+            assert!(!input.owns(8));
+            input.uncertain = true;
+            assert!(!input.owns(7));
+            input.uncertain = false;
+            input.owners = None;
+            assert!(!input.owns(7));
         }
     }
 

@@ -7,10 +7,10 @@
 ### Setup and binary updates
 
 - Copy `.config/bridge/config.example.toml` to `<host_root>/services/bridge/config.toml` owned by `sync_user` (`sync_uid`), mode `0600` (with both tokens).
-- GitHub scopes: `Contents: write`, `Pull requests: read`, `Actions: read`, `Checks: read`, `Commit statuses: write` (reads cover each source repo).
+- GitHub scopes: `Contents: write`, `Pull requests: read`, `Actions: write`, `Checks: read`, `Commit statuses: write` (reads cover each source repo).
 - Keep `github_branch` (`main`) and `gitlab_branch` (`develop`) separate; swapping them fails silently.
 - Initial setup or profile changes: run `ci bridge validate`, `ci host mac install-services`, and `ci host mac activate-bridge` (restarts Colima and GitLab Runner).
-- Binary-only update: keep the previous `<host_root>/toolchains/shared-bin/kithara-ci`, check checksum, copy beside active, swap atomically, run `ci bridge validate` as `sync_user`, reconcile once, and compare PR statuses.
+- Binary-only update: keep a ledger-compatible rollback binary, check checksum, copy beside active `<host_root>/toolchains/shared-bin/kithara-ci`, and swap atomically. Run `ci bridge validate` as `sync_user`, reconcile once, and compare PR statuses.
 
 ### Sync, status projection, and PR size
 
@@ -28,14 +28,19 @@
 
 ### Rollout and rollback
 
-- Record reviewed commit, target policy commit, and binary hash; keep the previous binary and never copy tokens into evidence.
+- Record the reviewed commit, controller commit, workflow artifacts and active and rollback binary hashes. Keep tokens out of evidence.
 - Before activating a binary reading `pr_review_line_limit`, confirm the target commit sets a positive limit.
-- Rollback restores the previous binary and matching target policy, activates the bridge, and keeps `kithara/pr-size` required.
+- A placement writes `execution` and `retired` ledger records. The rollback binary MUST read both fields and retain active and terminal receipts.
+- Before activation, qualify the rollback binary against a ledger copy with active and terminal placements. Record the native restoration and cancellation results.
+- Stop the bridge writer. With a compatible binary, run `ci bridge restore-native --config <config> --github-sha <head> --base-sha <base> --attempt <attempt>` for each current placement to restore.
+- This command retires placement statuses, replaces the exact current attempt with native admission, and preserves prior receipts. It does not start provider work.
+- Resume the compatible binary and reconcile. Confirm retired provider runs stop, late receipts cannot update the new attempt, and native admission remains available.
+- Keep `kithara/pr-size` required. Do not remove ledger fields, restore a stale ledger snapshot, or install a binary that cannot read the retained records.
 
 ### Trust gating
 
 - GitLab verification runs only for open PRs from numeric GitHub user IDs in `trusted_authors` (positive IDs or `$VAR_NAME` GitLab vars read per tick).
-- Dispatch passes `inputs.expected_sha`, cancels mismatched runs, and `CI authorization` checks `github.sha` before self-hosted jobs.
+- Dispatch passes `inputs.expected_sha`. `CI authorization` checks `github.sha` before self-hosted jobs. Delegated cancellation uses the recorded run and its verified identity.
 - JSON `404` blocks new runs without sweeping refs; API or parse errors fail closed (default-branch sync runs separately).
 - Untrusted PRs skip GitLab push/dispatch and stay `pending` on `kithara/gitlab-verification` and `GitLab / pipeline`. Removing an ID cancels and sweeps its refs next tick; restoring trust restores ledger verdicts.
 

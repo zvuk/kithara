@@ -97,6 +97,7 @@ fn policy(catalog: &Catalog, request: &PlanRequest) -> PlanningPolicy {
         catalog_digest: catalog.fingerprint().unwrap(),
         mode: PlacementMode::Hybrid,
         portable: BTreeMap::new(),
+        ready_narrow: None,
         platforms,
         pools,
         assignments,
@@ -189,6 +190,8 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
         }
     }
     let plan = freeze(&root, request, &policy, &routes, false).unwrap();
+    let frozen_policy: PlanningPolicy = serde_json::from_str(&plan.policy).unwrap();
+    assert_eq!(frozen_policy.ready_narrow, Some(BTreeMap::new()));
     assert_eq!(plan.gitlab["KITHARA_PLAN_GENERATION"], plan.generation);
     assert_eq!(plan.gitlab["KITHARA_ADMIT_LINUX_LINT"], "1");
     assert!(plan.github.is_none());
@@ -198,6 +201,32 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
     assert!(plan.checks.contains_key("deps-deny@merge/linux/x86_64"));
     assert!(plan.checks.contains_key("apple-lint@merge/macos/aarch64"));
     plan
+}
+
+#[test]
+fn frozen_ready_selection_preserves_full_and_filtered_coverage() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&["linux-test-real-clock"]);
+    request.changed_paths = Some(vec!["crates/kithara-audio/src/lib.rs".into()]);
+    for filters in [
+        BTreeMap::new(),
+        BTreeMap::from([("linux-test-real-clock".to_owned(), "all()".to_owned())]),
+    ] {
+        let mut policy = policy(&catalog, &request);
+        policy.ready_narrow = Some(filters.clone());
+        let mut plan = resolve(&catalog, &ext.ci, request.clone(), &policy).unwrap();
+        super::resolve::bind_ready_narrow(&catalog, &ext.ci, &policy, &mut plan).unwrap();
+        let encoded = serde_json::to_string(&policy).unwrap();
+        let policy: PlanningPolicy = serde_json::from_str(&encoded).unwrap();
+        let mut worker = resolve(&catalog, &ext.ci, request.clone(), &policy).unwrap();
+        super::resolve::bind_ready_narrow(&catalog, &ext.ci, &policy, &mut worker).unwrap();
+        assert_eq!(plan.generation, worker.generation);
+        assert_eq!(plan.contract_digest, worker.contract_digest);
+        for check in worker.checks.values() {
+            assert_eq!(check.narrow.as_ref(), filters.get(&check.definition));
+        }
+    }
 }
 
 #[test]

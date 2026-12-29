@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
-use kithara_devtools::junit::parse_junit;
+use kithara_devtools::{common::timestamp::unix_time_secs, junit::parse_junit};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -30,6 +30,7 @@ pub(in crate::ci::bridge) struct Projection {
     pub(in crate::ci::bridge) queue_blocked: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(in crate::ci::bridge) struct Attempt<'a> {
     pub(in crate::ci::bridge) run: &'a Execution,
     pub(in crate::ci::bridge) number: u64,
@@ -45,7 +46,7 @@ pub(in crate::ci::bridge) fn project_plan(
     attempt: &Attempt<'_>,
     latest: &BTreeMap<String, Value>,
     authorized: bool,
-) -> Projection {
+) -> Result<Projection> {
     let source = github::observe(github, pull);
     let placement = &attempt.run.placement;
     let verification = (|| {
@@ -64,8 +65,12 @@ pub(in crate::ci::bridge) fn project_plan(
         }
         gitlab::observe(gitlab, GitlabTarget::Pending, placement.scope(), None)
     })();
-    evaluate(
-        attempt,
+    let current = Attempt {
+        now: unix_time_secs()?,
+        ..*attempt
+    };
+    Ok(evaluate(
+        &current,
         source,
         verification,
         latest,
@@ -77,7 +82,7 @@ pub(in crate::ci::bridge) fn project_plan(
             };
             qualify(rule, job, runner, |id, file| gitlab.report(id, file))
         },
-    )
+    ))
 }
 
 fn qualify<F>(rule: &Assignment, job: &Value, runner: Option<u64>, read: F) -> Result<bool>
@@ -106,27 +111,35 @@ pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<
     let read = github.latest_statuses(head);
     let empty = BTreeMap::new();
     let latest = read.as_ref().unwrap_or(&empty);
+    let mut statuses = vec![check("kithara/ci", "pending", "Placement changed", None)];
+    retire_missing(&mut statuses, latest);
     let contexts = [
-        "kithara/ci",
         consts::STATUS_CONTEXT,
         "kithara/github-ci",
         "GitLab / pipeline",
     ];
-    let mut statuses = contexts
-        .map(|name| check(name, "pending", "Placement changed", None))
-        .to_vec();
-    retire_missing(&mut statuses, latest);
+    statuses.extend(
+        contexts
+            .map(|name| check(name, "pending", "Placement changed", None))
+            .to_vec(),
+    );
     github.report_checks(head, &statuses, latest)?;
     read.map(drop)
 }
 
 pub(super) fn retire_missing(statuses: &mut Vec<CheckStatus>, latest: &BTreeMap<String, Value>) {
-    for name in latest.keys() {
-        let lower = name.to_ascii_lowercase();
-        if (lower == "kithara/ci" || lower.starts_with("kithara/check/"))
-            && !statuses
-                .iter()
-                .any(|status| status.context.eq_ignore_ascii_case(name))
+    for name in latest
+        .keys()
+        .filter(|name| name.eq_ignore_ascii_case("kithara/ci"))
+        .chain(
+            latest
+                .keys()
+                .filter(|name| name.to_ascii_lowercase().starts_with("kithara/check/")),
+        )
+    {
+        if !statuses
+            .iter()
+            .any(|status| status.context.eq_ignore_ascii_case(name))
         {
             statuses.push(check(
                 name,

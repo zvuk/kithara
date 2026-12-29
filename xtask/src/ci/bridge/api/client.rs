@@ -141,37 +141,33 @@ impl Github {
         let repository = &plan.request.identity.repository;
         let branch = &placement.branch;
         let expected_sha = &plan.request.identity.head;
-        dispatch_verified_ci(
+        check_dispatch_head(
             DispatchTarget {
                 repository,
                 branch,
                 expected_sha,
             },
-            || self.branch_head(repository, branch),
-            |payload| {
-                let mut body = payload.clone();
-                body["inputs"]["plan-request"] = serde_json::to_string(&plan.request)?.into();
-                body["inputs"]["plan-policy"] = plan.policy.clone().into();
-                let projection = plan.github.as_deref().context("missing projection")?;
-                body["inputs"]["plan"] = projection.into();
-                body["return_run_details"] = true.into();
-                record(Ok(None))?;
-                let response = self.request(
-                    &Method::POST,
-                    &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
-                    Some(&body),
-                );
-                if let Err(error) = &response
-                    && let Some(code) = dispatch_rejection(error)
-                {
-                    record(Err(code))?;
-                }
-                let id = response?["workflow_run_id"].as_u64().filter(|id| *id != 0);
-                record(Ok(Some(id.context("missing GitHub run receipt")?)))
-            },
-            || self.workflow_dispatch_runs(repository, branch),
-            |id| self.cancel_workflow_run(repository, id),
-        )
+            &self.branch_head(repository, branch)?,
+        )?;
+        let mut body = dispatch_payload(branch, expected_sha);
+        body["inputs"]["plan-request"] = serde_json::to_string(&plan.request)?.into();
+        body["inputs"]["plan-policy"] = plan.policy.clone().into();
+        let projection = plan.github.as_deref().context("missing projection")?;
+        body["inputs"]["plan"] = projection.into();
+        body["return_run_details"] = true.into();
+        record(Ok(None))?;
+        let response = self.request(
+            &Method::POST,
+            &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
+            Some(&body),
+        );
+        if let Err(error) = &response
+            && let Some(code) = dispatch_rejection(error)
+        {
+            record(Err(code))?;
+        }
+        let id = response?["workflow_run_id"].as_u64().filter(|id| *id != 0);
+        record(Ok(Some(id.context("missing GitHub run receipt")?)))
     }
 
     fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
@@ -246,16 +242,7 @@ impl Github {
             &format!("/repos/{repository}/actions/runs/{id}"),
             None,
         )?;
-        ensure!(
-            workflow["id"] == id
-                && workflow["run_attempt"] == 1
-                && workflow["event"] == "workflow_dispatch"
-                && workflow["path"] == ".github/workflows/ci.yml"
-                && workflow["head_sha"] == identity.head
-                && workflow["head_branch"] == run.placement.branch
-                && workflow["head_repository"]["full_name"] == repository.as_str(),
-            "hosted run does not belong to this placement"
-        );
+        check_placement_run(run, &workflow)?;
         if workflow["status"] == "completed" {
             return Ok(Some(Cancellation::Observed));
         }
@@ -1198,13 +1185,23 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
-fn dispatch_verified_ci(
-    target: DispatchTarget<'_>,
-    mut read_head: impl FnMut() -> Result<String>,
-    dispatch: impl FnOnce(&Value) -> Result<()>,
-    mut list_runs: impl FnMut() -> Result<Vec<Value>>,
-    mut cancel_run: impl FnMut(u64) -> Result<()>,
-) -> Result<()> {
+fn check_placement_run(run: &Execution, workflow: &Value) -> Result<()> {
+    let identity = &run.placement.plan.request.identity;
+    ensure!(
+        workflow["id"].as_u64() == run.github_run
+            && run.github_run.is_some()
+            && workflow["run_attempt"] == 1
+            && workflow["event"] == "workflow_dispatch"
+            && workflow["path"] == ".github/workflows/ci.yml"
+            && workflow["head_sha"] == identity.head
+            && workflow["head_branch"] == run.placement.branch
+            && workflow["head_repository"]["full_name"] == identity.repository,
+        "hosted run does not belong to this placement"
+    );
+    Ok(())
+}
+
+fn check_dispatch_head(target: DispatchTarget<'_>, actual: &str) -> Result<()> {
     if !simple_repository(target.repository)
         || !safe_branch_path(target.branch)
         || !validate_sha(target.expected_sha)
@@ -1216,16 +1213,32 @@ fn dispatch_verified_ci(
             target.expected_sha
         );
     }
-    let before_sha = read_head()?;
-    if before_sha != target.expected_sha {
+    if actual != target.expected_sha {
         bail!(
             "GitHub branch {}:{} moved from verified head {} to {} before dispatch",
             target.repository,
             target.branch,
             target.expected_sha,
-            before_sha
+            actual
         );
     }
+    Ok(())
+}
+
+fn dispatch_verified_ci<H, D, L, C>(
+    target: DispatchTarget<'_>,
+    mut read_head: H,
+    dispatch: D,
+    mut list_runs: L,
+    mut cancel_run: C,
+) -> Result<()>
+where
+    H: FnMut() -> Result<String>,
+    D: FnOnce(&Value) -> Result<()>,
+    L: FnMut() -> Result<Vec<Value>>,
+    C: FnMut(u64) -> Result<()>,
+{
+    check_dispatch_head(target, &read_head()?)?;
     let pre_cancelled = cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
     if !pre_cancelled.is_empty() {
         bail!(
@@ -1271,6 +1284,41 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn hosted_cancellation_requires_the_recorded_run_identity() {
+        let placement = Placement {
+            plan: crate::ci::lane::plan::tests::ready_placement(),
+            pull_number: 1,
+            branch: "topic".into(),
+            source_tree: "d".repeat(40),
+            merge_commit: "e".repeat(40),
+            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+        };
+        let mut run = Execution::new(placement).unwrap();
+        run.github_run = Some(5);
+        let workflow = json!({
+            "id":5, "run_attempt":1, "event":"workflow_dispatch",
+            "path":".github/workflows/ci.yml", "head_sha":run.placement.plan.request.identity.head,
+            "head_branch":"topic", "head_repository":{"full_name":run.placement.plan.request.identity.repository},
+        });
+        check_placement_run(&run, &workflow).unwrap();
+        for (field, wrong) in [
+            ("id", json!(6)),
+            ("run_attempt", json!(2)),
+            ("event", json!("push")),
+            ("path", json!(".github/workflows/other.yml")),
+            ("head_sha", json!("f".repeat(40))),
+            ("head_branch", json!("other")),
+            ("head_repository", json!({"full_name":"another/repository"})),
+        ] {
+            let mut observed = workflow.clone();
+            observed[field] = wrong;
+            assert!(check_placement_run(&run, &observed).is_err(), "{field}");
+        }
+        run.github_run = None;
+        assert!(check_placement_run(&run, &workflow).is_err());
+    }
 
     #[test]
     fn placement_recovery_requires_all_frozen_controls_exactly_once() {

@@ -121,8 +121,9 @@ impl Bridge {
         }
         let run = entry.execution.as_ref().context("missing execution")?;
         let placement = &run.placement;
-        let now = unix_time_secs()?;
-        let valid = placement.matches(pull)
+        let owned = input.owns(placement.pull_number);
+        let valid = owned
+            && placement.matches(pull)
             && entry.state != VerificationState::Cancelled
             && placement.plan.request.identity.base == base
             && entry.scope == placement.scope()
@@ -132,7 +133,7 @@ impl Bridge {
         if valid
             && entry.state == VerificationState::Testing
             && size.is_ok()
-            && let Err(error) = self.start_placement(ledger, entry, run, now)
+            && let Err(error) = self.start_placement(ledger, entry, run)
         {
             warn!(%head, error = %format_args!("{error:#}"), "placement admission blocked");
         }
@@ -149,7 +150,7 @@ impl Bridge {
             run,
             number,
             pipeline,
-            now,
+            now: unix_time_secs()?,
             state,
         };
         let (latest, read_error) = match self.github.latest_statuses(head) {
@@ -162,8 +163,8 @@ impl Bridge {
             pull,
             &attempt,
             &latest,
-            valid && read_error.is_none() && input.owners.is_some_and(|ids| ids.len() == 1),
-        );
+            valid && read_error.is_none(),
+        )?;
         if valid
             && projection.state != VerificationState::Testing
             && (current.state == VerificationState::Testing || projection.queue_blocked)
@@ -183,8 +184,10 @@ impl Bridge {
         let published = self
             .github
             .report_checks(head, &projection.statuses, &latest);
-        let stopping =
-            projection.queue_blocked || !placement.matches(pull) || run.cancellation.is_some();
+        let stopping = !owned
+            || projection.queue_blocked
+            || !placement.matches(pull)
+            || run.cancellation.is_some();
         let hosted_active =
             run.github_requested && run.github_cancellation != Some(Cancellation::Observed);
         if stopping
@@ -200,13 +203,7 @@ impl Bridge {
         size
     }
 
-    fn start_placement(
-        &self,
-        ledger: &Ledger,
-        entry: &LedgerEntry,
-        run: &Execution,
-        now: u64,
-    ) -> Result<()> {
+    fn start_placement(&self, ledger: &Ledger, entry: &LedgerEntry, run: &Execution) -> Result<()> {
         if run.gitlab_rejection.is_some() {
             return Ok(());
         }
@@ -218,7 +215,7 @@ impl Bridge {
         if entry.pipeline_id.is_none() {
             self.repo.check_objects(placement)?;
             ensure!(
-                run.gitlab_requested || now < run.deadline,
+                run.gitlab_requested || unix_time_secs()? < run.deadline,
                 "admission expired"
             );
             if !run.gitlab_requested {
@@ -236,6 +233,7 @@ impl Bridge {
                 id
             } else {
                 ensure!(previous.is_empty(), "unexpected pipeline before dispatch");
+                ensure!(unix_time_secs()? < run.deadline, "admission expired");
                 ledger.update_execution(head, base, attempt, |run| run.gitlab_requested = true)?;
                 let result = self.gitlab.create_placement(placement, attempt);
                 if let Err(error) = &result
@@ -253,9 +251,12 @@ impl Bridge {
         if placement.plan.github.is_some()
             && !run.github_requested
             && run.github_rejection.is_none()
-            && now < run.deadline
+            && unix_time_secs()? < run.deadline
         {
             self.github.dispatch_placement(placement, |result| {
+                if matches!(result, Ok(None)) {
+                    ensure!(unix_time_secs()? < run.deadline, "admission expired");
+                }
                 ledger.update_execution(head, base, attempt, |run| {
                     run.github_requested = result.is_ok();
                     run.github_rejection = result.err();

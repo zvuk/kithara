@@ -12,7 +12,7 @@ use super::{
     catalog::Catalog,
     frontend,
     request::{PlacementMode, Platform},
-    resolve::{Check, Plan, bind_ready_narrow, resolve},
+    resolve::{Check, Plan, freeze_ready_narrow, resolve},
 };
 use crate::{
     ci::{PipelineKind, lane::select::Fleet, verdict},
@@ -63,8 +63,9 @@ pub(in crate::ci) fn freeze(
     let ci = KitharaExt::load(root)?.ci;
     ci.validate()?;
     let catalog = Catalog::load(root, &ci)?;
-    let mut plan = resolve(&catalog, &ci, request, policy)?;
-    bind_ready_narrow(&catalog, &ci, policy, &mut plan)?;
+    let mut policy = policy.clone();
+    let mut plan = resolve(&catalog, &ci, request, &policy)?;
+    freeze_ready_narrow(&catalog, &ci, &mut policy, &mut plan)?;
     let project = |provider| frontend::project(&catalog, &ci, &plan, provider, None, None, false);
     let gitlab = project(Fleet::Gitlab)?;
     let github = project(Fleet::Github)?;
@@ -177,7 +178,7 @@ pub(in crate::ci) fn freeze(
         contract: plan.contract_digest,
         generation: plan.generation,
         request: plan.request,
-        policy: serde_json::to_string(policy)?,
+        policy: serde_json::to_string(&policy)?,
         checks,
         gitlab: variables,
         github: compact.as_ref().map(serde_json::to_string).transpose()?,

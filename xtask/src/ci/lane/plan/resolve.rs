@@ -90,15 +90,26 @@ pub(super) fn resolve(
     })
 }
 
-/// Bind Ready clock-lane filters after selection.
-///
-/// Selection stays independent of the unit graph. Binding runs only for a
-/// Ready request that names changed paths and has no explicit filter.
-/// Graph unreadability keeps the full suite.
-///
-/// # Errors
-///
-/// Returns an error when a bound check digest cannot be rewritten.
+/// Freeze Ready coverage in the trusted policy, including full suites.
+pub(super) fn freeze_ready_narrow(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    policy: &mut PlanningPolicy,
+    plan: &mut Plan,
+) -> Result<()> {
+    ensure!(
+        policy.ready_narrow.is_none(),
+        "placement requires an unbound Ready selection"
+    );
+    let selected = plan
+        .checks
+        .values()
+        .map(|check| check.definition.clone())
+        .collect();
+    policy.ready_narrow = Some(ready_lane_narrow(catalog, config, &plan.request, &selected));
+    bind_ready_narrow(catalog, config, policy, plan)
+}
+
 pub(super) fn bind_ready_narrow(
     catalog: &Catalog,
     config: &CiProjectConfig,
@@ -110,8 +121,21 @@ pub(super) fn bind_ready_narrow(
         .values()
         .map(|check| check.definition.clone())
         .collect::<BTreeSet<_>>();
-    let lane_narrow = ready_lane_narrow(catalog, config, &plan.request, &selected);
-    if lane_narrow.is_empty() {
+    let lane_narrow = if let Some(filters) = &policy.ready_narrow {
+        ensure!(
+            filters.is_empty()
+                || (plan.request.kind == PipelineKind::MergeRequest
+                    && plan.request.changed_paths.is_some()
+                    && plan.request.narrow.is_none()
+                    && !plan.request.full
+                    && filters.keys().all(|lane| selected.contains(lane))),
+            "frozen Ready filters differ from selected coverage"
+        );
+        filters.clone()
+    } else {
+        ready_lane_narrow(catalog, config, &plan.request, &selected)
+    };
+    if lane_narrow.is_empty() && policy.ready_narrow.is_none() {
         return Ok(());
     }
     for check in plan.checks.values_mut() {

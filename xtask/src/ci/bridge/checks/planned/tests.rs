@@ -58,23 +58,27 @@ fn job(name: &str, status: &str) -> Value {
 
 fn pipeline(run: &Execution, jobs: Vec<Value>) -> Snapshot {
     let reference = run.placement.reference(2);
+    let active = jobs
+        .iter()
+        .any(|job| matches!(job["status"].as_str(), Some("running" | "pending")));
+    let native_state = if active { "running" } else { "success" };
     let mut verify = job("verify:plan", "success");
     verify["id"] = json!(40);
     verify["pipeline"]["id"] = json!(11);
     Snapshot {
         statuses: vec![check(
             "GitLab / pipeline",
-            "success",
+            if active { "pending" } else { "success" },
             "accepted",
             Some(LINK),
         )],
-        complete: true,
+        complete: !active,
         target_url: Some(LINK.into()),
         evidence: Some(Evidence::Gitlab {
-            parent: json!({"id":11, "sha":"e".repeat(40), "ref":reference}),
+            parent: json!({"id":11, "sha":"e".repeat(40), "ref":reference, "status":native_state}),
             controls: vec![verify],
             child: Some(json!({
-                "id":12, "sha":"e".repeat(40), "ref":reference, "source":"parent_pipeline"
+                "id":12, "sha":"e".repeat(40), "ref":reference, "source":"parent_pipeline", "status":native_state
             })),
             jobs,
         }),
@@ -129,7 +133,21 @@ fn no_github_execution_needs_real_delegated_evidence() {
         assert_ne!(status(&observed, "kithara/ci").state, "success", "{state}");
     }
     let missing = delegated(&current, Ok(pipeline(&run, vec![])));
-    assert_eq!(status(&missing, "kithara/ci").state, "pending");
+    assert_eq!(status(&missing, "kithara/ci").state, "failure");
+    let mut active = pipeline(&run, vec![]);
+    active.complete = false;
+    active.statuses[0].state = "pending";
+    if let Some(Evidence::Gitlab {
+        parent,
+        child: Some(child),
+        ..
+    }) = &mut active.evidence
+    {
+        parent["status"] = json!("running");
+        child["status"] = json!("running");
+    }
+    let waiting = delegated(&current, Ok(active));
+    assert_eq!(status(&waiting, "kithara/ci").state, "pending");
     let candidate = || Ok(pipeline(&run, vec![job("linux:lint", "success")]));
     let withheld = evaluate(
         &current,
