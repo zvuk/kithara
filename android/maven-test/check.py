@@ -8,7 +8,6 @@ from zipfile import ZipFile
 
 ANDROID = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ANDROID.parent / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-VERSIONS = tomllib.loads((ANDROID / "gradle/libs.versions.toml").read_text())["versions"]
 CORE_LIBRARIES = ("libkithara_ffi.so", "libc++_shared.so")
 
 
@@ -36,11 +35,12 @@ def check_publication(repository, artifact, required):
         key = (dep.findtext("{*}groupId"), dep.findtext("{*}artifactId"))
         if key == ("org.jetbrains.kotlin", "kotlin-stdlib"):
             continue
-        dependencies[key] = (
-            dep.findtext("{*}version"),
-            dep.findtext("{*}scope", "compile"),
-            dep.findtext("{*}type", "jar"),
-        )
+        version = dep.findtext("{*}version")
+        if not version or not version.strip() or key in dependencies:
+            raise ValueError(f"{artifact} needs one version for {key}")
+        if key == ("com.kithara", "kithara") and version != VERSION:
+            raise ValueError(f"{artifact} requires core {VERSION}, found {version}")
+        dependencies[key] = (dep.findtext("{*}scope", "compile"), dep.findtext("{*}type", "jar"))
     if dependencies != required:
         raise ValueError(f"{artifact} dependencies: {dependencies}, expected {required}")
 
@@ -65,13 +65,13 @@ def main():
             check=True,
         )
         check_publication(Path(repo), "kithara", {
-            ("net.java.dev.jna", "jna"): (VERSIONS["jna"], "runtime", "aar"),
-            ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"): (VERSIONS["coroutines"], "compile", "jar"),
-            ("androidx.annotation", "annotation"): (VERSIONS["annotation"], "runtime", "jar"),
+            ("net.java.dev.jna", "jna"): ("runtime", "aar"),
+            ("org.jetbrains.kotlinx", "kotlinx-coroutines-core"): ("compile", "jar"),
+            ("androidx.annotation", "annotation"): ("runtime", "jar"),
         })
         check_publication(Path(repo), "kithara-okhttp", {
-            ("com.kithara", "kithara"): (VERSION, "compile", "aar"),
-            ("com.squareup.okhttp3", "okhttp"): (VERSIONS["okhttp"], "compile", "jar"),
+            ("com.kithara", "kithara"): ("compile", "aar"),
+            ("com.squareup.okhttp3", "okhttp"): ("compile", "jar"),
         })
         consumer = ANDROID / "maven-test"
         subprocess.run(

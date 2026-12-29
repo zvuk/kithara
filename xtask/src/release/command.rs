@@ -294,9 +294,7 @@ mod tests {
     #[test]
     fn neither_channel_can_publish_a_partial_set_of_assets() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = KitharaExt::load(&crate::testing::workspace::root())
-            .unwrap()
-            .release;
+        let cfg = config();
         for name in cfg.assets() {
             fs::write(dir.path().join(name), b"x").unwrap();
         }

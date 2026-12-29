@@ -174,7 +174,25 @@ mod tests {
             {"sourceControl":[{"identity":"rxswift"}]},
             {"sourceControl":[{"identity":"swift-docc-plugin"}]}
         ]}"#;
-        check_dependencies(reply, true).expect("docs dependency");
+        for (flag, accepts_plugin) in [
+            (None, false),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some("1"), true),
+        ] {
+            let recording = Recording::default().with_reply(&["swift", "package"], reply);
+            let process = Process::recording(Path::new("."), recording);
+            let result = dump(&process, "swift", flag);
+            if accepts_plugin {
+                result.expect("docs dependency");
+            } else {
+                let error = result.expect_err("unexpected plugin");
+                assert!(error.to_string().contains("swift-docc-plugin"));
+            }
+            let recording = process.recorded().expect("recorded Swift command");
+            let env = &recording.steps()[0].env;
+            assert_eq!(env.get("KITHARA_DOCS").map(String::as_str), flag);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -182,34 +200,19 @@ mod tests {
     fn swiftpm_resolves_the_consumer_with_a_local_mirror() -> Result<()> {
         use crate::release::git::{committer, git, output};
 
-        let root = crate::testing::workspace::root();
-        let package = stage_package(&root, "Package.swift")?;
-        let binary = package.path().join("apple/KitharaFFIInternal.xcframework");
-        fs::create_dir(&binary)?;
-        fs::write(
-            binary.join("Info.plist"),
-            r#"<plist version="1.0"><dict><key>AvailableLibraries</key><array/></dict></plist>"#,
-        )?;
-
         let sources = tempfile::tempdir()?;
         let mirror = sources.path().join("RxSwift");
         fs::create_dir_all(mirror.join("Sources/RxSwift"))?;
-        let tools = include_str!("../../../Package.swift")
-            .lines()
-            .next()
-            .context("Swift tools version")?;
         fs::write(
             mirror.join("Package.swift"),
-            format!(
-                r#"{tools}
+            r#"// swift-tools-version: 5.9
 import PackageDescription
 let package = Package(
     name: "RxSwift",
     products: [.library(name: "RxSwift", targets: ["RxSwift"])],
     targets: [.target(name: "RxSwift")]
 )
-"#
-            ),
+"#,
         )?;
         fs::write(
             mirror.join("Sources/RxSwift/RxSwift.swift"),
@@ -221,7 +224,40 @@ let package = Package(
             committer(&mirror)?.args(["commit", "--no-gpg-sign", "-m", "RxSwift fixture"]),
             None,
         )?;
-        git(&mirror, &["tag", "6.6.0"])?;
+        git(&mirror, &["tag", "1.0.0"])?;
+
+        let root = sources.path();
+        fs::create_dir_all(root.join("apple/Sources"))?;
+        fs::create_dir_all(root.join("apple/Tests"))?;
+        fs::write(root.join("apple/Sources/Client.swift"), "import RxSwift\n")?;
+        fs::write(
+            root.join("apple/Tests/ClientTests.swift"),
+            "import Client\n",
+        )?;
+        fs::write(
+            root.join("Consumer.swift"),
+            r#"// swift-tools-version: 5.9
+import PackageDescription
+let package = Package(
+    name: "Client",
+    dependencies: [.package(url: "https://example.invalid/RxSwift.git", exact: "1.0.0")],
+    targets: [
+        .target(name: "Client", dependencies: ["RxSwift"], path: "apple/Sources"),
+        .testTarget(name: "ClientTests", dependencies: ["Client"], path: "apple/Tests")
+    ]
+)
+"#,
+        )?;
+        let package = stage_package(root, "Consumer.swift")?;
+        for path in [
+            "apple/Sources/Client.swift",
+            "apple/Tests/ClientTests.swift",
+        ] {
+            assert_eq!(
+                fs::read(package.path().join(path))?,
+                fs::read(root.join(path))?
+            );
+        }
 
         let url = reqwest::Url::from_file_path(&mirror)
             .map_err(|()| anyhow::anyhow!("invalid mirror path"))?;
@@ -232,26 +268,11 @@ let package = Package(
             "config",
             "set-mirror",
             "--original",
-            "https://github.com/ReactiveX/RxSwift.git",
+            "https://example.invalid/RxSwift.git",
             "--mirror",
             url.as_str(),
         ]);
         process.run_command(&mut command, "configure the RxSwift mirror")?;
         check_consumer(&process, "swift")
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn manifest_enables_docc_only_for_explicit_docs_builds() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        fs::write(
-            root.path().join("Package.swift"),
-            include_str!("../../../Package.swift"),
-        )?;
-        let process = Process::new(root.path(), BTreeMap::new());
-        for flag in [None, Some("0"), Some("true"), Some("1")] {
-            dump(&process, "swift", flag)?;
-        }
-        Ok(())
     }
 }
