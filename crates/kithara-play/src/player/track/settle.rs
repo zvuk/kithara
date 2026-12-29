@@ -311,6 +311,7 @@ impl PlayerImpl {
         {
             self.position = position;
         }
+        self.retire_scratch();
         self.status = TrackStatus::Paused { at: self.position };
         self.fading_out = false;
         self.cancel_speed();
@@ -318,6 +319,7 @@ impl PlayerImpl {
 
     /// Drops what the track holds only while its deck plays it.
     pub(super) fn leave_deck(&mut self) {
+        self.retire_scratch();
         self.segment.ready = false;
         self.play = None;
         self.fading_out = false;

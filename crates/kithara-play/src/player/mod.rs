@@ -2,6 +2,7 @@ mod factory;
 mod hosted;
 mod outbox;
 mod publication;
+pub mod scratch;
 mod settings;
 mod tempo;
 mod track;

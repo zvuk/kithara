@@ -78,6 +78,10 @@ pub use player::{
     PlayerImpl, Position, SeekBatch, Settled, TempoBounds, TempoProposal, Track, TrackCommand,
     TrackFactory, TrackReceipt, TrackSettings, TrackSettingsChange, TrackSettingsPatch,
     TrackSettingsPatchError, TrackSnapshot, TrackStatus,
+    scratch::{
+        ScratchApplied, ScratchCommand, ScratchProtocol, ScratchRefusal, ScratchRequest,
+        ScratchRoute, ScratchSnapshot, ZeroSpeedBehavior,
+    },
 };
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,

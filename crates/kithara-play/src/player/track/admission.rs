@@ -62,6 +62,7 @@ impl Track for PlayerImpl {
     }
 
     fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
+        self.finish_scratch_group(result.is_ok());
         match &result {
             Ok(seq) => {
                 for operation in &mut self.playback_commands {
@@ -419,6 +420,56 @@ impl PlayerImpl {
             .ok_or(PlayError::Untimed)
     }
 
+    pub(super) fn confirmed_scratch_exits(
+        &self,
+        start: SessionFrame,
+    ) -> Result<Vec<(Seq, SessionFrame)>, PlayError> {
+        let changes = self.lane_changes(false)?;
+        let mut exits: Vec<(Seq, SessionFrame)> = Vec::new();
+        for (frame, seq, change) in changes.iter() {
+            if !matches!(change, PlannedChange::Jump(_)) {
+                continue;
+            }
+            let at = self
+                .mark
+                .and_then(|mark| {
+                    mark.session_at(LaneFrame {
+                        segment: self.segment.id,
+                        frame,
+                    })
+                })
+                .ok_or(PlayError::Untimed)?;
+            if at >= start {
+                exits.push((seq, at));
+            }
+        }
+        Ok(exits)
+    }
+
+    pub(super) fn scratch_landing(
+        &self,
+        jumps: &[(Seq, SessionFrame)],
+        now: SessionFrame,
+    ) -> Option<SessionFrame> {
+        let changes = self.lane_changes(false).ok()?;
+        changes
+            .iter()
+            .filter_map(|(_, seq, change)| {
+                if !matches!(change, PlannedChange::Jump(_))
+                    || !changes
+                        .operations
+                        .iter()
+                        .any(|op| op.seq == seq && op.applied)
+                {
+                    return None;
+                }
+                jumps
+                    .iter()
+                    .find_map(|&(queued, at)| (queued == seq && at <= now).then_some(at))
+            })
+            .max()
+    }
+
     fn lane_changes(&self, future: bool) -> Result<LaneChanges<'_>, PlayError> {
         let segment = self.segment.id;
         let declick = self
@@ -571,13 +622,15 @@ impl PlayerImpl {
         let mut pending: Vec<_> = self.settings.pending().collect();
         pending.sort_by_key(|&(seq, when, _)| (when, seq));
         let mut settings = *self.settings.config();
-        for (seq, _, change) in pending {
-            if operations
-                .iter()
-                .any(|operation| operation.seq == seq && operation.is_projected(&current))
-            {
-                settings.apply_change(change);
-            }
+        let projected = pending.into_iter().filter(|&(seq, _, _)| {
+            operations.iter().any(|operation| {
+                operation.seq == seq
+                    && !matches!(operation.command, LaneCommand::Jump { .. })
+                    && operation.is_projected(&current)
+            })
+        });
+        for (_, _, change) in projected {
+            settings.apply_change(change);
         }
         if let Some((_, target)) = self
             .loading
