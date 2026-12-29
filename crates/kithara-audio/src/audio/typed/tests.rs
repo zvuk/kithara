@@ -315,7 +315,7 @@ mod packets {
         let start = edit + 12 + 4 * usize::from(bytes[edit + 4]);
         let ticks = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap());
         bytes[start..start + 4].copy_from_slice(&(ticks / 2).to_be_bytes());
-        let mut reader = Audio::<(), Chunk<i16>>::open_typed(
+        let mut reader = Audio::<(), Chunk<i16>>::open(
             |_| Cursor::new(bytes),
             pools(),
             Admission::Exact,
@@ -351,7 +351,7 @@ mod packets {
             let scope = CancelScope::new(None);
             let (abr, _state) = seek_abr(scope.token());
             let mut control1 = None;
-            let mut reader = Audio::<(), Chunk<f32>>::open_typed(
+            let mut reader = Audio::<(), Chunk<f32>>::open(
                 |c| {
                     control1 = Some(c);
                     wave(32, 2, &data)
@@ -378,7 +378,7 @@ mod packets {
                 1 => {
                     let mut control2 = None;
                     reader
-                        .switch_variant(
+                        .replace(
                             |c| {
                                 control2 = Some(c);
                                 wave(32, 2, &data)
@@ -424,7 +424,7 @@ mod packets {
             let scope = CancelScope::new(None);
             let (abr, _state) = seek_abr(scope.token());
             let mut control = None;
-            let mut reader = Audio::<(), Chunk<f32>>::open_typed(
+            let mut reader = Audio::<(), Chunk<f32>>::open(
                 |c| {
                     control = Some(c);
                     wave(32, 2, &data)
@@ -486,7 +486,7 @@ mod packets {
         for policy in [Admission::Exact, Admission::WidenFloat] {
             let cancel = CancelScope::new(None).token();
             let (abr, _state) = seek_abr(cancel.clone());
-            let mut reader = Audio::<(), Chunk<f64>>::open_typed(
+            let mut reader = Audio::<(), Chunk<f64>>::open(
                 |_| wave(64, 2, &original),
                 pools.clone(),
                 policy,
@@ -506,8 +506,7 @@ mod packets {
             assert!(abr.is_locked());
             let position = reader.position();
             assert_eq!(reader.decoded_frontier(), position);
-            let switch =
-                reader.switch_variant(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO);
+            let switch = reader.replace(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO);
             if policy == Admission::Exact {
                 let Err(crate::AudioReadError::Decode(error)) = switch else {
                     panic!()
@@ -524,7 +523,7 @@ mod packets {
                     })
                 ));
                 assert!(matches!(
-                    reader.switch_variant(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO),
+                    reader.replace(|_| wave(32, 1, &next), pools.clone(), 3, Duration::ZERO),
                     Err(crate::AudioReadError::Stream {
                         source: crate::FailureSource::ProducerAfterSeek {
                             failure: TrackFailureKind::Decode {

@@ -50,7 +50,8 @@ where
             admission,
             demuxer.track_info().gapless,
         )?;
-        let stream = Self::new(demuxer, decoder, config.pools, variant, revision, control);
+        let stream =
+            Self::new(demuxer, decoder, config.pools, control).with_epoch(variant, revision);
         hold.commit();
         Ok(stream)
     }

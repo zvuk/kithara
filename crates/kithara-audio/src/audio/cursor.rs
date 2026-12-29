@@ -76,7 +76,7 @@ impl ChunkCursor {
             ReadBuffer::Interleaved(output) => {
                 copy_interleaved(chunk, &mut output[written..], frames, channels)?
             }
-            ReadBuffer::Planar(output) => copy_planar(chunk, output, written, frames, channels)?,
+            ReadBuffer::Planar(output) => copy_planar(chunk, output, written, frames)?,
         };
         let consumed_total = consumed + take_frames;
         self.current_chunk_consumed_frames = consumed_total;
@@ -226,11 +226,10 @@ fn copy_planar<C: ReadChunk>(
     output: &mut [&mut [C::Element]],
     written: usize,
     frames: Range<u64>,
-    channels: u64,
 ) -> Result<usize, DecodeError> {
     let start = usize::try_from(frames.start)?;
     let len = usize::try_from(frames.end - frames.start)?;
-    let planes = output.len().min(usize::try_from(channels)?);
+    let planes = output.len().min(chunk.info().spec.channel_count()?.get());
     let (filled, unfilled) = output.split_at_mut(planes);
     chunk.planar(start..start + len, filled, written)?;
     spread_leading_channel(filled, unfilled, written..written + len);

@@ -14,5 +14,5 @@ pub(crate) use config::SymphoniaConfig;
 pub(super) use registry::{get_probe, get_probe_without_wave};
 pub(crate) use typed::TypedDecoder;
 #[cfg(any(test, feature = "mock"))]
-pub(crate) use typed::reversed_stereo;
+pub use typed::reversed_stereo;
 pub use typed::{Admission, PcmFormat};

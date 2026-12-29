@@ -33,7 +33,7 @@ where
     /// Resumable inputs must notify the supplied control when bytes become available.
     /// # Errors
     /// Returns an input, codec or precision failure.
-    pub(in crate::audio) fn open_typed<S, I, F>(
+    pub fn open<S, I, F>(
         input: F,
         pools: PoolRegion<S>,
         admission: Admission,
@@ -61,7 +61,7 @@ where
     /// The new input must use its own supplied control for readiness notifications.
     /// # Errors
     /// An incompatible variant ends delivery before any new PCM can advance the cursor.
-    pub(in crate::audio) fn switch_variant<S, I, F>(
+    pub fn replace<S, I, F>(
         &mut self,
         input: F,
         pools: PoolRegion<S>,

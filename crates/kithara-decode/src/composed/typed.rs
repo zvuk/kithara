@@ -81,8 +81,6 @@ where
         demuxer: SymphoniaDemuxer,
         decoder: TypedDecoder<T>,
         pools: PoolRegion<S>,
-        variant: Option<usize>,
-        revision: u64,
         control: ReaderControl,
     ) -> Self {
         let runtime = DecoderRuntime {
@@ -90,9 +88,7 @@ where
             hooks: None,
             pools,
         };
-        let mut inner = ComposedDecoder::new(demuxer, decoder, runtime);
-        inner.source_revision = revision;
-        inner.variant_index = variant;
+        let inner = ComposedDecoder::new(demuxer, decoder, runtime);
         Self {
             tail: BufferedChunks::default(),
             inner,
@@ -238,6 +234,12 @@ where
         };
         self.inner.source_revision = self.inner.source_revision.wrapping_add(1);
         Ok(outcome)
+    }
+
+    pub(crate) fn with_epoch(mut self, variant: Option<usize>, revision: u64) -> Self {
+        self.inner.variant_index = variant;
+        self.inner.source_revision = revision;
+        self
     }
 
     delegate::delegate! {

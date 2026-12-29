@@ -18,7 +18,7 @@ mod tests;
 pub(crate) mod track;
 
 #[cfg(all(feature = "symphonia", any(test, feature = "mock")))]
-pub(crate) use codec::reversed_stereo;
+pub use codec::reversed_stereo;
 #[cfg(feature = "symphonia")]
 pub use codec::{Admission, PcmFormat};
 #[cfg(feature = "symphonia")]

@@ -1,6 +1,6 @@
 mod audio;
 mod context;
-#[cfg(all(test, feature = "symphonia", not(target_arch = "wasm32")))]
+#[cfg(feature = "symphonia")]
 mod native;
 mod read;
 mod traits;
