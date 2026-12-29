@@ -59,7 +59,7 @@ impl Tone {
 
 crate::deck_effect::impl_deck_effect!(Tone);
 
-fn bands() -> [EqBandConfig; consts::TONE_BANDS] {
+pub(super) fn bands() -> [EqBandConfig; consts::TONE_BANDS] {
     [
         (FilterKind::LowShelf, consts::TONE_LOW_HZ),
         (FilterKind::Peaking, consts::TONE_MID_HZ),

@@ -7,6 +7,7 @@ use kithara_dsp::{
     multiply_in_place,
     param::{MIN_SETTLE_RATIO, SmoothedParam64, SmootherConfig},
 };
+use num_traits::ToPrimitive;
 
 use super::{Amount, GlueCompressorConfig, GlueCompressorParam, dynamics::Dynamics};
 use crate::{
@@ -45,7 +46,8 @@ pub struct GlueCompressor {
 
 impl<S> crate::FxSlot<S> for GlueCompressorConfig {
     fn parameters(&self) -> Vec<FxSlotParam> {
-        let domains = parameter_domains().expect("the Amount bounds are a finite ordered range");
+        let domains =
+            parameter_domains().expect("invariant: the Amount bounds are a finite ordered range");
         FxSlotParam::from_domains(domains, [f64::from(self.amount())])
     }
 
@@ -83,7 +85,7 @@ impl GlueCompressor {
                 },
                 rate,
             ),
-            dynamics: Dynamics::new(rate)?,
+            dynamics: Dynamics::try_new(rate)?,
             parameters: parameter_domains()?,
         })
     }
@@ -213,4 +215,76 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 1], GlueCompressorError> {
     )
     .ok_or(GlueCompressorError::ParameterDomain)?;
     Ok([amount])
+}
+
+/// The detector and make-up use f64. For the same computed gain, the integer
+/// product rounds once within half a Q16 unit. Neutral gain copies the input.
+struct WorkingGlue(GlueCompressor);
+
+impl<S, T> crate::FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, GlueCompressorConfig>
+where
+    T: kithara_dsp::StatefulSample,
+    T::History: ToPrimitive,
+{
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        crate::FxSlot::<S>::parameters(&self.config)
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, crate::FxPrepareError> {
+        let mut state = GlueCompressor::new(rate, max_rate, self.config)?;
+        state.dynamics = state.dynamics.with_wide_makeup();
+        Ok(Box::new(WorkingGlue(state)))
+    }
+}
+
+impl<T> DeckEffect<kithara_signal::Sample<T>> for WorkingGlue
+where
+    T: kithara_dsp::StatefulSample,
+    T::History: ToPrimitive,
+{
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        let scale = crate::dsp::full_scale::<T>();
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, pair| {
+            let state = &mut effect.0;
+            state.amount.next_smoothed();
+            state.amount.settle();
+            let peak = pair
+                .into_iter()
+                .filter_map(|x| x.to_f64().filter(|v| v.is_finite()))
+                .fold(0.0_f64, |peak, x| peak.max(x.abs()));
+            let amount = state.amount.current_value();
+            let gain = state
+                .dynamics
+                .working_gain(peak / scale, amount)
+                .map_err(|_| kithara_dsp::filter::StatefulError::Parameters)?;
+            let Some(gain) = gain else {
+                state.reset();
+                return Ok(pair);
+            };
+            let gain = [T::coefficient(gain)?];
+            Ok([
+                T::weighted(&[pair[0]], &gain)?,
+                T::weighted(&[pair[1]], &gain)?,
+            ])
+        });
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        let _ = self.0.set(change);
+    }
+
+    delegate::delegate! {
+        to self.0 {
+            fn parameters(&self) -> &[FxParamDescriptor];
+            fn reset(&mut self);
+            fn set_half_beat(&mut self, seconds: f64);
+            fn tail_exhausted(&self) -> bool;
+            fn update_sample_rate(&mut self, rate: NonZeroU32);
+        }
+    }
 }
