@@ -3,16 +3,16 @@ use std::num::NonZeroU32;
 use kithara_decode::TrackMetadata;
 use kithara_events::EventBus;
 use kithara_platform::time::Duration;
-use kithara_signal::AudioSpec;
+use kithara_signal::{AudioChunk, AudioSpec};
 
 use super::{AudioReadError, ChunkOutcome, ReadOutcome, SeekOutcome};
+use crate::ReadChunk;
 
 mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
 
-#[kithara::mock(api = AudioReadMock)]
-pub trait AudioRead {
+pub trait AudioRead<C: ReadChunk = AudioChunk> {
     /// Cached span: the timestamp up to which the source's bytes are on disk
     /// and need no further network. Unrelated to [`Self::position`] - bytes
     /// land ahead of the decoder. Readers with no download side report `0`.
@@ -33,10 +33,16 @@ pub trait AudioRead {
     ///
     /// # Errors
     /// Returns terminal source failures with the same semantics as [`Self::read`].
-    fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+    fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
         Ok(ChunkOutcome::Eof {
             position: self.position(),
         })
+    }
+
+    /// Precision and origin of the admitted software decoder.
+    #[cfg(feature = "symphonia")]
+    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
+        None
     }
 
     fn position(&self) -> Duration;
@@ -46,7 +52,7 @@ pub trait AudioRead {
     ///
     /// # Errors
     /// Terminal source I/O, decoder or backend failures persist on subsequent reads.
-    fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError>;
+    fn read(&mut self, buf: &mut [C::Element]) -> Result<ReadOutcome, AudioReadError>;
 
     /// Read deinterleaved (planar) audio samples.
     ///
@@ -58,6 +64,20 @@ pub trait AudioRead {
     ///
     /// Same as [`Self::read`] - terminal source failures are surfaced
     /// as `Err(AudioReadError)`.
+    fn read_planar<'a>(
+        &mut self,
+        output: &'a mut [&'a mut [C::Element]],
+    ) -> Result<ReadOutcome, AudioReadError>;
+
+    fn spec(&self) -> AudioSpec;
+}
+
+#[cfg(any(test, feature = "mock"))]
+#[kithara::mock(api = AudioReadMock, mirror = AudioRead)]
+pub trait FloatRead {
+    fn position(&self) -> Duration;
+    fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError>;
+
     fn read_planar<'a>(
         &mut self,
         output: &'a mut [&'a mut [f32]],
@@ -135,6 +155,10 @@ pub trait AudioControl {
 /// - `Ok(ReadOutcome::Frames { .. })` - reader is alive and produced frames.
 /// - `Ok(ReadOutcome::Eof { .. })` - natural end of stream.
 /// - `Err(AudioReadError)` - decoder or channel failure.
-pub trait AudioReader: AudioRead + AudioSession + AudioControl + Send {}
+pub trait AudioReader<C: ReadChunk = AudioChunk>:
+    AudioRead<C> + AudioSession + AudioControl + Send
+{
+}
 
-impl<T> AudioReader for T where T: AudioRead + AudioSession + AudioControl + Send {}
+impl<T, C: ReadChunk> AudioReader<C> for T where T: AudioRead<C> + AudioSession + AudioControl + Send
+{}

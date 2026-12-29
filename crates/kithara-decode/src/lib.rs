@@ -40,12 +40,20 @@ mod android_contract;
 #[cfg(apple_backend)]
 mod apple;
 
+#[cfg(android_backend)]
+pub use android::codec::AndroidPcm16Decoder;
 pub use codec::CodecPriming;
+#[cfg(feature = "symphonia")]
+pub use composed::TypedStream;
 pub use error::{DecodeError, DecodeResult, ErrorClass};
 pub use factory::{DecoderBackend, DecoderConfig, DecoderFactory, DecoderResamplerConfig};
 pub use gapless::{
     GaplessInfo, GaplessMode, GaplessOutput, GaplessTailCompensation, GaplessTrimmer,
 };
+#[cfg(all(feature = "symphonia", any(test, feature = "mock")))]
+pub use symphonia::reversed_stereo;
+#[cfg(feature = "symphonia")]
+pub use symphonia::{Admission, PcmFormat};
 pub use traits::{
     Decoder, DecoderChunkOutcome, DecoderInput, DecoderSeekOutcome, InputReadOutcome, InputState,
     LandingClock, PrepareWait,
