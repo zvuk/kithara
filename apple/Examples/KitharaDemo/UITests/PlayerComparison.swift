@@ -23,6 +23,8 @@ final class PlayerComparison: XCTestCase {
         app.tabBars.buttons["Crossfade"].tap()
         XCTAssertTrue(duration.isEnabled)
         XCTAssertTrue(app.sliders["Mix tempo"].isEnabled)
+        if !duration.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(duration.isHittable)
         duration.adjust(toNormalizedSliderPosition: 0)
         let envelope = app.descendants(matching: .any).matching(identifier: "crossfadeEnvelope").firstMatch
         let cut = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Instant cut"), object: envelope)
