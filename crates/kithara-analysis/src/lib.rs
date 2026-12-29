@@ -1,5 +1,6 @@
 //! Progressive source-signal analysis and reusable analysis artifacts.
 
+#![cfg_attr(all(test, rtsan, not(rtsan_standalone)), feature(sanitize))]
 #![forbid(unsafe_code)]
 
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -33,8 +34,9 @@ mod worker;
 pub use artifact::{
     ActiveBounds, AnalysisFingerprint, AnalysisToken, BassBarOccupancy, BeatArtifact,
     BeatGridUnavailable, BeatSnapshot, BeatState, EnergyMap, GridSupport, GridSupportClass,
-    LoudnessSummary, ORDINAL_TOLERANCE_BEATS, PercussionEvent, PercussionObservations,
-    PeriodWitness, TrackAnalysis, WeightedLoudness, WeightedPower, WeightedPreparation,
+    LocalPeakRms, LocalPeakRmsBlock, LoudnessSummary, ORDINAL_TOLERANCE_BEATS, PercussionEvent,
+    PercussionObservations, PeriodWitness, TrackAnalysis, WeightedLoudness, WeightedPower,
+    WeightedPreparation,
 };
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what

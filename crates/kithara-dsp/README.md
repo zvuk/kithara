@@ -24,11 +24,10 @@ buffers use `kithara-bufpool`. Feature `spectrum` gates FFT and short-time
 resynthesis. `filter::Crossover` prepares LR4 split and allpass state off the
 audio thread.
 
-Typed layout ops (`append_interleaved`, `deinterleave_channels_into_at`,
+Layout ops (`append_interleaved`, `deinterleave_channels_into_at`,
 `interleave_into`) consume checked `kithara-signal` views. Signal owns shape;
-DSP owns conversion and kernels. Layout uses scalar, SIMD, and Apple routes.
-Stereo uses pair kernels; wider SIMD uses 4x4 transposes. Feature `routes`
-exposes measured forms.
+DSP owns conversion and kernels. Scalar, SIMD, and Apple routes use stereo
+pair kernels and wider 4x4 transposes. Feature `routes` exposes measured forms.
 
 ## Usage
 
@@ -64,6 +63,7 @@ assert_eq!(samples, [0.0, 0.5]);
 | `sine_f64` | f64 sine over [0, TAU) and arbitrary angles; vvsin on Apple, `f64::sin` elsewhere |
 | `filter::Biquad` | Cascaded planar biquad sections. `new` allocates; `retune`, `process`, `settle`, and `copy_state` do not. Silence resets state. |
 | `filter::SvfDesign` | Checked LP/HP fixed-cutoff design; `StateVariableFilter::process_fixed` runs prepared gains |
+| `filter::SvfBand` | Checked bell or shelf; `raised` gives the design for a gain in dB and can run on each frame of a glide |
 | `filter::AllPassCascade` | Normalized first-order all-pass stages with feedback and per-frame cutoffs. Moving cutoffs never add energy. Residuals at or below -120 dBFS clear history without allocating. |
 | `filter::decay_frames` | Geometric decay count from unit amplitude at the largest SVF pole radius |
 | `filter::Coefficients` | Re-exported `biquad` RBJ cookbook designs (`Type`, `Hertz`, `Errors`) |

@@ -92,7 +92,7 @@ pub enum AudioEvent {
         ms_per_chunk: f32,
         realtime_factor: f32,
     },
-    /// Host-rate adaptation selected or reconfigured for playback.
+    /// Sample rate conversion from the native source to the host.
     PlaybackResamplerConfigured {
         backend: PlaybackResamplerKind,
         host_sample_rate: u32,

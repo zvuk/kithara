@@ -596,7 +596,7 @@ mod tests {
         let root = EventBus::new(16);
         let scoped = root.scoped();
         let item = AudioPlayerItem::new(item_config());
-        *item.inserted.lock() = true;
+        item.state.lock().inserted = true;
         item.deliver(FfiItemEvent::DurationChanged { seconds: 42.0 });
 
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
@@ -832,7 +832,7 @@ mod tests {
     #[kithara::test]
     fn queue_failure_without_a_protocol_event_still_reaches_the_item() {
         let item = AudioPlayerItem::new(item_config());
-        *item.inserted.lock() = true;
+        item.state.lock().inserted = true;
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
         item.add_observer(item_observer);
@@ -867,7 +867,7 @@ mod tests {
     #[kithara::test]
     fn a_post_open_refusal_after_the_queue_settlement_keeps_the_first_failure() {
         let item = AudioPlayerItem::new(item_config());
-        *item.inserted.lock() = true;
+        item.state.lock().inserted = true;
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
         item.add_observer(item_observer);
@@ -1015,7 +1015,7 @@ mod tests {
     #[kithara::test]
     fn a_second_queue_failure_does_not_repeat_the_pair() {
         let item = AudioPlayerItem::new(item_config());
-        *item.inserted.lock() = true;
+        item.state.lock().inserted = true;
         let item_observer_impl = Arc::new(CollectingItemObserver::default());
         let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
         item.add_observer(item_observer);

@@ -5,13 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Put the workspace's `fake-tool` where the code under test will look.
-///
-/// Unit tests cannot ask Cargo where a binary target landed. This resolves
-/// the profile directory through [`kithara_devtools::cargo::profile_dir`]
-/// across legacy `deps/` and Cargo 1.100+ `build/<pkg>/<hash>/out/`. `--bins`
-/// builds the binary as a harness rather than as itself, so the error names
-/// the build command.
+/// Installs `fake-tool` at `bin/<role>` from the active Cargo profile dir.
 pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
     let exe = std::env::current_exe().expect("current test executable");
     let source = kithara_devtools::cargo::profile_dir(&exe)
@@ -32,9 +26,7 @@ pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
 mod publish_platform {
     use std::path::Path;
 
-    /// A test thread forking during a write hands the open descriptor to its
-    /// child. Running the copy then fails with "Text file busy" until exec. A
-    /// link writes nothing.
+    /// Symlinks instead of copying to avoid ETXTBSY across forked test threads.
     pub(super) fn publish(source: &Path, destination: &Path) {
         std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
     }
@@ -58,25 +50,14 @@ pub(super) mod native {
         sync::{Mutex, MutexGuard, PoisonError},
     };
 
-    /// Hold the process's stop signals for one test.
-    ///
-    /// A stop signal reaches every [`Cancel`](crate::child::Cancel) in the
-    /// process. `cargo test` shares one process, so raising one cancels
-    /// neighbours. Tests installing a `Cancel` hold this guard for its
-    /// lifetime.
+    /// Serializes tests that install `Cancel` signal handlers in one process.
     pub(crate) fn signals() -> MutexGuard<'static, ()> {
         static SIGNALS: Mutex<()> = Mutex::new(());
         SIGNALS.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Install `fake-tool` at `bin/<role>` running `body` for tests where the
-    /// environment cannot select behaviour.
-    ///
-    /// The body is written beside the double as `<role>.sh` and run with
-    /// `/bin/sh`. The body is only read; the program that runs is the existing
-    /// double tool. A CI Mac stalls the first run of any new executable past
-    /// short timeouts. Because the script is only read, it avoids "Text file
-    /// busy" too.
+    /// Runs `body` through `fake-tool` (`<role>.sh`), avoiding macOS Gatekeeper
+    /// stalls on new executables and Linux ETXTBSY.
     pub(crate) fn install_scripted_double(bin: &Path, role: &str, body: &str) -> PathBuf {
         let double = super::install_double(bin, role);
         let mut script = double.clone().into_os_string();
@@ -85,17 +66,8 @@ pub(super) mod native {
         double
     }
 
-    /// Install `body` as an executable script at `path`, for a double whose
-    /// behaviour the environment of the code under test cannot select.
-    ///
-    /// Its first run waits on host checks for new executables, exceeding
-    /// short deadlines. [`install_scripted_double`] runs nothing newly
-    /// written.
-    ///
-    /// Writing from this process opens the "Text file busy" window
-    /// [`super::publish_platform::publish`] avoids. Renaming cannot close it
-    /// because the leaked descriptor names the inode. A child shell writes it
-    /// and is reaped before returning, leaving no writable descriptor.
+    /// Writes an executable script with a reaped child shell to avoid ETXTBSY
+    /// from leaked writable FDs on forked threads.
     pub(crate) fn install_script(path: &Path, body: &str) {
         let status = Command::new("sh")
             .args([
@@ -110,11 +82,7 @@ pub(super) mod native {
         assert!(status.success(), "write the script {}", path.display());
     }
 
-    /// Copy `source` to `path` for a double that must be its own file, not a
-    /// link the test can overwrite.
-    ///
-    /// A copy written from this process opens the window [`install_script`] closes,
-    /// so a child `cp` writes it and is reaped before this returns.
+    /// Copies with a reaped child `cp` to avoid ETXTBSY from leaked FDs.
     pub(crate) fn install_copy(source: &Path, path: &Path) {
         let status = Command::new("cp")
             .arg(source)
@@ -149,8 +117,6 @@ mod tests {
         assert_eq!(status.code(), Some(7));
     }
 
-    /// A scripted double runs its script on its own arguments, while the program
-    /// that runs is the built tool rather than anything newly written.
     #[test]
     fn a_scripted_double_runs_its_body_through_the_built_tool() {
         let directory = tempfile::tempdir().expect("temporary directory");
@@ -177,8 +143,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&said).expect("the body ran"), "a b");
     }
 
-    /// Only Linux refuses to run a file some process can still write to, so
-    /// only Linux can tell this writer from a direct one.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_installed_script_runs_while_other_threads_fork() {

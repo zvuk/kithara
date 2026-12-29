@@ -11,7 +11,7 @@ use crate::{
     backend::{
         self,
         route::{route, table},
-        svf::{step_pair, step_pair_scalar},
+        svf::{Tap, step_pair, step_pair_scalar},
     },
     consts,
 };
@@ -31,10 +31,11 @@ pub enum Response {
     AllPass,
 }
 
-/// A checked LP/HP/all-pass design for a fixed-cutoff state-variable filter.
+/// A checked design for a fixed-cutoff state-variable filter: an LP, HP or
+/// all-pass, or a band raised by [`SvfBand::raised`].
 #[derive(Clone, Copy, Debug)]
 pub struct SvfDesign {
-    response: Response,
+    tap: Tap,
     coefficients: [f64; 3],
     damping: f64,
     gain: f64,
@@ -51,6 +52,17 @@ impl SvfDesign {
         q: f64,
         response: Response,
     ) -> Result<Self, FilterError> {
+        let (gain, damping) = Self::tune(rate, cutoff, q)?;
+        Ok(Self::with(gain, damping, Tap::Response(response)))
+    }
+
+    /// Largest cutoff accepted by [`Self::new`] at `rate`, in Hz.
+    #[must_use]
+    pub fn max_cutoff(rate: NonZeroU32) -> f64 {
+        (f64::from(rate.get()) / 2.0).next_down()
+    }
+
+    fn tune(rate: NonZeroU32, cutoff: f64, q: f64) -> Result<(f64, f64), FilterError> {
         let damping = q.recip();
         if !(q.is_finite()
             && q > 0.0
@@ -63,18 +75,101 @@ impl SvfDesign {
         let mut gain = [0.0];
         backend::svf_gains(&[cutoff], f64::from(rate.get()), &mut gain);
         let [gain] = gain;
-        Ok(Self {
-            response,
+        Ok((gain, damping))
+    }
+
+    fn with(gain: f64, damping: f64, tap: Tap) -> Self {
+        Self {
+            tap,
             damping,
             gain,
             coefficients: coefficients(gain, damping),
+        }
+    }
+}
+
+/// The part of the spectrum that a [`SvfBand`] raises or cuts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandShape {
+    /// Raises its centre by the whole gain.
+    Bell,
+    /// Raises everything below its corner, and the corner by half the gain in dB.
+    LowShelf,
+    /// Raises everything above its corner, and the corner by half the gain in dB.
+    HighShelf,
+}
+
+/// A bell or shelf checked and prewarped at one rate, before its gain.
+#[derive(Clone, Copy, Debug)]
+pub struct SvfBand {
+    shape: BandShape,
+    damping: f64,
+    gain: f64,
+}
+
+impl SvfBand {
+    /// Checks and prewarps the band once.
+    ///
+    /// # Errors
+    /// As [`SvfDesign::new`].
+    pub fn new(
+        rate: NonZeroU32,
+        centre: f64,
+        q: f64,
+        shape: BandShape,
+    ) -> Result<Self, FilterError> {
+        let (gain, damping) = SvfDesign::tune(rate, centre, q)?;
+        Ok(Self {
+            shape,
+            damping,
+            gain,
         })
     }
 
-    /// Largest cutoff accepted by [`Self::new`] at `rate`, in Hz.
-    #[must_use]
-    pub fn max_cutoff(rate: NonZeroU32) -> f64 {
-        (f64::from(rate.get()) / 2.0).next_down()
+    /// Builds the design that raises the band by `gain` in dB.
+    /// At 0 dB it passes the signal, and nonzero gains match the RBJ cookbook.
+    ///
+    /// # Errors
+    /// [`FilterError::Parameters`] if `gain` is non-finite, its linear amplitude
+    /// lies outside `[f32::MIN_POSITIVE, f32::MAX]`, or the design overflows `f64`.
+    pub fn raised(&self, gain: f64) -> Result<SvfDesign, FilterError> {
+        if !gain.is_finite() {
+            return Err(FilterError::Parameters);
+        }
+        let Self { damping, .. } = *self;
+        let quarter = (gain * consts::QUARTER_NEPERS_PER_DB).exp();
+        let root = quarter * quarter;
+        let scale = root * root;
+        if !(f64::from(f32::MIN_POSITIVE)..=f64::from(f32::MAX)).contains(&scale) {
+            return Err(FilterError::Parameters);
+        }
+        let excess = scale - 1.0;
+        let (gain, damping, mix) = match self.shape {
+            BandShape::Bell => {
+                let damping = damping / root;
+                (self.gain, damping, [1.0, damping * excess, 0.0])
+            }
+            BandShape::LowShelf => {
+                let mix = [1.0, damping * (root - 1.0), excess];
+                (self.gain / quarter, damping, mix)
+            }
+            BandShape::HighShelf => {
+                let mix = [1.0 + excess, damping * (1.0 - root) * root, -excess];
+                (self.gain * quarter, damping, mix)
+            }
+        };
+        let design = SvfDesign::with(gain, damping, Tap::Mix(mix));
+        if !(gain.is_finite()
+            && (self.gain == 0.0 || gain > 0.0)
+            && damping.is_finite()
+            && damping > 0.0
+            && design.coefficients[0] > 0.0
+            && design.coefficients.into_iter().all(f64::is_finite)
+            && mix.into_iter().all(f64::is_finite))
+        {
+            return Err(FilterError::Parameters);
+        }
+        Ok(design)
     }
 }
 
@@ -118,8 +213,8 @@ pub(crate) fn coefficients(gain: f64, damping: f64) -> [f64; 3] {
 /// `A = [[-k, -1], [1, 0]]` and stores `s' = 2*y - s`. Since `A + A^T <= 0`,
 /// state never grows for `g >= 0`, `k >= 0`, and `g` can change per frame.
 /// Inline `f64` planes run in pairs using Accelerate or SIMD with no
-/// allocations. Low-pass, high-pass, and all-pass match RBJ at fixed `g`, `k`;
-/// two frames <= `1e-9` reset state.
+/// allocations. Every response matches RBJ at fixed `g`, `k`; two frames <=
+/// `1e-9` reset state.
 pub struct StateVariableFilter<const CHANNELS: usize> {
     state: [[f64; CHANNELS]; 2],
     quiet: usize,
@@ -165,13 +260,13 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         samples: &mut [Option<&mut f32>],
         coefficients: impl FnOnce() -> [f64; 3],
         damping: f64,
-        response: Response,
+        tap: Tap,
     ) {
         self.step_frame(
             samples,
             coefficients,
             |samples, memory1, memory2, coeffs| {
-                step_pair(simd, samples, memory1, memory2, coeffs, damping, response)
+                step_pair(simd, samples, memory1, memory2, coeffs, damping, tap)
             },
         );
     }
@@ -182,13 +277,13 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         samples: &mut [Option<&mut f32>],
         coefficients: impl FnOnce() -> [f64; 3],
         damping: f64,
-        response: Response,
+        tap: Tap,
     ) {
         self.step_frame(
             samples,
             coefficients,
             |samples, memory1, memory2, coeffs| {
-                step_pair_scalar(samples, memory1, memory2, coeffs, damping, response)
+                step_pair_scalar(samples, memory1, memory2, coeffs, damping, tap)
             },
         );
     }
@@ -283,7 +378,7 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
                 samples,
                 || design.coefficients,
                 design.damping,
-                design.response,
+                design.tap,
             );
         })
     }
@@ -304,7 +399,7 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
                         samples,
                         || design.coefficients,
                         design.damping,
-                        design.response,
+                        design.tap,
                     );
                 })
             },
@@ -349,7 +444,7 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
                     samples,
                     || coefficients(gain, damping),
                     damping,
-                    response,
+                    Tap::Response(response),
                 );
             },
         )
@@ -376,7 +471,7 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
                             samples,
                             || coefficients(gain, damping),
                             damping,
-                            response,
+                            Tap::Response(response),
                         );
                     },
                 )
@@ -460,7 +555,7 @@ mod tests {
     use kithara_test_utils::kithara;
     use num_traits::ToPrimitive;
 
-    use super::{FilterError, Response, StateVariableFilter, SvfDesign};
+    use super::{BandShape, FilterError, Response, StateVariableFilter, SvfBand, SvfDesign, Tap};
     use crate::consts;
 
     #[kithara::test]
@@ -532,7 +627,7 @@ mod tests {
                 &mut samples,
                 || super::coefficients(gain, damping),
                 damping,
-                response,
+                Tap::Response(response),
             );
         }
     }
@@ -677,9 +772,19 @@ mod tests {
         let ch1: Vec<f32> = ch0.iter().copied().rev().collect();
         let cutoffs = vec![2_000.0; 513];
 
-        for response in [Response::LowPass, Response::HighPass, Response::AllPass] {
-            let design =
-                SvfDesign::new(rate, 2_000.0, FRAC_1_SQRT_2, response).expect("valid design");
+        let responses = [Response::LowPass, Response::HighPass, Response::AllPass];
+        let mut designs: Vec<_> = responses
+            .map(|response| SvfDesign::new(rate, 2_000.0, FRAC_1_SQRT_2, response))
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .expect("valid designs");
+        let band = SvfBand::new(rate, 2_000.0, FRAC_1_SQRT_2, BandShape::HighShelf);
+        designs.push(
+            band.expect("valid band")
+                .raised(6.0)
+                .expect("representable gain"),
+        );
+        for design in designs {
             let mut fixed_baseline: Option<[Vec<f32>; 2]> = None;
             for (name, run) in crate::backend::route::table::svf_fixed::routes() {
                 let mut filter = StateVariableFilter::<2>::new();
@@ -691,17 +796,15 @@ mod tests {
                 }
                 if let Some(want) = &fixed_baseline {
                     for (got, want) in planes.iter().flatten().zip(want.iter().flatten()) {
-                        assert_eq!(
-                            got.to_bits(),
-                            want.to_bits(),
-                            "svf_fixed {name} {response:?}"
-                        );
+                        assert_eq!(got.to_bits(), want.to_bits(), "svf_fixed {name} {design:?}");
                     }
                 } else {
                     fixed_baseline = Some(planes);
                 }
             }
+        }
 
+        for response in responses {
             let mut var_baseline: Option<[Vec<f32>; 2]> = None;
             for (name, run) in crate::backend::route::table::svf_process::routes() {
                 let mut filter = StateVariableFilter::<2>::new();

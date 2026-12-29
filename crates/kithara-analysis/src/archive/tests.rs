@@ -5,13 +5,18 @@ use kithara_platform::time::Duration;
 use kithara_resampler::NoResamplerBackend;
 #[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
 use kithara_resampler::rubato::RubatoBackend;
-use kithara_test_utils::kithara;
+use kithara_signal::ChannelLayout;
+use kithara_test_utils::{bufpool::pools, kithara};
+use kithara_waveform::{AnalysisParams, WaveformAnalyzer};
 use rangemap::RangeSet;
 
 use super::{AnalysisFile, AnalysisFileError, AnalysisFileSpec, AnalysisFileUpdate};
 use crate::{
     AnalysisFingerprint, AnalysisProgress, KeyEstimate, Mode, MusicalKey, PitchClass,
-    TrackAnalysis, blob::Writer, progress::AnalysisResume,
+    TrackAnalysis,
+    artifact::{LocalPeakRms, LocalPeakRmsBlock},
+    blob::Writer,
+    progress::AnalysisResume,
 };
 #[cfg(feature = "analysis-waveform")]
 use crate::{AnalyzerBuilder, Bucket, Waveform};
@@ -99,14 +104,17 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
     let resume = if analysis.is_settled() {
         None
     } else {
-        let section = || {
+        let waveform = analysis.fingerprint().waveform().map(|_| {
+            let analyzer = WaveformAnalyzer::new(
+                analysis.source_sample_rate().get(),
+                AnalysisParams::default(),
+                &pools(),
+            )
+            .expect("valid archive sample rate");
             let mut out = Vec::new();
-            let mut writer = Writer::new(&mut out);
-            writer.write_len(0);
-            writer.write_len(0);
-            writer.write_u64(0);
+            analyzer.write_resume(&mut out);
             out
-        };
+        });
         let beat = || {
             let mut out = Vec::new();
             let mut writer = Writer::new(&mut out);
@@ -117,7 +125,6 @@ fn progress(analysis: TrackAnalysis, chunk_frames: NonZeroU64) -> AnalysisProgre
             writer.write_bool(false);
             out
         };
-        let waveform = analysis.fingerprint().waveform().map(|_| section());
         let beat = analysis.fingerprint().beat().map(|_| beat());
         Some(AnalysisResume::capture(
             chunk_frames,
@@ -187,14 +194,12 @@ fn create_bytes(analysis: TrackAnalysis) -> Vec<u8> {
     bytes
 }
 
-#[cfg(all(feature = "beat-nn", feature = "analysis-waveform"))]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(all(feature = "beat-nn", feature = "analysis-waveform")))]
 fn effective_application_fingerprint_fits_the_compact_header() {
-    let fingerprint =
-        AnalyzerBuilder::<RubatoBackend, _>::new(kithara_test_utils::bufpool::pools())
-            .with_beat()
-            .with_waveform(NonZeroU32::MIN)
-            .fingerprint();
+    let fingerprint = AnalyzerBuilder::<RubatoBackend, _>::new(pools())
+        .with_beat()
+        .with_waveform(NonZeroU32::MIN)
+        .fingerprint();
     assert!(
         fingerprint.beat().is_some_and(|value| value.len() <= 64),
         "active tags must remain short and hardware agnostic"
@@ -635,11 +640,10 @@ fn parser_rejects_index_coverage_disagreement() {
     ));
 }
 
-#[cfg(feature = "analysis-waveform")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-waveform"))]
 fn a_stored_waveform_is_served_only_for_its_requested_factor() {
     let fingerprint = |fold| {
-        AnalyzerBuilder::<NoResamplerBackend, _>::new(kithara_test_utils::bufpool::pools())
+        AnalyzerBuilder::<NoResamplerBackend, _>::new(pools())
             .with_waveform(fold)
             .fingerprint()
     };
@@ -676,6 +680,75 @@ fn a_stored_waveform_is_served_only_for_its_requested_factor() {
     assert_eq!(served.latest().analysis().waveform().unwrap().len(), 1);
     assert!(matches!(
         AnalysisFile::parse(&bytes, &folded),
+        Err(AnalysisFileError::Config)
+    ));
+}
+
+#[kithara::test]
+fn local_peak_rms_archive_round_trips_and_rejects_tag_mismatch() {
+    const EXTENT: u64 = 24_000;
+
+    let series = LocalPeakRms::new(
+        rate(48_000),
+        ChannelLayout::STEREO,
+        0,
+        EXTENT,
+        vec![LocalPeakRmsBlock::new(0..96_000, 0.25, 0.01).expect("first half-second")],
+    )
+    .expect("series");
+    let fingerprint = AnalysisFingerprint::builder()
+        .beat("beat:test:v1")
+        .waveform("wave:test:v1")
+        .local_peak_rms(crate::consts::LOCAL_METHOD)
+        .build();
+    let mut coverage = RangeSet::new();
+    coverage.insert(0..EXTENT);
+    let snapshot = TrackAnalysis::builder()
+        .token("archive:test".into())
+        .revision(1)
+        .source_sample_rate(rate(48_000))
+        .extent(EXTENT)
+        .coverage(coverage)
+        .fingerprint(fingerprint.clone())
+        .settled(true)
+        .local_peak_rms(series)
+        .build();
+    let spec = AnalysisFileSpec::new(
+        rate(48_000),
+        EXTENT,
+        chunk_frames(consts::ARCHIVE_CHUNK_FRAMES),
+        fingerprint.clone(),
+    )
+    .expect("spec");
+    let progress = default_progress(snapshot);
+    let mut bytes = Vec::new();
+    apply(
+        &mut bytes,
+        &AnalysisFile::create(&spec, &progress).expect("create"),
+    );
+    let restored = AnalysisFile::parse(&bytes, &fingerprint).expect("parse");
+    assert_eq!(
+        restored.latest().analysis().fingerprint().local_peak_rms(),
+        Some(crate::consts::LOCAL_METHOD)
+    );
+    assert_eq!(
+        restored
+            .latest()
+            .analysis()
+            .local_peak_rms()
+            .expect("series")
+            .blocks()[0]
+            .peak(),
+        0.25
+    );
+
+    let other = AnalysisFingerprint::builder()
+        .beat("beat:test:v1")
+        .waveform("wave:test:v1")
+        .local_peak_rms("other-profile:v1")
+        .build();
+    assert!(matches!(
+        AnalysisFile::parse(&bytes, &other),
         Err(AnalysisFileError::Config)
     ));
 }

@@ -2,7 +2,23 @@ use kithara_config::ConfigOwner;
 use kithara_stream::PlayheadRead;
 use kithara_warp::WarpControlsChange;
 
-use super::*;
+use super::{
+    A, AudioChunkInfo, AudioSpec, DeckMixSettings, DeckPart, DeckRig, Dispatched,
+    DispatcherCommand, Duration, FrameCount, Inbox, LaneCommand, LaneFrame, LaneProtocol,
+    NonZeroU32, OpenedTrack, Outbox, Outcome, Pitch, PlayError, Player, Position, Rejection,
+    Returned, Seat, SegmentId, Seq, Settled, SlotMark, SlotSnapshot, SlotState, SpeedCurve,
+    TestPools, Track, TrackCommand, TrackReceipt, TrackSettingsChange, TrackStatus, When,
+    arm_playing, command_at_zero, frame, in_deck_pass, in_pass, kithara, lane_applied,
+    lane_commands, load, loaded, mock, playing_mark, playing_prepared, pools, prepared_track, rig,
+    seated, settle, track,
+};
+#[cfg(any(
+    feature = "stretch-glide",
+    feature = "stretch-signalsmith",
+    feature = "stretch-bungee"
+))]
+use super::{Arc, StretchKind, core};
+use crate::player::Track as _;
 
 #[cfg(any(
     feature = "stretch-glide",
@@ -934,7 +950,7 @@ async fn assert_source_end_resume_endpoint() {
     let native_spec = AudioSpec::stereo(rate);
     let old_spec = AudioSpec::stereo(old_rate);
     let pools = pools();
-    let directory = TestTempDir::new();
+    let directory = super::TestTempDir::new();
     let path = directory.path().join("source-end-resume.wav");
     std::fs::write(
         &path,
@@ -942,7 +958,7 @@ async fn assert_source_end_resume_endpoint() {
     )
     .expect("twenty milliseconds of PCM");
     let file = FileConfig::for_src(FileSrc::Local(path))
-        .store(AssetStore::builder(pools.clone()).build())
+        .store(super::AssetStore::builder(pools.clone()).build())
         .extension("wav")
         .build();
     let config = AudioConfig::<File<TestPools>, crate::PlaybackResamplerBackend>::for_stream(file)
@@ -1436,4 +1452,188 @@ async fn cancelled_parked_repeat_restores_the_raw_coordinate_without_reapplying_
     assert_eq!(track.source_basis, Some(original_basis));
     assert_eq!(track.snapshot().position, Duration::from_millis(media_ms));
     assert_eq!(rig.mixer.held(A), Some(track.item));
+}
+
+fn finish_open_at_rate(
+    rig: &mut DeckRig<TestPools>,
+    track: &mut Track,
+    load_seq: Seq,
+    opened_rate: u32,
+    host_rate: u32,
+) -> (Inbox<LaneProtocol>, Duration) {
+    let origin = Duration::from_millis(13);
+    let opened_spec = AudioSpec::stereo(NonZeroU32::new(opened_rate).expect("opened rate"));
+    rig.opens.drain();
+    let mut request = rig.opens.next_due((), 1).expect("one load request");
+    let DispatcherCommand::Load(load) = request.commands_mut().pop().expect("load command") else {
+        panic!("expected Load command");
+    };
+    let inbox = load.inbox;
+    let info = AudioChunkInfo {
+        spec: opened_spec,
+        frames: 1_024,
+        timestamp: origin,
+        end_timestamp: origin + opened_spec.duration_for(1_024).expect("chunk duration"),
+        media_origin: Some(origin),
+        segment: SegmentId::FIRST,
+        lane_frame: 0,
+        ..AudioChunkInfo::default()
+    };
+    let mut ring = kithara_render::mock::PacketRing::with_duration(opened_spec, None, 2);
+    ring.push(kithara_render::PcmPacket::Chunk(Box::new(
+        kithara_signal::AudioChunk::new(
+            info,
+            kithara_test_utils::bufpool::sample_buffer(&pools(), &[0.25; 2_048]),
+        ),
+    )));
+    let opened = OpenedTrack {
+        pcm: Box::new(ring.receiver.take().expect("fixture receiver")),
+        src: "https://example.com/song.mp3".into(),
+        playhead: ring.playhead(),
+        abr: None,
+        metadata: Box::default(),
+    };
+    request.apply(Dispatched::Loaded(kithara_render::mock::loaded(
+        load_seq, opened,
+    )));
+    let receipt = rig.dispatcher.receipts().next().expect("load receipt");
+
+    let mut output = mock::output(None).get();
+    output.sample_rate = crate::SessionSampleRate::new(Some(host_rate), 44_100);
+    let deck = crate::DeckSnapshot::default();
+    let pass = crate::DeckPass {
+        mix: DeckMixSettings::default(),
+        suspended: false,
+        now: frame(0),
+        delivery: FrameCount::new(128),
+        deck_delivery: FrameCount::new(128),
+        output: &output,
+        deck: &deck,
+        planned_tempo: &mock::planned_tempo(),
+    };
+    let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+    let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);
+    track.settle(TrackReceipt::Loaded(receipt), &mut out);
+    (inbox, origin)
+}
+
+#[kithara::test]
+fn a_rate_change_during_open_keeps_the_ramp_at_the_new_segment_origin() {
+    let mut rig = rig();
+    let mut track = track(A);
+    let seq = load(&mut track, &mut rig, Position::ZERO);
+    let curve = SpeedCurve::Ramp {
+        to: 1.5,
+        frames: std::num::NonZeroU64::new(128).expect("ramp length"),
+    };
+    let sent = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::SetSpeed {
+            speed: curve.clone(),
+            at: When::Next,
+        },
+    );
+    assert!(sent.is_none());
+    let (mut inbox, origin) = finish_open_at_rate(&mut rig, &mut track, seq, 44_100, 48_000);
+    let segment = SegmentId::FIRST.next();
+    assert_eq!(track.segment.id, segment);
+    assert_eq!(track.prepared_speed(), Some(&curve));
+    assert_eq!(track.snapshot().speed, 1.0);
+    inbox.drain();
+    let previous = LaneFrame {
+        segment: SegmentId::FIRST,
+        frame: 1_024,
+    };
+    let due = inbox.next_due(previous, 1).expect("rate rebuild");
+    let rebuild = due.seq();
+    assert!(matches!(due.commands(), [
+        LaneCommand::SetSpeed(SpeedCurve::Constant(1.0)),
+        LaneCommand::Segment { id, from, speed },
+        LaneCommand::SetHostRate { id: rate_id, rate },
+    ] if *id == segment && *from == origin && *speed == curve
+        && *rate_id == segment && rate.get() == 48_000));
+    due.apply(lane_applied(None, Some(segment)));
+    track.settle_lane();
+    assert!(matches!(
+        track.lane_receipt(),
+        Some(Settled::Applied { seq, at }) if seq == rebuild && at == previous
+    ));
+    assert!(track.segment.ready);
+    assert_eq!(track.prepared_speed(), Some(&curve));
+    assert_eq!(track.projected().speed(), 1.5);
+    let mut mark = playing_mark(segment, origin);
+    mark.lane.frame = 64;
+    track.mark = Some(mark);
+    assert_eq!(track.snapshot().speed, 1.25);
+}
+
+#[kithara::test]
+#[case::seated_mismatch(true, 44_100, 48_000)]
+#[case::unseated_mismatch(false, 44_100, 48_000)]
+#[case::seated_matching(true, 48_000, 48_000)]
+fn accept_opened_rebuilds_when_live_pass_rate_differs_from_opened_pcm(
+    #[case] seated_slot: bool,
+    #[case] opened_rate: u32,
+    #[case] host_rate: u32,
+) {
+    let mut rig = rig();
+    let mut track = track(A);
+    if !seated_slot {
+        track.seat = Seat::Unseated;
+    }
+    let seq = load(&mut track, &mut rig, Position::ZERO);
+    let (mut inbox, origin) =
+        finish_open_at_rate(&mut rig, &mut track, seq, opened_rate, host_rate);
+    let commands = lane_commands(&mut inbox);
+    let mismatch = opened_rate != host_rate;
+    if mismatch {
+        assert_eq!(track.segment.id, SegmentId::FIRST.next());
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [
+                    LaneCommand::Segment { id: seg_id, from, .. },
+                    LaneCommand::SetHostRate { id: rate_id, rate },
+                ] if *seg_id == SegmentId::FIRST.next()
+                    && *rate_id == SegmentId::FIRST.next()
+                    && *from == origin
+                    && rate.get() == host_rate
+            ),
+            "expected Segment+SetHostRate batch at origin, got {commands:?}"
+        );
+    } else {
+        assert_eq!(track.segment.id, SegmentId::FIRST);
+        assert!(
+            commands.is_empty(),
+            "matching rate must not emit rebuild commands: {commands:?}"
+        );
+    }
+
+    if seated_slot {
+        rig.ring.publish().expect("publish deck batch");
+        rig.inbox.drain();
+        let deck_rig = &mut *rig;
+        let mut scope = deck_rig.inbox.scope(deck_rig.scope).expect("deck scope");
+        let due = scope.next_due(frame(0), 1).expect("Attach batch");
+        let expected_segment = if mismatch {
+            SegmentId::FIRST.next()
+        } else {
+            SegmentId::FIRST
+        };
+        assert!(
+            due.commands().iter().any(
+                |part| matches!(part, DeckPart::Attach { segment, .. } if *segment == expected_segment)
+            ),
+            "Attach must bind segment {expected_segment:?}: {:?}",
+            due.commands()
+        );
+        assert!(
+            !due.commands()
+                .iter()
+                .any(|part| matches!(part, DeckPart::Start { .. })),
+            "Attach must not Start before rebuilt segment is ready: {:?}",
+            due.commands()
+        );
+    }
 }

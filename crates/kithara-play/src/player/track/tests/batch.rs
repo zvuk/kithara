@@ -1080,8 +1080,7 @@ fn an_older_native_ready_receipt_cannot_admit_the_replacement_segment() {
     assert!(!track.snapshot().pending_lane);
 }
 
-#[cfg(feature = "usdt")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "usdt"))]
 #[case::constant(SpeedCurve::Constant(1.5))]
 #[case::ramp(SpeedCurve::Ramp {
     to: 1.5,

@@ -3456,8 +3456,14 @@ fn source_media_at(
         .map_err(|error| error.to_string())
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    cfg(not(target_os = "android"))
+)]
 #[case::plain_tempo_hold(
     Provider::HlsMp3(HlsProtection::Plain),
     SyncCase { id: "tempo-hold-30hz", ride: TempoRide::Hold(120.0), ..TEMPO_DOWN_30 },

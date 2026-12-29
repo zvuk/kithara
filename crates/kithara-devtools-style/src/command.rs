@@ -1,8 +1,6 @@
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-#[cfg(test)]
-use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
@@ -35,19 +33,15 @@ pub struct StyleArgs {
     /// Restrict scan to workspace-relative path(s). Repeatable.
     #[arg(long = "path", value_name = "PATH")]
     pub paths: Vec<PathBuf>,
-    /// Skip the dirty-tree gate that protects `--fix` from mixing with
-    /// uncommitted user edits.
+    /// Skip the dirty-tree gate for `--fix`.
     #[arg(long = "allow-dirty")]
     pub allow_dirty: bool,
-    /// Apply each check's autofix in place. Refuses to run on a dirty
-    /// working tree unless `--allow-dirty`. After fixes, re-runs the
-    /// checks so the printed report reflects what remains.
+    /// Apply autofixes in place and re-run checks.
     #[arg(long)]
     pub fix: bool,
     /// Emit JSON to stdout (suppresses human output).
     #[arg(long)]
     pub json: bool,
-    /// Re-write baseline.toml from current observations (does not fail on regressions).
     /// Print each check's wall time to stderr, slowest first.
     #[arg(long)]
     pub timings: bool,
@@ -55,20 +49,18 @@ pub struct StyleArgs {
     pub update_baseline: bool,
 }
 
-/// Run style fitness checks and optional autofixes according to `args`.
-///
+/// Run style checks and optional autofixes.
 /// # Errors
-/// Returns an error if configuration loading, checks, fixing, or reporting fails.
+/// Returns config, check, fix, or report errors.
 pub fn run(args: &StyleArgs, workspace: &Ctx) -> Result<()> {
     let scan = Scan::new(&workspace.root);
     let indexes = kithara_devtools_ratchet::SharedIndexes::default();
     run_with_checks(args, workspace, &[], &scan, &indexes)
 }
 
-/// Run built-ins and registered workspace checks in one namespace.
-///
+/// Run built-in and registered checks.
 /// # Errors
-/// Returns configuration, check, fix or report errors.
+/// Returns config, check, fix, or report errors.
 pub fn run_with_checks(
     args: &StyleArgs,
     workspace: &Ctx,
@@ -188,10 +180,7 @@ pub fn run_with_checks(
     Ok(())
 }
 
-/// Runs every selected fixer in registry order, repeating while any fixer
-/// rewrote a file. A fixer can create work for an earlier fixer. For example,
-/// reordering associated consts ahead of spaced methods leaves those methods
-/// touching for `declaration_spacing`.
+/// Repeat fixers in registry order until a pass makes no edits.
 fn run_fix(
     selected: &[&dyn Check<StyleConfig>],
     ctx: &Context<'_>,
@@ -255,6 +244,8 @@ fn validate(args: &StyleArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use cargo_metadata::MetadataCommand;
+
     use super::*;
 
     fn fixed_lib(source: &str, checks: [&str; 2]) -> String {

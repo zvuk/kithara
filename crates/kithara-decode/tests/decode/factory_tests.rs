@@ -75,8 +75,7 @@ fn apple_mp3_decoder(
 /// backend to fall back on -`NoResamplerBackend` is the whole story on device.
 /// A host rate different from the source rate must use the codec itself.
 /// That matches what a runtime route change requests.
-#[cfg(feature = "apple-codec-embedded-resampler")]
-#[kithara::test(platform = apple)]
+#[kithara::test(platform = apple, cfg(feature = "apple-codec-embedded-resampler"))]
 fn apple_fused_src_decodes_at_the_requested_host_rate(tone_mp3: &'static [u8]) {
     let media_info = MediaInfo::builder()
         .maybe_codec(Some(AudioCodec::Mp3))

@@ -1,0 +1,20 @@
+[architecture.filters]
+exclude_crates = [
+  "kithara-devtools",
+  "kithara-devtools-*",
+  "kithara-fuzz",
+  "kithara-*-tests",
+  "kithara-test-*",
+  "kithara-workspace-hack",
+  "xtask",
+]
+exclude_modules = ["*::tests"]
+
+[[architecture.runtime.scenarios]]
+name = "queue-playback"
+command = "test"
+package = "kithara-queue-tests"
+test = "queue"
+filter = "architecture_flow::queue_playback_architecture"
+ignored = true
+timeout_secs = 120

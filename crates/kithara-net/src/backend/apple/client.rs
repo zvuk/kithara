@@ -11,7 +11,8 @@ use super::{
     stream::AppleStreamResponse,
 };
 use crate::{
-    ByteStream, HttpBody, HttpTransport, NetError, NetOptions,
+    HttpBody, HttpTransport, NetError, NetOptions,
+    client::FreshSession,
     metrics::ConnectionMetrics,
     transport::external_body,
     types::{AcceptEncodingPolicy, Headers},
@@ -56,7 +57,7 @@ impl Transport {
         for (name, value) in response.headers.iter() {
             head = head.header(name, value);
         }
-        head.body(external_body(ByteStream::from(response).into_inner()))
+        head.body(external_body(HttpBody::from(response)))
             .map_err(|error| NetError::Network(error.to_string()))
     }
 
@@ -94,7 +95,14 @@ impl Transport {
         };
         let body = matches!(method, Method::Post).then_some(body);
         let request = AppleRequest::new(&url, method, None, Some(headers), body, accept_encoding)?;
-        let response = self.session.stream(request, self.cancel.clone()).await?;
+        let response = self
+            .session
+            .stream(
+                request,
+                self.cancel.clone(),
+                parts.extensions.get::<FreshSession>().is_some(),
+            )
+            .await?;
         Self::response(response, &url)
     }
 }

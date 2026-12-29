@@ -1,5 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod hls_timeline {
+    use std::num::NonZeroUsize;
+
     use kithara::{
         assets::{AssetStore, StorageBackend},
         decode::{DecoderBackend, DecoderConfig, DecoderFactory},
@@ -14,7 +16,6 @@ mod hls_timeline {
         hls_fixture::create_test_downloader,
     };
     use kithara_test_fixtures::assets::sized_wav_timeline_saw_2mb;
-    use kithara_test_utils::TestTempDir;
     use num_traits::AsPrimitive;
 
     use crate::common::test_defaults::SawWav;
@@ -58,7 +59,8 @@ mod hls_timeline {
     ) {
         let server = timeline_server;
         let url = server.master_url();
-        let temp_dir = TestTempDir::new();
+        let capacity = NonZeroUsize::new(server.spec().segments_per_variant + 2)
+            .expect("the playlist and its segments need cache entries");
         let cancel = CancelToken::never();
         let pools = pools();
 
@@ -66,9 +68,8 @@ mod hls_timeline {
             .downloader(create_test_downloader())
             .store(
                 AssetStore::builder(pools.clone())
-                    .backend(StorageBackend::Disk {
-                        root: temp_dir.path().to_path_buf(),
-                    })
+                    .backend(StorageBackend::Memory)
+                    .cache_capacity(capacity)
                     .build(),
             )
             .pools(pools.clone())

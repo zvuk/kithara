@@ -30,14 +30,20 @@ pub struct FeedbackDelay {
     sample_rate: NonZeroU32,
 }
 
-impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
-    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+impl FeedbackDelayConfig {
+    pub(super) fn declarations(&self) -> Vec<crate::FxSlotParam> {
         let vals = [
             f64::from(self.time()),
             f64::from(f32::from(self.feedback())),
             f64::from(f32::from(self.high_pass())),
         ];
         crate::FxSlotParam::from_domains(parameter_domains(self.capacity()), vals)
+    }
+}
+
+impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        self.declarations()
     }
 
     fn prepare(
@@ -50,7 +56,7 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
     }
 }
 
-fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
+pub(super) fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
     let capacity: f64 = capacity.get().as_();
     checked_domains([
         (
@@ -70,7 +76,7 @@ fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
             FxParamMapping::Log,
         ),
     ])
-    .expect("prepared parameter domain")
+    .expect("invariant: prepared parameter domain")
 }
 
 impl FeedbackDelay {
@@ -177,6 +183,7 @@ impl DeckEffect for FeedbackDelay {
 
     delegate::delegate! {
         to self.comb {
+            fn reset(&mut self);
             #[call(rung_out)]
             fn tail_exhausted(&self) -> bool;
         }
@@ -194,5 +201,5 @@ pub(crate) fn delay_ramp_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
 fn high_pass(sample_rate: NonZeroU32, cutoff: FeedbackHighPass) -> SvfDesign {
     let cutoff = f64::from(f32::from(cutoff)).min(SvfDesign::max_cutoff(sample_rate));
     SvfDesign::new(sample_rate, cutoff, FRAC_1_SQRT_2, Response::HighPass)
-        .expect("bounded Butterworth design")
+        .expect("invariant: bounded Butterworth design")
 }

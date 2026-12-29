@@ -1,23 +1,26 @@
 use std::{
+    marker::PhantomData,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
 
 use kithara_audio_cache::{
-    AudioCache, AudioCacheReader, CacheError, MaterializationKey, MaterializedAudio, TrackScope,
+    AudioCache, AudioCacheReader, CacheElement, CacheError, MaterializationKey, MaterializedAudio,
+    TrackScope,
 };
-use kithara_bufpool::{HasPool, SampleBuffer};
+use kithara_bufpool::SampleBuffer;
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, TryRecvError};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunkInfo, AudioSpec, SourceSpan};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, PlaneStorage, SourceSpan};
 
 use super::staging::{
-    Output, Window, cache_error, frame, grid_frame, project, seek_error, time_point,
+    Input, Output, Window, cache_error, frame, grid_frame, project, seek_error, time_point,
 };
 use crate::{
     AudioControl, AudioEvent, AudioRead, AudioReadError, AudioReader, AudioSession, ChunkOutcome,
-    FailureSource, PendingReason, ReadOutcome, SeekOutcome, SourceDiscontinuity, TrackFailureKind,
+    FailureSource, PendingReason, ReadChunk, ReadOutcome, SeekOutcome, SourceDiscontinuity,
+    TrackFailureKind,
 };
 
 enum Decoder {
@@ -30,9 +33,15 @@ enum Decoder {
 
 /// Decode on the owning thread and share immutable PCM windows with callbacks.
 #[non_exhaustive]
-pub struct CachedAudioReader<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> {
+pub struct CachedAudioReader<
+    R,
+    S: Send + Sync + 'static,
+    B: PlaneStorage = SampleBuffer,
+    C = AudioChunk,
+> {
+    chunk: PhantomData<fn() -> C>,
     pub(super) inner: R,
-    pub(super) window: Window<S>,
+    pub(super) window: Window<S, B>,
     decoder: Decoder,
     events: EventReceiver<AudioEvent>,
     eof: Option<Duration>,
@@ -43,7 +52,14 @@ pub struct CachedAudioReader<R: AudioReader, S: HasPool<f32> + Send + Sync + 'st
     cursor: SourceSpan,
 }
 
-impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<R, S> {
+impl<R, S, B, C> CachedAudioReader<R, S, B, C>
+where
+    R: AudioReader<C>,
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+    C: ReadChunk<Element = B::Element>,
+{
     fn abr_variant(&self) -> Option<usize> {
         self.inner
             .abr_handle()
@@ -65,13 +81,13 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
     pub fn apply_discontinuity(&mut self, change: SourceDiscontinuity) -> Result<(), CacheError> {
         self.reset_generation(
             Some(change),
-            change.spec(),
+            *change.spec(),
             self.abr_variant().or(self.variant),
         )
     }
 
     #[must_use]
-    pub const fn cache(&self) -> &AudioCache<S> {
+    pub const fn cache(&self) -> &AudioCache<S, B> {
         &self.window.cache
     }
 
@@ -154,7 +170,7 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
 
     /// Borrow the most recent pinned window without allocating.
     #[must_use]
-    pub fn open_rt_reader(&self) -> AudioCacheReader<'_, SampleBuffer> {
+    pub fn open_rt_reader(&self) -> AudioCacheReader<'_, B> {
         self.window.pinned.reader()
     }
 
@@ -162,7 +178,7 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
     ///
     /// # Errors
     /// Returns an error for an invalid window or generation.
-    pub fn pin_window(&mut self, pages: Range<usize>) -> Result<MaterializedAudio, CacheError> {
+    pub fn pin_window(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
         self.sync_generation()?;
         if self.failure.is_some() {
             return Err(CacheError::Cancelled);
@@ -205,10 +221,17 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
         skip.inspect_err(|error| self.fail(error))
     }
 
-    fn read_into(&mut self, mut output: Output<'_, '_>) -> Result<ReadOutcome, AudioReadError> {
+    fn read_into(
+        &mut self,
+        mut output: Output<'_, '_, B::Element>,
+    ) -> Result<ReadOutcome, AudioReadError> {
         self.sync()?;
         let channels = self.spec().channel_count().map_err(DecodeError::from)?;
-        let (want, scale) = output.capacity(channels.get())?;
+        let scale = match &output {
+            Output::Interleaved(_) => channels.get(),
+            Output::Planar(_) => 1,
+        };
+        let want = output.capacity()? / scale;
         let position = self.position();
         if !matches!(self.decoder, Decoder::Seeking | Decoder::Resuming)
             && self.eof.is_some_and(|end| position >= end)
@@ -243,7 +266,7 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
         let limit = want * scale;
         loop {
             let result = output
-                .decode(&mut self.inner, limit)
+                .decode::<C>(&mut self.inner, limit)
                 .inspect_err(|e| self.fail(e))?;
             let changed = self.sync_generation().map_err(cache_error)?;
             match result {
@@ -302,9 +325,9 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
                     };
                     let written = n - skip;
                     let admit = !changed && self.failure.is_none();
-                    let end = self
-                        .window
-                        .append(&output, written, span, position, admit)?;
+                    let end =
+                        self.window
+                            .append(output.samples(), written, span, position, admit)?;
                     self.decoded_position(position, end);
                     let count = NonZeroUsize::new(written * scale)
                         .ok_or_else(|| cache_error(CacheError::Configuration))?;
@@ -337,7 +360,7 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
     pub fn read_reverse_planar(
         &mut self,
         end: usize,
-        output: &mut [&mut [f32]],
+        output: &mut [&mut [B::Element]],
     ) -> Result<usize, AudioReadError> {
         self.sync()?;
         if self
@@ -443,6 +466,11 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
     }
 
     fn sync_generation(&mut self) -> Result<bool, CacheError> {
+        if let Some(failure) = self.terminal_failure() {
+            self.failure = Some(failure);
+            self.window.clear_pending();
+            return Ok(true);
+        }
         let session_variant = self.abr_variant();
         let mut variant = session_variant.or(self.variant);
         let current = self.inner.source_discontinuity();
@@ -488,8 +516,13 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> CachedAudioReader<
     }
 }
 
-impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioSession
-    for CachedAudioReader<R, S>
+impl<R, S, B, C> AudioSession for CachedAudioReader<R, S, B, C>
+where
+    R: AudioReader<C>,
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+    C: ReadChunk<Element = B::Element>,
 {
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
         self.inner.source_discontinuity().or(self.observed)
@@ -508,8 +541,13 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioSession
     }
 }
 
-impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioRead
-    for CachedAudioReader<R, S>
+impl<R, S, B, C> AudioRead<C> for CachedAudioReader<R, S, B, C>
+where
+    R: AudioReader<C>,
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+    C: ReadChunk<Element = B::Element>,
 {
     fn cached_span(&self) -> Duration {
         self.inner.cached_span()
@@ -519,7 +557,12 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioRead
         self.position().max(self.inner.decoded_frontier())
     }
 
-    fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
+    #[cfg(feature = "symphonia")]
+    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
+        self.inner.pcm_format()
+    }
+
+    fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
         self.sync()?;
         if !self.inner.supports_chunks() {
             return Ok(ChunkOutcome::Eof {
@@ -528,58 +571,71 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioRead
         }
         self.align()?;
         loop {
-            let mut result = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
+            let result = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
             self.sync_generation().map_err(cache_error)?;
-            match &mut result {
+            match result {
                 ChunkOutcome::Chunk(chunk) => {
-                    let meta = chunk.meta;
+                    let meta = chunk.info();
                     let admit = self.failure.is_none()
                         && self.reconcile_chunk(&meta).map_err(cache_error)?;
-                    let skip = self.preroll(meta.source_geometry(), chunk.frames())?;
-                    if skip >= chunk.frames() && skip > 0 {
-                        self.check_failure()?;
-                        continue;
-                    }
-                    if skip > 0 {
+                    let frames = usize::try_from(meta.frames).map_err(DecodeError::from)?;
+                    let skip = self.preroll(meta.source_geometry(), frames)?;
+                    let chunk = if skip == 0 {
                         chunk
-                            .trim_start(skip)
-                            .ok_or_else(seek_error)
-                            .inspect_err(|error| self.fail(error))?;
-                    }
-                    let frames = chunk.frames();
-                    let span = chunk.meta.source_geometry();
-                    let data = Output::Interleaved(&mut chunk.samples);
-                    let end = self
-                        .window
-                        .append(&data, frames, span, meta.end_timestamp, admit)?;
+                    } else {
+                        let skipped = u64::try_from(skip).map_err(DecodeError::from)?;
+                        let Some(tail) = (*chunk)
+                            .remaining(skipped)
+                            .map_err(AudioReadError::from)
+                            .inspect_err(|error| self.fail(error))?
+                        else {
+                            self.check_failure()?;
+                            continue;
+                        };
+                        Box::new(tail)
+                    };
+                    let end = {
+                        let samples = chunk.interleaved()?;
+                        self.window.append(
+                            Input::Interleaved(&samples),
+                            frames - skip,
+                            chunk.info().source_geometry(),
+                            meta.end_timestamp,
+                            admit,
+                        )?
+                    };
                     self.decoded_position(meta.end_timestamp, end);
+                    return Ok(ChunkOutcome::Chunk(chunk));
                 }
                 ChunkOutcome::Eof { position } => {
                     self.check_failure()?;
-                    self.finish(*position)?;
+                    self.finish(position)?;
+                    return Ok(ChunkOutcome::Eof { position });
                 }
-                ChunkOutcome::Pending { position, .. } => {
+                ChunkOutcome::Pending { reason, .. } => {
                     self.check_failure()?;
-                    *position = self.position();
+                    return Ok(ChunkOutcome::Pending {
+                        reason,
+                        position: self.position(),
+                    });
                 }
             }
-            return Ok(result);
         }
     }
 
     fn position(&self) -> Duration {
         self.cursor
             .position_at(0)
-            .expect("validated cursor has a representable position")
+            .expect("invariant: validated cursor has a representable position")
     }
 
-    fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
+    fn read(&mut self, buf: &mut [B::Element]) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(Output::Interleaved(buf))
     }
 
     fn read_planar<'a>(
         &mut self,
-        output: &'a mut [&'a mut [f32]],
+        output: &'a mut [&'a mut [B::Element]],
     ) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(Output::Planar(output))
     }
@@ -588,13 +644,22 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioRead
         self.key().spec()
     }
 
+    fn terminal_failure(&self) -> Option<FailureSource> {
+        self.failure.or_else(|| self.inner.terminal_failure())
+    }
+
     fn supports_chunks(&self) -> bool {
         self.inner.supports_chunks()
     }
 }
 
-impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioControl
-    for CachedAudioReader<R, S>
+impl<R, S, B, C> AudioControl for CachedAudioReader<R, S, B, C>
+where
+    R: AudioReader<C>,
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+    C: ReadChunk<Element = B::Element>,
 {
     fn preload(&mut self) -> Result<(), AudioReadError> {
         self.sync()?;
@@ -637,31 +702,41 @@ impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> AudioControl
     }
 }
 
-impl<R: AudioReader, S: HasPool<f32> + Send + Sync + 'static> From<CachedAudioReader<R, S>>
-    for (R, AudioCache<S>)
+impl<R, S, B, C> From<CachedAudioReader<R, S, B, C>> for (R, AudioCache<S, B>)
+where
+    R: AudioReader<C>,
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+    C: ReadChunk<Element = B::Element>,
 {
-    fn from(reader: CachedAudioReader<R, S>) -> Self {
+    fn from(reader: CachedAudioReader<R, S, B, C>) -> Self {
         (reader.inner, reader.window.into_cache())
     }
 }
 
 /// Attach decoded-audio write-through on the reader's owning thread.
-pub trait AudioCacheExt<S: HasPool<f32> + Send + Sync + 'static> {
+pub trait AudioCacheExt<S: Send + Sync + 'static, B: PlaneStorage = SampleBuffer> {
     /// # Errors
     /// Returns an error for an invalid scope, format, or position.
-    fn wrap_reader<R: AudioReader>(
+    fn wrap_reader<C: ReadChunk<Element = B::Element>, R: AudioReader<C>>(
         self,
         reader: R,
         track_scope: TrackScope,
-    ) -> Result<CachedAudioReader<R, S>, CacheError>;
+    ) -> Result<CachedAudioReader<R, S, B, C>, CacheError>;
 }
 
-impl<S: HasPool<f32> + Send + Sync + 'static> AudioCacheExt<S> for AudioCache<S> {
-    fn wrap_reader<R: AudioReader>(
+impl<S, B> AudioCacheExt<S, B> for AudioCache<S, B>
+where
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+{
+    fn wrap_reader<C: ReadChunk<Element = B::Element>, R: AudioReader<C>>(
         self,
         reader: R,
         track_scope: TrackScope,
-    ) -> Result<CachedAudioReader<R, S>, CacheError> {
+    ) -> Result<CachedAudioReader<R, S, B, C>, CacheError> {
         let observed = reader.source_discontinuity();
         let revision = observed.map_or(0, |source| source.revision());
         let variant = reader.abr_handle().and_then(|h| h.current_variant_index());
@@ -669,6 +744,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> AudioCacheExt<S> for AudioCache<S>
         let events = reader.event_bus().subscribe::<AudioEvent>();
         let window = Window::try_new(self, track_scope, reader.spec(), revision, variant)?;
         Ok(CachedAudioReader {
+            chunk: PhantomData,
             cursor,
             events,
             observed,

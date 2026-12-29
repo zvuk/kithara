@@ -1900,6 +1900,28 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 }
 
 #[kithara::test]
+fn each_deck_toggles_its_own_signal_path_popover() {
+    for layout in LAYOUTS {
+        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        for &l in layout.letters() {
+            let cell = format!("deck-{l}/signal-path/cell");
+            let flag = format!("deck-{l}/signal-path");
+            assert!(pressables(&ui).contains(&(cell.as_str(), flag.as_str())));
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(view.flag(&flag));
+            for &o in layout.letters() {
+                assert!(o == l || !view.flag(&format!("deck-{o}/signal-path")));
+            }
+            assert_eq!(settle(&ui, &mut view, &cell, ControlAction::Activate), None);
+            assert!(!view.flag(&flag));
+        }
+    }
+    let pkg = test_fixture::package(None).expect("embedded package");
+    let title = pkg.text().get("deck.signal_path.title");
+    assert_eq!(title, Some("SIGNAL PATH"));
+}
+
+#[kithara::test]
 fn each_deck_picks_its_own_stream_quality() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -2750,8 +2772,7 @@ fn a_source_page_gesture_reaches_its_source_through_the_app_dispatch() {
     );
 }
 
-#[cfg(feature = "zvuk")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "zvuk"))]
 fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     let runtime = test_fixture::runtime();
     let config = test_fixture::config(runtime.handle());
@@ -2767,10 +2788,10 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     for layout in LAYOUTS {
         let ui = compile_package(&package, layout).unwrap();
         let controls = controls(&ui);
-        let toggles = controls
+        let toggles: Vec<_> = controls
             .iter()
             .filter(|(path, _)| path.ends_with("streaming-toggle"))
-            .collect::<Vec<_>>();
+            .collect();
         assert!(!toggles.is_empty());
         for (_, bindings) in toggles {
             assert_eq!(
@@ -2789,10 +2810,10 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
             ("back", "source.back@source=zvuk"),
             ("load-more", "source.load_more@source=zvuk"),
         ] {
-            let found = controls
+            let found: Vec<_> = controls
                 .iter()
                 .filter(|(path, _)| path.contains("library/pages/zvuk/") && path.ends_with(suffix))
-                .collect::<Vec<_>>();
+                .collect();
             assert_eq!(
                 found.len(),
                 1,
@@ -3314,10 +3335,6 @@ mod strip_geometry {
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
-            // The shipped 224px mixer and the second deck stand together at the
-            // 1156 reveal, which they fill exactly (deck minimum 466 with its
-            // tag, the mixer, then 466 again). Four channels need 400, so the
-            // reveal moves by the extra 176 or the split is refused.
             let widened = layout
                 .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
                 .replace("from: 1156.0", "from: 1332.0");
@@ -4684,27 +4701,34 @@ mod size_stability {
     use std::collections::BTreeMap;
 
     use ::kithara::ui::{
+        compile::compile,
         draw::Rect,
         expand::MeasureSpec,
+        ids::EndpointId,
         module::{ChromeStyle, ViewSet},
+        registry::EndpointDesc,
         render::{
-            StereoLevels,
+            StereoLevels, TableCell, TableRow,
             fonts::{SANS, load_once},
         },
     };
     use iced::{
-        Rectangle, Renderer, Size, Vector,
+        Event, Point, Rectangle, Renderer, Size, Vector,
         advanced::{
+            Shell, clipboard,
             layout::{Layout, Limits},
+            overlay::Nested,
             renderer::Headless,
             widget::Tree,
         },
+        mouse,
     };
 
     use super::*;
 
     #[derive(Clone)]
     struct LiveReads {
+        layout: DeckLayout,
         load: f64,
         clock_bpm: String,
         tempo: String,
@@ -4717,14 +4741,22 @@ mod size_stability {
         layouts_active: String,
         module_state: String,
         quality: String,
+        signal_path: String,
         on_air: bool,
         playing: bool,
+        devices: [TableRow<'static>; 1],
+        setting: &'static str,
+        refusal: &'static str,
+        pending: bool,
+        key: &'static str,
+        transpose: &'static str,
         gain: f64,
     }
 
     impl LiveReads {
         fn compact() -> Self {
             Self {
+                layout: DeckLayout::Dual,
                 load: 0.05,
                 clock_bpm: "60.00".to_owned(),
                 tempo: "+0.0%".to_owned(),
@@ -4737,14 +4769,25 @@ mod size_stability {
                 layouts_active: "CLUB".to_owned(),
                 module_state: "OFF".to_owned(),
                 quality: "AUTO".to_owned(),
+                signal_path: "SHARED".to_owned(),
                 on_air: false,
                 playing: false,
+                devices: [TableRow::new(
+                    vec![TableCell::text("name", "System Default")],
+                    true,
+                )],
+                setting: "A",
+                refusal: "",
+                pending: false,
+                key: "",
+                transpose: "",
                 gain: 0.0,
             }
         }
 
         fn wide() -> Self {
             Self {
+                layout: DeckLayout::Dual,
                 load: 1.00,
                 clock_bpm: "180.00".to_owned(),
                 tempo: "-100.0%".to_owned(),
@@ -4757,8 +4800,18 @@ mod size_stability {
                 layouts_active: "STUDIO - 4 DECKS + VST".to_owned(),
                 module_state: "OPEN".to_owned(),
                 quality: "AUTO\u{b7}320k".to_owned(),
+                signal_path: "BIT-PERFECT".to_owned(),
                 on_air: true,
                 playing: true,
+                devices: [TableRow::new(
+                    vec![TableCell::text("name", "Scarlett 4i4 USB")],
+                    true,
+                )],
+                setting: "/Music/Live recordings/Long session name that exceeds the available value column/Take 001.wav",
+                refusal: "",
+                pending: true,
+                key: "11m",
+                transpose: "+12",
                 gain: 1.0,
             }
         }
@@ -4771,30 +4824,129 @@ mod size_stability {
                 return Some(ReadValue::Bool(false));
             }
             match id {
+                "ui.layout.selected" => Some(ReadValue::Bool(matches!(
+                    (self.layout, endpoint),
+                    (DeckLayout::Single, "ui.layout.selected@layout=1")
+                        | (DeckLayout::Dual, "ui.layout.selected@layout=2")
+                ))),
+                "audio.rows" => Some(ReadValue::Table(&self.devices)),
+                "audio.diagnostic" => Some(ReadValue::Text(if self.playing {
+                    "Output changed"
+                } else {
+                    ""
+                })),
+                "settings.value.app.sample_rate" | "settings.value.queue.action_at_item_end" => {
+                    Some(ReadValue::Scalar(if self.playing { 2.0 } else { 0.0 }))
+                }
+                "settings.value.app.output_block_frames" => {
+                    Some(ReadValue::Scalar(if self.playing { 5.0 } else { 0.0 }))
+                }
+                "settings.value.app.waveform_fold"
+                | "settings.value.queue.max_concurrent_loads"
+                | "mix.crossfade_duration_value" => {
+                    Some(ReadValue::Scalar(if self.playing { 2.0 } else { 1.0 }))
+                }
+                "settings.text.app.waveform_fold"
+                | "settings.text.queue.max_concurrent_loads"
+                | "mix.crossfade_duration_text" => {
+                    Some(ReadValue::Text(if self.playing { "2" } else { "1" }))
+                }
+                "settings.value.queue.max_history_size" => {
+                    Some(ReadValue::Scalar(if self.playing { 250.0 } else { 10.0 }))
+                }
+                "settings.text.queue.max_history_size" => {
+                    Some(ReadValue::Text(if self.playing { "250" } else { "10" }))
+                }
+                "settings.plugin_label_hidden" => Some(ReadValue::Bool(true)),
+                "settings.restart_pending_hidden" => Some(ReadValue::Bool(!self.pending)),
+                key if key.starts_with("settings.text.") || key == "settings.value.sample.path" => {
+                    Some(ReadValue::Text(self.setting))
+                }
+                "deck.key.sounding_hidden" => Some(ReadValue::Bool(self.key.is_empty())),
+                "deck.key.transpose_hidden" => Some(ReadValue::Bool(self.transpose.is_empty())),
+                "settings.refusal" => Some(ReadValue::Text(self.refusal)),
+                "deck.key.sounding" => Some(ReadValue::Text(self.key)),
+                "deck.key.transpose" => Some(ReadValue::Text(self.transpose)),
                 "engine.load" => Some(ReadValue::Scalar(self.load)),
                 "clock.bpm" => Some(ReadValue::Text(&self.clock_bpm)),
                 "deck.playback.tempo" => Some(ReadValue::Text(&self.tempo)),
                 "deck.playback.bpm" => Some(ReadValue::Text(&self.bpm)),
                 "deck.playback.remain" => Some(ReadValue::Text(&self.remain)),
-                "deck.playback.playing" | "deck.playback.synced" => {
-                    Some(ReadValue::Bool(self.playing))
+                "settings.value.queue.settings.gapless"
+                | "deck.playback.playing"
+                | "deck.playback.synced"
+                | "deck.eq.selected"
+                | "deck.key.locked"
+                | "deck.stream.variant_active"
+                | "ui.open_url.deck_a"
+                | "ui.open_url.deck_b"
+                | "ui.window.can_open"
+                | "ui.set.recording"
+                | "recording.active"
+                | "recording.clipped"
+                | "broadcast.lan_enabled"
+                | "ui.module.on"
+                | "ui.window.active"
+                | "settings.reset_enabled"
+                | "deck.signal_path.clean"
+                | "deck.signal_path.stage_active" => Some(ReadValue::Bool(self.playing)),
+                "ui.layouts.active"
+                | "deck.track.title"
+                | "deck.signal_path.stage_detail"
+                | "deck.signal_path.stage_label"
+                | "deck.signal_path.stage_status"
+                | "deck.signal_path.summary"
+                | "ui.window.title"
+                | "ui.window.caption"
+                | "ui.app.config_path"
+                | "ui.open_url.input"
+                | "ui.open_url.error"
+                | "recording.last_error"
+                | "broadcast.last_error" => Some(ReadValue::Text(&self.layouts_active)),
+                "ui.set.record_time" => {
+                    Some(ReadValue::Text(if self.playing { "11:11:11" } else { "" }))
                 }
+                "recording.elapsed" => Some(ReadValue::Text(if self.playing {
+                    "11:11:11"
+                } else {
+                    "00:00:00"
+                })),
+                "recording.bytes" => Some(ReadValue::Text(if self.playing {
+                    "4294967296"
+                } else {
+                    "0"
+                })),
+                "broadcast.active_listeners"
+                | "broadcast.segments"
+                | "broadcast.dropped_samples" => {
+                    Some(ReadValue::Text(if self.on_air { "123456" } else { "0" }))
+                }
+                "broadcast.url" => Some(ReadValue::Text(if self.on_air {
+                    "https://example.test/stream"
+                } else {
+                    ""
+                })),
                 "broadcast.on_air" => Some(ReadValue::Bool(self.on_air)),
                 "broadcast.hint" => Some(ReadValue::Text(&self.hint)),
                 "ui.app.version" => Some(ReadValue::Text(&self.version)),
                 "ui.window.count" => Some(ReadValue::Text(&self.window_count)),
                 "ui.modules.count" => Some(ReadValue::Text(&self.modules_count)),
-                "ui.layouts.active" => Some(ReadValue::Text(&self.layouts_active)),
                 "ui.module.state" => Some(ReadValue::Text(&self.module_state)),
                 "deck.stream.quality" => Some(ReadValue::Text(&self.quality)),
+                "deck.signal_path.verdict" => Some(ReadValue::Text(&self.signal_path)),
                 "deck.eq.bands" => Some(ReadValue::Scalar(3.0)),
-                "mixer.gain" | "deck.tempo.rate" | "mix.crossfader" | "player.output.volume" => {
-                    Some(ReadValue::Scalar(self.gain))
-                }
-                "mixer.volume" => Some(ReadValue::Stereo(StereoLevels {
-                    l: 0.62,
-                    r: 0.58,
-                    volume: 0.75,
+                "settings.value.queue.playback_order"
+                | "settings.value.app.eq_bands"
+                | "recording.gain"
+                | "mix.crossfade_duration_unit_index"
+                | "mixer.gain"
+                | "deck.tempo.rate"
+                | "mix.crossfader"
+                | "player.output.volume" => Some(ReadValue::Scalar(self.gain)),
+                "mixer.volume" | "player.output.levels" => Some(ReadValue::Stereo(StereoLevels {
+                    l: f32::from(self.playing),
+                    r: f32::from(self.playing),
+                    volume: f32::from(self.playing),
                 })),
                 "deck.eq.high" | "deck.eq.mid" | "deck.eq.low" | "deck.eq.high_mid"
                 | "deck.eq.low_mid" => Some(ReadValue::Scalar(0.5)),
@@ -4857,14 +5009,105 @@ mod size_stability {
             .collect()
     }
 
+    #[derive(Default)]
+    struct Mounted {
+        rects: BTreeMap<String, Rect>,
+        interactive: BTreeSet<String>,
+        declared: BTreeSet<String>,
+        surface: Option<Box<ExpandedNode>>,
+    }
+
+    impl Mounted {
+        fn expect_node(&mut self, node: &ExpandedNode, ui: &CompiledUi, ctx: Ctx<'_, '_>) {
+            if let ExpandedNode::Popover { open, content, .. }
+            | ExpandedNode::Modal { open, content, .. } = node
+                && ctx.flag(Some(open))
+            {
+                assert!(self.surface.replace(content.clone()).is_none());
+            }
+            let (path, active) = match node {
+                ExpandedNode::Pressable { path, .. } => (*path, true),
+                ExpandedNode::Popover { anchor, .. } => {
+                    let ExpandedNode::Pressable { path, .. } = anchor.as_ref() else {
+                        panic!("expected a pressable popover anchor");
+                    };
+                    (*path, true)
+                }
+                ExpandedNode::Control {
+                    path, spec, read, ..
+                } => (
+                    *path,
+                    match spec {
+                        ControlSpec::Button { .. }
+                        | ControlSpec::SettingsButton
+                        | ControlSpec::Search
+                        | ControlSpec::PresetSelector
+                        | ControlSpec::Chip { .. } => true,
+                        ControlSpec::Checkbox
+                        | ControlSpec::Toggle
+                        | ControlSpec::TabLarge { .. }
+                        | ControlSpec::NavItem { .. }
+                        | ControlSpec::Segmented { .. }
+                        | ControlSpec::Knob { .. }
+                        | ControlSpec::Fader { .. }
+                        | ControlSpec::Crossfader { .. }
+                        | ControlSpec::Range
+                        | ControlSpec::VuStereo { .. }
+                        | ControlSpec::VuVertical { .. } => {
+                            let binding = read.as_ref().unwrap_or_else(|| {
+                                panic!("missing binding for {}", ui.resolve(*path))
+                            });
+                            assert!(
+                                ctx.read(binding).is_some(),
+                                "missing fixture for {} at {}",
+                                ui.resolve(binding.key),
+                                ui.resolve(*path)
+                            );
+                            true
+                        }
+                        _ => false,
+                    },
+                ),
+                _ => return,
+            };
+            if active {
+                self.interactive.insert(ui.resolve(path).to_owned());
+                if matches!(node, ExpandedNode::Control { size: Some(_), .. }) {
+                    self.declared.insert(ui.resolve(path).to_owned());
+                }
+            }
+        }
+
+        fn centers(&self) -> BTreeMap<(u32, u32), Vec<&str>> {
+            let mut targets = BTreeMap::new();
+            for path in &self.interactive {
+                let rect = self
+                    .rects
+                    .get(path)
+                    .unwrap_or_else(|| panic!("missing {path}"));
+                assert!(rect.w > 0.0 && rect.h > 0.0, "{path}: {rect:?}");
+                let point = (
+                    (rect.x + rect.w * 0.5).to_bits(),
+                    (rect.y + rect.h * 0.5).to_bits(),
+                );
+                targets
+                    .entry(point)
+                    .or_insert_with(Vec::new)
+                    .push(path.as_str());
+            }
+            targets
+        }
+    }
+
     fn walk_boxes(
         node: &ExpandedNode,
         ui: &CompiledUi,
         ctx: Ctx<'_, '_>,
         viewport: Size,
         layout: Layout<'_>,
-        out: &mut BTreeMap<String, Rect>,
+        out: &mut Mounted,
     ) {
+        out.expect_node(node, ui, ctx);
         match node {
             ExpandedNode::Optional { .. } if hidden(node, ctx) => {}
             ExpandedNode::Optional { child, .. }
@@ -4891,7 +5134,8 @@ mod size_stability {
                 ..
             } => {
                 if let Some(name) = id {
-                    out.insert(ui.resolve(*name).to_owned(), bounds_rect(layout));
+                    out.rects
+                        .insert(ui.resolve(*name).to_owned(), bounds_rect(layout));
                 }
                 let mut cursor = layout;
                 if size.is_some() {
@@ -4929,7 +5173,8 @@ mod size_stability {
             ExpandedNode::Slot {
                 id, size, children, ..
             } => {
-                out.insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
+                out.rects
+                    .insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
                 if children.is_empty() {
                     return;
                 }
@@ -4939,34 +5184,32 @@ mod size_stability {
                 }
                 let flex = first_child(cursor);
                 let mounted = flow_children(children, ctx);
+                assert_eq!(mounted.len(), flex.children().count());
                 for (child, child_layout) in mounted.into_iter().zip(flex.children()) {
                     walk_boxes(child, ui, ctx, viewport, child_layout, out);
                 }
             }
             ExpandedNode::Stage { id, children, .. } => {
-                out.insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
+                out.rects
+                    .insert(ui.resolve(*id).to_owned(), bounds_rect(layout));
                 let mut layers = layout.children();
                 if layout.children().count() == children.len() + 1 {
                     layers.next();
                 }
                 let mounted = flow_children(children, ctx);
+                assert_eq!(mounted.len(), layers.len());
                 for (child, child_layout) in mounted.into_iter().zip(layers) {
                     walk_boxes(child, ui, ctx, viewport, child_layout, out);
                 }
             }
-            ExpandedNode::Popover { path, anchor, .. } => {
-                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
-                let inner = if layout.children().count() == 1
-                    && first_child(layout).bounds() == layout.bounds()
-                {
-                    first_child(layout)
-                } else {
-                    layout
-                };
-                walk_boxes(anchor, ui, ctx, viewport, inner, out);
+            ExpandedNode::Popover {
+                path,
+                anchor: child,
+                ..
             }
-            ExpandedNode::Pressable { path, child, .. } => {
-                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+            | ExpandedNode::Pressable { path, child, .. } => {
+                out.rects
+                    .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
                 let inner = if layout.children().count() == 1
                     && first_child(layout).bounds() == layout.bounds()
                 {
@@ -4995,7 +5238,8 @@ mod size_stability {
                 walk_boxes(child, ui, ctx, viewport, first_child(layout), out);
             }
             ExpandedNode::Control { path, .. } | ExpandedNode::Modal { path, .. } => {
-                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                out.rects
+                    .insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
             }
             other => panic!("unexpected expanded node in size stability: {other:?}"),
         }
@@ -5017,11 +5261,163 @@ mod size_stability {
     fn collect_layout(layout: Layout<'_>, path: &str, out: &mut BTreeMap<String, Rect>) {
         out.insert(path.to_owned(), bounds_rect(layout));
         let children: Vec<_> = layout.children().collect();
-        if children.len() == 1 && children[0].children().next().is_none() {
-            return;
-        }
         for (index, child) in children.into_iter().enumerate() {
             collect_layout(child, &format!("{path}/{index}"), out);
+        }
+    }
+
+    fn flatten(layout: Layout<'_>, out: &mut Vec<(Rect, usize)>) {
+        out.push((bounds_rect(layout), layout.children().count()));
+        for child in layout.children() {
+            flatten(child, out);
+        }
+    }
+
+    fn gestures(messages: &[Published]) -> impl Iterator<Item = &str> {
+        messages.iter().filter_map(|message| match message {
+            Published::Gesture { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
+    fn pointer_steps(
+        targets: &BTreeMap<(u32, u32), Vec<&str>>,
+        layout: Layout<'_>,
+        mut deliver: impl FnMut(Event, mouse::Cursor) -> (iced::advanced::layout::Node, Vec<Published>),
+    ) {
+        let mut baseline = Vec::new();
+        flatten(layout, &mut baseline);
+        let mut visited = BTreeSet::new();
+        let mut changed = Vec::with_capacity(baseline.len());
+        let mut step = |event, position| {
+            let (next, messages) = deliver(event, mouse::Cursor::Available(position));
+            changed.clear();
+            flatten(Layout::new(&next), &mut changed);
+            assert_eq!(baseline, changed, "pointer at {position:?}");
+            messages
+        };
+        for (rect, _) in &baseline {
+            let position = Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+            let center = (position.x.to_bits(), position.y.to_bits());
+            if rect.w <= 0.0
+                || rect.h <= 0.0
+                || !layout.bounds().contains(position)
+                || !visited.insert(center)
+            {
+                continue;
+            }
+            step(
+                Event::Mouse(mouse::Event::CursorMoved { position }),
+                position,
+            );
+            let mut messages = step(
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                position,
+            );
+            for offset in [-8.0, 8.0] {
+                if !targets.contains_key(&center) || gestures(&messages).next().is_some() {
+                    break;
+                }
+                let drag = Point::new(position.x, position.y + offset);
+                messages.extend(step(
+                    Event::Mouse(mouse::Event::CursorMoved { position: drag }),
+                    drag,
+                ));
+            }
+            messages.extend(step(
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                position,
+            ));
+            if let Some(paths) = targets.get(&center) {
+                for path in paths {
+                    assert!(
+                        gestures(&messages).any(|actual| actual == *path),
+                        "missing gesture on {path} at {position:?}: {messages:?}"
+                    );
+                }
+            }
+        }
+        for (center, paths) in targets {
+            assert!(visited.contains(center), "unprobed {paths:?}");
+        }
+    }
+
+    fn module_rows(
+        ui: &CompiledUi,
+        renderer: &Renderer,
+        compiled: &CompiledNode,
+        reads: &LiveReads,
+        view: &ViewState,
+    ) -> BTreeMap<String, Rect> {
+        let bounds = Size::new(1280.0, 760.0);
+        let viewport = Rectangle::with_size(bounds);
+        let ctx = Ctx::new(ui, reads, view, builtin::skin_doc(), Clock::default())
+            .with_viewport(Some(Rect::from(viewport)));
+        let mut element = tree::render(compiled, ctx, builtin::skin());
+        let mut state = Tree::new(element.as_widget());
+        let limits = Limits::new(Size::ZERO, bounds);
+        let widget = element.as_widget_mut();
+        let node = widget.layout(&mut state, renderer, &limits);
+        let layout = Layout::new(&node);
+        let mut boxes = BTreeMap::new();
+        collect_layout(layout, "root", &mut boxes);
+        let CompiledNode::Module { root, chrome, .. } = compiled else {
+            panic!("expected module")
+        };
+        let window = if ui.resize_edges {
+            first_child(layout)
+        } else {
+            layout
+        };
+        let mut controls = Mounted::default();
+        walk_boxes(
+            root,
+            ui,
+            ctx,
+            bounds,
+            module_content_layout(*chrome, window),
+            &mut controls,
+        );
+        let targets = controls.centers();
+        pointer_steps(&targets, layout, |event, cursor| {
+            let mut messages = Vec::new();
+            let mut shell = Shell::new(&mut messages);
+            widget.update(
+                &mut state,
+                &event,
+                layout,
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &viewport,
+            );
+            (widget.layout(&mut state, renderer, &limits), messages)
+        });
+        boxes
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn every_module_keeps_all_rows_across_pointer_and_live_states() {
+        let renderer = renderer().await;
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let view = ViewState::new();
+            for_each_compiled(&ui.root, |node| {
+                if let CompiledNode::Module { instance, .. } = node {
+                    let compact = LiveReads {
+                        layout,
+                        ..LiveReads::compact()
+                    };
+                    let wide = LiveReads {
+                        layout,
+                        ..LiveReads::wide()
+                    };
+                    let before = module_rows(&ui, &renderer, node, &compact, &view);
+                    let after = module_rows(&ui, &renderer, node, &wide, &view);
+                    assert_same_boxes(&before, &after, ui.resolve(*instance));
+                }
+            });
         }
     }
 
@@ -5057,9 +5453,23 @@ mod size_stability {
             Layout::new(&node)
         };
         let root_layout = module_content_layout(*chrome, window_layout);
-        let mut boxes = BTreeMap::new();
-        walk_boxes(root, ui, ctx, bounds, root_layout, &mut boxes);
-        boxes
+        let mut mounted = Mounted::default();
+        walk_boxes(root, ui, ctx, bounds, root_layout, &mut mounted);
+        mounted.rects
+    }
+
+    fn surface_rows(layout: Layout<'_>, count: usize) -> Option<Layout<'_>> {
+        if layout.children().count() == count
+            && layout
+                .children()
+                .zip(layout.children().skip(1))
+                .all(|(a, b)| a.bounds().y < b.bounds().y)
+        {
+            return Some(layout);
+        }
+        layout
+            .children()
+            .find_map(|child| surface_rows(child, count))
     }
 
     fn lay_out_overlay(
@@ -5101,15 +5511,80 @@ mod size_stability {
             layout
         };
         let root_layout = module_content_layout(*chrome, window_layout);
-        let mut boxes = BTreeMap::new();
-        walk_boxes(root, ui, ctx, bounds, root_layout, &mut boxes);
-        if let Some(mut overlay) =
+        let mut mounted = Mounted::default();
+        walk_boxes(root, ui, ctx, bounds, root_layout, &mut mounted);
+        let mut boxes = mounted.rects;
+        if let Some(overlay) =
             element
                 .as_widget_mut()
                 .overlay(&mut state, layout, renderer, &viewport, Vector::ZERO)
         {
-            let overlay_node = overlay.as_overlay_mut().layout(renderer, bounds);
-            collect_layout(Layout::new(&overlay_node), "overlay", &mut boxes);
+            let mut surface = Nested::new(overlay);
+            let overlay_node = surface.layout(renderer, bounds);
+            let overlay_layout = Layout::new(&overlay_node);
+            collect_layout(overlay_layout, "overlay", &mut boxes);
+            let mut semantics = tree::Semantics::default();
+            surface.operate(overlay_layout, renderer, &mut semantics);
+            let content = mounted.surface.expect("open surface");
+            let ExpandedNode::Column { children, .. } = content.as_ref() else {
+                panic!("expected surface column")
+            };
+            let visible = flow_children(children, ctx);
+            let flex = surface_rows(overlay_layout, visible.len()).expect("mounted surface column");
+            let mut overlay = Mounted::default();
+            for (child, slot) in visible.into_iter().zip(flex.children()) {
+                walk_boxes(child, ui, ctx, bounds, slot, &mut overlay);
+            }
+            for path in &overlay.declared {
+                assert_eq!(semantics.bounds(path), Some(overlay.rects[path]), "{path}");
+            }
+            let targets = overlay.centers();
+            let mut deliver = |event, cursor| {
+                let mut messages = Vec::new();
+                let mut shell = Shell::new(&mut messages);
+                surface.update(
+                    &event,
+                    overlay_layout,
+                    cursor,
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut shell,
+                );
+                (surface.layout(renderer, bounds), messages)
+            };
+            if view
+                .standing()
+                .values()
+                .any(|page| *page == "settings-transport")
+            {
+                for slot in ["reason", "notice-text", "control"] {
+                    let path = format!("bar/settings/detail/settings-transport/gapless/{slot}");
+                    if slot == "notice-text" {
+                        assert_eq!(semantics.value(&path).is_some(), reads.pending, "{path}");
+                    }
+                    if slot == "reason" {
+                        assert_eq!(semantics.value(&path), Some(reads.refusal), "{path}");
+                    }
+                    boxes.insert(
+                        path.clone(),
+                        semantics
+                            .bounds(&path)
+                            .unwrap_or_else(|| panic!("missing {path}")),
+                    );
+                }
+                let cursor = mouse::Cursor::Available(first_child(flex).bounds().center());
+                for event in [
+                    mouse::Event::ButtonPressed(mouse::Button::Left),
+                    mouse::Event::ButtonReleased(mouse::Button::Left),
+                ] {
+                    let (_, messages) = deliver(Event::Mouse(event), cursor);
+                    assert!(
+                        gestures(&messages).next().is_none(),
+                        "inert Settings header counted as a control"
+                    );
+                }
+            }
+            pointer_steps(&targets, overlay_layout, deliver);
         }
         boxes
     }
@@ -5200,10 +5675,11 @@ mod size_stability {
 
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn deck_size_stability_holds_when_tempo_and_bpm_change() {
+        const SIGNAL_W: f32 = 780.0;
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let view = ViewState::new();
-        for width in [466.0, 528.0, 660.0] {
+        for width in [466.0, 528.0, 660.0, SIGNAL_W] {
             let bounds = Size::new(width, 280.0);
             let before = lay_out_module(
                 &ui,
@@ -5220,6 +5696,30 @@ mod size_stability {
                 "the deck must lay out tempo and bpm at width {width}: {:?}",
                 before.keys().collect::<Vec<_>>()
             );
+            if width == 528.0 {
+                for (key, transpose) in [("", ""), ("11m", ""), ("", "-12"), ("4m", "+1")] {
+                    let reads = LiveReads {
+                        key,
+                        transpose,
+                        ..LiveReads::compact()
+                    };
+                    for (flag, hidden) in [
+                        ("sounding_hidden", key.is_empty()),
+                        ("transpose_hidden", transpose.is_empty()),
+                    ] {
+                        assert_eq!(
+                            reads.get(&format!("deck.key.{flag}@deck=a")),
+                            Some(ReadValue::Bool(hidden))
+                        );
+                    }
+                    let boxes = lay_out_module(&ui, &renderer, "deck-a", bounds, &reads, &view);
+                    for slot in ["icon", "key", "readout"] {
+                        let path = format!("deck-a/keylock/chip/{slot}");
+                        assert!(boxes[&path].w > 0.0, "{path}");
+                    }
+                    assert_same_boxes(&before, &boxes, "key lock");
+                }
+            }
             if width >= 630.0 {
                 assert!(
                     before.contains_key("deck-a/stream/value"),
@@ -5227,6 +5727,7 @@ mod size_stability {
                     before.keys().collect::<Vec<_>>()
                 );
             }
+            assert!(width < SIGNAL_W || before.contains_key("deck-a/signal-path/value"));
             assert_same_boxes(&before, &after, &format!("deck-a@{width}"));
         }
     }
@@ -5258,7 +5759,7 @@ mod size_stability {
     async fn menu_size_stability_holds_when_broadcast_state_changes() {
         let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
-        let bounds = Size::new(1280.0, 42.0);
+        let bounds = Size::new(1280.0, 900.0);
         let mut view = ViewState::new();
         open_menu(&mut view);
         let before = lay_out_overlay(
@@ -5280,23 +5781,153 @@ mod size_stability {
     #[::kithara::test(native, tokio, timeout(Long))]
     async fn settings_size_stability_holds_when_live_text_changes() {
         let mut renderer = renderer().await;
+        let package = test_fixture::package(None).unwrap();
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let bounds = Size::new(1280.0, 760.0);
-        let mut view = ViewState::new();
-        view.set("/settings", ViewSet::On);
-        let before = lay_out_overlay(
-            &ui,
-            &mut renderer,
-            "bar",
-            bounds,
-            &LiveReads::compact(),
+        let (key, pages) = ui
+            .views()
+            .pages()
+            .iter()
+            .find(|(key, _)| key.ends_with("settings-section"))
+            .unwrap();
+        assert!(!pages.offered.is_empty());
+        for page in &pages.offered {
+            let mut view = ViewState::new();
+            view.set("settings", ViewSet::On);
+            view.stand(key, page);
+            let screen = compile(
+                package.document(DeckLayout::Dual),
+                package.resolver(),
+                package.registry(),
+                package.skin().document(),
+                package.text(),
+                &UiConfig::default(),
+                &view,
+            )
+            .unwrap();
+            let before = lay_out_overlay(
+                &screen,
+                &mut renderer,
+                "bar",
+                bounds,
+                &LiveReads::compact(),
+                &view,
+            );
+            assert!(before.keys().any(|key| key.starts_with("overlay")));
+            for reads in settings_updates() {
+                let after = lay_out_overlay(&screen, &mut renderer, "bar", bounds, &reads, &view);
+                assert_same_boxes(&before, &after, page);
+            }
+        }
+    }
+
+    fn settings_updates() -> [LiveReads; 3] {
+        [
+            LiveReads::wide(),
+            LiveReads::compact(),
+            LiveReads {
+                pending: false,
+                refusal: "VALUE REFUSED",
+                ..LiveReads::wide()
+            },
+        ]
+    }
+
+    #[::kithara::test(native, tokio, timeout(Long))]
+    async fn settings_list_and_path_render_live_values_without_moving_siblings() {
+        let renderer = renderer().await;
+        let mut resolver = builtin::resolver();
+        resolver.insert("rows.klayout.ron", r#"(schema: "kithara.layout", version: 1, id: "rows",
+            root: Module(instance: "rows", source: "modules/rows.kmodule.ron", size: (w: Fill, h: Fill)))"#);
+        resolver.insert(
+            "modules/rows.kmodule.ron",
+            r#"(schema: "kithara.module", version: 1, id: "rows", chrome: Plain,
+            root: Column(size: (w: Fill, h: Fill), children: [
+                Include(id: "list", source: "settings/list.kmodule.ron", with: {
+                    "key": "sample.list", "label": "List", "options": "[\"A\", \"B\"]" }),
+                Include(id: "path", source: "settings/path.kmodule.ron", with: {
+                    "key": "sample.path", "label": "Path" }),
+            ]))"#,
+        );
+        let registry = super::super::registry::Registry::default().with_endpoints(
+            [
+                (
+                    EndpointCategory::Telemetry,
+                    "settings.text.sample.list",
+                    ValueKind::Text,
+                ),
+                (
+                    EndpointCategory::Command,
+                    "settings.set.sample.list",
+                    ValueKind::Index,
+                ),
+                (
+                    EndpointCategory::Telemetry,
+                    "settings.text.sample.path",
+                    ValueKind::Text,
+                ),
+                (
+                    EndpointCategory::Command,
+                    "settings.set.sample.path",
+                    ValueKind::Text,
+                ),
+                (
+                    EndpointCategory::Model,
+                    "settings.value.sample.path",
+                    ValueKind::Text,
+                ),
+            ]
+            .map(|(category, id, kind)| {
+                (
+                    category,
+                    EndpointId(id.to_owned()),
+                    EndpointDesc::new(kind).with_scope("key"),
+                )
+            }),
+        );
+        let view = ViewState::new();
+        let ui = compile(
+            "rows.klayout.ron",
+            &resolver,
+            &registry,
+            builtin::skin_doc(),
+            builtin::text_doc(),
+            &UiConfig::default(),
             &view,
-        );
-        let after = lay_out_overlay(&ui, &mut renderer, "bar", bounds, &LiveReads::wide(), &view);
-        assert!(
-            before.keys().any(|key| key.starts_with("overlay")),
-            "the open settings window must raise an overlay"
-        );
-        assert_same_boxes(&before, &after, "settings");
+        )
+        .unwrap();
+        let measure = |reads: &LiveReads| {
+            let ctx = Ctx::new(&ui, reads, &view, builtin::skin_doc(), Clock::default());
+            let mut element = tree::render(&ui.root, ctx, builtin::skin());
+            let mut state = Tree::new(element.as_widget());
+            let widget = element.as_widget_mut();
+            let node = widget.layout(
+                &mut state,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(720.0, 120.0)),
+            );
+            let layout = Layout::new(&node);
+            let mut semantics = tree::Semantics::default();
+            widget.operate(&mut state, layout, &renderer, &mut semantics);
+            let mut boxes = BTreeMap::new();
+            collect_layout(layout, "rows", &mut boxes);
+            for row in ["list", "path"] {
+                let notice = format!("rows/{row}/notice-text");
+                assert_eq!(
+                    semantics.value(&notice).is_some(),
+                    reads.pending,
+                    "{notice}"
+                );
+                for (slot, expected) in [("value", reads.setting), ("reason", reads.refusal)] {
+                    let path = format!("rows/{row}/{slot}");
+                    assert_eq!(semantics.value(&path), Some(expected), "{path}");
+                }
+            }
+            boxes
+        };
+        let before = measure(&LiveReads::compact());
+        for reads in settings_updates() {
+            assert_same_boxes(&before, &measure(&reads), "settings rows");
+        }
     }
 }

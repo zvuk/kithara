@@ -2,8 +2,10 @@ use std::{f64::consts::FRAC_1_SQRT_2, fmt, num::NonZeroU32};
 
 use kithara_bufpool::PoolRegion;
 use kithara_dsp::{
-    add,
-    filter::{FilterError, Response, SVF_CHUNK_FRAMES, StateVariableFilter, SvfDesign},
+    StatefulSample, add,
+    filter::{
+        FilterError, Response, SVF_CHUNK_FRAMES, StateVariableFilter, StatefulError, SvfDesign,
+    },
     last_loud,
     param::SmoothedParam64,
     scale_in_place, sub,
@@ -12,7 +14,7 @@ use kithara_dsp::{
 use super::{Frequency, SubMonoConfig};
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxPrepareError,
-    FxSlot, consts,
+    FxSlot, consts, dsp::filter::Section,
 };
 
 /// Why a sub-mono processor could not be prepared or a buffer shape or parameter was refused.
@@ -69,7 +71,7 @@ impl fmt::Debug for SubMono {
 
 impl<S> FxSlot<S> for SubMonoConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains().expect("sub-mono parameter domains");
+        let domains = parameter_domains().expect("invariant: sub-mono parameter domains");
         crate::FxSlotParam::from_domains(domains, [f64::from(self.frequency())])
     }
 
@@ -154,6 +156,10 @@ impl SubMono {
         Ok(())
     }
 
+    fn is_reset(&self) -> bool {
+        self.low_cut.is_reset() && self.side.is_reset()
+    }
+
     /// Prepared native domain of the crossover frequency.
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
@@ -185,7 +191,7 @@ impl SubMono {
         let [in_left, in_right] = input;
         let [out_left, out_right] = wet;
         let count = out_left.len();
-        if self.tail_exhausted() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
+        if self.is_reset() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
             advance_frequency(&mut self.frequency, count);
             out_left.fill(0.0);
             out_right.fill(0.0);
@@ -262,10 +268,10 @@ impl SubMono {
         Ok(())
     }
 
-    /// Whether both filters hold no history since their residual retired.
+    /// Whether the crossover has settled and both filters hold no history.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
-        self.low_cut.is_reset() && self.side.is_reset()
+        self.frequency.has_settled() && self.is_reset()
     }
 }
 
@@ -303,4 +309,110 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 1], SubMonoError> {
         return Err(SubMonoError::ParameterDomain);
     };
     Ok([frequency])
+}
+
+struct WorkingSub<T: StatefulSample> {
+    low: Section<T, 2>,
+    side: Section<T, 1>,
+    frequency: SmoothedParam64,
+    rate: NonZeroU32,
+    max_rate: NonZeroU32,
+    parameters: [FxParamDescriptor; 1],
+}
+
+impl<S, T> FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, SubMonoConfig>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + num_traits::ToPrimitive,
+{
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        FxSlot::<S>::parameters(&self.config)
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        _: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, FxPrepareError> {
+        let controls = SubMono::new(rate, max_rate, self.config)?;
+        let ceiling = cutoff_ceiling(rate);
+        Ok(Box::new(WorkingSub::<T> {
+            low: Section::high_pass(rate, consts::SUB_MONO_LOW_CUT_HZ.min(ceiling)),
+            side: Section::high_pass(rate, controls.frequency.current_value().min(ceiling)),
+            frequency: controls.frequency,
+            rate,
+            max_rate,
+            parameters: controls.parameters,
+        }))
+    }
+}
+
+impl<T: StatefulSample> WorkingSub<T>
+where
+    T::History: PartialEq + num_traits::ToPrimitive,
+{
+    fn tune_side(&mut self) {
+        let c = cutoff_ceiling(self.rate);
+        self.side
+            .retune(self.rate, self.frequency.current_value().min(c));
+    }
+
+    fn frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
+        if !self.frequency.has_settled() {
+            advance_frequency(&mut self.frequency, 1);
+            self.tune_side();
+        }
+        let pair = self.low.frame(input)?;
+        let scale = f64::from(consts::SUB_MONO_MID_SIDE);
+        let mid = T::lerp(pair[0], pair[1], scale)?;
+        let side = T::weighted(&pair, &[T::coefficient(scale)?, T::coefficient(-scale)?])?;
+        let [side] = self.side.frame([side])?;
+        let unity = T::coefficient(1.0)?;
+        Ok([
+            T::weighted(&[mid, side], &[unity, unity])?,
+            T::weighted(&[mid, side], &[unity, T::coefficient(-1.0)?])?,
+        ])
+    }
+}
+
+impl<T> DeckEffect<kithara_signal::Sample<T>> for WorkingSub<T>
+where
+    T: StatefulSample,
+    T::History: Send + PartialEq + num_traits::ToPrimitive,
+{
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
+    fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, Self::frame);
+    }
+
+    fn reset(&mut self) {
+        self.low.reset();
+        self.side.reset();
+        self.frequency.reset_to_target();
+        self.tune_side();
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        if change.index == 0 && self.parameters[0].contains(change.value) {
+            self.frequency.set_value(change.value);
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        self.frequency.has_settled() && self.low.is_reset() && self.side.is_reset()
+    }
+
+    fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        if rate <= self.max_rate {
+            self.rate = rate;
+            self.frequency.update_sample_rate(rate);
+            self.low
+                .retune(rate, consts::SUB_MONO_LOW_CUT_HZ.min(cutoff_ceiling(rate)));
+            self.tune_side();
+        }
+    }
 }

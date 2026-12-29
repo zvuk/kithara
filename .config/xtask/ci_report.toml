@@ -1,0 +1,7 @@
+[ci_report]
+# How much of each measurement `just ci report` inlines before it sends the
+# reader to the artifact it came from. The CRAP table runs to five figures of
+# lines against a step summary capped at a megabyte, so it is carried worst
+# first and cut; the artifact keeps all of it.
+crap_rows = 120
+top_contours = 10

@@ -1,10 +1,3 @@
-//! The box a control asks for, said once and read by both hosts.
-//!
-//! A painter states its own neutral length in [`PainterLength`]; a control
-//! with its own mount keeps its box in the size its skin gives it. Both hosts
-//! call [`declared_box`] before converting or measuring, so each control is
-//! weighed in one place.
-
 use crate::{
     atoms::{
         bar::{brand::Brand, context::Context, fill::Fill, preset::Preset, settings::Settings},
@@ -96,7 +89,7 @@ impl PainterLength for NavItem {}
 
 impl PainterLength for TabLarge {
     fn length(&self) -> Size<Length> {
-        Self::declared_length(self.height())
+        self.declared_length()
     }
 }
 
@@ -199,15 +192,15 @@ struct Intrinsic<'a> {
 }
 
 impl Intrinsic<'_> {
+    fn apply<C>(&self, _control: &C) -> Size<Length> {
+        solve::declared(control_size(self.spec, self.skin.document()))
+    }
+
     fn painted<C>(&self, control: &C) -> Size<Length>
     where
         C: Draws,
         C::Painter: PainterLength,
     {
         PainterLength::length(&control.painter(self.skin))
-    }
-
-    fn apply<C>(&self, _control: &C) -> Size<Length> {
-        solve::declared(control_size(self.spec, self.skin.document()))
     }
 }

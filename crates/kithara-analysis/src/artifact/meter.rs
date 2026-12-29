@@ -97,8 +97,9 @@ fn bar_spacing(ordinals: impl Iterator<Item = i64> + Clone) -> Option<i64> {
     (bar >= consts::MIN_BEATS_PER_BAR).then_some(bar)
 }
 
-/// The bar a run of heard bar lines agrees on, as beats per bar and the phase
-/// the bar lines take within it, given the distinct beat ordinals they fell on.
+/// The bar a run of heard bar lines agrees on, as beats per bar and phase.
+/// The phase is what the bar lines take within that bar. The input is the
+/// distinct beat ordinals those bar lines fell on.
 ///
 /// The bar is the one spacing heard more often than any other, and the phase
 /// is the remainder more than half the bar lines share. A detector puts the odd

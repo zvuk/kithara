@@ -61,6 +61,8 @@ impl DeckEffect for Tone {
         }
     }
 
+    fn reset(&mut self) {}
+
     fn set(&mut self, change: FxParamChange) {
         match change.index {
             0 => self.gain = change.value,

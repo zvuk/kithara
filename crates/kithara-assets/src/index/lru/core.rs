@@ -45,11 +45,6 @@ impl LruIndex {
         self.inner.attach_to(hub);
     }
 
-    #[must_use]
-    pub(crate) fn contains(&self, root: &str) -> bool {
-        self.inner.state.lock().contains_key(root)
-    }
-
     pub(crate) fn ephemeral() -> Self {
         Self {
             inner: Arc::new(IndexCell::new(Mutex::default())),
@@ -68,13 +63,12 @@ impl LruIndex {
         st.eviction_candidates(cfg, pinned, offline_excluded)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
-    pub(crate) fn fits(&self, config: &EvictConfig) -> bool {
-        let state = self.inner.state.lock();
-        config.max_assets.is_none_or(|limit| state.len() <= limit)
-            && config
-                .max_bytes
-                .is_none_or(|limit| state.total_bytes() <= limit)
+    pub(crate) fn fits(&self, config: &EvictConfig, excluded: &HashSet<String>) -> bool {
+        let (assets, bytes) = self.inner.state.lock().streaming_usage(excluded);
+        config.max_assets.is_none_or(|limit| assets <= limit)
+            && config.max_bytes.is_none_or(|limit| bytes <= limit)
     }
 
     /// Remove an asset from the index (eviction or full deletion).
@@ -94,15 +88,6 @@ impl LruIndex {
             flush_sync(&self.inner)?;
         }
         Ok(())
-    }
-
-    #[must_use]
-    pub(crate) fn roots(&self) -> Vec<String> {
-        self.inner.state.lock().roots()
-    }
-
-    pub(crate) fn total_bytes_best_effort(&self) -> u64 {
-        self.inner.state.lock().total_bytes()
     }
 
     /// Touch (mark as most-recent) an asset. Returns `true` if a new
@@ -145,6 +130,16 @@ impl LruIndex {
             self.inner.mark_dirty();
         }
         changed
+    }
+
+    delegate::delegate! {
+        to self.inner.state.lock() {
+            #[must_use]
+            #[call(contains_key)]
+            pub(crate) fn contains(&self, root: &str) -> bool;
+            #[call(total_bytes)]
+            pub(crate) fn total_bytes_best_effort(&self) -> u64;
+        }
     }
 }
 

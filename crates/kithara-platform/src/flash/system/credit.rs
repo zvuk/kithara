@@ -73,9 +73,10 @@ pub(crate) struct DedicatedSlot {
     /// `ACTIVE_NAMED_THREADS` increment alongside the `active` reservation.
     /// The `spawn_blocking` variant owns only the credit.
     named: bool,
-    /// False when the spawning context is not flash-ambient: the slot then owns
-    /// only the named-thread count and reserves no quiescence credit, so the
-    /// child never marks itself dedicated and never parks on a disabled engine.
+    /// False when the spawning context is not flash-ambient. The slot then
+    /// owns only the named-thread count and reserves no quiescence credit.
+    /// The child never marks itself dedicated and never parks on a disabled
+    /// engine.
     credit: bool,
     /// The spawn site, captured on the parent and moved into the child with
     /// the reservation, so the claim can name WHO is holding the engine.

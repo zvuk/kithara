@@ -156,19 +156,18 @@ pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize)
     output
 }
 
-#[cfg(not(rtsan))]
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, cfg(not(rtsan)))]
 async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
 
-#[cfg(not(rtsan))]
 #[kithara::test(
     tokio,
     tracing(
         "kithara_render_probe=trace,kithara_decode_probe=trace,kithara_audio_probe=trace,kithara_worker_probe=trace,kithara_test::host_rate_telemetry=info,host_rate_feed_intervals=info,warp_target_cost=debug"
     ),
     platform = all,
+    cfg(not(rtsan))
 )]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     #[cfg(not(any(feature = "flash", feature = "no-block")))]
@@ -181,8 +180,7 @@ async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate
     }
 }
 
-#[cfg(rtsan)]
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, cfg(rtsan))]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(false).await;
 }
@@ -262,11 +260,13 @@ fn native_thread_cpu_ns(tid: &str) -> Option<u128> {
         .checked_add(u128::try_from(time.tv_nsec()).ok()?)
 }
 
-#[cfg(all(
-    target_os = "linux",
-    not(any(feature = "flash", feature = "no-block", rtsan))
-))]
-#[kithara::test(native)]
+#[kithara::test(
+    native,
+    cfg(all(
+        target_os = "linux",
+        not(any(feature = "flash", feature = "no-block", rtsan))
+    ))
+)]
 fn native_cpu_clock_observes_the_selected_worker() {
     use std::{fs, hint::black_box, sync::mpsc};
 
@@ -1123,6 +1123,7 @@ impl kithara::effects::DeckEffect for CountingEffect {
     delegate::delegate! {
         to self.inner {
             fn parameters(&self) -> &[kithara::effects::FxParamDescriptor];
+            fn reset(&mut self);
             fn set(&mut self, change: kithara::effects::FxParamChange);
             fn tail_exhausted(&self) -> bool;
             fn update_sample_rate(&mut self, sample_rate: std::num::NonZeroU32);
@@ -1246,7 +1247,11 @@ async fn assert_idle_production_rack(h: &OfflinePlayer, rate_hz: u32) {
     use kithara::play::{DeckParameter, FxTarget};
 
     let rack = h.host().fx_snapshot().await;
-    let counts: Vec<_> = rack.rack().iter().map(|slot| slot.params().len()).collect();
+    let counts: Vec<_> = rack
+        .rack()
+        .iter()
+        .map(|slot| slot.params().count())
+        .collect();
     assert_eq!(counts, vec![3, 3, 4, 4, 3]);
     assert_eq!(
         rack.value(Rack(1), 0),
@@ -1393,7 +1398,7 @@ async fn sample_loaded_rack(
     )
 }
 
-fn assert_callback_within_budget(
+async fn assert_callback_within_budget(
     rate: std::num::NonZeroU32,
     phase_medians: (
         kithara::platform::time::Duration,
@@ -1418,6 +1423,19 @@ fn assert_callback_within_budget(
         ?budget,
         "production rack callback phase medians"
     );
+    if cfg!(target_os = "android")
+        && kithara::platform::tokio::task::spawn_sync(|| {
+            std::process::Command::new("/system/bin/getprop")
+                .arg("ro.boot.qemu")
+                .output()
+                .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"1")
+        })
+        .await
+        .expect("read Android boot properties")
+    {
+        tracing::info!("Android emulator timings cannot qualify a realtime deadline");
+        return;
+    }
     // RTSan and llvm-cov instrumentation multiply the callback's CPU cost, so an
     // instrumented build cannot qualify a realtime deadline.
     for (phase, median_callback) in [("loaded", loaded_median), ("muted", muted_median)] {
@@ -1486,9 +1504,12 @@ async fn run_production_group_fx_rack_stress(
     .map(|(slot, index, value)| FxSlotChange::new(Rack(slot), index, value));
     set_slot_fx(&h, updates.to_vec(), "update all five production slots").await;
     route_decks(&h, &controls, insert, "insert").await;
+    let insert_prefill = h.render(frames).await;
+    assert!(finite_and_sounds(&insert_prefill));
+    tick_decks(&h, &controls).await;
     let phase_medians = sample_loaded_rack(&h, &controls, &counters, frames).await;
     if enforce_deadline {
-        assert_callback_within_budget(rate, phase_medians, rate_hz, block_frames);
+        assert_callback_within_budget(rate, phase_medians, rate_hz, block_frames).await;
     }
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);

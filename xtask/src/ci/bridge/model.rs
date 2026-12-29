@@ -23,11 +23,6 @@ pub(super) enum VerificationState {
     Cancelled,
 }
 
-/// How much of the merge a verification checks.
-///
-/// A draft is still being written: it runs the draft scope, the required tests
-/// and what its description names, as a branch push does. A pull request ready
-/// for review runs everything.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Scope {
@@ -37,7 +32,6 @@ pub(super) enum Scope {
 }
 
 impl Scope {
-    /// The pipeline kind the scope's run is dispatched as.
     pub(super) const fn kind(self) -> PipelineKind {
         match self {
             Self::Full => PipelineKind::Quarantine,
@@ -54,14 +48,9 @@ pub(super) struct PullRequest {
     pub(super) head_repository_owner_id: Option<u64>,
     pub(super) head_is_base_repository: bool,
     pub(super) head_branch: String,
-    /// Whether GitHub marks it a draft, which scopes its verification.
     pub(super) scope: Scope,
-    /// Immutable numeric GitHub user id (`user.id`), matched against trusted authors.
     pub(super) author_id: u64,
-    /// GitHub login (`user.login`) of whoever opened it, used for diagnostics only.
     pub(super) author: String,
-    /// The description's `kithara-tests` block, which a draft runs beside the
-    /// required tests, or why it cannot be read.
     pub(super) tests: Result<Option<String>, String>,
 }
 
@@ -77,19 +66,12 @@ pub(super) struct CheckStatus {
 pub(super) enum PipelineObservation {
     Running,
     Succeeded,
-    /// The run was stopped before it could judge anything.
-    ///
-    /// Carried apart from `Failed` because it is not a verdict. A manual queue
-    /// clear, auto-cancel, or stopped runner means the branch is not checked
-    /// yet.
+    /// Stopped before verdict (kept distinct from `Failed`).
     Cancelled,
     Failed(String),
     Invalid(String),
 }
 
-/// The parent names each dispatcher `dispatch:<kind>` for the `KITHARA_PIPELINE_KIND`
-/// it sets. The judge accepts only the kind it started or expects, so a run of
-/// another kind can never pass for it.
 pub(super) fn dispatcher(kind: PipelineKind) -> String {
     format!("dispatch:{}", kind.name())
 }
@@ -149,11 +131,7 @@ pub(super) fn direction_for(
     Ok(Direction::Diverged)
 }
 
-/// The default branch on each side of the bridge.
-///
-/// The two are separate values because the repositories disagree on the name.
-/// Crossing them is silent rather than loud: GitHub answers an unknown base
-/// with an empty pull list, so a swap would leave the bridge idling.
+/// Separate names: GitHub returns an empty PR list if an unknown base is passed.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Branches<'a> {
     pub(super) github: &'a str,
@@ -264,10 +242,6 @@ mod tests {
         ));
     }
 
-    /// A run someone stopped reports nothing about the branch. Reading it as a
-    /// failure falsely rejected six pull requests after a queue clear. So
-    /// cancellation stays separate from verdicts, and the same hands stop both
-    /// parent and child.
     #[test]
     fn a_cancellation_is_carried_apart_from_a_failure() {
         assert_eq!(

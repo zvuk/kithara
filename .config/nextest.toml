@@ -413,6 +413,10 @@ slow-timeout = { period = "90s", terminate-after = 1 }
 filter = 'binary_id(=kithara-file-tests::file) and test(=resume_stall_budget::zero_progress_resume_loop_fails_terminally)'
 slow-timeout = { period = "90s", terminate-after = 1 }
 
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-queue-tests::queue) and test(/^transient_failure_no_permanent_skip::transient_failure_does_not_kill_the_track/)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
 # These finite streams use real clocks and a Heavy body deadline. The natural
 # end case must play the complete 12s source before it reports its terminal cause.
 [[profile.flash.overrides]]

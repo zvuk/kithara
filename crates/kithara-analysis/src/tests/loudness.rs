@@ -168,7 +168,7 @@ fn loudness_reference_sine_matches_bs1770_in_any_chunk_order() {
     assert_near(loudness.true_peak_dbtp(), peak_dbfs, 0.1, "true peak");
     assert_eq!(
         sequential.fingerprint().loudness(),
-        Some("loudness:bs1770-4:tp4:v2")
+        Some("loudness:bs1770-4:tp4:v4")
     );
 
     let mut bytes = Vec::new();
@@ -509,8 +509,7 @@ fn loudness_only_pass_measures_active_bounds() {
     assert_eq!(read.active_bounds(), Some(bounds));
 }
 
-#[cfg(feature = "analysis-energy")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-energy"))]
 fn energy_keeps_the_active_bounds_of_a_loudness_pass() {
     let pools = pools();
     let both = builder(&pools).with_energy();
@@ -550,8 +549,7 @@ fn k_weighting_power(hz: f64) -> f64 {
     )
 }
 
-#[cfg(feature = "analysis-energy")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "analysis-energy"))]
 fn equal_raw_rms_differs_in_weighted_loudness_but_not_in_raw_energy() {
     let pools = pools();
     let both = builder(&pools).with_energy();

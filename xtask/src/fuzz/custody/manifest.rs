@@ -46,8 +46,6 @@ pub(crate) struct Collection {
     pub(crate) notes: Vec<String>,
 }
 
-/// Where the snapshot came from. A branch run stays distinguishable from an
-/// accepted one, and custody never promotes either into the prepared corpus.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Origin {
@@ -58,8 +56,6 @@ pub(crate) struct Origin {
     pub(crate) run: Option<String>,
 }
 
-/// What a consumer needs to replay, as data: a target, the retained sealed
-/// record and the findings it produced. No field here is ever a command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReplayDescription {
@@ -98,7 +94,6 @@ pub(crate) struct Custody {
     pub(crate) collection: Collection,
 }
 
-/// Reads one sealed envelope and refuses anything this version cannot read.
 pub(crate) fn read(path: &Path) -> Result<ReadManifest> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let out: ReadManifest =
@@ -127,8 +122,6 @@ pub(crate) fn seal(path: &Path, manifest: &CustodyManifest) -> Result<()> {
     record::write_pretty(path, &file)
 }
 
-/// Resolves one member under the envelope, refusing anything that leaves it,
-/// names a directory, or reaches a file through a link.
 pub(crate) fn member_path(root: &Path, relative: &str) -> Result<PathBuf> {
     let mut clean = PathBuf::new();
     for component in Path::new(relative).components() {
@@ -149,8 +142,6 @@ pub(crate) fn member_path(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(full)
 }
 
-/// Checks every retained byte against the manifest, and the relayed records
-/// against the files they were relayed from.
 pub(crate) fn verify(envelope: &Path, manifest: &CustodyManifest) -> Result<()> {
     let mut seen = BTreeSet::new();
     for entry in &manifest.members {
@@ -212,8 +203,6 @@ pub(crate) fn verify(envelope: &Path, manifest: &CustodyManifest) -> Result<()> 
     Ok(())
 }
 
-/// Refuses a snapshot older than the retention the declared artifact policy
-/// gives it. The caller states that policy; custody invents no window.
 pub(crate) fn check_retention(manifest: &CustodyManifest, retention_days: u64) -> Result<()> {
     let age = now_secs().saturating_sub(manifest.sealed_unix_secs);
     ensure!(
@@ -223,8 +212,6 @@ pub(crate) fn check_retention(manifest: &CustodyManifest, retention_days: u64) -
     Ok(())
 }
 
-/// Harvests one invocation's raw evidence into a sealed envelope. The target's
-/// own status is relayed whole and never replaced by this collection's.
 pub(crate) fn collect(root: &Path, target: &Target, outcome: &Outcome) -> Result<Custody> {
     let envelope = invoke::artifacts_dir(root, &target.name);
     let file_name = outcome
@@ -481,7 +468,6 @@ mod tests {
         (guard, root, target, outcome)
     }
 
-    /// Every declared affected route, straight from the live project config.
     fn named_inputs() -> BTreeMap<String, NamedInput> {
         let config =
             ProjectConfig::load(&crate::testing::workspace::root()).expect("project config");
@@ -610,10 +596,6 @@ mod tests {
         );
     }
 
-    /// The selection receipt for the fuzz/custody paths: the affected routes
-    /// each path selects and the custody contract those routes declare. The
-    /// generic `**/Cargo.toml` route also owns the fuzz manifest's package
-    /// wiring; it routes packages and declares no evidence inputs.
     #[test]
     fn fuzz_custody_routes_declare_their_inputs_and_trust_scope() {
         let named = named_inputs();
@@ -674,10 +656,6 @@ mod tests {
         for twin in twins {
             assert_eq!(twin, contract, "both routes declare one custody contract");
         }
-        // The key scope is the sealed envelope's identities: content
-        // checksums and run identity. No verdict or source key exists here,
-        // so a fuzz pass keyed only on static source can never satisfy a
-        // campaign.
         assert_eq!(
             contract
                 .trust
@@ -697,14 +675,10 @@ mod tests {
         );
     }
 
-    /// The declared input classes cover what a collected envelope retains,
-    /// and the declared keys bind those inputs' content.
     #[test]
     fn fuzz_custody_route_inputs_match_the_retained_envelope() {
         let (_guard, root, target, outcome) = fixture();
         let envelope = invoke::artifacts_dir(&root, &target.name);
-        // Retain a working corpus snapshot beside the records, so every
-        // member class an envelope can hold is checked against the route.
         let working = envelope.join("corpus-1");
         fs::create_dir_all(&working).expect("corpus directory");
         fs::write(working.join("seed"), b"seed").expect("corpus seed");
@@ -778,8 +752,6 @@ mod tests {
                 );
             }
         }
-        // The declared trust names are exactly the envelope's identity keys,
-        // and each resolves to a sealed field.
         let identities: &[(&str, &str)] = &[
             ("manifest_checksum", "manifest_checksum"),
             ("record_checksum", "manifest.invocation.record_checksum"),

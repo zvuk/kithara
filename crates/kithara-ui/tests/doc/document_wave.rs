@@ -6,7 +6,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     expand::{Binding, ControlSpec, ExpandedNode},
     geom::Transform,
-    ids::InternId,
+    ids::{InternId, SourceUri},
     module::WaveStyle,
     registry::{EndpointCategory, EndpointDesc, ValueKind},
     render::{
@@ -18,6 +18,7 @@ use kithara_ui::{
     },
     size::SizeSpec,
     source::UiConfig,
+    text::parse_text,
     view,
 };
 
@@ -198,8 +199,43 @@ fn studio_registry() -> kithara_ui::mock::MapEndpoints {
             "deck.tempo.reset",
             ValueKind::Trigger,
         ),
+        (
+            EndpointCategory::Telemetry,
+            "deck.signal_path.hidden",
+            ValueKind::Bool,
+        ),
+        (
+            EndpointCategory::Telemetry,
+            "deck.signal_path.clean",
+            ValueKind::Bool,
+        ),
+        (
+            EndpointCategory::Telemetry,
+            "deck.signal_path.verdict",
+            ValueKind::Text,
+        ),
+        (
+            EndpointCategory::Telemetry,
+            "deck.signal_path.summary",
+            ValueKind::Text,
+        ),
     ] {
         registry.insert(category, id, EndpointDesc::new(value).with_scope("deck"));
+    }
+    for (id, value) in [
+        ("deck.signal_path.stage_hidden", ValueKind::Bool),
+        ("deck.signal_path.stage_active", ValueKind::Bool),
+        ("deck.signal_path.stage_label", ValueKind::Text),
+        ("deck.signal_path.stage_status", ValueKind::Text),
+        ("deck.signal_path.stage_detail", ValueKind::Text),
+    ] {
+        registry.insert(
+            EndpointCategory::Telemetry,
+            id,
+            EndpointDesc::new(value)
+                .with_scope("deck")
+                .with_scope("stage"),
+        );
     }
     registry
 }
@@ -208,6 +244,29 @@ fn mounted_wave(module: &str, source: &str, layout: &str, studio: bool) -> Vec<M
     let mut resolver = builtin::resolver();
     resolver.insert("wave-document.klayout.ron", layout);
     resolver.insert("modules/wave-document.kmodule.ron", source);
+    let text = if studio {
+        resolver.insert(
+            "modules/app-deck/signal-path.kmodule.ron",
+            include_str!("../../../kithara-app/assets/ui/modules/app-deck/signal-path.kmodule.ron"),
+        );
+        resolver.insert(
+            "modules/app-deck/signal-path/row.kmodule.ron",
+            include_str!(
+                "../../../kithara-app/assets/ui/modules/app-deck/signal-path/row.kmodule.ron"
+            ),
+        );
+        let origin = SourceUri("app-en.ktext.ron".to_owned());
+        let app_text = parse_text(
+            include_str!("../../../kithara-app/assets/ui/app-en.ktext.ron"),
+            &origin,
+        )
+        .unwrap_or_else(|error| panic!("app catalog must parse: {error}"));
+        builtin::text_doc()
+            .merge(&app_text, &origin)
+            .unwrap_or_else(|error| panic!("app catalog must merge: {error}"))
+    } else {
+        builtin::text_doc().clone()
+    };
     let registry = if studio {
         studio_registry()
     } else {
@@ -218,7 +277,7 @@ fn mounted_wave(module: &str, source: &str, layout: &str, studio: bool) -> Vec<M
         &resolver,
         &registry,
         builtin::skin_doc(),
-        builtin::text_doc(),
+        &text,
         &UiConfig::default(),
         &view::EMPTY,
     )

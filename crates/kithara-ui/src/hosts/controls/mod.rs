@@ -6,4 +6,4 @@ mod press;
 pub(crate) use contract::{Draws, Reading};
 pub(crate) use grip::{Drag, Grip, IndexEvent, IndexPress, Indexing, Span};
 pub(crate) use length::{PainterLength, declared_box};
-pub(crate) use press::Press;
+pub(crate) use press::{Press, PressTarget};

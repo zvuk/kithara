@@ -4,6 +4,39 @@ import Testing
 
 @Suite("Player construction", .serialized)
 struct PlayerConstructionTests {
+    @Test("Host refusal leaves admitted players usable")
+    func openingReportsFullHost() throws {
+        try setHostOutput(.null)
+        let config = KitharaPlayer.Config()
+        let admitted = try (0..<8).map { _ in try KitharaPlayer(opening: config) }
+        do {
+            _ = try KitharaPlayer(opening: config)
+            Issue.record("The Host admitted a ninth deck")
+        } catch KitharaError.internal(let reason) {
+            #expect(reason.contains("all scope slots are in use"))
+        }
+        for player in admitted {
+            player.playingRate = 1.25
+            #expect(player.playingRate == 1.25)
+        }
+    }
+
+    @Test("Recoverable construction reports rejected settings and accepts the next player")
+    func openingReportsInvalidConfiguration() throws {
+        try setHostOutput(.null)
+        for config in [KitharaPlayer.Config(playingRate: .nan), KitharaPlayer.Config(eqBandCount: -1)] {
+            do {
+                _ = try KitharaPlayer(opening: config)
+                Issue.record("The player accepted an invalid configuration")
+            } catch KitharaError.invalidArgument(let reason) {
+                #expect(!reason.isEmpty)
+            }
+        }
+        let player = try KitharaPlayer(opening: .init(playingRate: 1.25))
+        #expect(player.playingRate == 1.25)
+        #expect(player.items().isEmpty)
+    }
+
     @Test("Sequential construction releases native command scopes")
     func sequentialConstructionReleasesNativeCommandScopes() throws {
         try setHostOutput(.null)

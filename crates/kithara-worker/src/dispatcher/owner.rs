@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     DispatcherConfig, TaskConfig, TaskContext, TaskControl, TaskId, Wake,
-    compute::{Budget, ComputeRuntime},
+    compute::{ComputeRuntime, TaskCompute},
 };
 
 pub(super) struct DispatcherInner {
@@ -73,8 +73,7 @@ impl DispatcherInner {
         let control = TaskControl::new(Arc::new(config), token.clone(), self.wake.clone());
         let context = TaskContext::new(
             cancel.clone(),
-            Arc::clone(&self.compute),
-            Arc::new(Budget::default()),
+            TaskCompute::new(Arc::clone(&self.compute)),
             control,
             self.runtime.clone(),
             token.clone(),

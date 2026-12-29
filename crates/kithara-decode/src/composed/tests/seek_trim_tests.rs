@@ -1,5 +1,6 @@
 use std::{num::NonZeroU32, sync::atomic::Ordering};
 
+use kithara_bufpool::SampleBuffer;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::AudioSpec;
 use kithara_stream::{AudioCodec, PendingReason};
@@ -8,7 +9,9 @@ use kithara_test_utils::kithara;
 
 use super::{test_counting_codec::CountingCodec, test_stub_codec::LaggedQueueCodec, *};
 use crate::{
-    demuxer::{DemuxOutcome, Frame, TrackInfo},
+    CodecPriming,
+    codec::FrameCodec,
+    demuxer::{DemuxOutcome, DemuxSeekOutcome, Frame, PrerollHint, TrackInfo},
     traits::Decoder,
 };
 
@@ -191,11 +194,7 @@ impl Demuxer for PreparedTrimDemuxer {
         Ok(())
     }
 
-    fn seek(
-        &mut self,
-        pos: Duration,
-        priming: crate::CodecPriming,
-    ) -> DecodeResult<crate::demuxer::DemuxSeekOutcome> {
+    fn seek(&mut self, pos: Duration, priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
         self.prepared = false;
         self.inner.seek(pos, priming)
     }
@@ -1048,4 +1047,155 @@ fn seek_trim_uses_codec_output_rate_for_resampled_chunks(
             }
         }
     }
+}
+
+struct ClockCodec {
+    inner: CountingCodec,
+    clock: crate::LandingClock,
+}
+
+impl FrameCodec for ClockCodec {
+    delegate::delegate! {
+        to self.inner {
+            fn decode_frame(
+                &mut self,
+                frame: Frame<'_>,
+                metadata: crate::demuxer::PacketMetadata,
+                out: &mut SampleBuffer,
+            ) -> DecodeResult<crate::codec::DecodedPacket>;
+            fn flush(&mut self) -> DecodeResult<()>;
+            fn spec(&self) -> AudioSpec;
+        }
+    }
+
+    fn landing_clock(&self) -> crate::LandingClock {
+        self.clock
+    }
+}
+
+struct LandingSeekDemuxer {
+    inner: BoundaryFrameDemuxer,
+    landed_at: Duration,
+    landed_idx: usize,
+    deferred: bool,
+    awaiting: bool,
+}
+
+impl LandingSeekDemuxer {
+    fn landed(&self) -> DemuxSeekOutcome {
+        DemuxSeekOutcome::Landed {
+            landed_at: self.landed_at,
+            landed_byte: Some(0),
+            preroll: PrerollHint::NotNeeded,
+        }
+    }
+}
+
+impl Demuxer for LandingSeekDemuxer {
+    fn duration(&self) -> Option<crate::DecoderDuration> {
+        None
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>>;
+            fn track_info(&self) -> &TrackInfo;
+        }
+    }
+
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        if self.awaiting {
+            self.awaiting = false;
+            Ok(Some(self.landed()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn seek(&mut self, _pos: Duration, _priming: CodecPriming) -> DecodeResult<DemuxSeekOutcome> {
+        self.inner.idx = self.landed_idx;
+        if self.deferred {
+            self.awaiting = true;
+            Ok(DemuxSeekOutcome::Pending(PendingReason::Retry))
+        } else {
+            Ok(self.landed())
+        }
+    }
+}
+
+fn settle_same_rate_seek<D, C>(
+    decoder: &mut ComposedDecoder<D, C, TestPools>,
+    target: Duration,
+    deferred: bool,
+) -> DecoderSeekOutcome
+where
+    D: Demuxer + 'static,
+    C: FrameCodec,
+{
+    let outcome = decoder.seek(target).expect("seek");
+    if deferred {
+        assert_eq!(outcome, DecoderSeekOutcome::Pending(PendingReason::Retry));
+        assert!(matches!(
+            decoder.next_chunk().expect("pending seek blocks PCM"),
+            DecoderChunkOutcome::Pending(PendingReason::Retry)
+        ));
+        decoder
+            .prepare_seek()
+            .expect("deferred landing")
+            .expect("landed outcome")
+    } else {
+        outcome
+    }
+}
+
+#[kithara::test]
+#[case::kept_immediate(crate::LandingClock::Kept, false)]
+#[case::restarted_immediate(crate::LandingClock::Restarted, false)]
+#[case::kept_deferred(crate::LandingClock::Kept, true)]
+#[case::restarted_deferred(crate::LandingClock::Restarted, true)]
+fn same_rate_codec_clock_survives_immediate_and_deferred_seek(
+    #[case] clock: crate::LandingClock,
+    #[case] deferred: bool,
+    trim_silence: Vec<f32>,
+    zero_packet: &'static [u8],
+) {
+    let landed_frame = u64::from(consts::PACKET_FRAMES);
+    let landed_at = test_duration(consts::SAMPLE_RATE, landed_frame);
+    let target = test_duration(consts::SAMPLE_RATE, landed_frame + 512);
+    let spec = AudioSpec::stereo(NonZeroU32::new(consts::SAMPLE_RATE).expect("test rate"));
+    let codec = ClockCodec {
+        inner: CountingCodec::new(trim_silence, spec, consts::PACKET_FRAMES),
+        clock,
+    };
+    let demuxer = LandingSeekDemuxer {
+        inner: BoundaryFrameDemuxer {
+            track: empty_track(),
+            held: zero_packet.to_vec(),
+            frames: regular_seek_frames(),
+            idx: 0,
+        },
+        landed_at,
+        landed_idx: 1,
+        deferred,
+        awaiting: false,
+    };
+    let mut decoder = ComposedDecoder::new(demuxer, codec, DecoderRuntime::for_test());
+    let landing = settle_same_rate_seek(&mut decoder, target, deferred);
+    assert_eq!(
+        landing,
+        DecoderSeekOutcome::Landed {
+            landed_at,
+            landed_frame,
+            landed_byte: Some(0),
+            preroll: PrerollHint::NotNeeded,
+            clock,
+        }
+    );
+    assert_eq!(decoder.prepare_seek().expect("settled continuation"), None);
+    let DecoderChunkOutcome::Chunk(chunk) = decoder.next_chunk().expect("sought PCM") else {
+        panic!("same-rate seek must retain PCM");
+    };
+    assert_eq!(chunk.meta.frame_offset, landed_frame + 512);
+    assert_eq!(chunk.meta.timestamp, target);
+    assert_eq!(chunk.meta.frames, consts::PACKET_FRAMES - 512);
 }

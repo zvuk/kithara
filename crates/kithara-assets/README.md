@@ -65,6 +65,6 @@ assert!(matches!(resource, AcquisitionResult::Pending(_)));
 
 ## Integration
 
-Sits between `kithara-storage` (low-level I/O) and protocol crates (`kithara-file`, `kithara-hls`). Gives a unified `AssetStore<S>` type (`Disk`/`Mem`) that internally composes decorators: `LeaseAssets<CachedAssets<ProcessingAssets<EvictAssets<...>>>>`.
+Sits between `kithara-storage` (low-level I/O) and protocol crates (`kithara-file`, `kithara-hls`). Gives a unified `AssetStore<S>` type (`Disk`/`Mem`) that internally composes decorators: `LeaseAssets<EvictAssets<CachedAssets<ProcessingAssets<...>>>>`.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-assets) for detailed contracts, invariants, and internals.

@@ -149,10 +149,18 @@ impl PlayerImpl {
             let cost = speed_admission(self, at, out)?;
             return Ok((Configuring::Send(when, change), cost));
         }
-        if self.lane.available() == 0 {
+        self.check_lane_room()?;
+        Ok((Configuring::Send(when, change), Some(0)))
+    }
+
+    pub(super) fn check_lane_room(&self) -> Result<(), PlayError> {
+        if self.lane.sender().is_none() {
+            return Err(PlayError::NotReady);
+        }
+        if self.lane_room() == 0 {
             return Err(PlayError::Full("lane"));
         }
-        Ok((Configuring::Send(when, change), Some(0)))
+        Ok(())
     }
 
     pub(super) fn preparation_closed(&self) -> bool {
@@ -410,6 +418,7 @@ fn submit_lane_batch(
     if track.adoptions.cancelling() || track.speed_unanswered() {
         return Err(PlayError::NotReady);
     }
+    track.check_lane_room()?;
     let lane = track.lane.sender_mut().ok_or(PlayError::NotReady)?;
     let (seq, Batch { basis, commands }) = Outbox::lane(lane, when, batch, None)?;
     track.cancel_speed();
@@ -596,12 +605,7 @@ fn speed_admission(
         if at != When::Next {
             return Err(PlayError::Untimed);
         }
-        if !track.attached()
-            && track
-                .loading
-                .as_ref()
-                .is_some_and(|loading| loading.opened.is_none())
-        {
+        if track.awaits_open() {
             return Ok(None);
         }
         track.speed_position()?;
@@ -609,9 +613,7 @@ fn speed_admission(
         return Ok(Some(usize::from(track.attached())));
     }
     track.lane_when(at, out)?;
-    if track.lane.available() == 0 {
-        return Err(PlayError::Full("lane"));
-    }
+    track.check_lane_room()?;
     Ok(Some(0))
 }
 

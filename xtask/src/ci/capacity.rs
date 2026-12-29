@@ -1,39 +1,22 @@
 use serde_json::Value;
 
-/// One measured budget or store, in bytes, as its owner measured it.
-///
-/// Unknown stays unknown: a field is `None` when no measurement reported it,
-/// and it must not be read as zero. `reclaimable_bytes` is what eviction can
-/// still free from the physical bytes, so it is unknown whenever either side
-/// of that subtraction is.
+/// Measured bytes; `None` means unmeasured (never treat as zero).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Accounting {
-    /// What the host profile lets this hold, when one names it.
     pub(crate) configured_target_bytes: Option<u64>,
-    /// What the volume pays for it after blob sharing and holes.
     pub(crate) physical_bytes: Option<u64>,
-    /// What its entries claim without that sharing.
     pub(crate) logical_bytes: Option<u64>,
-    /// What active work holds and eviction keeps.
     pub(crate) protected_bytes: Option<u64>,
-    /// What eviction can still free from it.
     pub(crate) reclaimable_bytes: Option<u64>,
 }
 
-/// One local compiler store's accounting, named by the cache scope it keeps.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StoreAccounting {
     pub(crate) scope: String,
     pub(crate) accounting: Accounting,
 }
 
-/// Project one `kache stats --json` observation of a local store.
-///
-/// The limit and the physical usage are the store's own numbers. The logical
-/// sum is what its entries claim before blob sharing, and the protected bytes
-/// are what its latest collection held. Every value the observation leaves
-/// out stays unknown, and a store the observation reports as errored
-/// contributes no logical sum at all.
+/// Projects `kache stats --json`; errored stores contribute no logical sum.
 pub(crate) fn store_accounting(stats: &Value) -> Accounting {
     let physical = stats["disk"]["store_bytes"].as_u64();
     let protected = stats["gc"]["bytes_held"].as_u64();
@@ -63,9 +46,6 @@ mod tests {
 
     use super::*;
 
-    /// Unknown is not zero. A zero would read as "this measures nothing"
-    /// everywhere the accounting is recorded, while the truth is that no
-    /// measurement reported it.
     #[test]
     fn values_the_observation_never_reported_stay_unknown() {
         let accounting = store_accounting(&json!({"disk": {}, "gc": {}, "stores": []}));
@@ -73,8 +53,6 @@ mod tests {
         assert_eq!(accounting, Accounting::default());
     }
 
-    /// The logical sum is what the entries claim before blob sharing. A store
-    /// that reported no blob sizes is not a store whose entries claim nothing.
     #[test]
     fn a_store_reporting_no_blob_sizes_keeps_the_logical_sum_unknown() {
         let accounting = store_accounting(&json!({"disk": {}, "stores": [{"blob_stats": {}}]}));
@@ -82,9 +60,6 @@ mod tests {
         assert_eq!(accounting.logical_bytes, None);
     }
 
-    /// The store states its target, physical bytes paid, and bytes held by
-    /// active work. Eviction can free the rest of the physical bytes. The
-    /// logical sum stays separate so readers do not confuse it with capacity.
     #[test]
     fn reclaimable_bytes_keep_the_bytes_active_work_holds() {
         let accounting = store_accounting(&json!({
@@ -100,8 +75,6 @@ mod tests {
         assert_eq!(accounting.reclaimable_bytes, Some(70));
     }
 
-    /// What eviction can free cannot be known from physical bytes alone: the
-    /// protected share it subtracts has to be measured too.
     #[test]
     fn reclaimable_bytes_stay_unknown_alongside_unknown_protected_bytes() {
         let accounting = store_accounting(&json!({"disk": {"store_bytes": 100}}));
@@ -110,8 +83,6 @@ mod tests {
         assert_eq!(accounting.reclaimable_bytes, None);
     }
 
-    /// A store the observation reports as errored speaks for nothing, so its
-    /// logical sum is unknown even though another store's would have summed.
     #[test]
     fn a_store_that_errored_contributes_no_logical_sum() {
         let accounting = store_accounting(&json!({

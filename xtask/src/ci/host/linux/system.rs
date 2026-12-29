@@ -1,4 +1,8 @@
-use std::{io::Write as _, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use tracing::info;
@@ -37,6 +41,7 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
     }
 
     let pins = CiPins::load(Path::new(consts::PINS_PATH))?;
+    let scopes = compiler_scopes(host);
     for (volume, image) in &job_mounts(host, &pins)? {
         if Path::new(volume).is_absolute() {
             std::fs::create_dir_all(volume)
@@ -49,9 +54,19 @@ pub(super) fn bootstrap(process: &Process, host: &LinuxHost) -> Result<()> {
             )?;
         }
         give_to_the_job(process, volume, image)?;
+        if let Some(scope) = scopes.get(Path::new(volume)) {
+            info!(scope, storage = "local", "compiler cache scope initialized");
+        }
     }
     info!(network = host.network, "runner machine prepared");
     Ok(())
+}
+
+fn compiler_scopes(host: &LinuxHost) -> BTreeMap<PathBuf, &str> {
+    host.runners
+        .iter()
+        .map(|runner| (Container::kache(host, runner), runner.cache_scope.as_str()))
+        .collect()
 }
 
 fn prepare_sysctls(process: &Process, host: &LinuxHost) -> Result<()> {
@@ -297,9 +312,19 @@ mod tests {
         assert_eq!(steps[4].args, ["-n", "net.bridge.bridge-nf-call-iptables"]);
     }
 
-    /// A machine holds the images its units start from, under the tag the
-    /// units name; a pin is what the next image build tags. Handing a mount
-    /// over through the pin fails on a machine that serves every job.
+    #[test]
+    fn only_compiler_mounts_identify_initialized_scopes() {
+        let host = host_fixture();
+        let mounts = job_mounts(&host, &fixture().pins).unwrap();
+        let scopes = compiler_scopes(&host);
+        let mut initialized: Vec<_> = mounts
+            .iter()
+            .filter_map(|(volume, _)| scopes.get(Path::new(volume)).copied())
+            .collect();
+        initialized.sort_unstable();
+        assert_eq!(initialized, ["review", "review-hubot"]);
+    }
+
     #[test]
     fn every_cache_mount_is_handed_over_through_an_image_a_unit_starts_from() {
         let host = host_fixture();
@@ -319,8 +344,6 @@ mod tests {
         }
     }
 
-    /// The archives an operator seeds are not a job's to own: bootstrap must
-    /// neither create the directory nor hand it to the job user.
     #[test]
     fn bootstrap_hands_no_seeded_action_archives_to_the_job() {
         let host = host_fixture();

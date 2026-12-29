@@ -249,6 +249,8 @@ impl DeckEffect for Extreme {
         }
     }
 
+    fn reset(&mut self) {}
+
     fn set(&mut self, change: FxParamChange) {
         assert!(
             self.domain[change.index].contains(change.value),

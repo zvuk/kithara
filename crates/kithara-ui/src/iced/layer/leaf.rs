@@ -14,24 +14,13 @@ use iced::{
 
 use crate::{
     draw::Rect,
-    hosts::{
-        layer::WindowLayerProgram as SharedWindowLayerProgram,
-        solve::{Length as SolveLength, Size as SolveSize},
-    },
+    hosts::layer::WindowLayerView,
     iced::{layer::draw_host_layer, tree::window as window_event},
     interact::{Input, Outcome, PointerOwnership, PointerPhase, iced as iced_interact},
     render::Published,
-    shaping::TextResources,
 };
 
-pub(crate) trait IcedWindowLayerProgram: SharedWindowLayerProgram {
-    fn resources(&self) -> Option<&TextResources>;
-    fn size(&self) -> SolveSize<SolveLength>;
-}
-
-pub(crate) fn window_layer<'a>(
-    program: impl IcedWindowLayerProgram + 'a,
-) -> Element<'a, Published> {
+pub(crate) fn window_layer<'a>(program: impl WindowLayerView + 'a) -> Element<'a, Published> {
     Element::new(WindowLayerLeaf { program })
 }
 
@@ -41,7 +30,7 @@ struct WindowLayerLeaf<P> {
 
 impl<P> IcedWidget<Published, Theme, Renderer> for WindowLayerLeaf<P>
 where
-    P: IcedWindowLayerProgram,
+    P: WindowLayerView,
 {
     fn draw(
         &self,
@@ -93,7 +82,7 @@ where
 
 struct WindowLayerOverlay<'a, P>
 where
-    P: IcedWindowLayerProgram,
+    P: WindowLayerView,
 {
     /// Whether the pointer keeps this layer until it lifts.
     held: &'a mut bool,
@@ -104,7 +93,7 @@ where
 
 impl<P> overlay::Overlay<Published, Theme, Renderer> for WindowLayerOverlay<'_, P>
 where
-    P: IcedWindowLayerProgram,
+    P: WindowLayerView,
 {
     fn draw(
         &self,
@@ -212,8 +201,8 @@ mod tests {
         builtin,
         draw::{DrawList, Pt},
         hosts::{
-            layer::{HostLayer, LayerHit},
-            solve::Size as SolveSize,
+            layer::{HostLayer, LayerHit, WindowLayerProgram},
+            solve::{Length as SolveLength, Size as SolveSize},
         },
         iced::fonts::SANS,
         interact::{CursorShape, Hit},
@@ -225,7 +214,7 @@ mod tests {
         resources: TextResources,
     }
 
-    impl IcedWindowLayerProgram for TestProgram {
+    impl WindowLayerView for TestProgram {
         fn resources(&self) -> Option<&TextResources> {
             Some(&self.resources)
         }
@@ -235,7 +224,7 @@ mod tests {
         }
     }
 
-    impl SharedWindowLayerProgram for TestProgram {
+    impl WindowLayerProgram for TestProgram {
         type State = ();
 
         fn layer(
@@ -258,7 +247,7 @@ mod tests {
 
     struct CaptureProgram;
 
-    impl IcedWindowLayerProgram for CaptureProgram {
+    impl WindowLayerView for CaptureProgram {
         fn resources(&self) -> Option<&TextResources> {
             None
         }
@@ -268,7 +257,7 @@ mod tests {
         }
     }
 
-    impl SharedWindowLayerProgram for CaptureProgram {
+    impl WindowLayerProgram for CaptureProgram {
         type State = ();
 
         fn layer(

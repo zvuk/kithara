@@ -52,8 +52,7 @@ fn a_public_native_build_carries_tls_empty_playlist_and_no_secrets() {
     assert!(!baked.document.contains("zvuk.com"));
 }
 
-#[cfg(feature = "zvuk")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "zvuk"))]
 fn a_zvuk_native_build_resolves_the_production_drm_key() {
     let baked = bake("aarch64", consts::APP, consts::WEB, &[consts::ZVUK], &env())
         .expect("the documents parse");

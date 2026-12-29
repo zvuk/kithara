@@ -49,7 +49,7 @@ pub(crate) struct PlanArgs {
     /// Write checked GitLab admission flags as a dotenv file.
     #[arg(long, requires = "frontend")]
     write_gitlab_dotenv: Option<PathBuf>,
-    /// Write a readable graph of the verified plan without admitting more jobs.
+    /// Write a readable graph of the checked plan without admitting more jobs.
     #[arg(long, requires = "frontend")]
     write_graph: Option<PathBuf>,
 }

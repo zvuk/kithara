@@ -9,20 +9,12 @@ use crate::ci::{
     process::{Process, path_text},
 };
 
-/// What the guest boots into.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Boot {
-    /// Boot the installed disk.
     Installed,
-    /// Boot the Microsoft media with the answer file attached.
     Install,
 }
 
-/// The Windows guest served by a mac, and the disks it is handed.
-///
-/// This replaces an untracked shell script and probe scripts beside the disk
-/// image. External files are neither reviewed nor reproducible. Periodic agents
-/// similarly moved off operator-only binaries.
 pub(super) struct WindowsHost<'a> {
     guest: &'a WindowsGuest,
     root: PathBuf,
@@ -55,10 +47,6 @@ impl<'a> WindowsHost<'a> {
         self.root.join("data.qcow2")
     }
 
-    /// Create the data disk if it is not there yet.
-    ///
-    /// Creating it is cheap and does not start the guest: a `qcow2` allocates
-    /// nothing until something writes. The guest picks it up on its next boot.
     pub(super) fn ensure_data_disk(&self) -> Result<()> {
         let disk = self.data_disk();
         if disk.exists() {
@@ -78,7 +66,6 @@ impl<'a> WindowsHost<'a> {
         Ok(())
     }
 
-    /// The arguments that boot the guest.
     pub(super) fn boot_arguments(&self, boot: Boot) -> Vec<String> {
         let root = self.root.display().to_string();
         let mut arguments: Vec<String> = [
@@ -112,10 +99,7 @@ impl<'a> WindowsHost<'a> {
             "-device".to_owned(),
             "usb-tablet".to_owned(),
         ]);
-        // `discard=unmap` on both, so a guest that deletes a file lets the
-        // image hand the blocks back. Without it the image only ever grows,
-        // which is how the Linux guest's data disk reached a hundred nominal
-        // gigabytes holding fourteen.
+        // `discard=unmap` reclaims freed guest blocks instead of growing `qcow2` forever.
         arguments.extend(Self::disk(
             "disk",
             &self.system_disk().display().to_string(),
@@ -170,7 +154,6 @@ impl<'a> WindowsHost<'a> {
         ]
     }
 
-    /// Start the guest, replacing a monitor socket a previous run left behind.
     pub(super) fn start(&self, boot: Boot) -> Result<()> {
         self.ensure_data_disk()?;
         let socket = self.root.join("monitor.sock");
@@ -196,8 +179,6 @@ mod tests {
     use super::*;
     use crate::{ci::config::fixture, testing::install_double};
 
-    /// The tracked fixture describes a mac without a Windows guest. Most hosts
-    /// do not include one in their machine profile.
     fn config() -> CiConfig {
         let mut config = fixture();
         config.host.windows = Some(WindowsGuest {
@@ -220,9 +201,6 @@ mod tests {
             .boot_arguments(boot)
     }
 
-    /// `qemu` comes from Homebrew, whose prefix depends on the host. Apple
-    /// silicon defaults to `/opt/homebrew`, but profiles can override it.
-    /// Hardcoding one prefix breaks other hosts with an unclear error.
     #[test]
     fn the_guest_boots_the_qemu_its_profile_points_at() {
         let mut config = config();
@@ -237,8 +215,6 @@ mod tests {
         assert_eq!(host.qemu_img, Path::new("/opt/elsewhere/bin/qemu-img"));
     }
 
-    /// `the_guest_boots_the_qemu_its_profile_points_at` pins what `new` reads,
-    /// which a spawn site is free to ignore. This runs one.
     #[test]
     fn creating_the_data_disk_runs_the_configured_qemu_img() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -277,7 +253,6 @@ mod tests {
         );
     }
 
-    /// The second of the two spawn sites, and the one that boots the guest.
     #[test]
     fn starting_the_guest_runs_the_configured_qemu() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -313,9 +288,6 @@ mod tests {
         );
     }
 
-    /// The page file and `TEMP` are what grow the system image, and Windows
-    /// sizes the page file to memory. On its own disk they stop charging the
-    /// image the host cannot shrink in place.
     #[test]
     fn what_the_guest_writes_lands_on_a_disk_of_its_own() {
         assert!(arguments(Boot::Installed).iter().any(|argument| {
@@ -323,8 +295,6 @@ mod tests {
         }));
     }
 
-    /// Without discard, deleted guest files keep their disk blocks forever.
-    /// That left the system image at 78 GB while holding far less.
     #[test]
     fn the_data_disk_returns_the_blocks_the_guest_frees() {
         let data = arguments(Boot::Installed)
@@ -354,8 +324,6 @@ mod tests {
         );
     }
 
-    /// A boot of the installed disk that offered the media as well would
-    /// reinstall the guest over itself.
     #[test]
     fn booting_the_installed_disk_offers_no_media() {
         assert!(

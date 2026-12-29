@@ -37,7 +37,7 @@ pub use kithara_assets::{
 };
 pub use kithara_audio::SeekOutcome;
 pub use kithara_effects::{
-    GainDb,
+    FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, GainDb, MasterFx,
     eq::EqBandConfig,
     filter::{Cutoff, FilterKnob, FilterSettings, Q},
 };
@@ -52,10 +52,11 @@ pub use kithara_render::{
         CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
         DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,
         DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxRackSnapshot,
-        FxSlotAddress, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, FxTarget,
-        LayoutRevision, MixTapWriter, OutputMeterReport, ParameterCurveError, ParameterKnot,
-        ParameterSnapshot, PlaybackFault, Returned, RouteKnob, RtMetricsSnapshot, Slot,
-        SlotGainProgram, SlotOutputSnapshot, SlotSnapshot, TrackClock, Trim,
+        FxSlotAddress, FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal,
+        FxSlotSnapshot, FxTarget, LayoutRevision, MixTapWriter, OutputMeterReport,
+        ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, Returned, RouteKnob,
+        RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot, SlotSnapshot, TrackClock,
+        Trim,
     },
     dispatch,
     rt::{

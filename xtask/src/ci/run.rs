@@ -2,8 +2,11 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
+    fs::OpenOptions,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::Output,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -97,6 +100,19 @@ impl Lane {
         Self::Verdict,
     ];
 
+    pub(crate) const fn cache_group(&self) -> CacheGroup {
+        match self {
+            Self::AppleSwiftTest
+            | Self::AppleIosTest
+            | Self::ReleaseXcframework
+            | Self::ReleaseDocs
+            | Self::ReleaseWasm => CacheGroup::Macos,
+            Self::Verdict => CacheGroup::Linux,
+            Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
+            Self::Declared { cache_group, .. } => *cache_group,
+        }
+    }
+
     /// The name a pipeline schedules this lane under.
     pub(crate) fn name(&self) -> &str {
         match self {
@@ -138,19 +154,6 @@ impl Lane {
             names.join(", ")
         })
     }
-
-    pub(crate) const fn cache_group(&self) -> CacheGroup {
-        match self {
-            Self::AppleSwiftTest
-            | Self::AppleIosTest
-            | Self::ReleaseXcframework
-            | Self::ReleaseDocs
-            | Self::ReleaseWasm => CacheGroup::Macos,
-            Self::Verdict => CacheGroup::Linux,
-            Self::ReleaseAndroid | Self::ReleasePublish => CacheGroup::Host,
-            Self::Declared { cache_group, .. } => *cache_group,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
@@ -168,6 +171,16 @@ pub(crate) enum PipelineKind {
 }
 
 impl PipelineKind {
+    /// Whether this kind is a full run, not one narrowed to a change. Branch,
+    /// merge-request, and quarantine pipelines cover what one change can
+    /// affect.
+    pub(crate) const fn is_full(self) -> bool {
+        matches!(
+            self,
+            Self::Platforms | Self::Main | Self::Nightly | Self::Weekly | Self::Release
+        )
+    }
+
     /// The name a pipeline sets `KITHARA_PIPELINE_KIND` to, which is also the
     /// name a lane's `kinds` entry uses. Spelled here rather than derived from
     /// clap so it borrows for the program's life.
@@ -183,16 +196,6 @@ impl PipelineKind {
             Self::Weekly => "weekly",
             Self::Release => "release",
         }
-    }
-
-    /// Whether this kind is a full run, not one narrowed to a change. Branch,
-    /// merge-request, and quarantine pipelines cover what one change can
-    /// affect.
-    pub(crate) const fn is_full(self) -> bool {
-        matches!(
-            self,
-            Self::Platforms | Self::Main | Self::Nightly | Self::Weekly | Self::Release
-        )
     }
 }
 
@@ -305,7 +308,8 @@ pub(crate) fn journalled(
 /// work. A cache that stores nothing resembles a working one except for cold
 /// build times. Only write errors show that compiled outputs will be missing
 /// for the next job. That count is raised to the job summary instead of a
-/// 30-row table.
+/// 30-row table. This also publishes the last-build kache summary and retains
+/// cache evidence.
 pub(crate) fn note_compiler_cache(
     process: &Process,
     tools: &ToolsConfig,
@@ -328,13 +332,13 @@ pub(crate) fn note_compiler_cache(
     );
     process.note_cache("compiler cache", event.name(), detail);
     let sccache = tools.program("sccache");
-    let fallback = process.capture_bounded(
+    let sccache_stats = process.capture_bounded(
         sccache,
         &["--show-stats"],
         "sccache statistics",
         consts::CACHE_EVIDENCE_INPUT_LIMIT,
     );
-    let (event, detail) = fallback.as_ref().map_or_else(
+    let (event, detail) = sccache_stats.as_ref().map_or_else(
         |error| {
             warn!("sccache statistics unavailable: {error:#}");
             (
@@ -354,9 +358,105 @@ pub(crate) fn note_compiler_cache(
         }
     }
     process.note_cache("compiler cache fallback", event.name(), detail);
-    if evidence::retain(process, tools, &primary, &fallback, lane).is_err() {
+    let summary_markdown = publish_compiler_cache_summary(process, tools, on_github, lane);
+    if evidence::retain(
+        process,
+        tools,
+        &primary,
+        &sccache_stats,
+        summary_markdown.as_deref(),
+        lane,
+    )
+    .is_err()
+    {
         warn!("cache evidence unavailable; the lane outcome is unchanged");
     }
+}
+
+fn publish_compiler_cache_summary(
+    process: &Process,
+    tools: &ToolsConfig,
+    on_github: bool,
+    lane: &str,
+) -> Option<String> {
+    let has_var = |name: &str| {
+        process
+            .environment_var(name)
+            .is_some_and(|value| !value.is_empty())
+    };
+    if on_github {
+        if !has_var("GITHUB_RUN_ID") {
+            return None;
+        }
+        let summary_path = process
+            .environment_path("GITHUB_STEP_SUMMARY")
+            .filter(|path| !path.as_os_str().is_empty())?;
+        let markdown = match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
+            Ok(output) => output,
+            Err(error) => {
+                warn!("kache last-build summary unavailable: {error:#}");
+                return None;
+            }
+        };
+        let trimmed = markdown.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Err(error) = append_step_summary(&summary_path, lane, trimmed) {
+            warn!(
+                path = %summary_path.display(),
+                error = format!("{error:#}"),
+                "cannot append compiler cache summary to GITHUB_STEP_SUMMARY"
+            );
+        }
+        return Some(trimmed.to_owned());
+    }
+    if !crate::job::is_gitlab() || !has_var("CI_JOB_ID") {
+        return None;
+    }
+    match crate::ci::kache::last_build_summary(process, tools, None) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty()
+                && let Err(error) = write_gitlab_cache_section(lane, trimmed)
+            {
+                warn!(
+                    %error,
+                    "cannot write compiler cache summary to GitLab job log"
+                );
+            }
+        }
+        Err(error) => {
+            warn!("kache last-build text summary unavailable: {error:#}");
+        }
+    }
+    match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
+        Ok(markdown) => {
+            let trimmed = markdown.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Err(error) => {
+            warn!("kache last-build markdown summary unavailable: {error:#}");
+            None
+        }
+    }
+}
+
+fn append_step_summary(path: &Path, lane: &str, markdown: &str) -> Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "\n## Compiler cache (`{lane}`)\n\n{markdown}")?;
+    Ok(())
+}
+
+fn write_gitlab_cache_section(lane: &str, text: &str) -> io::Result<()> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let mut stdout = io::stdout().lock();
+    writeln!(
+        stdout,
+        "\x1b[0Ksection_start:{timestamp}:kache_summary[collapsed=false]\r\x1b[0KCompiler cache summary ({lane})\n{text}\n\x1b[0Ksection_end:{timestamp}:kache_summary\r\x1b[0K"
+    )
 }
 
 /// What the compiler cache did for a lane, as its counts tell it.
@@ -456,12 +556,12 @@ pub(crate) fn run(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     outcome
 }
 
+/// Validate the lane before executor setup. Restart sccache with this job's
+/// cache directory before parallel compilers connect to the shared socket.
+/// Finish the report before the build lease ends.
 fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
-    // The lane name is checked against this repository's lanes before anything
-    // reads the executor, so a typo answers with the list of lanes rather than
-    // with whatever the machine is missing.
     let lane = Lane::parse(&args.lane, &ext.ci.lanes)?;
     let host_config = env::var_os("KITHARA_CI_HOST_CONFIG")
         .map(PathBuf::from)
@@ -507,14 +607,6 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
         }),
         _ => Ok(None),
     };
-    // sccache is a daemon, and a running one keeps the cache directory it was
-    // started with - a client inherits the server's configuration, not its
-    // own. An executor that outlives a job therefore carries the previous
-    // job's cache location into this one, and a stale location that no longer
-    // exists fails every compilation while reporting only that a C compiler
-    // exited 254. Retire the server so it restarts with what this job asked
-    // for; the cache on disk is untouched. Shared-host Unix sockets need one
-    // explicit start before Cargo's parallel compilers can race to start it.
     let announced = verdict::produced_report(&args.lane)
         .map(|produced| {
             environment
@@ -599,7 +691,6 @@ fn execute(args: &RunArgs, ctx: &Ctx) -> Result<()> {
             None => dispatch(),
         }
     });
-    // Handed over before the environment, and with it the build, is released.
     if let Some(report) = report {
         report.finish(outcome.is_err());
     }
@@ -683,6 +774,7 @@ fn executor_replies(tools: &ToolsConfig) -> Recording {
 /// and produce artifacts such as checksums, release tags, or the verdict
 /// journal. They are programs rather than invocations, so the caller handles
 /// them.
+/// The simulator name identifies the project and executor on a shared host.
 fn command_lane(
     lane: &Lane,
     kind: PipelineKind,
@@ -701,8 +793,6 @@ fn command_lane(
         | Lane::ReleasePublish
         | Lane::Verdict => bail!("{lane:?} produces artifacts and is not a command lane"),
         Lane::AppleSwiftTest => super::lane::apple::swift_test(process, tools, swiftpm_cache),
-        // The simulator set belongs to the executor's user, which other
-        // projects' lanes may share, so the device is named for both.
         Lane::AppleIosTest => super::lane::apple::ios_test(
             process,
             ci_config,
@@ -995,7 +1085,7 @@ mod tests {
             PipelineKind::Quarantine,
             PipelineKind::Main,
             PipelineKind::Platforms,
-            PipelineKind::Nightly,
+            PipelineKind::Weekly,
             PipelineKind::Release,
         ] {
             let (args, _) = gate("apple-test", kind);
@@ -1022,7 +1112,7 @@ mod tests {
         for kind in [
             PipelineKind::Main,
             PipelineKind::Platforms,
-            PipelineKind::Nightly,
+            PipelineKind::Weekly,
             PipelineKind::Release,
         ] {
             let (args, _) = gate("apple-test-flash-off", kind);
@@ -1067,12 +1157,12 @@ mod tests {
     }
 
     #[test]
-    fn weekly_pipelines_do_not_claim_to_run_the_apple_suite() {
-        let (outcome, _) = resolve("apple-test", PipelineKind::Weekly);
+    fn nightly_pipelines_do_not_claim_to_run_the_apple_suite() {
+        let (outcome, _) = resolve("apple-test", PipelineKind::Nightly);
 
         assert_eq!(
             outcome.unwrap_err(),
-            "weekly pipelines do not run the Apple suite"
+            "nightly pipelines do not run the Apple suite"
         );
     }
 
@@ -1081,9 +1171,29 @@ mod tests {
     /// probe.
     #[test]
     fn a_refused_kind_asks_the_machine_for_nothing() {
-        let (_, steps) = resolve("apple-test", PipelineKind::Weekly);
+        let (_, steps) = resolve("apple-test", PipelineKind::Nightly);
 
         assert_eq!(steps, Vec::new());
+    }
+
+    #[test]
+    fn reviews_check_apple_documentation_and_android_bindings() {
+        for kind in [PipelineKind::MergeRequest, PipelineKind::Quarantine] {
+            let (outcome, steps) = resolve("apple-lint", kind);
+            outcome.unwrap();
+            assert!(steps.iter().any(|step| step.program == "just"
+                && step.args == ["tooling", "xtask", "apple", "docgen", "--check"]));
+            let (outcome, steps) = resolve("android-build", kind);
+            outcome.unwrap();
+            let commands: Vec<_> = steps
+                .iter()
+                .filter(|step| step.program == "just")
+                .map(|step| &step.args)
+                .collect();
+            assert_eq!(commands.len(), 2);
+            assert_eq!(*commands[0], ["platform", "android", "clippy"]);
+            assert_eq!(*commands[1], ["platform", "android", "aar"]);
+        }
     }
 
     #[test]
@@ -1094,7 +1204,7 @@ mod tests {
             PipelineKind::Quarantine,
             PipelineKind::Main,
             PipelineKind::Platforms,
-            PipelineKind::Nightly,
+            PipelineKind::Weekly,
             PipelineKind::Release,
         ] {
             let (args, label) = gate("apple-lint", kind);
@@ -1113,7 +1223,7 @@ mod tests {
         for kind in [
             PipelineKind::Main,
             PipelineKind::Platforms,
-            PipelineKind::Nightly,
+            PipelineKind::Weekly,
         ] {
             assert_eq!(
                 gate("apple-msrv", kind).0,
@@ -1152,7 +1262,9 @@ mod tests {
         .expect("the project config loads");
         let recording = executor_replies(&project.tools).with_reply(
             &[project.tools.program("xcrun"), "xcresulttool"],
-            include_str!("../../tests/fixtures/xcresult-tests.json"),
+            include_str!(
+                "../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+            ),
         );
         let process =
             Process::recording(root, recording).with_toolchain(&ci_config.pins.stable_toolchain);
@@ -1299,7 +1411,7 @@ mod tests {
                     .to_owned();
                 let recording = executor_replies(&project.tools).with_reply(
                     &[project.tools.program("xcrun"), "xcresulttool"],
-                    include_str!("../../tests/fixtures/xcresult-tests.json"),
+                    include_str!("../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"),
                 );
                 let process = Process::recording(root, recording)
                     .with_toolchain(&ci_config.pins.stable_toolchain);
@@ -1423,8 +1535,6 @@ mod tests {
         for (scenario, uses_kache, expected_trace) in [
             ("success", true, READY),
             ("already-stopped", true, READY),
-            // What kache did not upload is lost to the next job, not to this
-            // one: the lane's own outcome stands.
             ("daemon-stop-failure", true, READY),
             ("lane-failure", true, READY),
             ("report-failure", true, READY),

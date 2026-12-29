@@ -74,8 +74,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-cuda")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-cuda"))]
     #[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
     fn the_caller_environment_reaches_cuda_detector_construction(nn_tone: Vec<f32>) {
         let beat = BeatConfig::builder()

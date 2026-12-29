@@ -1,6 +1,7 @@
 use kithara_blob::{BlobError, CoverageRead, Reader};
 use rangemap::RangeSet;
 
+pub(crate) type Levels = [u8; crate::Spectrogram::ROWS];
 pub(crate) type Columns = [[u8; 8]; crate::consts::COLUMNS];
 pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 
@@ -8,6 +9,7 @@ pub(crate) type ReducedWindow = (u64, Option<Box<Columns>>);
 /// the source ranges it already reduced. This is a checkpoint of the algorithm,
 /// not a waveform result: a served waveform never carries one.
 pub struct WaveformResume {
+    pub(crate) rows: Option<(usize, Vec<Levels>)>,
     pub(crate) columns: Vec<ReducedWindow>,
     pub(crate) partials: Vec<WaveformPartialResume>,
     pub(crate) opened: u64,
@@ -26,10 +28,55 @@ impl WaveformResume {
     ///
     /// # Errors
     ///
-    /// Returns [`BlobError::Corrupt`] for a truncated section, an out-of-order index, or a partial that contradicts the
-    /// bands beside it.
+    /// Returns [`BlobError::Version`] for an old header or [`BlobError::Corrupt`]
+    /// for truncated or contradictory data.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
         let count = reader.read_count(9)?;
+        let columns = Self::decode_columns(reader, count)?;
+        let partial_count = reader.read_count(32)?;
+        let mut partials: Vec<WaveformPartialResume> =
+            Vec::with_capacity(Reader::capacity_for(partial_count));
+        let mut previous = None;
+        for _ in 0..partial_count {
+            let index = reader.read_ordered(previous)?;
+            previous = Some(index);
+            partials.push(WaveformPartialResume::decode(reader, index)?);
+        }
+        let opened = reader.read_u64()?;
+        if reader.remaining() == 0 {
+            return Err(BlobError::Version {
+                found: 0,
+                expected: 1,
+            });
+        }
+        let rows = if reader.read_header(crate::consts::RESUME_MAGIC, 1)? != 0 {
+            let size = reader.read_len()?;
+            let bytes = reader.read_slice(
+                count
+                    .checked_mul(crate::Spectrogram::ROWS)
+                    .ok_or(BlobError::Corrupt)?,
+            )?;
+            Some((
+                size,
+                bytes.as_chunks::<{ crate::Spectrogram::ROWS }>().0.to_vec(),
+            ))
+        } else {
+            None
+        };
+        let resume = Self {
+            rows,
+            columns,
+            partials,
+            opened,
+        };
+        resume.validate()?;
+        Ok(resume)
+    }
+
+    fn decode_columns(
+        reader: &mut Reader<'_>,
+        count: usize,
+    ) -> Result<Vec<ReducedWindow>, BlobError> {
         let mut columns: Vec<ReducedWindow> = Vec::with_capacity(Reader::capacity_for(count));
         let mut previous = None;
         for _ in 0..count {
@@ -47,26 +94,17 @@ impl WaveformResume {
             columns.push((index, values));
         }
 
-        let partial_count = reader.read_count(32)?;
-        let mut partials: Vec<WaveformPartialResume> =
-            Vec::with_capacity(Reader::capacity_for(partial_count));
-        previous = None;
-        for _ in 0..partial_count {
-            let index = reader.read_ordered(previous)?;
-            previous = Some(index);
-            partials.push(WaveformPartialResume::decode(reader, index)?);
-        }
-        let opened = reader.read_u64()?;
-        let resume = Self {
-            columns,
-            partials,
-            opened,
-        };
-        resume.validate()?;
-        Ok(resume)
+        Ok(columns)
     }
 
     fn validate(&self) -> Result<(), BlobError> {
+        if self
+            .rows
+            .as_ref()
+            .is_some_and(|(size, rows)| !size.is_power_of_two() || rows.len() != self.columns.len())
+        {
+            return Err(BlobError::Corrupt);
+        }
         let mut partials = self.partials.iter();
         let mut partial = partials.next();
         for (index, _) in &self.columns {
@@ -78,7 +116,7 @@ impl WaveformResume {
             }
         }
         if self.partials.iter().any(|held| {
-            held.samples.is_empty()
+            (self.rows.is_none() && held.samples.is_empty())
                 || held.written.iter().next().is_none()
                 || held.seq >= self.opened
         }) {

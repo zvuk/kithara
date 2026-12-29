@@ -1,0 +1,13 @@
+[ext.android]
+test_lane = "android"
+# Cargo package compiled into the Android JNI libraries.
+ffi_crate = "kithara-ffi"
+# AAR artifacts the Gradle export is expected to produce.
+aars = ["kithara.aar", "kithara-okhttp.aar"]
+# Demo app launched by `just tooling xtask android run`.
+default_avd = "Pixel_6"
+demo_package = "com.kithara.example"
+demo_activity = "com.kithara.example.MainActivity"
+api_level = "26"
+boot_wait_attempts = 120
+boot_poll_interval_secs = 1

@@ -58,7 +58,9 @@ macro_rules! vector_routes {
             delay_read_modulated(plane: &[f32], cursor: usize, delays: &[f64], output: &mut [f32]) -> usize {
                 simd: crate::backend::delay::read_modulated_kernel;
                 scalar: crate::backend::delay::read_modulated_scalar;
-                entry: crate::backend::delay::api::read_modulated;
+                entry: |plane: &[f32], cursor, delays: &[f64], output: &mut [f32]| {
+                    crate::backend::delay::api::read_modulated(plane, plane.len(), cursor, delays, output)
+                };
                 targets: [Scalar, Simd, Simd];
             }
             delay_diffuse(samples: &mut [f32], history: &[f32], gain: f32, writes: &mut [f32]) -> usize {

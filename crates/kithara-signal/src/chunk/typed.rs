@@ -54,10 +54,11 @@ impl<T: SampleRepr, P: SamplePolicy<T>, const N: usize> Chunk<T, P, N> {
             {
                 return Err(SignalError::ChunkMetadata);
             }
-        } else if meta
-            .trimmed(meta.frames as usize, meta.frames as usize)
-            .map(|tail| tail.timestamp)
-            != Some(meta.end_timestamp)
+        } else if meta.mapping_revision.is_some()
+            || meta
+                .trimmed(meta.frames as usize, meta.frames as usize)
+                .map(|tail| tail.timestamp)
+                != Some(meta.end_timestamp)
         {
             return Err(SignalError::ChunkMetadata);
         }

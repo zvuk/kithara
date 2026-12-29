@@ -4,7 +4,7 @@ use bon::Builder;
 use kithara_derive::Patch;
 
 #[cfg(any(feature = "render", feature = "vello"))]
-use crate::draw::DrawBuffers;
+use crate::{draw::DrawBuffers, render::ArtBackend};
 
 #[derive(Builder, Clone, Debug, PartialEq, Patch)]
 #[builder(state_mod(vis = "pub"))]
@@ -71,6 +71,11 @@ pub struct UiConfig {
     #[builder(default)]
     #[patch(skip)]
     pub draw_buffers: DrawBuffers,
+    /// Backend that admits control images before mount.
+    #[cfg(feature = "render")]
+    #[builder(default)]
+    #[patch(skip)]
+    pub art_backend: ArtBackend,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -98,8 +103,7 @@ mod document_tests {
         assert!(error.to_string().contains("custom_kinds"), "{error}");
     }
 
-    #[cfg(any(feature = "render", feature = "vello"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(any(feature = "render", feature = "vello")))]
     fn the_built_draw_buffers_field_is_not_a_document_key() {
         let error = serde_yaml_ng::from_str::<UiConfigPatch>("draw_buffers: null\n")
             .expect_err("a built value must not be document-settable");
@@ -157,8 +161,7 @@ mod document_tests {
         assert!(error.to_string().contains("cushion"), "{error}");
     }
 
-    #[cfg(any(feature = "render", feature = "vello"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(any(feature = "render", feature = "vello")))]
     fn a_draw_pool_limits_document_reaches_the_draw_buffers_a_ui_config_is_built_with() {
         let patch: DrawPoolLimitsPatch =
             serde_yaml_ng::from_str("max_buffers: 4\n").expect("the document types");

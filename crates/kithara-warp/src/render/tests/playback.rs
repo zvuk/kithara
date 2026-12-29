@@ -36,12 +36,11 @@ use crate::{Pitch, WarpConfig, WarpControls, WarpControlsChange};
 ))]
 use crate::{Warp, consts, test_pools::pools};
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide_slow(StretchKind::Glide, 0.5, 17; cfg(feature = "stretch-glide"))]
 #[case::glide_unity(StretchKind::Glide, 1.0, 32; cfg(feature = "stretch-glide"))]
 #[case::glide_fast(StretchKind::Glide, 2.0, 79; cfg(feature = "stretch-glide"))]
@@ -86,8 +85,7 @@ fn source_span_is_planned_from_the_output_quantum(
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn live_activation_primes_from_passthrough_history(
@@ -342,8 +340,7 @@ fn assert_unity_contract(warp_sine: &[f32], kind: StretchKind) {
     assert_eq!(out, input, "{kind:?}: unity speed must bypass byte-exact");
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn exact_timeline_and_unity_contracts(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
@@ -353,8 +350,7 @@ fn exact_timeline_and_unity_contracts(#[case] backend: StretchKind, warp_sine: V
     assert_unity_contract(&warp_sine, backend);
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_frontier_excludes_backend_lookahead(
@@ -411,8 +407,10 @@ fn rendered_source_frontier_excludes_backend_lookahead(
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test(timeout(Long))]
+#[kithara::test(
+    timeout(Long),
+    cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))
+)]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_frontier_reaches_end_only_on_completed_drain(
@@ -484,12 +482,11 @@ fn rendered_source_frontier_reaches_end_only_on_completed_drain(
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -557,8 +554,7 @@ fn output_meta_preserves_decoder_timeline(#[case] backend: StretchKind, warp_sin
     }
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sine: Vec<f32>) {
@@ -584,12 +580,11 @@ fn keylocked_double_speed_preserves_pitch(#[case] backend: StretchKind, warp_sin
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::glide(StretchKind::Glide; cfg(feature = "stretch-glide"))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
@@ -615,8 +610,7 @@ fn vinyl_speed_scales_duration_and_pitch(#[case] backend: StretchKind, warp_sine
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]
@@ -654,8 +648,7 @@ fn live_speed_change_updates_stretch_duration(#[case] backend: StretchKind, warp
     );
 }
 
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 #[kithara::hang_watchdog]

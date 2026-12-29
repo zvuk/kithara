@@ -124,6 +124,7 @@ pub(crate) const ROWS: &[Row] = &[
         name: "Knob",
         gestures: Gestures::DRAG
             .union(Gestures::DOUBLE_CLICK)
+            .union(Gestures::KEYBOARD)
             .union(Gestures::WHEEL),
     },
     Row {

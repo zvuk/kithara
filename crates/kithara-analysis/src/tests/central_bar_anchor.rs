@@ -7,7 +7,9 @@ use kithara_test_utils::kithara;
 use crate::{AnalysisFingerprint, BeatArtifact, BeatSnapshot, BeatState, TrackAnalysis};
 
 /// Builds analytical fixture `central-bar-anchor:v1`: 64 measured beats at 120
-/// BPM. Source frames use 44.1 or 48 kHz, media zero is at source time 3 s, and
+/// BPM.
+///
+/// Source frames use 44.1 or 48 kHz, media zero is at source time 3 s, and
 /// the first beat is at media time 2 s. Coverage includes the full source
 /// extent. No detector or model runs. Beat and downbeat confidence is 1.0. Time
 /// error is at most one source frame. Period error is at most 2 ns.

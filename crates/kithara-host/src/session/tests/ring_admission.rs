@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{convert::Infallible, num::NonZeroU32};
+use std::{convert::Infallible, num::NonZeroU32, panic::resume_unwind};
 
 use firewheel::{
     channel_config::{ChannelConfig, ChannelCount},
@@ -24,7 +24,6 @@ use kithara_signal::{FrameCount, SessionFrame};
 use kithara_test_utils::{
     TestTempDir,
     bufpool::{TestPools, pools},
-    hang::with_expected_panic_dump_suppressed,
     kithara,
     off_thread::OffThread,
 };
@@ -433,14 +432,11 @@ impl AudioNodeProcessor for PanickingProcessor {
         _buffers: ProcBuffers,
         _extra: &mut ProcExtra,
     ) -> ProcessStatus {
-        with_expected_panic_dump_suppressed(&["ring fixture panic"], || {
-            panic!("ring fixture panic")
-        })
+        resume_unwind(Box::new("ring fixture panic"))
     }
 }
 
-#[cfg(feature = "no-block")]
-#[kithara::test(tokio, flash(false))]
+#[kithara::test(tokio, flash(false), cfg(feature = "no-block"))]
 #[should_panic(expected = "[no_block]")]
 async fn session_command_bridge_does_not_suppress_runtime_blocking() {
     let _mode = force_panic_mode();

@@ -105,23 +105,15 @@ impl<'a> ToolchainInstaller<'a> {
         Ok(())
     }
 
-    /// Synchronize the pinned Rust toolchains, components, and targets for the
-    /// CI account. Shared by first-time setup (`install-user-tools`) and live
-    /// host provisioning (`host:provision`) so both use one installation path.
+    /// Installs pinned Rust toolchains, components, and targets for the CI user.
     pub(super) fn install_rust(&self) -> Result<()> {
         require_platform("macos", "toolchain installation supports macOS only")?;
         self.require_user(&self.config.host.ci_user)?;
         self.install_rust_toolchain()
     }
 
-    /// Verify the host's installed Rust toolchain, components, and cross
-    /// targets against `--pins` using read-only `rustup` queries so a drifted
-    /// host fails preflight immediately instead of letting `rustup` download a
-    /// bare toolchain mid-job.
-    ///
-    /// Shared by [`super::storage::HostStorage::preflight`] and
-    /// [`super::command::provision`] so provisioning ends by proving the exact
-    /// invariant preflight enforces.
+    /// Checks installed Rust toolchains, components, and targets against `--pins`.
+    /// Shared by [`super::storage::HostStorage::preflight`] and [`super::command::provision`].
     pub(super) fn verify_rust(&self, requested_toolchain: Option<&str>) -> Result<()> {
         let stable = self.config.pins.stable_toolchain.as_str();
         let default_output = self.rustup_query(&["default"], "read default Rust toolchain")?;
@@ -282,10 +274,7 @@ impl<'a> ToolchainInstaller<'a> {
         let cargo_bin = cargo_home.join("bin");
         fs::create_dir_all(&cargo_bin)?;
         fs::create_dir_all(&rustup_home)?;
-        // The macOS guest reaches these over a share and traverses them as its
-        // own account, so they have to stay readable to everyone. A directory
-        // left at 0750 is not an error here and is a missing `cargo` there:
-        // every job on that executor died reporting no such file.
+        // Keep directories traversable (o+rx) for the macOS guest account.
         for directory in [&home, &cargo_home, &cargo_bin, &rustup_home] {
             make_traversable(directory)?;
         }
@@ -297,9 +286,8 @@ impl<'a> ToolchainInstaller<'a> {
         if !rustup_source.is_file() {
             bail!("missing Homebrew rustup proxy: {}", rustup_source.display());
         }
-        // Copying over the previous proxy left it unrunnable: the bytes change
-        // but the inode does not, and macOS answers the next exec with SIGKILL
-        // because the cached signature verdict describes the old content.
+        // Replace proxy by inode; overwriting in place triggers macOS SIGKILL
+        // from a stale code-signature cache.
         super::runners::replace_file(&rustup_source, &cargo_bin.join("rustup"))
             .context("installing rustup proxy")?;
         for proxy in [
@@ -328,12 +316,8 @@ impl<'a> ToolchainInstaller<'a> {
             &["set", "profile", "minimal"],
             "set Rust installation profile",
         )?;
-        // `rust-src` is not optional here. Anything reaching for `-Zbuild-std`
-        // needs it, and third-party tools reach for it through the channel
-        // names rather than the pinned toolchain: Apple release builds and
-        // the sanitizer ask for plain `nightly`, and the documentation
-        // build asked for stable. Installing the component only on the pinned
-        // nightly left each of them failing on a missing standard library.
+        // Install `rust-src` on every toolchain because tools invoke `-Zbuild-std`
+        // through unpinned channel names (`nightly`, `stable`).
         for toolchain in [
             &self.config.pins.stable_toolchain,
             &self.config.pins.msrv_toolchain,
@@ -687,8 +671,7 @@ fn replace_symlink(_source: &Path, _target: &Path) -> Result<()> {
     bail!("Rust proxy installation requires Unix symlinks")
 }
 
-/// Every Apple xcframework slice target, plus the Android and WASM targets
-/// the other lanes on this host build.
+/// Apple slice, Android, and WASM targets built on this host.
 pub(super) fn stable_targets() -> Vec<&'static str> {
     crate::consts::SLICE_TARGETS
         .iter()
@@ -706,10 +689,7 @@ fn toolchain_matches_pin(toolchain: &str, expected: &str) -> bool {
         && (toolchain == expected || toolchain.starts_with(&format!("{expected}-")))
 }
 
-/// Directories shared into the macOS guest have to stay traversable by an
-/// account that is not the one that created them. The guest mounts them and
-/// reads them as its own user, and a directory that lost its group and other
-/// bits reports every tool inside it as missing rather than as forbidden.
+/// Adds group/other traverse bits so the macOS guest can read shared tools.
 #[cfg(unix)]
 fn make_traversable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;

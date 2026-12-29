@@ -2,6 +2,7 @@ mod beat;
 mod energy;
 mod fingerprint;
 mod grid;
+pub(crate) mod local;
 mod meter;
 mod metrics;
 mod percussion;
@@ -24,6 +25,7 @@ pub use grid::{
     BeatGridUnavailable, GridSupport, GridSupportClass, ORDINAL_TOLERANCE_BEATS, PeriodWitness,
 };
 pub(crate) use grid::{project, project_bounded};
+pub use local::{LocalPeakRms, LocalPeakRmsBlock};
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use percussion::{PercussionEvent, PercussionObservations};
 pub(crate) use snapshot::{BeatEvidence, InferredSeam};

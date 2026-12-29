@@ -90,7 +90,7 @@ wasm-bindgen-test = { workspace = true }
 kithara-assets = { workspace = true }
 kithara-file = { workspace = true }
 kithara-hls = { workspace = true }
-kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls"] }
+kithara-test-fixtures = { workspace = true, default-features = false, features = ["hls", "signal"] }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 kithara-audio = { path = ".", default-features = false, features = ["symphonia"] }

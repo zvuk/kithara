@@ -188,12 +188,7 @@ where
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) mod tests {
-    use std::{
-        assert_matches,
-        num::NonZeroU64,
-        sync::atomic::{AtomicU32, Ordering},
-        task::Context,
-    };
+    use std::{assert_matches, num::NonZeroU64, task::Context};
 
     use futures::task::noop_waker;
     use kithara_abr::{
@@ -258,21 +253,20 @@ pub(super) mod tests {
         );
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                lane: ctx.lane.clone(),
-                emit: Arc::new(HlsEvents::new(ctx.bus.clone(), 8)),
-                scope: ctx.scope.clone(),
+                emit: HlsEvents::new(ctx.bus.clone(), 8),
                 cancel,
-                config: ctx.config.clone(),
-                look_ahead_segments: None,
-                signal: ctx.signal.clone(),
+                plan: PlanCtx {
+                    look_ahead_segments: None,
+                    ..ctx.clone()
+                },
             },
             Arc::new(PlayheadState::new()),
             writer,
             abr,
-            peer.abr_state(),
+            peer.transitions(),
             variants.into(),
         ));
-        (coord, keys, peer.abr_state())
+        (coord, keys, peer.state().expect("HLS peer owns ABR state"))
     }
 
     async fn ready_refresh(
@@ -330,10 +324,10 @@ pub(super) mod tests {
         let ctx = test_ctx(4);
         let (coord, keys, _) = live_coord(&ctx, &[60]);
         coord.set_position(if parked_at_end { 60 * 32 } else { 32 });
-        let reader = Arc::new(AtomicU32::new(if parked_at_end { 59 } else { 0 }));
+        let reader = if parked_at_end { 59 } else { 0 };
         let refresh = ready_refresh(keys, vec![(0, Ok(live_manifest(1, 60, false)))]).await;
         let (_tx, rx) = mpsc::unbounded_channel();
-        let mut track = HlsTrackState::new(coord.clone(), reader.clone(), rx, Some(refresh));
+        let mut track = HlsTrackState::new(coord.clone(), reader, rx, Some(refresh));
         let waker = noop_waker();
         let outcome = track
             .reconcile(&mut Context::from_waker(&waker))
@@ -341,7 +335,7 @@ pub(super) mod tests {
         assert_eq!(coord.active().segment_end(), 61);
         let expected = if parked_at_end { 60 } else { 1 };
         assert_eq!(outcome.seg_at_reader, expected);
-        assert_eq!(reader.load(Ordering::Acquire), expected);
+        assert_eq!(track.reader_segment, expected);
     }
 
     #[kithara::test(tokio)]

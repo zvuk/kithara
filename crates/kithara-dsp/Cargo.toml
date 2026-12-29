@@ -101,3 +101,8 @@ required-features = ["routes"]
 name = "phaser_primitives"
 harness = false
 required-features = ["routes"]
+
+[[bench]]
+name = "spectral_sustain"
+harness = false
+required-features = ["spectrum"]

@@ -209,7 +209,8 @@ mod tests {
             .get_range(fixture.segment_url(0, 0), range, None)
             .await
             .unwrap();
-        assert!(real_range.is_partial() && modeled_range.is_partial());
+        assert!(real_range.headers.get("content-range").is_some());
+        assert!(modeled_range.headers.get("content-range").is_some());
         assert_metadata(&real_range.headers, &modeled_range.headers);
         assert_eq!(
             real_range.try_collect::<Vec<_>>().await.unwrap().concat(),
@@ -481,8 +482,12 @@ mod tests {
         assert!(wall.elapsed() < Duration::from_secs(1));
     }
 
-    #[cfg(all(feature = "all", feature = "flash"))]
-    #[kithara::test(tokio, timeout(Long), flash(true))]
+    #[kithara::test(
+        tokio,
+        timeout(Long),
+        flash(true),
+        cfg(all(feature = "all", feature = "flash"))
+    )]
     #[case::real_first_complete(true, false)]
     #[case::modeled_first_complete(false, false)]
     #[case::real_first_cancel(true, true)]

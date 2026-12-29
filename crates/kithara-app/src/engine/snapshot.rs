@@ -7,7 +7,8 @@ use kithara::{
     host::{DeckId, OutputDeviceSnapshot, api::Tempo},
     platform::sync::Arc,
     play::{
-        EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SourceProtocol, TrackSettings,
+        EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SignalPathSnapshot,
+        SourceProtocol, TrackSettings,
     },
     queue::{TrackEntry, TrackStatus},
 };
@@ -21,6 +22,7 @@ use crate::{
     deck::{EqMode, TempoPercent},
     mix::{MixState, MixStrip},
     recording::RecordingPhase,
+    signal::{SignalOutputContext, SignalPathView, project_deck_signal_path},
     state::{AbrVariant, UiState},
 };
 
@@ -136,6 +138,8 @@ pub(crate) struct DeckSnapshot {
     pub(crate) duration: f64,
     pub(crate) position: f64,
     pub(crate) catalogue: Option<kithara_app_library::Playable>,
+    pub(crate) signal_path: Option<SignalPathSnapshot>,
+    pub(crate) signal_path_view: SignalPathView,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) media: DeckMediaSeq,
 }
@@ -185,9 +189,13 @@ impl DeckSnapshot {
         synced: bool,
         settings: TrackSettings,
         #[builder(default)] warp_controls_available: bool,
+        signal_output: Option<&SignalOutputContext>,
         state: &UiState,
         catalogue: Option<&kithara_app_library::Playable>,
     ) -> Self {
+        let signal_path = signal_output.and_then(|out| {
+            project_deck_signal_path((state, catalogue, out), (settings, warp_controls_available))
+        });
         Self {
             id,
             letter,
@@ -195,6 +203,8 @@ impl DeckSnapshot {
             analysis: AnalysisView::new(state),
             eq_bands,
             stream: StreamView::new(state, catalogue),
+            signal_path_view: SignalPathView::from(signal_path.as_ref()),
+            signal_path,
             track_name: state.track_name.clone(),
             tracks: state.tracks.clone(),
             engine_load: state.engine_load,

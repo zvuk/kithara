@@ -110,8 +110,7 @@ cat
             .env("KITHARA_AGENT_HOOK_ROOT", "/ignored/legacy/root")
             .env("KITHARA_AGENT_HOOK_CACHE", "/ignored/legacy/cache")
             .env("CLAUDE_PROJECT_DIR", "/ignored/claude/root")
-            // Pin the formatter's toolchain so the assertions below do not
-            // depend on whatever the surrounding environment exports.
+            // Pin toolchain so assertions ignore ambient environment.
             .env("KITHARA_NIGHTLY_TOOLCHAIN", "nightly-fixture")
             .env("PATH", &self.path)
             .stdin(Stdio::piped())
@@ -138,11 +137,8 @@ cat
     }
 }
 
-// The hook resolves its configuration before it reads stdin, so a broken
-// configuration makes it exit with the read end of the pipe already closed. Who
-// wins that race decides nothing about the contract: the exit status and the
-// stderr each caller asserts on still have to say why the payload was refused.
-// Failing the write instead would make the test's verdict depend on scheduling.
+// Bad config exits before reading stdin, so `BrokenPipe` is harmless;
+// callers assert exit status and stderr instead.
 fn accept_a_refused_payload(written: io::Result<()>) -> Result<()> {
     match written {
         Err(error) if error.kind() != ErrorKind::BrokenPipe => {

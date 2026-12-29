@@ -14,10 +14,10 @@ use tempfile::TempDir;
 
 use super::{super::cache_report, consts};
 
-/// Require the effective daemon, not only a configured remote URL.
+/// Checks the effective daemon policy, not only the configured remote URL.
 ///
 /// # Errors
-/// Returns an error for malformed statistics or an unavailable, read-only or non-S3 daemon.
+/// Returns an error for bad statistics or an unavailable, read-only, or non-S3 daemon.
 pub fn require_remote(stats: &str) -> io::Result<()> {
     let stats: Value = serde_json::from_str(stats)
         .map_err(|_| io::Error::other("invalid compiler-cache remote policy"))?;
@@ -40,17 +40,16 @@ pub fn require_remote(stats: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Own a fresh bootstrap daemon while retaining the provisioned host layer.
 pub struct CompilerCache {
     directory: TempDir,
     active: bool,
 }
 
 impl CompilerCache {
-    /// Validate a fresh runtime before allowing the compilation child to start.
+    /// Validates a fresh daemon before starting the compilation child.
     ///
     /// # Errors
-    /// Returns an error when host configuration, the daemon or its writable S3 remote is unavailable.
+    /// Returns an error if host configuration, the daemon, or its writable S3 remote is unavailable.
     pub fn enter() -> io::Result<Option<Self>> {
         if !is_ci() {
             return Ok(None);
@@ -66,20 +65,18 @@ impl CompilerCache {
         Ok(Some(cache))
     }
 
-    /// Apply the scope's write policy and isolate this phase from other jobs.
     pub fn apply(&self, command: &mut Command) {
         compilation_environment(command, self.directory.path());
     }
 
-    /// Retain the normal bounded report before stopping the daemon.
     pub fn record(&self, phase: &OsStr) {
         record(self.directory.path(), phase);
     }
 
-    /// Drain queued uploads and report a failed stop to the compilation owner.
+    /// Drains queued uploads and reports stop failures.
     ///
     /// # Errors
-    /// Returns an error when the writable daemon cannot be established, drained or stopped.
+    /// Returns an error if the writable daemon cannot be checked, drained, or stopped.
     pub fn finish(mut self) -> io::Result<()> {
         // The idle policy can retire this daemon while the compilation child is quiet.
         let verified = self.verify_remote();
@@ -224,10 +221,8 @@ fn record(runtime: &Path, phase: &OsStr) {
     }
 }
 
-/// Retain bootstrap observations without requiring a cached CLI generation.
-///
 /// # Errors
-/// Returns an error for a missing runtime or failed evidence publication.
+/// Returns an error if the runtime is missing or evidence publication fails.
 pub fn record_evidence(phase: &OsStr) -> io::Result<()> {
     let runtime = env::var_os("KACHE_RUNTIME_DIR")
         .filter(|value| !value.is_empty())
@@ -330,7 +325,7 @@ fn handle_releasing(error: &io::Error) -> bool {
 /// Retry a cleanup while the stopped daemon releases its runtime handles.
 ///
 /// # Errors
-/// Returns `TimedOut` if the deadline has already elapsed, the first error that
+/// Returns `TimedOut` if the deadline has elapsed, the first error that
 /// is not a releasing handle, or the last such error once the deadline passes.
 fn cleanup_while_releasing<F, P, N, S>(
     mut remove: F,

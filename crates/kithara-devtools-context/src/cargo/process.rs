@@ -8,22 +8,28 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutableLayout<'a> {
+pub enum CargoLayout<P> {
     /// Flat layout (`<profile>/deps/<bin>`, `<profile>/examples/<bin>`, `<profile>/<bin>`).
-    Legacy { profile_dir: &'a Path },
+    Legacy { profile_dir: P },
     /// Cargo 1.100+ layout (`<profile>/build/<pkg>/<hash>/out/<bin>`).
-    UnitDir {
-        profile_dir: &'a Path,
-        unit_dir: &'a Path,
-    },
+    UnitDir { profile_dir: P, unit_dir: P },
+}
+
+pub type ExecutableLayout<'a> = CargoLayout<&'a Path>;
+
+impl<P> CargoLayout<P> {
+    #[must_use]
+    pub const fn profile(&self) -> &P {
+        match self {
+            Self::Legacy { profile_dir } | Self::UnitDir { profile_dir, .. } => profile_dir,
+        }
+    }
 }
 
 impl<'a> ExecutableLayout<'a> {
     #[must_use]
     pub const fn profile_dir(self) -> &'a Path {
-        match self {
-            Self::Legacy { profile_dir } | Self::UnitDir { profile_dir, .. } => profile_dir,
-        }
+        self.profile()
     }
 }
 

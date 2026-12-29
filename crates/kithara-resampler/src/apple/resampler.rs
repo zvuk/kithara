@@ -9,10 +9,10 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use num_traits::cast::ToPrimitive;
 use tracing::warn;
 
-use super::input::AppleResamplerInputState;
+use super::{AppleAudioConverterBackend, input::AppleResamplerInputState};
 use crate::{
-    Resampler, ResamplerBuildError, ResamplerCapabilities, ResamplerError, ResamplerMode,
-    ResamplerProcess,
+    Resampler, ResamplerBackend, ResamplerBuildError, ResamplerCapabilities, ResamplerError,
+    ResamplerMode, ResamplerProcess,
 };
 
 mod consts {
@@ -136,9 +136,7 @@ impl AppleResampler {
 
 impl Resampler for AppleResampler {
     fn capabilities(&self) -> ResamplerCapabilities {
-        ResamplerCapabilities::FIXED_RATIO
-            | ResamplerCapabilities::REPORTS_LATENCY
-            | ResamplerCapabilities::STANDALONE
+        AppleAudioConverterBackend::new().capabilities()
     }
 
     fn channels(&self) -> NonZeroUsize {
@@ -293,9 +291,7 @@ const fn err_status(err: &AudioToolboxError) -> OSStatus {
 
 #[cfg(all(test, feature = "resample-rubato"))]
 mod tests {
-    use kithara_test_fixtures::unit_fixtures::{
-        apple_planar_44100, apple_planar_48000, trim_silence,
-    };
+    use kithara_test_fixtures::unit_fixtures::{apple_planar_44100, apple_planar_48000};
     use kithara_test_utils::kithara;
     use num_traits::cast::ToPrimitive;
 
@@ -330,33 +326,24 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn resampler_apple_rubato_length_contract_44100_to_48000_stereo(
-        apple_planar_44100: Vec<f32>,
-        trim_silence: Vec<f32>,
-    ) {
-        assert_length_contract(44_100, 48_000, &apple_planar_44100, &trim_silence);
+    fn resampler_apple_rubato_length_contract_44100_to_48000_stereo(apple_planar_44100: Vec<f32>) {
+        assert_length_contract(44_100, 48_000, &apple_planar_44100);
     }
 
     #[kithara::test(platform = apple, native)]
-    fn resampler_apple_rubato_length_contract_48000_to_44100_mono(
-        apple_planar_48000: Vec<f32>,
-        trim_silence: Vec<f32>,
-    ) {
-        assert_length_contract(48_000, 44_100, &apple_planar_48000[..1024], &trim_silence);
+    fn resampler_apple_rubato_length_contract_48000_to_44100_mono(apple_planar_48000: Vec<f32>) {
+        assert_length_contract(48_000, 44_100, &apple_planar_48000[..1024]);
     }
 
     #[kithara::test(platform = apple, native)]
-    fn resampler_apple_tail_flush_drain_eventually_empty(
-        apple_planar_44100: Vec<f32>,
-        trim_silence: Vec<f32>,
-    ) {
+    fn resampler_apple_tail_flush_drain_eventually_empty(apple_planar_44100: Vec<f32>) {
         let input = apple_planar_44100
             .as_chunks::<1024>()
             .0
             .iter()
             .map(|chunk| chunk.to_vec())
             .collect::<Vec<_>>();
-        let rendered = render(TestBackend::Apple, &input, 44_100, 48_000, &trim_silence);
+        let rendered = render(TestBackend::Apple, &input, 44_100, 48_000);
         let input_energy = energy(&input);
         let output_energy = energy(&rendered.output);
 
@@ -365,17 +352,14 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn resampler_apple_passthrough_near_identity(
-        apple_planar_48000: Vec<f32>,
-        trim_silence: Vec<f32>,
-    ) {
+    fn resampler_apple_passthrough_near_identity(apple_planar_48000: Vec<f32>) {
         let input = apple_planar_48000
             .as_chunks::<1024>()
             .0
             .iter()
             .map(|chunk| chunk.to_vec())
             .collect::<Vec<_>>();
-        let rendered = render(TestBackend::Apple, &input, 48_000, 48_000, &trim_silence);
+        let rendered = render(TestBackend::Apple, &input, 48_000, 48_000);
         let rms = rms_diff(&input, &rendered.output);
 
         assert_len_close("apple passthrough", rendered.frames, consts::CHUNK_FRAMES);
@@ -383,18 +367,15 @@ mod tests {
     }
 
     #[kithara::test(platform = apple, native)]
-    fn resampler_apple_rubato_shape_energy_close(
-        apple_planar_44100: Vec<f32>,
-        trim_silence: Vec<f32>,
-    ) {
+    fn resampler_apple_rubato_shape_energy_close(apple_planar_44100: Vec<f32>) {
         let input = apple_planar_44100
             .as_chunks::<1024>()
             .0
             .iter()
             .map(|chunk| chunk.to_vec())
             .collect::<Vec<_>>();
-        let apple = render(TestBackend::Apple, &input, 44_100, 48_000, &trim_silence);
-        let rubato = render(TestBackend::Rubato, &input, 44_100, 48_000, &trim_silence);
+        let apple = render(TestBackend::Apple, &input, 44_100, 48_000);
+        let rubato = render(TestBackend::Rubato, &input, 44_100, 48_000);
         let apple_energy = energy(&apple.output);
         let rubato_energy = energy(&rubato.output);
         let energy_delta = normalized_delta(apple_energy, rubato_energy);
@@ -403,12 +384,7 @@ mod tests {
         assert!(energy_delta <= consts::SHAPE_ENERGY_DELTA_TOLERANCE);
     }
 
-    fn assert_length_contract(
-        source_rate: u32,
-        target_rate: u32,
-        pcm: &[f32],
-        trim_silence: &[f32],
-    ) {
+    fn assert_length_contract(source_rate: u32, target_rate: u32, pcm: &[f32]) {
         let input = pcm
             .as_chunks::<1024>()
             .0
@@ -416,20 +392,8 @@ mod tests {
             .map(|chunk| chunk.to_vec())
             .collect::<Vec<_>>();
         let expected = expected_frames(consts::CHUNK_FRAMES, source_rate, target_rate);
-        let apple = render(
-            TestBackend::Apple,
-            &input,
-            source_rate,
-            target_rate,
-            trim_silence,
-        );
-        let rubato = render(
-            TestBackend::Rubato,
-            &input,
-            source_rate,
-            target_rate,
-            trim_silence,
-        );
+        let apple = render(TestBackend::Apple, &input, source_rate, target_rate);
+        let rubato = render(TestBackend::Rubato, &input, source_rate, target_rate);
 
         assert_eq!(apple.contract_frames, expected);
         assert_eq!(rubato.contract_frames, expected);
@@ -443,7 +407,6 @@ mod tests {
         input: &[Vec<f32>],
         source_rate: u32,
         target_rate: u32,
-        silence: &[f32],
     ) -> Rendered {
         let channels = input.len();
         let frames = frame_count(input);
@@ -451,23 +414,17 @@ mod tests {
             TestBackend::Apple => {
                 let mut resampler =
                     create_apple_resampler(source_rate, target_rate, channels, frames);
-                render_resampler(backend, &mut resampler, input, false, silence)
+                render_resampler(backend, &mut resampler, input)
             }
             TestBackend::Rubato => {
                 let mut resampler =
                     create_rubato_resampler(source_rate, target_rate, channels, frames);
-                render_resampler(backend, &mut resampler, input, true, silence)
+                render_resampler(backend, &mut resampler, input)
             }
         }
     }
 
-    fn render_resampler<R>(
-        backend: TestBackend,
-        resampler: &mut R,
-        input: &[Vec<f32>],
-        pump_rubato_tail: bool,
-        silence: &[f32],
-    ) -> Rendered
+    fn render_resampler<R>(backend: TestBackend, resampler: &mut R, input: &[Vec<f32>]) -> Rendered
     where
         R: Resampler,
     {
@@ -498,8 +455,13 @@ mod tests {
             append_planar(&mut output, &drain, produced);
         }
 
-        if pump_rubato_tail {
-            zero_pump_rubato_tail(resampler, &mut output, contract_frames, silence);
+        if backend == TestBackend::Rubato {
+            let delay = resampler.output_delay();
+            for channel in &mut output {
+                assert_eq!(channel.len(), contract_frames + 2 * delay);
+                channel.drain(..delay);
+                channel.truncate(contract_frames);
+            }
         }
 
         let frames = frame_count(&output);
@@ -559,36 +521,6 @@ mod tests {
             .options(ResamplerOptions::builder().chunk_size(frames).build())
             .pools(pools())
             .build()
-    }
-
-    fn zero_pump_rubato_tail<R>(
-        resampler: &mut R,
-        output: &mut [Vec<f32>],
-        contract_frames: usize,
-        silence: &[f32],
-    ) where
-        R: Resampler,
-    {
-        let channels = output.len();
-        let input_frames = resampler.input_frames_next();
-        let zero_input = silence[..input_frames * channels]
-            .chunks_exact(input_frames)
-            .map(<[f32]>::to_vec)
-            .collect::<Vec<_>>();
-        let zero_input_refs = planar_refs(&zero_input);
-        let mut pump_count = 0;
-        while frame_count(output) < contract_frames {
-            let out_frames = resampler.output_frames_next().max(1);
-            let mut zero_output = vec![vec![0.0; out_frames]; channels];
-            let mut zero_output_refs = planar_refs_mut(&mut zero_output);
-            let process = resampler
-                .process_into_buffer(&zero_input_refs, &mut zero_output_refs)
-                .unwrap_or_else(|err| panic!("rubato zero-pump failed: {err}"));
-            pump_count += 1;
-            assert!(pump_count <= consts::DRAIN_LIMIT);
-            let needed = contract_frames.saturating_sub(frame_count(output));
-            append_planar(output, &zero_output, process.second().min(needed));
-        }
     }
 
     fn planar_refs(planar: &[Vec<f32>]) -> Vec<&[f32]> {

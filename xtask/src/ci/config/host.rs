@@ -11,36 +11,24 @@ use serde::{Deserialize, Serialize};
 use super::is_simple_token;
 use crate::consts;
 
-/// Machine profile of one CI host: volumes, accounts, and installed roots.
-/// It is provisioned per machine and never tracked in the repository; the
-/// reviewed build contract lives in [`super::CiPins`].
+/// Untracked per-host CI machine profile; build pins live in [`super::CiPins`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CiHost {
-    /// How long a cache lease keeps its tree alive before cleanup breaks it.
+    /// Lease TTL before cleanup reclaims the cache tree.
     #[serde(default = "default_active_lease_hours")]
     pub(crate) active_lease_hours: u64,
     pub(crate) admin_user: String,
     pub(crate) aggressive_cleanup_bytes: u64,
-    /// The agents that must hold a process for work to reach this host.
-    ///
-    /// `cleanup` and `health` are periodic and spend nearly all their life
-    /// loaded with nothing running, so a missing process says nothing about
-    /// them. These are `KeepAlive`, and a missing process means work stopped.
+    /// `KeepAlive` agents that must stay running (excludes periodic jobs).
     #[serde(default = "default_always_on_agents")]
     pub(crate) always_on_agents: Vec<String>,
     pub(crate) android_home: PathBuf,
     pub(crate) brew_root: PathBuf,
-    /// Positive decimal gigabytes, such as `25GB`. Defaulted: installed
-    /// profiles predate it, and refusing to load would kill the cleanup.
+    /// Decimal gigabytes (for example `25GB`); defaulted for older profiles.
     #[serde(default = "default_build_cache_size")]
     pub(crate) build_cache_size: String,
-    /// The cache namespaces this repository still writes to.
-    ///
-    /// Cleanup prunes by name, so a namespace that stops being written to
-    /// becomes invisible rather than stale, and nothing ever comes back for it.
-    /// Six gigabytes of `cargo-reapi` stores sat here after that tool came off
-    /// the CI path. Anything not named here is pruned on its own age.
+    /// Active namespaces kept by cleanup; unlisted entries expire by age.
     #[serde(default = "default_cache_namespaces")]
     pub(crate) cache_namespaces: Vec<String>,
     pub(crate) cache_root_macos: PathBuf,
@@ -48,70 +36,50 @@ pub(crate) struct CiHost {
     pub(crate) cache_root_windows: PathBuf,
     pub(crate) ci_uid: u32,
     pub(crate) ci_user: String,
-    /// How long one cleanup pass can run before it is treated as wedged.
-    /// Defaulted: installed profiles predate it, and refusing to load would
-    /// kill the cleanup on every host that already has one.
+    /// Watchdog timeout for one cleanup pass; defaulted for older profiles.
     #[serde(default = "default_cleanup_deadline_seconds")]
     pub(crate) cleanup_deadline_seconds: u64,
-    /// Cores this machine has.
-    ///
-    /// Job admission and Cargo workers share this count. Raising admission
-    /// without lowering workers oversubscribes cores, starving runners,
-    /// sccache, and linkers. Defaulted so older installed profiles still load.
+    /// Shared by job admission and Cargo workers; defaulted for older profiles.
     #[serde(default = "default_cores")]
     pub(crate) cores: usize,
-    /// Maximum jobs admitted at once.
-    ///
-    /// Runner rendering and per-job cache partitioning share this value.
-    /// Raising it buys wall-clock and costs disk: every admitted job carries
-    /// its own checkout and `target`, and those are what the volume runs out
-    /// of. Defaulted for the same reason `cores` is.
+    /// Max concurrent jobs; defaulted for older profiles.
     #[serde(default = "default_job_concurrency")]
     pub(crate) job_concurrency: usize,
-    /// Size a host log is rotated at.
     #[serde(default = "default_log_limit_bytes")]
     pub(crate) log_limit_bytes: u64,
-    /// Optional throwaway macOS VM runner settings. Native-only hosts omit this
-    /// section; guest-only commands enforce it when invoked.
+    /// Optional throwaway macOS VM runner config.
     #[serde(default)]
     pub(crate) macos_guest: Option<MacosGuest>,
     pub(crate) gitlab_url: Url,
     pub(crate) host_root: PathBuf,
-    /// Where runners check work out when checkout storage is separate from
-    /// the host's toolchains and caches. Defaults to `host_root`.
+    /// Checkout root when separate from toolchains/caches; defaults to `host_root`.
     #[serde(default)]
     pub(crate) build_root: Option<PathBuf>,
     pub(crate) host_xcode_developer_dir: PathBuf,
-    /// How long a job waits for the volume to give back the room it needs
-    /// before refusing to start. Defaulted: installed profiles predate it, and
-    /// refusing to load would refuse every job on the host.
+    /// Seconds to wait for free disk room; defaulted for older profiles.
     #[serde(default = "default_job_room_wait_seconds")]
     pub(crate) job_room_wait_seconds: u64,
-    /// Optional project-scoped authority for retiring completed pipeline checkouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pipeline_checkout_cleanup: Option<PipelineCheckoutCleanup>,
     pub(crate) quota_bytes: u64,
     pub(crate) reject_bytes: u64,
-    /// The trees directly below a CI root that cleanup can remove whole.
+    /// Top-level dirs under a CI root that cleanup can delete whole.
     #[serde(default = "default_removable_roots")]
     pub(crate) removable_roots: Vec<String>,
-    /// Whole-gigabyte budget of each local compiler-cache store of one trust:
-    /// kache's, and sccache's when no bucket is named.
+    /// Whole-GB cap for each trust's local compiler cache store.
     pub(crate) sccache_size: String,
-    /// A mode-0600 file with the scoped S3 settings real jobs inherit.
+    /// Mode-0600 file with scoped S3 settings.
     #[serde(default)]
     pub(crate) sccache_s3_env_file: Option<PathBuf>,
     pub(crate) soft_cleanup_bytes: u64,
     pub(crate) sync_uid: u32,
     pub(crate) sync_user: String,
-    /// The Windows guest this machine serves its Windows lane from. Defaulted:
-    /// installed profiles predate it, and refusing to load would kill cleanup
-    /// on every host that has no Windows guest at all.
+    /// Optional Windows guest; defaulted for older profiles.
     #[serde(default)]
     pub(crate) windows: Option<WindowsGuest>,
 }
 
-/// A separate read-only credential; bridge and runner secrets remain isolated.
+/// Separate read-only credential for checkout retirement.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PipelineCheckoutCleanup {
@@ -169,29 +137,18 @@ pub(crate) struct MacosGuest {
     pub(crate) xcode_developer_dir: PathBuf,
 }
 
-/// The Windows guest a mac starts directly.
-///
-/// The Linux host's guest is described to libvirt, which owns its shape from
-/// then on. This one is a `qemu` process the host launches itself, so the
-/// shape belongs here rather than in a shell script beside the disk image.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub(crate) struct WindowsGuest {
     pub(crate) vcpus: u32,
     pub(crate) memory_mib: u32,
-    /// The disk carrying everything the guest writes: the page file, `TEMP`,
-    /// and build trees.
-    ///
-    /// Kept separate from the system image because Windows page files grow
-    /// `qcow2` disks permanently. Eight GB of RAM grew images by 8-12 GB,
-    /// resisting shrinking or copying. Trimming RAM below 4 GB on Windows 11
-    /// ARM causes Rust builds to swap and grow the page file anyway.
+    /// Separate data disk (page file, `TEMP`, builds) because Windows page
+    /// files permanently grow `qcow2` images by 8-12 GB.
     pub(crate) data_disk_gib: u32,
 }
 
 impl CiHost {
-    /// Loads and validates a host profile.
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("reading CI host profile {}", path.display()))?;
@@ -365,26 +322,15 @@ impl CiHost {
         Duration::from_secs(self.cleanup_deadline_seconds)
     }
 
-    /// The headroom a job insists on before it starts. The host stops starting
-    /// work above `reject_bytes`, so that remaining room is the policy minimum.
     pub(crate) const fn free_bytes_for_a_job(&self) -> u64 {
         self.quota_bytes.saturating_sub(self.reject_bytes)
     }
 
-    /// How long the gate lets a full volume come back before it refuses.
-    ///
-    /// Eight slots share this volume, so missing room is held by neighbors
-    /// until jobs end. Six merge requests failed (one 53 MB short) and passed
-    /// on retry. Waiting uses the same slot time.
     pub(crate) const fn job_room_wait(&self) -> Duration {
         Duration::from_secs(self.job_room_wait_seconds)
     }
 
-    /// `tart` resolves VM names under `TART_HOME`, and the configured bundle
-    /// is `<TART_HOME>/vms/<name>`. A launch agent inherits none of the
-    /// shell's environment, so without this it looks in `~/.tart` and cannot
-    /// see the base image at all. Native-only hosts omit `[macos_guest]` and
-    /// return `Ok(None)`.
+    /// Returns `TART_HOME` because `launchd` agents drop shell env.
     pub(crate) fn tart_home(&self) -> Result<Option<&Path>> {
         let Some(guest) = &self.macos_guest else {
             return Ok(None);
@@ -397,8 +343,6 @@ impl CiHost {
             .context("macos_guest.vm_bundle must be <TART_HOME>/vms/<name>")
     }
 
-    /// The guest mounts this bundle instead of carrying its own Xcode, so the
-    /// pinned version is whatever the host has, and the image stays small.
     pub(crate) fn host_xcode_app(&self) -> Result<&Path> {
         self.host_xcode_developer_dir
             .parent()
@@ -407,8 +351,7 @@ impl CiHost {
             .context("host_xcode_developer_dir must be <Xcode>.app/Contents/Developer")
     }
 
-    /// `launchd` starts agents with a minimal PATH. Any agent calling Homebrew
-    /// or Cargo tools must be told where they live.
+    /// Adds Homebrew and Cargo paths because `launchd` uses a minimal `PATH`.
     pub(crate) fn agent_path(&self, home: &Path) -> String {
         format!(
             "{}:{}:{}:/usr/bin:/bin:/usr/sbin:/sbin",
@@ -435,14 +378,7 @@ pub(crate) struct BuildCacheSizeError {
     value: String,
 }
 
-/// Default budget for older profiles, acting as a floor for target directories.
-/// Multi-runner hosts must set their own ceiling.
-///
-/// The Linux host inherited 25 GB across 25 runner caches (524 GB total).
-/// Hourly passes freed 470 GB, forcing seven-minute full rebuilds before
-/// two-minute tests. Fleet profiles must size `build_cache_size` for real
-/// volume capacity.
-/// Format matches kache and sccache: positive whole gigabytes plus `G`.
+/// Positive whole gigabytes plus `G` (format used by kache and sccache).
 pub(crate) fn is_whole_gigabytes(size: &str) -> bool {
     size.strip_suffix('G').is_some_and(|digits| {
         digits.bytes().all(|byte| byte.is_ascii_digit()) && digits.bytes().any(|byte| byte != b'0')
@@ -453,14 +389,11 @@ pub(crate) fn default_build_cache_size() -> String {
     "25GB".to_owned()
 }
 
-/// The Mac mini this fleet was sized on.
 const fn default_cores() -> usize {
     10
 }
 
-/// One general build and one device consumer. More general admissions need
-/// room for another checkout and build tree, so larger hosts set this value
-/// in their installed profile.
+/// Two jobs fit the disk budget and leave four Cargo workers each on 10 cores.
 const fn default_job_concurrency() -> usize {
     2
 }
@@ -490,13 +423,7 @@ fn default_removable_roots() -> Vec<String> {
         .to_vec()
 }
 
-/// Cleanup removes any unlisted cache directory whole, so owned namespaces
-/// belong here even when idle. Otherwise the container's Cargo home registry
-/// would re-fetch after every quiet week.
-///
-/// The code-owned name is spelled once, in
-/// [`CARGO_HOME_DIR`](consts::CARGO_HOME_DIR), so a profile that never
-/// overrides this key cannot spell it a second way.
+/// Listed namespaces survive cleanup even when idle.
 fn default_cache_namespaces() -> Vec<String> {
     [
         consts::CARGO_HOME_DIR,
@@ -510,17 +437,11 @@ fn default_cache_namespaces() -> Vec<String> {
     .to_vec()
 }
 
-/// Long enough to walk hundreds of gigabytes of trees. Short enough that a
-/// wedged pass costs only a few ticks, not a full day.
 pub(crate) fn default_cleanup_deadline_seconds() -> u64 {
     30 * 60
 }
 
-/// Matched to the heartbeat a dead job leaves behind.
-///
-/// Live jobs or stale claims from killed jobs hold checkouts. Claims expire
-/// after ten minutes, so waiting ten lets them reclaim. Waiting longer holds
-/// slots on full volumes.
+/// Matches the 10-minute stale claim timeout of dead jobs.
 pub(crate) const fn default_job_room_wait_seconds() -> u64 {
     600
 }
@@ -662,8 +583,6 @@ mod tests {
         );
     }
 
-    /// A deadline every installed profile predates, so refusing to load
-    /// without it would take cleanup down on the hosts it was written for.
     #[test]
     fn ci_host_load_accepts_a_profile_without_a_cleanup_deadline() {
         let directory = tempfile::tempdir().unwrap();
@@ -684,8 +603,6 @@ mod tests {
         );
     }
 
-    /// A deadline of zero arms a watchdog that fires before the pass starts,
-    /// so the host would never finish a cleanup again.
     #[test]
     fn ci_host_rejects_a_cleanup_deadline_of_zero() {
         let mut host = super::super::fixture().host;
@@ -694,8 +611,6 @@ mod tests {
         assert!(host.validate().is_err());
     }
 
-    /// Installed profiles predate the wait. Loading them without one has to
-    /// yield the wait, not zero, or the gate refuses as instantly as before.
     #[test]
     fn ci_host_load_accepts_a_profile_without_a_job_room_wait() {
         let directory = tempfile::tempdir().unwrap();
@@ -716,8 +631,6 @@ mod tests {
         );
     }
 
-    /// A host that wants a different wait gets it, so the policy stays the
-    /// profile's rather than this file's.
     #[test]
     fn a_configured_job_room_wait_replaces_the_default() {
         let mut host = super::super::fixture().host;
@@ -729,9 +642,6 @@ mod tests {
         );
     }
 
-    /// Every installed profile predates the guest, and a mac that serves no
-    /// Windows lane never grows the section. Refusing to load without it would
-    /// take cleanup down on hosts that have nothing to do with Windows.
     #[test]
     fn ci_host_load_accepts_a_profile_with_no_windows_guest() {
         let directory = tempfile::tempdir().unwrap();
@@ -794,10 +704,6 @@ mod tests {
         assert!(!is_simple_token("ci user"));
     }
 
-    /// A job cannot see the CI volume the way the host does, so it asks for
-    /// room instead of occupancy. The room it asks for is the same policy read
-    /// from the other end, and the ordering `validate` enforces keeps it above
-    /// zero.
     #[test]
     fn a_job_asks_for_the_room_the_host_policy_reserves() {
         let mut host = super::super::fixture().host;
@@ -810,8 +716,6 @@ mod tests {
         assert!(host.free_bytes_for_a_job() > 0);
     }
 
-    /// Seeded away from the defaults on both sides: a baseline read from the
-    /// default cannot prove the check fires.
     #[test]
     fn a_profile_with_fewer_usable_cores_than_jobs_is_refused() {
         let mut host = super::super::fixture().host;
@@ -845,8 +749,6 @@ mod tests {
         assert!(format!("{error:#}").contains("job_concurrency"));
     }
 
-    /// Zero is not a short lease: `older_than` reads every marker as expired,
-    /// so the sweep takes the workspace the running job is building in.
     #[test]
     fn a_profile_whose_lease_expires_immediately_is_refused() {
         let mut host = super::super::fixture().host;
@@ -891,8 +793,6 @@ mod tests {
         );
     }
 
-    /// Installed profiles predating these fields must still load. Binaries
-    /// reach hosts before profiles, and refusing them would stop every lane.
     #[test]
     fn a_profile_without_a_topology_still_loads() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -921,11 +821,6 @@ mod tests {
         assert_eq!(host.job_concurrency, 2);
     }
 
-    /// Every moved value keeps today's setting, so a profile that configures
-    /// none of them behaves exactly as the constants did.
-    ///
-    /// Installed profiles predate all six keys, so the defaults are not a
-    /// corner case: they are what every host on the fleet loads.
     #[test]
     fn the_storage_policy_defaults_match_the_constants_they_replace() {
         let directory = tempfile::tempdir().unwrap();

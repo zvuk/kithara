@@ -85,17 +85,7 @@ pub(in crate::ci::host::mac) fn prune(
     Ok(())
 }
 
-/// Leases the pipeline directory for an iOS producer or consumer.
-///
-/// Returns `None` when cleanup is unset or the job has no `GIT_CLONE_PATH`.
-/// The caller keeps the lease until the job is finished. A consumer whose
-/// producer checkout is already gone is refused; a later producer starts a new
-/// checkout rather than replaying a retired tree.
-///
-/// # Errors
-///
-/// The clone path is not this host's pipeline checkout or is a symlink. Also
-/// errors if a consumer cannot see the producer checkout under the lease.
+/// Leases the pipeline dir for an iOS producer/consumer; refuses missing producer.
 pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Result<Option<Lease>> {
     let Some(cleanup) = &config.host.pipeline_checkout_cleanup else {
         return Ok(None);
@@ -111,12 +101,14 @@ pub(in crate::ci) fn hold_for_job(config: &CiConfig, process: &Process) -> Resul
     if target.phase == Phase::Consume {
         require_producer_checkout(config.host.build_root(), &target)?;
     }
-    let lease = lease::hold(&target.pipeline_root).with_context(|| {
-        format!(
-            "leasing pipeline checkout {}",
-            target.pipeline_root.display()
-        )
-    })?;
+    let lease = xtask::lease::PROTOCOL
+        .hold(&target.pipeline_root)
+        .with_context(|| {
+            format!(
+                "leasing pipeline checkout {}",
+                target.pipeline_root.display()
+            )
+        })?;
     let after = canonical_under(config.host.build_root(), &target.pipeline_root)?;
     if before.is_some_and(|before| before != after) {
         bail!("pipeline checkout changed while its lease was taken");
@@ -187,7 +179,7 @@ fn retire(
 ) -> Result<(), Control> {
     let eviction = fence_checkout(inspected.path, qualified.pipeline_id)?;
     let live = project_root.join(qualified.pipeline_id.to_string());
-    let retry = if inspected.recovering {
+    let live_eviction = if inspected.recovering {
         match node(&live).map_err(|_| Control::Keep)? {
             None => None,
             Some(Node::Dir) => Some(fence_checkout(&live, qualified.pipeline_id)?),
@@ -214,7 +206,7 @@ fn retire(
         _ => return Err(Control::Keep),
     }
     if !tree_is_idle(process, inspected.path, api.deadline)
-        || retry.is_some() && !tree_is_idle(process, &live, api.deadline)
+        || live_eviction.is_some() && !tree_is_idle(process, &live, api.deadline)
     {
         return Err(Control::Keep);
     }
@@ -231,10 +223,10 @@ fn retire(
     Ok(())
 }
 
-/// Retain a published iOS handoff, or a live native or Safari receipt.
+/// Reports the checkout age lease from an iOS handoff or a prebuilt receipt.
 ///
-/// An idle completed checkout has no age lease. A receipt adds a lease only
-/// while its consumer job is unfinished. Soft pressure drops that receipt lease.
+/// An iOS handoff or prebuilt receipt adds a lease only while its consumer
+/// job is unfinished and disk pressure is below soft.
 pub(super) fn checkout_retention(
     path: &Path,
     jobs: &[JobBody],
@@ -252,11 +244,13 @@ pub(super) fn checkout_retention(
                 bail!("checkout handoff inspection exceeded its deadline");
             }
             let entry = entry?;
-            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
+            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER
+                && handoff_holds_lease(consts::IOS_TEST_CONSUMER_JOB, jobs, under_pressure)
+            {
                 retention = retention.max(consts::IOS_BUILD_RETENTION);
             }
             if prebuilt_receipt_consumer(&entry.path())
-                .is_some_and(|consumer| receipt_holds_lease(consumer, jobs, under_pressure))
+                .is_some_and(|consumer| handoff_holds_lease(consumer, jobs, under_pressure))
             {
                 retention = retention.max(consts::PREBUILT_TEST_RETENTION);
             }
@@ -286,7 +280,7 @@ fn prebuilt_receipt_consumer(path: &Path) -> Option<&'static str> {
         .then_some(consumer)
 }
 
-fn receipt_holds_lease(consumer: &str, jobs: &[JobBody], under_pressure: bool) -> bool {
+fn handoff_holds_lease(consumer: &str, jobs: &[JobBody], under_pressure: bool) -> bool {
     !under_pressure
         && jobs
             .iter()
@@ -298,7 +292,7 @@ fn consumer_finished(status: &str) -> bool {
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {
-    Ok(match lease::evict(path) {
+    Ok(match xtask::lease::PROTOCOL.evict(path) {
         Ok(Some(eviction)) => eviction,
         Ok(None) => {
             info!(

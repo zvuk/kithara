@@ -20,7 +20,7 @@ use kithara_devtools::{
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::{environment::process_var, partial, run::PipelineKind};
+use super::{environment::process_var, lane::plan::admission_variable, partial, run::PipelineKind};
 use crate::{
     config::{AfterDraft, CiLaneConfig, CiProjectConfig},
     consts,
@@ -34,15 +34,12 @@ pub(crate) struct VerdictArgs {
 
 #[derive(Debug, Subcommand)]
 enum VerdictCommand {
-    /// Record what the default branch failed, for later runs to compare against.
     Record {
         #[command(flatten)]
         common: Common,
-        /// Commit the recorded run belongs to.
         #[arg(long)]
         sha: String,
     },
-    /// Fail when this run breaks something the default branch does not.
     Check {
         #[command(flatten)]
         common: Common,
@@ -51,10 +48,8 @@ enum VerdictCommand {
 
 #[derive(Clone, Debug, Args)]
 struct Common {
-    /// Directory holding this run's `JUnit` reports.
     #[arg(long, default_value = ".ci-artifacts/junit")]
     reports: PathBuf,
-    /// Journal kept on the executor, outliving artifact expiry.
     #[arg(long, env = "KITHARA_VERDICT_JOURNAL")]
     journal: PathBuf,
     /// Commit this run is based on.
@@ -65,7 +60,6 @@ struct Common {
     base: Option<String>,
 }
 
-/// One run of the default branch, as the journal remembers it.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Run {
@@ -117,6 +111,22 @@ impl JournalFile {
         Journal::load(&self.path)
     }
 
+    fn open_lock(&self) -> Result<fs::File> {
+        let parent = self
+            .lock_path
+            .parent()
+            .context("verdict journal lock has no parent directory")?;
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating verdict directory {}", parent.display()))?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)
+            .with_context(|| format!("opening verdict lock {}", self.lock_path.display()))
+    }
+
     fn update<T>(&self, operation: impl FnOnce(&mut Journal) -> Result<T>) -> Result<T> {
         let subject = format!("verdict journal {}", self.path.display());
         let holder = crate::job::lock_holder();
@@ -133,25 +143,16 @@ impl JournalFile {
         journal.store(&self.path)?;
         Ok(output)
     }
-
-    fn open_lock(&self) -> Result<fs::File> {
-        let parent = self
-            .lock_path
-            .parent()
-            .context("verdict journal lock has no parent directory")?;
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating verdict directory {}", parent.display()))?;
-        OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&self.lock_path)
-            .with_context(|| format!("opening verdict lock {}", self.lock_path.display()))
-    }
 }
 
 impl Journal {
+    fn jobs(&self) -> BTreeSet<&str> {
+        self.runs
+            .iter()
+            .flat_map(|run| run.jobs.iter().map(String::as_str))
+            .collect()
+    }
+
     fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -159,6 +160,17 @@ impl Journal {
         let text =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    fn record(&mut self, run: Run) {
+        self.runs.retain(|kept| kept.sha != run.sha);
+        self.runs.push(run);
+        let excess = self.runs.len().saturating_sub(consts::REMEMBERED_RUNS);
+        self.runs.drain(..excess);
+    }
+
+    fn run_at(&self, sha: &str) -> Option<&Run> {
+        self.runs.iter().find(|run| run.sha == sha)
     }
 
     fn store(&self, path: &Path) -> Result<()> {
@@ -178,30 +190,10 @@ impl Journal {
         sync::directory(path)
     }
 
-    /// A run replaces its own earlier entry rather than stacking beside it, so
-    /// a retried commit does not hold two seats in the window.
-    fn record(&mut self, run: Run) {
-        self.runs.retain(|kept| kept.sha != run.sha);
-        self.runs.push(run);
-        let excess = self.runs.len().saturating_sub(consts::REMEMBERED_RUNS);
-        self.runs.drain(..excess);
-    }
-
-    fn run_at(&self, sha: &str) -> Option<&Run> {
-        self.runs.iter().find(|run| run.sha == sha)
-    }
-
     fn tests(&self) -> BTreeSet<&str> {
         self.runs
             .iter()
             .flat_map(|run| run.tests.iter().map(String::as_str))
-            .collect()
-    }
-
-    fn jobs(&self) -> BTreeSet<&str> {
-        self.runs
-            .iter()
-            .flat_map(|run| run.jobs.iter().map(String::as_str))
             .collect()
     }
 }
@@ -234,7 +226,6 @@ mod sync {
     }
 }
 
-/// A test's identity across runs and lanes.
 fn canonical_id(id: &str, aliases: &BTreeMap<String, String>) -> String {
     aliases
         .iter()
@@ -250,8 +241,6 @@ fn case_id(case: &CaseTiming, aliases: &BTreeMap<String, String>) -> String {
     canonical_id(&format!("{}::{}", case.suite, case.name), aliases)
 }
 
-/// The raw report relative to the producer's target. Lanes without a
-/// report still leave a failure marker.
 pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
     match lane {
         "apple-test"
@@ -269,7 +258,6 @@ pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
     }
 }
 
-/// Clear job-local staging. The verdict keeps the reports downloaded as needs.
 pub(crate) fn clear(root: &Path, lane: &str) -> Result<()> {
     let directory = root.join(consts::REPORT_DIR);
     if lane == "verdict" {
@@ -289,7 +277,6 @@ pub(crate) fn mark_failed(root: &Path, lane: &str) -> Result<()> {
     fs::write(&marker, "").with_context(|| format!("writing {}", marker.display()))
 }
 
-/// The caller holds the producer's target through both raw report operations.
 pub(crate) fn with_report(
     root: &Path,
     lane: &str,
@@ -322,9 +309,6 @@ fn stage_report(root: &Path, lane: &str, raw: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The journal lives below this executor's shared cache root, outside trust-
-/// and platform-specific compiler caches. `KITHARA_VERDICT_JOURNAL` can
-/// override the path.
 fn journal_path(shared_root: &Path) -> PathBuf {
     shared_root.join("verdict/journal.json")
 }
@@ -353,8 +337,7 @@ fn resolve_journal_path(shared_root: &Path, var: &dyn Fn(&str) -> Option<OsStrin
         .map_or_else(|| journal_path(shared_root), PathBuf::from)
 }
 
-/// `main` and the nightly chain describe the default branch, so they record.
-/// Everything else is measured against what they recorded.
+/// `main` and nightly record; all other pipelines compare against the journal.
 pub(crate) fn lane(
     root: &Path,
     shared_root: &Path,
@@ -393,10 +376,8 @@ pub(crate) fn lane_in(
     judge(&common, (kind, &part), ci, test, sha.as_deref())
 }
 
-/// What part of the merge's checks the run repeats.
 #[derive(Default)]
 struct Part {
-    /// It follows its draft's passed run of the same merge.
     follows_draft: bool,
     /// GitLab runs GitHub Draft jobs from the GitHub lane list.
     gitlab_only: bool,
@@ -494,7 +475,7 @@ fn required_checks(
     let platforms = env_utf8("KITHARA_PLATFORMS", var)?;
     if matches!(
         kind,
-        PipelineKind::Platforms | PipelineKind::Main | PipelineKind::Nightly
+        PipelineKind::Platforms | PipelineKind::Main | PipelineKind::Weekly
     ) && platforms.is_some_and(|platforms| {
         platforms
             .split(',')
@@ -502,10 +483,37 @@ fn required_checks(
     }) {
         checks.insert("android-test".to_owned());
     }
+    if env_utf8("KITHARA_PLAN_VERIFIED", var)?.as_deref() == Some("1")
+        && env_utf8("KITHARA_PLAN_GENERATION", var)?
+            .is_some_and(|generation| !generation.is_empty())
+    {
+        for name in ["android-test", "apple-ios-test"] {
+            if !declared_reports(ci, name)?.is_empty() {
+                require_admitted_report(name, &mut checks, var)?;
+            }
+        }
+    }
     if let Some(repeated) = repeated_checks(ci, part_jobs) {
         checks.retain(|check| repeated.contains(check.as_str()));
     }
     Ok(checks)
+}
+
+fn require_admitted_report(
+    name: &str,
+    checks: &mut BTreeSet<String>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<()> {
+    let variable = admission_variable(name);
+    match env_utf8(&variable, var)?.as_deref() {
+        Some("1") => {
+            checks.insert(name.to_owned());
+        }
+        Some("0") => {}
+        Some(_) => bail!("{variable} is not 0 or 1"),
+        None => bail!("{variable} is missing"),
+    }
+    Ok(())
 }
 
 fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a BTreeSet<String>> {
@@ -579,8 +587,6 @@ fn judge(
     sha: Option<&str>,
 ) -> Result<()> {
     let expected = expected_producers(ci, test, kind, part)?;
-    // A repeat of jobs none of which names a test can leave nothing behind
-    // when they pass, and that is its verdict.
     if part.jobs.is_some()
         && part.required_checks.is_empty()
         && expected.is_empty()
@@ -700,13 +706,8 @@ fn check(
     )
 }
 
-/// The window defines what counts as a new failure. It unions the last runs
-/// of the default branch, so a 25% flaky test does not look like a regression
-/// against one green run.
-///
-/// The base commit is already among those five, so it does not widen the
-/// window. It still shows whether a failure existed when you branched, unlike a
-/// week-old failure. It is returned separately for that reason.
+/// Window unions the last default-branch runs to absorb flakes; base failures
+/// are returned separately.
 fn attested_at_base(
     journal: &Journal,
     base: Option<&str>,
@@ -776,9 +777,7 @@ struct Observed {
     cases: usize,
 }
 
-/// Every lane that can name its tests contributes them. Browser, sanitiser,
-/// and mutation lanes contribute their lane name instead. A failure there can
-/// still hold a merge request instead of going silent.
+/// Lanes without per-test IDs (browser, sanitizer, mutation) report by lane name.
 fn observe(
     common: &Common,
     aliases: &BTreeMap<String, String>,
@@ -812,14 +811,10 @@ struct ExpectedProducer<'a> {
     share: Share,
 }
 
-/// How much of a producer's suite the run selects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Share {
     Whole,
-    /// A draft's share, which can be nothing.
     Draft,
-    /// What a passed draft of the same merge left, which can be nothing and
-    /// need not hold the required cases the draft already ran.
     Rest,
 }
 
@@ -934,9 +929,7 @@ fn no_applicable_suites(
     Ok(empty)
 }
 
-/// A lane that failed leaves its name behind, whether it could name a
-/// test. `GitLab` hands a job no status for the jobs it needed, so the marker is
-/// what carries that across.
+/// Failure markers carry status across GitLab `needs` jobs.
 fn failed_markers(root: &Path) -> Result<BTreeSet<String>> {
     if !root.exists() {
         return Ok(BTreeSet::new());
@@ -1017,13 +1010,18 @@ mod tests {
 
     use super::*;
 
-    const LEGACY_BRANCH: &[ExpectedProducer<'static>] = &[ExpectedProducer {
-        lane: "apple-test",
-        test_lane: "workspace",
-        prefix: None,
-        share: Share::Draft,
-    }];
-    const APPLE_NET_UNITS: &str = "apple-net-units";
+    mod consts {
+        use super::{ExpectedProducer, Share};
+
+        pub(super) const LEGACY_BRANCH: &[ExpectedProducer<'static>] = &[ExpectedProducer {
+            lane: "apple-test",
+            test_lane: "workspace",
+            prefix: None,
+            share: Share::Draft,
+        }];
+        pub(super) const APPLE_NET_UNITS: &str = "apple-net-units";
+        pub(super) const PASSING: &str = r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#;
+    }
 
     fn run_of(sha: &str, tests: &[&str], jobs: &[&str]) -> Run {
         Run {
@@ -1062,14 +1060,14 @@ mod tests {
     #[test]
     fn the_window_forgets_what_falls_out_of_it() {
         let mut journal = Journal::default();
-        for index in 0..=consts::REMEMBERED_RUNS {
+        for index in 0..=crate::consts::REMEMBERED_RUNS {
             journal.record(run_of(
                 &index.to_string(),
                 &[&format!("suite::{index}")],
                 &[],
             ));
         }
-        assert_eq!(journal.runs.len(), consts::REMEMBERED_RUNS);
+        assert_eq!(journal.runs.len(), crate::consts::REMEMBERED_RUNS);
         assert!(!journal.tests().contains("suite::0"));
         assert!(journal.tests().contains("suite::5"));
     }
@@ -1103,7 +1101,6 @@ mod tests {
         journal.record(run_of("later", &["suite::b"], &[]));
         assert!(attested_at_base(&journal, Some("gone"), &BTreeMap::new()).is_empty());
         assert!(attested_at_base(&journal, None, &BTreeMap::new()).is_empty());
-        // The window is untouched by either: it is what the verdict compares to.
         assert_eq!(journal.tests(), BTreeSet::from(["suite::b"]));
     }
 
@@ -1142,7 +1139,7 @@ mod tests {
     #[test]
     fn a_lane_that_produced_nothing_publishes_nothing() {
         let directory = tempfile::tempdir().unwrap();
-        let reports = directory.path().join(consts::REPORT_DIR);
+        let reports = directory.path().join(crate::consts::REPORT_DIR);
         fs::create_dir_all(&reports).unwrap();
         fs::write(reports.join("apple-test.xml"), "<testsuites/>").unwrap();
         clear(directory.path(), "apple-lint").unwrap();
@@ -1155,19 +1152,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         mark_failed(directory.path(), "web-chromium").unwrap();
         assert_eq!(
-            failed_markers(&directory.path().join(consts::REPORT_DIR)).unwrap(),
+            failed_markers(&directory.path().join(crate::consts::REPORT_DIR)).unwrap(),
             BTreeSet::from(["web-chromium".to_owned()])
         );
     }
 
-    /// A draft lane outside the draft scope reports "skipped: not required"
-    /// with an empty selection. The verdict counts that as a pass only for the
-    /// producer a branch expects.
     #[test]
     fn a_draft_lane_skipped_as_not_required_passes_without_junit() {
         let directory = tempfile::tempdir().unwrap();
         let common = Common {
-            reports: directory.path().join(consts::REPORT_DIR),
+            reports: directory.path().join(crate::consts::REPORT_DIR),
             journal: directory.path().join("journal.json"),
             base: Some("base".to_owned()),
         };
@@ -1177,7 +1171,7 @@ mod tests {
         journal.record(run_of("base", &[], &[]));
         journal.store(&common.journal).unwrap();
 
-        check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap();
+        check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).unwrap();
         assert!(check(&common, &BTreeMap::new(), &[]).is_err());
     }
 
@@ -1185,7 +1179,7 @@ mod tests {
     fn a_retried_pass_cannot_hide_behind_a_known_lane_failure() {
         let directory = tempfile::tempdir().unwrap();
         let common = Common {
-            reports: directory.path().join(consts::REPORT_DIR),
+            reports: directory.path().join(crate::consts::REPORT_DIR),
             journal: directory.path().join("journal.json"),
             base: Some("base".to_owned()),
         };
@@ -1233,7 +1227,7 @@ mod tests {
         let builds = tempfile::tempdir().unwrap();
         let other = builds.path().join("apple-test-0");
         let own = builds.path().join("apple-net-units-0");
-        let report = produced_report(APPLE_NET_UNITS).unwrap();
+        let report = produced_report(consts::APPLE_NET_UNITS).unwrap();
         for slot in [&other, &own] {
             let path = slot.join(report);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1242,22 +1236,22 @@ mod tests {
         let root = checkout.path();
         std::os::unix::fs::symlink(&other, root.join("target")).unwrap();
 
-        clear(root, APPLE_NET_UNITS).unwrap();
-        mark_failed(root, APPLE_NET_UNITS).unwrap();
-        let staged = root.join(consts::REPORT_DIR);
+        clear(root, consts::APPLE_NET_UNITS).unwrap();
+        mark_failed(root, consts::APPLE_NET_UNITS).unwrap();
+        let staged = root.join(crate::consts::REPORT_DIR);
         let marker = staged.join("apple-net-units.failed");
         assert!(marker.is_file());
         assert!(!staged.join("apple-net-units.xml").exists());
         assert!(other.join(report).is_file());
         assert!(own.join(report).is_file());
 
-        clear(root, APPLE_NET_UNITS).unwrap();
+        clear(root, consts::APPLE_NET_UNITS).unwrap();
         assert!(!marker.exists());
         let target = Target::enter(
             root,
             LaneTarget {
-                name: APPLE_NET_UNITS,
-                window: consts::DAY,
+                name: consts::APPLE_NET_UNITS,
+                window: crate::consts::DAY,
             },
             &|var| match var {
                 "CI" => Some("true".into()),
@@ -1271,20 +1265,20 @@ mod tests {
         };
         assert_eq!(build.path(), &own);
         let raw = build.path().join(report);
-        let outcome = with_report(root, APPLE_NET_UNITS, &raw, || {
+        let outcome = with_report(root, consts::APPLE_NET_UNITS, &raw, || {
             assert!(!raw.exists());
             bail!("tool preflight failed");
         });
         assert!(outcome.is_err());
-        mark_failed(root, APPLE_NET_UNITS).unwrap();
+        mark_failed(root, consts::APPLE_NET_UNITS).unwrap();
 
         assert!(marker.is_file());
         assert!(!staged.join("apple-net-units.xml").exists());
         assert!(other.join(report).is_file());
         assert!(!raw.exists());
 
-        clear(root, APPLE_NET_UNITS).unwrap();
-        with_report(root, APPLE_NET_UNITS, &raw, || {
+        clear(root, consts::APPLE_NET_UNITS).unwrap();
+        with_report(root, consts::APPLE_NET_UNITS, &raw, || {
             fs::write(
                 root.join("target").join(report),
                 "<testsuites tests=\"1\"/>",
@@ -1302,7 +1296,7 @@ mod tests {
     #[test]
     fn a_retried_lane_publishes_only_its_current_evidence() {
         let directory = tempfile::tempdir().unwrap();
-        let reports = directory.path().join(consts::REPORT_DIR);
+        let reports = directory.path().join(crate::consts::REPORT_DIR);
         fs::create_dir_all(&reports).unwrap();
         fs::write(reports.join("apple-ios-test.failed"), "").unwrap();
         fs::write(reports.join("apple-lint.failed"), "").unwrap();
@@ -1326,7 +1320,7 @@ mod tests {
     #[test]
     fn a_retried_verdict_keeps_downloaded_evidence_but_drops_its_own_marker() {
         let directory = tempfile::tempdir().unwrap();
-        let reports = directory.path().join(consts::REPORT_DIR);
+        let reports = directory.path().join(crate::consts::REPORT_DIR);
         fs::create_dir_all(&reports).unwrap();
         fs::write(reports.join("apple-test.xml"), "<testsuites/>").unwrap();
         fs::write(reports.join("apple-ios-test.failed"), "").unwrap();
@@ -1345,7 +1339,7 @@ mod tests {
     #[test]
     fn checkout_cleanup_removes_stale_evidence_before_needs_are_downloaded() {
         let directory = tempfile::tempdir().unwrap();
-        let reports = directory.path().join(consts::REPORT_DIR);
+        let reports = directory.path().join(crate::consts::REPORT_DIR);
         fs::create_dir_all(&reports).unwrap();
         fs::write(reports.join("apple-ios-test.failed"), "").unwrap();
 
@@ -1475,12 +1469,10 @@ mod tests {
         use super::*;
         use crate::config::CiLaneStep;
 
-        const PASSING: &str = r#"<testsuites><testsuite name="suite"><testcase classname="suite" name="pass" time="0.1"/></testsuite></testsuites>"#;
-
         fn fixture(jobs: &[&str]) -> (TempDir, Common) {
             let directory = tempfile::tempdir().unwrap();
             let common = Common {
-                reports: directory.path().join(consts::REPORT_DIR),
+                reports: directory.path().join(crate::consts::REPORT_DIR),
                 journal: directory.path().join("journal.json"),
                 base: Some("base".to_owned()),
             };
@@ -1518,7 +1510,8 @@ mod tests {
                 &crate::testing::workspace::root(),
             )
             .unwrap();
-            let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
+            let apple =
+                consts::PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
             let wrong = format!(
                 "<testsuites><testsuite name=\"kithara-net\">{}</testsuite></testsuites>",
                 (0..90)
@@ -1535,20 +1528,20 @@ mod tests {
                 PipelineKind::Quarantine,
                 PipelineKind::Platforms,
                 PipelineKind::Main,
-                PipelineKind::Nightly,
+                PipelineKind::Weekly,
                 PipelineKind::Release,
             ] {
-                let (directory, common) = fixture(&[APPLE_NET_UNITS]);
+                let (directory, common) = fixture(&[consts::APPLE_NET_UNITS]);
                 snapshot(&common, true);
-                fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+                fs::write(common.reports.join("apple-test.xml"), consts::PASSING).unwrap();
                 let selection = common.reports.join("apple-net-units.selection.json");
                 let report = common.reports.join("apple-net-units.xml");
                 let marker = common.reports.join("apple-net-units.failed");
                 let before = fs::read(&common.journal).unwrap();
                 for (selected, xml, failed, passes) in [
-                    (None, Some(PASSING), false, false),
-                    (Some("{"), Some(PASSING), false, false),
-                    (Some(r#"["other"]"#), Some(PASSING), false, false),
+                    (None, Some(consts::PASSING), false, false),
+                    (Some("{"), Some(consts::PASSING), false, false),
+                    (Some(r#"["other"]"#), Some(consts::PASSING), false, false),
                     (Some(r#"["workspace"]"#), None, false, false),
                     (Some(r#"["workspace"]"#), Some("<"), false, false),
                     (
@@ -1575,8 +1568,8 @@ mod tests {
                         false,
                         false,
                     ),
-                    (Some(r#"["workspace"]"#), Some(PASSING), true, false),
-                    (Some("[]"), Some(PASSING), false, false),
+                    (Some(r#"["workspace"]"#), Some(consts::PASSING), true, false),
+                    (Some("[]"), Some(consts::PASSING), false, false),
                     (Some("[]"), None, true, false),
                     (Some("[]"), None, false, false),
                     (Some(r#"["workspace"]"#), Some(wrong.as_str()), false, false),
@@ -1592,7 +1585,7 @@ mod tests {
                         fs::write(&report, xml).unwrap();
                     }
                     if failed {
-                        mark_failed(directory.path(), APPLE_NET_UNITS).unwrap();
+                        mark_failed(directory.path(), consts::APPLE_NET_UNITS).unwrap();
                     }
                     let result = judge(
                         &common,
@@ -1621,11 +1614,11 @@ mod tests {
             (ci, project.test)
         }
 
-        /// Drafts run no Apple producers; promotion must prove their full scope.
         #[test]
         fn a_ready_run_after_its_draft_still_requires_full_apple_evidence() {
             let (ci, test) = repository();
-            let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
+            let apple =
+                consts::PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
             let failing = apple.replace("/>", "><failure/></testcase>");
             let after_draft = Part {
                 follows_draft: true,
@@ -1634,15 +1627,15 @@ mod tests {
             };
             for (part, xml, passes) in [
                 (&after_draft, "<testsuites/>", false),
-                (&after_draft, PASSING, false),
+                (&after_draft, consts::PASSING, false),
                 (&after_draft, failing.as_str(), false),
                 (&after_draft, apple.as_str(), true),
                 (&Part::default(), "<testsuites/>", false),
-                (&Part::default(), PASSING, false),
+                (&Part::default(), consts::PASSING, false),
             ] {
                 let (_directory, common) = fixture(&[]);
                 snapshot(&common, true);
-                fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+                fs::write(common.reports.join("apple-test.xml"), consts::PASSING).unwrap();
                 fs::write(
                     common.reports.join("apple-net-units.selection.json"),
                     r#"["workspace"]"#,
@@ -1665,8 +1658,6 @@ mod tests {
             }
         }
 
-        /// A run that repeats some jobs expects reports from those alone, and
-        /// a repeat whose jobs name no test passes on nothing.
         #[test]
         fn a_repeat_of_failed_jobs_expects_only_their_reports() {
             let (ci, test) = repository();
@@ -1684,7 +1675,7 @@ mod tests {
                 let (_directory, common) = fixture(&[]);
                 if apple_test {
                     snapshot(&common, true);
-                    fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+                    fs::write(common.reports.join("apple-test.xml"), consts::PASSING).unwrap();
                 }
                 let result = judge(
                     &common,
@@ -1702,8 +1693,8 @@ mod tests {
             for (name, report, passes) in [
                 ("apple-test.xml", "", false),
                 ("apple-test.xml", "<testsuites/>", false),
-                ("unrelated.xml", PASSING, false),
-                ("apple-test.xml", PASSING, true),
+                ("unrelated.xml", consts::PASSING, false),
+                ("apple-test.xml", consts::PASSING, true),
             ] {
                 let (_directory, common) = fixture(&[]);
                 snapshot(&common, true);
@@ -1711,7 +1702,7 @@ mod tests {
                     fs::write(common.reports.join(name), report).unwrap();
                 }
                 assert_eq!(
-                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_ok(),
+                    check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).is_ok(),
                     passes,
                     "{name}: {report}"
                 );
@@ -1731,12 +1722,12 @@ mod tests {
             ] {
                 let (_directory, common) = fixture(&[]);
                 fs::write(common.reports.join("unrelated.selection.json"), "[]").unwrap();
-                fs::write(common.reports.join("unrelated.xml"), PASSING).unwrap();
+                fs::write(common.reports.join("unrelated.xml"), consts::PASSING).unwrap();
                 if let Some(evidence) = evidence {
                     fs::write(common.reports.join("apple-test.selection.json"), evidence).unwrap();
                 }
                 assert!(
-                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err(),
+                    check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).is_err(),
                     "invalid selection: {evidence:?}"
                 );
             }
@@ -1757,7 +1748,7 @@ mod tests {
                 snapshot(&common, false);
                 fs::write(common.reports.join(name), contents).unwrap();
                 assert!(
-                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err(),
+                    check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).is_err(),
                     "{name}: {contents}"
                 );
             }
@@ -1768,7 +1759,7 @@ mod tests {
             let (_directory, common) = fixture(&["apple-test"]);
             snapshot(&common, true);
             fs::write(common.reports.join("apple-test.failed"), "").unwrap();
-            assert!(check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_err());
+            assert!(check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).is_err());
         }
 
         #[test]
@@ -1777,7 +1768,7 @@ mod tests {
                 let (_directory, common) = fixture(known);
                 fs::write(common.reports.join("apple-test.failed"), "").unwrap();
                 assert_eq!(
-                    check(&common, &BTreeMap::new(), LEGACY_BRANCH).is_ok(),
+                    check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).is_ok(),
                     passes
                 );
             }
@@ -1788,10 +1779,10 @@ mod tests {
             let (_directory, common) = fixture(&[]);
             snapshot(&common, false);
             fs::remove_file(&common.journal).unwrap();
-            check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap();
+            check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).unwrap();
 
             fs::write(common.reports.join("apple-test.failed"), "").unwrap();
-            let error = check(&common, &BTreeMap::new(), LEGACY_BRANCH).unwrap_err();
+            let error = check(&common, &BTreeMap::new(), consts::LEGACY_BRANCH).unwrap_err();
             assert!(
                 error.to_string().contains("is empty"),
                 "an unseeded journal must still fail when anything fails: {error}"
@@ -1818,11 +1809,25 @@ mod tests {
             judge(common, (kind, &part), &ci, &test, Some("current"))
         }
 
+        fn verified_plan_env() -> Vec<(&'static str, &'static str)> {
+            vec![
+                ("KITHARA_PLAN_VERIFIED", "1"),
+                ("KITHARA_PLAN_GENERATION", "1"),
+                ("KITHARA_ADMIT_ANDROID_TEST", "0"),
+                ("KITHARA_ADMIT_APPLE_IOS_TEST", "0"),
+            ]
+        }
+
+        fn set_plan_env(env: &mut [(&'static str, &'static str)], key: &str, value: &'static str) {
+            env.iter_mut().find(|(name, _)| *name == key).unwrap().1 = value;
+        }
+
         fn seeded_passing(files: &[&str]) -> (TempDir, Common) {
             let (directory, common) = fixture(&[]);
             snapshot(&common, true);
-            let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
-            fs::write(common.reports.join("apple-test.xml"), PASSING).unwrap();
+            let apple =
+                consts::PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
+            fs::write(common.reports.join("apple-test.xml"), consts::PASSING).unwrap();
             fs::write(
                 common.reports.join("apple-net-units.selection.json"),
                 r#"["workspace"]"#,
@@ -1830,7 +1835,7 @@ mod tests {
             .unwrap();
             fs::write(common.reports.join("apple-net-units.xml"), apple).unwrap();
             for file in files {
-                fs::write(common.reports.join(file), PASSING).unwrap();
+                fs::write(common.reports.join(file), consts::PASSING).unwrap();
             }
             (directory, common)
         }
@@ -1914,6 +1919,64 @@ mod tests {
         }
 
         #[test]
+        fn verified_admission_flags_require_declared_mobile_reports() {
+            let (_dir, common) = seeded_passing(&[]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "1");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(format!("{err:#}").contains("android-test"), "{err:#}");
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test.xml"]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&["apple-ios-test-rust.xml"]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&[
+                "android-test.xml",
+                "apple-ios-test.xml",
+                "apple-ios-test-rust.xml",
+            ]);
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "1");
+            set_plan_env(&mut env, "KITHARA_ADMIT_APPLE_IOS_TEST", "1");
+            judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap();
+
+            fs::remove_file(common.reports.join("android-test.xml")).unwrap();
+            assert!(judge_with_env(&common, PipelineKind::MergeRequest, None, &env).is_err());
+
+            let (_dir, common) = seeded_passing(&[]);
+            judge_with_env(
+                &common,
+                PipelineKind::MergeRequest,
+                None,
+                &verified_plan_env(),
+            )
+            .unwrap();
+
+            let (_dir, common) = seeded_passing(&[]);
+            let mut env = verified_plan_env();
+            env.retain(|(key, _)| *key != "KITHARA_ADMIT_ANDROID_TEST");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("KITHARA_ADMIT_ANDROID_TEST"),
+                "{err:#}"
+            );
+
+            let mut env = verified_plan_env();
+            set_plan_env(&mut env, "KITHARA_ADMIT_ANDROID_TEST", "yes");
+            let err = judge_with_env(&common, PipelineKind::MergeRequest, None, &env).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("KITHARA_ADMIT_ANDROID_TEST"),
+                "{err:#}"
+            );
+        }
+
+        #[test]
         fn platforms_android_requires_android_report_unless_repeat_omits_it() {
             let (ci, test) = repository();
             let (_dir, common) = seeded_passing(&[]);
@@ -1937,7 +2000,7 @@ mod tests {
                 .is_err()
             );
 
-            fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
+            fs::write(common.reports.join("android-test.xml"), consts::PASSING).unwrap();
             judge(
                 &common,
                 (PipelineKind::Platforms, &full_part),
@@ -1988,16 +2051,16 @@ mod tests {
             let shared_root = tempfile::tempdir().unwrap();
             let (_seed_dir, seeded) = seeded_passing(&[]);
 
-            let staged_dir = root.path().join(consts::REPORT_DIR);
+            let staged_dir = root.path().join(crate::consts::REPORT_DIR);
             fs::create_dir_all(&staged_dir).unwrap();
-            fs::write(staged_dir.join("android-test.xml"), PASSING).unwrap();
+            fs::write(staged_dir.join("android-test.xml"), consts::PASSING).unwrap();
 
             let raw = root
                 .path()
                 .join("target")
                 .join(produced_report("android-test").unwrap());
             fs::create_dir_all(raw.parent().unwrap()).unwrap();
-            fs::write(&raw, PASSING).unwrap();
+            fs::write(&raw, consts::PASSING).unwrap();
 
             clear(root.path(), "android-test").unwrap();
             let run_err = with_report(root.path(), "android-test", &raw, || {
@@ -2043,7 +2106,7 @@ mod tests {
             let (ci, _) = repository();
             let temp = tempfile::tempdir().unwrap();
             let outside = temp.path().join("outside.xml");
-            fs::write(&outside, PASSING).unwrap();
+            fs::write(&outside, consts::PASSING).unwrap();
 
             let reports = temp.path().join("reports");
             fs::create_dir_all(&reports).unwrap();
@@ -2101,7 +2164,7 @@ mod tests {
             .unwrap_err();
             assert!(format!("{err:#}").contains("android-test"), "{err:#}");
 
-            fs::write(common.reports.join("android-test.xml"), PASSING).unwrap();
+            fs::write(common.reports.join("android-test.xml"), consts::PASSING).unwrap();
             judge_with_env(
                 &common,
                 PipelineKind::Platforms,
@@ -2147,8 +2210,8 @@ mod tests {
                 "KITHARA_CI_PROFILE",
                 "KITHARA_ONLY",
                 "KITHARA_AFFECTED",
-                consts::QUARANTINE_JOBS_ENV,
-                consts::QUARANTINE_DRAFT_JOBS_ENV,
+                crate::consts::QUARANTINE_JOBS_ENV,
+                crate::consts::QUARANTINE_DRAFT_JOBS_ENV,
             ] {
                 let bad_var = |asked: &str| (asked == key).then(|| OsString::from_vec(vec![0xff]));
                 let err = lane_in(

@@ -165,7 +165,7 @@ fn rebuild(
     // Windows installs in phases with a power cycle between them, and
     // virt-install leaves the guest set to stay down after the first one so a
     // caller can inspect it. A CI machine has nobody to inspect it: the guest
-    // should come back on its own until it is a runner.
+    // must come back on its own until it is a runner.
     process.require_tools(&["virt-xml"])?;
     process.run(
         "virt-xml",

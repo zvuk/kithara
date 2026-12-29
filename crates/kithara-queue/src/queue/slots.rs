@@ -6,8 +6,22 @@ use kithara_signal::SessionFrame;
 /// A track loaded in the background: it holds a decoder lane and no slot.
 pub(super) struct Parked<T> {
     pub(super) item: TrackId,
+    pub(super) signal_origin: u64,
     pub(super) track: T,
     pub(super) load: Option<LoadState>,
+}
+
+impl<T> Parked<T> {
+    pub(super) fn into_active(self, slot: Slot, role: Role) -> Active<T> {
+        Active {
+            slot,
+            role,
+            item: self.item,
+            signal_origin: self.signal_origin,
+            track: self.track,
+            load: self.load,
+        }
+    }
 }
 
 /// What an active track is to the queue.
@@ -28,6 +42,7 @@ pub(super) enum Role {
 /// One track on the deck's mixer.
 pub(super) struct Active<T> {
     pub(super) item: TrackId,
+    pub(super) signal_origin: u64,
     pub(super) slot: Slot,
     pub(super) track: T,
     pub(super) role: Role,
@@ -268,6 +283,7 @@ mod tests {
     fn active(slot: u16, role: Role) -> Active<()> {
         Active {
             item: TrackId(u64::from(slot)),
+            signal_origin: u64::from(slot),
             slot: Slot::new(slot),
             track: (),
             role,

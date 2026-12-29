@@ -199,6 +199,10 @@ impl<T: StreamType> StreamAudioSource<T> {
 impl<T: StreamType> AudioSource for StreamAudioSource<T> {
     type Chunk = AudioChunk;
 
+    fn cancel_source(&mut self) {
+        self.fail(TrackFailureKind::SourceCancelled, None);
+    }
+
     fn commit_source_end(&mut self, end: crate::SourceEnd, meta: kithara_signal::AudioChunkInfo) {
         if meta.source_revision == self.decode.discontinuity().revision()
             && meta.visible_origin == self.decode.active().visible_origin()

@@ -43,7 +43,7 @@ pub(super) fn publish(
             }
             sync_links(&api, tag, &links)
         }
-        // A release that does not exist answers 403 as well as 404.
+        // A release that does not exist answers 403 and 404.
         403 | 404 => {
             println!("[gitlab] creating release {tag}...");
             create_release(&api, tag, title, notes, &links)

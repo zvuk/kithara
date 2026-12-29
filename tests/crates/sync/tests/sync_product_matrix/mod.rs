@@ -16,6 +16,8 @@ mod publication;
 mod qualification;
 mod queue;
 mod rows;
+#[cfg(not(target_arch = "wasm32"))]
+mod variant_alignment;
 
 pub(super) use cases::*;
 pub(super) use harness::*;

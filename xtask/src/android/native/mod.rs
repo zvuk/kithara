@@ -2,7 +2,7 @@ mod build;
 mod exports;
 mod link;
 mod prepare;
-mod report;
+use kithara_devtools::libtest as report;
 mod runner;
 mod selection;
 

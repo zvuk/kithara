@@ -5,7 +5,10 @@ use num_traits::AsPrimitive;
 
 use super::{section::Section, split::Split};
 use crate::{
-    backend::{all_finite, svf},
+    backend::{
+        all_finite,
+        svf::{self, Tap},
+    },
     consts,
     filter::Response,
 };
@@ -46,7 +49,7 @@ fn step_scalar_chain<const N: usize>(
             [*m1, *m2],
             *c,
             consts::CROSSOVER_DAMPING,
-            response,
+            Tap::Response(response),
         );
         let out: f32 = output.as_();
         *m1 = next1;
@@ -176,8 +179,9 @@ fn step_pair_simd_chain<S: Simd, const N: usize>(
         .zip(coeffs)
     {
         let x = f64x2::simd_from(simd, [f64::from(x0), f64::from(x1)]);
+        let tap = Tap::Response(response);
         let ([next1, next2], output) =
-            svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, response);
+            svf::step(simd, x, [*m1, *m2], *c, consts::CROSSOVER_DAMPING, tap);
         let [o0, o1]: [f64; 2] = output.into();
         let (out0, out1): (f32, f32) = (o0.as_(), o1.as_());
         *m1 = next1;

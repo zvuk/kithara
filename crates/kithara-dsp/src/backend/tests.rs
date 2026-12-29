@@ -973,8 +973,7 @@ fn same(got: f32, want: f32) -> bool {
     got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan())
 }
 
-#[cfg(feature = "spectrum")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "spectrum"))]
 #[case::routed(vectors)]
 fn multiply_matches_the_scalar_product_on_every_backend(#[case] rows: fn() -> Vec<Vectors>) {
     for row in rows() {
@@ -2312,8 +2311,7 @@ fn every_routed_first_quiet_matches_fallback_bit_for_bit() {
     }
 }
 
-#[cfg(feature = "spectrum")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "spectrum"))]
 fn every_routed_prediction_difference_matches_fallback() {
     let mut re = vec![0.25_f32; 257];
     let mut im = vec![-0.125_f32; 257];

@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Public feedback-delay contract against an independent scalar loop.
-
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI},
     num::{NonZeroU32, NonZeroUsize},
@@ -150,6 +148,62 @@ fn bits(samples: &[f32]) -> Vec<u32> {
     samples.iter().map(|sample| sample.to_bits()).collect()
 }
 
+fn silent(length: usize) -> [Vec<f32>; 2] {
+    [vec![0.0; length], vec![0.0; length]]
+}
+
+fn play_owner(
+    effect: &mut FeedbackDelay,
+    input: &[Vec<f32>; 2],
+    block: usize,
+    changes: &[(usize, FxParamChange)],
+    cuts: &[usize],
+    skip: bool,
+) -> ([Vec<f32>; 2], usize, bool) {
+    let length = input[0].len();
+    let mut wet = silent(length);
+    let mut changes = changes.iter().peekable();
+    let mut start = 0_usize;
+    let mut skipped = 0_usize;
+    let mut spent_in_silence = false;
+    while start < length {
+        while let Some((_, change)) = changes.next_if(|(at, _)| *at == start) {
+            assert!(
+                effect.parameters()[change.index].contains(change.value),
+                "the delay takes {change:?}"
+            );
+            effect.set(*change);
+        }
+        let next_change = changes.peek().map_or(length, |(at, _)| *at);
+        let next_cut = cuts
+            .iter()
+            .copied()
+            .filter(|at| *at > start)
+            .min()
+            .unwrap_or(length);
+        let due = next_change.min(next_cut).min(length);
+        let end = start.saturating_add(block).min(due);
+        let quiet = input[0][start..end]
+            .iter()
+            .chain(&input[1][start..end])
+            .all(|sample| *sample == 0.0);
+        if skip && quiet && effect.tail_exhausted() {
+            skipped = skipped.saturating_add(1);
+        } else {
+            let [left, right] = &mut wet;
+            effect.process(
+                [&input[0][start..end], &input[1][start..end]],
+                [&mut left[start..end], &mut right[start..end]],
+            );
+        }
+        if quiet && effect.tail_exhausted() {
+            spent_in_silence = true;
+        }
+        start = end;
+    }
+    (wet, skipped, spent_in_silence)
+}
+
 fn assert_near(actual: &[f32], expected: &[f64], what: &str) {
     assert_eq!(actual.len(), expected.len(), "{what}: length");
     let worst = actual
@@ -235,7 +289,8 @@ impl Model {
     fn play(settings: Settings, input: &[f32], changes: &[(usize, u32)]) -> Self {
         let mut model = Self::new(settings);
         for (frame, sample) in input.iter().enumerate() {
-            for (_, time) in changes.iter().filter(|(at, _)| *at == frame) {
+            let edits = changes.iter().filter(|(at, _)| *at == frame);
+            for (_, time) in edits {
                 model.ramp = Some((model.time, 0));
                 model.time = frames(*time);
             }
@@ -936,4 +991,155 @@ fn initial_delay_exceeding_capacity_is_refused_before_preparation() {
     };
     assert!(config(1.5).is_err());
     assert!(config(1.0).is_ok());
+}
+
+#[kithara::test]
+fn feedback_delay_finishes_silent_time_crossfades_before_reporting_exhaustion() {
+    const INITIAL: u32 = 8;
+    const FIRST: f64 = 48.0;
+    const LAST: f64 = 64.0;
+    const BLOCKS: [usize; 4] = [1, 7, 64, 513];
+    let settings = settings(INITIAL, 128, 0.5, f32::from(FeedbackHighPass::MIN));
+    let ramp = frames(RAMP);
+    let silent_len = 2 * ramp + 600;
+    let pause = ramp / 3;
+    let echo_tail = 4 * frames(64);
+    let mut prepared = delay(settings);
+    assert!(prepared.tail_exhausted(), "a prepared delay holds silence");
+    prepared.set(time(FIRST));
+    assert!(
+        !prepared.tail_exhausted(),
+        "a time change holds the tail at once"
+    );
+    let single = [(0, time(FIRST))];
+    let chained = [(0, time(FIRST)), (ramp / 2, time(LAST))];
+    let leads = [(&single[..], FIRST), (&chained[..], LAST)];
+    for (changes, final_tap) in leads {
+        let mut input = silent(silent_len + echo_tail);
+        input[0][silent_len] = 1.0;
+        input[1][silent_len] = -0.5;
+        let cuts = [silent_len];
+        let tap = final_tap.to_usize().expect("a whole tap");
+        for block in BLOCKS {
+            let (full, _, spent) =
+                play_owner(&mut delay(settings), &input, block, changes, &cuts, false);
+            let (owned, skipped, _) =
+                play_owner(&mut delay(settings), &input, block, changes, &cuts, true);
+            assert_eq!(
+                full.each_ref().map(|plane| bits(plane)),
+                owned.each_ref().map(|plane| bits(plane)),
+                "block {block}: owner-skipped silence matches uninterrupted processing"
+            );
+            assert!(
+                spent,
+                "block {block}: the tail turns spent during the silent lead"
+            );
+            assert!(
+                skipped >= 1,
+                "block {block}: at least one silent block was skipped once exhausted"
+            );
+            let [left, right] = &full;
+            assert_eq!(
+                left[silent_len + frames(INITIAL)],
+                0.0,
+                "block {block}: the left impulse leaves the initial tap silent"
+            );
+            assert_eq!(
+                right[silent_len + frames(INITIAL)],
+                0.0,
+                "block {block}: the right impulse leaves the initial tap silent"
+            );
+            assert_eq!(
+                left[silent_len + tap],
+                1.0,
+                "block {block}: the left impulse echoes at the final tap"
+            );
+            assert_eq!(
+                right[silent_len + tap],
+                -0.5,
+                "block {block}: the right impulse echoes at the final tap"
+            );
+        }
+    }
+    let mut mid = silent(pause + echo_tail);
+    mid[0][pause] = 1.0;
+    mid[1][pause] = -0.5;
+    let mid_changes = [(0, time(FIRST))];
+    let mid_cuts = [pause];
+    for block in BLOCKS {
+        let (full, _, _) = play_owner(
+            &mut delay(settings),
+            &mid,
+            block,
+            &mid_changes,
+            &mid_cuts,
+            false,
+        );
+        let (owned, _, _) = play_owner(
+            &mut delay(settings),
+            &mid,
+            block,
+            &mid_changes,
+            &mid_cuts,
+            true,
+        );
+        assert_eq!(
+            full.each_ref().map(|plane| bits(plane)),
+            owned.each_ref().map(|plane| bits(plane)),
+            "block {block}: a mid-crossfade impulse matches with owner-skipped silence"
+        );
+    }
+}
+
+#[kithara::test]
+fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
+    use kithara_effects::{FxSlot, TypedSlot};
+
+    let cfg = config(settings(32, 32, 0.5, 4000.0));
+    let mut delay = TypedSlot::<f64, _>::new(cfg)
+        .prepare(rate_of(8000), rate_of(96_000), &pools())
+        .unwrap();
+    let mut model = Section::new(4000.0, 48_000);
+    delay.update_sample_rate(rate_of(48_000));
+    let mut expected = [0.0; 32];
+    for frame in 0..96 {
+        if frame == 40 {
+            delay.update_sample_rate(rate_of(96_000));
+            model.coefficients = high_pass(4000.0, 96_000);
+        }
+        if frame == 45 {
+            delay.set(high_pass_change(1000.0));
+            model.coefficients = high_pass(1000.0, 96_000);
+        }
+        let gain = if (32..35).contains(&frame) { 0.0 } else { 0.5 };
+        delay.set(FxParamChange {
+            index: 1,
+            value: gain,
+        });
+        let dry = if frame == 0 { 1.0 } else { 0.0 };
+        let mut wet = [0.0];
+        delay.process([&[dry]; 2], [&mut wet, &mut [0.0]]);
+        let tap = &mut expected[frame % 32];
+        assert!((wet[0] - *tap).abs() < 1e-12);
+        *tap = dry + gain * model.step(*tap);
+    }
+    for (hz, from, to, zeros) in [(48_000, 20.0, 4000.0, 64), (8000, 3000.0, 3000.0, 1)] {
+        let slot = TypedSlot::<f64, _>::new(config(settings(1, 1, 0.0, from)));
+        let mut fx = slot.prepare(rate_of(hz), rate_of(hz), &pools()).unwrap();
+        let mut reference = Section::new(from, hz);
+        fx.process([&[f64::MAX], &[1.0]], [&mut [0.0], &mut [0.0]]);
+        for i in 0..zeros {
+            fx.process([&[0.0]; 2], [&mut [0.0], &mut [0.0]]);
+            reference.step(if i == 0 { 1.0 } else { 0.0 });
+        }
+        fx.set(FxParamChange {
+            index: 1,
+            value: 0.5,
+        });
+        fx.set(high_pass_change(to));
+        reference.coefficients = high_pass(to, hz);
+        let mut right = [0.0; 2];
+        fx.process([&[0.0; 2]; 2], [&mut [0.0; 2], &mut right]);
+        assert!((right[1] - 0.5 * reference.step(0.0)).abs() < 1e-12);
+    }
 }

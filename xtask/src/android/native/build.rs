@@ -737,6 +737,48 @@ fn install(
 mod tests {
     use super::*;
 
+    mod consts {
+        pub(super) const ASSETS_LIB: &str = r#""kithara-assets": {
+        "binary-id": "kithara-assets",
+        "binary-name": "kithara_assets",
+        "kind": "lib",
+        "binary-path": "/deps/kithara_assets-1",
+        "build-platform": "target"
+    }"#;
+
+        pub(super) const ASSETS_TEST: &str = r#""kithara-assets::crash_recovery": {
+        "binary-id": "kithara-assets::crash_recovery",
+        "binary-name": "crash_recovery",
+        "kind": "test",
+        "binary-path": "/deps/crash_recovery-2",
+        "build-platform": "target"
+    }"#;
+
+        pub(super) const MACROS_PROC: &str = r#""kithara-test-macros": {
+        "binary-id": "kithara-test-macros",
+        "binary-name": "kithara_test_macros",
+        "kind": "proc-macro",
+        "binary-path": "/deps/kithara_test_macros-3",
+        "build-platform": "host"
+    }"#;
+
+        pub(super) const DEVTOOLS_LIB: &str = r#""kithara-devtools": {
+        "binary-id": "kithara-devtools",
+        "binary-name": "kithara_devtools",
+        "kind": "lib",
+        "binary-path": "/deps/kithara_devtools-4",
+        "build-platform": "host"
+    }"#;
+
+        pub(super) const INTEGRATION_LIB: &str = r#""kithara-integration-tests": {
+        "binary-id": "kithara-integration-tests",
+        "binary-name": "kithara_integration_tests",
+        "kind": "lib",
+        "binary-path": "/deps/kithara_integration_tests-5",
+        "build-platform": "target"
+    }"#;
+    }
+
     #[test]
     fn packaged_images_retain_their_elf_runtime() {
         let tool = crate::sysroot::tool("llvm-readobj").expect("llvm-tools are installed");

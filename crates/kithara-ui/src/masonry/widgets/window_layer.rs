@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 use masonry::{
     accesskit::{Node as AccessNode, Role},
@@ -18,7 +18,7 @@ use crate::{
     draw::{Pt, Rect, replay},
     hosts::{layer::HostLayer, window::DragGhost},
     interact::{CursorShape, masonry::cursor_icon},
-    masonry::retained::custom::HostAction,
+    masonry::retained::{custom::HostAction, picker::SharedPointer},
     render::{Published, Skin, WindowCommand, WindowEdge},
     shaping::TextContext,
 };
@@ -102,7 +102,7 @@ pub(crate) struct WindowLayer {
     active: Option<WindowCommand>,
     ghost: Option<DragGhost>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
-    pointer: Rc<Cell<Option<Pt>>>,
+    pointer: SharedPointer,
     text: TextContext,
     resize_edges: bool,
     resize_edge: f32,
@@ -112,7 +112,7 @@ impl WindowLayer {
     pub(crate) fn new(
         ghost: Option<DragGhost>,
         resize_edges: bool,
-        pointer: Rc<Cell<Option<Pt>>>,
+        pointer: SharedPointer,
         map_event: Rc<dyn Fn(Published) -> HostAction>,
         skin: &Skin,
     ) -> Self {
@@ -227,7 +227,11 @@ impl Widget for WindowLayer {
         let Some(ghost) = &self.ghost else {
             return;
         };
-        let layer = ghost.layer(self.pointer.get(), Self::bounds(ctx.size()), &mut self.text);
+        let layer = ghost.layer(
+            self.pointer.get().map(|pointer| pointer.at),
+            Self::bounds(ctx.size()),
+            &mut self.text,
+        );
         replay(layer.draw(), &mut VelloBackend::new(scene));
     }
 

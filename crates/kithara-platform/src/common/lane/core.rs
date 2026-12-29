@@ -67,11 +67,12 @@ impl SerialLane {
 struct PendingDrain(Option<Arc<Mutex<Queue>>>);
 
 impl PendingDrain {
-    fn run(mut self) {
-        if let Some(queue) = &self.0 {
-            serve(queue);
-        }
-        self.0 = None;
+    fn disarm(&mut self) {
+        drop(self.0.take());
+    }
+
+    fn step(&self) -> bool {
+        self.0.as_deref().is_some_and(serve_one)
     }
 }
 
@@ -133,16 +134,28 @@ mod platform {
             let Self(runtime) = self;
             blocking::set_max_blocking_threads(NonZeroUsize::MIN);
             let context = runtime.clone();
-            let work = crate::thread::wrap_pool_task(move || {
-                let _entered = context.enter();
-                pending.run();
-            });
             drop(spawn_on(&runtime, async move {
-                let work = blocking::unblock(work);
-                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_submitted");
-                work.await;
+                let task = submit_turn(context, pending);
+                tracing::trace!(
+                    target: "kithara_platform_probe",
+                    probe = "serial_lane_submitted"
+                );
+                task.detach();
             }));
         }
+    }
+
+    fn submit_turn(context: Handle, mut pending: PendingDrain) -> blocking::Task<()> {
+        let next_context = context.clone();
+        let work = crate::thread::wrap_pool_task(move || {
+            let _entered = context.enter();
+            if pending.step() {
+                submit_turn(next_context, pending).detach();
+            } else {
+                pending.disarm();
+            }
+        });
+        blocking::unblock(work)
     }
 }
 
@@ -164,27 +177,37 @@ mod platform {
     pub(super) struct Spawner;
 
     impl Spawner {
-        pub(super) fn spawn(self, pending: PendingDrain) {
-            drop(spawn_sync(move || pending.run()));
+        pub(super) fn spawn(self, mut pending: PendingDrain) {
+            drop(spawn_sync(move || {
+                while pending.step() {}
+                pending.disarm();
+            }));
         }
     }
 }
 
-fn serve(queue: &Mutex<Queue>) {
-    loop {
-        let job = {
-            let mut queue = queue.lock();
-            let Some(job) = queue.jobs.pop_front() else {
-                queue.serving = false;
-                drop(queue);
-                tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
-                return;
-            };
-            job
+fn serve_one(queue: &Mutex<Queue>) -> bool {
+    let job = {
+        let mut queue = queue.lock();
+        let Some(job) = queue.jobs.pop_front() else {
+            queue.serving = false;
+            drop(queue);
+            tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
+            return false;
         };
-        if catch_unwind(AssertUnwindSafe(job)).is_err() {
-            tracing::error!("lane job result handling panicked");
-        }
+        job
+    };
+    if catch_unwind(AssertUnwindSafe(job)).is_err() {
+        tracing::error!("lane job result handling panicked");
+    }
+    let mut queue = queue.lock();
+    if queue.jobs.is_empty() {
+        queue.serving = false;
+        drop(queue);
+        tracing::trace!(target: "kithara_platform_probe", probe = "serial_lane_idle");
+        false
+    } else {
+        true
     }
 }
 

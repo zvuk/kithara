@@ -24,6 +24,8 @@ pub(crate) struct Availability {
     pub(crate) final_len: Option<u64>,
     pub(crate) ranges: RangeSet<u64>,
     pub(crate) committed: bool,
+    /// Physical bytes without a readable commit. Never expose them as ranges.
+    pub(super) unverified_bytes: Option<u64>,
     /// Set when a writer leaves: the next discard of the uncommitted resource
     /// keeps `ranges` instead of clearing them, unless a write lands first.
     retained: bool,
@@ -45,6 +47,14 @@ impl Availability {
         true
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn unverified(bytes: u64) -> Self {
+        Self {
+            unverified_bytes: Some(bytes),
+            ..Self::default()
+        }
+    }
+
     fn contains(&self, range: &Range<u64>) -> bool {
         if range.start >= range.end {
             return true;
@@ -59,7 +69,7 @@ impl Availability {
             .fold(0u64, u64::saturating_add)
     }
 
-    pub(super) fn insert(&mut self, range: Range<u64>) -> bool {
+    fn insert(&mut self, range: Range<u64>) -> bool {
         if range.start >= range.end {
             return false;
         }
@@ -79,6 +89,7 @@ impl Availability {
         if self.committed && self.final_len == Some(final_len) && self.ranges == ranges {
             return false;
         }
+        self.unverified_bytes = None;
         self.committed = true;
         self.final_len = Some(final_len);
         self.ranges = ranges;
@@ -150,6 +161,21 @@ impl AvailabilityIndex {
         let (root, path) = Self::resolve_refs(key);
         self.entry(root, path)
             .map_or_else(RangeSet::new, |entry| entry.load().ranges.clone())
+    }
+
+    /// Count stored bytes even when a file has no valid commit.
+    pub(crate) fn charged_bytes(&self, root: &str) -> u64 {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(root) else {
+            return 0;
+        };
+        asset
+            .values()
+            .map(|entry| {
+                let state = entry.load();
+                state.final_len.or(state.unverified_bytes).unwrap_or(0)
+            })
+            .fold(0, u64::saturating_add)
     }
 
     /// Drop every per-resource entry recorded under `asset_root`.
@@ -359,7 +385,15 @@ impl AvailabilityIndex {
         };
         asset
             .iter()
-            .map(|(path, entry)| (path.clone(), entry.load().present_bytes()))
+            .map(|(path, entry)| {
+                let state = entry.load();
+                (
+                    path.clone(),
+                    state
+                        .unverified_bytes
+                        .unwrap_or_else(|| state.present_bytes()),
+                )
+            })
             .collect()
     }
 
@@ -374,26 +408,6 @@ impl AvailabilityIndex {
             .filter(|(path, _)| required.is_empty() || required.contains(path))
             .map(|(_, entry)| entry.load().present_bytes())
             .fold(0u64, u64::saturating_add)
-    }
-
-    /// Keep only the entries `keep` accepts, by asset root and relative path.
-    pub(crate) fn retain<F: Fn(&str, &str) -> bool>(&self, keep: F) {
-        let mut dropped = false;
-        self.edit_tree(|tree| {
-            tree.retain(|root, entries| {
-                let kept: HashMap<String, Entry> = entries
-                    .iter()
-                    .filter(|(path, _)| keep(root, path))
-                    .map(|(path, entry)| (path.clone(), Arc::clone(entry)))
-                    .collect();
-                dropped |= kept.len() != entries.len();
-                *entries = Arc::new(kept);
-                !entries.is_empty()
-            });
-        });
-        if dropped {
-            self.inner.mark_dirty();
-        }
     }
 
     /// Keep the bytes an uncommitted resource has contiguous from `0`, no

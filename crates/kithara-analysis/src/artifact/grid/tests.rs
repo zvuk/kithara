@@ -1639,8 +1639,8 @@ fn window_drift_at_ten_milliseconds_splits_only_beyond_the_limit() {
 
 /// A repeated marker right after the split keeps its beat. The stretch splits
 /// between distinct beats, and the seam keeps its spacing. The track starts at
-/// frame 96,000, and the repeated marker still counts as a second sample of its
-/// beat in the line fit, so the left line carries a bias below 0.5 ppm.
+/// frame 96,000. The repeated marker still counts as a second sample of its
+/// beat in the line fit. The left line carries a bias below 0.5 ppm.
 #[kithara::test(native)]
 fn a_repeated_marker_at_the_split_does_not_add_a_beat() {
     let mut frame = 96_000_u64;

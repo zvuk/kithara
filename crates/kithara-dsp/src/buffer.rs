@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 
-use kithara_signal::{InterleavedView, PlanarBuffer, PlanarView, SignalError};
+use kithara_sample::{Sample, SamplePolicy, SampleRepr, SampleSlice};
+use kithara_signal::{Interleaved, InterleavedView, Planar, PlanarBuffer, PlanarView, SignalError};
 
 use crate::{backend::layout, deinterleave_channel_major, deinterleave_variable};
 
@@ -44,34 +45,8 @@ pub fn deinterleave_channels_into_at(
 ) -> Result<(), SignalError> {
     let channel_count = source.spec().channel_count()?;
     let channels = channel_count.get();
-    if output.len() != channels {
-        return Err(SignalError::ChannelCount {
-            expected: channels,
-            actual: output.len(),
-        });
-    }
-    let available = output.first().map_or(0, |channel| channel.len());
-    for (channel, samples) in output.iter().enumerate().skip(1) {
-        if samples.len() != available {
-            return Err(SignalError::ChannelFrames {
-                channel,
-                expected: available,
-                actual: samples.len(),
-            });
-        }
-    }
-    let required = offset.checked_add(source.frames().get()).ok_or_else(|| {
-        SignalError::SampleCountOverflow {
-            channels,
-            frames: source.frames().get(),
-        }
-    })?;
-    if available < required {
-        return Err(SignalError::Capacity {
-            required_samples: required.saturating_mul(channels),
-            available_samples: available.saturating_mul(channels),
-        });
-    }
+    check_dest(output, channels, source.frames().get(), offset)?;
+    let required = offset.saturating_add(source.frames().get());
     deinterleave_variable(source.samples(), channel_count, output, offset..required);
     Ok(())
 }
@@ -96,4 +71,152 @@ pub fn interleave_into<'out>(
         layout::interleave(source, output);
     }
     InterleavedView::new(output, spec, frames)
+}
+
+/// Append admitted interleaved PCM. Copies stored codes without conversion or rescans.
+/// # Errors
+/// Channel mismatch, size overflow, or pool exhaustion.
+pub fn append_interleaved_typed<T: SampleRepr, P: SamplePolicy<T>, const N: usize>(
+    destination: &mut Planar<T, P, N>,
+    source: Interleaved<'_, T, P>,
+) -> Result<(), SignalError> {
+    let channels = destination.spec().channel_count()?;
+    if channels != source.spec().channel_count()? {
+        return Err(SignalError::ChannelCount {
+            expected: channels.get(),
+            actual: source.spec().channel_count()?.get(),
+        });
+    }
+    let range = destination.extend_frames(source.frames())?;
+    for channel in 0..channels.get() {
+        let plane = destination.channel_mut(channel)?;
+        layout::unpack(&source.samples(), channels, channel, plane, range.start);
+    }
+    Ok(())
+}
+
+/// Deinterleave admitted PCM into a caller offset. Failures leave channels unchanged.
+/// # Errors
+/// Channel mismatch, unequal lengths, overflow, or short capacity.
+pub fn deinterleave_typed_into_at<T: SampleRepr, P: SamplePolicy<T>>(
+    source: Interleaved<'_, T, P>,
+    output: &mut [&mut [Sample<T, P>]],
+    offset: usize,
+) -> Result<(), SignalError> {
+    let channels = source.spec().channel_count()?;
+    check_dest(output, channels.get(), source.frames().get(), offset)?;
+    for (channel, plane) in output.iter_mut().enumerate() {
+        layout::unpack(&source.samples(), channels, channel, plane, offset);
+    }
+    Ok(())
+}
+
+/// Interleave typed planar channels into caller storage. Short output stays unchanged.
+/// # Errors
+/// Insufficient capacity.
+pub fn interleave_typed_into<'out, T: SampleRepr, P: SamplePolicy<T>>(
+    source: PlanarView<'_, Sample<T, P>>,
+    output: &'out mut [Sample<T, P>],
+) -> Result<Interleaved<'out, T, P>, SignalError> {
+    let (spec, frames) = (source.spec(), source.frames());
+    let required = spec.sample_count(frames)?.get();
+    let available = output.len();
+    let output = output.get_mut(..required).ok_or(SignalError::Capacity {
+        required_samples: required,
+        available_samples: available,
+    })?;
+    layout::interleave_typed(source, output);
+    Interleaved::new(
+        SampleSlice::try_from_samples(output).map_err(SignalError::Samples)?,
+        spec,
+        frames,
+    )
+}
+
+/// Permute logical channels. `order[dst]` is the source index. Padding stays put.
+/// # Errors
+/// Bad length, missing channel, or repeated channel. Failure writes nothing.
+pub fn permute_typed_channels<T: SampleRepr, P: SamplePolicy<T>, const N: usize>(
+    buffer: &mut Planar<T, P, N>,
+    order: &[usize],
+) -> Result<(), SignalError> {
+    let channels = buffer.spec().channel_count()?.get();
+    if order.len() != channels {
+        return Err(SignalError::ChannelCount {
+            expected: channels,
+            actual: order.len(),
+        });
+    }
+    for (index, &channel) in order.iter().enumerate() {
+        if channel >= channels || order.iter().take(index).any(|&earlier| earlier == channel) {
+            return Err(SignalError::ChannelRange { channel, channels });
+        }
+    }
+    for start in 0..channels {
+        let mut node = start;
+        while let Some(&next) = order.get(node).filter(|&&next| next > start) {
+            node = next;
+        }
+        if node == start || order.get(node) != Some(&start) {
+            continue;
+        }
+        let frames = buffer.frames().get();
+        (0..frames).try_for_each(|frame| {
+            let error = SignalError::FrameRange {
+                start: frame,
+                end: frame.saturating_add(1),
+                frames,
+            };
+            let first = *buffer.channel(start)?.get(frame).ok_or(error)?;
+            let mut dst = start;
+            while let Some(&src) = order.get(dst) {
+                let value = if src == start {
+                    first
+                } else {
+                    *buffer.channel(src)?.get(frame).ok_or(error)?
+                };
+                *buffer.channel_mut(dst)?.get_mut(frame).ok_or(error)? = value;
+                if src == start {
+                    break;
+                }
+                dst = src;
+            }
+            Ok::<_, SignalError>(())
+        })?;
+    }
+    Ok(())
+}
+
+fn check_dest<E>(
+    output: &[&mut [E]],
+    channels: usize,
+    frames: usize,
+    offset: usize,
+) -> Result<(), SignalError> {
+    if output.len() != channels {
+        return Err(SignalError::ChannelCount {
+            expected: channels,
+            actual: output.len(),
+        });
+    }
+    let available = output.first().map_or(0, |channel| channel.len());
+    for (channel, samples) in output.iter().enumerate().skip(1) {
+        if samples.len() != available {
+            return Err(SignalError::ChannelFrames {
+                channel,
+                expected: available,
+                actual: samples.len(),
+            });
+        }
+    }
+    let required = offset
+        .checked_add(frames)
+        .ok_or(SignalError::SampleCountOverflow { channels, frames })?;
+    if available < required {
+        return Err(SignalError::Capacity {
+            required_samples: required.saturating_mul(channels),
+            available_samples: available.saturating_mul(channels),
+        });
+    }
+    Ok(())
 }

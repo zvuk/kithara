@@ -214,7 +214,10 @@ where
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
             source_failed: self.source_failed,
-            protocol: self.protocol,
+            protocol: self
+                .source_change
+                .as_ref()
+                .map_or(self.protocol, |change| change.previous_protocol),
         }
     }
 
@@ -232,6 +235,7 @@ where
     source: TrackSource<S>,
     position: Position,
     previous_status: TrackStatus,
+    previous_protocol: Option<SourceProtocol>,
 }
 
 pub(crate) struct TrackRow<S>
@@ -632,18 +636,21 @@ where
     /// Records that `id` opened on the deck or in the background.
     /// Passes the token to the resource, fills unset metadata, and marks `Loaded`.
     /// Returns `false` if cancelled, leaving the track `Cancelled` for release.
-    /// An already `Loaded` or `Consumed` record also returns `false` silently.
+    /// A record outside `Loading` or `Slow` returns `false` without changing revision.
     pub(crate) fn loaded(&mut self, id: TrackId, metadata: &TrackMetadata) -> bool {
-        let Some(record) = self.record_mut(id) else {
+        let Some(record) = self.find(id) else {
             return false;
         };
-        if matches!(record.status, TrackStatus::Loaded | TrackStatus::Consumed) {
+        if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             return false;
         }
         if record.load_cancelled() {
             self.set_status(id, TrackStatus::Cancelled);
             return false;
         }
+        let Some(record) = self.record_mut(id) else {
+            return false;
+        };
         if let Some(mut load) = record.load.take() {
             load.disarm();
         }
@@ -706,6 +713,7 @@ where
             return false;
         };
         drop(record.load.take());
+        record.protocol = change.previous_protocol;
         self.set_status(id, change.previous_status);
         true
     }
@@ -756,6 +764,7 @@ where
             source,
             position,
             previous_status: record.status.clone(),
+            previous_protocol: record.protocol,
         });
         record.source_failed = false;
         Ok(())
@@ -1309,6 +1318,33 @@ mod tests {
     }
 
     #[kithara::test]
+    fn a_second_loaded_call_leaves_ineligible_records_unchanged() {
+        let mut tracks = tracks_with(TrackId(1));
+        let token = begin(&mut tracks, TrackId(1));
+        token.cancel();
+        assert!(!tracks.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&tracks), TrackStatus::Cancelled);
+        let revision = tracks.revision();
+        assert!(!tracks.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&tracks), TrackStatus::Cancelled);
+        assert_eq!(tracks.revision(), revision);
+
+        let mut loaded = tracks_with(TrackId(1));
+        begin(&mut loaded, TrackId(1));
+        assert!(loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        let revision = loaded.revision();
+        assert!(!loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&loaded), TrackStatus::Loaded);
+        assert_eq!(loaded.revision(), revision);
+
+        loaded.set_status(TrackId(1), TrackStatus::Consumed);
+        let revision = loaded.revision();
+        assert!(!loaded.loaded(TrackId(1), &TrackMetadata::default()));
+        assert_eq!(status(&loaded), TrackStatus::Consumed);
+        assert_eq!(loaded.revision(), revision);
+    }
+
+    #[kithara::test]
     fn a_failed_load_fails_its_track() {
         let mut tracks = tracks_with(TrackId(1));
         begin(&mut tracks, TrackId(1));
@@ -1365,6 +1401,44 @@ mod tests {
             watch: running,
         });
         assert_eq!(status(&tracks), TrackStatus::Slow);
+    }
+
+    #[kithara::test]
+    #[case::accepted(true)]
+    #[case::rejected(false)]
+    fn protocol_follows_the_accepted_source(#[case] accepted: bool) {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        begin(&mut tracks, id);
+        let watch = tracks.records()[0]
+            .load
+            .as_ref()
+            .expect("active load")
+            .watch()
+            .clone();
+        tracks.apply_report(LoadReport::Protocol {
+            id,
+            watch,
+            protocol: SourceProtocol::Hls,
+        });
+        tracks
+            .stage_source(id, "https://x/b.mp3".into(), Position::ZERO)
+            .expect("replacement");
+        begin(&mut tracks, id);
+        assert_eq!(
+            tracks.records()[0].entry().protocol,
+            Some(SourceProtocol::Hls)
+        );
+        if accepted {
+            assert!(tracks.commit_source(id, None));
+            assert_eq!(tracks.records()[0].entry().protocol, None);
+        } else {
+            assert!(tracks.restore_source(id));
+            assert_eq!(
+                tracks.records()[0].entry().protocol,
+                Some(SourceProtocol::Hls)
+            );
+        }
     }
 
     #[kithara::test]

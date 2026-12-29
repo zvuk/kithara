@@ -25,6 +25,7 @@ pub trait RawNet: MaybeSend + MaybeSync {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Bytes, NetError>;
 
     async fn get_range(
@@ -33,6 +34,7 @@ pub trait RawNet: MaybeSend + MaybeSync {
         range: RangeSpec,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<ByteStream, NetError>;
 
     async fn head(
@@ -40,6 +42,7 @@ pub trait RawNet: MaybeSend + MaybeSync {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Headers, NetError>;
 
     async fn post_bytes(
@@ -48,6 +51,7 @@ pub trait RawNet: MaybeSend + MaybeSync {
         body: Bytes,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<Bytes, NetError>;
 
     async fn stream(
@@ -55,6 +59,7 @@ pub trait RawNet: MaybeSend + MaybeSync {
         url: Url,
         headers: Option<Headers>,
         observer: Option<&Observer>,
+        fresh_session: bool,
     ) -> Result<ByteStream, NetError>;
 }
 
@@ -76,10 +81,10 @@ impl<Raw: RawNet> RetryClient<Raw> {
     pub async fn get_bytes(&self, url: Url, headers: Option<Headers>) -> NetResult<Bytes> {
         let observer = self.observer.as_ref();
         self.net
-            .retry_loop(observer, || {
+            .retry_loop(observer, |attempt| {
                 self.net
                     .inner()
-                    .get_bytes(url.clone(), headers.clone(), observer)
+                    .get_bytes(url.clone(), headers.clone(), observer, attempt > 0)
             })
             .await
     }
@@ -94,10 +99,14 @@ impl<Raw: RawNet> RetryClient<Raw> {
     ) -> NetResult<ByteStream> {
         let observer = self.observer.as_ref();
         self.net
-            .retry_loop(observer, || {
-                self.net
-                    .inner()
-                    .get_range(url.clone(), range.clone(), headers.clone(), observer)
+            .retry_loop(observer, |attempt| {
+                self.net.inner().get_range(
+                    url.clone(),
+                    range.clone(),
+                    headers.clone(),
+                    observer,
+                    attempt > 0,
+                )
             })
             .await
     }
@@ -107,10 +116,10 @@ impl<Raw: RawNet> RetryClient<Raw> {
     pub async fn head(&self, url: Url, headers: Option<Headers>) -> NetResult<Headers> {
         let observer = self.observer.as_ref();
         self.net
-            .retry_loop(observer, || {
+            .retry_loop(observer, |attempt| {
                 self.net
                     .inner()
-                    .head(url.clone(), headers.clone(), observer)
+                    .head(url.clone(), headers.clone(), observer, attempt > 0)
             })
             .await
     }
@@ -125,10 +134,14 @@ impl<Raw: RawNet> RetryClient<Raw> {
     ) -> NetResult<Bytes> {
         let observer = self.observer.as_ref();
         self.net
-            .retry_loop(observer, || {
-                self.net
-                    .inner()
-                    .post_bytes(url.clone(), body.clone(), headers.clone(), observer)
+            .retry_loop(observer, |attempt| {
+                self.net.inner().post_bytes(
+                    url.clone(),
+                    body.clone(),
+                    headers.clone(),
+                    observer,
+                    attempt > 0,
+                )
             })
             .await
     }
@@ -138,10 +151,10 @@ impl<Raw: RawNet> RetryClient<Raw> {
     pub async fn stream(&self, url: Url, headers: Option<Headers>) -> NetResult<ByteStream> {
         let observer = self.observer.as_ref();
         self.net
-            .retry_loop(observer, || {
+            .retry_loop(observer, |attempt| {
                 self.net
                     .inner()
-                    .stream(url.clone(), headers.clone(), observer)
+                    .stream(url.clone(), headers.clone(), observer, attempt > 0)
             })
             .await
     }

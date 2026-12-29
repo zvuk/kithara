@@ -48,7 +48,7 @@ impl GitHome {
         clone_source(source, &target, reference.as_deref())?;
         if commit(&target, &revision)?.is_none() {
             require_git(
-                git()
+                git()?
                     .args([
                         "-c",
                         "protocol.allow=never",
@@ -177,7 +177,7 @@ where
 fn clone_source(source: &Path, target: &Path, reference: Option<&Path>) -> Result<()> {
     let source = std::path::absolute(source).context("resolve local Git source")?;
     fs::create_dir_all(target.parent().context("private Git database directory")?)?;
-    let mut command = git();
+    let mut command = git()?;
     command.args([
         "-c",
         "protocol.allow=never",
@@ -199,7 +199,7 @@ fn clone_source(source: &Path, target: &Path, reference: Option<&Path>) -> Resul
 }
 
 fn commit(repository: &Path, revision: &str) -> Result<Option<String>> {
-    let output = git()
+    let output = git()?
         .arg("-C")
         .arg(repository)
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
@@ -212,8 +212,8 @@ fn commit(repository: &Path, revision: &str) -> Result<Option<String>> {
     Ok(Some(String::from_utf8(output.stdout)?.trim().to_owned()))
 }
 
-pub(super) fn git() -> Command {
-    let mut command = Command::new("git");
+pub(super) fn git() -> Result<Command> {
+    let mut command = crate::git::workspace_command()?;
     command
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -229,7 +229,7 @@ pub(super) fn git() -> Command {
     ] {
         command.env_remove(name);
     }
-    command
+    Ok(command)
 }
 
 pub(super) fn require_git(output: Output) -> Result<Output> {
@@ -305,7 +305,7 @@ mod tests {
     use super::*;
 
     fn run_git(root: &Path, arguments: &[&str]) -> Result<String> {
-        let output = require_git(git().arg("-C").arg(root).args(arguments).output()?)?;
+        let output = require_git(git()?.arg("-C").arg(root).args(arguments).output()?)?;
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
 
@@ -385,7 +385,7 @@ mod tests {
         let cached = shared.join("git/db").join(source_ident(url)?);
         fs::create_dir_all(cached.parent().context("cache directory")?)?;
         require_git(
-            git()
+            git()?
                 .args(["clone", "--quiet", "--mirror", "--no-local"])
                 .arg(source)
                 .arg(&cached)
@@ -425,7 +425,7 @@ mod tests {
         match layout {
             "full" => {
                 require_git(
-                    git()
+                    git()?
                         .args(["clone", "--quiet"])
                         .arg(original)
                         .arg(&source)
@@ -436,7 +436,7 @@ mod tests {
                 let url =
                     Url::from_file_path(original).map_err(|()| anyhow::anyhow!("source URL"))?;
                 require_git(
-                    git()
+                    git()?
                         .args(["clone", "--quiet", "--depth", "1"])
                         .arg(url.as_str())
                         .arg(&source)
@@ -629,7 +629,7 @@ mod tests {
         run_git(&cached, &["reflog", "expire", "--expire=now", "--all"])?;
         run_git(&cached, &["gc", "--prune=now"])?;
         assert!(
-            !git()
+            !git()?
                 .arg("-C")
                 .arg(&cached)
                 .args(["cat-file", "-e"])
@@ -665,7 +665,7 @@ mod tests {
         run_git(&source, &["update-ref", "HEAD", &ancestor])?;
         let borrower = root.path().join("borrower");
         require_git(
-            git()
+            git()?
                 .args(["clone", "--quiet", "--shared"])
                 .arg(&source)
                 .arg(&borrower)
@@ -951,7 +951,7 @@ mod tests {
             let reference = if let Some(kind) = reference_kind {
                 let reference = root.path().join("reference");
                 require_git(
-                    git()
+                    git()?
                         .args(["clone", "--quiet", "--no-local"])
                         .arg(&source)
                         .arg(&reference)
@@ -1319,7 +1319,7 @@ mod tests {
         }
         home.materialize(|command| Ok(command.output()?))?;
         for repository in &repositories {
-            let output = git()
+            let output = git()?
                 .arg("-C")
                 .arg(repository)
                 .args([

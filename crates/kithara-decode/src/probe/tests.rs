@@ -7,8 +7,7 @@ use kithara_test_utils::kithara;
 use super::sniff::*;
 use crate::{error::DecodeError, mp4::codec_from_mp4_fourcc, traits::BoxedSource};
 
-#[cfg(apple_backend)]
-#[kithara::test(platform = apple)]
+#[kithara::test(platform = apple, cfg(apple_backend))]
 fn classic_wav_layout_preserves_explicit_and_unestablished_declarations() {
     use kithara_signal::ChannelLayout;
 

@@ -32,13 +32,13 @@ pub(super) fn record(phase: &str) -> Result<()> {
     let tools = ToolsConfig::load(&root)?;
     let process = Process::new(&root, std::collections::BTreeMap::new());
     let primary = crate::ci::kache::statistics(&process, &tools);
-    let fallback = process.capture_bounded(
+    let sccache_stats = process.capture_bounded(
         tools.program("sccache"),
         &["--show-stats"],
         "sccache statistics",
         cache_report::INPUT_LIMIT,
     );
-    retain(&process, &tools, &primary, &fallback, phase)
+    retain(&process, &tools, &primary, &sccache_stats, None, phase)
 }
 
 /// Retain only typed observations before the caller stops its cache daemon.
@@ -46,9 +46,12 @@ pub(in crate::ci) fn retain(
     process: &Process,
     tools: &ToolsConfig,
     primary: &Result<String>,
-    fallback: &Result<String>,
+    sccache_stats: &Result<String>,
+    summary_markdown: Option<&str>,
     lane: &str,
 ) -> Result<()> {
+    const SUMMARY_MARKDOWN_LIMIT: usize = 32 * 1024;
+    const REPORT_BUDGET_WITH_SUMMARY: usize = 240 * 1024;
     let full = process.capture_bounded(
         tools.program("kache"),
         &["stats", "--full", "--json"],
@@ -65,11 +68,14 @@ pub(in crate::ci) fn retain(
         parsed(primary),
         parsed(&full),
         parsed(&explain),
-        fallback.as_ref().ok().map(String::as_str),
+        sccache_stats.as_ref().ok().map(String::as_str),
     );
     let revision = process
         .capture_bounded(
-            tools.program("git"),
+            crate::ci::process::path_text(&kithara_devtools::common::git::program(
+                process.root(),
+                tools,
+            ))?,
             &["rev-parse", "HEAD"],
             "cache evidence revision",
             64,
@@ -82,6 +88,20 @@ pub(in crate::ci) fn retain(
         .environment_path("KACHE_RUNTIME_DIR")
         .and_then(|runtime| cache_report::transfer_history(&runtime))
         .unwrap_or(Value::Null);
+    if let Some(markdown) = summary_markdown
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let mut end = markdown.len().min(SUMMARY_MARKDOWN_LIMIT);
+        while !markdown.is_char_boundary(end) {
+            end -= 1;
+        }
+        let bounded = markdown.get(..end).unwrap_or_default();
+        report["summary_markdown"] = json!(bounded);
+        if serde_json::to_vec(&report).is_ok_and(|bytes| bytes.len() > REPORT_BUDGET_WITH_SUMMARY) {
+            report["summary_markdown"] = Value::Null;
+        }
+    }
     Ok(cache_report::write(
         process.root(),
         lane,
@@ -458,6 +478,7 @@ mod tests {
             &tools,
             &Ok("{}".into()),
             &Ok(String::new()),
+            None,
             "test",
         )
         .unwrap();

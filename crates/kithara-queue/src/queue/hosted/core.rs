@@ -7,8 +7,8 @@ use kithara_platform::sync::Arc;
 use kithara_play::{
     DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, Settled, SourceFailure,
-    TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
+    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate, Settled,
+    SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
     TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
@@ -33,18 +33,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn apply_with_output(
-        &mut self,
-        command: QueueCommand<S>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let result = self.apply_command(command, output, out).map_err(play_error);
-        self.pump_loads(output, out);
-        self.publish();
-        result
-    }
-
     fn reject_removal(
         &mut self,
         seq: Seq,
@@ -168,7 +156,13 @@ where
             removal_result,
         }
     }
+}
 
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
     fn settle_parked(
         &mut self,
         index: usize,
@@ -182,10 +176,26 @@ where
         let leaving = parked.track.snapshot().as_ref().status == PlayingStatus::Released;
         if matches!(receipt.outcome(), Outcome::Applied { .. }) {
             let seq = receipt.seq();
-            Self::settle_source(&mut parked.track, receipt, out);
+            if let Settled::Rejected { reason, .. } =
+                Self::settle_source(&mut parked.track, receipt, out)
+            {
+                parked.load = None;
+                if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
+                    warn!(%error, "refused background open waits for release");
+                }
+                if !leaving && !self.tracks.is_changing_source(id) {
+                    let failure = self.tracks.fail(id, &refusal(&reason).into());
+                    self.announce(QueueEvent::TrackLoadFailed {
+                        id,
+                        failure,
+                        auto_skipped: false,
+                    });
+                }
+                return;
+            }
             parked.load = Some(LoadState::Attaching(seq));
             let snapshot = parked.track.snapshot();
-            if !leaving {
+            if !leaving && snapshot.as_ref().status == PlayingStatus::Loaded {
                 self.announce_loaded(snapshot.as_ref());
             }
         } else {
@@ -240,7 +250,7 @@ where
                         ));
                     }
                 } else {
-                    if opened {
+                    if opened && !matches!(settled, Settled::Rejected { .. }) {
                         self.accept_load(index, seq);
                     }
                     outcomes.push((index, settled));
@@ -312,6 +322,24 @@ where
                 Settled::Pending => {}
             }
         }
+        result
+    }
+}
+
+impl<S, F> Queue<S, F>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    F: TrackFactory,
+{
+    pub(super) fn apply_with_output(
+        &mut self,
+        command: QueueCommand<S>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let result = self.apply_command(command, output, out).map_err(play_error);
+        self.pump_loads(output, out);
+        self.publish();
         result
     }
 
@@ -402,6 +430,7 @@ where
         for parked in self.active.parked_iter_mut() {
             parked.track.tick(now, out);
         }
+        self.reconcile_parked(out);
         if let Err(error) = self.tick_deadlines(now, output, out) {
             warn!(%error, "queue deadline could not advance");
         }
@@ -414,6 +443,48 @@ where
         }
         self.reconcile_output_meter(out);
         self.publish();
+    }
+
+    fn reconcile_parked(&mut self, out: &mut Outbox<'_>) {
+        for index in 0..self.active.parked_len() {
+            let Some(parked) = self.active.parked_get_mut(index) else {
+                continue;
+            };
+            let id = parked.item;
+            let loading = matches!(parked.load, Some(LoadState::Attaching(_)));
+            let snapshot = parked.track.snapshot();
+            match snapshot.as_ref().status {
+                PlayingStatus::Loaded if loading => {
+                    self.announce_loaded(snapshot.as_ref());
+                }
+                PlayingStatus::Failed { fault, .. } => {
+                    if let Some(parked) = self.active.parked_get_mut(index) {
+                        parked.load = None;
+                        if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
+                            warn!(%error, "failed background track waits for release");
+                        }
+                    }
+                    if !self.tracks.is_changing_source(id)
+                        && self.tracks.records().iter().any(|record| {
+                            record.id == id
+                                && matches!(
+                                    record.status,
+                                    TrackStatus::Loading | TrackStatus::Slow | TrackStatus::Loaded
+                                )
+                        })
+                    {
+                        let failure = SourceFailure::from(fault);
+                        self.tracks.fail_with(id, failure.clone());
+                        self.announce(QueueEvent::TrackLoadFailed {
+                            id,
+                            failure,
+                            auto_skipped: false,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -438,7 +509,7 @@ where
 
     #[kithara_test_utils::kithara::hang_watchdog]
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
+        let output = self.accept_host_pass(pass, out);
         for post in self.mailbox.drain() {
             hang_tick!();
             if let Err(error) = self.validate_command(&post.command) {
@@ -447,7 +518,7 @@ where
                 hang_reset!();
                 continue;
             }
-            match self.apply_with_output(post.command, Some(pass.output), out) {
+            match self.apply_with_output(post.command, Some(&output), out) {
                 Ok(seq) => {
                     tracing::debug!(?seq, "queue owner admitted command");
                     post.answer.answer(Ok(()));
@@ -474,8 +545,8 @@ where
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
-        self.settle_with_output(receipt, Some(pass.output), out);
+        let output = self.accept_host_pass(pass, out);
+        self.settle_with_output(receipt, Some(&output), out);
     }
 
     fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
@@ -487,8 +558,8 @@ where
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.accept_host_pass(pass, out);
-        self.tick_with_output(pass.now, Some(pass.output), out);
+        let output = self.accept_host_pass(pass, out);
+        self.tick_with_output(pass.now, Some(&output), out);
     }
 
     fn wants_output(&self) -> bool {
@@ -518,10 +589,12 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn accept_host_pass(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+    /// Keep the last output rate while the device is stopped to avoid repeated seeks.
+    fn accept_host_pass(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) -> OutputSnapshot {
         let had_clock = self.clock.is_some();
         self.clock = out.pass().map(|pass| (pass.now, pass.delivery));
-        let rate = pass.output.sample_rate.output();
+        let output = self.resolve_output(pass.output);
+        let rate = output.sample_rate.output();
         if self.deck.mixer.sample_rate != 0
             && self.deck.mixer.sample_rate != rate
             && let Some(rate) = NonZeroU32::new(rate)
@@ -529,7 +602,7 @@ where
         {
             self.deck.mixer.output_meter = None;
             warn!(%error, "queue tracks could not adopt the output rate");
-            return;
+            return output;
         }
         self.deck.mix = pass.mix;
         self.deck.suspended = pass.suspended;
@@ -550,9 +623,10 @@ where
                 mixer_blocks = self.deck.mixer.blocks,
                 "queue accepted initial host pass"
             );
-            self.arm_initial_load(Some(pass.output), out);
-            self.pump_loads(Some(pass.output), out);
+            self.arm_initial_load(Some(&output), out);
+            self.pump_loads(Some(&output), out);
         }
+        output
     }
 
     fn classify_load(
@@ -750,38 +824,59 @@ where
         })
     }
 
+    fn resolve_output(&self, output: &OutputSnapshot) -> OutputSnapshot {
+        let mut resolved = *output;
+        if resolved.sample_rate.measured.is_none()
+            && self.clock.is_none()
+            && self.deck.mixer.sample_rate != 0
+        {
+            resolved.sample_rate = SessionSampleRate::new(None, self.deck.mixer.sample_rate);
+            if let Some(rate) = NonZeroU32::new(self.deck.mixer.sample_rate)
+                && let Some(shape) = &mut resolved.stream_shape
+            {
+                shape.sample_rate = rate;
+            }
+        }
+        resolved
+    }
+
     fn set_host_rate(&mut self, rate: NonZeroU32, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        let loaded = self.active.tracks().filter(|track| {
+        let receives_rate = |status| {
             matches!(
-                track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
+                status,
+                PlayingStatus::Loading
+                    | PlayingStatus::Loaded
                     | PlayingStatus::Playing { .. }
                     | PlayingStatus::Paused { .. }
                     | PlayingStatus::Faded { .. }
                     | PlayingStatus::Ended { .. }
             )
-        });
+        };
         let mut attached = 0;
-        for track in loaded {
+        for track in self.active.tracks() {
             let snapshot = track.snapshot();
-            attached += usize::from(snapshot.as_ref().attached);
-            if snapshot.as_ref().lane_room == 0 {
+            let snapshot = snapshot.as_ref();
+            if !receives_rate(snapshot.status) {
+                continue;
+            }
+            let pending_open = snapshot.status == PlayingStatus::Loading
+                && !snapshot.attached
+                && track.source_request().is_some();
+            if !pending_open && snapshot.lane_room == 0 {
                 return Err(PlayError::Full("lane"));
             }
+            attached += usize::from(snapshot.attached);
         }
         if out.deck_available() < attached {
             return Err(PlayError::Full("deck"));
         }
         for track in self.active.tracks_mut() {
-            if matches!(
-                track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
-                    | PlayingStatus::Playing { .. }
-                    | PlayingStatus::Paused { .. }
-                    | PlayingStatus::Faded { .. }
-                    | PlayingStatus::Ended { .. }
-            ) {
-                track.apply(TrackCommand::SetHostRate { rate }, out)?;
+            if !receives_rate(track.snapshot().as_ref().status) {
+                continue;
+            }
+            match track.apply(TrackCommand::SetHostRate { rate }, out) {
+                Ok(_) | Err(PlayError::Lane(_)) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(())

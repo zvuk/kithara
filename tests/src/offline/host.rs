@@ -626,6 +626,11 @@ where
         .await
     }
 
+    #[must_use]
+    pub(crate) fn rendered_frames(&self) -> u64 {
+        self.progress.borrow().frames
+    }
+
     pub async fn run<R>(&self, f: impl FnOnce() -> R + Send + 'static) -> R
     where
         R: Send + 'static,

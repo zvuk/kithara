@@ -16,6 +16,7 @@ pub mod glue_compressor;
 /// Prepared stereo graphic EQ and its dB controls.
 pub mod graphic_eq;
 mod limiter;
+mod master;
 pub mod node;
 /// Prepared stereo phaser and its ranged controls.
 pub mod phaser;
@@ -29,16 +30,21 @@ pub mod spectral;
 /// Prepared stereo sub-bass mono processor and its ranged control.
 pub mod sub_mono;
 mod switch;
+/// Prepared stereo three-band tone control and its ranged gains.
+pub mod tone;
 
-pub use deck_effect::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
+pub use deck_effect::{
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit,
+};
 pub use gain_db::GainDb;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use limiter::{
     Ceiling, CeilingError, CeilingGlide, LimiterConfig, LimiterControls, LimiterError, LookaheadMs,
-    LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError,
+    LookaheadMsError, LowestGain, PeakLimiter, ReleaseMs, ReleaseMsError, TypedLimiter,
 };
-pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
+pub use master::{FxChoices, MasterFx, MasterSlot};
+pub use slot::{FxPrepareError, FxSlot, FxSlotParam, TypedSlot};
 pub use switch::Switch;
 mod consts;
 #[cfg(test)]

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use kithara_bufpool::{PoolRegion, SampleBuffer};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Retired, Weak},
+    sync::{Arc, OnceLock, Retired, Weak},
 };
 use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SourceSpan};
 
@@ -16,6 +16,8 @@ use crate::{
 pub(crate) fn page_bytes<B: PlaneStorage>(page: &B) -> usize {
     page.capacity() * size_of::<B::Element>()
 }
+
+type PageAllocator<S, B> = fn(&PoolRegion<S>, usize) -> Result<B, CacheError>;
 
 pub(crate) struct Page<B: PlaneStorage> {
     pub(crate) samples: B,
@@ -45,9 +47,9 @@ where
     pub(crate) clock: u64,
     retired: Retired<Page<B>>,
     #[field(get = "last_spill_status", copy)]
-    last_spill: SpillStatus,
+    pub(crate) last_spill: SpillStatus,
     retired_derived: Vec<AnyPage>,
-    allocate: fn(&PoolRegion<S>, usize) -> Result<B, CacheError>,
+    allocate: PageAllocator<S, B>,
     staging_bytes: usize,
 }
 
@@ -87,6 +89,25 @@ where
         }
     }
 
+    /// Allocate a decoder page and charge its actual pooled capacity.
+    /// Release the reservation with `reserve_staging(0, policy)` after drop.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid key, a live reservation or insufficient RAM.
+    pub fn allocate_staging(
+        &mut self,
+        key: &MaterializationKey,
+        policy: CacheWritePolicy,
+    ) -> Result<B, CacheError> {
+        self.validate_key(key)?;
+        if self.staging_bytes != 0 {
+            return Err(CacheError::Configuration);
+        }
+        let page = self.allocate_page(key, policy)?;
+        self.reserve_staging(page_bytes(&page), policy)?;
+        Ok(page)
+    }
+
     /// Return displaced pages to the pool after all callback windows retire.
     pub fn collect(&mut self) {
         self.retired.collect();
@@ -118,7 +139,7 @@ where
             (None, Some((_, dk))) => drop(self.derived.remove(&dk)),
             (Some((_, pk)), _) => {
                 let entry = self.pages.remove(&pk).ok_or(CacheError::Budget)?;
-                self.spill(&pk.0, pk.1, &entry.page);
+                self.spill(&pk.0, pk.1, &entry.page, None);
             }
             (None, None) => return Err(CacheError::Budget),
         }
@@ -141,15 +162,7 @@ where
             }
             false
         });
-        let keys: Vec<DerivedId> = self
-            .derived
-            .keys()
-            .filter(|(k, _, _, _)| k.source_id == source_id)
-            .cloned()
-            .collect();
-        let pinned = keys.into_iter().filter_map(|dk| self.derived.remove(&dk));
-        self.retired_derived
-            .extend(pinned.filter(|s| !s.is_unpinned()));
+        self.retire_conversions(|key, _| key.source_id == source_id);
         if let Some(d) = &mut self.config.disk {
             d.evict_source(source_id);
         }
@@ -157,13 +170,19 @@ where
 
     pub(crate) fn insert(&mut self, k: &MaterializationKey, idx: usize, page: Page<B>) {
         self.clock = self.clock.saturating_add(1);
-        self.pages.insert(
+        self.retire_conversions(|key, index| key == k && index == idx);
+        let old = self.pages.insert(
             (k.clone(), idx),
             Entry {
                 page: Arc::new(page),
                 touched: self.clock,
             },
         );
+        if let Some(entry) = old
+            && Arc::strong_count(&entry.page) > 1
+        {
+            self.retired.retire(entry.page);
+        }
     }
 
     /// Mint a content key with the cache representation, layout and geometry.
@@ -195,9 +214,9 @@ where
         extra: usize,
         pol: CacheWritePolicy,
     ) -> Result<(), CacheError> {
+        const MIN_PAGES_WITH_SCAN: usize = 3;
         let requested = bytes.checked_add(extra).ok_or(CacheError::Budget)?;
         let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
-        const MIN_PAGES_WITH_SCAN: usize = 3;
         let scan_room = self.config.disk.is_some()
             && self.config.codec.is_some()
             && pol == CacheWritePolicy::Playback
@@ -214,12 +233,6 @@ where
             self.evict_one()?;
         }
         Ok(())
-    }
-
-    /// Return the configured page length in frames.
-    #[must_use]
-    pub const fn page_frames(&self) -> usize {
-        self.config.page_frames
     }
 
     pub(crate) fn page_payload_bytes(&self, spec: AudioSpec) -> Result<usize, CacheError> {
@@ -248,14 +261,14 @@ where
         self.prefetch_replacing(key, indices, None)
     }
 
-    /// Release the caller's prior pins only when a disk page is ready for admission.
+    /// Release prior pins only after a successful reload of at least one page.
     /// # Errors
     /// Returns the same errors as [`Self::prefetch`].
     pub fn prefetch_replacing<I: IntoIterator<Item = usize>>(
         &mut self,
         key: &MaterializationKey,
         indices: I,
-        mut prior: Option<&mut MaterializedAudio<B>>,
+        prior: Option<&mut MaterializedAudio<B>>,
     ) -> Result<usize, CacheError> {
         self.validate_key(key)?;
         let (frames, mut loaded) = (self.config.page_frames, 0);
@@ -274,9 +287,6 @@ where
             let Some(read) = disk.load_page(key, (idx, frames), codec, loaded == 0)? else {
                 continue;
             };
-            if let Some(window) = prior.take() {
-                window.table.clear();
-            }
             let mut page = self.allocate_page(key, CacheWritePolicy::Playback)?;
             let (frames, span) = read(&mut page)?;
             self.insert(
@@ -290,13 +300,12 @@ where
             );
             loaded += 1;
         }
+        if loaded > 0
+            && let Some(window) = prior
+        {
+            window.table.clear();
+        }
         Ok(loaded)
-    }
-
-    /// Return the configured RAM budget in bytes.
-    #[must_use]
-    pub const fn ram_bytes(&self) -> usize {
-        self.config.ram_bytes
     }
 
     /// Reserve pooled decoder storage. Pass zero to release the reservation.
@@ -329,9 +338,23 @@ where
             .sum()
     }
 
-    pub(crate) fn spill(&mut self, k: &MaterializationKey, idx: usize, p: &Page<B>) -> SpillStatus {
+    fn retire_conversions(&mut self, matches: impl Fn(&MaterializationKey, usize) -> bool) {
+        let removed = self
+            .derived
+            .extract_if(|(key, _, _, index), _| matches(key, *index));
+        self.retired_derived
+            .extend(removed.filter_map(|(_, page)| (!page.is_unpinned()).then_some(page)));
+    }
+
+    pub(crate) fn spill(
+        &mut self,
+        k: &MaterializationKey,
+        idx: usize,
+        p: &Page<B>,
+        scan: Option<&crate::writer::DiskLease>,
+    ) -> SpillStatus {
         self.last_spill = match (&mut self.config.disk, &self.config.codec) {
-            (Some(d), Some(c)) => d.write_page(k, (idx, p.frames), p.span, &p.samples, c),
+            (Some(d), Some(c)) => d.write_page(k, (idx, p.frames), p.span, &p.samples, c, scan),
             _ => SpillStatus::Disabled,
         };
         self.last_spill
@@ -407,12 +430,29 @@ where
                 .insert(key.source_id, (key.clone(), Arc::downgrade(&next)));
             next
         });
+        let lease = OnceLock::new();
+        if policy == CacheWritePolicy::Playback {
+            lease.get_or_init(|| self.activate_disk(key));
+        }
         Ok(AudioCacheWriter {
             cancel,
             policy,
             key: key.clone(),
-            _lease: self.activate_disk(key),
+            lease,
         })
+    }
+
+    delegate::delegate! {
+        to self.config {
+            /// Return the configured page length in frames.
+            #[must_use]
+            #[field]
+            pub const fn page_frames(&self) -> usize;
+            /// Return the configured RAM budget in bytes.
+            #[must_use]
+            #[field]
+            pub const fn ram_bytes(&self) -> usize;
+        }
     }
 }
 

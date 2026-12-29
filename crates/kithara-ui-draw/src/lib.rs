@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 #[cfg(feature = "list")]
 mod draw;
 pub mod geom;

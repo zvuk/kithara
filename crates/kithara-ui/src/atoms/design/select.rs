@@ -2,7 +2,7 @@ use crate::{
     atoms::design::quad::{center_y, quad},
     draw::{DrawListBuilder, Pt, Rect, Rgba, Transform},
     render::Skin,
-    shaping::TextContext,
+    shaping::{Elision, TextContext},
     skin::{SelectSkin, TextRoleSkin},
 };
 
@@ -46,6 +46,10 @@ impl Select {
         }
     }
 
+    fn decoration(&self, chevron: f32) -> f32 {
+        self.metrics.padding_x * 3.0 + chevron
+    }
+
     pub(crate) fn paint(
         &self,
         list: &mut DrawListBuilder,
@@ -60,17 +64,18 @@ impl Select {
             self.background,
             self.stroke,
         );
-        let run = text.shape(label, self.role, None);
+        let chevron = text.shape(consts::CHEVRON, self.chevron_role, None);
+        let room = (bounds.w - self.decoration(chevron.width())).max(0.0);
+        let (shown, run) = text.shape_elided(label, self.role, room, Elision::End);
         list.text(
             &run,
-            label,
+            &shown,
             Transform::translate(Pt {
                 x: bounds.x + self.metrics.padding_x,
                 y: center_y(bounds, &run),
             }),
             self.text,
         );
-        let chevron = text.shape(consts::CHEVRON, self.chevron_role, None);
         list.text(
             &chevron,
             consts::CHEVRON,
@@ -94,7 +99,7 @@ impl Select {
             .map(|item| text.shape(item, self.role, None).width())
             .fold(0.0_f32, f32::max);
         let chevron = text.shape(consts::CHEVRON, self.chevron_role, None).width();
-        label + self.metrics.padding_x * 3.0 + chevron
+        label + self.decoration(chevron)
     }
 }
 
@@ -173,9 +178,32 @@ mod tests {
         };
         assert_eq!(short_active.width, longest);
         assert_eq!(long_active.width, longest);
-        assert_eq!(
-            select.measure(&mut text, &wider).width,
-            select.width(&mut text, [wider.label.as_str()])
-        );
+        assert_eq!(select.measure(&mut text, &wider).width, longest);
+    }
+
+    #[kithara::test]
+    fn size_stability_elides_only_the_visible_label_before_the_chevron() {
+        let skin = builtin::skin();
+        let mut text = TextContext::from(skin.text_resources.as_ref());
+        let mut list = DrawListBuilder::default();
+        let select = Select::new(skin);
+        let bounds = Rect {
+            w: 120.0,
+            ..consts::BOUNDS
+        };
+        select.paint(&mut list, &mut text, &"W".repeat(128), bounds);
+        let list = list.finish();
+        let [
+            _,
+            _,
+            DrawCmd::Text { content, .. },
+            DrawCmd::Text { transform, .. },
+        ] = list.commands()
+        else {
+            panic!("expected label and chevron");
+        };
+        assert!(content.ends_with('…'), "{content:?}");
+        let width = text.shape(content, skin.select.text, None).width();
+        assert!(bounds.x + skin.select.padding_x * 2.0 + width <= transform.dx);
     }
 }

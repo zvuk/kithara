@@ -266,7 +266,7 @@ mod tests {
 
         let refused = inner.insert(&detached, Some(&missing_after));
         assert!(refused.is_err());
-        assert!(!*detached.inserted.lock());
+        assert!(!detached.state.lock().inserted);
         assert!(completion.lock().is_none());
         assert_eq!(detached.state.lock().take_load_waiters().len(), 1);
     }

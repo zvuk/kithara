@@ -45,12 +45,10 @@ impl<'a> ReadRoot<'a> {
             .iter()
             .filter_map(|deck| {
                 let deck_cache = cache.deck(deck.letter)?;
-                Some(DeckNode::new(
-                    deck,
-                    deck_cache,
-                    snapshot.eq_mode,
-                    deck.letter == focus,
-                ))
+                Some(
+                    DeckNode::new(deck, deck_cache, snapshot.eq_mode, deck.letter == focus)
+                        .with_text(state.ui.package.text()),
+                )
             })
             .collect();
         let engine = EngineNode::new(&decks);
@@ -127,9 +125,12 @@ mod tests {
         decode::TrackMetadata,
         effects::GainDb,
         platform::{time::Duration, tokio::runtime::Handle},
-        play::{Pitch, TrackSettings},
+        play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
         ui::{
-            render::{ReadValue, Reads, TableCell, Walk, WaveBands, WaveBucket},
+            render::{
+                ReadValue::{self, Bool, Scalar, Text},
+                Reads, TableCell, Walk, WaveBands, WaveBucket,
+            },
             skin::ColorRole,
         },
         warp::{Semitones, WarpControls},
@@ -159,6 +160,10 @@ mod tests {
         },
         mix::{MixState, MixStrip},
         pools::AppTrackSource,
+        signal::{
+            project::resampler,
+            tests::{R44, R48, base_inputs, set_path, stamp_shared},
+        },
         sources::build_resource_config,
         state::{AbrVariant, UiState, covered},
     };
@@ -366,7 +371,7 @@ mod tests {
 
         assert_eq!(
             Walk::new(&root).get(&format!("source.status@source={}", Probe::ID)),
-            Some(ReadValue::Text("Your session expired. Sign in again"))
+            Some(Text("Your session expired. Sign in again"))
         );
     }
 
@@ -396,21 +401,18 @@ mod tests {
         ] {
             assert_eq!(
                 walk.get(&format!("source.capabilities.{endpoint}@source={source}")),
-                Some(ReadValue::Bool(expected)),
+                Some(Bool(expected)),
                 "{endpoint}"
             );
         }
-        assert_eq!(
-            walk.get("source.fault.kind@source=startup"),
-            Some(ReadValue::Text(""))
-        );
+        assert_eq!(walk.get("source.fault.kind@source=startup"), Some(Text("")));
         assert_eq!(
             walk.get("source.fault.retry_after@source=startup"),
-            Some(ReadValue::Scalar(0.0))
+            Some(Scalar(0.0))
         );
         assert_eq!(
             walk.get("source.fault.recoverable@source=startup"),
-            Some(ReadValue::Bool(false))
+            Some(Bool(false))
         );
     }
 
@@ -478,39 +480,30 @@ mod tests {
             let shown = fixture.shown();
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
-            assert_eq!(
-                walk.get("source.fault.kind@source=probe"),
-                Some(ReadValue::Text(kind))
-            );
+            assert_eq!(walk.get("source.fault.kind@source=probe"), Some(Text(kind)));
             assert_eq!(
                 walk.get("source.fault.recoverable@source=probe"),
-                Some(ReadValue::Bool(recoverable))
+                Some(Bool(recoverable))
             );
             assert_eq!(
                 walk.get("source.fault.retry_after@source=probe"),
-                Some(ReadValue::Scalar(cooldown.unwrap_or(0.0)))
+                Some(Scalar(cooldown.unwrap_or(0.0)))
             );
             assert_eq!(
                 walk.get("source.fault.retry_after_known@source=probe"),
-                Some(ReadValue::Bool(cooldown.is_some()))
+                Some(Bool(cooldown.is_some()))
             );
             assert_eq!(
                 walk.get("source.fault.offline@source=probe"),
-                Some(ReadValue::Bool(fault == SourceFault::Connectivity))
+                Some(Bool(fault == SourceFault::Connectivity))
             );
             let key = format!("library.fault.{kind}");
             let words = fixture
                 .library
                 .status_words(kithara_app_library::PageStatus::Fault(fault));
             assert!(!words.is_empty(), "{key}");
-            assert_eq!(
-                walk.get("source.fault@source=probe"),
-                Some(ReadValue::Text(words))
-            );
-            assert_eq!(
-                walk.get("source.status@source=probe"),
-                Some(ReadValue::Text(words))
-            );
+            assert_eq!(walk.get("source.fault@source=probe"), Some(Text(words)));
+            assert_eq!(walk.get("source.status@source=probe"), Some(Text(words)));
         }
     }
 
@@ -548,25 +541,25 @@ mod tests {
 
         assert_eq!(
             walk.get("deck.stream.quality_hidden@deck=a"),
-            Some(ReadValue::Bool(false)),
+            Some(Bool(false)),
         );
         assert_eq!(
             walk.get("deck.stream.variant_active@deck=a,variant=1"),
-            Some(ReadValue::Bool(true)),
+            Some(Bool(true)),
         );
         for absent in [
             "deck.stream.variant_active@deck=a,variant=auto",
             "deck.stream.variant_active@deck=a,variant=0",
         ] {
-            assert_eq!(walk.get(absent), Some(ReadValue::Bool(false)), "{absent}");
+            assert_eq!(walk.get(absent), Some(Bool(false)), "{absent}");
         }
         assert_eq!(
             walk.get("deck.stream.variant_sub@deck=a,variant=1"),
-            Some(ReadValue::Text("320 kbps \u{b7} AAC")),
+            Some(Text("320 kbps \u{b7} AAC")),
         );
         assert_eq!(
             walk.get("deck.stream.variant_hidden@deck=a,variant=2"),
-            Some(ReadValue::Bool(true)),
+            Some(Bool(true)),
             "the ladder has two rungs, so the third slot stays hidden",
         );
     }
@@ -594,6 +587,7 @@ mod tests {
 
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.decks = covered.shown().decks;
+        snapshot.decks.iter_mut().for_each(stamp_shared);
 
         let mut cache = ViewCache::default();
         let runtime = Handle::current();
@@ -635,6 +629,7 @@ mod tests {
                 mode: Mode::Minor,
                 tonic: PitchClass::A,
             });
+            shown.decks.iter_mut().for_each(stamp_shared);
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());
@@ -646,14 +641,8 @@ mod tests {
         let shown = fixture.shown();
         let root = fixture.root(&shown);
         let walk = Walk::new(&root);
-        assert_eq!(
-            walk.get("deck.playback.tempo@deck=a"),
-            Some(ReadValue::Text("+2.0%")),
-        );
-        assert_eq!(
-            walk.get("deck.playback.tempo@deck=b"),
-            Some(ReadValue::Text("-1.0%")),
-        );
+        assert_eq!(walk.get("deck.playback.tempo@deck=a"), Some(Text("+2.0%")),);
+        assert_eq!(walk.get("deck.playback.tempo@deck=b"), Some(Text("-1.0%")),);
         assert_eq!(
             walk.get("deck.playback.tempo@deck=c"),
             None,
@@ -670,7 +659,7 @@ mod tests {
 
         assert_eq!(
             Walk::new(&root).get("broadcast.hidden"),
-            Some(ReadValue::Bool(true)),
+            Some(Bool(true)),
             "the stand-in packager is the one a build without the feature has",
         );
 
@@ -679,10 +668,7 @@ mod tests {
         let shown = fixture.shown();
         let root = fixture.root(&shown);
 
-        assert_eq!(
-            Walk::new(&root).get("broadcast.hidden"),
-            Some(ReadValue::Bool(false))
-        );
+        assert_eq!(Walk::new(&root).get("broadcast.hidden"), Some(Bool(false)));
     }
 
     #[kithara::test]
@@ -693,14 +679,8 @@ mod tests {
         let root = fixture.root(&shown);
         let walk = Walk::new(&root);
 
-        assert_eq!(
-            walk.get("deck.key.lock_hidden@deck=a"),
-            Some(ReadValue::Bool(true))
-        );
-        assert_eq!(
-            walk.get("deck.key.lock_hidden@deck=b"),
-            Some(ReadValue::Bool(false))
-        );
+        assert_eq!(walk.get("deck.key.lock_hidden@deck=a"), Some(Bool(true)));
+        assert_eq!(walk.get("deck.key.lock_hidden@deck=b"), Some(Bool(false)));
     }
 
     #[kithara::test]
@@ -713,19 +693,16 @@ mod tests {
 
             assert_eq!(
                 walk.get("ui.window.title@window=1"),
-                Some(ReadValue::Text("WINDOW 1 \u{b7} 2 DECKS"))
+                Some(Text("WINDOW 1 \u{b7} 2 DECKS"))
             );
             assert_eq!(
                 walk.get("ui.window.caption@window=1"),
-                Some(ReadValue::Text("1280 \u{d7} 760 \u{b7} 4 MOD."))
+                Some(Text("1280 \u{d7} 760 \u{b7} 4 MOD."))
             );
-            assert_eq!(
-                walk.get("ui.window.active@window=1"),
-                Some(ReadValue::Bool(true))
-            );
+            assert_eq!(walk.get("ui.window.active@window=1"), Some(Bool(true)));
             assert_eq!(
                 walk.get("ui.window.close_hidden@window=1"),
-                Some(ReadValue::Bool(true)),
+                Some(Bool(true)),
                 "the only window offers no way to close itself from the list",
             );
         }
@@ -738,7 +715,7 @@ mod tests {
 
         assert_eq!(
             Walk::new(&root).get("ui.window.caption@window=1"),
-            Some(ReadValue::Text("1600 \u{d7} 900 \u{b7} 3 MOD.")),
+            Some(Text("1600 \u{d7} 900 \u{b7} 3 MOD.")),
         );
     }
 
@@ -752,17 +729,11 @@ mod tests {
 
             assert_eq!(
                 walk.get("ui.module.on@module=ov"),
-                Some(ReadValue::Bool(true)),
+                Some(Bool(true)),
                 "every module the app lays out starts on",
             );
-            assert_eq!(
-                walk.get("ui.module.hidden@module=ov"),
-                Some(ReadValue::Bool(false))
-            );
-            assert_eq!(
-                walk.get("ui.modules.count"),
-                Some(ReadValue::Text("4 OF 4"))
-            );
+            assert_eq!(walk.get("ui.module.hidden@module=ov"), Some(Bool(false)));
+            assert_eq!(walk.get("ui.modules.count"), Some(Text("4 OF 4")));
         }
 
         fixture.modules.toggle("ov");
@@ -770,21 +741,12 @@ mod tests {
         let root = fixture.root(&shown);
         let walk = Walk::new(&root);
 
-        assert_eq!(
-            walk.get("ui.module.on@module=ov"),
-            Some(ReadValue::Bool(false))
-        );
-        assert_eq!(
-            walk.get("ui.module.hidden@module=ov"),
-            Some(ReadValue::Bool(true))
-        );
-        assert_eq!(
-            walk.get("ui.modules.count"),
-            Some(ReadValue::Text("3 OF 4"))
-        );
+        assert_eq!(walk.get("ui.module.on@module=ov"), Some(Bool(false)));
+        assert_eq!(walk.get("ui.module.hidden@module=ov"), Some(Bool(true)));
+        assert_eq!(walk.get("ui.modules.count"), Some(Text("3 OF 4")));
         assert_eq!(
             walk.get("ui.module.on@module=mix"),
-            Some(ReadValue::Bool(true)),
+            Some(Bool(true)),
             "one cell switches one pane",
         );
     }
@@ -798,20 +760,14 @@ mod tests {
 
         assert_eq!(
             walk.get("ui.layout.selected@layout=2"),
-            Some(ReadValue::Bool(true)),
+            Some(Bool(true)),
             "the app lays out two decks",
         );
-        assert_eq!(
-            walk.get("ui.layout.selected@layout=1"),
-            Some(ReadValue::Bool(false))
-        );
-        assert_eq!(
-            walk.get("ui.layouts.active"),
-            Some(ReadValue::Text("2 DECKS"))
-        );
+        assert_eq!(walk.get("ui.layout.selected@layout=1"), Some(Bool(false)));
+        assert_eq!(walk.get("ui.layouts.active"), Some(Text("2 DECKS")));
         assert_eq!(
             walk.get("ui.app.version"),
-            Some(ReadValue::Text(env!("CARGO_PKG_VERSION")))
+            Some(Text(env!("CARGO_PKG_VERSION")))
         );
     }
 
@@ -826,13 +782,13 @@ mod tests {
             for deck in ["a", "b"] {
                 assert_eq!(
                     walk.get(&format!("deck.eq.bands@deck={deck}")),
-                    Some(ReadValue::Scalar(bands)),
+                    Some(Scalar(bands)),
                     "the strip draws as many bands as the mode has",
                 );
                 for rung in [3.0, 4.0] {
                     assert_eq!(
                         walk.get(&format!("deck.eq.selected@bands={rung},deck={deck}")),
-                        Some(ReadValue::Bool(rung == bands)),
+                        Some(Bool(rung == bands)),
                         "the menu marks the mode in force",
                     );
                 }
@@ -989,18 +945,12 @@ mod tests {
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
 
-            assert_eq!(
-                walk.get("deck.key.sounding@deck=a"),
-                Some(ReadValue::Text(expected))
-            );
+            assert_eq!(walk.get("deck.key.sounding@deck=a"), Some(Text(expected)));
             assert_eq!(
                 walk.get("deck.key.color@deck=a"),
                 Some(ReadValue::Color(color))
             );
-            assert_eq!(
-                walk.get("deck.track.key@deck=a"),
-                Some(ReadValue::Text("1d"))
-            );
+            assert_eq!(walk.get("deck.track.key@deck=a"), Some(Text("1d")));
             assert_eq!(
                 walk.get("deck.track.key_color@deck=a"),
                 Some(ReadValue::Color(ColorRole::Key1d))
@@ -1043,12 +993,12 @@ mod tests {
             let walk = Walk::new(&root);
             assert_eq!(
                 walk.get("deck.track.key@deck=a"),
-                Some(ReadValue::Text("")),
+                Some(Text("")),
                 "no key publishes empty text on the strip"
             );
             assert_eq!(
                 walk.get("deck.key.sounding@deck=a"),
-                Some(ReadValue::Text("")),
+                Some(Text("")),
                 "no key publishes empty text on the chip"
             );
         }
@@ -1057,11 +1007,11 @@ mod tests {
         let shown = fixture.shown();
         assert_eq!(
             Walk::new(&fixture.root(&shown)).get("deck.track.key@deck=a"),
-            Some(ReadValue::Text("1m")),
+            Some(Text("1m")),
         );
         assert_eq!(
             Walk::new(&fixture.root(&shown)).get("deck.key.sounding@deck=a"),
-            Some(ReadValue::Text("1m")),
+            Some(Text("1m")),
         );
 
         fixture.decks[0].0.speed = 1.08;
@@ -1077,12 +1027,12 @@ mod tests {
             .build();
         assert_eq!(
             Walk::new(&fixture.root(&unlocked)).get("deck.track.key@deck=a"),
-            Some(ReadValue::Text("1m")),
+            Some(Text("1m")),
             "+8% tempo with KEY LOCK off leaves the track key alone"
         );
         assert_eq!(
             Walk::new(&fixture.root(&unlocked)).get("deck.key.sounding@deck=a"),
-            Some(ReadValue::Text("8m")),
+            Some(Text("8m")),
             "+8% tempo with KEY LOCK off rounds the sounding key up one semitone"
         );
 
@@ -1101,12 +1051,12 @@ mod tests {
         let walk = Walk::new(&root);
         assert_eq!(
             walk.get("deck.track.key@deck=a"),
-            Some(ReadValue::Text("1d")),
+            Some(Text("1d")),
             "strip keeps C major as 1d"
         );
         assert_eq!(
             walk.get("deck.key.sounding@deck=a"),
-            Some(ReadValue::Text("8d")),
+            Some(Text("8d")),
             "chip sounds C major at +1 as 8d"
         );
         assert_eq!(
@@ -1130,5 +1080,65 @@ mod tests {
             Some(&::kithara::ui::render::TableValue::Text("1m".into())),
             "library keeps the untransposed key"
         );
+    }
+
+    #[kithara::test]
+    fn signal_path_reads_cover_idle_resampling_abr_dsp_and_exclusive_verdicts() {
+        const STAGES: f64 = 7.0;
+        let fx = Fixture::new(["+0.0%", "+0.0%"]);
+        let mut s = fx.shown();
+        let is = |s: &EngineSnapshot, k: &str, exp: ReadValue<'static>| {
+            let (t, id) = k.split_once(':').unwrap_or(("", k));
+            let sep = ["", ",stage="][usize::from(!t.is_empty())];
+            let r = fx.root(s);
+            Walk::new(&r).get(&format!("deck.signal_path.{id}@deck=a{sep}{t}")) == Some(exp)
+        };
+        assert!(is(&s, "hidden", Bool(true)) && is(&s, "0:stage_hidden", Bool(true)));
+        assert!(is(&s, "stage_count", Scalar(0.0)) && is(&s, "verdict", Text("")));
+        let mut p = base_inputs(false);
+        set_path(&mut s.decks[0], &p);
+        assert!(is(&s, "stage_count", Scalar(STAGES)) && is(&s, "verdict", Text("SHARED")));
+        assert!(is(&s, "5:stage_bypassed", Bool(false)));
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_detail", Text("48.0 kHz / OS unverified")));
+        assert!(is(&s, "4:stage_status", Text("UNVERIFIED")));
+        let mut unknown = base_inputs(true);
+        unknown.device.sample_rate_hz = None;
+        unknown.evidence.resampling.dither = Some(AppliedDither::Tpdf);
+        set_path(&mut s.decks[0], &unknown);
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_active", Bool(false)));
+        assert!(is(&s, "5:stage_bypassed", Bool(false)));
+        unknown.device.sample_rate_hz = Some(R44);
+        unknown.media.sample_rate = Some(R44);
+        unknown.evidence.resampling.dither = Some(AppliedDither::None);
+        set_path(&mut s.decks[0], &unknown);
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_detail", Text("Unverified")));
+        unknown.os_resampler_active = None;
+        set_path(&mut s.decks[0], &unknown);
+        assert!(is(&s, "5:stage_status", Text("UNVERIFIED")));
+        assert!(is(&s, "5:stage_detail", Text("Unverified")));
+        p.decoder_resampler = Some(resampler((R44, R48), false));
+        set_path(&mut s.decks[0], &p);
+        assert!(is(&s, "verdict", Text("ALTERED")) && is(&s, "5:stage_active", Bool(true)));
+        assert!(is(&s, "5:stage_label", Text("Resampling")));
+        let mut ex = base_inputs(true);
+        set_path(&mut s.decks[0], &ex);
+        assert!(is(&s, "verdict", Text("BIT-PERFECT")) && is(&s, "clean", Bool(true)));
+        assert!(is(&s, "5:stage_bypassed", Bool(true)));
+        assert!(is(&s, "5:stage_status", Text("BYPASSED")));
+        assert!(is(&s, "5:stage_detail", Text("48.0 kHz")));
+        assert!(is(&s, "4:stage_status", Text("BYPASSED")));
+        ex.evidence.eq_fx.conversion = None;
+        set_path(&mut s.decks[0], &ex);
+        assert!(is(&s, "verdict", Text("UNVERIFIED")) && is(&s, "unverified", Bool(true)));
+        ex.evidence.eq_fx.conversion = Some(ConversionPreservation::Exact);
+        ex.evidence.output.dither = Some(AppliedDither::Tpdf);
+        let unc = !is(&s, "clean", Bool(true));
+        set_path(&mut s.decks[0], &ex);
+        let view = &s.decks[0].signal_path_view;
+        assert!(unc && is(&s, "verdict", Text("ALTERED")));
+        assert!(view.stages[6].detail.contains("TPDF") && view.summary.contains("Applied dither"));
     }
 }

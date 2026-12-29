@@ -94,9 +94,8 @@ impl Github {
         }
     }
 
-    /// Starts the `CI` workflow of the repository holding the pull request head
-    /// on `branch`. Checks before and after dispatch that `branch` matches
-    /// `expected_sha`, and cancels active mismatched dispatch runs.
+    /// Dispatches `CI` on `branch` only while it matches `expected_sha`;
+    /// cancels active mismatched runs.
     pub(in crate::ci::bridge) fn dispatch_ci(
         &self,
         repository: &str,
@@ -299,12 +298,8 @@ impl Gitlab {
         ))
     }
 
-    /// Stop every run still holding a slot on `reference`.
-    ///
-    /// Deleting the branch does not stop its pipeline. A queued run keeps its
-    /// resource-group slot after the ref is gone. On a single-job runner, that
-    /// slot is the whole cost. A finished pipeline refuses cancellation, so only
-    /// unfinished runs are asked.
+    /// Cancels unfinished pipelines on `reference` (deleting a branch leaves
+    /// queued runs holding resource-group slots).
     pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
         for source in [None, Some("parent_pipeline")] {
             let pipelines = paginated(
@@ -515,7 +510,6 @@ impl Gitlab {
     }
 }
 
-/// Cancel only unfinished pipelines returned for the exact requested ref.
 fn cancel_ref_pipelines(
     reference: &str,
     pipelines: &[Value],
@@ -538,13 +532,10 @@ fn cancel_ref_pipelines(
     Ok(())
 }
 
-/// What one verification run checks.
 #[derive(Clone, Copy, Default)]
 pub(in crate::ci::bridge) struct Run<'a> {
     pub(in crate::ci::bridge) scope: Scope,
-    /// A draft's test block.
     pub(in crate::ci::bridge) pr_tests: Option<&'a str>,
-    /// What an earlier run of the same head already answered for.
     pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
 }
 
@@ -675,10 +666,6 @@ fn merged_pull_number(
     }))
 }
 
-/// Whether a pipeline has reached a state it will not leave.
-///
-/// A pipeline outside this set is still holding its place in the resource
-/// group, which is what both the observation and the cancel ask about.
 fn finished(status: &str) -> bool {
     matches!(
         status,
@@ -1891,7 +1878,6 @@ mod tests {
             expected_sha: &expected,
         };
 
-        // Pre-dispatch drift rejects before listing runs or posting workflow_dispatch.
         let mut listed = false;
         let mut dispatched = false;
         let pre_err = dispatch_verified_ci(
@@ -1912,7 +1898,6 @@ mod tests {
         assert!(!dispatched);
         assert!(pre_err.to_string().contains("before dispatch"), "{pre_err}");
 
-        // Active mismatched run before POST cancels the run and fails closed without dispatching.
         let mut pre_cancelled = Vec::new();
         dispatched = false;
         let active_err = dispatch_verified_ci(
@@ -1941,7 +1926,6 @@ mod tests {
             "{active_err}"
         );
 
-        // Clean match passes inputs.expected_sha and ignores completed runs for older commits.
         let mut cancelled = Vec::new();
         let mut captured_payload = None;
         dispatch_verified_ci(
@@ -1974,7 +1958,6 @@ mod tests {
             }))
         );
 
-        // Post-dispatch drift or active mismatched run cancels mismatched runs and fails.
         let mut reads = [expected.clone(), drifted.clone()].into_iter();
         let mut list_calls = 0usize;
         let post_err = dispatch_verified_ci(
@@ -2009,7 +1992,7 @@ mod tests {
             "{post_err}"
         );
 
-        // ABA case: head pushed back to expected_sha while a post-POST mismatched run appears.
+        // ABA: head reverted to `expected_sha` while a mismatched run appears.
         cancelled.clear();
         let mut aba_calls = 0usize;
         let aba_err = dispatch_verified_ci(

@@ -50,7 +50,6 @@ pub(super) fn prepare(service_root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs one administration step; a stop signal ends it and the setup.
 fn rc(program: &Path, arguments: &[&str], cancel: &Cancel) -> Result<()> {
     let status = child::run(
         Command::new(program)
@@ -68,13 +67,7 @@ fn rc(program: &Path, arguments: &[&str], cancel: &Cancel) -> Result<()> {
     Ok(())
 }
 
-/// The bytes a scope's bucket is allowed, which is not one number for the
-/// fleet.
-///
-/// The trusted scope holds shared layers, while review scopes hold branch
-/// outputs. Hand-sized buckets differed (200 and 800 `GiB` against a 50 `GiB`
-/// default), so one `CACHE_BUCKET_QUOTA` flattened them. Each scope can name
-/// its own quota; otherwise it uses the shared value.
+/// Reads `CACHE_BUCKET_QUOTA_<SCOPE>`, falling back to `shared`.
 pub(super) fn scope_quota(scope: &str, shared: &str) -> Result<u64> {
     let named = format!(
         "CACHE_BUCKET_QUOTA_{}",
@@ -84,8 +77,6 @@ pub(super) fn scope_quota(scope: &str, shared: &str) -> Result<u64> {
     size(&value).with_context(|| format!("the quota of the {scope} scope"))
 }
 
-/// A size as the host writes it, in binary units alone, so one size cannot be
-/// read two ways.
 fn size(value: &str) -> Result<u64> {
     let count = value.trim_end_matches(|character: char| character.is_ascii_alphabetic());
     let shift = match &value[count.len()..] {
@@ -103,7 +94,6 @@ fn size(value: &str) -> Result<u64> {
         .parse::<u64>()?
         .checked_mul(1 << shift)
         .with_context(|| format!("{value} does not fit in 64 bits"))?;
-    // The evictor would keep nothing at all.
     ensure!(bytes > 0, "a quota of {value} leaves the bucket no room");
     Ok(bytes)
 }
@@ -228,9 +218,8 @@ fn initialize_scope(
     Ok(())
 }
 
-/// Creates a scope's bucket with retention and no quota. A quota serializes
-/// bucket writes on one lock with a five-second timeout, refusing writes under
-/// load. The evictor enforces the budget instead.
+/// Creates a bucket without a store quota (store quotas serialize writes on one
+/// lock with a 5s timeout); the evictor enforces budgets instead.
 fn initialize_bucket(program: &Path, destination: &str, cancel: &Cancel) -> Result<()> {
     rc(
         program,
@@ -257,15 +246,8 @@ fn initialize_bucket(program: &Path, destination: &str, cancel: &Cancel) -> Resu
     )
 }
 
-/// How long snapshots and replaceable prediction hints live.
-///
-/// Compiler results have no age rule. Age rules count write time without
-/// hit renewal, expiring heavily used old entries first. The evictor enforces
-/// quotas by last use instead. Snapshot layers use content keys (target
-/// fingerprint, `Cargo.lock`). Objects named by lock files stay valid, avoiding
-/// costly daily rebuilds.
-/// S3 lifecycle applies the earliest matching expiry, so these prefixes must
-/// not overlap.
+/// Non-overlapping lifecycle rules (S3 applies the earliest matching expiry).
+/// Compiler objects have no age rule; the evictor uses last-read time.
 fn retention() -> serde_json::Value {
     json!({
         "Rules": [
@@ -343,8 +325,6 @@ mod tests {
         );
     }
 
-    /// A stop signal during the setup ends it, so the store is asked to stop
-    /// while Docker still waits for it.
     #[cfg(unix)]
     #[test]
     fn the_setup_stops_at_a_stop_signal() {
@@ -358,9 +338,6 @@ mod tests {
         assert!(format!("{error:#}").contains("cancelled"), "{error:#}");
     }
 
-    /// A quota serializes every bucket write on one lock. Writes waiting five
-    /// seconds fail, causing ten thousand daily refusals under load. The
-    /// evictor enforces the budget instead. Setup clears any old quota.
     #[cfg(unix)]
     #[test]
     fn a_scope_bucket_carries_no_store_quota() {
@@ -387,8 +364,6 @@ mod tests {
         );
     }
 
-    /// The evictor deletes only under the compiler-cache prefix. A runner that
-    /// drops the prefix writes to bucket root, filling the disk uncollected.
     #[test]
     fn a_provisioned_environment_reaches_the_client_with_its_key_prefix() {
         let directory = tempfile::tempdir().unwrap();
@@ -403,9 +378,6 @@ mod tests {
         );
     }
 
-    /// Scopes were sized apart on the live host. A shared quota would flatten
-    /// them on re-initialization. Each scope can set its own quota; others use
-    /// the shared value.
     #[test]
     fn a_scope_keeps_the_quota_it_names() {
         // SAFETY: nextest runs each test in its own process.
@@ -417,8 +389,6 @@ mod tests {
         assert_eq!(scope_quota("trusted", "50GiB").unwrap(), 50 << 30);
     }
 
-    /// `400GB` and `400G` differ across readers, so only binary units are
-    /// accepted. Zero would leave no room in the bucket.
     #[test]
     fn a_quota_is_a_whole_number_of_binary_units() {
         assert_eq!(size("400GiB").unwrap(), 400 << 30);
@@ -453,9 +423,6 @@ b",
         assert_eq!(scope_bucket("review-1").unwrap(), "kithara-review-1");
     }
 
-    /// Every layer a scope reads, its own default branch writes: the
-    /// compiler cache, the target snapshots and the source layer. So a scope's
-    /// policy grants its own bucket and nothing of another scope's.
     #[test]
     fn a_scope_is_granted_its_own_bucket_alone() {
         for bucket in ["kithara-review", "kithara-trusted"] {
@@ -487,9 +454,6 @@ b",
 mod retention_tests {
     use super::*;
 
-    /// S3 lifecycle uses the earliest matching expiry. An unfiltered rule would
-    /// also expire content-keyed source snapshots daily, forcing costly
-    /// multi-gigabyte republishes.
     #[test]
     fn each_layer_carries_its_own_retention_and_no_rule_is_unfiltered() {
         let rules = retention();
@@ -504,8 +468,6 @@ mod retention_tests {
         }
     }
 
-    /// An age rule measures an entry's write, so it expired first the entries
-    /// every build reads. The compiler cache answers to the evictor alone.
     #[test]
     fn no_age_rule_reaches_the_compiler_cache() {
         let compiler = format!("{}/", consts::SCCACHE_PREFIX);
@@ -540,9 +502,6 @@ mod retention_tests {
         }
     }
 
-    /// The evictor keeps its records beside the scopes. A scope that could
-    /// name that bucket would hand the records to a client key and put them
-    /// under a quota and eviction.
     #[test]
     fn no_scope_names_the_recency_bucket() {
         let bucket = scope_bucket("a").expect("a valid scope");

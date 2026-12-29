@@ -34,7 +34,7 @@ tracing = { workspace = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 
-kithara = { workspace = true, features = ["test", "record", "symphonia"] }
+kithara = { workspace = true, features = ["test", "record", "symphonia", "broadcast", "worker"] }
 kithara-test-dylib = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

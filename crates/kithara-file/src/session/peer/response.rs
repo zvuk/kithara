@@ -7,6 +7,7 @@ use std::{
 
 use kithara_assets::{ReadSide, WriterEpoch};
 use kithara_bufpool::HasPool;
+use kithara_download::OnResponseFn;
 use kithara_events::EventBus;
 use kithara_net::{Headers, NetError, Retryability};
 use kithara_platform::{
@@ -21,8 +22,8 @@ pub(super) struct FetchWriter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) invalid_response: Arc<AtomicBool>,
-    pub(super) offset: Arc<AtomicU64>,
+    pub(super) invalid_response: AtomicBool,
+    pub(super) offset: AtomicU64,
     pub(super) cancel: CancelToken,
     pub(super) inner: Weak<FileInner<S>>,
     pub(super) epoch: WriterEpoch<S>,
@@ -32,6 +33,26 @@ impl<S> FetchWriter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(super) fn on_response(
+        self: &Arc<Self>,
+        start: u64,
+        end_exclusive: Option<u64>,
+    ) -> OnResponseFn {
+        let writer = Arc::clone(self);
+        Box::new(move |headers| {
+            if !writer.epoch.is_current() {
+                return;
+            }
+            let invalid = writer.inner.upgrade().map_or_else(
+                || response_contract(headers, start, end_exclusive).invalid,
+                |inner| {
+                    !inner.capture_content_metadata(headers, start, end_exclusive, &writer.epoch)
+                },
+            );
+            writer.invalid_response.store(invalid, Ordering::Release);
+        })
+    }
+
     pub(super) fn write(&self, chunk: &[u8]) -> io::Result<()> {
         if self.invalid_response.load(Ordering::Acquire) {
             return Err(Error::other(
@@ -135,6 +156,16 @@ where
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
+            self.fail_current_epoch(
+                epoch,
+                FileIoError::from(format!(
+                    "ranged response did not identify the requested interval at offset {}",
+                    completion.resume_from
+                )),
+            );
+            return;
+        }
         let known_total = self.declared_total_bytes();
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if completion.error.is_some_and(is_unsatisfiable)
@@ -147,16 +178,6 @@ where
                     "HTTP 416 did not confirm a contiguous prefix".into(),
                 );
             }
-            return;
-        }
-        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
-            self.fail_current_epoch(
-                epoch,
-                FileIoError::from(format!(
-                    "ranged response did not identify the requested interval at offset {}",
-                    completion.resume_from
-                )),
-            );
             return;
         }
         if completion.error.is_none()
@@ -178,13 +199,16 @@ where
     }
 
     /// Settle a fetch against its writer epoch and current byte coverage.
-    /// Cancellation relinquishes; fatal or initial zero-progress errors fail.
+    /// A timeout can leave a gap that the peer can request again.
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         if !completion.invalid_response
             && matches!(completion.error, Some(NetError::Cancelled))
             && self.commit_fetch_if_complete(epoch)
         {
             return;
+        }
+        if completion.bytes_written > 0 && epoch.is_current() {
+            self.reset_playback_stall_continuation();
         }
         if self.settle_fetch_error(epoch, completion) {
             return;
@@ -208,33 +232,53 @@ where
         let _ = self.commit_fetch_if_complete(epoch);
     }
 
+    /// After playback starts, permit one stalled range continuation between writes.
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
         let Some(error) = completion.error else {
             return false;
         };
         if matches!(error, NetError::Cancelled) {
-            if self.source.cancel.is_cancelled() {
-                let offset = self
-                    .asset
-                    .reader
-                    .next_gap(0, u64::MAX)
-                    .map_or(0, |gap| gap.start);
-                let _ = epoch.leave(offset);
-            } else {
-                let _ = epoch.relinquish();
-            }
+            self.settle_cancelled_fetch(epoch);
             return true;
         }
-        let unknown_exhausted =
-            self.declared_total_bytes().is_none() && completion.end_exclusive.is_none();
-        if unknown_exhausted
-            || error.retryability() == Retryability::Fatal
-            || (completion.resume_from == 0 && completion.bytes_written == 0)
-        {
+        let total = self.declared_total_bytes();
+        let timeout = matches!(error.cause(), NetError::Timeout);
+        if timeout && total.is_some() && self.can_continue_range_timeout(epoch, completion) {
+            return false;
+        }
+        let unknown_exhausted = total.is_none() && completion.end_exclusive.is_none();
+        let stalled = completion.bytes_written == 0 && (completion.resume_from == 0 || timeout);
+        if unknown_exhausted || stalled || error.retryability() == Retryability::Fatal {
             self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
             return true;
         }
         false
+    }
+
+    fn settle_cancelled_fetch(&self, epoch: &WriterEpoch<S>) {
+        if self.source.cancel.is_cancelled() {
+            let offset = self
+                .asset
+                .reader
+                .next_gap(0, u64::MAX)
+                .map_or(0, |gap| gap.start);
+            let _ = epoch.leave(offset);
+        } else {
+            let _ = epoch.relinquish();
+        }
+    }
+
+    fn can_continue_range_timeout(
+        &self,
+        epoch: &WriterEpoch<S>,
+        completion: FetchCompletion<'_>,
+    ) -> bool {
+        self.accepts_ranges()
+            && (completion.bytes_written > 0
+                || (completion.resume_from > 0
+                    && !self.source.coord.playhead_read().position().is_zero()
+                    && epoch.is_current()
+                    && self.allow_playback_stall_continuation()))
     }
 }
 

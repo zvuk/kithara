@@ -409,7 +409,7 @@ impl<'a> PublishMode<'a> {
     fn cargo_args(self, no_verify: bool) -> Vec<&'a str> {
         let mut args = vec!["publish", "--allow-dirty"];
         match self {
-            // Verification compiles each package, and every compile may run
+            // Verification compiles each package, and every compile can run
             // cargo's daily cache gc. That gc drops the last-use row of any
             // registry without an index directory under CARGO_HOME, which the
             // verification overlay never has; the overlay's next last-use save
@@ -798,7 +798,7 @@ mod tests {
         let second = targets.path().join("second");
         fs::create_dir(&first)?;
         fs::create_dir(&second)?;
-        let _lease = kithara_devtools::lease::hold(&first)?;
+        let _lease = xtask::lease::PROTOCOL.hold(&first)?;
         let alias = targets.path().join("build");
         std::os::unix::fs::symlink(&first, &alias)?;
         let verification = fresh_verification_target(&alias)?;
@@ -809,7 +809,7 @@ mod tests {
         std::os::unix::fs::symlink(&second, &staged)?;
         fs::rename(&staged, &alias)?;
         assert_eq!(alias.canonicalize()?, second.canonicalize()?);
-        assert!(kithara_devtools::lease::evict(&first)?.is_none());
+        assert!(xtask::lease::PROTOCOL.evict(&first)?.is_none());
         let decoy = second.join(original.file_name().context("verification target name")?);
         fs::create_dir(&decoy)?;
         fs::write(decoy.join("keep"), b"second target")?;

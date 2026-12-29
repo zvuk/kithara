@@ -4771,6 +4771,7 @@ dependencies = [
  "kithara-render",
  "kithara-resampler",
  "kithara-ring",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-storage",
  "kithara-stream",
@@ -5110,7 +5111,6 @@ dependencies = [
  "kithara-abr",
  "kithara-assets",
  "kithara-audio",
- "kithara-audio-cache",
  "kithara-bufpool",
  "kithara-config",
  "kithara-decode",
@@ -5143,6 +5143,7 @@ dependencies = [
 name = "kithara-audio-cache"
 version = "0.0.1-alpha5"
 dependencies = [
+ "delegate",
  "fieldwork",
  "kithara-assets",
  "kithara-bufpool",
@@ -5154,6 +5155,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -5509,13 +5511,18 @@ dependencies = [
  "clap",
  "derive-where",
  "derive_more",
+ "fieldwork",
  "fs4",
  "glob",
+ "kithara-devtools-lease",
+ "nix 0.32.0",
  "regex",
  "roxmltree 0.21.3",
  "rustc-stable-hash",
  "same-file",
  "serde",
+ "serde_json",
+ "signal-hook",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -5543,6 +5550,19 @@ dependencies = [
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "kithara-devtools-lease"
+version = "0.0.1-alpha5"
+dependencies = [
+ "fs4",
+ "libc",
+ "same-file",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5659,6 +5679,7 @@ dependencies = [
  "glob",
  "kithara-devtools-context",
  "kithara-devtools-ratchet",
+ "kithara-test-args",
  "proc-macro2",
  "quote",
  "regex",
@@ -6124,14 +6145,14 @@ dependencies = [
 name = "kithara-harness-tests"
 version = "0.0.1-alpha5"
 dependencies = [
+ "assert_no_alloc",
  "cochlea-features",
  "delegate",
  "js-sys",
  "kithara",
  "kithara-audio-cache",
  "kithara-integration-tests",
- "kithara-platform",
- "kithara-signal",
+ "kithara-sampler",
  "kithara-test-dylib",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6869,6 +6890,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-config",
  "kithara-dsp",
+ "kithara-sample",
  "kithara-signal",
  "kithara-test-fixtures",
  "kithara-test-utils",
@@ -6900,6 +6922,36 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ordered-float 5.5.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kithara-sampler"
+version = "0.0.1-alpha5"
+dependencies = [
+ "criterion",
+ "delegate",
+ "fieldwork",
+ "kithara-assets",
+ "kithara-audio",
+ "kithara-audio-cache",
+ "kithara-bufpool",
+ "kithara-command",
+ "kithara-config",
+ "kithara-derive",
+ "kithara-dsp",
+ "kithara-events",
+ "kithara-file",
+ "kithara-platform",
+ "kithara-render",
+ "kithara-sampler",
+ "kithara-signal",
+ "kithara-stream",
+ "kithara-test-utils",
+ "kithara-worker",
+ "kithara-workspace-hack",
+ "num-traits",
+ "ringbuf 0.6.0",
  "thiserror 2.0.21",
 ]
 
@@ -7082,6 +7134,7 @@ dependencies = [
  "kithara-test-utils",
  "num-traits",
  "ringbuf 0.6.0",
+ "rustfft",
  "serde",
  "serde_json",
 ]
@@ -12113,9 +12166,9 @@ dependencies = [
 
 [[package]]
 name = "tiny_http"
-version = "0.12.0"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
+checksum = "22826deb6e42ee87fd85d2a0a786edcfe5038beadc483f9ad4b5c51dba37e215"
 dependencies = [
  "ascii",
  "chunked_transfer",
@@ -14620,6 +14673,7 @@ dependencies = [
  "guppy",
  "hex",
  "kithara-devtools",
+ "kithara-devtools-lease",
  "kithara-test-args",
  "kithara-test-utils",
  "nix 0.32.0",
@@ -14629,7 +14683,6 @@ dependencies = [
  "quote",
  "regex",
  "reqwest",
- "roxmltree 0.21.3",
  "rustdoc-types",
  "serde",
  "serde_json",
@@ -14714,9 +14767,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.7.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a8c461d636f331358562cc0c05910b6d63ab7303b60924a0700519c8897b12e"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -14730,7 +14783,7 @@ dependencies = [
  "tokio",
  "uds_windows",
  "uuid",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winnow 1.0.5",
  "zbus_macros",
  "zbus_utils",
@@ -14741,9 +14794,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.7.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6bc57be3bd8340a795ebb65f39c3ba2af7d154fdebb1956b3f45df9343f1810"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",

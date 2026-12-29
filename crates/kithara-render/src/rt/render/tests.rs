@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 
 use super::RenderPass;
 use crate::{
-    bridge::{DeckFxChange, DeckProtocol, FxRackSnapshot, FxSlotAddress, FxSlotChange, RouteKnob},
+    bridge::{DeckFxChange, DeckProtocol, FxCellChange, FxRackSnapshot, FxSlotAddress, RouteKnob},
     rt::{
         DeckMixerConfig, FxSlotStore,
         command::DeckPrograms,
@@ -99,6 +99,11 @@ impl DeckEffect for Echo {
         }
     }
 
+    fn reset(&mut self) {
+        self.line.fill([0.0; 2]);
+        self.quiet = LINE;
+    }
+
     fn set(&mut self, change: FxParamChange) {
         self.delay = change.value.to_usize().expect("a stepped delay");
     }
@@ -136,7 +141,7 @@ fn pass(fx: Vec<Box<dyn DeckEffect>>) -> RenderPass {
 #[derive(Clone, Copy)]
 enum TestChange {
     Route(DeckFxChange),
-    Slot(FxSlotChange),
+    Slot(FxCellChange),
 }
 
 fn route(value: f32) -> TestChange {
@@ -147,7 +152,7 @@ fn route(value: f32) -> TestChange {
 }
 
 fn delay_of(frames: usize) -> TestChange {
-    TestChange::Slot(FxSlotChange::new(
+    TestChange::Slot(FxCellChange::new(
         FxSlotAddress::Rack(0),
         0,
         frames.to_f64().expect("a frame count"),

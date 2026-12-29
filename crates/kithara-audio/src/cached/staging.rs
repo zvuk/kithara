@@ -5,15 +5,15 @@ use std::{
 };
 
 use kithara_audio_cache::{
-    AudioCache, AudioCacheWriter, CacheError, CacheWritePolicy, MaterializationKey,
+    AudioCache, AudioCacheWriter, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
     MaterializedAudio, PageView, TrackScope, WriteStatus,
 };
-use kithara_bufpool::HasPool;
 use kithara_decode::DecodeError;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SignalError};
+use kithara_signal::{AudioSpec, FrameCount, PlaneStorage};
 
-use crate::{AudioRead, AudioReadError, ReadOutcome, SourceSpan};
+pub(super) use crate::audio::ReadBuffer as Output;
+use crate::{AudioRead, AudioReadError, ReadChunk, ReadOutcome, SourceSpan};
 
 pub(super) fn cache_error(error: CacheError) -> AudioReadError {
     DecodeError::Io {
@@ -37,9 +37,10 @@ pub(super) fn seek_error() -> AudioReadError {
 }
 
 pub(super) fn time_point(position: Duration) -> SourceSpan {
-    let nanos = NonZeroU128::new(Duration::from_secs(1).as_nanos()).expect("one second is nonzero");
+    let nanos = NonZeroU128::new(Duration::from_secs(1).as_nanos())
+        .expect("invariant: one second is nonzero");
     SourceSpan::try_from((position.as_nanos(), 0, nanos, NonZeroU32::MIN, 1))
-        .expect("a duration is a representable source point")
+        .expect("invariant: a duration is a representable source point")
 }
 
 pub(super) fn grid_frame(spec: AudioSpec, position: Duration) -> Option<usize> {
@@ -85,35 +86,22 @@ fn linear_range(
     Some(usize::try_from(start).ok()?..end)
 }
 
-pub(super) enum Output<'buf, 'plane> {
-    Interleaved(&'buf mut [f32]),
-    Planar(&'buf mut [&'plane mut [f32]]),
+pub(super) enum Input<'samples, E> {
+    Interleaved(&'samples [E]),
+    Planar(&'samples [&'samples mut [E]]),
 }
 
-impl Output<'_, '_> {
-    pub(super) fn capacity(&self, channels: usize) -> Result<(usize, usize), DecodeError> {
+impl<E: Copy> Output<'_, '_, E> {
+    pub(super) fn samples(&self) -> Input<'_, E> {
         match self {
-            Self::Interleaved(data) => Ok((data.len() / channels, channels)),
-            Self::Planar(planes) => {
-                let expected = planes.first().map_or(0, |p| p.len());
-                if let Some((channel, plane)) =
-                    planes.iter().enumerate().find(|(_, p)| p.len() != expected)
-                {
-                    return Err(SignalError::ChannelFrames {
-                        channel,
-                        expected,
-                        actual: plane.len(),
-                    }
-                    .into());
-                }
-                Ok((expected, 1))
-            }
+            Self::Interleaved(data) => Input::Interleaved(data),
+            Self::Planar(planes) => Input::Planar(planes),
         }
     }
 
     fn copy_page(
         &mut self,
-        page: PageView<'_>,
+        page: PageView<'_, E>,
         offset: usize,
         frames: usize,
     ) -> Result<(), DecodeError> {
@@ -137,9 +125,9 @@ impl Output<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn decode(
+    pub(super) fn decode<C: ReadChunk<Element = E>>(
         &mut self,
-        reader: &mut impl AudioRead,
+        reader: &mut impl AudioRead<C>,
         count: usize,
     ) -> Result<ReadOutcome, AudioReadError> {
         match self {
@@ -147,24 +135,6 @@ impl Output<'_, '_> {
             Self::Planar(planes) => {
                 let mut out: Vec<_> = planes.iter_mut().map(|p| &mut p[..count]).collect();
                 reader.read_planar(&mut out)
-            }
-        }
-    }
-
-    fn stage(&self, page: &mut PlanarBuffer, offset: usize, range: Range<usize>) {
-        let channels = usize::from(page.spec().channels());
-        let stride = page.stride().get();
-        let planes = page.as_samples_mut().chunks_exact_mut(stride);
-        for (i, plane) in planes.enumerate() {
-            let dst = &mut plane[offset..offset + range.len()];
-            match self {
-                Self::Planar(src) => dst.copy_from_slice(&src[i][range.clone()]),
-                Self::Interleaved(src) => {
-                    let start = range.start * channels + i;
-                    for (d, s) in dst.iter_mut().zip(src[start..].iter().step_by(channels)) {
-                        *d = *s;
-                    }
-                }
             }
         }
     }
@@ -181,19 +151,43 @@ impl Output<'_, '_> {
     }
 }
 
-pub(super) struct Window<S: HasPool<f32> + Send + Sync + 'static> {
-    pub(super) cache: AudioCache<S>,
+impl<E: Copy> Input<'_, E> {
+    fn stage(&self, page: &mut [E], stride: usize, offset: usize, range: Range<usize>) {
+        let planes = page.chunks_exact_mut(stride);
+        let channels = planes.len();
+        for (i, plane) in planes.enumerate() {
+            let dst = &mut plane[offset..offset + range.len()];
+            match self {
+                Self::Planar(src) => dst.copy_from_slice(&src[i][range.clone()]),
+                Self::Interleaved(src) => {
+                    let start = range.start * channels + i;
+                    for (d, s) in dst.iter_mut().zip(src[start..].iter().step_by(channels)) {
+                        *d = *s;
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct Window<S: Send + Sync + 'static, B: PlaneStorage> {
+    pub(super) cache: AudioCache<S, B>,
     pub(super) writer: AudioCacheWriter,
     pub(super) key: MaterializationKey,
-    pub(super) pinned: MaterializedAudio,
+    pub(super) pinned: MaterializedAudio<B>,
     span: Option<SourceSpan>,
-    staging: Option<PlanarBuffer>,
+    staging: Option<B>,
     scope: TrackScope,
     end: usize,
     slots: usize,
 }
 
-impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
+impl<S, B> Window<S, B>
+where
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+{
     fn allocate(&mut self) -> Result<(), CacheError> {
         let spec = self.key.spec();
         let frames = FrameCount::new(self.cache.page_frames());
@@ -201,7 +195,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
             .sample_count(frames)
             .map_err(|_| CacheError::Configuration)?
             .get()
-            .checked_mul(size_of::<f32>())
+            .checked_mul(size_of::<B::Element>())
             .ok_or(CacheError::Budget)?;
         let limit = self
             .cache
@@ -211,20 +205,20 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         if limit / bytes < STAGING_AND_PAGE {
             return Err(CacheError::Budget);
         }
-        self.slots = (limit / bytes).saturating_sub(STAGING_AND_PAGE).max(1);
-        self.cache.reserve_staging(bytes, self.scope.policy())?;
-        let Ok(mut page) = PlanarBuffer::new(self.cache.pools(), spec, frames) else {
-            self.cache.reserve_staging(0, self.scope.policy())?;
-            return Err(CacheError::Budget);
-        };
-        page.shrink_to_fit();
+        let page = self
+            .cache
+            .allocate_staging(&self.key, self.scope.policy())?;
+        let capacity = page.capacity() * size_of::<B::Element>();
+        self.slots = (limit.saturating_sub(capacity) / bytes)
+            .saturating_sub(1)
+            .max(1);
         self.staging = Some(page);
         Ok(())
     }
 
     pub(super) fn append(
         &mut self,
-        output: &Output<'_, '_>,
+        input: Input<'_, B::Element>,
         frames: usize,
         span: Option<SourceSpan>,
         position: Duration,
@@ -242,7 +236,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         }
         let start = range.start;
         let channels = usize::from(self.key.spec().channels());
-        if matches!(output, Output::Planar(planes) if planes.len() < channels) {
+        if matches!(&input, Input::Planar(planes) if planes.len() < channels) {
             self.clear_pending();
             return Ok(Some(range.end));
         }
@@ -271,7 +265,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
                 if let Some(span) = joined {
                     self.span = Some(span);
                     if let Some(page) = &mut self.staging {
-                        output.stage(page, offset, copied..end);
+                        input.stage(page, pf, offset, copied..end);
                     }
                     self.end = start + end;
                     if self.end.is_multiple_of(pf) {
@@ -301,7 +295,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
 
     pub(super) fn hit(
         &self,
-        output: &mut Output<'_, '_>,
+        output: &mut Output<'_, '_, B::Element>,
         frame: usize,
         count: NonZeroUsize,
         frames: usize,
@@ -350,13 +344,13 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         scope.with_params_hash(hash)
     }
 
-    pub(super) fn into_cache(mut self) -> AudioCache<S> {
+    pub(super) fn into_cache(mut self) -> AudioCache<S, B> {
         self.staging = None;
         let _ = self.cache.reserve_staging(0, self.scope.policy());
         self.cache
     }
 
-    fn page(&self, index: usize) -> Option<PageView<'_>> {
+    fn page(&self, index: usize) -> Option<PageView<'_, B::Element>> {
         let page = self.pinned.view(index)?;
         let start = index.checked_mul(self.cache.page_frames())?;
         let end = start.checked_add(page.valid_frames())?;
@@ -414,11 +408,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         let playback = self.scope.policy() == CacheWritePolicy::Playback;
         self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
         let pf = self.cache.page_frames();
-        let mut sample = |f: usize, ch: usize| {
-            page.channel(ch)
-                .map(|p| p[f % pf])
-                .map_err(|_| CacheError::Configuration)
-        };
+        let mut sample = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
         match self
             .writer
             .write(&mut self.cache, index, frames, Some(span), &mut sample)
@@ -439,7 +429,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
         variant: Option<usize>,
     ) -> Result<(), CacheError> {
         let scope = Self::identity(self.scope, change.revision(), variant).with_revision(revision);
-        let key = self.cache.key(scope, change.spec())?;
+        let key = self.cache.key(scope, *change.spec())?;
         self.writer = self.cache.writer(&key, scope.policy())?;
         self.pinned = self.cache.pin(&key, 0..0)?;
         self.key = key;
@@ -452,10 +442,10 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
     pub(super) fn reverse(
         &mut self,
         end: usize,
-        output: &mut [&mut [f32]],
+        output: &mut [&mut [B::Element]],
     ) -> Result<usize, AudioReadError> {
         let channels = self.key.spec().channel_count().map_err(DecodeError::from)?;
-        let (want, _) = Output::Planar(output).capacity(channels.get())?;
+        let want = Output::Planar(output).capacity()?;
         let pf = self.cache.page_frames();
         let mut written = 0;
         while written < want.min(end) {
@@ -486,7 +476,7 @@ impl<S: HasPool<f32> + Send + Sync + 'static> Window<S> {
     }
 
     pub(super) fn try_new(
-        mut cache: AudioCache<S>,
+        mut cache: AudioCache<S, B>,
         scope: TrackScope,
         spec: AudioSpec,
         source: u64,

@@ -12,6 +12,7 @@ use cargo_metadata::MetadataCommand;
 use kithara_devtools::{
     Ctx,
     common::{project::ProjectConfig, tools::ToolsConfig},
+    junit,
     lock::FileLock,
     util::{check_rust_target, check_tool},
 };
@@ -19,7 +20,7 @@ use kithara_devtools::{
 use super::{
     device,
     device::{Request, Reverse, Screen, Selected},
-    evidence, instrumentation, native, results,
+    evidence, instrumentation, native, settings,
 };
 use crate::{
     BuildProfile, child,
@@ -257,6 +258,7 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
         "kithara-audio",
     ];
 
+    settings::check(root)?;
     check_ndk_toolchain(tools)?;
     let api_level = require_ext_str("android", &android.api_level, "api_level")?;
 
@@ -280,6 +282,8 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
     Ok(())
 }
 
+/// Keep static symbols until `UniFFI` generates Kotlin. Without them the
+/// generator can succeed with no output. Gradle strips the AAR libraries.
 pub(crate) fn run_build(
     profile: BuildProfile,
     android: &AndroidConfig,
@@ -291,6 +295,7 @@ pub(crate) fn run_build(
         .exec()
         .context("failed to read cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
+    settings::check(root)?;
     let ffi_crate = require_ext_str("android", &android.ffi_crate, "ffi_crate")?;
     let api_level = require_ext_str("android", &android.api_level, "api_level")?;
     let crate_dir = root.join("crates").join(ffi_crate);
@@ -313,13 +318,6 @@ pub(crate) fn run_build(
     ]);
 
     if matches!(profile, BuildProfile::Release) {
-        // `uniffi-bindgen --library` reads the interface out of the static
-        // symbol table, and the release profile strips it. The dynamic table
-        // survives, so the library still loads and still exports every entry
-        // point - the generator simply finds no components, writes no Kotlin,
-        // and exits successfully, leaving the Gradle compile to fail on every
-        // import of the bindings. Keep the names through this build; Gradle
-        // strips the library again on its way into the AAR.
         cmd.args([
             "--release",
             "--config",
@@ -374,9 +372,6 @@ pub(crate) fn run_build(
     if !status.success() {
         bail!("uniffi-bindgen failed");
     }
-    // A library the generator cannot read is not an error to it: it finds no
-    // components and exits successfully, and the miss only surfaces later as
-    // an unresolved import in Kotlin.
     if !has_kotlin_source(&kotlin_dir)? {
         bail!(
             "uniffi-bindgen wrote no Kotlin into {}; {} carries no readable interface metadata",
@@ -486,13 +481,6 @@ struct Layout {
 }
 
 impl Layout {
-    fn resolve() -> Result<Self> {
-        let metadata = MetadataCommand::new()
-            .exec()
-            .context("failed to read cargo metadata")?;
-        Self::at(metadata.workspace_root.as_std_path().to_path_buf())
-    }
-
     fn at(workspace_root: PathBuf) -> Result<Self> {
         let sdk_root = android_sdk_root()?;
         let adb = sdk_root.join("platform-tools/adb");
@@ -512,6 +500,13 @@ impl Layout {
             adb,
             emulator: sdk_root.join("emulator/emulator"),
         })
+    }
+
+    fn resolve() -> Result<Self> {
+        let metadata = MetadataCommand::new()
+            .exec()
+            .context("failed to read cargo metadata")?;
+        Self::at(metadata.workspace_root.as_std_path().to_path_buf())
     }
 }
 
@@ -658,13 +653,13 @@ fn run_tests(
         let instrumentation = evidence.path().join("instrumentation.xml");
         let instrumentation_result = record.stage(
             "instrumentation",
-            results::collect(&evidence.results(), &instrumentation),
+            junit::instrumentation::collect(&evidence.results(), &instrumentation),
         );
         if let Ok(cases) = &instrumentation_result {
             record.instrumentation(cases);
         }
         if instrumentation.is_file() {
-            results::merge(std::slice::from_ref(&instrumentation), &report)?;
+            junit::merge(std::slice::from_ref(&instrumentation), &report)?;
         }
         tests?;
         instrumentation_result?;
@@ -682,7 +677,7 @@ fn run_tests(
         let rust = record.stage("rust_tests", native.run(&device_url, &cancel));
         let native_report = evidence.path().join("native/junit.xml");
         if native_report.is_file() {
-            results::merge(&[instrumentation, native_report], &report)?;
+            junit::merge(&[instrumentation, native_report], &report)?;
         }
         rust
     })();
@@ -797,6 +792,7 @@ fn run_app(
     launched
 }
 
+/// In debug mode, suspend the app until a JDWP debugger attaches.
 fn launch_app(
     prepared: &Prepared<'_>,
     profile: BuildProfile,
@@ -828,8 +824,6 @@ fn launch_app(
     let mut cmd = prepared.device.adb();
     cmd.args(["shell", "am", "start"]);
     if debug {
-        // `-D` suspends the launched process so a JDWP-aware debugger
-        // (Android Studio, Zed via kotlin-debug-adapter) can attach.
         cmd.arg("-D");
     }
     cmd.args([

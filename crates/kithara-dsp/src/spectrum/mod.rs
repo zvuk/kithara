@@ -12,6 +12,8 @@ pub(crate) mod oracle;
 mod short_time;
 #[cfg(all(test, feature = "spectrum"))]
 mod short_time_tests;
+#[cfg(feature = "spectrum")]
+pub mod spectral_sustain;
 #[cfg(all(test, feature = "spectrum"))]
 mod tests;
 
@@ -29,6 +31,8 @@ pub use fft::{Fft, Spectrum};
 pub use len::FftLen;
 #[cfg(feature = "spectrum")]
 pub use short_time::ShortTime;
+#[cfg(feature = "spectrum")]
+pub use spectral_sustain::{HopFraction, SpectralSustain};
 
 #[cfg(all(test, feature = "spectrum"))]
 mod prediction_tests;

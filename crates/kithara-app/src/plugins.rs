@@ -139,8 +139,7 @@ mod tests {
         }))
     }
 
-    #[cfg(feature = "zvuk")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "zvuk"))]
     fn the_stock_document_registers_zvuk_and_its_account(cancel_token: CancelToken) {
         let runtime = Builder::new_current_thread()
             .enable_all()

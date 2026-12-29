@@ -31,7 +31,7 @@ use kithara_integration_tests::{
     waits::wait_for_loader_done,
 };
 use kithara_test_fixtures::assets;
-use kithara_test_utils::TestTempDir;
+use kithara_test_utils::{TestTempDir, wait_until};
 use num_traits::ToPrimitive;
 
 use super::{
@@ -552,19 +552,17 @@ impl Fixture {
 
     /// Holds the second sounding lane at the pending frontier.
     ///
-    /// The ticket stays live for the caller. The publication is still preparing,
-    /// the root has no settlement, the first lane has prepared, and the cursor
-    /// is before that frontier.
-    async fn hold_second_vote_at_pending(
-        &self,
-    ) -> (Ticket<PlayError>, AdmittedTempo, PublicationGuard) {
+    /// The owner admits the root before the second lane votes.
+    async fn hold_second_vote_at_pending(&self) -> (AdmittedTempo, PublicationGuard) {
         let pending = self.axes.tempo;
         assert!(
             self.decks.iter().all(participant_ready),
             "both lanes are sounding participants"
         );
         self.decks[1].hold_tempo_vote();
-        let (ticket, _) = self.post_tempo_ticket(60.0, pending).await;
+        self.configure_tempo(60.0, pending)
+            .await
+            .expect("the owner admits the pending tempo");
         self.render_until_vote(1, PublicationState::Preparing).await;
         let root = self.admitted_root(60.0, pending);
         assert!(
@@ -580,7 +578,7 @@ impl Fixture {
             .publication_guard()
             .expect("the held vote captured the publication");
         assert_eq!(guard.state(), PublicationState::Preparing);
-        (ticket, root, guard)
+        (root, guard)
     }
 
     fn hold_owner(&self, hold: bool) {
@@ -643,6 +641,30 @@ impl Fixture {
             .publication_guard()
             .map(|guard| guard.state());
         panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
+    async fn render_until_vote_before(
+        &self,
+        guard: &PublicationGuard,
+        before: usize,
+    ) -> PublicationState {
+        const STEP: usize = 128;
+        while self.cursor() + 1 < before {
+            let state = guard.state();
+            if state != PublicationState::Preparing {
+                return state;
+            }
+            let remaining = (before - 1) - self.cursor();
+            self.render_blocks(1, STEP.min(remaining)).await;
+        }
+        wait_until(
+            Duration::from_secs(5),
+            "producer frontier past pending aborts tempo vote",
+            || guard.state() != PublicationState::Preparing,
+        )
+        .await
+        .expect("producer frontier must settle unpublished tempo vote");
+        guard.state()
     }
 
     fn lane_speed_applied(&self, deck: usize, at: usize) -> bool {
@@ -1500,7 +1522,7 @@ async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
-        let (_ticket, root, _guard) = fixture.hold_second_vote_at_pending().await;
+        let (root, _guard) = fixture.hold_second_vote_at_pending().await;
         fixture.decks[1].refuse_tempo_vote();
         fixture.render_blocks(6, fixture.block).await;
         let settled = fixture.root_settlements(root.seq);
@@ -1550,15 +1572,8 @@ async fn a_producer_past_a_pending_frontier_refuses_the_tempo() {
         let pending = fixture.axes.tempo;
         let end = fixture.axes.end;
         let warm = fixture.axes.warm;
-        let (_ticket, root, guard) = fixture.hold_second_vote_at_pending().await;
-        let mut state = PublicationState::Preparing;
-        for _ in 0..48 {
-            state = guard.state();
-            if state != PublicationState::Preparing {
-                break;
-            }
-            fixture.render_blocks(1, fixture.block).await;
-        }
+        let (root, guard) = fixture.hold_second_vote_at_pending().await;
+        let state = fixture.render_until_vote_before(&guard, pending).await;
         assert_eq!(
             state,
             PublicationState::Aborted,
@@ -1651,7 +1666,11 @@ async fn replacing_a_far_future_tempo_supersedes_the_old_action() {
         );
         assert!(fixture.cursor() < far);
         fixture.decks[0].watch_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(60.0, far).await;
+        // The vote can publish before the owner records admission.
+        fixture
+            .configure_tempo(60.0, far)
+            .await
+            .expect("the owner admits the initial tempo");
         fixture
             .render_until_vote(0, PublicationState::Published)
             .await;
@@ -1670,7 +1689,10 @@ async fn replacing_a_far_future_tempo_supersedes_the_old_action() {
             "publication is not application"
         );
         fixture.decks[0].watch_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(90.0, far).await;
+        fixture
+            .configure_tempo(90.0, far)
+            .await
+            .expect("the owner admits the replacement tempo");
         fixture
             .render_until_vote(0, PublicationState::Published)
             .await;
@@ -1765,7 +1787,10 @@ async fn a_refused_tempo_replacement_keeps_the_prior_accepted_tempo() {
         let warm = fixture.axes.warm;
         assert!(fixture.decks.iter().all(participant_ready));
         fixture.decks[0].watch_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(60.0, far).await;
+        fixture
+            .configure_tempo(60.0, far)
+            .await
+            .expect("the owner admits the initial tempo");
         fixture
             .render_until_vote(0, PublicationState::Published)
             .await;
@@ -1778,7 +1803,10 @@ async fn a_refused_tempo_replacement_keeps_the_prior_accepted_tempo() {
         assert!(fixture.cursor() < far);
         assert!(fixture.root_settlements(old.seq).is_empty());
         fixture.decks[1].hold_tempo_vote();
-        let (_ticket, _) = fixture.post_tempo_ticket(90.0, far).await;
+        fixture
+            .configure_tempo(90.0, far)
+            .await
+            .expect("the owner admits the replacement tempo");
         fixture
             .render_until_vote(1, PublicationState::Preparing)
             .await;

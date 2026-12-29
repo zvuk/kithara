@@ -19,13 +19,16 @@ use crate::{
         wave::zoom_math::{window_bounds, zoom_for_wheel},
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, Presses, ScrollConfig, Target},
+    engine::{Descriptor, KnobInput, Presses, ScrollConfig, Target},
     expand::{Binding, ControlSpec, drop_path},
     hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
-    mount::panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
+    mount::{
+        panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
+        scalar::knob::host::sample,
+    },
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
 };
@@ -60,6 +63,9 @@ pub(crate) trait HostedState: Clone {
 
 #[derive(Clone)]
 pub(crate) enum HostedControlPlan<S: HostedState> {
+    Native {
+        path: String,
+    },
     Activation {
         path: String,
         presses: Presses,
@@ -102,12 +108,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     Crossfader {
         path: String,
     },
-    Knob {
-        path: String,
-        current: f32,
-        drag_range: f32,
-        wheel_step: f32,
-    },
+    Knob(KnobPlan),
     StereoMeter {
         path: String,
     },
@@ -123,6 +124,31 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         zoom: Option<Binding>,
         window: Cell<HeroWindow>,
     },
+}
+
+/// A retained knob reads its current value and availability before input.
+#[derive(Clone)]
+pub(crate) struct KnobPlan {
+    path: String,
+    disabled: Option<Binding>,
+    read: Option<Binding>,
+    inert: Cell<bool>,
+    input: Cell<KnobInput>,
+}
+
+impl KnobPlan {
+    fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
+        let read = self.read.as_ref().and_then(|binding| ctx.read(binding));
+        let current = sample(read.as_ref());
+        if let Some(current) = current {
+            self.input.set(KnobInput {
+                current,
+                ..self.input.get()
+            });
+        }
+        let inert = current.is_none() || ctx.flag(self.disabled.as_ref());
+        self.inert.replace(inert) != inert
+    }
 }
 
 /// The stretch of a track a hero wave is showing, which is what a hand on it is
@@ -287,6 +313,7 @@ impl DividerPaths {
 impl<S: HostedState> HostedControlPlan<S> {
     pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
+            Self::Native { .. } => {}
             Self::Activation { path, presses } => {
                 descriptors.push(Descriptor::pressable(path.clone(), *presses));
             }
@@ -321,17 +348,9 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
-            Self::Knob {
-                path,
-                current,
-                drag_range,
-                wheel_step,
-            } => descriptors.push(Descriptor::knob(
-                path.clone(),
-                *current,
-                *drag_range,
-                *wheel_step,
-            )),
+            Self::Knob(plan) => descriptors.extend(
+                (!plan.inert.get()).then(|| Descriptor::knob(plan.path.clone(), plan.input.get())),
+            ),
             Self::StereoMeter { path } => {
                 descriptors.push(Descriptor::stereo_meter(path.clone()));
             }
@@ -355,39 +374,44 @@ impl<S: HostedState> HostedControlPlan<S> {
         }
     }
 
+    pub(crate) fn native(path: &str) -> Self {
+        Self::Native { path: path.into() }
+    }
+
     pub(crate) fn path(&self) -> &str {
         match self {
-            Self::Activation { path, .. }
+            Self::Native { path }
+            | Self::Activation { path, .. }
             | Self::Crossing { path }
             | Self::Segmented { path, .. }
             | Self::Picker { path, .. }
             | Self::Fader { path, .. }
             | Self::Crossfader { path }
-            | Self::Knob { path, .. }
             | Self::StereoMeter { path }
             | Self::VerticalVu { path }
             | Self::Wave { path }
             | Self::HeroWave { path, .. } => path,
+            Self::Knob(plan) => &plan.path,
             Self::Search(plan) => &plan.path,
             Self::Tree(plan) => &plan.path,
             Self::Table(plan) => &plan.path,
         }
     }
 
-    /// Re-reads whatever this plan measures a gesture against.
-    ///
-    /// A host that rebuilds its tree every frame resolves the whole plan afresh
-    /// and never calls this. One that keeps a tree calls it instead, so a
-    /// standing control answers a hand the same way a newly mounted one would.
-    pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
-        if let Self::HeroWave {
-            scope,
-            zoom,
-            window,
-            ..
-        } = self
-        {
-            window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
+    /// Refresh the gesture inputs and report eligibility changes.
+    pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) -> bool {
+        match self {
+            Self::HeroWave {
+                scope,
+                zoom,
+                window,
+                ..
+            } => {
+                window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
+                false
+            }
+            Self::Knob(plan) => plan.reread(ctx),
+            _ => false,
         }
     }
 
@@ -411,16 +435,19 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(Self::Search(Box::new(plan)))
             }
             (ControlSpec::Button { .. } | ControlSpec::SettingsButton, _)
+            | (ControlSpec::Chip { .. }, _)
             | (
                 ControlSpec::Checkbox
-                | ControlSpec::Chip { .. }
                 | ControlSpec::NavItem { .. }
                 | ControlSpec::TabLarge { .. }
                 | ControlSpec::Toggle,
                 Some(ReadValue::Bool(_)),
             ) => Some(Self::Activation {
                 path: path.to_owned(),
-                presses: Presses::default(),
+                presses: Presses {
+                    keys: spec.takes_focus(),
+                    ..Presses::default()
+                },
             }),
             (ControlSpec::Segmented { items }, Some(ReadValue::Scalar(_))) if !items.is_empty() => {
                 Some(Self::Segmented {
@@ -508,12 +535,27 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path: path.to_owned(),
                 })
             }
-            (ControlSpec::Knob { .. }, Some(ReadValue::Scalar(value))) => Some(Self::Knob {
-                path: path.to_owned(),
-                current: value.clamp(0.0, 1.0).as_(),
-                drag_range: skin.knob.drag_range,
-                wheel_step: skin.knob.wheel_step,
-            }),
+            (
+                ControlSpec::Knob {
+                    disabled, resets, ..
+                },
+                value,
+            ) => {
+                let current = sample(value.as_ref());
+                Some(Self::Knob(KnobPlan {
+                    path: path.to_owned(),
+                    disabled: disabled.clone(),
+                    read: read.cloned(),
+                    inert: Cell::new(current.is_none() || ctx.flag(disabled.as_ref())),
+                    input: Cell::new(KnobInput {
+                        current: current.unwrap_or_default(),
+                        drag_range: skin.knob.drag_range,
+                        fine_drag: skin.knob.fine_drag,
+                        step: skin.knob.wheel_step,
+                        owner_resets: *resets,
+                    }),
+                }))
+            }
             (ControlSpec::VuStereo { .. }, Some(ReadValue::Stereo(_))) => Some(Self::StereoMeter {
                 path: path.to_owned(),
             }),
@@ -525,7 +567,16 @@ impl<S: HostedState> HostedControlPlan<S> {
             (ControlSpec::Wave { style, zoom, .. }, _) => {
                 Some(wave_plan(path, *style, zoom.as_ref(), scope, ctx))
             }
-            _ => None,
+            (ControlSpec::Spacer, _) => None,
+            _ => Some(Self::native(path)),
+        }
+    }
+
+    pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
+        match self {
+            Self::Native { .. } => Target::native(self.path(), hit),
+            Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
+            _ => Target::new(self.path(), hit),
         }
     }
 }
@@ -800,8 +851,7 @@ mod tests {
         module::{TableColumn, TableColumnStyle, TableFrame},
     };
 
-    #[cfg(feature = "iced")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "iced"))]
     fn finite_scale_rejects_non_positive_and_non_finite_values() {
         assert_eq!(finite_scale(2.0), Some(2.0));
         assert_eq!(finite_scale(0.0), None);

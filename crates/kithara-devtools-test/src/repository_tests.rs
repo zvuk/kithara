@@ -954,7 +954,6 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         "kithara-hls-keys-tests",
         "kithara-queue-network-tests",
         "kithara-queue-zvuk-tests",
-        "kithara-sync-tests",
         "kithara-ui",
         "kithara-workspace-hack",
     ] {
@@ -976,6 +975,7 @@ fn apple_platform_and_narrow_net_units_narrow_their_builds() {
         "kithara-play-tests",
         "kithara-queue-tests",
         "kithara-resampler",
+        "kithara-sync-tests",
         "kithara-test-utils",
         "xtask",
     ] {

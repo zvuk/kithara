@@ -121,6 +121,7 @@ pub(super) fn prune(reads: &mut HashMap<Entry, u64>, listing: &Listing) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::ENTRY_HASH;
 
     fn entry(byte: u8) -> Entry {
         Entry::from([byte; 32])
@@ -147,10 +148,9 @@ mod tests {
 
     #[test]
     fn a_listed_object_is_an_entry_only_when_sccache_wrote_it() {
-        let hash = crate::consts::ENTRY_HASH;
         let mut listing = Listing::default();
 
-        listing.insert(&format!("sccache/a/b/c/{hash}"), 300, 100);
+        listing.insert(&format!("sccache/a/b/c/{ENTRY_HASH}"), 300, 100);
         listing.insert("sccache/.sccache_check", 13, 100);
 
         assert_eq!(listing.entries.len(), 1);
@@ -160,9 +160,8 @@ mod tests {
 
     #[test]
     fn snapshots_share_the_quota_and_keep_recently_read_outputs() {
-        let hash = crate::consts::ENTRY_HASH;
-        let snapshot = format!("target-snapshots/{hash}/{hash}.tar");
-        let compiler = format!("sccache/a/b/c/{hash}");
+        let snapshot = format!("target-snapshots/{ENTRY_HASH}/{ENTRY_HASH}.tar");
+        let compiler = format!("sccache/a/b/c/{ENTRY_HASH}");
         let mut listing = Listing::default();
         listing.insert(&snapshot, 900, 1);
         listing.insert(&compiler, 300, 2);
@@ -179,9 +178,8 @@ mod tests {
 
     #[test]
     fn a_kache_entry_is_both_of_its_objects() {
-        let hash = crate::consts::ENTRY_HASH;
-        let manifest = format!("kache/v3/manifests/serde/{hash}.json");
-        let pack = format!("kache/v3/packs/serde/{hash}.tar.zst");
+        let manifest = format!("kache/v3/manifests/serde/{ENTRY_HASH}.json");
+        let pack = format!("kache/v3/packs/serde/{ENTRY_HASH}.tar.zst");
         let mut listing = Listing::default();
 
         listing.insert(&manifest, 10, 100);

@@ -1,6 +1,6 @@
 use std::{
     io::{ErrorKind, Read, Seek},
-    num::NonZeroUsize,
+    num::{NonZeroU32, NonZeroUsize},
 };
 
 use kithara_platform::time::Duration;
@@ -36,6 +36,7 @@ pub enum InputReadOutcome {
 /// `Restarted` means post-seek PCM is not a pure function of the landing
 /// frame. A resampler restarted at an integer frame changes phase. Earlier
 /// output coordinates no longer name the same PCM.
+/// A native codec reset can also change PCM or packet boundaries at the same sample rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LandingClock {
     Kept,
@@ -82,8 +83,8 @@ pub enum DecoderSeekOutcome {
 /// requests another preparation pass; `Pending` retains the typed source or
 /// input condition that must change before preparation can continue.
 #[derive(Debug)]
-pub enum DecoderChunkOutcome {
-    Chunk(Box<AudioChunk>),
+pub enum DecoderChunkOutcome<C = AudioChunk> {
+    Chunk(Box<C>),
     /// Input or buffered codec work advanced without PCM. Prepare the next chunk
     /// again instead of waiting for an input operation to complete.
     Advanced,
@@ -94,7 +95,7 @@ pub enum DecoderChunkOutcome {
     Eof,
 }
 
-impl DecoderChunkOutcome {
+impl<C> DecoderChunkOutcome<C> {
     pub(crate) const fn reader_signal(&self) -> Option<ReaderChunkSignal> {
         match self {
             Self::Chunk(_) => Some(ReaderChunkSignal::Chunk),
@@ -205,6 +206,11 @@ pub enum InputState {
 /// decoder type is determined at runtime (for example, based on media info).
 #[kithara::mock(api = DecoderMock)]
 pub trait Decoder: Send + 'static {
+    /// Codec resolved by the decoder or demuxer.
+    fn codec(&self) -> Option<AudioCodec> {
+        None
+    }
+
     /// Prepared decoded profile, independent of container signalling.
     fn delay_profile(&self) -> Option<crate::delay::DelayProfile> {
         None
@@ -269,6 +275,11 @@ pub trait Decoder: Send + 'static {
     /// Raw PCM coordinate of track-media zero, independent of gapless policy and seeks.
     fn media_origin(&self) -> Option<Duration> {
         None
+    }
+
+    /// PCM rate before decoder-side sample rate conversion.
+    fn native_sample_rate(&self) -> NonZeroU32 {
+        self.spec().sample_rate
     }
 
     /// Decode the next chunk of PCM data.

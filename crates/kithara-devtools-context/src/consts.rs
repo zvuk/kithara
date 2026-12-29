@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 pub const BASELINE_SCHEMA_VERSION: u32 = 1;
 pub const CALLBACK_TAIL_PUBLISH_LOCK: &str = ".publish.lock";
 pub const DEPTH: &str = "2";
@@ -39,29 +37,31 @@ pub(crate) const SECRET_ENV_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
 ];
 
-#[cfg(test)]
-pub(crate) const NOT_UNDER_TEST: Duration = Duration::MAX;
+/// Environment variable naming the compiler-cache wrapper Cargo runs.
+pub(crate) const WRAPPER: &str = "RUSTC_WRAPPER";
+
+/// Environment variable Cargo reads to decide on incremental compilation.
+pub(crate) const INCREMENTAL: &str = "CARGO_INCREMENTAL";
+
+/// Lines retained from a failed command.
+pub(crate) const TRANSCRIPT_TAIL_LINES: usize = 40;
 
 #[cfg(test)]
-pub(crate) const PROCESS_CHILD_ENV: &str = "DEVTOOLS_PROCESS_CHILD";
+pub(crate) use fixtures::*;
 
 #[cfg(test)]
-pub(crate) const CHILD_EMIT: &str = "emit";
+mod fixtures {
+    use std::time::Duration;
 
-#[cfg(test)]
-pub(crate) const CHILD_SLEEP: &str = "sleep";
+    pub(crate) const NOT_UNDER_TEST: Duration = Duration::MAX;
+    pub(crate) const PROCESS_CHILD_ENV: &str = "DEVTOOLS_PROCESS_CHILD";
+    pub(crate) const CHILD_EMIT: &str = "emit";
+    pub(crate) const CHILD_SLEEP: &str = "sleep";
+    pub(crate) const PROCESS_CHILD_EXIT_CODE: i32 = 3;
+    pub(crate) const PROCESS_STDOUT_MARKER: &str = "devtools-process-stdout-marker";
+    pub(crate) const PROCESS_STDERR_MARKER: &str = "devtools-process-stderr-marker";
 
-#[cfg(test)]
-pub(crate) const PROCESS_CHILD_EXIT_CODE: i32 = 3;
-
-#[cfg(test)]
-pub(crate) const PROCESS_STDOUT_MARKER: &str = "devtools-process-stdout-marker";
-
-#[cfg(test)]
-pub(crate) const PROCESS_STDERR_MARKER: &str = "devtools-process-stderr-marker";
-
-#[cfg(test)]
-pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="nextest-run" tests="2" failures="1">
   <testsuite name="demo-tests::suite_light" tests="2" failures="1">
     <testcase name="offline::gapless" classname="demo-tests::suite_light" time="1.532"/>
@@ -71,8 +71,7 @@ pub(crate) const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </testsuite>
 </testsuites>"#;
 
-#[cfg(test)]
-pub(crate) const RETRIED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(crate) const RETRIED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="nextest-run" tests="1" failures="0">
   <testsuite name="demo-tests::suite_stress" tests="1" failures="0">
     <testcase name="abr::switch" classname="demo-tests::suite_stress" time="2.100">
@@ -86,8 +85,7 @@ pub(crate) const RETRIED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </testsuite>
 </testsuites>"#;
 
-#[cfg(test)]
-pub(crate) const PANIC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    pub(crate) const PANIC: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="nextest-run" tests="1" failures="1">
   <testsuite name="demo-tests::suite_light" tests="1" failures="1">
     <testcase name="audio::warms_pool" classname="demo-tests::suite_light" time="0.536">
@@ -101,20 +99,5 @@ stack backtrace:
   </testsuite>
 </testsuites>"#;
 
-/// Environment variable naming the compiler-cache wrapper Cargo runs.
-pub(crate) const WRAPPER: &str = "RUSTC_WRAPPER";
-
-/// Environment variable Cargo reads to decide on incremental compilation.
-pub(crate) const INCREMENTAL: &str = "CARGO_INCREMENTAL";
-
-/// How often a lock waiter tries the lock again.
-pub(crate) const LOCK_WAIT_POLL: Duration = Duration::from_secs(1);
-
-/// How often a lock waiter repeats what it waits for and who holds it.
-pub const LOCK_WAIT_HEARTBEAT: Duration = Duration::from_secs(30);
-
-/// How long a job waits for a reclaim to let go of its build directory's lease.
-pub(crate) const LEASE_WAIT: Duration = Duration::from_secs(10 * 60);
-
-/// How often a held lease rewrites its heartbeat file.
-pub const LEASE_HEARTBEAT: Duration = Duration::from_secs(30);
+    pub(crate) const FIXTURE_FAILURE_EXIT_CODE: i32 = 7;
+}

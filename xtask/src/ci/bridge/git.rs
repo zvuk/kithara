@@ -3,12 +3,12 @@ use std::{
     fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
 
 use anyhow::{Context, Result, bail};
 use glob::Pattern;
-use kithara_devtools::common::project::ProjectConfig;
+use kithara_devtools::common::{git::workspace_command, project::ProjectConfig};
 
 use super::{
     api::{Github, Gitlab},
@@ -22,12 +22,6 @@ pub(super) struct GitRepo {
     config: BridgeConfig,
 }
 
-/// What came of preparing a verification commit.
-///
-/// A branch that will not merge cannot be checked, and the bridge has no
-/// standing to guess what the author meant by a conflict. It reports the
-/// conflict and stops. That gives an actionable verdict, unlike a green run of
-/// an outdated pipeline.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Judged {
     Commit(String),
@@ -40,7 +34,7 @@ impl GitRepo {
         if !root.exists() {
             fs::create_dir_all(state_dir)
                 .with_context(|| format!("creating bridge state {}", state_dir.display()))?;
-            let output = Command::new("git")
+            let output = workspace_command()?
                 .current_dir(state_dir)
                 .args(["init", "--bare"])
                 .arg(&root)
@@ -52,6 +46,57 @@ impl GitRepo {
             root,
             config: config.clone(),
         })
+    }
+
+    pub(super) fn delete_gitlab(&self, gitlab: &Gitlab, refs: &[&str]) -> Result<()> {
+        let url = self.gitlab_url();
+        let deletions: Vec<String> = refs
+            .iter()
+            .map(|reference| format!(":refs/heads/{reference}"))
+            .collect();
+        let mut args = vec!["push", url.as_str()];
+        args.extend(deletions.iter().map(String::as_str));
+        self.run(&args, Some(gitlab.git_header()))?;
+        Ok(())
+    }
+
+    fn diff_names<'a>(
+        &self,
+        range: &[&str],
+        pathspec: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<String>> {
+        let output = workspace_command()?
+            .current_dir(&self.root)
+            .args([
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+            ])
+            .args(range)
+            .arg("--")
+            .args(pathspec)
+            .output()
+            .context("running git diff for changed paths")?;
+        let paths = String::from_utf8(checked(output, "git diff for changed paths")?)
+            .context("git diff returned a non-UTF-8 path")?;
+        Ok(paths
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn discard_worktree(&self, tree: &Path) -> Result<()> {
+        if tree.exists() {
+            let _ = self.run(&["worktree", "remove", "--force", path_text(tree)?], None);
+            if tree.exists() {
+                fs::remove_dir_all(tree).with_context(|| format!("removing {}", tree.display()))?;
+            }
+        }
+        let _ = self.run(&["worktree", "prune"], None);
+        Ok(())
     }
 
     pub(super) fn fetch(&self, github: &Github, gitlab: &Gitlab) -> Result<()> {
@@ -91,23 +136,6 @@ impl GitRepo {
         Ok(())
     }
 
-    pub(super) fn is_ancestor(&self, older: &str, newer: &str) -> Result<bool> {
-        let output = Command::new("git")
-            .current_dir(&self.root)
-            .args(["merge-base", "--is-ancestor", older, newer])
-            .output()
-            .context("running git merge-base --is-ancestor")?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            code => bail!(
-                "git merge-base failed with exit code {}: {}",
-                code.unwrap_or(-1),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
-        }
-    }
-
     pub(super) fn fetch_pull_head(
         &self,
         github: &Github,
@@ -135,26 +163,157 @@ impl GitRepo {
         Ok(())
     }
 
-    pub(super) fn review_size(&self, target: &str, head: &str) -> Result<(u64, NonZeroU64)> {
-        let text = self
-            .file_at(target, ".config/xtask.toml")?
-            .context("PR target has no readable .config/xtask.toml")?;
-        let document: toml::Value =
-            toml::from_str(&text).context("parse PR target xtask config")?;
-        let ci = document
-            .get("ext")
-            .and_then(|ext| ext.get("ci"))
-            .context("PR target xtask config has no [ext.ci]")?;
-        let limit: NonZeroU64 = ci
-            .get("pr_review_line_limit")
-            .context("PR target must set ext.ci.pr_review_line_limit")?
-            .clone()
-            .try_into()
-            .context("parse PR target ext.ci.pr_review_line_limit")?;
-        Ok((self.review_lines(target, head)?, limit))
+    fn file_at(&self, reference: &str, path: &str) -> Result<Option<String>> {
+        let entry = self.run(
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                reference,
+                "--",
+                path,
+            ],
+            None,
+        )?;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        if !entry.starts_with(b"100644 blob ") && !entry.starts_with(b"100755 blob ") {
+            bail!("{path} at {reference} must be a regular file");
+        }
+        let bytes = self.run(&["show", &format!("{reference}:{path}")], None)?;
+        Ok(String::from_utf8(bytes).ok())
     }
 
-    /// Added text lines in the pull request, excluding unchanged moves.
+    /// Queries remote directly because the local mirror does not fetch these.
+    pub(super) fn gitlab_quarantine_refs(&self, gitlab: &Gitlab) -> Result<Vec<String>> {
+        let listing = self.run(
+            &[
+                "ls-remote",
+                "--heads",
+                &self.gitlab_url(),
+                "refs/heads/quarantine/*",
+            ],
+            Some(gitlab.git_header()),
+        )?;
+        let listing = String::from_utf8(listing).context("git ls-remote returned invalid UTF-8")?;
+        Ok(quarantine_heads(&listing))
+    }
+
+    fn gitlab_url(&self) -> String {
+        format!(
+            "{}/{}.git",
+            self.config.gitlab_origin(),
+            self.config.gitlab_project_path
+        )
+    }
+
+    pub(super) fn is_ancestor(&self, older: &str, newer: &str) -> Result<bool> {
+        let output = workspace_command()?
+            .current_dir(&self.root)
+            .args(["merge-base", "--is-ancestor", older, newer])
+            .output()
+            .context("running git merge-base --is-ancestor")?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            code => bail!(
+                "git merge-base failed with exit code {}: {}",
+                code.unwrap_or(-1),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        }
+    }
+
+    fn judge_in(tree: &Path, base: &str) -> Result<Judged> {
+        if !merge_base_into(tree, base)? {
+            return Ok(Judged::Conflict);
+        }
+        head_of(tree).map(Judged::Commit)
+    }
+
+    /// Merges `base` into `head` so stale branches run current CI config.
+    pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+        let tree = self.root.join("quarantine-worktree");
+        self.discard_worktree(&tree)?;
+        self.run(
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--force",
+                path_text(&tree)?,
+                head,
+            ],
+            None,
+        )?;
+        let judged = Self::judge_in(&tree, base);
+        self.discard_worktree(&tree)?;
+        judged
+    }
+
+    fn manifest_dirs(&self, commit: &str) -> Result<Vec<String>> {
+        let output = self.run(&["ls-tree", "-r", "--name-only", "-z", commit], None)?;
+        let paths = String::from_utf8(output).context("git ls-tree returned a non-UTF-8 path")?;
+        let suffix = format!("/{}", consts::CARGO_MANIFEST);
+        Ok(paths
+            .split('\0')
+            .filter_map(|path| {
+                if path == consts::CARGO_MANIFEST {
+                    Some(String::new())
+                } else {
+                    path.strip_suffix(&suffix).map(str::to_owned)
+                }
+            })
+            .collect())
+    }
+
+    pub(super) fn merge_tree(&self, base: &str, head: &str) -> Result<Option<String>> {
+        crate::affected::merge_tree(&self.root, base, head)
+    }
+
+    pub(super) fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
+        self.diff_names(&[from, to], [])
+    }
+
+    /// Uses `--merge-base` so changes merged to `base` since fork are excluded.
+    pub(super) fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
+        self.diff_names(&["--merge-base", base, head], [])
+    }
+
+    pub(super) fn push_github(&self, github: &Github, sha: &str) -> Result<()> {
+        let url = format!("https://github.com/{}.git", self.config.github_repo);
+        self.run(
+            &[
+                "push",
+                &url,
+                &format!("{sha}:refs/heads/{}", self.config.github_branch),
+            ],
+            Some(github.git_header()),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn push_gitlab(&self, gitlab: &Gitlab, sha: &str, destination: &str) -> Result<()> {
+        self.run(
+            &[
+                "push",
+                &self.gitlab_url(),
+                &format!("{sha}:refs/heads/{destination}"),
+            ],
+            Some(gitlab.git_header()),
+        )?;
+        Ok(())
+    }
+
+    fn rev_parse(&self, reference: &str) -> Result<String> {
+        let bytes = self.run(&["rev-parse", reference], None)?;
+        Ok(String::from_utf8(bytes)
+            .context("git rev-parse returned invalid UTF-8")?
+            .trim()
+            .to_owned())
+    }
+
     pub(super) fn review_lines(&self, base: &str, head: &str) -> Result<u64> {
         let numstat = self.run(
             &[
@@ -175,55 +334,48 @@ impl GitRepo {
         added_lines(&numstat)
     }
 
-    pub(super) fn merge_tree(&self, base: &str, head: &str) -> Result<Option<String>> {
-        crate::affected::merge_tree(&self.root, base, head)
+    pub(super) fn review_size(&self, target: &str, head: &str) -> Result<(u64, NonZeroU64)> {
+        let text = self
+            .file_at(target, ".config/xtask.toml")?
+            .context("PR target has no readable .config/xtask.toml")?;
+        let document: toml::Value =
+            toml::from_str(&text).context("parse PR target xtask config")?;
+        let ci = document
+            .get("ext")
+            .and_then(|ext| ext.get("ci"))
+            .context("PR target xtask config has no [ext.ci]")?;
+        let limit: NonZeroU64 = ci
+            .get("pr_review_line_limit")
+            .context("PR target must set ext.ci.pr_review_line_limit")?
+            .clone()
+            .try_into()
+            .context("parse PR target ext.ci.pr_review_line_limit")?;
+        Ok((self.review_lines(target, head)?, limit))
     }
 
-    /// What the default branch changed from `from` to `to`.
-    pub(super) fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
-        self.diff_names(&[from, to], [])
-    }
-
-    /// What `head` changed since it forked from `base`.
-    ///
-    /// `--merge-base` and not a plain two-dot diff: a branch that has not
-    /// caught up with the default branch differs from it by everything merged
-    /// since.
-    pub(super) fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        self.diff_names(&["--merge-base", base, head], [])
-    }
-
-    fn diff_names<'a>(
-        &self,
-        range: &[&str],
-        pathspec: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Vec<String>> {
-        let output = Command::new("git")
-            .current_dir(&self.root)
-            .args([
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "-z",
-            ])
-            .args(range)
-            .arg("--")
-            .args(pathspec)
+    fn run(&self, args: &[&str], header: Option<String>) -> Result<Vec<u8>> {
+        let mut command = workspace_command()?;
+        command.current_dir(&self.root).args(args);
+        if let Some(header) = header {
+            command
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+                .env("GIT_CONFIG_VALUE_0", header);
+        }
+        let output = command
             .output()
-            .context("running git diff for changed paths")?;
-        let paths = String::from_utf8(checked(output, "git diff for changed paths")?)
-            .context("git diff returned a non-UTF-8 path")?;
-        Ok(paths
-            .split('\0')
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned)
-            .collect())
+            .with_context(|| format!("running git {}", args.first().unwrap_or(&"<unknown>")))?;
+        checked(
+            output,
+            &format!("git {}", args.first().unwrap_or(&"<unknown>")),
+        )
     }
 
-    /// The workspace at `commit`: members read from committed Cargo manifests
-    /// and the CI catalog. Reading git blobs needs no `cargo` binary or
-    /// worktree checkout. The unprivileged sync user has no Rust toolchain.
+    pub(super) fn tree_of(&self, commit: &str) -> Result<String> {
+        self.rev_parse(&format!("{commit}^{{tree}}"))
+    }
+
+    /// Reads git blobs directly because the sync user has no Rust toolchain.
     pub(super) fn workspace(&self, commit: &str) -> Result<Workspace> {
         let members = self
             .workspace_members(commit)
@@ -231,8 +383,12 @@ impl GitRepo {
         let text = self
             .file_at(commit, ".config/xtask.toml")?
             .with_context(|| format!("missing .config/xtask.toml at {commit}"))?;
-        let project: ProjectConfig = toml::from_str(&text)
-            .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
+        let project = ProjectConfig::load_snapshot(&text, |include| {
+            let path = format!(".config/{include}");
+            self.file_at(commit, &path)?
+                .with_context(|| format!("missing or unreadable {path} at {commit}"))
+        })
+        .with_context(|| format!("parsing .config/xtask.toml at {commit}"))?;
         let tooling_paths = project
             .lint_exclude
             .tooling_paths
@@ -247,33 +403,6 @@ impl GitRepo {
             members,
             tooling_paths,
         })
-    }
-
-    fn workspace_members(&self, commit: &str) -> Result<Vec<Member>> {
-        let root_text = self
-            .file_at(commit, consts::CARGO_MANIFEST)?
-            .with_context(|| format!("missing {} at {commit}", consts::CARGO_MANIFEST))?;
-        let root = parse_manifest(&root_text, consts::CARGO_MANIFEST)?;
-        let workspace_renames = workspace_dep_renames(&root);
-        let dirs = self.workspace_member_dirs(commit, &root)?;
-        let mut members = Vec::with_capacity(dirs.len());
-        for dir in dirs {
-            let manifest_path = if dir.is_empty() {
-                consts::CARGO_MANIFEST.to_owned()
-            } else {
-                format!("{dir}/{}", consts::CARGO_MANIFEST)
-            };
-            let table = if dir.is_empty() {
-                root.clone()
-            } else {
-                let text = self
-                    .file_at(commit, &manifest_path)?
-                    .with_context(|| format!("missing {manifest_path} at {commit}"))?;
-                parse_manifest(&text, &manifest_path)?
-            };
-            members.push(member_from_manifest(&dir, &table, &workspace_renames)?);
-        }
-        Ok(members)
     }
 
     fn workspace_member_dirs(&self, commit: &str, root: &toml::Table) -> Result<Vec<String>> {
@@ -329,176 +458,31 @@ impl GitRepo {
         Ok(dirs.into_iter().collect())
     }
 
-    fn manifest_dirs(&self, commit: &str) -> Result<Vec<String>> {
-        let output = self.run(&["ls-tree", "-r", "--name-only", "-z", commit], None)?;
-        let paths = String::from_utf8(output).context("git ls-tree returned a non-UTF-8 path")?;
-        let suffix = format!("/{}", consts::CARGO_MANIFEST);
-        Ok(paths
-            .split('\0')
-            .filter_map(|path| {
-                if path == consts::CARGO_MANIFEST {
-                    Some(String::new())
-                } else {
-                    path.strip_suffix(&suffix).map(str::to_owned)
-                }
-            })
-            .collect())
-    }
-
-    /// Content of `path` at `reference`, or `None` when it is absent or non-UTF-8.
-    fn file_at(&self, reference: &str, path: &str) -> Result<Option<String>> {
-        if !self.exists_at(reference, path)? {
-            return Ok(None);
+    fn workspace_members(&self, commit: &str) -> Result<Vec<Member>> {
+        let root_text = self
+            .file_at(commit, consts::CARGO_MANIFEST)?
+            .with_context(|| format!("missing {} at {commit}", consts::CARGO_MANIFEST))?;
+        let root = parse_manifest(&root_text, consts::CARGO_MANIFEST)?;
+        let workspace_renames = workspace_dep_renames(&root);
+        let dirs = self.workspace_member_dirs(commit, &root)?;
+        let mut members = Vec::with_capacity(dirs.len());
+        for dir in dirs {
+            let manifest_path = if dir.is_empty() {
+                consts::CARGO_MANIFEST.to_owned()
+            } else {
+                format!("{dir}/{}", consts::CARGO_MANIFEST)
+            };
+            let table = if dir.is_empty() {
+                root.clone()
+            } else {
+                let text = self
+                    .file_at(commit, &manifest_path)?
+                    .with_context(|| format!("missing {manifest_path} at {commit}"))?;
+                parse_manifest(&text, &manifest_path)?
+            };
+            members.push(member_from_manifest(&dir, &table, &workspace_renames)?);
         }
-        let bytes = self.run(&["show", &format!("{reference}:{path}")], None)?;
-        Ok(String::from_utf8(bytes).ok())
-    }
-
-    /// The commit a verification runs: the pull request with the synchronized
-    /// base merged into it.
-    ///
-    /// Judging the head alone holds only while the branch keeps up with the
-    /// host. The host tracks the default branch. An older head can carry an
-    /// `xtask` that rejects the current profile, or a pipeline with dropped
-    /// jobs. Both fail before tests without saying anything about the pull
-    /// request. Merging fixes this: branch changes stay, and untouched files
-    /// come from the base.
-    pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
-        let tree = self.root.join("quarantine-worktree");
-        self.discard_worktree(&tree)?;
-        self.run(
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                "--force",
-                path_text(&tree)?,
-                head,
-            ],
-            None,
-        )?;
-        let judged = Self::judge_in(&tree, base);
-        self.discard_worktree(&tree)?;
-        judged
-    }
-
-    fn judge_in(tree: &Path, base: &str) -> Result<Judged> {
-        if !merge_base_into(tree, base)? {
-            return Ok(Judged::Conflict);
-        }
-        head_of(tree).map(Judged::Commit)
-    }
-
-    fn discard_worktree(&self, tree: &Path) -> Result<()> {
-        if tree.exists() {
-            let _ = self.run(&["worktree", "remove", "--force", path_text(tree)?], None);
-            if tree.exists() {
-                fs::remove_dir_all(tree).with_context(|| format!("removing {}", tree.display()))?;
-            }
-        }
-        let _ = self.run(&["worktree", "prune"], None);
-        Ok(())
-    }
-
-    fn exists_at(&self, reference: &str, path: &str) -> Result<bool> {
-        let output = Command::new("git")
-            .current_dir(&self.root)
-            .args(["cat-file", "-e", &format!("{reference}:{path}")])
-            .output()
-            .context("running git cat-file")?;
-        Ok(output.status.success())
-    }
-
-    /// The tree a verification commit judges.
-    pub(super) fn tree_of(&self, commit: &str) -> Result<String> {
-        self.rev_parse(&format!("{commit}^{{tree}}"))
-    }
-
-    fn rev_parse(&self, reference: &str) -> Result<String> {
-        let bytes = self.run(&["rev-parse", reference], None)?;
-        Ok(String::from_utf8(bytes)
-            .context("git rev-parse returned invalid UTF-8")?
-            .trim()
-            .to_owned())
-    }
-
-    fn gitlab_url(&self) -> String {
-        format!(
-            "{}/{}.git",
-            self.config.gitlab_origin(),
-            self.config.gitlab_project_path
-        )
-    }
-
-    pub(super) fn push_gitlab(&self, gitlab: &Gitlab, sha: &str, destination: &str) -> Result<()> {
-        self.run(
-            &[
-                "push",
-                &self.gitlab_url(),
-                &format!("{sha}:refs/heads/{destination}"),
-            ],
-            Some(gitlab.git_header()),
-        )?;
-        Ok(())
-    }
-
-    /// The verification branches `GitLab` still carries. Asked of the remote
-    /// rather than of the local mirror, which never fetches them back.
-    pub(super) fn gitlab_quarantine_refs(&self, gitlab: &Gitlab) -> Result<Vec<String>> {
-        let listing = self.run(
-            &[
-                "ls-remote",
-                "--heads",
-                &self.gitlab_url(),
-                "refs/heads/quarantine/*",
-            ],
-            Some(gitlab.git_header()),
-        )?;
-        let listing = String::from_utf8(listing).context("git ls-remote returned invalid UTF-8")?;
-        Ok(quarantine_heads(&listing))
-    }
-
-    pub(super) fn delete_gitlab(&self, gitlab: &Gitlab, refs: &[&str]) -> Result<()> {
-        let url = self.gitlab_url();
-        let deletions: Vec<String> = refs
-            .iter()
-            .map(|reference| format!(":refs/heads/{reference}"))
-            .collect();
-        let mut args = vec!["push", url.as_str()];
-        args.extend(deletions.iter().map(String::as_str));
-        self.run(&args, Some(gitlab.git_header()))?;
-        Ok(())
-    }
-
-    pub(super) fn push_github(&self, github: &Github, sha: &str) -> Result<()> {
-        let url = format!("https://github.com/{}.git", self.config.github_repo);
-        self.run(
-            &[
-                "push",
-                &url,
-                &format!("{sha}:refs/heads/{}", self.config.github_branch),
-            ],
-            Some(github.git_header()),
-        )?;
-        Ok(())
-    }
-
-    fn run(&self, args: &[&str], header: Option<String>) -> Result<Vec<u8>> {
-        let mut command = Command::new("git");
-        command.current_dir(&self.root).args(args);
-        if let Some(header) = header {
-            command
-                .env("GIT_CONFIG_COUNT", "1")
-                .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", header);
-        }
-        let output = command
-            .output()
-            .with_context(|| format!("running git {}", args.first().unwrap_or(&"<unknown>")))?;
-        checked(
-            output,
-            &format!("git {}", args.first().unwrap_or(&"<unknown>")),
-        )
+        Ok(members)
     }
 }
 
@@ -557,7 +541,6 @@ fn numstat_count(bytes: &[u8]) -> Result<u64> {
         .context("git numstat line count exceeds u64")
 }
 
-/// Branch names out of an `ls-remote` listing, which answers `<sha>\t<ref>`.
 fn quarantine_heads(listing: &str) -> Vec<String> {
     listing
         .lines()
@@ -679,7 +662,7 @@ fn collect_dep_names(
 }
 
 fn git_in(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
+    let output = workspace_command()?
         .current_dir(tree)
         .args(args)
         .output()
@@ -698,19 +681,13 @@ fn head_of(tree: &Path) -> Result<String> {
         .to_owned())
 }
 
-/// Merge `base` into the checked-out head. `false` means the two conflict.
-///
-/// A branch that contains the base stays unchanged. Merging it would add an
-/// empty commit and change the checked sha, which keys the entire ledger.
-///
-/// Only exit code 1 is a conflict. Other errors mean git failed. Reporting them
-/// as conflicts sends authors looking for conflicts that do not exist.
+/// Returns `false` only on exit code 1 (conflict); skips merge if `base` is ancestor.
 fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     if git_in(tree, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
         return Ok(true);
     }
     let message = format!("quarantine: merge {base} to verify against it");
-    let output = Command::new("git")
+    let output = workspace_command()?
         .current_dir(tree)
         .env("GIT_AUTHOR_DATE", consts::EPOCH)
         .env("GIT_COMMITTER_DATE", consts::EPOCH)
@@ -732,8 +709,6 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => {
-            // The worktree is discarded either way; aborting keeps the failure
-            // from leaving index state behind if that ever stops being true.
             let _ = git_in(tree, &["merge", "--abort"]);
             Ok(false)
         }
@@ -753,7 +728,8 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = workspace_command()
+            .expect("resolving git")
             .current_dir(dir)
             .args(args)
             .output()
@@ -919,7 +895,9 @@ mod tests {
         let work = state.path().join("work");
         fs::write(
             work.join(".config/xtask.toml"),
-            "[ext.ci]\npr_review_line_limit = 7\n[ext.ci.lanes.x]\ntest_packages = ['future-package']\nfuture_lane_option = true\n",
+            "include = ['xtask/missing.toml']\n\
+             [ext.ci]\npr_review_line_limit = 7\n\
+             [ext.ci.lanes.x]\ntest_packages = ['future-package']\nfuture_lane_option = true\n",
         )
         .unwrap();
         let target = commit_review(&repo, &work);
@@ -1090,9 +1068,6 @@ mod tests {
         assert_eq!(judged(&repo, &base, &product), product);
     }
 
-    /// The failure this replaced: a branch cut before the host moved on. Judged
-    /// as it stands, it arrives with its own months-old CI and dies on the host
-    /// profile before a test runs. The base has to come to it.
     #[test]
     fn a_branch_behind_the_base_is_judged_with_the_base_merged_in() {
         let (_state, repo, _base, _product, head, additive) = repository();
@@ -1114,8 +1089,6 @@ mod tests {
         );
     }
 
-    /// Nothing is guessed at. A branch the base will not merge into cannot be
-    /// checked against it, and saying so is a verdict its author can act on.
     #[test]
     fn a_branch_that_conflicts_with_the_base_is_reported_not_resolved() {
         let (state, repo, base, _product, head, _additive) = repository();

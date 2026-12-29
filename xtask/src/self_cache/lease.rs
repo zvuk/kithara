@@ -67,7 +67,7 @@ impl Drop for GenerationLease {
         drop(self.lock.take());
         if let Some(cleanup) = self.cleanup.take() {
             // Retention is opportunistic - the next lease to fall away retries
-            // it - but a failure has to be sayable. Discarded, the cache simply
+            // it - but a failure has to be sayable. Discarded, the cache
             // stops shrinking and nothing anywhere records why.
             if let Err(error) = cleanup.run() {
                 warn!(%error, "self-cache retention cleanup failed");
@@ -175,7 +175,8 @@ pub(super) fn build(
         },
     )
     .with_context(|| format!("lock {subject}"))?;
-    let lease = kithara_devtools::lease::hold(target)
+    let lease = xtask::lease::PROTOCOL
+        .hold(target)
         .with_context(|| format!("lease xtask build directory {}", target.display()))?;
     if crate::ci::ci_in(var)
         && let Err(error) = crate::ci::collect_garbage(target, consts::GARBAGE_WINDOW)
@@ -641,7 +642,7 @@ mod tests {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(target.join(kithara_devtools::lease::FILE))?;
+            .open(target.join(xtask::lease::FILE))?;
         assert!(matches!(
             FileLock::try_exclusive(lease),
             Err(TryLockError::WouldBlock)

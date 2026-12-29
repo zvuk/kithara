@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use dashmap::DashMap;
 use kithara_bufpool::ByteBuffer;
+use kithara_platform::sync::Arc;
 
 use super::core::{PinCounts, PinsIndex};
 use crate::{
@@ -17,6 +18,10 @@ use crate::{
 };
 
 impl PinsIndex {
+    pub(crate) fn is_persisted(&self) -> bool {
+        self.inner.is_persisted()
+    }
+
     /// Construct a disk-backed index rooted at `path`.
     ///
     /// An existing file is read and hydrated synchronously. Otherwise the
@@ -25,6 +30,7 @@ impl PinsIndex {
     #[must_use]
     pub fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
         Self {
+            eviction: Arc::default(),
             inner: hydrate_index_cell(path, |file| read_pins(file, &mut buffer), write_pins),
         }
     }

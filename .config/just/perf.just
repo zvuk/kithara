@@ -14,6 +14,14 @@ sample-math:
 sample-path:
     just perf bench run --bench-target kithara-signal:sample_path
 
+# Random-phase STFT overlap-add spectral sustain benchmarks (N = 2048/4096/8192, hop = N/2 and N/4).
+spectral-sustain:
+    just perf bench run --bench-target kithara-dsp:spectral_sustain:spectrum
+
+# Sampler voice mixing: voice count, block size, and read mode.
+sampler-voices:
+    just perf bench run --bench-target kithara-sampler:voices
+
 # Per-widget frame time on both UI hosts, immediate and retained.
 frames:
     just perf bench run --bench-target kithara-ui:frame_perf:iced,masonry,perf

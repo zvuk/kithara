@@ -505,7 +505,6 @@ async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[c
     const LANDING_SLACK_S: f64 = 1.0;
     let (_helper, url) = kind;
     let spec = build_spec(url, AbrMode::Auto(None), DecoderBackend::default());
-    let temp = temp_dir();
     let pools = pools();
     let downloader = Downloader::new(
         DownloaderConfig::for_client(TestServerHelper::shared_client(
@@ -515,12 +514,11 @@ async fn user_sim_seek_immediately_after_loaded(#[case] kind: PreparedTrack, #[c
         .runtime(kithara::platform::tokio::runtime::Handle::current())
         .build(),
     );
-    let store = kithara_integration_tests::disk_asset_store(temp.path());
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let cfg =
         ResourceConfig::for_src(ResourceSrc::parse(spec.url.as_str()).expect("valid track URL"))
             .downloader(downloader.clone())
-            .store(store)
+            .store(kithara_integration_tests::memory_asset_store())
             .decoder(
                 AudioDecoderConfig::builder()
                     .backend(DecoderBackend::default())

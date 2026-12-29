@@ -1,9 +1,6 @@
 use core::num::NonZeroUsize;
 
-use kithara_dsp::{
-    filter::Coefficients,
-    param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig},
-};
+use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig};
 
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
 /// Highest cutoff of the deck filter knob map as a share of sample rate.
@@ -68,8 +65,12 @@ pub(crate) const DETECTOR_RESOLUTION: f32 = 1e-3;
 pub(crate) const STEP_OVERSHOOT: f32 = 1.1351;
 
 #[cfg(test)]
+pub(crate) const MILLISECOND_RATE: core::num::NonZeroU32 =
+    core::num::NonZeroU32::new(1_000).expect("invariant: non-zero test rate");
+
+#[cfg(test)]
 pub(crate) const TEST_RATE: core::num::NonZeroU32 =
-    core::num::NonZeroU32::new(48_000).expect("a non-zero rate");
+    core::num::NonZeroU32::new(48_000).expect("invariant: non-zero test rate");
 
 pub(crate) const REVERB_COMB_LENGTHS: [u32; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
 pub(crate) const REVERB_DIFFUSER_LENGTHS: [u32; 4] = [31, 47, 73, 101];
@@ -79,6 +80,7 @@ pub(crate) const REVERB_REFERENCE_RATE: f64 = 44_100.0;
 pub(crate) const REVERB_STEREO_SPREAD: u32 = 13;
 pub(crate) const REVERB_DIFFUSION: f32 = 0.5;
 pub(crate) const REVERB_DAMPING_SCALE: f64 = 0.4;
+pub(crate) const REVERB_RT60_DECADES: f64 = 3.0;
 pub(crate) const REVERB_TAIL_RT60_MULTIPLIER: f64 = 2.0;
 pub(crate) const REVERB_TAIL_THRESHOLD: f64 = 1e-6;
 
@@ -94,35 +96,25 @@ pub(crate) const GRAPHIC_EQ_CENTRES: [f32; GRAPHIC_EQ_BANDS] = [
 ];
 /// Largest cut or boost of the graphic EQ preamp and band gains, in dB.
 pub(crate) const GRAPHIC_EQ_RANGE_DB: f64 = 12.0;
-/// Glide of the graphic EQ preamp and band gains, like the other master
-/// processors. It is a one-pole that snaps onto its target within the
-/// smallest share of its span.
-pub(crate) const GRAPHIC_EQ_SMOOTHING: SmootherConfig = SmootherConfig {
+/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
+pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
+
+pub(crate) const TONE_BANDS: usize = 3;
+pub(crate) const TONE_LOW_HZ: f32 = 100.0;
+pub(crate) const TONE_MID_HZ: f32 = 1_000.0;
+pub(crate) const TONE_HIGH_HZ: f32 = 8_000.0;
+pub(crate) const TONE_RANGE_DB: f64 = 6.0;
+
+/// Each of the two poles of a master EQ glide. It snaps onto its target within
+/// the smallest share of its span, like the other master processors.
+pub(crate) const EQ_GAIN_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
 };
-/// Frames between two retunes of a gliding graphic EQ band.
-pub(crate) const GRAPHIC_EQ_RETUNE_FRAMES: usize = 16;
-/// Q of the octave-spaced graphic EQ peaks: about one octave wide.
-pub(crate) const GRAPHIC_EQ_PEAK_Q: f32 = core::f32::consts::SQRT_2;
-/// A biquad section that passes its input unchanged.
-pub(crate) const BIQUAD_IDENTITY: Coefficients<f64> = Coefficients {
-    a1: 0.0,
-    a2: 0.0,
-    b0: 1.0,
-    b1: 0.0,
-    b2: 0.0,
-};
-/// Distance of an `f64` biquad design from the stability edge. Rounding
-/// its coefficients to `f32` cannot cross that distance. The margin is
-/// 2^-21, more than the five times 2^-24 that the rounded stability check
-/// can lose.
-pub(crate) const BIQUAD_ROUNDING_MARGIN: f64 = 1.0 / 2_097_152.0;
 
-/// Largest share of a design's DC or Nyquist gain that rounding its
-/// coefficients to `f32` can move. The sums of the coefficients set these
-/// gains, and a design whose sums cancel in `f32` loses the gain it states.
-pub(crate) const BIQUAD_RESPONSE_MARGIN: f64 = 1.0 / 32.0;
+/// Span of a master EQ band gain, in dB. Sets how close to its value a glide
+/// ends, so that the last step stays below 0.001 dB.
+pub(crate) const EQ_BAND_SPAN_DB: f64 = 1.0;
 
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;
 
@@ -214,3 +206,33 @@ pub(crate) const SATURATOR_LOW_PASS: [[f64; 5]; 6] = [
         0.9884222251017979,
     ],
 ];
+
+pub(crate) const HISTORY_FRACTION_BITS: i32 = 16;
+pub(crate) const DELAY_RESIDUAL_UNITS: f64 = 64.0;
+pub(crate) const PHASER_RESIDUAL_UNITS: f64 = 32_768.0;
+pub(crate) const PHASER_TAIL_FLOOR: f64 = 1e-6;
+pub(crate) const SECTION_TAIL_FLOOR: f64 = 1e-9;
+pub(crate) const SECTION_RESIDUAL_UNITS: f64 = 16_384.0;
+pub(crate) const SECTION_GAIN_LIMIT: f64 = 8.0;
+pub(crate) const SECTION_QUIET_FRAMES: u8 = 2;
+pub(crate) const SWITCH_INPUTS: usize = 5;
+pub(crate) const NYQUIST_RATIO: f64 = 0.5;
+pub(crate) const EQ_QUARTER_DB_SCALE: f64 = std::f64::consts::LN_10 / 80.0;
+pub(crate) const SECTION_INTEGRATORS: usize = 2;
+pub(crate) const SECTION_COEFFICIENTS: usize = 3;
+pub(crate) const SECTION_MIX_TERMS: usize = 4;
+pub(crate) const SECTION_STATE_GAIN: f64 = 2.0;
+pub(crate) const CHORUS_TAP_MARGIN: usize = 2;
+pub(crate) const WORKING_STATE_LIMIT: u128 = 1_u128 << 88;
+pub(crate) const SATURATOR_SILENT_PEAK: f64 = 1e-9;
+pub(crate) const SATURATOR_SECTIONS: usize = SATURATOR_LOW_PASS.len();
+pub(crate) const SPECTRAL_SYNTHESIS_SCALE: f64 = 1.5;
+pub(crate) const SPECTRAL_MAX_ODD_RADIX: usize = 15;
+pub(crate) const LIMITER_DETECTOR_CHANNELS: usize = 8;
+pub(crate) const LIMITER_DETECTOR_HALF_WIDTH: usize = 8;
+pub(crate) const LIMITER_DETECTOR_PHASES: usize = 8;
+pub(crate) const LIMITER_DETECTOR_TAPS: usize = 2 * LIMITER_DETECTOR_HALF_WIDTH + 1;
+pub(crate) const LIMITER_UNITY_EPSILON: f64 = 1e-9;
+pub(crate) const LIMITER_DEQUE_ENTRY_BYTES: usize = size_of::<u64>() + size_of::<f64>();
+pub(crate) const ISOLATOR_CROSSOVER_STAGES: usize = 2;
+pub(crate) const ISOLATOR_ALLPASS_GAIN: f64 = -2.0;

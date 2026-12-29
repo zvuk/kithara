@@ -146,8 +146,9 @@ where
             return Ok(());
         }
         self.pending_handover = None;
-        let item = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-        if self.target.is_none_or(|target| target.to != item) {
+        let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
+        let item = active.item;
+        if active.role == Role::Leaving || self.target.is_none_or(|target| target.to != item) {
             self.tracks.restore_source(item);
             if self.current != Some(item)
                 && self

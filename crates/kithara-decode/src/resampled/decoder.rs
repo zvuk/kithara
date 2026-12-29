@@ -573,6 +573,10 @@ where
         self.initial_pcm_origin
     }
 
+    fn native_sample_rate(&self) -> NonZeroU32 {
+        self.source_spec.sample_rate
+    }
+
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
         self.prepare_next_chunk();
         self.next_chunk_prepared()
@@ -705,6 +709,7 @@ where
 
     delegate::delegate! {
         to self.decoder {
+            fn codec(&self) -> Option<kithara_stream::AudioCodec>;
             fn metadata(&self) -> crate::TrackMetadata;
             fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
@@ -1375,8 +1380,7 @@ mod origin_tests {
         }
     }
 
-    #[cfg(feature = "resample-rubato")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "resample-rubato"))]
     #[kithara::hang_watchdog]
     fn original_resampled_basis_retains_exact_time_under_output_clock_rounding() {
         let pools = pools();
@@ -1464,8 +1468,7 @@ mod origin_tests {
         }
     }
 
-    #[cfg(feature = "resample-rubato")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "resample-rubato"))]
     #[case::replay_original_head(0, 1_052)]
     #[case::sought_suffix(900, 1_350)]
     fn resampled_head_and_seek_landings_share_the_actual_output_frame_clock(
@@ -1533,8 +1536,7 @@ mod origin_tests {
         }
     }
 
-    #[cfg(feature = "resample-rubato")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "resample-rubato"))]
     #[kithara::hang_watchdog]
     #[case::nearest_native_lands_after_the_frame(44_100, 0, 44_100, 24_006, 0)]
     #[case::nearest_native_lands_before_the_frame(44_100, 0, 44_100, 24_068, 0)]

@@ -7,6 +7,35 @@
         size: (w: Fill, h: Fill),
         background: Bg,
         children: [
+            Text(id: "snap-heading", style: Section, label: "SNAP TO CENTER", size: (w: Fill, h: Fixed(20.0))),
+            Stage(
+                id: "selector",
+                size: (w: Fixed(240.0), h: Fixed(160.0)),
+                children: [
+                    Placed(
+                        id: "band",
+                        at: (0.0, 60.0),
+                        child: Column(
+                            background: Accent,
+                            background_alpha: 0.14,
+                            size: (w: Fixed(240.0), h: Fixed(40.0)),
+                            children: [Spacer(id: "band-space")],
+                        ),
+                    ),
+                    Scroll(
+                        id: "snap",
+                        size: (w: Fixed(240.0), h: Fixed(160.0)),
+                        child: Column(gap: 0.0, pad: 0.0, children: [
+                            Text(id: "first", style: Body, align: Center, label: "AMBER", size: (w: Fill, h: Fixed(40.0))),
+                            Text(id: "second", style: Body, align: Center, label: "CORAL", size: (w: Fill, h: Fixed(40.0))),
+                            Text(id: "third", style: Body, align: Center, label: "INDIGO", size: (w: Fill, h: Fixed(40.0))),
+                            Text(id: "fourth", style: Body, align: Center, label: "JADE", size: (w: Fill, h: Fixed(40.0))),
+                            Text(id: "fifth", style: Body, align: Center, label: "OCHRE", size: (w: Fill, h: Fixed(40.0))),
+                            Text(id: "sixth", style: Body, align: Center, label: "VIOLET", size: (w: Fill, h: Fixed(40.0))),
+                        ]),
+                    ),
+                ],
+            ),
             Text(id: "fill-heading", style: Section, label: "FILLED SLOT", size: (w: Fill, h: Fixed(20.0))),
             Slot(
                 id: "items",

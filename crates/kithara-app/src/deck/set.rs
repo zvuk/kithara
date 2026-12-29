@@ -101,7 +101,7 @@ impl DeckSet {
             #[cfg(not(target_arch = "wasm32"))]
             DeckCmd::SeekBy(delta) => record.seek_by(delta),
             #[cfg(not(target_arch = "wasm32"))]
-            DeckCmd::SeekPosition {
+            DeckCmd::SeekSeconds {
                 queue_rev,
                 track_index,
                 seconds,

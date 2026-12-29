@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::Metadata;
 use glob::Pattern;
-use kithara_devtools::test::UnitGraph;
+use kithara_devtools::{common::project::ProjectConfig, test::UnitGraph};
 use serde::Deserialize;
 
 use super::module_inputs;
@@ -77,6 +77,7 @@ pub(super) enum Attribution {
 
 #[derive(Default)]
 pub(super) struct Inputs {
+    pub(super) rendered: Option<String>,
     package_paths: BTreeMap<String, BTreeSet<String>>,
     unit_paths: BTreeMap<BTreeMap<String, String>, UnitPaths<String>>,
     config_paths: BTreeMap<String, BTreeSet<String>>,
@@ -186,29 +187,18 @@ impl Workspace {
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
+        let project_paths = if paths.iter().any(|path| path.starts_with(".config/")) {
+            ProjectConfig::input_paths(&self.root)?
+        } else {
+            BTreeSet::new()
+        };
         let mut inputs = Inputs::default();
         for path in paths {
             if global(path) {
                 return Ok(Attribution::Full(format!("global input changed: {path}")));
             }
-            let mut attributed = false;
-            for (_, owner) in rules.iter().filter(|(pattern, _)| pattern.matches(path)) {
-                attributed = true;
-                for package in &owner.packages {
-                    inputs
-                        .package_paths
-                        .entry(package.clone())
-                        .or_default()
-                        .insert(path.clone());
-                }
-                for config in &owner.configurations {
-                    inputs
-                        .config_paths
-                        .entry(config.clone())
-                        .or_default()
-                        .insert(path.clone());
-                }
-            }
+            let project_input = project_paths.contains(path);
+            let mut attributed = inputs.attribute_named(path, &rules, project_input);
             let absolute = self.root.join(path);
             for (env, modules) in &self.modules {
                 for source in modules
@@ -225,8 +215,11 @@ impl Workspace {
                         .insert(path.clone());
                 }
             }
-            if rendered_input(path)
-                || matches!(path.as_str(), "Cargo.toml" | "Cargo.lock")
+            if project_input || just_input(path) {
+                inputs.rendered.get_or_insert_with(|| path.clone());
+                continue;
+            }
+            if matches!(path.as_str(), "Cargo.toml" | "Cargo.lock")
                 || (graph_input(path)
                     && self
                         .members
@@ -259,6 +252,33 @@ impl Workspace {
 }
 
 impl Inputs {
+    fn attribute_named(
+        &mut self,
+        path: &str,
+        rules: &[(Pattern, &NamedInput)],
+        project_input: bool,
+    ) -> bool {
+        let mut attributed = false;
+        for (_, owner) in rules.iter().filter(|(pattern, _)| {
+            pattern.matches(path) || (project_input && pattern.matches(".config/xtask.toml"))
+        }) {
+            attributed = true;
+            for package in &owner.packages {
+                self.package_paths
+                    .entry(package.clone())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+            for config in &owner.configurations {
+                self.config_paths
+                    .entry(config.clone())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+        }
+        attributed
+    }
+
     pub(super) fn configuration(&self, name: &str) -> Option<&str> {
         self.config_paths.get(name)?.first().map(String::as_str)
     }
@@ -293,8 +313,8 @@ pub(super) fn graph_input(path: &str) -> bool {
             .is_some_and(|name| name == "Cargo.toml")
 }
 
-pub(super) fn rendered_input(path: &str) -> bool {
-    path == "justfile" || path == ".config/xtask.toml" || path.starts_with(".config/just/")
+pub(super) fn just_input(path: &str) -> bool {
+    path == "justfile" || path.starts_with(".config/just/")
 }
 
 pub(super) fn global(path: &str) -> bool {

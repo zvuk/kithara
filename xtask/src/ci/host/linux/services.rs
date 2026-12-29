@@ -1330,7 +1330,7 @@ mod tests {
         assert!(!plain.contains("--device"), "{plain}");
         assert!(!plain.contains("--group-add"), "{plain}");
         assert!(gpu.contains("--device /dev/dri"), "{gpu}");
-        // A graphics device is useless to a job that may not open it.
+        // A graphics device is useless to a job that cannot open it.
         assert!(gpu.contains("--group-add 993"), "{gpu}");
         assert!(android.contains("--device /dev/kvm"), "{android}");
         // Without it the emulator interprets the guest instead of virtualising
@@ -1342,7 +1342,7 @@ mod tests {
         for unit in [&plain, &gpu, &android] {
             assert!(unit.contains("--security-opt no-new-privileges"), "{unit}");
             // The player's audio feed thread asks for nice -16; a job that
-            // may not lower a nice value keeps it at the compile jobs' level.
+            // cannot lower a nice value keeps it at the compile jobs' level.
             assert!(unit.contains("--ulimit nice=40:40"), "{unit}");
             assert!(!unit.contains("docker.sock"), "{unit}");
         }

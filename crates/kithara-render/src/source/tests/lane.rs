@@ -129,12 +129,11 @@ fn a_batch_for_a_rendered_lane_frame_comes_back_late(quarter: Vec<f32>) {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_speed_change_continues_the_source_at_the_new_step(quarter: Vec<f32>) {
     const AT: u64 = 1_000;
     const SPEED: f64 = 1.25;
@@ -170,12 +169,11 @@ fn a_speed_change_continues_the_source_at_the_new_step(quarter: Vec<f32>) {
 
 /// A non-unity quantum cannot hit arbitrary frames by rounding whole source frames.
 /// The lane still lands it on the batch frame so the batch applies there.
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn a_speed_batch_lands_on_its_frame_from_any_speed(quarter: Vec<f32>) {
     const AT: u64 = 1_000;
     let pools = pools();
@@ -209,8 +207,7 @@ fn a_speed_batch_lands_on_its_frame_from_any_speed(quarter: Vec<f32>) {
 
 /// A keylock speed change during a prior fade starts from the sounding signal.
 /// The output never jumps: sample steps stay within three times the sine's peak step.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn a_speed_change_within_a_tail_fade_fades_from_what_sounds() {
     for backend in keylock_backends() {
         const ENGAGE: u64 = 1_024;
@@ -257,8 +254,7 @@ fn a_speed_change_within_a_tail_fade_fades_from_what_sounds() {
 /// A keylock speed change on lane frame X takes effect at X.
 /// The quantum starts on X's source frame and keeps a tone's level steady.
 /// A kick sounds where the speeds on either side of X place it.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn a_keylock_speed_change_sounds_on_its_frame_at_its_level() {
     /// At 0.8 the 30000 frames before the change play 24000 source frames whole.
     const AT: u64 = 30_000;
@@ -340,8 +336,7 @@ fn a_keylock_speed_change_sounds_on_its_frame_at_its_level() {
 /// Keylock speed changes arriving one engine latency ahead never retire the engine.
 /// A retired tail crossfade shifts a tone's level.
 /// Here the tone stays steady, and each change applies under its own revision.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn keylock_speed_changes_known_a_latency_ahead_keep_the_engine() {
     const SPEEDS: [f32; 3] = [1.25, 0.8, 1.1];
     for backend in keylock_backends() {
@@ -414,8 +409,7 @@ fn keylock_speed_changes_known_a_latency_ahead_keep_the_engine() {
 
 /// A keylock transpose on lane frame X starts on X and its source frame.
 /// The lane renders a different pitch from the unshifted signal.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn a_transpose_lands_on_its_frame_and_moves_the_pitch() {
     for backend in keylock_backends() {
         const ENGAGE: u64 = 1_024;
@@ -478,8 +472,7 @@ fn a_transpose_lands_on_its_frame_and_moves_the_pitch() {
 /// An engine-change batch on frame X swaps to the new engine at X's source frame.
 /// Output matches the new engine from X, without source jumps.
 /// The receipt names X, and the old tail fades within `SETTLE` frames.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn an_engine_batch_renders_on_as_its_engine_started_on_its_frame() {
     const ENGAGE: u64 = 1_024;
     /// At 1.25 the 3072 frames from ENGAGE play 3840 source frames whole.
@@ -585,8 +578,7 @@ fn an_engine_batch_renders_on_as_its_engine_started_on_its_frame() {
 
 /// An engine batch and a speed batch on frame X start together at unity.
 /// From X onward, only the new engine renders the new speed.
-#[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee")))]
 fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
     for backend in keylock_backends() {
         const AT: u64 = 4_096;
@@ -641,8 +633,7 @@ fn an_engine_and_a_speed_batch_on_one_frame_engage_the_new_engine() {
     }
 }
 
-#[cfg(feature = "stretch-identity")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-identity"))]
 fn identity_source_preserves_buffers_despite_initial_and_live_controls(quarter: Vec<f32>) {
     use kithara_warp::WarpControls;
 

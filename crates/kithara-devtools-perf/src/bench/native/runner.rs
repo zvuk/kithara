@@ -334,9 +334,6 @@ fn admit(
         if !admission::arm_available(&binary.inventory, arm)? {
             return Ok(Verdict::Unavailable);
         }
-        if let Some(sdk) = &arm.sdk {
-            sdk.read()?;
-        }
         let truth = arm.truth.artifact.read()?;
         let capture = directory.join(format!("{name}.pcm"));
         let invocation = directory.join(format!("admit-{name}"));
@@ -519,6 +516,14 @@ fn invoke(
     if let Some(capture) = capture {
         observer.arg(capture);
     }
+    if let Some(sdk) = &arm.sdk {
+        sdk.read()?;
+        observer
+            .arg("--sdk")
+            .arg(sdk.path.canonicalize()?)
+            .arg(&sdk.sha256)
+            .arg(case.frames.to_string());
+    }
     observer.current_dir(child.get_current_dir().context("native child cwd")?);
     for (key, value) in child.get_envs() {
         if let Some(value) = value {
@@ -587,6 +592,7 @@ pub(super) fn read_invocation(
     }
     let record: Record = serde_json::from_slice(&stdout)?;
     record.validate(case, &arm.id, &arm.precision)?;
+    record.validate_sdk(arm)?;
     ensure!(
         record.capture == capture && (capture || record.pcm_sha256.is_none()),
         "timed native work must not capture/hash PCM"
@@ -612,10 +618,20 @@ pub(super) fn read_invocation(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use serde_json::{Value, json};
+
     use super::{
-        super::{declaration::Artifact, tests::declaration},
-        *,
+        super::{
+            admission::{Phase, Record},
+            analysis::Verdict,
+            declaration::{Artifact, Declaration},
+            tests::declaration,
+        },
+        control_arms, guards, sample_of, warmup_arms,
     };
+    use crate::bench::command::sha256;
 
     #[test]
     fn control_and_warmup_arms_bind_reference_then_candidate() {
@@ -680,7 +696,7 @@ mod tests {
             channels: 2,
             eof: true,
             pcm_sha256: None,
-            phase: admission::Phase {
+            phase: Phase {
                 user_seconds: 0.1,
                 system_seconds: 0.05,
                 wall_seconds: 0.2,
@@ -689,6 +705,8 @@ mod tests {
             },
             teardown: true,
             calls: 1,
+            sdk_sha256: None,
+            frames_created: None,
             capture: false,
             topology: "t".to_owned(),
             stages: "s".to_owned(),

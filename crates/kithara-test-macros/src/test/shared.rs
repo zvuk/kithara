@@ -189,6 +189,25 @@ pub(crate) fn make_binary_resident_stmt() -> TokenStream2 {
     }
 }
 
+/// Warm up the global backtrace symbolizer cache before the sync deadline starts.
+/// Under `RUST_BACKTRACE=1`, the first panic opens the binary and parses symbols before unwinding.
+fn make_backtrace_warmup_stmt(args: &TestArgs, remaining_attrs: &[&Attribute]) -> TokenStream2 {
+    if !expects_panic(remaining_attrs) && args.soft_fail_patterns().is_empty() {
+        return TokenStream2::new();
+    }
+    quote! {
+        #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+        {
+            let _exclusion = ::kithara_test_utils::memory::exclude_current_thread();
+            if ::std::env::var_os("RUST_BACKTRACE").is_some_and(|__value| __value != "0") {
+                let _ = ::std::string::ToString::to_string(
+                    &::std::backtrace::Backtrace::force_capture(),
+                );
+            }
+        }
+    }
+}
+
 pub(crate) fn make_prekill_guard(fn_name: &Ident) -> TokenStream2 {
     let fn_name = fn_name.to_string();
     quote! {
@@ -626,6 +645,7 @@ pub(crate) fn sync_test_body(
     remaining_attrs: &[&Attribute],
 ) -> TokenStream2 {
     let resident = make_binary_resident_stmt();
+    let backtrace_warmup = make_backtrace_warmup_stmt(args, remaining_attrs);
     let clock_metadata = make_clock_metadata_stmt(fn_name);
     let timed = wrap_with_timeout(body, args, false, fn_name, ret_type);
     let body = finalize_body(&timed, args, fn_name, false, true);
@@ -637,6 +657,7 @@ pub(crate) fn sync_test_body(
     });
     quote! {{
         #resident
+        #backtrace_warmup
         #clock_metadata
         #unit_guard
         let __result = #body;
@@ -654,7 +675,7 @@ pub(crate) fn sync_test_body(
 mod tests {
     use kithara_test_args::TestArgs;
     use quote::quote;
-    use syn::{Ident, ReturnType, Stmt, parse_quote};
+    use syn::{Attribute, Ident, ReturnType, Stmt, parse_quote};
 
     use super::{
         make_clock_measurement_stmt, make_test_setup, sync_body_function, sync_test_body,
@@ -832,5 +853,98 @@ mod tests {
             !expanded.contains("elapsed () <= __timeout_dur"),
             "{expanded}"
         );
+    }
+
+    #[test]
+    fn sync_expected_panic_warms_backtrace_before_deadline() -> syn::Result<()> {
+        let name: Ident = parse_quote!(expected_panic_case);
+        let should_panic: Attribute = parse_quote!(#[should_panic(expected = "boom")]);
+        let soft_fail: TestArgs = syn::parse_str("soft_fail(\"boom\")")?;
+        let default_args = TestArgs::default();
+        for (args, attrs) in [
+            (&default_args, vec![&should_panic]),
+            (&soft_fail, Vec::new()),
+        ] {
+            let expanded = sync_test_body(&quote!({}), args, &name, &ReturnType::Default, &attrs);
+            let block: syn::Block = syn::parse2(expanded.clone())?;
+            let Some(Stmt::Expr(syn::Expr::Call(call), _)) = block.stmts.first() else {
+                panic!("residency must remain first: {expanded}");
+            };
+            let syn::Expr::Path(path) = call.func.as_ref() else {
+                panic!("residency must precede warmup: {expanded}");
+            };
+            assert!(
+                path.path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "make_binary_resident")
+            );
+            let Some(warmup_stmt) = block.stmts.get(1) else {
+                panic!("warmup block must follow residency: {expanded}");
+            };
+            let warmup_block = quote!(#warmup_stmt).to_string();
+            assert!(
+                warmup_block.contains("not (target_arch = \"wasm32\")"),
+                "{warmup_block}"
+            );
+            assert!(warmup_block.contains("not (miri)"), "{warmup_block}");
+            let excluded = warmup_block.find("exclude_current_thread ()");
+            let env_check = warmup_block
+                .find("var_os (\"RUST_BACKTRACE\") . is_some_and (| __value | __value != \"0\")");
+            let formatted = warmup_block.find("ToString :: to_string");
+            let captured = warmup_block.find("Backtrace :: force_capture ()");
+            assert!(
+                excluded
+                    .zip(env_check)
+                    .is_some_and(|(excluded, env_check)| excluded < env_check),
+                "{warmup_block}"
+            );
+            assert!(
+                env_check
+                    .zip(formatted)
+                    .is_some_and(|(env_check, formatted)| env_check < formatted),
+                "{warmup_block}"
+            );
+            assert!(
+                formatted
+                    .zip(captured)
+                    .is_some_and(|(formatted, captured)| formatted < captured),
+                "{warmup_block}"
+            );
+            let text = expanded.to_string();
+            assert_eq!(text.matches("exclude_current_thread").count(), 2, "{text}");
+            let resident = text.find("make_binary_resident");
+            let warmup = text.find("Backtrace :: force_capture");
+            assert!(
+                resident
+                    .zip(warmup)
+                    .is_some_and(|(resident, warmup)| resident < warmup),
+                "{text}"
+            );
+            for operation in [
+                "ClockMeasurement :: start",
+                "PreKillGuard",
+                "recv_timeout",
+                "catch_unwind",
+            ] {
+                let armed = text.find(operation);
+                assert!(
+                    warmup
+                        .zip(armed)
+                        .is_some_and(|(warmup, armed)| warmup < armed),
+                    "warmup must precede {operation}: {text}"
+                );
+            }
+        }
+        let plain = sync_test_body(&quote!({}), &default_args, &name, &ReturnType::Default, &[])
+            .to_string();
+        assert!(!plain.contains("Backtrace :: force_capture"), "{plain}");
+        assert!(!plain.contains("RUST_BACKTRACE"), "{plain}");
+        assert_eq!(
+            plain.matches("exclude_current_thread").count(),
+            1,
+            "{plain}"
+        );
+        Ok(())
     }
 }

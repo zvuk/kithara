@@ -50,7 +50,7 @@ impl WebPackage {
 pub(crate) enum WasmCommand {
     /// Run the browser test suites with their prebuilt native runner.
     Test(browser::TestArgs),
-    /// Build a web package via Trunk.
+    /// Build a web package with Trunk.
     Build {
         /// Build profile.
         #[arg(long, default_value_t = crate::BuildProfile::Release)]
@@ -65,8 +65,7 @@ pub(crate) enum WasmCommand {
         #[arg(long, default_value_t = crate::BuildProfile::Release)]
         profile: crate::BuildProfile,
     },
-    /// Render the API documentation of the wasm build into the web docs
-    /// archive the release publishes.
+    /// Render wasm API docs into the release web docs archive.
     Doc,
     /// Trunk post-build hook: patch generated files for COEP compatibility.
     Postbuild {
@@ -192,8 +191,6 @@ fn render_docs(archive: &Path, process: &Process) -> Result<()> {
     Ok(())
 }
 
-/// The budget in `.wasm-slim.toml`, which the file itself describes in terms of
-/// the `dist` bundle.
 #[derive(Debug, serde::Deserialize)]
 struct SizeBudget {
     #[serde(rename = "target-size-kb")]
@@ -210,12 +207,8 @@ struct SlimConfig {
     size_budget: SizeBudget,
 }
 
-/// Measure the bundle the browser downloads. `wasm-slim build --check` used to
-/// do this, but it drives Cargo with the package's default features, and on
-/// wasm this package must drop them — `uniffi` does not build for the target
-/// and the crate declares it for every other one. Trunk already carries the
-/// right selection in `index.html`, so the check builds what ships and weighs
-/// that.
+/// Builds and weighs the browser bundle with Trunk instead of `wasm-slim`,
+/// because default features pull in `uniffi` which does not build on wasm.
 fn run_size_check(
     profile: crate::BuildProfile,
     tools: &ToolsConfig,

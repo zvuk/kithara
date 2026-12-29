@@ -212,10 +212,8 @@ pub(crate) mod native {
                     let generation = wiring.next_generation;
                     wiring.active_generation = Some(generation);
                     let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
-                    let mut inserted = self.inserted.lock();
                     let mut view = self.state.lock();
-                    *inserted = true;
-                    drop(inserted);
+                    view.inserted = true;
                     let cancelled = if initial_load {
                         view.begin_queue_loading()
                     } else {
@@ -264,10 +262,8 @@ pub(crate) mod native {
             }
             wiring.active_generation = None;
             let retired = (wiring.bridge.take(), wiring.bus.take());
-            let mut inserted = self.inserted.lock();
             let mut view = self.state.lock();
-            *inserted = false;
-            drop(inserted);
+            view.inserted = false;
             view.set_queue_loading(false);
             let cancelled = view.take_active_probe();
             let waiters = view.take_load_waiters();
@@ -365,6 +361,7 @@ enum LoadingState {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct ItemView {
+    pub(crate) inserted: bool,
     loading: LoadingState,
     #[cfg_attr(
         not(target_arch = "wasm32"),
@@ -392,6 +389,7 @@ impl fmt::Debug for ItemView {
             .field("loaded_ranges", &self.loaded_ranges)
             .field("has_protected_content", &self.has_protected_content)
             .field("is_live_stream", &self.is_live_stream)
+            .field("inserted", &self.inserted)
             .field("load_waiters", &self.load_waiters.len())
             .finish_non_exhaustive()
     }
@@ -401,6 +399,7 @@ impl ItemView {
     fn new(is_live_stream: bool) -> Self {
         Self {
             is_live_stream,
+            inserted: false,
             loading: LoadingState::Pending,
             queue_loading: false,
             has_protected_content: false,
@@ -610,10 +609,6 @@ pub(crate) fn settle_failed(
 #[fieldwork(opt_in, get)]
 pub struct AudioPlayerItem {
     pub(crate) state: Arc<Mutex<ItemView>>,
-    /// Inserted-into-queue flag - flipped by `AudioPlayer::insert` so
-    /// [`Self::load`] can tell "still detached" from "loaded enough to
-    /// answer playable". Pre-insert / post-remove value is `false`.
-    pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
     beat_grid: Result<Option<BeatGridSource>, crate::core::grid::GridSourceError>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -669,7 +664,6 @@ impl AudioPlayerItem {
             #[cfg(not(target_arch = "wasm32"))]
             event_bridge: Mutex::default(),
             observers: Arc::default(),
-            inserted: Mutex::default(),
             state: Arc::new(Mutex::new(ItemView::new(live))),
         })
     }
@@ -722,19 +716,16 @@ impl AudioPlayerItem {
     /// Resolve `callback` with the item's load readiness, loading metadata on
     /// demand when the item has not yet been inserted into a player queue.
     pub fn load(self: &Arc<Self>, callback: Arc<dyn ItemLoadCallback>) {
-        let inserted_guard = self.inserted.lock();
         let mut view = self.state.lock();
         if view.is_settled() {
             let result = view.load_result();
             drop(view);
-            drop(inserted_guard);
             callback.on_complete(result);
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        if !*inserted_guard {
+        if !view.inserted {
             drop(view);
-            drop(inserted_guard);
             callback.on_complete(FfiItemLoadResult {
                 has_protected_content: false,
                 is_playable: false,
@@ -756,7 +747,6 @@ impl AudioPlayerItem {
             None
         };
         drop(view);
-        drop(inserted_guard);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((probe_id, scope)) = probe {
             native::probe_detached_item(Arc::clone(self), probe_id, scope);
@@ -1156,7 +1146,7 @@ mod tests {
     #[kithara::test]
     fn inserted_flag_initially_false() {
         let item = item_for("https://example.com/a.mp3");
-        assert!(!*item.inserted.lock());
+        assert!(!item.state.lock().inserted);
     }
 
     #[kithara::test]
@@ -1673,7 +1663,7 @@ mod tests {
 
             retired_item.detach_from_queue(gen1);
 
-            assert!(*item.inserted.lock());
+            assert!(item.state.lock().inserted);
             assert!(item.state.lock().is_queue_loading());
             assert!(item.event_bridge.lock().bus.is_some());
             assert!(
@@ -1698,7 +1688,7 @@ mod tests {
             assert!(cb.take().is_some_and(|res| res.is_playable));
 
             item.detach_from_queue(gen2);
-            assert!(!*item.inserted.lock());
+            assert!(!item.state.lock().inserted);
             assert!(!item.state.lock().is_queue_loading());
             assert!(item.event_bridge.lock().bus.is_none());
         }

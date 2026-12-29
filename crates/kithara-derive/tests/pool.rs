@@ -263,8 +263,7 @@ pub struct ProbePools {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(not(any(target_os = "android", target_os = "ios"))))]
 fn pool_owner_manifests_fail_to_compile() {
     assert_compile_failures(&[
         (

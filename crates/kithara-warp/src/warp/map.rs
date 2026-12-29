@@ -87,8 +87,7 @@ mod tests {
         assert_eq!(cursor.output(), SessionFrame::new(120));
     }
 
-    #[cfg(feature = "render")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "render"))]
     fn projected_map_uses_absolute_source_endpoints() {
         use std::num::NonZeroU32;
 
@@ -113,8 +112,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "render")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "render"))]
     fn projected_rate_includes_the_source_to_output_sample_rate_relation() {
         use std::num::NonZeroU32;
 

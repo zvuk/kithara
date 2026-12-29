@@ -370,8 +370,8 @@ mod startup {
         );
     }
 
-    pub(super) async fn with_rig(check: impl FnOnce(&mut Rig) + Send + 'static) {
-        let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::offline()))
+    pub(super) async fn with_rig(init: fn() -> Rig, check: impl FnOnce(&mut Rig) + Send + 'static) {
+        let rig = OffThread::spawn("app-host", move || Ok::<_, Infallible>(init()))
             .await
             .expect("rig fixture is infallible");
         rig.call(check).await;
@@ -380,7 +380,13 @@ mod startup {
 
     #[kithara::test(native, tokio)]
     async fn a_startup_stream_dragged_onto_deck_b_loads_there() {
-        with_rig(|rig| {
+        let stream_rig = || {
+            Rig::offline_with(|config| {
+                config.downloader =
+                    kithara_integration_tests::ModeledServer::new(axum::Router::new()).downloader();
+            })
+        };
+        with_rig(stream_rig, |rig| {
             let drag = listed(rig, "startup")
                 .into_iter()
                 .find_map(|row| row.drag.filter(|drag| drag.contains("m3u8")))
@@ -623,7 +629,7 @@ mod explorer {
 
     #[kithara::test(native, tokio)]
     async fn an_explorer_row_dropped_on_deck_a_loads_there_and_becomes_current() {
-        with_rig(|rig| {
+        with_rig(Rig::offline, |rig| {
             let dir = crate_with(&[]);
             fs::write(
                 dir.path().join("track.mp3"),
@@ -778,8 +784,7 @@ fn library_followup_source_roots_start_expanded() {
     assert_eq!(selected(&library.tree()), ["Startup"]);
 }
 
-#[cfg(unix)]
-#[kithara::test]
+#[kithara::test(cfg(unix))]
 fn folder_listing_skips_broken_media_links_and_follows_directory_links() {
     let dir = kithara_test_utils::temp_dir();
     let target = dir.path().join("target");

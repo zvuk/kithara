@@ -103,14 +103,12 @@ fn relative(root: &FsPath, path: &FsPath) -> String {
     runner::relative_path(root, path)
 }
 
-/// What one file becomes, and the qualifications it keeps.
 #[derive(Default)]
 struct Rewrite {
     source: Option<String>,
     skipped: Vec<String>,
 }
 
-/// Trade a file's deep qualifications for imports.
 fn rewrite(cfg: &QualifiedPathDepthConfig, src: &str) -> Result<Rewrite> {
     let Ok(file) = syn::parse_file(src) else {
         return Ok(Rewrite::default());
@@ -157,32 +155,20 @@ fn rewrite(cfg: &QualifiedPathDepthConfig, src: &str) -> Result<Rewrite> {
     })
 }
 
-/// One qualification the file trades for an import.
 struct Import {
-    /// The name the shortened paths read from.
     binds: String,
-    /// The item's full path, as the new `use` spells it.
     full: String,
 }
 
-/// Every edit one file takes.
 #[derive(Default)]
 struct FilePlan {
-    /// Imports no leaf could carry, added as their own lines.
     fresh: BTreeSet<String>,
     cuts: Vec<Range<usize>>,
-    /// A `use` leaf, and what it reads once it carries the import the
-    /// shortened paths used to travel through it for.
     leaves: Vec<(Range<usize>, String)>,
     skipped: Vec<String>,
 }
 
-/// What the whole file can be shortened to in one pass.
-///
-/// The plan is per file because conflicts are file-wide. Two paths binding
-/// one name to different items cancel each other. A name spelled otherwise
-/// cancels its path alone. Every path named by surviving imports is cut
-/// regardless of depth or site, avoiding `unused_qualifications` warnings.
+/// Plans file-wide import shortenings; conflicting names cancel each other.
 fn plan_file(cfg: &QualifiedPathDepthConfig, file: &syn::File) -> FilePlan {
     let mut plan = FilePlan::default();
     let scope = Scope::of_items(&file.items, "self");
@@ -230,7 +216,6 @@ fn plan_file(cfg: &QualifiedPathDepthConfig, file: &syn::File) -> FilePlan {
     plan
 }
 
-/// Walk the file once with one set of imports.
 fn walk<'a>(imports: &'a BTreeMap<String, Import>, items: &[Item], scope: &Scope) -> Pass<'a> {
     let mut pass = Pass {
         imports,
@@ -251,7 +236,6 @@ fn walk<'a>(imports: &'a BTreeMap<String, Import>, items: &[Item], scope: &Scope
     pass
 }
 
-/// The plan a settled walk comes to.
 fn finished(
     mut plan: FilePlan,
     pass: Pass<'_>,
@@ -275,10 +259,6 @@ fn finished(
     plan
 }
 
-/// The imports that survive each other, keyed by the item each one names.
-///
-/// Two paths that would answer to one name in one file cancel: the file would
-/// read the same word for two items.
 fn settle(proposed: Vec<Import>, skipped: &mut Vec<String>) -> BTreeMap<String, Import> {
     let mut bound: HashMap<&str, &str> = HashMap::new();
     let mut conflicted: HashSet<String> = HashSet::new();
@@ -307,7 +287,6 @@ fn settle(proposed: Vec<Import>, skipped: &mut Vec<String>) -> BTreeMap<String, 
     kept
 }
 
-/// The import that shortens one path, or why the path keeps its qualification.
 fn propose(scope: &Scope, path: &Path) -> Result<Import, String> {
     let names = path_segment_names(path);
     let head = &names[0];
@@ -342,12 +321,7 @@ fn propose(scope: &Scope, path: &Path) -> Result<Import, String> {
     Ok(Import { binds, full })
 }
 
-/// The index of the first segment that stays.
-///
-/// A type, trait, or constant reads as the item itself, so the import stops
-/// there. An all-lowercase path names a function or a module instead, and
-/// keeps its last module segment, which is what says where the call comes
-/// from.
+/// First segment kept: types stop at item; functions keep one module segment.
 fn keep_from(names: &[String]) -> usize {
     names
         .iter()
@@ -357,15 +331,10 @@ fn keep_from(names: &[String]) -> usize {
         .map_or(names.len() - 2, |(idx, _)| idx)
 }
 
-/// One nesting of names: a file, or a module written inside one.
 struct Level {
-    /// Names bound here that a shortened path stopped travelling through, and
-    /// what each shortening asked of them.
     orphans: BTreeMap<String, BTreeSet<String>>,
-    /// Names bound here that something still reads.
     live: HashSet<String>,
     scope: Scope,
-    /// Whether this level reads the names of the level around it.
     inherits: bool,
 }
 
@@ -380,30 +349,17 @@ impl Level {
     }
 }
 
-/// The walk that shortens the file and counts what still reads each name.
-///
-/// Both answers come from one walk because they ask the same question
-/// twice. Keep a `use` exactly when an unshortened path still travels
-/// through it.
 struct Pass<'a> {
     imports: &'a BTreeMap<String, Import>,
-    /// Each import by the name it binds, which is what a path left standing
-    /// has to be read against.
     by_name: HashMap<&'a str, &'a str>,
-    /// Imports a rewritten file-level leaf now spells, which so need no
-    /// line of their own.
     carried: HashSet<String>,
-    /// Names an import cannot safely bind. The file spells the item another
-    /// way where the import reaches, and paths this pass cannot recognize
-    /// keep one extra qualification.
+    /// Names an import cannot safely bind due to alternate spelling.
     suspect: HashSet<String>,
     cuts: Vec<Range<usize>>,
     leaves: Vec<(Range<usize>, String)>,
 }
 
 impl Pass<'_> {
-    /// Shorten one path, or record that it still reads the name it starts
-    /// with.
     fn consider(
         &mut self,
         names: &[String],
@@ -432,8 +388,6 @@ impl Pass<'_> {
         }
     }
 
-    /// The qualification one path loses once the imports are in, and the
-    /// import that replaces it.
     fn cut(
         &self,
         names: &[String],
@@ -465,8 +419,6 @@ impl Pass<'_> {
         None
     }
 
-    /// Walk one level's items: its own paths and macro bodies, then the
-    /// modules written inside it.
     fn items(&mut self, items: &[Item], stack: &mut Vec<Level>, cutting: bool) {
         let mut visitor = PathVisitor::default();
         for item in items {
@@ -491,11 +443,6 @@ impl Pass<'_> {
         }
     }
 
-    /// Walk one inline module, which reads the level around it only when it
-    /// opens itself to those names.
-    ///
-    /// Whatever the module reads from the surrounding level keeps that name
-    /// alive there, whether the module is walked further.
     fn module(&mut self, item: &ItemMod, stack: &mut Vec<Level>) {
         let Some((_, items)) = &item.content else {
             return;
@@ -521,7 +468,6 @@ impl Pass<'_> {
         self.settle_level(&level, false);
     }
 
-    /// Rewrite the leaves this level's shortenings left naming nothing.
     fn settle_level(&mut self, level: &Level, top: bool) {
         for (head, suffixes) in &level.orphans {
             if level.live.contains(head) {
@@ -550,13 +496,7 @@ impl Pass<'_> {
         }
     }
 
-    /// Note an import whose name this path spells out with a qualification
-    /// this pass could not remove.
-    ///
-    /// A re-export and its target look distinct here, but the compiler treats
-    /// them as one and flags the qualification redundant. This pass cannot
-    /// distinguish that from two modules that only share a tail name, so it
-    /// drops the import.
+    /// Drops imports that share a tail name with an unshortened path.
     fn suspect(&mut self, names: &[String], full_head: &str) {
         let head_len = full_head.split("::").count();
         let mut full: Vec<&str> = full_head.split("::").collect();
@@ -575,11 +515,7 @@ impl Pass<'_> {
     }
 }
 
-/// Where the innermost level that can answer for `head` says it leads.
-///
-/// A name bound by `use` or declared by a module beats a bare crate root
-/// named elsewhere, regardless of depth. The root applies only when nothing
-/// else spells the name.
+/// Local `use`/module bindings beat bare crate roots at any depth.
 fn resolve(stack: &[Level], head: &str) -> Option<(usize, String)> {
     let mut root = None;
     for idx in (0..stack.len()).rev() {
@@ -600,20 +536,13 @@ fn resolve(stack: &[Level], head: &str) -> Option<(usize, String)> {
     root.or_else(|| is_crate_name(head).then(|| (0, head.to_owned())))
 }
 
-/// Whether a head nothing in the file binds is the crate it names.
-///
-/// An edition-2018 crate is in scope without a `use`, so most deep paths
-/// start at an unmentioned name. Other heads (generic parameters, associated
-/// types, declared types) are already bound or camel-cased. The rule reads
-/// those as names and leaves them alone.
+/// True if an unbound head is an edition-2018 crate name.
 fn is_crate_name(head: &str) -> bool {
     let mut chars = head.strip_prefix("r#").unwrap_or(head).chars();
     chars.next().is_some_and(|first| first.is_ascii_lowercase())
         && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
 }
 
-/// Whether a name an import would bind already means something else where the
-/// path stands.
 fn shadows(stack: &[Level], binds: &str, full: &str) -> bool {
     for level in stack.iter().rev() {
         if level.scope.declared.contains(binds) {
@@ -629,13 +558,10 @@ fn shadows(stack: &[Level], binds: &str, full: &str) -> bool {
     false
 }
 
-/// The `use` leaf `head` becomes once it carries the imports it used to
-/// qualify.
 fn render_name(head: &str, suffixes: &BTreeSet<String>) -> String {
     format!("{head}::{}", render_own(suffixes))
 }
 
-/// The same, for a leaf already written inside the group its name prefixes.
 fn render_own(suffixes: &BTreeSet<String>) -> String {
     let mut names = suffixes.iter();
     match (names.next(), names.len()) {
@@ -647,56 +573,37 @@ fn render_own(suffixes: &BTreeSet<String>) -> String {
     }
 }
 
-/// What a scope already says about the names a path can start with.
 #[derive(Clone)]
 struct Scope {
     glob: Glob,
-    /// Name a `use` binds, to what it binds it to.
     bindings: HashMap<String, Binding>,
-    /// Names the scope declares itself, which an import must not shadow.
     declared: HashSet<String>,
-    /// Modules the scope declares, reachable through its own prefix.
     modules: HashSet<String>,
-    /// Roots the scope's own `use` declarations start from: a crate it can
-    /// already name, so a path can start there too.
     roots: HashSet<String>,
-    /// How this scope spells itself, so that two levels naming one module do
-    /// not read as the same path.
     prefix: String,
 }
 
-/// Where a scope's glob imports come from.
-///
-/// A glob from `self` or `super` opens the scope to the names around it; one
-/// from anywhere else brings in names nothing here can enumerate.
+/// Glob from `self`/`super` inherits enclosing names; others are opaque.
 #[derive(Default, Clone, Copy)]
 struct Glob {
     foreign: bool,
     inherited: bool,
 }
 
-/// One name a `use` brings in.
 #[derive(Clone)]
 struct Binding {
     leaf: Leaf,
     full: String,
 }
 
-/// Where a bound name is spelled, and how an import takes its place.
 #[derive(Clone)]
 enum Leaf {
-    /// `use a::b;` - the ident names the item, and an import extends it.
     Name(Range<usize>),
-    /// `use a::b::{self, C};` - `self` names `a::b` from inside a group that
-    /// already spells it, so an import stands where the `self` did.
     Own(Range<usize>),
-    /// An exported, conditional, or renamed `use` answers to more than the
-    /// paths in this file, so it is left as written.
     None,
 }
 
 impl Scope {
-    /// `self` inside a group names the module the group is written under.
     fn absorb_own(&mut self, prefix: &str, range: Range<usize>, rewritable: bool) {
         let Some(name) = prefix.rsplit("::").next() else {
             return;
@@ -816,7 +723,6 @@ impl Scope {
         scope
     }
 
-    /// The full path the scope's first segment stands for.
     fn resolve_head(&self, head: &str) -> Option<String> {
         if let Some(binding) = self.bindings.get(head) {
             return Some(binding.full.clone());
@@ -854,11 +760,7 @@ fn join(prefix: &str, name: &str) -> String {
     }
 }
 
-/// A `name::name::name` chain a macro body spells out.
-///
-/// A macro is opaque tokens to `syn`, but the compiler expands it here and
-/// reads its paths. Qualifications left in macros are reported like any
-/// other.
+/// Qualified path chain inside a macro body.
 struct TokenPath {
     names: Vec<String>,
     starts: Vec<usize>,
@@ -897,8 +799,6 @@ fn token_paths(tokens: TokenStream, out: &mut Vec<TokenPath>) {
     }
 }
 
-/// Follow `:: name` for as long as the tokens spell one, and answer where the
-/// chain stops.
 fn extend_chain(trees: &[TokenTree], mut idx: usize, chain: &mut TokenPath) -> usize {
     while idx + 2 < trees.len() {
         let joined = matches!(&trees[idx], TokenTree::Punct(p)
@@ -917,8 +817,6 @@ fn extend_chain(trees: &[TokenTree], mut idx: usize, chain: &mut TokenPath) -> u
     idx
 }
 
-/// Whether what follows says the chain was never a path: a macro call, or a
-/// turbofish whose `::` leads to no name.
 fn breaks_chain(next: Option<&TokenTree>) -> bool {
     matches!(next, Some(TokenTree::Punct(p)) if matches!(p.as_char(), '!' | ':'))
 }
@@ -941,8 +839,6 @@ fn print_path(path: &Path) -> String {
     path_segment_names(path).join("::")
 }
 
-/// The end of the file's last top-level `use`, where a new one can go. The
-/// formatter sorts and groups it from there.
 fn last_use_end(file: &syn::File) -> Option<usize> {
     file.items
         .iter()
@@ -953,41 +849,27 @@ fn last_use_end(file: &syn::File) -> Option<usize> {
         .max()
 }
 
-/// Where the first item starts, which is where a file with no `use` takes one.
-///
-/// An item spans its own attributes, so the import lands above the doc comment
-/// that introduces the item rather than between the two.
+/// Byte offset before the first item's doc comment and attributes.
 fn first_item_start(file: &syn::File) -> Option<usize> {
     file.items
         .first()
         .map(|item| item.span().byte_range().start)
 }
 
-/// One path a scope spells out, and whether every configuration compiles it.
 struct Found<'ast> {
     path: &'ast Path,
     gated: bool,
 }
 
-/// Everything one scope spells, stopping at the modules written inside it:
-/// those read their own names and are walked with their own scope.
 #[derive(Default)]
 struct PathVisitor<'ast> {
-    /// Names an attribute spells. Nothing here can tell which of an
-    /// attribute's tokens is a path, so all of them keep their names alive.
     attr_names: HashSet<String>,
-    /// Names this scope reads out of the one around it, which keep those
-    /// names alive wherever they are bound.
     inherited_use: HashSet<String>,
     found: Vec<Found<'ast>>,
     macros: Vec<&'ast Macro>,
     modules: Vec<&'ast ItemMod>,
-    /// A `use` inside a body binds names this scope cannot see, so no path in
-    /// it resolves reliably.
     local_use: bool,
-    /// How many enclosing items are gated. A top-level `use` is not gated,
-    /// so configuration-specific paths do not earn imports that other
-    /// configurations call unused.
+    /// Enclosing `#[cfg]` depth; gated paths do not add top-level imports.
     gated: usize,
 }
 
@@ -1062,8 +944,7 @@ impl<'ast> Visit<'ast> for PathVisitor<'ast> {
         self.under_cfg(attrs, |this| visit::visit_item(this, item));
     }
 
-    /// A `macro_rules!` body is expanded wherever the macro is called, so this file's own imports
-    /// do not travel there and cannot shorten paths inside it.
+    /// Skip `macro_rules!` bodies because call sites lack this file's imports.
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
         if item.ident.is_none() {
             visit::visit_item_macro(self, item);
@@ -1121,19 +1002,13 @@ impl<'ast> Visit<'ast> for PathVisitor<'ast> {
     }
 }
 
-/// Whether these attributes hold a path only some configurations compile.
 fn gated_by(attrs: &[syn::Attribute]) -> bool {
     attrs
         .iter()
         .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
 }
 
-/// Whether an expression standing as a statement carries a `#[cfg]`.
-///
-/// A body gates a block or a call like an item, so inner paths compile in
-/// only some configurations. `syn` hides expression attributes inside a
-/// non-exhaustive type with no accessor. Read them from the front of the
-/// expression tokens, where outer attributes stand.
+/// Checks leading `#[cfg]` attributes on statement expression tokens.
 fn gated_expr(expr: &Expr) -> bool {
     let mut tokens = expr.to_token_stream().into_iter().peekable();
     while matches!(tokens.peek(), Some(TokenTree::Punct(punct)) if punct.as_char() == '#') {
@@ -1214,7 +1089,6 @@ impl QualifiedPathDepthConfig {
 mod tests {
     use super::*;
 
-    /// The snippet as the fix leaves it, and the qualifications it kept.
     fn fix(src: &str) -> (String, Vec<String>) {
         let cfg = QualifiedPathDepthConfig::default();
         let rewrite = rewrite(&cfg, src).expect("the fix rewrites or refuses, never fails");

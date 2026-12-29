@@ -1,7 +1,7 @@
 use num_traits::cast::AsPrimitive;
 
 use super::{
-    Band, Ctx, Group, GroupMount, Host, Lit, Measured, Modal, Module, PlacedMount, Popover,
+    About, Band, Ctx, Group, GroupMount, Host, Lit, Measured, Modal, Module, PlacedMount, Popover,
     Presses, Snap, SplitMount, StageMount,
 };
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     draw::{Pt, Transform},
     expand::{Binding, ColorSpec, ExpandedNode, MagnetSpec, MeasureSpec, SurfaceSpec},
     ids::InternId,
-    layout::{Axis, FrameCorners, FrameSides},
+    layout::{Axis, FrameCorners, FrameSides, GeometryError},
     module::{ChromeStyle, MeasureAxis, Motion, PopoverAlign, PopoverAt, Pose, TextAlign},
     render::{InputOwner, ReadValue},
     size::{
@@ -136,6 +136,7 @@ where
                     root,
                     &Address::Root,
                     Branch {
+                        decorative: false,
                         owner: *instance,
                         input_owner: if content_hosted {
                             InputOwner::Engine
@@ -178,9 +179,7 @@ where
 
 #[derive(Clone, Copy)]
 struct Branch {
-    /// The window corners the node this branch mounts stands at. Only a
-    /// module's own root ever carries any: everything under it is inside the
-    /// window, not at its edge.
+    decorative: bool,
     round: FrameCorners,
     input_owner: InputOwner,
     owner: InternId,
@@ -271,7 +270,16 @@ fn expanded<H>(
 where
     H: Host,
 {
-    if branch.input_owner == InputOwner::Leaf && hosts_engine(ctx.ui, branch.owner, address) {
+    let layered = match node {
+        ExpandedNode::Stage { .. } => true,
+        ExpandedNode::Row { surface, .. } | ExpandedNode::Column { surface, .. } => {
+            surface.is_some()
+        }
+        _ => false,
+    };
+    if branch.input_owner == InputOwner::Leaf
+        && (layered || hosts_engine(ctx.ui, branch.owner, address))
+    {
         let child = expanded(
             node,
             address,
@@ -417,6 +425,55 @@ where
     host.group(group, children)
 }
 
+fn mount_illustrated<H: Host>(
+    node: &ExpandedNode,
+    transform: Transform,
+    ctx: Ctx<'_, '_>,
+    host: &mut H,
+) -> Option<H::Output> {
+    let (path, occurrence, spec, about) = match node {
+        ExpandedNode::Control {
+            path,
+            art: Some(occurrence),
+            spec,
+            ..
+        } => (
+            *path,
+            *occurrence,
+            Some(spec),
+            About {
+                hint: spec.hint(),
+                ..About::default()
+            },
+        ),
+        ExpandedNode::Pressable {
+            path,
+            art: Some(occurrence),
+            button,
+            hint,
+            ..
+        } => (
+            *path,
+            *occurrence,
+            None,
+            About {
+                button: button.as_ref(),
+                hint: hint.clone(),
+            },
+        ),
+        _ => return None,
+    };
+    let frame = ctx.art_at(ctx.ui.resolve(path), occurrence)?;
+    let output = host.illustrated(
+        path,
+        frame,
+        spec,
+        effective_size(node, ctx.skin, &ctx),
+        transform,
+    )?;
+    Some(host.described(output, about))
+}
+
 fn mounted<H>(
     node: &ExpandedNode,
     address: &Address<'_>,
@@ -428,6 +485,9 @@ where
     H: Host,
 {
     let snapshot: &dyn Snapshot = &ctx;
+    if let Some(output) = mount_illustrated(node, branch.transform, ctx, host) {
+        return output;
+    }
     match node {
         ExpandedNode::Optional { child, .. }
         | ExpandedNode::Placed { child, .. }
@@ -491,26 +551,7 @@ where
                 &mut |host| expand_overlay(host, content, &content_address, (branch, ctx)),
             )
         }
-        ExpandedNode::Pressable {
-            path,
-            secondary,
-            double,
-            child,
-            ..
-        } => {
-            let child = expanded(child, &address.child(0), branch, ctx, host);
-            let presses = Presses {
-                secondary: secondary.is_some(),
-                double: double.is_some(),
-            };
-            host.pressable(
-                *path,
-                presses,
-                branch.input_owner,
-                child,
-                effective_size(node, ctx.skin, snapshot),
-            )
-        }
+        ExpandedNode::Pressable { .. } => mount_pressable(node, address, branch, ctx, host),
         ExpandedNode::Scroll { id, child, .. } => {
             let child = expanded(child, &address.child(0), branch, ctx, host);
             host.scroll(*id, child, effective_size(node, ctx.skin, snapshot))
@@ -541,32 +582,75 @@ where
                 .collect();
             host.stage(mounted, effective_size(node, ctx.skin, snapshot))
         }
-        ExpandedNode::Object {
-            pose,
-            to,
-            phase,
-            motion,
-            child,
-        } => {
-            let track = Track {
-                from: *pose,
-                to: to.as_ref(),
-                phase: phase.as_ref(),
-                motion: motion.as_ref(),
-            };
-            mount_object(track, child, address, branch, ctx, host)
-        }
+        ExpandedNode::Object { .. } => mount_object(node, address, branch, ctx, host),
         ExpandedNode::Control {
             path, spec, read, ..
-        } => host.control(
-            *path,
-            spec,
-            read.as_ref(),
-            branch.input_owner,
-            effective_size(node, ctx.skin, snapshot),
-            branch.transform,
-        ),
+        } => {
+            let output = host.control(
+                *path,
+                spec,
+                read.as_ref(),
+                if spec.owns_gesture() {
+                    InputOwner::Leaf
+                } else {
+                    branch.input_owner
+                },
+                effective_size(node, ctx.skin, snapshot),
+                branch.transform,
+            );
+            host.described(
+                output,
+                About {
+                    hint: spec.hint(),
+                    ..About::default()
+                },
+            )
+        }
     }
+}
+
+fn mount_pressable<H>(
+    node: &ExpandedNode,
+    address: &Address<'_>,
+    branch: Branch,
+    ctx: Ctx<'_, '_>,
+    host: &mut H,
+) -> H::Output
+where
+    H: Host,
+{
+    let ExpandedNode::Pressable {
+        path,
+        secondary,
+        double,
+        button,
+        hint,
+        child,
+        ..
+    } = node
+    else {
+        unreachable!("mount_pressable is called only for a pressable");
+    };
+    let child = expanded(child, &address.child(0), branch, ctx, host);
+    let presses = Presses {
+        secondary: secondary.is_some(),
+        double: double.is_some(),
+        keys: button.is_some(),
+    };
+    let output = host.pressable(
+        *path,
+        presses,
+        branch.input_owner,
+        child,
+        effective_size(node, ctx.skin, &ctx),
+    );
+    host.described(
+        output,
+        About {
+            button: button.as_ref(),
+            hint: hint.clone(),
+        },
+    )
 }
 
 fn mount_popover<H>(
@@ -688,32 +772,48 @@ fn scalar(ctx: Ctx<'_, '_>, binding: &Binding) -> Option<f32> {
     }
 }
 
-/// Composes an object's pose onto whatever its subtree draws.
-///
-/// The object mounts no node of its own. Its child passes straight to
-/// the host with a paint-only offset.
-fn mount_object<H>(
-    track: Track<'_>,
-    child: &ExpandedNode,
+/// The child and this object's hit region share the same composed pose.
+fn mount_object<H: Host>(
+    node: &ExpandedNode,
     address: &Address<'_>,
-    branch: Branch,
+    mut branch: Branch,
     ctx: Ctx<'_, '_>,
     host: &mut H,
-) -> H::Output
-where
-    H: Host,
-{
-    let here = track.resolve(ctx);
-    expanded(
+) -> H::Output {
+    let ExpandedNode::Object {
+        path,
+        hit_region,
+        decorative,
+        pose,
+        to,
+        phase,
+        motion,
         child,
-        &address.child(0),
-        Branch {
-            transform: here.matrix().then(branch.transform),
-            ..branch
-        },
-        ctx,
-        host,
-    )
+    } = node
+    else {
+        unreachable!("only objects have a track")
+    };
+    let track = Track {
+        from: *pose,
+        to: to.as_ref(),
+        phase: phase.as_ref(),
+        motion: motion.as_ref(),
+    };
+    branch.transform = track.resolve(ctx).matrix().then(branch.transform);
+    branch.decorative |= *decorative;
+    let output = expanded(child, &address.child(0), branch, ctx, host);
+    let output = host.hit_region(
+        output,
+        *path,
+        branch.transform,
+        hit_region.as_deref(),
+        *decorative,
+    );
+    if branch.decorative || branch.transform.is_invertible() {
+        output
+    } else {
+        host.invalid_geometry(output, GeometryError { field: "transform" })
+    }
 }
 
 /// Where every placement of one stage stands this frame.

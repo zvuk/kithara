@@ -5,7 +5,7 @@ use kithara_assets::AssetStore;
 use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_download::{Downloader, DownloaderEvent};
-use kithara_events::{Envelope, EventReceiver, RecvError, ScopeLabel, TrackId};
+use kithara_events::{Envelope, EventBus, EventReceiver, RecvError, ScopeLabel, TrackId};
 use kithara_platform::{
     CancelToken,
     sync::Arc,
@@ -151,12 +151,14 @@ where
             }
             TrackSource::Config(boxed) => *boxed,
         };
-        if config.bus().is_none() {
-            config.set_bus(self.prep.bus.scoped_labeled(ScopeLabel {
+        let bus = config
+            .bus()
+            .unwrap_or(&self.prep.bus)
+            .scoped_labeled(ScopeLabel {
                 track: Some(id),
                 ..ScopeLabel::default()
-            }));
-        }
+            });
+        config.set_bus(bus);
         Ok(config)
     }
 
@@ -171,8 +173,7 @@ where
         Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
     }
 
-    /// Build [`ResourceConfig`]. `TrackSource::Config` keeps its fields; a
-    /// missing bus is filled with the track label.
+    /// Scope each load under the supplied bus or the queue bus.
     pub(crate) fn prepare_source(
         &self,
         id: TrackId,
@@ -221,14 +222,17 @@ where
         source: TrackSource<S>,
         observer: Box<dyn AudioObserver>,
         output: &OutputSnapshot,
-    ) -> Result<(ResourceLoad, TrackLoad), QueueError> {
+    ) -> Result<(ResourceLoad, TrackLoad, u64), QueueError> {
         let (config, item) = self.prepare_source(id, source, output, observer)?;
         let load = TrackLoad::new(&config)?;
+        let bus = config.bus().ok_or_else(|| {
+            QueueError::Resource("resource config missing per-track bus".to_owned())
+        })?;
         let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
         self.read_cover(runtime, id, &config, &load);
-        self.watch_for_slow_transfer(runtime, id, &config, &load);
+        self.watch_for_slow_transfer(runtime, id, bus, &load);
         self.watch_for_protocol(runtime, id, item.protocol(), &load);
-        Ok((item, load))
+        Ok((item, load, bus.id()))
     }
 
     fn watch_for_protocol(
@@ -254,12 +258,9 @@ where
         &self,
         runtime: &RuntimeHandle,
         id: TrackId,
-        config: &ResourceConfig<S>,
+        bus: &EventBus,
         load: &TrackLoad,
     ) {
-        let Some(bus) = config.bus() else {
-            return;
-        };
         drop(spawn_on(
             runtime,
             slow_transfer(
@@ -401,7 +402,6 @@ mod tests {
     use kithara_audio::AudioObserverSlot;
     use kithara_command::{ChannelConfig, Mailbox, channel, mailbox};
     use kithara_download::RequestId;
-    use kithara_events::EventBus;
     use kithara_net::{Headers, NetError};
     use kithara_platform::time::{Duration, WallInstant, sleep, timeout};
     use kithara_play::{ArtifactRequest, PlayWorker, PlayWorkerConfig, mock};
@@ -449,6 +449,8 @@ mod tests {
     #[kithara::test(tokio)]
     async fn build_config_preserves_caller_supplied_config(#[by_ref] worker_owner: &WorkerOwner) {
         let (loader, _mailbox) = fixture(&worker_owner.0);
+        let bus = EventBus::default();
+        let mut events = bus.subscribe::<QueueEvent>();
         let supplied_store = AssetStore::builder(pools())
             .backend(StorageBackend::Memory)
             .build();
@@ -456,12 +458,17 @@ mod tests {
             ResourceSrc::parse("https://example.com/a.mp3").expect("valid url"),
         )
         .store(supplied_store.clone())
+        .events(bus)
         .discriminator("caller-source")
         .build();
+        let source = TrackSource::Config(Box::new(given));
+        let previous = loader
+            .source_config(TrackId(1), source.clone())
+            .expect("valid caller config");
         let (returned, _load) = loader
             .prepare_source(
                 TrackId(1),
-                TrackSource::Config(Box::new(given)),
+                source,
                 &mock::output(None).get(),
                 Box::new(AudioObserverSlot::default().relay()),
             )
@@ -469,6 +476,12 @@ mod tests {
         assert_eq!(returned.discriminator(), Some("caller-source"));
         assert!(returned.store().is_same(&supplied_store));
         assert!(!returned.store().is_same(&loader.store));
+        let current = returned.bus().expect("prepared bus");
+        current.publish(QueueEvent::QueueEnded);
+        let meta = events.try_recv().expect("caller receives load events").meta;
+        assert_eq!(meta.track, Some(TrackId(1)));
+        assert_eq!(meta.origin, current.id());
+        assert_ne!(meta.origin, previous.bus().expect("previous bus").id());
     }
 
     #[kithara::test(tokio)]
@@ -551,7 +564,7 @@ mod tests {
             source.clone(),
             kithara_play::Position::ZERO,
         ));
-        let (item, load) = loader
+        let (item, load, _) = loader
             .start(
                 id,
                 source,
@@ -746,13 +759,13 @@ mod tests {
         let mut events = bus.subscribe::<QueueEvent>();
         let output = mock::output(None).get();
         let observer = || Box::new(AudioObserverSlot::default().relay()) as Box<dyn AudioObserver>;
-        let (first, load) = loader
+        let (first, load, _) = loader
             .start(id, superseded, observer(), &output)
             .expect("fresh load");
         tracks.begin_load(id, load);
         tracks.set_status(id, TrackStatus::Cancelled);
         assert!(matches!(open(first).await, Err(LoadRefusal::Cancelled)));
-        let (second, load) = loader
+        let (second, load, _) = loader
             .start(id, current, observer(), &output)
             .expect("replacement load");
         tracks.begin_load(id, load);

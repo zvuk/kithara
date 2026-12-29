@@ -120,9 +120,12 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
         let raw: Vec<_> = (0..frames * 2).map(|i| values[i % 2]).collect();
         let admitted = Interleaved::<T>::try_from_raw(&raw, spec, count).expect("admitted fixture");
         assert_eq!(admitted.samples().as_raw(), raw);
-        group.throughput(Throughput::Bytes(
-            u64::try_from(raw.len() * size_of::<Sample<T>>()).expect("carrier bytes"),
-        ));
+        let carrier_bytes = |samples: usize| {
+            Throughput::Bytes(
+                u64::try_from(samples * size_of::<Sample<T>>()).expect("carrier bytes"),
+            )
+        };
+        group.throughput(carrier_bytes(raw.len()));
         group.bench_function(BenchmarkId::new("first_admission", frames), |b| {
             b.iter(|| {
                 black_box(
@@ -130,6 +133,12 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
                 )
             });
         });
+        let retained = &raw[2..];
+        assert_eq!(
+            admitted.range(1..frames).expect("range").samples().as_raw(),
+            retained
+        );
+        group.throughput(carrier_bytes(retained.len()));
         group.bench_function(BenchmarkId::new("admitted_range", frames), |b| {
             b.iter(|| black_box(black_box(admitted).range(1..frames).expect("range")));
         });
@@ -172,19 +181,35 @@ fn storage_path<T: kithara_sample::RawLayoutRepr>(
                 BatchSize::PerIteration,
             );
         });
+        let equilibrium = T::to_raw(T::EQUILIBRIUM);
+        let mut recycled = raw.clone();
+        let capacity = recycled.capacity();
+        group.throughput(carrier_bytes(raw.len()));
+        group.bench_function(BenchmarkId::new("raw_recycled_capacity", frames), |b| {
+            b.iter(|| {
+                recycled.clear();
+                recycled.resize(raw.len(), equilibrium);
+                black_box(recycled.as_slice());
+            });
+            assert!(recycled.iter().all(|&sample| sample == equilibrium));
+        });
+        assert_eq!(recycled.capacity(), capacity);
         let mut planar = Planar::<T>::new(&pools, spec, count).expect("planes");
         let charged = pools.stats().allocated_bytes;
         group.bench_function(BenchmarkId::new("recycled_capacity", frames), |b| {
             b.iter(|| {
                 planar.clear();
                 planar.extend_frames(count).expect("recycled frames");
-                black_box(planar.channel(1).expect("right channel"));
+                black_box(planar.as_samples());
             });
         });
         assert_eq!(pools.stats().allocated_bytes, charged);
-        assert_eq!(
-            planar.channel(0).expect("silence")[0].get(),
-            T::to_raw(T::EQUILIBRIUM)
+        assert!(
+            planar
+                .view()
+                .channels()
+                .flatten()
+                .all(|sample| sample.get() == equilibrium)
         );
     }
     group.finish();

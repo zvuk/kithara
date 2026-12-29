@@ -49,10 +49,14 @@ macro_rules! match_inert {
 pub(super) use match_inert;
 
 pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
+    if let ControlNode::Segmented { segments, .. } = control
+        && !segments.is_empty()
+    {
+        return Some(ValueKind::Text);
+    }
     match_inert!(
         control => None,
-        ControlNode::Pressable { .. }
-        | ControlNode::PresetSelector { .. }
+        ControlNode::PresetSelector { .. }
         | ControlNode::SettingsButton { .. }
         | ControlNode::Slot { select: None, .. } => None,
         ControlNode::DeckSummary { .. }
@@ -67,7 +71,8 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
             select: Some(_), ..
         } => Some(ValueKind::Text),
         ControlNode::Optional { .. } => Some(consts::BLOCK_HIDDEN),
-        ControlNode::Popover { .. }
+        ControlNode::Pressable { .. }
+        | ControlNode::Popover { .. }
         | ControlNode::Modal { .. }
         | ControlNode::Button { .. }
         | ControlNode::NavItem { .. }

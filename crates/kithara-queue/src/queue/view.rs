@@ -9,7 +9,7 @@ use kithara_play::{
     TrackStatus as PlayingStatus, WarpControls,
 };
 
-use super::{PlaybackView, Queue, QueueControl, types::SeekPosition};
+use super::{PlaybackView, Queue, QueueControl, slots::Role, types::SeekPosition};
 use crate::{
     ActionAtItemEnd, NavigationState, PlaybackOrder, QueueSettings, RepeatMode, TrackEntry,
     TrackSource, TrackStatus,
@@ -42,6 +42,8 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub current: Option<TrackId>,
+    signal_origin: Option<u64>,
+    crossfade_active: bool,
     /// Sum of known track durations, maintained by the track store.
     pub total_duration: Duration,
     pub max_duration: Option<Duration>,
@@ -99,6 +101,8 @@ where
     ) -> Self {
         Self(Arc::new(ArcSwap::from_pointee(QueueSnapshot {
             current: None,
+            signal_origin: None,
+            crossfade_active: false,
             total_duration: tracks.total_duration(),
             max_duration: tracks.max_duration(),
             upcoming: None,
@@ -158,10 +162,8 @@ where
     pub(super) fn queue_snapshot(&mut self) -> QueueSnapshot<S> {
         let upcoming = self.upcoming();
 
-        let shown = self
-            .shown_index()
-            .and_then(|index| self.active.get(index))
-            .map(|active| &active.track);
+        let receiver = self.shown_index().and_then(|index| self.active.get(index));
+        let shown = receiver.map(|active| &active.track);
         let follows_host = shown.map(Track::follows_host);
         let projected_rate = shown.map_or(self.config.track, Track::projected).speed();
         let mut track = shown.map(|track| track.snapshot().as_ref().clone());
@@ -189,6 +191,18 @@ where
         };
         QueueSnapshot {
             current: self.current,
+            signal_origin: receiver
+                .filter(|active| active.role == Role::Current && self.current == Some(active.item))
+                .map(|active| active.signal_origin),
+            crossfade_active: self.active.iter().any(|active| {
+                active.role == Role::Outgoing
+                    && self
+                        .deck
+                        .mixer
+                        .slots
+                        .get(usize::from(active.slot.get()))
+                        .is_some_and(|slot| slot.fade_end.is_some())
+            }),
             total_duration: self.tracks.total_duration(),
             max_duration: self.tracks.max_duration(),
             upcoming,
@@ -312,6 +326,19 @@ where
         let snapshot = self.view.read();
         let id = snapshot.current?;
         snapshot.rows.iter().position(|row| row.entry.id == id)
+    }
+
+    /// True while the mixer fades out an outgoing track.
+    #[must_use]
+    pub fn is_crossfading(&self) -> bool {
+        self.view.read().crossfade_active
+    }
+
+    /// The current receiver's track and `EventMeta::origin` after handover.
+    #[must_use]
+    pub fn current_signal_origin(&self) -> Option<(TrackId, u64)> {
+        let snapshot = self.view.read();
+        snapshot.current.zip(snapshot.signal_origin)
     }
 
     #[must_use]

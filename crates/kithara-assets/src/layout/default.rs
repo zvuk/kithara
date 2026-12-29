@@ -219,8 +219,7 @@ mod tests {
         assert_ne!(DefaultLayout.path(&source), DefaultLayout.path(&named));
     }
 
-    #[kithara::test]
-    #[cfg(unix)]
+    #[kithara::test(cfg(unix))]
     fn default_local_root_is_stable_for_unix_paths() {
         let source = AssetSource::Local {
             path: "/tmp/track.mp3".into(),
@@ -232,8 +231,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
-    #[cfg(windows)]
+    #[kithara::test(cfg(windows))]
     fn default_local_root_is_stable_for_windows_paths() {
         let source = AssetSource::Local {
             path: r"C:\Music\track.mp3".into(),

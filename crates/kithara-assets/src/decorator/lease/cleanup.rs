@@ -7,14 +7,17 @@ use crate::resource::AssetResourceState;
 /// has no `Drop` impl, allowing its terminal operations to move the inner
 /// handle. A committed resource, or one another handle still views, stays: the
 /// next get resumes it through that shared resource and its tmp claim.
-pub(super) struct WriterCleanup {
+pub(super) struct WriterCleanup<L> {
+    /// Release the pin after cleanup and before the binding drops the backend.
+    pub(super) lease: L,
     pub(super) binding: LeaseBinding,
     armed: bool,
 }
 
-impl WriterCleanup {
-    pub(super) fn new(binding: LeaseBinding) -> Self {
+impl<L> WriterCleanup<L> {
+    pub(super) fn new(lease: L, binding: LeaseBinding) -> Self {
         Self {
+            lease,
             binding,
             armed: true,
         }
@@ -25,7 +28,7 @@ impl WriterCleanup {
     }
 }
 
-impl Drop for WriterCleanup {
+impl<L> Drop for WriterCleanup<L> {
     fn drop(&mut self) {
         if !self.armed {
             return;

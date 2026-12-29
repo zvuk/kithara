@@ -1,11 +1,12 @@
 use firewheel::node::ProcStore;
 use kithara_command::Seq;
+use kithara_effects::FxChoices;
 
-use crate::bridge::{FxRackSnapshot, FxSlotAddress, FxSlotChange};
+use crate::bridge::{FxCellChange, FxRackSnapshot, FxSlotAddress};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BlockFxChange {
-    pub(crate) change: FxSlotChange,
+    pub(crate) change: FxCellChange,
     pub(crate) seq: Seq,
     pub(crate) revision: u64,
     pub(crate) offset: usize,
@@ -14,8 +15,9 @@ pub(crate) struct BlockFxChange {
 #[derive(Clone, Copy, Debug)]
 struct ParamCell(Option<Seq>, f64, u64);
 
+/// Revision, cell count, first cell and whether a selector leads the cells.
 #[derive(Clone, Copy, Debug)]
-struct SlotMeta(u64, usize, usize);
+struct SlotMeta(u64, usize, usize, bool);
 
 /// Preallocated processor-store state carrying effective manual parameter values
 /// for every session FX slot, rack and master, plus timed changes of the current block.
@@ -48,8 +50,9 @@ impl FxSlotStore {
         let mut cells: Vec<ParamCell> = Vec::new();
         let cell = |p: &crate::bridge::FxSlotParamSnapshot| ParamCell(p.authority(), p.value(), 1);
         for (_, s) in initial.slots() {
-            slots.push(SlotMeta(1, s.params().len(), cells.len()));
-            cells.extend(s.params().iter().map(cell));
+            let assignable = s.choices.is_some();
+            slots.push(SlotMeta(1, s.cells().len(), cells.len(), assignable));
+            cells.extend(s.cells().iter().map(cell));
         }
         let cap = root_capacity.saturating_mul(cells.len());
         let current = cells.into_boxed_slice();
@@ -93,7 +96,7 @@ impl FxSlotStore {
             meta.0 = rev;
         }
         for (address, slot) in settled.slots() {
-            for (p_idx, p) in slot.params().iter().enumerate() {
+            for (p_idx, p) in slot.cells().iter().enumerate() {
                 if let Some(flat) = self.flat_index(address, p_idx) {
                     let cell = ParamCell(p.authority(), p.value(), rev);
                     (self.current[flat], self.before[flat]) = (cell, cell);
@@ -103,7 +106,7 @@ impl FxSlotStore {
     }
 
     fn flat_index(&self, slot: FxSlotAddress, index: usize) -> Option<usize> {
-        let SlotMeta(_, len, start) = *self.meta(slot)?;
+        let SlotMeta(_, len, start, _) = *self.meta(slot)?;
         (index < len).then(|| start.checked_add(index))?
     }
 
@@ -148,11 +151,15 @@ impl FxSlotStore {
     }
 
     /// Records one applied change at `offset` in the current block without allocating.
-    pub fn record_change(&mut self, offset: usize, seq: Seq, change: FxSlotChange) {
+    pub fn record_change(&mut self, offset: usize, seq: Seq, mut change: FxCellChange) {
         let (s, idx) = (change.slot, change.change.index);
         let Some(flat) = self.flat_index(s, idx) else {
             return;
         };
+        if let Some(&SlotMeta(_, _, start, true)) = self.meta(s) {
+            let ParamCell(_, selector, _) = self.current[start + FxChoices::SELECTOR];
+            change.change.value = FxChoices::admit(selector, change.change);
+        }
         if !self.has_block_changes {
             if self.block_changes.capacity() == 0 {
                 return;

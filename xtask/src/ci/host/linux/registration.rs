@@ -98,12 +98,6 @@ pub(super) fn configure(host: &LinuxHost, runner: &LinuxRunner, env_file: &Path)
     Ok(())
 }
 
-/// Everything a runner's container starts with that is not the same for every
-/// runner: its registration, its trust scope, and its scope's store.
-///
-/// The store host file is read and completed on every start. Older files can
-/// miss keys added later, whose defaults live in this binary. Compose starts
-/// from the same file, so it gets the same store and scope.
 fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String> {
     let mut contents = format!(
         "ACTIONS_RUNNER_JITCONFIG={jit_config}\nKITHARA_CACHE_TRUST={}\n",
@@ -121,11 +115,7 @@ fn runtime_environment(runner: &LinuxRunner, jit_config: &str) -> Result<String>
     Ok(contents)
 }
 
-/// Write kache's host file for `runner`'s cache scope on every start. This
-/// passes updated bucket or budget settings to the next job.
-///
-/// Every runner of a scope writes the same file, and they start together, so
-/// it is replaced whole: a container never reads half of one.
+/// Atomically replaces the scope's kache host file on each runner start.
 pub(super) fn write_kache(host: &LinuxHost, runner: &LinuxRunner) -> Result<()> {
     let store = client_environment(&runner.sccache_s3_env_file).with_context(|| {
         format!(
@@ -163,12 +153,7 @@ fn staged_host_file(directory: &Path, contents: &str) -> Result<tempfile::NamedT
     Ok(staged)
 }
 
-/// Mint the token a machine registers itself with, once.
-///
-/// Containers get single-job config because each job builds a new container.
-/// A persistent guest registers once like a physical machine and keeps that
-/// registration across restarts. This token expires within one hour whether
-/// used or not.
+/// Mints a one-hour registration token for a persistent Windows guest.
 pub(super) fn enrolment_token(host: &LinuxHost, guest: &WindowsGuest) -> Result<String> {
     let credential = host.credential(&guest.repository)?;
     let token = read_token(&credential.token_file)?;
@@ -189,22 +174,14 @@ pub(super) fn enrolment_token(host: &LinuxHost, guest: &WindowsGuest) -> Result<
     Ok(minted.token)
 }
 
-/// Whether a runner of this name is registered and waiting for work. This is
-/// the only answer that distinguishes a guest that enrolled from one that
-/// booted and did nothing.
 pub(super) fn is_online(host: &LinuxHost, guest: &WindowsGuest) -> Result<bool> {
     Ok(registered(host, guest)?.is_some_and(|runner| runner.status == "online"))
 }
 
-/// Whether the guest is running a job right now. One that is not registered,
-/// or not connected, runs nothing.
 pub(super) fn is_busy(host: &LinuxHost, guest: &WindowsGuest) -> Result<bool> {
     Ok(registered(host, guest)?.is_some_and(|runner| runner.busy))
 }
 
-/// What GitHub holds under the guest's name, if anything. Asked by name: the
-/// listing comes a page at a time, and the fleet's ephemeral runners alone can
-/// fill the first one.
 fn registered(host: &LinuxHost, guest: &WindowsGuest) -> Result<Option<Registration>> {
     let credential = host.credential(&guest.repository)?;
     let token = read_token(&credential.token_file)?;
@@ -226,9 +203,7 @@ fn registered(host: &LinuxHost, guest: &WindowsGuest) -> Result<Option<Registrat
         .find(|runner| runner.name == guest.name))
 }
 
-/// Drop registrations left behind by runners that never got a job. An ephemeral
-/// runner removes itself once it has served one, but a runner that is restarted
-/// or killed first leaves its name registered forever.
+/// Removes offline ephemeral registrations left behind by restarted runners.
 fn prune_offline(client: &Client, endpoint: &str, runner: &str) -> Result<()> {
     for stale in registrations(client, endpoint)?
         .iter()
@@ -256,9 +231,7 @@ fn is_prunable(registration: &Registration, runner: &str) -> bool {
         && is_registration_of(&registration.name, runner)
 }
 
-/// Restart running runner services that GitHub no longer registers. Unregistered
-/// listeners never get jobs; a restart mints a fresh registration. One
-/// repository's failure leaves the others reconciled.
+/// Restarts active runner services no longer registered on GitHub.
 pub(super) fn restart_unregistered(process: &Process, host: &LinuxHost) -> Result<()> {
     restart_unregistered_from(process, host, |repository| {
         let credential = host.credential(repository)?;
@@ -302,8 +275,7 @@ fn restart_unregistered_from(
     Ok(())
 }
 
-/// Reads runs before listing and again before restart. Any run that ended or
-/// changed meanwhile can hold a job, so it is left alone.
+/// Skips any service whose invocation changed between listing and restart.
 fn restart_repository(
     process: &Process,
     runners: &[&LinuxRunner],
@@ -360,8 +332,6 @@ fn restart_repository(
     failures
 }
 
-/// A run systemd can name. Without its name a later look could not tell this
-/// run from the one that replaces it.
 fn is_running(state: &ServiceState) -> bool {
     state.active == "active" && !state.invocation.is_empty()
 }
@@ -370,8 +340,6 @@ fn is_same_run(invocation: &str, now: &ServiceState) -> bool {
     is_running(now) && now.invocation == invocation
 }
 
-/// Whether a registration was minted for the runner of this name: the name
-/// followed by the id of the process that minted it.
 fn is_registration_of(registration: &str, runner: &str) -> bool {
     registration
         .strip_prefix(runner)
@@ -386,9 +354,7 @@ fn endpoint(credential: &RepositoryCredential) -> String {
     )
 }
 
-/// Every registration the repository holds, across all of GitHub's pages. A
-/// listing whose pages disagree with the count GitHub declared is refused:
-/// a registration missing from it would read as one that was removed.
+/// Fails if pagination count disagrees with GitHub's declared total.
 fn registrations(client: &Client, endpoint: &str) -> Result<Vec<Registration>> {
     paginated(
         |page| {
@@ -437,8 +403,6 @@ fn read_token(path: &Path) -> Result<String> {
     Ok(token)
 }
 
-/// Credentials reach disk unreadable to anyone but their owner, and never pass
-/// through a command line where every process on the machine could read them.
 pub(super) fn write_secret(path: &Path, contents: &str) -> Result<()> {
     let parent = path
         .parent()
@@ -473,7 +437,6 @@ mod tests {
         consts,
     };
 
-    /// The shape every Linux host file had: written before the prefix existed.
     fn host_store(directory: &Path) -> std::path::PathBuf {
         let path = directory.join("cache.env");
         std::fs::write(
@@ -488,8 +451,6 @@ mod tests {
         path
     }
 
-    /// A container merges its host file with defaults from this binary, so
-    /// older files missing new keys still get them.
     #[test]
     fn a_runner_starts_with_its_completed_store() {
         let directory = tempfile::tempdir().expect("temporary directory");

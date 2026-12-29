@@ -25,9 +25,6 @@ use crate::{
     test_server::TestServer,
 };
 
-/// The two Apple lanes a parameter cannot describe. Each keeps resources open
-/// during a run (cache, server, or simulator). One reports the test outcome
-/// instead of the build outcome.
 fn preflight(process: &Process, tools: &ToolsConfig) -> Result<()> {
     process.require_os(&["macos"], "Apple")?;
     let xcodebuild = tools.program("xcodebuild");
@@ -63,7 +60,6 @@ pub(crate) fn swift_test(
 ) -> Result<()> {
     preflight(process, tools)?;
     require_local_framework(process.root())?;
-    // SwiftPM writes xUnit on request, so this lane needs no conversion.
     let report = process.root().join("target/xcresult/swift-test.junit.xml");
     if let Some(parent) = report.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -80,8 +76,7 @@ pub(crate) fn swift_test(
         .args(["--skip", "PlayerConstructionTests"]);
     process.run_command(&mut command, "Swift package tests")?;
 
-    // The native scope pool is process-global. A separate runner keeps the
-    // lifecycle regression independent of every other player-owning suite.
+    // Separate runner isolates the process-global native scope pool.
     let lifecycle_report = process
         .root()
         .join("target/xcresult/swift-lifecycle.junit.xml");
@@ -231,7 +226,6 @@ fn ios_swift_tests(
         .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
         .env("KITHARA_TEST_SERVER_URL", server_url)
-        // The framework comes from the producer; this job only runs its suite.
         .args(["platform", "apple", "test", "--skip-build"]);
     if from_archive {
         command.env("KITHARA_IOS_XCODE_ACTION", "test-without-building");
@@ -426,9 +420,7 @@ fn ios_sim_runner(xcrun: &str, uuid: &str, core_simctl: &Path, is_recording: boo
     }
 }
 
-/// Shared Simulator SDK lookup, bindgen/env setup, and `JUnit` verdict for
-/// iOS Rust tests. Removes `SDKROOT` because Cargo builds host dependencies
-/// beside the simulator target.
+/// Clears `SDKROOT` because Cargo builds host deps beside the simulator target.
 fn run_ios_rust_command(
     simulator: &Simulator<'_>,
     command: &mut Command,
@@ -736,9 +728,7 @@ fn install_formatter(
     )
 }
 
-/// A simulator the lane created for one run. Devices accumulate retired app
-/// containers and symbol caches, so each lives for one run. It is deleted at
-/// exit and replaced if a killed run left it behind.
+/// Single-run simulator; deleted on drop and replaced if left behind.
 struct Simulator<'a> {
     process: &'a Process,
     xcrun: &'a str,
@@ -768,7 +758,6 @@ impl<'a> Simulator<'a> {
         })
     }
 
-    /// The `xcodebuild` destination naming this device and no other.
     fn destination(&self) -> String {
         format!("platform=iOS Simulator,id={}", self.uuid)
     }
@@ -791,8 +780,6 @@ impl<'a> Simulator<'a> {
         Ok(())
     }
 
-    /// [`Drop`] does the same, logging rather than returning, for a run that
-    /// leaves early.
     fn delete(mut self) -> Result<()> {
         self.take_down()
     }
@@ -809,8 +796,7 @@ impl<'a> Simulator<'a> {
     }
 }
 
-/// A registration owns one live job per slot. Reusing its name also reaps the
-/// simulator a killed predecessor left, without touching another slot's device.
+/// Per-slot name so cleanup reaps a killed predecessor without hitting other slots.
 fn simulator_name(process: &Process, base: &str) -> Result<String> {
     match (
         process.job_var("CI_RUNNER_ID"),
@@ -845,8 +831,6 @@ impl Drop for Simulator<'_> {
     }
 }
 
-/// `simctl` refuses to delete a device that does not exist, which is the state
-/// the delete is there to reach.
 fn device_absent(output: &Output) -> bool {
     output.status.code() == Some(consts::SIMCTL_INVALID_DEVICE_EXIT)
         && String::from_utf8_lossy(&output.stderr).contains(consts::SIMCTL_INVALID_DEVICE)
@@ -865,7 +849,7 @@ mod tests {
     use kithara_devtools::common::tools::ToolsConfig;
     use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
 
-    use self::consts::{SERVER_READY_TIMEOUT, UUID};
+    use self::consts::{SERVER_READY_TIMEOUT, SWIFT_FAIL, UUID};
     use super::{Simulator, ios_sim_runner, ios_test, run_on_simulator};
     use crate::{
         child::Cancel,
@@ -882,6 +866,9 @@ mod tests {
         use std::time::Duration;
 
         pub(super) const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(10);
+        pub(super) const SWIFT_FAIL: &str = include_str!(
+            "../../../../crates/kithara-devtools-context/tests/fixtures/xcresult-tests.json"
+        );
         pub(super) const UUID: &str = "5F1C0B6E-0000-4000-8000-000000000001";
     }
 
@@ -1058,15 +1045,14 @@ deployment-target = "17.3"
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
         let config = fixture();
-        let process = Process::recording(
+        let mut process = Process::recording(
             directory.path(),
-            Recording::default()
-                .with_env("KITHARA_CI_PHASE", "produce")
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                ),
+            Recording::default().with_reply(
+                &["xcodebuild", "-version"],
+                "Xcode 99.1\nBuild version 99A1",
+            ),
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "produce".into())]);
 
         ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
 
@@ -1100,16 +1086,16 @@ deployment-target = "17.3"
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join("Cargo.toml"), APPLE_MANIFEST).unwrap();
         let config = fixture();
-        let process = Process::recording(
+        let mut process = Process::recording(
             directory.path(),
             Recording::default()
-                .with_env("KITHARA_CI_PHASE", "consume")
                 .with_reply(
                     &["xcodebuild", "-version"],
                     "Xcode 99.1\nBuild version 99A1",
                 )
                 .with_reply(&["xcrun", "simctl", "create"], UUID),
         );
+        process.envs([("KITHARA_CI_PHASE".into(), "consume".into())]);
 
         ios_test(&process, &config, &ToolsConfig::default(), "project-lane").unwrap();
 
@@ -1606,19 +1592,21 @@ deployment-target = "17.3"
         ];
 
         for phase in [None, Some("consume")] {
-            let mut recording_with = Recording::default()
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                )
-                .with_reply(&["xcrun", "simctl", "create"], UUID);
-            if let Some(phase) = phase {
-                recording_with = recording_with.with_env("KITHARA_CI_PHASE", phase);
-            }
-            for (name, value) in timeout_values {
-                recording_with = recording_with.with_env(name, value);
-            }
-            let process_with = Process::recording(directory.path(), recording_with);
+            let recording = || {
+                let replies = Recording::default()
+                    .with_reply(
+                        &["xcodebuild", "-version"],
+                        "Xcode 99.1\nBuild version 99A1",
+                    )
+                    .with_reply(&["xcrun", "simctl", "create"], UUID);
+                let mut process = Process::recording(directory.path(), replies);
+                if let Some(phase) = phase {
+                    process.envs([("KITHARA_CI_PHASE".into(), phase.into())]);
+                }
+                process
+            };
+            let mut process_with = recording();
+            process_with.envs(timeout_values.map(|(name, value)| (name.into(), value.into())));
             ios_test(
                 &process_with,
                 &config,
@@ -1642,16 +1630,7 @@ deployment-target = "17.3"
                 );
             }
 
-            let mut recording_without = Recording::default()
-                .with_reply(
-                    &["xcodebuild", "-version"],
-                    "Xcode 99.1\nBuild version 99A1",
-                )
-                .with_reply(&["xcrun", "simctl", "create"], UUID);
-            if let Some(phase) = phase {
-                recording_without = recording_without.with_env("KITHARA_CI_PHASE", phase);
-            }
-            let process_without = Process::recording(directory.path(), recording_without);
+            let process_without = recording();
             ios_test(
                 &process_without,
                 &config,
@@ -1677,7 +1656,6 @@ deployment-target = "17.3"
 
     const SWIFT_PASS: &str =
         r#"{"testNodes":[{"nodeType":"Test Case","name":"swiftPass()","result":"Passed"}]}"#;
-    const SWIFT_FAIL: &str = include_str!("../../../tests/fixtures/xcresult-tests.json");
     const RUST_FAIL: &str = r#"
 <testsuites>
   <testsuite name="kithara-ffi" tests="1" failures="1">
@@ -1950,9 +1928,6 @@ exit 1
         Ok(())
     }
 
-    /// Fake `xcrun` that creates one device and mimics `simctl` delete.
-    /// Removes the created device, rejects unknown names as invalid, and
-    /// refuses `refused-` names.
     fn xcrun(directory: &Path) -> (PathBuf, PathBuf) {
         let trace = directory.join("trace");
         let program = directory.join("xcrun");
@@ -1989,13 +1964,14 @@ exit 1
                 let expected = format!("project-lane-{runner}-{slot}");
                 assert!(names.insert(expected.clone()));
                 for _ in 0..2 {
-                    let process = Process::recording(
+                    let mut process = Process::recording(
                         directory.path(),
-                        Recording::default()
-                            .with_env("CI_RUNNER_ID", runner)
-                            .with_env("CI_CONCURRENT_ID", slot)
-                            .with_reply(&["xcrun", "simctl", "create"], UUID),
+                        Recording::default().with_reply(&["xcrun", "simctl", "create"], UUID),
                     );
+                    process.envs([
+                        ("CI_RUNNER_ID".into(), runner.into()),
+                        ("CI_CONCURRENT_ID".into(), slot.into()),
+                    ]);
                     let simulator =
                         Simulator::create(&process, "xcrun", "project-lane", "type").unwrap();
                     simulator.delete().unwrap();
@@ -2021,21 +1997,19 @@ exit 1
             (Some(""), Some("0")),
             (Some("1"), Some("bad")),
         ] {
-            let mut recording = Recording::default().with_env("GITLAB_CI", "true");
+            let mut process = Process::recording(directory.path(), Recording::default());
+            process.envs([("GITLAB_CI".into(), "true".into())]);
             if let Some(runner) = runner {
-                recording = recording.with_env("CI_RUNNER_ID", runner);
+                process.envs([("CI_RUNNER_ID".into(), runner.into())]);
             }
             if let Some(slot) = slot {
-                recording = recording.with_env("CI_CONCURRENT_ID", slot);
+                process.envs([("CI_CONCURRENT_ID".into(), slot.into())]);
             }
-            let process = Process::recording(directory.path(), recording);
             assert!(Simulator::create(&process, "xcrun", "project-lane", "type").is_err());
             assert!(process.recorded().unwrap().steps().is_empty());
         }
     }
 
-    /// `simctl` rejects deleting an absent leftover device. The run still
-    /// creates its own device and deletes that one.
     #[test]
     fn a_run_owns_a_fresh_simulator_and_deletes_it() {
         let directory = tempfile::tempdir().unwrap();
@@ -2059,7 +2033,6 @@ exit 1
         );
     }
 
-    /// A run that leaves early still gives its device back.
     #[test]
     fn a_simulator_dropped_without_a_delete_is_still_deleted() {
         let directory = tempfile::tempdir().unwrap();
@@ -2077,8 +2050,6 @@ exit 1
         );
     }
 
-    /// Only an absent device lets the run proceed. A leftover that refuses
-    /// deletion would collide under the same name.
     #[test]
     fn a_leftover_that_refuses_to_go_stops_the_run() {
         let directory = tempfile::tempdir().unwrap();

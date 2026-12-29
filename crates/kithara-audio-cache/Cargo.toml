@@ -14,6 +14,7 @@ kithara-platform = { workspace = true }
 kithara-sample = { workspace = true }
 kithara-signal = { workspace = true }
 
+delegate = { workspace = true }
 fieldwork = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -22,9 +23,10 @@ tracing = { workspace = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 [dev-dependencies]
-kithara-test-utils = { workspace = true, features = ["test"] }
+kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 
 tempfile = { workspace = true }
+wasm-bindgen-test = { workspace = true }
 
 [lints]
 workspace = true

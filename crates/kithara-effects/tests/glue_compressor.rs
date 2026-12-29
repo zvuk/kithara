@@ -1,11 +1,18 @@
 #![forbid(unsafe_code)]
 
-use std::{f64::consts::TAU, num::NonZeroU32};
+use std::{
+    f64::consts::TAU,
+    num::{NonZeroU32, NonZeroUsize},
+};
 
 use ebur128::{EbuR128, Mode};
 use kithara_effects::{
-    DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxSlot,
+    DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxSlot, LimiterConfig, LowestGain,
+    PeakLimiter, Switch,
     glue_compressor::{Amount, GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
+    saturator::{Drive, Saturator, SaturatorConfig},
+    sub_mono::{Frequency, SubMono, SubMonoConfig},
+    tone::ToneConfig,
 };
 use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive;
@@ -21,7 +28,7 @@ fn compressor(hz: u32, amount: f64) -> GlueCompressor {
     GlueCompressor::new(rate(hz), rate(96_000), config).expect("valid glue compressor config")
 }
 
-fn render(effect: &mut GlueCompressor, input: [&[f32]; 2], block: usize) -> [Vec<f32>; 2] {
+fn render(effect: &mut dyn DeckEffect, input: [&[f32]; 2], block: usize) -> [Vec<f32>; 2] {
     let mut output = [vec![0.0; input[0].len()], vec![0.0; input[0].len()]];
     let [left, right] = &mut output;
     for (((a, b), l), r) in input[0]
@@ -148,11 +155,104 @@ fn glue_compressor_integrated_loudness_matches_within_one_lu(
 ) {
     let input = reference(kind);
     let output = render(&mut compressor(48_000, amount), [&input[0], &input[1]], 257);
+    let level = level_difference(
+        input.each_ref().map(Vec::as_slice),
+        output.each_ref().map(Vec::as_slice),
+    );
+    assert!(level.abs() <= 1.0, "{kind:?}, amount {amount}: {level} dB");
     let difference = integrated_lufs(&output) - integrated_lufs(&input);
     assert!(
         difference.abs() <= 1.0,
         "{kind:?}, amount {amount}: {difference} LU"
     );
+}
+
+fn after_reset(amount: f64, lead: &[f32], body: [&[f32]; 2]) -> [Vec<f32>; 2] {
+    let mut effect = compressor(48_000, amount);
+    effect.reset();
+    let _ = render(&mut effect, [lead, lead], 257);
+    render(&mut effect, body, 257)
+}
+
+fn assert_same_gain(input: &[f32], first: &[f32], second: &[f32]) {
+    assert_eq!(first.len(), input.len());
+    assert_eq!(second.len(), input.len());
+    for (frame, sample) in input.iter().enumerate() {
+        if *sample != 0.0 {
+            let ratio = f64::from(first[frame]) / f64::from(second[frame]);
+            assert!((20.0 * ratio.log10()).abs() <= 0.05, "gain at {frame}");
+        }
+    }
+}
+
+fn level_difference(input: [&[f32]; 2], output: [&[f32]; 2]) -> f64 {
+    let energy = |planes: [&[f32]; 2]| {
+        planes
+            .into_iter()
+            .flatten()
+            .map(|&sample| f64::from(sample).powi(2))
+            .sum::<f64>()
+    };
+    10.0 * (energy(output) / energy(input)).log10()
+}
+
+fn assert_windows(input: [&[f32]; 2], output: &[Vec<f32>; 2]) {
+    const WINDOW: usize = 24_000;
+    for start in (0..input[0].len()).step_by(WINDOW) {
+        let delta = level_difference(
+            input.map(|plane| &plane[start..start + WINDOW]),
+            output.each_ref().map(|plane| &plane[start..start + WINDOW]),
+        );
+        assert!(delta.abs() <= 1.0, "window at {start}: {delta} dB");
+    }
+}
+
+#[kithara::test]
+#[case(1.0 / 3.0)]
+#[case(1.0)]
+fn glue_compressor_keeps_each_half_second_of_a_loud_start(#[case] amount: f64) {
+    let loud = reference(Corpus::Loud);
+    let input = loud.each_ref().map(Vec::as_slice);
+    let config = GlueCompressorConfig::builder()
+        .amount(Amount::checked(amount).unwrap())
+        .build();
+    let mut switched = Switch::new(config)
+        .prepare(rate(48_000), rate(96_000), &pools())
+        .unwrap();
+    switched.set(FxParamChange {
+        index: 1,
+        value: 1.0,
+    });
+    assert_windows(input, &render(switched.as_mut(), input, 257));
+    let quiet = reference(Corpus::Quiet);
+    for lead in [&[][..], &vec![0.0; 240_000], &quiet[0][..48_000]] {
+        assert_windows(input, &after_reset(amount, lead, input));
+    }
+    let silence = after_reset(amount, &vec![0.0; 96_000], input);
+    let low = after_reset(amount, &vec![1e-8; 96_000], input);
+    assert_windows(input, &silence);
+    assert_windows(input, &low);
+    assert_same_gain(
+        &input[0][..24_000],
+        &silence[0][..24_000],
+        &low[0][..24_000],
+    );
+}
+
+#[kithara::test]
+#[case(1.0 / 3.0)]
+#[case(1.0)]
+fn glue_compressor_knee_floor_lead_keeps_the_following_gain(#[case] amount: f64) {
+    let tone = sine(100.0, 48_000, 1.0);
+    let body = &tone[..24_000];
+    let take = |offset: f64| {
+        let peak = 10.0_f64.powf((-15.0 * amount + offset) / 20.0);
+        let lead = sine(100.0, 48_000, peak);
+        let wet = after_reset(amount, &lead, [body, body]);
+        assert_windows([body, body], &wet);
+        wet
+    };
+    assert_same_gain(body, &take(-0.1)[0], &take(0.1)[0]);
 }
 
 #[kithara::test]
@@ -273,33 +373,49 @@ fn glue_compressor_non_finite_detector_keeps_the_finite_channel(
     #[case] invalid: f32,
     #[case] invalid_left: bool,
 ) {
-    let mut actual = compressor(48_000, 1.0);
-    let mut expected = compressor(48_000, 1.0);
-    let finite = [1.0; 4800];
-    let invalid_plane = [invalid; 4800];
-    let silent = [0.0; 4800];
-    let output = if invalid_left {
-        render(&mut actual, [&invalid_plane, &finite], 37)
-    } else {
-        render(&mut actual, [&finite, &invalid_plane], 37)
-    };
-    let reference = render(&mut expected, [&silent, &finite], 37);
-    assert_eq!(output[usize::from(invalid_left)], reference[1]);
-    assert!(
-        reference[1][4799] < 0.75,
-        "finite channel must drive compression"
-    );
-    assert!(output[usize::from(!invalid_left)].iter().all(|x| {
-        if invalid.is_nan() {
-            x.is_nan()
-        } else {
-            *x == invalid
+    for primed in [false, true] {
+        let mut actual = compressor(48_000, 1.0);
+        let mut expected = compressor(48_000, 1.0);
+        if primed {
+            let lead = vec![0.32; 48_000];
+            for effect in [&mut actual, &mut expected] {
+                let _ = render(effect, [&lead, &lead], 257);
+            }
         }
-    }));
-    assert_eq!(
-        render(&mut actual, [&finite, &finite], 37),
-        render(&mut expected, [&finite, &finite], 37)
-    );
+        let finite = [1.0; 4800];
+        let invalid_plane = [invalid; 4800];
+        let silent = [0.0; 4800];
+        let output = if invalid_left {
+            render(&mut actual, [&invalid_plane, &finite], 37)
+        } else {
+            render(&mut actual, [&finite, &invalid_plane], 37)
+        };
+        let reference = render(&mut expected, [&silent, &finite], 37);
+        assert_eq!(output[usize::from(invalid_left)], reference[1]);
+        let minimum = output[usize::from(invalid_left)]
+            .iter()
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        assert!(minimum < 0.75, "finite channel minimum {minimum}");
+        let gain = reference[1][4799];
+        if primed {
+            assert!(gain < 0.75, "finite channel must drive compression");
+        } else {
+            let target = 10.0_f32.powf((4.856 - 5.962) / 20.0);
+            assert!((gain - target).abs() < 0.001, "gain from rest: {gain}");
+        }
+        assert!(output[usize::from(!invalid_left)].iter().all(|x| {
+            if invalid.is_nan() {
+                x.is_nan()
+            } else {
+                *x == invalid
+            }
+        }));
+        assert_eq!(
+            render(&mut actual, [&finite, &finite], 37),
+            render(&mut expected, [&finite, &finite], 37)
+        );
+    }
 }
 
 #[kithara::test]
@@ -343,4 +459,152 @@ fn glue_compressor_slot_declares_its_amount_and_the_prepared_descriptor() {
     assert_eq!(declared.len(), 1);
     assert_eq!(declared[0].initial(), 0.75);
     assert_eq!(prepared.parameters(), [declared[0].descriptor().clone()]);
+}
+
+fn assert_loudness(input: &[Vec<f32>; 2], output: &[Vec<f32>; 2], what: &str) {
+    let difference = integrated_lufs(output) - integrated_lufs(input);
+    assert!(difference.abs() <= 1.0, "{what}: {difference} LU");
+}
+
+fn sub(frequency: Frequency) -> SubMono {
+    let config = SubMonoConfig::builder().frequency(frequency).build();
+    SubMono::new(rate(48_000), rate(96_000), config).expect("valid sub mono config")
+}
+
+fn drive(value: f64) -> Saturator {
+    let config = SaturatorConfig::builder()
+        .drive(Drive::checked(value).expect("test drive must be within 0..=1"))
+        .build();
+    Saturator::new(rate(48_000), rate(96_000), config).expect("valid saturator config")
+}
+
+fn peak_limiter() -> PeakLimiter {
+    PeakLimiter::new(
+        rate(48_000),
+        rate(96_000),
+        NonZeroUsize::new(2).expect("stereo is non-zero"),
+        LimiterConfig::default(),
+        &pools(),
+    )
+    .expect("a stereo limiter fits the detector and the test region")
+}
+
+fn peak_reduction_db(planes: &mut [Vec<f32>; 2]) -> f64 {
+    let mut limiter = peak_limiter();
+    let [left, right] = planes;
+    for (l, r) in left.chunks_mut(512).zip(right.chunks_mut(512)) {
+        limiter.process_planar(&mut [l, r], []);
+    }
+    let gain = match limiter.take_lowest_gain() {
+        LowestGain::Continued(gain) | LowestGain::Restarted(gain) => gain,
+    };
+    assert!(gain > 0.0, "limiter gain {gain}");
+    -20.0 * f64::from(gain).log10()
+}
+
+fn peak(planes: &[Vec<f32>; 2]) -> f32 {
+    planes
+        .iter()
+        .flatten()
+        .map(|sample| sample.abs())
+        .fold(0.0, f32::max)
+}
+
+fn sine(hz: f64, frames: usize, amplitude: f64) -> Vec<f32> {
+    (0..frames)
+        .map(|frame| {
+            (amplitude * (TAU * hz * frame.to_f64().expect("frame") / 48_000.0).sin())
+                .to_f32()
+                .expect("bounded sine")
+        })
+        .collect()
+}
+
+fn opposite_bass(hz: f64, frames: usize, amplitude: f64) -> [Vec<f32>; 2] {
+    let left = sine(hz, frames, amplitude);
+    let right = left.iter().map(|sample| -*sample).collect();
+    [left, right]
+}
+
+#[kithara::test]
+#[case::quiet_min(Corpus::Quiet, Frequency::MIN)]
+#[case::quiet_max(Corpus::Quiet, Frequency::MAX)]
+#[case::loud_min(Corpus::Loud, Frequency::MIN)]
+#[case::loud_max(Corpus::Loud, Frequency::MAX)]
+#[case::crossfade_min(Corpus::Crossfade, Frequency::MIN)]
+#[case::crossfade_max(Corpus::Crossfade, Frequency::MAX)]
+fn sub_integrated_loudness_matches_within_one_lu(
+    #[case] kind: Corpus,
+    #[case] frequency: Frequency,
+) {
+    let input = reference(kind);
+    let output = render(&mut sub(frequency), [&input[0], &input[1]], 257);
+    assert_loudness(&input, &output, &format!("{kind:?}, Sub {frequency:?}"));
+}
+
+#[kithara::test]
+#[case::quiet_zero(Corpus::Quiet, 0.0)]
+#[case::quiet_full(Corpus::Quiet, 1.0)]
+#[case::loud_zero(Corpus::Loud, 0.0)]
+#[case::loud_full(Corpus::Loud, 1.0)]
+#[case::crossfade_zero(Corpus::Crossfade, 0.0)]
+#[case::crossfade_full(Corpus::Crossfade, 1.0)]
+fn drive_preserves_loudness_and_limits_extra_peak_reduction(
+    #[case] kind: Corpus,
+    #[case] amount: f64,
+) {
+    let mut dry = reference(kind);
+    let mut wet = render(&mut drive(amount), [&dry[0], &dry[1]], 257);
+    assert_loudness(&dry, &wet, &format!("{kind:?}, Drive {amount}"));
+    let increase = peak_reduction_db(&mut wet) - peak_reduction_db(&mut dry);
+    assert!(
+        increase <= 1.0,
+        "{kind:?}, Drive {amount}: limiter reduction increase {increase} dB"
+    );
+}
+
+#[kithara::test]
+fn tone_boost_lets_the_peak_exceed_unity() {
+    let mut tone = ToneConfig::default()
+        .prepare(rate(48_000), rate(96_000), &pools())
+        .expect("prepared tone");
+    let boost = *tone.parameters()[0].range().end();
+    for index in 0..3 {
+        tone.set(FxParamChange {
+            index,
+            value: boost,
+        });
+    }
+    let tone_in = sine(1_000.0, 96_000, 0.8);
+    let output = render(tone.as_mut(), [&tone_in, &tone_in], 257);
+    let output_peak = peak(&output);
+    assert!(
+        output_peak > 1.0,
+        "Tone peak {output_peak} stays at or below unity"
+    );
+}
+
+#[kithara::test]
+#[case::min(Frequency::MIN, 20.0)]
+#[case::max(Frequency::MAX, 100.0)]
+fn sub_cancels_opposite_polarity_bass(#[case] frequency: Frequency, #[case] tone: f64) {
+    const WARMUP: usize = 4_800;
+    let input = opposite_bass(tone, 96_000, 0.5);
+    let output = render(&mut sub(frequency), [&input[0], &input[1]], 257);
+    for plane in &output {
+        let residual = plane[WARMUP..]
+            .iter()
+            .map(|sample| sample.abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            residual > 0.0 && residual < 0.15,
+            "{tone} Hz residual {residual}"
+        );
+    }
+    let sum = output[0][WARMUP..]
+        .iter()
+        .zip(&output[1][WARMUP..])
+        .map(|(left, right)| f64::from(*left + *right).abs())
+        .fold(0.0, f64::max);
+    assert!(sum <= 1e-5, "{tone} Hz under {frequency:?} sum {sum}");
 }

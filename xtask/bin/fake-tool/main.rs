@@ -1,36 +1,17 @@
-//! Test double for the external programs `xtask` spawns.
-//!
-//! One binary, many roles named by invoked filename. Tests install it at
-//! `<tmp>/bin/sccache` or `<brew_root>/bin/colima` without altering
-//! production paths.
-//!
-//! It is a program, not an ignored test, so callers can pass arbitrary flags
-//! like `--stop-server` without libtest rejecting them.
-//!
-//! A double invoked by an absolute path with a `<path>.sh` file beside it runs
-//! that file with `/bin/sh` instead of a role.
+//! Multi-role test double for external programs `xtask` spawns.
+//! A `<path>.sh` beside an absolute invocation runs with `/bin/sh` instead.
 
 use std::{env, fs::OpenOptions, io::Write as _, path::Path, process::ExitCode};
 
 #[cfg(unix)]
 mod kache;
 
-/// The environment this double reads its whole behaviour from, unless a
-/// script was installed beside it.
 mod consts {
-    /// File the arguments of each run are appended to, one line per run,
-    /// joined by spaces. The whole line, not the first argument: `colima`
-    /// reaches `fstrim` as its sixth argument, and `launchctl bootout
-    /// <service>` is asserted in full today.
     pub(super) const TRACE: &str = "KITHARA_TEST_TRACE";
-    /// Scenario selector, read together with the role and the first argument.
     pub(super) const SCENARIO: &str = "KITHARA_TEST_SCENARIO";
-    /// `role:first-argument:scenario=exit_code` triples, separated by commas.
-    /// The first matching triple decides the exit code; `*` matches anything.
+    /// Comma-separated `role:first-arg:scenario=exit_code` rules (`*` wildcard).
     pub(super) const RULES: &str = "KITHARA_TEST_RULES";
-    /// Text printed to stdout before exiting, verbatim.
     pub(super) const STDOUT: &str = "KITHARA_TEST_STDOUT";
-    /// Text printed to stderr before exiting, verbatim.
     pub(super) const STDERR: &str = "KITHARA_TEST_STDERR";
 }
 
@@ -97,10 +78,6 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-/// The script installed beside the path this double was invoked by.
-///
-/// Only an absolute path names a location. A `PATH`-resolved double runs
-/// under a bare name, which does not refer to the working directory.
 #[cfg(unix)]
 fn installed_script() -> Option<std::path::PathBuf> {
     let invoked = std::path::PathBuf::from(env::args_os().next()?);
@@ -113,8 +90,6 @@ fn installed_script() -> Option<std::path::PathBuf> {
     script.is_file().then_some(script)
 }
 
-/// Becomes `/bin/sh` running `script` on this run's arguments, so the caller's
-/// process, pipes and signals are the script's.
 #[cfg(unix)]
 fn run_script(script: &Path) -> ExitCode {
     use std::os::unix::process::CommandExt as _;
@@ -132,8 +107,6 @@ fn fail(what: &str) -> ExitCode {
     ExitCode::from(2u8)
 }
 
-/// First matching `role:argument:scenario=code` rule wins; `*` matches
-/// anything; no match is success.
 fn exit_code(rules: &str, role: &str, argument: &str, scenario: &str) -> u8 {
     for rule in rules.split(',').filter(|rule| !rule.is_empty()) {
         let Some((pattern, code)) = rule.split_once('=') else {

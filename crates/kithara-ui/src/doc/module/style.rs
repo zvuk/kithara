@@ -270,10 +270,35 @@ pub enum WaveStyle {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum KnobStyle {
+    /// The face alone. It takes no label, so a document writes the caption
+    /// beside it.
+    Small,
     #[default]
     Default,
     Medium,
     Large,
+}
+
+/// Where the value arc of a knob starts.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum KnobOrigin {
+    /// The middle of the travel, for a value with two directions.
+    #[default]
+    Center,
+    /// The low end of the travel.
+    Start,
+}
+
+/// Which side of its body a tab stands on.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum TabSide {
+    #[default]
+    Top,
+    /// In a rail. The label reads from bottom to top and the mark of the open
+    /// tab faces the body.
+    Left,
 }
 
 /// Which skin size a stereo level meter uses.

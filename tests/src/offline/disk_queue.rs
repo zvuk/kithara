@@ -1,7 +1,7 @@
 use std::{num::NonZeroUsize, path::Path};
 
 use kithara::{
-    assets::AssetStore,
+    assets::{AssetStore, StorageBackend},
     download::{Downloader, DownloaderConfig},
     host::HostConfig,
     net::NetOptions,
@@ -13,10 +13,7 @@ use kithara::{
 };
 
 use super::{OfflineQueue, QueueTicker, RENDER_PACE, audio_clock_pace};
-use crate::{
-    assets_ext::disk_asset_store,
-    bufpool_ext::{Pools, TestPools, pools},
-};
+use crate::bufpool_ext::{Pools, TestPools, pools};
 
 /// Opens a paced offline queue over caller-owned pools and storage.
 pub async fn open_paced_queue(
@@ -73,13 +70,19 @@ impl DiskQueue {
         crossfade_seconds: Option<f32>,
         max_concurrent_downloads: Option<usize>,
         max_concurrent_loads: Option<NonZeroUsize>,
+        segment_reservation: Option<u64>,
         #[builder(default)] block_on_underrun: bool,
         #[builder(default)] net: NetOptions,
     ) -> Self {
         /// Cadence the ticker drives `QueueControl::tick` at, like the app update loop.
         const TICK_INTERVAL: Duration = Duration::from_millis(50);
 
-        let store = disk_asset_store(cache);
+        let store = AssetStore::builder(pools())
+            .backend(StorageBackend::Disk {
+                root: cache.to_path_buf(),
+            })
+            .maybe_segment_reservation(segment_reservation)
+            .build();
         let pools = pools();
         let session = HostConfig::offline(pools.clone()).build();
         let prep = ResourcePrep::builder()

@@ -338,3 +338,133 @@ fn unsupported_rate_resume_preserves_observed_extent_across_earlier_gaps() {
     let obs = obs_of(&got);
     assert!(!obs.is_available() && obs.observed_frames() == extent);
 }
+
+#[kithara::test(native, timeout(Long))]
+#[case::contiguous(48_000, 1, 1, 1, false)]
+#[case::sparse(7_680, 2, 999, 12, false)]
+#[case::overlapping(1_920, 2, 2_500, 15, false)]
+#[case::stereo_sparse(7_680, 2, 999, 22, true)]
+#[case::stereo_overlapping(1_920, 2, 2_500, 30, true)]
+fn spectrogram_archive_resumes_at_eighty_seconds(
+    #[case] frames: u32,
+    #[case] stride: u64,
+    #[case] partials: u64,
+    #[case] limit_mib: usize,
+    #[case] stereo: bool,
+) {
+    use kithara_waveform::AnalysisParams;
+
+    let region = pools();
+    let sr = NonZeroU32::new(48_000).unwrap();
+    let chunk = NonZeroU64::new(u64::from(frames)).unwrap();
+    let extent = 160 * u64::from(sr.get());
+    let half = extent / chunk / 2;
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(region.clone())
+        .with_waveform(NonZeroU32::MIN)
+        .with_analysis_params(AnalysisParams::builder().spectrogram(true).build());
+    let mut pass = builder
+        .build(sr, "spectrogram".into(), 0, AnalysisDemand::ALL)
+        .unwrap();
+    let mut pcm = vec![0.0; usize::try_from(frames).unwrap()];
+    for sample in pcm.iter_mut().step_by(97) {
+        *sample = 0.75;
+    }
+    let layout = if stereo {
+        pcm = [0.75, 0.25].repeat(pcm.len());
+        ChannelLayout::STEREO
+    } else {
+        ChannelLayout::MONO
+    };
+    let push = |pass: &mut TrackAnalyzers<NoResamplerBackend, TestPools>, index: u64| {
+        let info = AudioChunkInfo {
+            spec: AudioSpec {
+                layout,
+                sample_rate: sr,
+            },
+            frames,
+            frame_offset: index * chunk.get(),
+            media_origin: Some(Duration::ZERO),
+            visible_origin: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        let audio = AudioChunk::new(info, sample_buffer(&region, &pcm));
+        assert_eq!(
+            pass.push(&audio, &mut Extent::default(), None).unwrap(),
+            Ingest::Accepted
+        );
+    };
+    let fp = builder.fingerprint();
+    let spec = AnalysisFileSpec::new(sr, extent, chunk, fp.clone()).unwrap();
+    let checkpoint = |pass: &mut TrackAnalyzers<NoResamplerBackend, TestPools>| {
+        pass.progress(None, false, chunk, Some(extent)).unwrap()
+    };
+    push(&mut pass, 0);
+    let mut bytes = apply(&AnalysisFile::create(&spec, &checkpoint(&mut pass)).unwrap());
+    let file = AnalysisFile::parse(&bytes, &fp).unwrap();
+    for index in 1..half {
+        push(&mut pass, index * stride);
+    }
+    let progress = checkpoint(&mut pass);
+    let create = AnalysisFile::create(&spec, &progress);
+    let update = file.update(&progress);
+    assert!(
+        create.is_ok() && update.is_ok(),
+        "create {:?}, update {:?}",
+        create.as_ref().err(),
+        update.as_ref().err()
+    );
+    super::tests::apply(&mut bytes, &update.unwrap());
+    assert!(bytes == apply(&create.unwrap()));
+    let file = AnalysisFile::parse(&bytes, &fp).unwrap();
+    let saved = checkpoint_body(file.latest());
+    assert!(saved.len() < limit_mib * 1024 * 1024, "{}", saved.len());
+    let mut reader = crate::blob::Reader::new(&saved);
+    assert_eq!(reader.read_u64().unwrap(), chunk.get());
+    let mut waveform = crate::blob::Reader::new(reader.read_section().unwrap());
+    for _ in 0..waveform.read_u64().unwrap() {
+        waveform.read_u64().unwrap();
+        assert!(waveform.read_bool().unwrap());
+        waveform.read_slice(48 * 8).unwrap();
+    }
+    assert_eq!(waveform.read_u64().unwrap(), partials);
+    let mut resumed = builder.restore(file.latest(), chunk).unwrap();
+    for index in 0..half {
+        let next = if stride == 1 {
+            half + index
+        } else {
+            index * stride + 1
+        };
+        push(&mut pass, next);
+        push(&mut resumed, next);
+    }
+    let expected = checkpoint(&mut pass);
+    let actual = checkpoint(&mut resumed);
+    assert_eq!(actual.analysis().waveform(), expected.analysis().waveform());
+    assert!(checkpoint_body(&actual) == checkpoint_body(&expected));
+}
+
+fn checkpoint_body(progress: &AnalysisProgress) -> Vec<u8> {
+    let mut frame = Vec::new();
+    progress
+        .resume()
+        .expect("unsettled")
+        .write_to(&mut frame)
+        .expect("checkpoint");
+    if frame.starts_with(b"KAS\0") {
+        let mut reader = crate::blob::Reader::new(&frame);
+        reader.read_header(*b"KAS\0", 0).expect("container");
+        let total = reader.read_len().expect("record length");
+        let first =
+            crate::blob::frame::read_frame(reader.read_section().expect("first page"), *b"KAR\0")
+                .expect("frame");
+        assert_eq!(first.len(), 8 * 1024 * 1024);
+        let mut decoded = first.len();
+        while reader.remaining() != 0 {
+            let page = reader.read_section().expect("raw page");
+            assert!(page.len() <= first.len());
+            decoded += page.len();
+        }
+        assert_eq!(decoded, total);
+    }
+    crate::blob::checkpoint::read(&frame).expect("valid checkpoint")
+}

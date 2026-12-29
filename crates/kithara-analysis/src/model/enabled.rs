@@ -147,8 +147,7 @@ mod tests {
             .build()
     }
 
-    #[cfg(feature = "beat-dsp")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "beat-dsp"))]
     fn the_dsp_tag_tracks_its_tempo_policy() {
         assert_ne!(
             tag_for(BeatDetectorKind::DspSpectral, &config()),
@@ -156,8 +155,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test]
+    #[kithara::test(cfg(all(feature = "beat-nn", feature = "beat-dsp")))]
     fn the_nn_tag_ignores_the_dsp_tempo_policy() {
         assert_eq!(
             tag_for(BeatDetectorKind::NnBeatThis, &config()),
@@ -165,8 +163,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test]
+    #[kithara::test(cfg(all(feature = "beat-nn", feature = "beat-dsp")))]
     fn the_dsp_tag_ignores_nn_peak_picking() {
         let initial = config();
         let mut changed = initial.clone();
@@ -190,8 +187,7 @@ mod tests {
         assert_ne!(tag, super::tag(&changed));
     }
 
-    #[cfg(feature = "beat-cuda")]
-    #[kithara::test]
+    #[kithara::test(cfg(feature = "beat-cuda"))]
     fn cpu_and_cuda_have_the_same_semantic_tag() {
         let cpu = config();
         let mut cuda = config();
@@ -216,8 +212,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(all(feature = "beat-nn", feature = "beat-dsp")))]
     fn each_detector_fingerprints_differently() {
         let config = config();
         assert_ne!(
@@ -227,8 +222,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "beat-nn")]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(feature = "beat-nn"))]
     fn the_tag_names_the_model_the_network_carries() {
         let tag = tag_for(BeatDetectorKind::NnBeatThis, &config());
         assert!(
@@ -237,8 +231,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "beat-nn", feature = "beat-dsp"))]
-    #[kithara::test(native)]
+    #[kithara::test(native, cfg(all(feature = "beat-nn", feature = "beat-dsp")))]
     fn a_build_carrying_both_uses_the_network() {
         assert_eq!(SELECTED_DETECTOR, BeatDetectorKind::NnBeatThis);
     }

@@ -150,8 +150,7 @@ fn cochlea_control_wav_retains_all_24_seconds_and_original_sample_bits(
     );
 }
 
-#[cfg(feature = "encoded")]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(feature = "encoded"))]
 #[case::plain(false)]
 #[case::tagged(true)]
 fn mp3_wave_and_tagged_elementary_fragments_preserve_every_wrapper_byte(#[case] tagged: bool) {

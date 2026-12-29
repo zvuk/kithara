@@ -563,8 +563,7 @@ fn config_rejects_channels_outside_audio_spec_range(#[case] backend: StretchKind
     ));
 }
 
-#[cfg(feature = "stretch-bungee")]
-#[kithara::test]
+#[kithara::test(cfg(feature = "stretch-bungee"))]
 fn bungee_pool_usage_scales_with_the_prepared_source_limit() {
     fn allocated_bytes(max_source_frames: usize) -> usize {
         let pools = pools(usize::MAX);

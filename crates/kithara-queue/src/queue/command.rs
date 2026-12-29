@@ -12,7 +12,7 @@ use kithara_signal::SessionFrame;
 
 use super::{
     Queue, Transition,
-    slots::{LoadState, Parked, Role},
+    slots::{LoadState, Role},
     transition::TransitionRequest,
     types::{Placement, SeekPosition, TargetBound},
 };
@@ -377,13 +377,16 @@ where
     }
 }
 
-/// A parked receiver admits or applies a settings change only while its track
-/// is not released, re-reading the live status on every call.
-fn parked_settings_eligible<T>(parked: &Parked<T>) -> bool
+/// A track admits or applies a settings change only while it is neither
+/// failed nor released, re-reading the live status on every call.
+fn track_settings_eligible<T>(track: &T) -> bool
 where
     T: Track,
 {
-    parked.track.snapshot().as_ref().status != PlayingStatus::Released
+    !matches!(
+        track.snapshot().as_ref().status,
+        PlayingStatus::Failed { .. } | PlayingStatus::Released
+    )
 }
 
 impl<S, F> Queue<S, F>
@@ -401,21 +404,27 @@ where
         let mut deck_cost = 0;
         let mut moves_current = false;
         for &(index, when) in receivers {
-            let cost = self
-                .active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
-                .track
-                .admit(change, when, out)?;
+            let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+            if !track_settings_eligible(&active.track) {
+                continue;
+            }
+            let cost = match active.track.admit(change, when, out) {
+                Ok(cost) => cost,
+                Err(PlayError::Lane(_)) if active.role != Role::Current => continue,
+                Err(error) => return Err(error),
+            };
             deck_cost += cost.unwrap_or(0);
             moves_current |= Some(index) == current && cost.is_some();
         }
-        for parked in self
-            .active
-            .parked_iter_mut()
-            .filter(|parked| parked_settings_eligible(parked))
-        {
-            deck_cost += parked.track.admit(change, When::Next, out)?.unwrap_or(0);
+        for parked in self.active.parked_iter_mut() {
+            if !track_settings_eligible(&parked.track) {
+                continue;
+            }
+            match parked.track.admit(change, When::Next, out) {
+                Ok(cost) => deck_cost += cost.unwrap_or(0),
+                Err(PlayError::Lane(_)) => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok((deck_cost, moves_current))
     }
@@ -429,22 +438,31 @@ where
     ) -> Result<bool, PlayError> {
         let mut moved = false;
         for (index, when) in receivers {
-            let sent = self
-                .active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
+            let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
+            if !track_settings_eligible(&active.track) {
+                continue;
+            }
+            let sent = match active
                 .track
-                .apply(TrackCommand::Configure(change, when), out)?;
+                .apply(TrackCommand::Configure(change, when), out)
+            {
+                Ok(sent) => sent,
+                Err(PlayError::Lane(_)) if active.role != Role::Current => continue,
+                Err(error) => return Err(error),
+            };
             moved |= Some(index) == current && sent.is_some();
         }
-        for parked in self
-            .active
-            .parked_iter_mut()
-            .filter(|parked| parked_settings_eligible(parked))
-        {
-            parked
+        for parked in self.active.parked_iter_mut() {
+            if !track_settings_eligible(&parked.track) {
+                continue;
+            }
+            match parked
                 .track
-                .apply(TrackCommand::Configure(change, When::Next), out)?;
+                .apply(TrackCommand::Configure(change, When::Next), out)
+            {
+                Ok(_) | Err(PlayError::Lane(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(moved)
     }

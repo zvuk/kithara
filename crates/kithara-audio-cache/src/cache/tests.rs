@@ -93,7 +93,8 @@ fn key(cache: &AudioCache<Pools>, src: u64, rev: u64, params: u64) -> Materializ
 }
 
 fn ramp(frame: usize, _: usize) -> Result<f32, CacheError> {
-    Ok(f32::from(u16::try_from(frame % 65_536).expect("mod u16")))
+    let sample = u16::try_from(frame % 65_536).map_err(|_| Configuration)?;
+    Ok(f32::from(sample))
 }
 
 fn write_ramp(c: &mut AudioCache<Pools>, w: &AudioCacheWriter, i: usize) -> WriteStatus {
@@ -211,7 +212,27 @@ fn revision_cancellation_validation_and_generation_retirement() {
 }
 
 #[kithara::test]
+fn playback_updates_mapping_while_scan_preserves_playback() {
+    let (mut cache, k) = ram(128);
+    let scan = cache.writer(&k, BackgroundScan).expect("scan");
+    let playback = cache.writer(&k, Playback).expect("playback");
+    let prior = geometry(8);
+    let next = prior.with_render_revision(10);
+    scan.write(&mut cache, 0, 8, Some(prior), &mut ramp)
+        .expect("initial");
+    playback
+        .write(&mut cache, 0, 8, Some(next), &mut |_, _| Ok(0.5))
+        .expect("replace");
+    scan.write(&mut cache, 0, 8, Some(prior), &mut ramp)
+        .expect("rescan");
+    let audio = cache.pin(&k, 0..1).expect("pin");
+    assert_eq!(audio.view(0).expect("page").source_span(), Some(next));
+    assert_eq!(ch0(&audio, 0), &[0.5; 8]);
+}
+
+#[kithara::test]
 fn ram_scan_resistance_and_wire_descriptor_isolation() {
+    type Unit = Sample<f32, Bounded<RatioBound<1>>>;
     let mut cache = make_cache(15 * 1024 * 1024);
     cache.config.page_frames = 4096;
     let hot = key(&cache, 1, 0, 0);
@@ -234,7 +255,6 @@ fn ram_scan_resistance_and_wire_descriptor_isolation() {
     }
     let hw = unp.pin(&uk, 0..2).expect("hw");
     assert!(hw.view(0).is_some() && hw.view(1).is_some());
-    type Unit = Sample<f32, Bounded<RatioBound<1>>>;
     let unit = DiskCodec::<Unit>::pcm().expect("unit");
     let wide = DiskCodec::<Sample<f32>>::pcm().expect("wide");
     assert_ne!(unit.descriptor, wide.descriptor);
@@ -364,15 +384,17 @@ mod native {
 
     use kithara_assets::{AssetStore, StorageBackend};
     use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolRegion, PoolSlot, PooledVec, VecKey};
+    use kithara_platform::CancelToken;
     use kithara_sample::{I24, Sample, U24};
     use kithara_test_utils::kithara;
 
     use super::{
-        Pools, cfg_n, ch0, eq_err, geometry, key, make_cache, ramp, spec, tok, write_n, write_ramp,
+        F64Key, Pools, cfg_n, ch0, conv_cache, eq_err, geometry, key, make_cache, ramp, spec, tok,
+        write_n, write_ramp,
     };
     use crate::{
         AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheElement,
-        CacheError::DiskPage,
+        CacheError::{Budget, DiskPage},
         CacheWritePolicy::{BackgroundScan, Playback},
         ConversionPolicy::Exact,
         DiskCodec,
@@ -389,10 +411,11 @@ mod native {
         max_bytes: u64,
         max_assets: usize,
         retention: DiskRetentionPolicy,
+        cancel: CancelToken,
     ) -> AudioDisk<S> {
         let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root: root.into() });
         let b = b.max_bytes(max_bytes);
-        let b = b.max_assets(max_assets).cancel(tok());
+        let b = b.max_assets(max_assets).cancel(cancel);
         AudioDisk::open(b.into_config(), retention).expect("d")
     }
 
@@ -420,7 +443,7 @@ mod native {
         assert_eq!(format!("{:?}", a[3].get()), format!("{:?}", eq));
         assert!(pools.stats().allocated_bytes >= 8 * size_of::<Sample<T>>());
         let root = tempfile::tempdir().expect("dir");
-        let disk = disk_store(root.path(), pools, 65536, 8, QuotaLru);
+        let disk = disk_store(root.path(), pools, 65536, 8, QuotaLru, tok());
         cache.config.disk = Some(Box::new(disk));
         let scan = cache.writer(&k, BackgroundScan).expect("s");
         let wrote = scan.write(&mut cache, 1, 3, None, &mut |_, _| Ok(val));
@@ -479,7 +502,18 @@ mod native {
 
     fn open_disk(root: &Path, quota: u64, retention: DiskRetentionPolicy) -> AudioCache<Pools> {
         let mut cache = make_cache(1024 * 1024);
-        let disk = disk_store(root, cache.pools().clone(), quota, 8, retention);
+        let disk = disk_store(root, cache.pools().clone(), quota, 8, retention, tok());
+        cache.config.disk = Some(Box::new(disk));
+        cache
+    }
+
+    fn single_root_cache(
+        root: &Path,
+        retention: DiskRetentionPolicy,
+        cancel: CancelToken,
+    ) -> AudioCache<Pools> {
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root, cache.pools().clone(), 4096, 1, retention, cancel);
         cache.config.disk = Some(Box::new(disk));
         cache
     }
@@ -666,6 +700,430 @@ mod native {
         assert_eq!(write_ramp(&mut tight, &tscan, 1), STORED);
         assert_eq!(tight.prefetch(&tk, [1]), Ok(1));
     }
+
+    #[kithara::test]
+    fn replacement_keeps_prior_samples_on_budget_and_late_pcm_failure() {
+        let (root, mut cache, k) = bootk(216, QuotaLru);
+        let writer = scan_writer(&mut cache, &k);
+        for idx in 1..=2 {
+            assert_eq!(write_ramp(&mut cache, &writer, idx), STORED);
+        }
+        let mut held = cache.materialize(&k, 8, &mut ramp).expect("pin");
+        let samples = ch0(&held, 0).to_vec();
+        cache.config.ram_bytes = cache.resident_bytes();
+        eq_err(cache.prefetch_replacing(&k, [1], Some(&mut held)), Budget);
+        assert_eq!(ch0(&held, 0), samples);
+        cache.config.ram_bytes = 1024;
+        overwrite_disk_page(root.path(), &k, 2, |bytes| {
+            bytes
+                .last_chunk_mut::<4>()
+                .expect("PCM")
+                .copy_from_slice(&f32::NAN.to_le_bytes());
+        });
+        eq_err(
+            cache.prefetch_replacing(&k, [1, 2], Some(&mut held)),
+            DiskPage,
+        );
+        assert_eq!(ch0(&held, 0), samples);
+        assert!(cache.contains_page(&k, 1));
+        assert!(!cache.contains_page(&k, 2));
+        assert_eq!(write_ramp(&mut cache, &writer, 2), STORED);
+        assert_eq!(cache.prefetch_replacing(&k, [2], Some(&mut held)), Ok(1));
+        assert!(held.view(0).is_none());
+    }
+
+    #[kithara::test]
+    fn playback_replaces_equal_size_scan_geometry() {
+        let (root, mut cache, k) = bootk(300, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        assert_eq!(path.metadata().expect("scan").len(), 300);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        let span = geometry(8);
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(span), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        assert_eq!(path.metadata().expect("playback").len(), 300);
+        drop((playback, scan, cache));
+        let mut reopened = open_disk(root.path(), 300, QuotaLru);
+        assert_eq!(reopened.prefetch(&k, [0]), Ok(1));
+        let audio = reopened.pin(&k, 0..1).expect("pin");
+        let page = audio.view(0).expect("page");
+        assert_eq!(page.valid_frames(), 8);
+        assert_eq!(page.source_span(), Some(span));
+        assert_eq!(ch0(&audio, 0), &[0., 1., 2., 3., 4., 5., 6., 7.]);
+    }
+
+    #[kithara::test]
+    fn playback_replaces_prefetched_scan_without_changing_pins() {
+        let (_root, mut cache, k) = bootk(300, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let old = cache.pin(&k, 0..1).expect("scan pin");
+        let bytes = cache.resident_bytes();
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        assert_eq!(cache.resident_bytes(), 2 * bytes);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let new = cache.pin(&k, 0..1).expect("playback pin");
+        assert_eq!(new.view(0).expect("page").source_span(), Some(geometry(8)));
+        assert_eq!(ch0(&new, 0), &[0., 1., 2., 3., 4., 5., 6., 7.]);
+        assert_eq!(old.view(0).expect("page").source_span(), Some(geometry(3)));
+        assert_eq!(ch0(&old, 0)[7], 0.);
+        drop(old);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), bytes);
+    }
+
+    #[kithara::test]
+    fn failed_playback_spill_cannot_reload_superseded_scan() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(scan.write(&mut cache, 0, 3, None, &mut ramp), Ok(STORED));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache
+            .reserve_staging(cache.ram_bytes(), Playback)
+            .expect("evict");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Unavailable);
+        cache.reserve_staging(0, Playback).expect("release");
+        assert!(!cache.contains_page(&k, 0));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        drop((playback, scan, cache));
+        let mut reopened = open_disk(root.path(), 108, QuotaLru);
+        assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
+        let writer = scan_writer(&mut reopened, &k);
+        assert_eq!(write_ramp(&mut reopened, &writer, 1), STORED);
+    }
+
+    #[kithara::test]
+    fn playback_retires_conversions_after_native_eviction() {
+        let root = tempfile::tempdir().expect("root");
+        let mut cache = conv_cache::<f32>(1024 * 1024);
+        cache.config.codec = Some(DiskCodec::graph_f32());
+        let disk = disk_store(root.path(), cache.pools().clone(), 300, 1, QuotaLru, tok());
+        cache.config.disk = Some(Box::new(disk));
+        let k = cache.key(TrackScope::new(1), spec()).expect("key");
+        let scan = cache.writer(&k, BackgroundScan).expect("scan");
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let native = cache.resident_bytes();
+        let old = cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .expect("converted scan");
+        cache.evict_one().expect("evict native");
+        let converted = cache.resident_bytes();
+        assert!(converted > 0);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let new = cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .expect("converted playback");
+        assert_eq!(new.view(0).expect("page").valid_frames(), 8);
+        assert_eq!(new.view(0).expect("page").source_span(), Some(geometry(8)));
+        assert_eq!(ch0(&new, 0)[7].get(), 7.);
+        assert_eq!(old.view(0).expect("page").source_span(), Some(geometry(3)));
+        assert_eq!(ch0(&old, 0)[7].get(), 0.);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), native + 2 * converted);
+        drop(old);
+        cache.collect();
+        assert_eq!(cache.resident_bytes(), native + converted);
+    }
+
+    #[kithara::test]
+    fn lease_only_snapshot_keeps_unlisted_page_charged() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        drop(cache.writer(&k, Playback).expect("lease"));
+        drop(cache);
+        let manifest = root.path().join("audio-pages-v2/_index/availability.bin");
+        let lease = std::fs::read(&manifest).expect("lease snapshot");
+        let mut cache = open_disk(root.path(), 108, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), STORED);
+        drop((scan, cache));
+        std::fs::write(manifest, lease).expect("restore lease snapshot");
+        let first = page_file(root.path(), &k, "v1-000000.raw");
+        for _ in 0..2 {
+            let mut reopened = open_disk(root.path(), 108, QuotaLru);
+            let writer = scan_writer(&mut reopened, &k);
+            assert_eq!(write_ramp(&mut reopened, &writer, 1), UNAVAILABLE);
+            assert_eq!(first.metadata().expect("original page").len(), 108);
+            assert!(!page_file(root.path(), &k, "v1-000001.raw").exists());
+            assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
+        }
+    }
+
+    #[kithara::test]
+    fn unmapped_scan_cannot_replace_live_playback_geometry() {
+        let (root, mut cache, k) = bootk(300, QuotaLru);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        let span = geometry(8);
+        assert_eq!(
+            playback.write(&mut cache, 0, 8, Some(span), &mut ramp),
+            Ok(WriteStatus::Resident)
+        );
+        cache.evict_one().expect("spill");
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        let original = std::fs::read(&path).expect("mapped page");
+        assert_eq!(original.len(), 300);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), UNAVAILABLE);
+        assert_eq!(std::fs::read(path).expect("preserved page"), original);
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        let audio = cache.pin(&k, 0..1).expect("pin");
+        assert_eq!(audio.view(0).expect("page").source_span(), Some(span));
+        drop(playback);
+    }
+
+    #[kithara::test]
+    fn oversized_replacement_keeps_the_active_playback_page() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        let playback = cache.writer(&k, Playback).expect("playback");
+        assert_eq!(write_ramp(&mut cache, &playback, 0), WriteStatus::Resident);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        let original = std::fs::read(&path).expect("playback page");
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(UNAVAILABLE)
+        );
+        assert_eq!(std::fs::read(path).expect("preserved page"), original);
+        assert_eq!(cache.prefetch(&k, [0]), Ok(1));
+        drop(playback);
+    }
+
+    #[kithara::test]
+    fn corrupt_availability_preserves_disk_charges_until_recovery() {
+        let (root, mut cache, first) = bootk(108, QuotaLru);
+        seed(&mut cache, &first);
+        drop(cache);
+        let index = root.path().join("audio-pages-v2/_index");
+        let manifest = index.join("availability.bin");
+        let saved = std::fs::read(&manifest).expect("availability");
+        let lru = std::fs::read(index.join("lru.bin")).expect("lru");
+        for bad in [b"broken".as_slice(), b"".as_slice()] {
+            std::fs::write(&manifest, bad).expect("corrupt");
+            let mut reopened = open_disk(root.path(), 108, QuotaLru);
+            let next = key(&reopened, 2, 0, 0);
+            let writer = scan_writer(&mut reopened, &next);
+            assert_eq!(write_ramp(&mut reopened, &writer, 0), UNAVAILABLE);
+            drop((writer, reopened));
+            assert_eq!(std::fs::read(&manifest).expect("quarantine"), bad);
+            assert_eq!(std::fs::read(index.join("lru.bin")).expect("charges"), lru);
+            assert!(page_file(root.path(), &first, "v1-000000.raw").exists());
+            assert!(!root_path(root.path(), &next).exists());
+        }
+        std::fs::write(manifest, saved).expect("restore");
+        let mut recovered = open_disk(root.path(), 108, QuotaLru);
+        assert_eq!(recovered.prefetch(&first, [0]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn oversized_scan_preserves_the_only_playback_spill() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root.path(), cache.pools().clone(), 108, 1, QuotaLru, tok());
+        cache.config.disk = Some(Box::new(disk));
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let playback = cache.writer(&a, Playback).expect("playback");
+        assert_eq!(write_ramp(&mut cache, &playback, 0), WriteStatus::Resident);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        drop(playback);
+        let scan = scan_writer(&mut cache, &b);
+        assert_eq!(
+            scan.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp),
+            Ok(UNAVAILABLE)
+        );
+        assert!(!root_path(root.path(), &b).exists());
+        assert_eq!(cache.prefetch(&a, [0]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn missing_and_corrupt_lru_restore_root_and_byte_limits() {
+        for corrupt in [false, true] {
+            let (root, mut cache, first) = bootk(108, QuotaLru);
+            seed(&mut cache, &first);
+            drop(cache);
+            let lru = root.path().join("audio-pages-v2/_index/lru.bin");
+            if corrupt {
+                std::fs::write(lru, b"broken").expect("corrupt");
+            } else {
+                std::fs::remove_file(lru).expect("remove");
+            }
+            let mut reopened = if corrupt {
+                single_root_cache(root.path(), QuotaLru, tok())
+            } else {
+                open_disk(root.path(), 108, QuotaLru)
+            };
+            assert!(page_file(root.path(), &first, "v1-000000.raw").exists());
+            let next = key(&reopened, 2, 0, 0);
+            seed(&mut reopened, &next);
+            assert!(!root_path(root.path(), &first).exists());
+            assert_eq!(reopened.prefetch(&next, [0]), Ok(1));
+        }
+    }
+
+    #[kithara::test]
+    fn skipped_scan_preserves_the_only_playback_spill() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = single_root_cache(root.path(), QuotaLru, tok());
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let playback = cache.writer(&a, Playback).expect("playback");
+        assert_eq!(write_ramp(&mut cache, &playback, 0), WriteStatus::Resident);
+        cache.evict_one().expect("spill");
+        assert_eq!(cache.last_spill_status(), SpillStatus::Stored);
+        drop(playback);
+        cache
+            .reserve_staging(cache.ram_bytes(), Playback)
+            .expect("reserve");
+        let scan = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &scan, 0), WriteStatus::Skipped);
+        cache.reserve_staging(0, Playback).expect("release");
+        assert_eq!(cache.prefetch(&a, [0]), Ok(1));
+        assert!(!root_path(root.path(), &b).exists());
+    }
+
+    #[kithara::test]
+    fn oversized_manifest_preserves_charges_and_refuses_new_pages() {
+        let (root, mut cache, k) = bootk(108, QuotaLru);
+        seed(&mut cache, &k);
+        drop(cache);
+        let manifest = root.path().join("audio-pages-v2/_index/availability.bin");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
+            .expect("manifest");
+        file.set_len(2 * 1024 * 1024).expect("oversized manifest");
+        drop(file);
+        for idx in 1..=2 {
+            let mut reopened = open_disk(root.path(), 108, QuotaLru);
+            let writer = scan_writer(&mut reopened, &k);
+            assert_eq!(write_ramp(&mut reopened, &writer, idx), UNAVAILABLE);
+        }
+        assert_eq!(
+            std::fs::metadata(manifest).expect("manifest").len(),
+            2 * 1024 * 1024
+        );
+        assert!(page_file(root.path(), &k, "v1-000000.raw").exists());
+    }
+
+    #[kithara::test]
+    fn unleased_ephemeral_writer_cannot_publish_after_capacity_returns() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = single_root_cache(root.path(), Ephemeral, tok());
+        let [a, b] = [1, 2].map(|id| key(&cache, id, 0, 0));
+        let held = scan_writer(&mut cache, &a);
+        assert_eq!(write_ramp(&mut cache, &held, 0), STORED);
+        let blocked = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &blocked, 0), UNAVAILABLE);
+        drop(held);
+        assert_eq!(write_ramp(&mut cache, &blocked, 0), UNAVAILABLE);
+        assert_eq!(cache.last_spill_status(), SpillStatus::Unavailable);
+        assert_eq!(cache.prefetch(&b, [0]), Ok(0));
+        let fresh = scan_writer(&mut cache, &b);
+        assert_eq!(write_ramp(&mut cache, &fresh, 0), STORED);
+        assert_eq!(cache.prefetch(&b, [0]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn explicit_eviction_blocks_reuse_until_the_old_root_retires() {
+        let (_root, mut cache, k) = bootk(4096, QuotaLru);
+        let old = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &old, 0), STORED);
+        cache.evict_source(k.source_id());
+        let blocked = scan_writer(&mut cache, &k);
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        assert_eq!(write_ramp(&mut cache, &blocked, 1), UNAVAILABLE);
+        drop(old);
+        let fresh = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &fresh, 1), STORED);
+        drop((fresh, blocked));
+        assert_eq!(cache.prefetch(&k, [0]), Ok(0));
+        assert_eq!(cache.prefetch(&k, [1]), Ok(1));
+    }
+
+    #[kithara::test]
+    fn cancelled_root_releases_the_only_disk_slot_across_reopen() {
+        for policy in [Ephemeral, QuotaLru] {
+            let root = tempfile::tempdir().expect("dir");
+            let cancel = tok();
+            let mut cache = single_root_cache(root.path(), policy, cancel.clone());
+            let first = key(&cache, 1, 0, 0);
+            let writer = scan_writer(&mut cache, &first);
+            assert_eq!(write_ramp(&mut cache, &writer, 0), STORED);
+            cancel.cancel();
+            drop((writer, cache));
+            assert_eq!(root_path(root.path(), &first).exists(), policy == QuotaLru);
+            let mut reopened = single_root_cache(root.path(), policy, tok());
+            let second = key(&reopened, 2, 0, 0);
+            let replacement = scan_writer(&mut reopened, &second);
+            assert_eq!(write_ramp(&mut reopened, &replacement, 0), STORED);
+            assert_eq!(reopened.prefetch(&second, [0]), Ok(1));
+            assert!(!root_path(root.path(), &first).exists());
+        }
+    }
+
+    #[kithara::test]
+    fn reopened_ephemeral_writer_survives_concurrent_retirement() {
+        let (root, mut cache, k) = bootk(4096, Ephemeral);
+        let old = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &old, 0), STORED);
+        let retiring = kithara_platform::thread::spawn(move || drop(old));
+        let current = scan_writer(&mut cache, &k);
+        assert_eq!(write_ramp(&mut cache, &current, 1), STORED);
+        retiring.join().expect("retire");
+        assert_eq!(cache.prefetch(&k, [1]), Ok(1));
+        drop(current);
+        assert!(!root_path(root.path(), &k).exists());
+    }
+
+    #[kithara::test]
+    fn two_roots_fit_before_the_oldest_is_evicted() {
+        let root = tempfile::tempdir().expect("dir");
+        let mut cache = make_cache(1024 * 1024);
+        let disk = disk_store(root.path(), cache.pools().clone(), 4096, 2, QuotaLru, tok());
+        cache.config.disk = Some(Box::new(disk));
+        let [a, b, c] = [1, 2, 3].map(|id| key(&cache, id, 0, 0));
+        seed(&mut cache, &a);
+        seed(&mut cache, &b);
+        assert!(root_path(root.path(), &a).exists());
+        seed(&mut cache, &c);
+        assert_eq!(cache.prefetch(&a, [0]), Ok(0));
+        assert_eq!(cache.prefetch(&b, [0]), Ok(1));
+        assert_eq!(cache.prefetch(&c, [0]), Ok(1));
+    }
+
     #[kithara::test]
     fn mapped_spill_reopen_and_corruption_preserve_geometry_and_prior_pins() {
         for policy in [Playback, BackgroundScan] {

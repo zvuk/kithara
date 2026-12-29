@@ -14,10 +14,7 @@ use kithara_stream::{ActivityWriter, CachedSpan, PlayheadState};
 use kithara_test_fixtures::unit_fixtures::cursor_half;
 use kithara_test_utils::kithara;
 
-use super::{
-    audio::{Audio, source_end},
-    context::AudioContext,
-};
+use super::{audio::Audio, context::AudioContext, read::source_end};
 use crate::{
     AudioCacheExt, AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome,
     SourceSpan, TrackStep, WaitingReason,
@@ -560,8 +557,7 @@ fn planar_read_crosses_chunks_but_preserves_mapping_boundaries() {
     assert_eq!(audio.cursor.consumed_frames(), 0);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[kithara::test(hang_timeout_secs(1))]
+#[kithara::test(hang_timeout_secs(1), cfg(not(target_arch = "wasm32")))]
 fn preload_returns_when_the_producer_has_delivered_nothing() {
     let spec = AudioSpec::stereo(NonZeroU32::new(48_000).expect("test rate"));
     let mut audio = fixture(spec, Vec::new());
@@ -718,8 +714,9 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
         matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 3 && position == Duration::from_millis(3) && source_span == Some(first_span))
     );
     assert_eq!(&output[..3], &[1., 2., 3.]);
-    assert_eq!(reader.spec(), stereo);
+    assert_eq!(reader.spec(), mono);
     let read = reader.read(&mut output).expect("stereo continuation");
+    assert_eq!(reader.spec(), stereo);
     assert!(
         matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 4 && position == Duration::from_millis(5) && source_span == Some(second_span))
     );

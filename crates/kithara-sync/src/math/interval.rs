@@ -279,7 +279,9 @@ fn share_lattice(intervals: &mut [Interval], lattice: usize, beat_frames: f64) {
 /// precision. The lead-in and the stated-tempo tail stay separate intervals
 /// and then state that same period. Check every endpoint against one anchor
 /// so local rounding cannot accumulate. Allow nanosecond media rounding and
-/// native frame arithmetic error. The merged interval maps by that tempo. A
+/// native frame arithmetic error.
+///
+/// The merged interval maps by that tempo. A
 /// whole beat then returns from its frame when the lattice frames are exact.
 /// The stored end stays published and the next interval continues from it. The
 /// stored end can sit half a nanosecond off the lattice, so the map saturates

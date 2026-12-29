@@ -7,7 +7,7 @@ use std::{
 use kithara_bufpool::HasPool;
 use kithara_platform::{
     sync::Arc,
-    tokio::sync::{mpsc, watch},
+    tokio::{sync, sync::mpsc::UnboundedSender},
 };
 use kithara_storage::StorageError;
 use rangemap::RangeSet;
@@ -80,14 +80,14 @@ impl<S> AssetStoreInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
+    fn make_room(&self, root: Option<&str>, bytes: u64) -> AssetsResult<bool> {
         match &self.backend {
             #[cfg(not(target_arch = "wasm32"))]
-            StoreBackendInner::Disk { offline, .. } => {
-                offline.make_room(&self.config, bytes, assets)
+            StoreBackendInner::Disk { offline, store, .. } => {
+                offline.make_room(&self.config, store, root, bytes)
             }
             StoreBackendInner::Memory { .. } => {
-                let _ = (bytes, assets);
+                let _ = (root, bytes);
                 Ok(false)
             }
         }
@@ -107,7 +107,7 @@ where
         key: &ResourceKey,
         identity: Option<&RequestIdentity>,
     ) -> AssetsResult<ResourceAcquisition<S>> {
-        delegate_to_store!(self, acquire_resource, key, identity)
+        self.acquire_resource_with_ctx(key, identity, None)
     }
 
     /// Open a resource with processing context for an explicit write path.
@@ -120,6 +120,12 @@ where
         identity: Option<&RequestIdentity>,
         ctx: Option<ProcessCtx>,
     ) -> AssetsResult<ResourceAcquisition<S>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let StoreBackendInner::Disk { offline, .. } = &self.inner.backend
+            && !offline.pins.is_persisted()
+        {
+            return Err(std::io::Error::other("disk pin index unavailable").into());
+        }
         delegate_to_store!(self, acquire_resource_with_ctx, key, identity, ctx)
     }
 
@@ -198,23 +204,6 @@ where
         }
     }
 
-    /// Releases this handle without waiting for other store or resource owners.
-    ///
-    /// The returned watch disconnects after the final disk backend owner has
-    /// checkpointed and released its fields. Await `changed()` only after the
-    /// caller has released any other handles it owns. Memory stores disconnect
-    /// immediately. No value is sent through this completion watch.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[must_use]
-    pub fn close(self) -> watch::Receiver<()> {
-        let finished = match &self.inner.backend {
-            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
-            StoreBackendInner::Memory { .. } => None,
-        };
-        drop(self);
-        finished.unwrap_or_else(|| watch::channel(()).1)
-    }
-
     pub(crate) fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
         delegate_to_store!(self, delete_asset, asset_root)
     }
@@ -251,17 +240,27 @@ where
         Ok(())
     }
 
+    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
+    /// Returns whether the stale resource and its availability voucher were removed.
+    ///
+    /// # Errors
+    /// Returns an error for absolute keys or when inspection or removal fails.
+    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        delegate_to_store!(self, invalidate_unopenable, key)
+    }
+
     #[must_use]
     pub fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// Evict unleased disk roots to admit extra committed bytes and roots.
+    /// Evict other unleased roots to admit extra bytes and the resource root.
     /// This does not reserve capacity. Serialize admission and writes per store.
     /// # Errors
-    /// Returns an error when an eviction cannot remove its backing files.
-    pub fn make_room(&self, bytes: u64, assets: usize) -> AssetsResult<bool> {
-        self.inner.make_room(bytes, assets)
+    /// Returns an error for an absolute key or a failed eviction.
+    pub fn make_room(&self, key: &ResourceKey, bytes: u64) -> AssetsResult<bool> {
+        let root = key.asset_root().ok_or(AssetsError::InvalidKey)?;
+        self.inner.make_room(Some(root), bytes)
     }
 
     pub(super) fn new_handle(inner: AssetStoreInner<S>) -> Self {
@@ -309,15 +308,6 @@ where
         delegate_to_store!(self, remove_resource, key)
     }
 
-    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
-    /// Returns whether the stale resource and its availability voucher were removed.
-    ///
-    /// # Errors
-    /// Returns an error for absolute keys or when inspection or removal fails.
-    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
-        delegate_to_store!(self, invalidate_unopenable, key)
-    }
-
     /// Inspect the current resource state.
     ///
     /// # Errors
@@ -348,7 +338,7 @@ where
     pub fn subscribe_eviction(
         &self,
         asset_root: Arc<str>,
-        tx: mpsc::UnboundedSender<ResourceKey>,
+        tx: UnboundedSender<ResourceKey>,
     ) -> EvictionSubscription {
         self.inner.eviction.subscribe(asset_root, tx)
     }
@@ -386,6 +376,71 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Releases this handle without waiting for other store or resource owners.
+    ///
+    /// The returned watch disconnects after the final disk backend owner has
+    /// checkpointed and released its fields. Await `changed()` only after the
+    /// caller has released any other handles it owns. Memory stores disconnect
+    /// immediately. No value is sent through this completion watch.
+    #[must_use]
+    pub fn close(self) -> sync::watch::Receiver<()> {
+        let finished = match &self.inner.backend {
+            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
+            StoreBackendInner::Memory { .. } => None,
+        };
+        drop(self);
+        finished.unwrap_or_else(|| sync::watch::channel(()).1)
+    }
+
+    /// Why the offline manifest was left untouched, when open could not read it.
+    ///
+    /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`
+    /// and do not replace the file.
+    #[must_use]
+    pub fn offline_manifest_error(&self) -> Option<String> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline.index.corruption(),
+            StoreBackendInner::Memory { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn offline_pin(&self, key: &OfflinePinKey) -> Option<OfflinePinRecord> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline
+                .index
+                .get(key)
+                .map(|record| self.offline_view(record)),
+            StoreBackendInner::Memory { .. } => {
+                let _ = key;
+                None
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => offline
+                .index
+                .list()
+                .into_iter()
+                .map(|record| self.offline_view(record))
+                .collect(),
+            StoreBackendInner::Memory { .. } => Vec::new(),
+        }
+    }
+
+    fn offline_view(&self, mut record: OfflinePinRecord) -> OfflinePinRecord {
+        if let crate::OfflinePinState::Downloading { bytes, .. } = &mut record.state {
+            *bytes = self
+                .inner
+                .availability
+                .offline_bytes(&record.asset_root, &record.required_resources);
+        }
+        record
+    }
+
     /// Insert or replace a durable offline pin.
     ///
     /// Memory stores refuse the operation. A failed durable publish leaves the
@@ -411,6 +466,54 @@ where
         }
     }
 
+    /// Remove a durable offline pin and return an unleased root to streaming eviction.
+    ///
+    /// An active playback lease still protects the root. Missing keys succeed.
+    ///
+    /// # Errors
+    ///
+    /// `UnsupportedBackend` on a memory store. Manifest errors match [`Self::pin_offline`].
+    pub fn unpin_offline(&self, key: &OfflinePinKey) -> AssetsResult<()> {
+        match &self.inner.backend {
+            StoreBackendInner::Disk { offline, .. } => self.unpin_released(offline, key),
+            StoreBackendInner::Memory { .. } => Err(AssetsError::UnsupportedBackend),
+        }
+    }
+
+    fn unpin_released(
+        &self,
+        offline: &super::disk::OfflineRuntime,
+        key: &OfflinePinKey,
+    ) -> AssetsResult<()> {
+        let Some(removed) = offline.index.unpin(key)? else {
+            return Ok(());
+        };
+        if offline.index.pins_root(&removed.asset_root) {
+            return Ok(());
+        }
+        let bytes = self
+            .inner
+            .availability
+            .offline_resource_bytes(&removed.asset_root)
+            .into_values()
+            .fold(0, u64::saturating_add);
+        if let Err(error) = offline.lru.touch(&removed.asset_root, Some(bytes)) {
+            tracing::warn!(
+                asset_root = %removed.asset_root,
+                %error,
+                "offline unpin could not restore the root to the streaming index"
+            );
+        }
+        let pinned = offline.pins.snapshot();
+        if pinned.contains(&removed.asset_root) {
+            return Ok(());
+        }
+        if let Err(error) = self.inner.make_room(None, 0) {
+            tracing::debug!(%error, "eviction after offline unpin failed");
+        }
+        Ok(())
+    }
+
     /// Advance an existing offline pin, including a growing unknown total.
     ///
     /// # Errors
@@ -429,104 +532,6 @@ where
             }
         }
     }
-
-    /// Remove a durable offline pin and return an unleased root to streaming eviction.
-    ///
-    /// An active playback lease still protects the root. Missing keys succeed.
-    ///
-    /// # Errors
-    ///
-    /// `UnsupportedBackend` on a memory store. Manifest errors match [`Self::pin_offline`].
-    pub fn unpin_offline(&self, key: &OfflinePinKey) -> AssetsResult<()> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => self.unpin_released(offline, key),
-            StoreBackendInner::Memory { .. } => Err(AssetsError::UnsupportedBackend),
-        }
-    }
-
-    #[must_use]
-    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline
-                .index
-                .list()
-                .into_iter()
-                .map(|record| self.offline_view(record))
-                .collect(),
-            StoreBackendInner::Memory { .. } => Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn offline_pin(&self, key: &OfflinePinKey) -> Option<OfflinePinRecord> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline
-                .index
-                .get(key)
-                .map(|record| self.offline_view(record)),
-            StoreBackendInner::Memory { .. } => {
-                let _ = key;
-                None
-            }
-        }
-    }
-
-    /// Why the offline manifest was left untouched, when open could not read it.
-    ///
-    /// Open itself stays infallible. Mutations fail with `CorruptOfflineManifest`
-    /// and do not replace the file.
-    #[must_use]
-    pub fn offline_manifest_error(&self) -> Option<String> {
-        match &self.inner.backend {
-            StoreBackendInner::Disk { offline, .. } => offline.index.corruption(),
-            StoreBackendInner::Memory { .. } => None,
-        }
-    }
-
-    fn offline_view(&self, mut record: OfflinePinRecord) -> OfflinePinRecord {
-        if let crate::OfflinePinState::Downloading { bytes, .. } = &mut record.state {
-            *bytes = self
-                .inner
-                .availability
-                .offline_bytes(&record.asset_root, &record.required_resources);
-        }
-        record
-    }
-
-    fn unpin_released(
-        &self,
-        offline: &super::disk::OfflineRuntime,
-        key: &OfflinePinKey,
-    ) -> AssetsResult<()> {
-        let Some(removed) = offline.index.unpin(key)? else {
-            return Ok(());
-        };
-        if offline.index.pins_root(&removed.asset_root) {
-            return Ok(());
-        }
-        if let Err(error) = offline.lru.touch(
-            &removed.asset_root,
-            Some(
-                self.inner
-                    .availability
-                    .offline_bytes(&removed.asset_root, &[]),
-            ),
-        ) {
-            tracing::warn!(
-                asset_root = %removed.asset_root,
-                %error,
-                "offline unpin could not restore the root to the streaming index"
-            );
-        }
-        let pinned = offline.pins.snapshot();
-        if pinned.contains(&removed.asset_root) {
-            return Ok(());
-        }
-        if let Err(error) = offline.make_room(&self.inner.config, 0, 0) {
-            tracing::debug!(%error, "eviction after offline unpin failed");
-        }
-        Ok(())
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -534,22 +539,27 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    #[must_use]
+    pub fn offline_manifest_error(&self) -> Option<String> {
+        None
+    }
+
+    #[must_use]
+    pub fn offline_pin(&self, _key: &OfflinePinKey) -> Option<OfflinePinRecord> {
+        None
+    }
+
+    #[must_use]
+    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
+        Vec::new()
+    }
+
     /// Insert or replace a durable offline pin.
     ///
     /// # Errors
     ///
     /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
     pub fn pin_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
-        let _ = record;
-        Err(AssetsError::UnsupportedBackend)
-    }
-
-    /// Advance an existing offline pin.
-    ///
-    /// # Errors
-    ///
-    /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
-    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
         let _ = record;
         Err(AssetsError::UnsupportedBackend)
     }
@@ -563,19 +573,14 @@ where
         Err(AssetsError::UnsupportedBackend)
     }
 
-    #[must_use]
-    pub fn offline_pins(&self) -> Vec<OfflinePinRecord> {
-        Vec::new()
-    }
-
-    #[must_use]
-    pub fn offline_pin(&self, _key: &OfflinePinKey) -> Option<OfflinePinRecord> {
-        None
-    }
-
-    #[must_use]
-    pub fn offline_manifest_error(&self) -> Option<String> {
-        None
+    /// Advance an existing offline pin.
+    ///
+    /// # Errors
+    ///
+    /// Always `UnsupportedBackend`. Wasm stores have no durable manifest.
+    pub fn update_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
+        let _ = record;
+        Err(AssetsError::UnsupportedBackend)
     }
 }
 
@@ -584,6 +589,247 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use crate::{AssetStore, StorageBackend};
+
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
+    fn mismatched_voucher_charges_the_file_across_reopens() {
+        use std::fs;
+
+        use rkyv::rancor::Error;
+
+        use crate::{AcquisitionResult, ResourceKey, WriteSide, index::schema::AvailabilityFile};
+
+        let dir = tempfile::tempdir().expect("store");
+        let open = || {
+            AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .max_bytes(108)
+                .build()
+        };
+        let key = ResourceKey::relative("first", "page");
+        let store = open();
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, &[1; 108]).expect("write");
+        drop(writer.commit(Some(108)).expect("commit"));
+        store.checkpoint().expect("checkpoint");
+        drop(store);
+        let manifest = dir.path().join("_index/availability.bin");
+        let bytes = fs::read(&manifest).expect("manifest");
+        let mut snapshot = rkyv::from_bytes::<AvailabilityFile, Error>(&bytes).expect("decode");
+        snapshot
+            .assets
+            .get_mut("first")
+            .expect("root")
+            .resources
+            .get_mut("page")
+            .expect("page")
+            .final_len = Some(109);
+        fs::write(
+            manifest,
+            rkyv::to_bytes::<Error>(&snapshot).expect("encode"),
+        )
+        .expect("replace");
+        let store = open();
+        assert_eq!(store.final_len(&key), None);
+        assert!(!store.contains_range(&key, 0..108));
+        assert!(store.open_resource(&key, None).is_err());
+        assert!(
+            !store
+                .make_room(&ResourceKey::relative("first", "other"), 1)
+                .expect("same root")
+        );
+        store.checkpoint().expect("checkpoint");
+        drop(store);
+        let store = open();
+        assert_eq!(store.final_len(&key), None);
+        assert!(!store.make_room(&key, 1).expect("still charged"));
+        assert!(dir.path().join("first/page").is_file());
+        assert!(
+            store
+                .make_room(&ResourceKey::relative("second", "page"), 108)
+                .expect("admit")
+        );
+        assert!(!dir.path().join("first/page").exists());
+    }
+
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
+    fn failed_recovery_cannot_advertise_offline_playback() {
+        use std::fs;
+
+        use crate::{
+            AcquisitionResult, OfflinePinKey, OfflinePinRecord, OfflinePinState, ResourceKey,
+            WriteSide,
+        };
+
+        let dir = tempfile::tempdir().expect("store");
+        let open = || {
+            AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Disk {
+                    root: dir.path().into(),
+                })
+                .max_bytes(4)
+                .build()
+        };
+        let store = open();
+        let resource = ResourceKey::relative("track", "page");
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&resource, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, b"data").expect("write");
+        drop(writer.commit(Some(4)).expect("commit"));
+        let record = OfflinePinRecord {
+            key: OfflinePinKey {
+                source_identity: "track".into(),
+                variant: None,
+            },
+            asset_root: "track".into(),
+            state: OfflinePinState::AvailableOffline { bytes: 4 },
+            required_resources: vec!["page".into()],
+        };
+        store.pin_offline(record.clone()).expect("pin");
+        drop(store);
+        let manifest = dir.path().join("_index/availability.bin");
+        let saved = fs::read(&manifest).expect("snapshot");
+        fs::write(&manifest, b"broken").expect("damage");
+        let store = open();
+        assert!(store.offline_manifest_error().is_some());
+        assert!(store.open_resource(&resource, None).is_err());
+        let row = store.offline_pin(&record.key).expect("pin");
+        assert!(matches!(&row.state, OfflinePinState::Failed { .. }));
+        assert_eq!(store.offline_pins(), vec![row]);
+        drop(store);
+        fs::write(manifest, saved).expect("restore");
+        let store = open();
+        assert!(store.offline_manifest_error().is_none());
+        assert_eq!(store.offline_pin(&record.key), Some(record.clone()));
+        assert!(store.open_resource(&resource, None).is_ok());
+    }
+
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
+    fn stale_eviction_candidate_cannot_unlink_a_pending_writer() {
+        use crate::{AcquisitionResult, ReadSide, ResourceKey, WriteSide, index::EvictConfig};
+
+        let store = AssetStore::builder(crate::test_pools::pools()).build();
+        let super::StoreBackendInner::Disk { offline, .. } = &store.inner.backend else {
+            panic!("disk store required");
+        };
+        let key = ResourceKey::relative("track", "page");
+        offline.lru.touch("track", None).expect("register");
+        let limits = EvictConfig {
+            max_assets: Some(0),
+            max_bytes: None,
+        };
+        let candidates = offline.lru.eviction_candidates(
+            &limits,
+            &offline.pins.snapshot(),
+            &offline.index.pinned_roots(),
+        );
+        let [root] = candidates.as_slice() else {
+            panic!("expected one eviction candidate");
+        };
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("acquire")
+        else {
+            panic!("expected a writer");
+        };
+        writer.write_at(0, b"data").expect("write");
+        let evict = || {
+            offline
+                .pins
+                .evict_unpinned(root, || store.delete_asset(root))
+                .expect("evict")
+        };
+        assert!(!evict());
+        let reader = writer.commit(Some(4)).expect("commit");
+        let mut bytes = [0; 4];
+        assert_eq!(reader.read_at(0, &mut bytes).expect("read"), 4);
+        assert_eq!(&bytes, b"data");
+        assert!(!evict());
+        drop(reader);
+        assert!(evict());
+        assert_eq!(store.final_len(&key), None);
+    }
+
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
+    fn automatic_eviction_forgets_every_cached_reader_of_the_root() {
+        use crate::{AcquisitionResult, ResourceKey, WriteSide};
+
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .max_bytes(12)
+            .build();
+        let cold = ResourceKey::relative("cold", "track.bin");
+        let commit = |key: &ResourceKey, data: &[u8]| {
+            let AcquisitionResult::Pending(writer) =
+                store.acquire_resource(key, None).expect("acquire")
+            else {
+                panic!("new generation requires a writer");
+            };
+            writer.write_at(0, data).expect("write");
+            drop(
+                writer
+                    .commit(Some(u64::try_from(data.len()).expect("length")))
+                    .expect("commit"),
+            );
+        };
+        commit(&cold, b"cold");
+        drop(store.open_resource(&cold, None).expect("cached"));
+        for name in ["one", "two"] {
+            commit(&ResourceKey::relative("hot", name), b"12345");
+        }
+        assert_eq!(store.final_len(&cold), None);
+        assert!(store.open_resource(&cold, None).is_err());
+        commit(&cold, b"new");
+    }
+
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
+    fn admission_excludes_offline_bytes_and_clears_evicted_readers() {
+        use crate::{
+            AcquisitionResult, OfflinePinKey, OfflinePinRecord, OfflinePinState, ResourceKey,
+            WriteSide,
+        };
+
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .max_assets(1)
+            .max_bytes(4)
+            .build();
+        let [offline, cold, next] =
+            ["offline", "cold", "next"].map(|root| ResourceKey::relative(root, "track.bin"));
+        let commit = |key: &ResourceKey| {
+            let AcquisitionResult::Pending(writer) =
+                store.acquire_resource(key, None).expect("acquire")
+            else {
+                panic!("new generation requires a writer");
+            };
+            writer.write_at(0, b"data").expect("write");
+            drop(writer.commit(Some(4)).expect("commit"));
+        };
+        commit(&offline);
+        store
+            .pin_offline(OfflinePinRecord {
+                key: OfflinePinKey {
+                    source_identity: "offline".into(),
+                    variant: None,
+                },
+                asset_root: "offline".into(),
+                state: OfflinePinState::AvailableOffline { bytes: 4 },
+                required_resources: vec!["track.bin".into()],
+            })
+            .expect("pin");
+        assert!(store.make_room(&cold, 4).expect("admit cold"));
+        commit(&cold);
+        drop(store.open_resource(&cold, None).expect("open"));
+        assert!(store.make_room(&next, 4).expect("evict cold"));
+        assert_eq!(store.final_len(&offline), Some(4));
+        assert_eq!(store.final_len(&cold), None);
+        commit(&cold);
+    }
 
     #[kithara::test]
     fn clone_shares_one_inner_identity() {
@@ -599,8 +845,7 @@ mod tests {
         assert!(!store.is_same(&other));
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn close_notifies_after_store_and_resource_owners_release() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
@@ -641,8 +886,7 @@ mod tests {
         assert!(!dir.path().exists());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn close_with_an_unset_backend_keeps_the_root_until_the_writer_finishes() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
@@ -679,8 +923,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), cfg(not(target_arch = "wasm32")))]
     fn an_unset_backend_root_dies_with_its_last_owner() {
         use crate::{AcquisitionResult, ResourceKey};
 

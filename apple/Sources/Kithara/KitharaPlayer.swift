@@ -426,8 +426,28 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         }
     }
 
-    /// Create a new player instance.
+    /// Creates a player. Native refusal is a precondition failure.
     public init(config: Config = Config()) {
+        do {
+            _inner = try Self.openPlayer(config)
+        } catch {
+            preconditionFailure("Player construction failed: \(error)")
+        }
+        _rateSubject = CurrentValueSubject(_inner.rate())
+        bindPlayerEvents()
+    }
+
+    /// Creates a player or throws ``KitharaError`` if configuration or Host admission fails.
+    public init(opening config: Config) throws {
+        _inner = try Self.openPlayer(config)
+        _rateSubject = CurrentValueSubject(_inner.rate())
+        bindPlayerEvents()
+    }
+
+    private static func openPlayer(_ config: Config) throws -> AudioPlayer {
+        guard let bandCount = UInt32(exactly: config.eqBandCount) else {
+            throw KitharaError.invalidArgument("EQ band count must fit in UInt32")
+        }
         let ffiRules = config.keyRules.map { rule -> FfiKeyRule in
             FfiKeyRule(
                 processor: KeyProcessorBridge(processor: rule.processor),
@@ -440,7 +460,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         let ffiConfig = FfiPlayerConfig(
             store: config.store,
             keyOptions: FfiKeyOptions(rules: ffiRules),
-            eqBandCount: UInt32(config.eqBandCount),
+            eqBandCount: bandCount,
             authToken: config.authToken,
             playingRate: config.playingRate,
             playbackOrder: config.playbackOrder.ffi,
@@ -448,12 +468,13 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
             crossfadeSettings: config.crossfadeSettings.ffi
         )
         do {
-            self._inner = try AudioPlayer(config: ffiConfig)
-        } catch {
-            preconditionFailure("validated player configuration was rejected: \(error)")
+            return try AudioPlayer(config: ffiConfig)
+        } catch let error as FfiError {
+            throw KitharaError(ffi: error)
         }
-        self._rateSubject = CurrentValueSubject(_inner.rate())
+    }
 
+    private func bindPlayerEvents() {
         _eventCancellable = _eventSubject.sink { [weak self] event in
             switch event {
             case .currentItemChanged:

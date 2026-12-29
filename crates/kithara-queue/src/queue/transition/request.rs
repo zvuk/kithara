@@ -1,5 +1,5 @@
 use kithara_bufpool::HasPool;
-use kithara_command::{Seq, When};
+use kithara_command::{Rejection, Seq, When};
 use kithara_events::TrackId;
 use kithara_play::{
     Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, SessionBeat, Settled,
@@ -758,7 +758,7 @@ where
         };
         let snapshot = active.track.snapshot();
         active.load = Some(LoadState::Attaching(seq));
-        if active.role != Role::Leaving {
+        if active.role != Role::Leaving && !snapshot.as_ref().pending_lane {
             self.announce_loaded(snapshot.as_ref());
         }
     }
@@ -820,10 +820,24 @@ where
         wanted: bool,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
+        let reason = match settled {
+            Settled::Rejected { reason, .. } => Some(reason),
+            Settled::Applied { .. } | Settled::Pending => None,
+        };
+        self.reject_load_reason(index, reason, wanted, out)
+    }
+
+    pub(super) fn reject_load_reason(
+        &mut self,
+        index: usize,
+        reason: Option<&Rejection<PlayError>>,
+        wanted: bool,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
         let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
         let id = active.item;
         if self.tracks.is_changing_source(id)
-            && let Settled::Rejected { reason, .. } = settled
+            && let Some(reason) = reason
         {
             let error = QueueError::Play(super::super::hosted::refusal(reason));
             return self.fail_source_change(id, crate::track::failure_of(&error), out);
@@ -834,7 +848,7 @@ where
             .get_mut(index)
             .ok_or(PlayError::NoActiveSlot)?
             .load = None;
-        if let Settled::Rejected { reason, .. } = settled
+        if let Some(reason) = reason
             && !leaving
             && self.tracks.records().iter().any(|record| {
                 record.id == id

@@ -104,8 +104,9 @@ extension IntegrationRegressionsIOS {
         let seconds = try CrossfadeSettings(duration: .seconds(5))
         let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: bars))
         player.isMuted = true
+        let hostTempo = try player.sessionTempo()
         defer { player.stop() }
-        defer { restoreHostTempo(player) }
+        defer { restoreHostTempo(player, to: hostTempo) }
         let changed = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
         let started = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
         let handovers = OSAllocatedUnfairLock(initialState: [TrackId: BarsHandover]())
@@ -185,9 +186,13 @@ private func confirmedSessionTempo(_ player: KitharaPlayer, beatsPerMinute: Doub
 }
 
 @MainActor
-private func restoreHostTempo(_ player: KitharaPlayer) {
-    try? player.setSessionTempo(120)
-    _ = confirmedSessionTempo(player, beatsPerMinute: 120)
+private func restoreHostTempo(_ player: KitharaPlayer, to beatsPerMinute: Double) {
+    do {
+        try player.setSessionTempo(beatsPerMinute)
+        #expect(confirmedSessionTempo(player, beatsPerMinute: beatsPerMinute))
+    } catch {
+        Issue.record(error, "Could not restore the Host tempo")
+    }
 }
 
 @MainActor

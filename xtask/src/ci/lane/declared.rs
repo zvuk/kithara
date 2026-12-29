@@ -24,12 +24,7 @@ use crate::{
     consts,
 };
 
-/// Run a lane declared in `.config/xtask.toml`. Checks skipped pipeline
-/// kinds, platform, tools, and readiness before running commands. Steps that
-/// check rebuilds repeat as build-only.
-///
-/// Parameterized lanes need no Rust function. Functions remain only for logic
-/// parameters cannot express.
+/// Runs a lane declared in `.config/xtask.toml`.
 pub(crate) fn run(
     name: &str,
     process: &Process,
@@ -284,8 +279,6 @@ fn share_flag_in(
     }
 }
 
-/// Refuses what the lane declines before anything runs: a pipeline kind it
-/// declines, or a filterset it has no test suite to narrow.
 fn admit(lane: &CiLaneConfig, kind: &str, narrow: Option<&str>) -> Result<()> {
     if let Some(reason) = lane.kinds_refused.get(kind) {
         bail!("{reason}");
@@ -313,8 +306,7 @@ fn admit(lane: &CiLaneConfig, kind: &str, narrow: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Repeats the step build-only in the same directory to show why Cargo rebuilds
-/// each unit. Omits the timings report so a no-op build does not overwrite it.
+/// Repeats build-only without rewriting the timings report.
 fn rebuild_check(
     process: &Process,
     program: &OsStr,
@@ -345,8 +337,6 @@ fn rebuild_check(
     Ok(())
 }
 
-/// Cargo's status lines for units it would build: `Dirty` says why, and
-/// `Compiling` also names a unit it never built.
 fn rebuilt(transcript: &str) -> Vec<&str> {
     transcript
         .lines()
@@ -425,11 +415,7 @@ fn kind_name(kind: PipelineKind) -> String {
     kind.name().to_owned()
 }
 
-/// Put the dependency sources in place before the lane's first Cargo command.
-///
-/// A failed restore stays non-fatal because the cache only accelerates fetching.
-/// Missing `Cargo.lock` objects are normal and log quietly; only query errors
-/// warn.
+/// Best-effort source restore; missing `Cargo.lock` objects only log at debug.
 fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
     let (cargo_home, rc) = match source_layer_access(process, tools) {
         Ok(access) => access,
@@ -472,8 +458,7 @@ fn restore_source_layer(process: &Process, tools: &ToolsConfig) {
     }
 }
 
-/// Publish fetched sources from Review/Trusted main jobs into their own bucket.
-/// Missing local prerequisites remain nonfatal; a tried publication must succeed.
+/// Publishes fetched sources on main; missing local prereqs are non-fatal.
 fn publish_source_layer(process: &Process, tools: &ToolsConfig, kind: &str) -> Result<()> {
     let trust = CacheTrust::read(&|name| process.environment_var(name))?;
     let context = format!("kind={kind} trust={}", trust.as_str());
@@ -540,8 +525,6 @@ fn source_layer_access(process: &Process, tools: &ToolsConfig) -> Result<(PathBu
     Ok((cargo_home, rc))
 }
 
-/// Fill in the things a lane cannot spell for itself: where the checkout is
-/// and what a reviewed pin holds now.
 pub(crate) fn resolve(value: &str, process: &Process, pins: &Value) -> Result<String> {
     let mut filled = value.replace(
         consts::ROOT_PLACEHOLDER,
@@ -561,7 +544,6 @@ pub(crate) fn resolve(value: &str, process: &Process, pins: &Value) -> Result<St
     Ok(filled)
 }
 
-/// The step's own variables, resolved against the checkout and the pins.
 pub(crate) fn step_vars(
     step: &CiLaneStep,
     process: &Process,
@@ -573,8 +555,6 @@ pub(crate) fn step_vars(
         .collect()
 }
 
-/// Pins are reviewed data, so lanes name them instead of referencing fields.
-/// Adding a pin takes one line in `.config/ci-pins.toml`.
 fn pin(pins: &Value, key: &str) -> Result<String> {
     match pins.get(key) {
         Some(Value::String(value)) => Ok(value.clone()),
@@ -595,8 +575,6 @@ mod tests {
         process::{Recording, Step},
     };
 
-    /// A lane whose one step runs the suite and leaves its hang dumps under
-    /// the checkout.
     fn suite_lane() -> CiLaneConfig {
         CiLaneConfig {
             label: "fixture".to_owned(),
@@ -614,17 +592,14 @@ mod tests {
         }
     }
 
-    /// The steps a lane asks for, recorded against a checkout at `/checkout`.
     fn recorded(lane: &CiLaneConfig) -> Vec<Step> {
         recorded_narrowed(lane, None).unwrap()
     }
 
-    /// The steps a lane asks for when its suite is narrowed to `narrow`.
     fn recorded_narrowed(lane: &CiLaneConfig, narrow: Option<&str>) -> Result<Vec<Step>> {
         recorded_in(lane, PipelineKind::Main, narrow)
     }
 
-    /// The steps a lane asks for in a `kind` pipeline.
     fn recorded_in(
         lane: &CiLaneConfig,
         kind: PipelineKind,
@@ -669,7 +644,6 @@ mod tests {
         }
     }
 
-    /// A step that is not the suite, run beside it.
     fn formatting_step() -> CiLaneStep {
         CiLaneStep {
             args: vec!["fmt".to_owned()],
@@ -679,9 +653,6 @@ mod tests {
         }
     }
 
-    /// A narrowed lane passes the filterset to the test command, which composes
-    /// it with lane filters. Its rebuild check uses the same build. Non-suite
-    /// steps stay unnarrowed.
     #[test]
     fn a_narrowed_lane_hands_the_filterset_to_its_suite() {
         let mut lane = suite_lane();
@@ -799,8 +770,6 @@ mod tests {
         );
     }
 
-    /// A lane with no suite to narrow refuses the filterset before it runs
-    /// anything, rather than run whole what was asked to run narrowed.
     #[test]
     fn a_lane_without_a_suite_refuses_a_filterset() {
         let lane = CiLaneConfig {
@@ -818,8 +787,6 @@ mod tests {
         );
     }
 
-    /// A lane build follows one checkout, so Cargo checks mtimes on the step
-    /// toolchain. The step builds using only its own variables.
     #[test]
     fn a_step_builds_with_its_own_variables_alone() {
         let steps = recorded(&suite_lane());
@@ -833,9 +800,6 @@ mod tests {
         );
     }
 
-    /// Repeats the step build-only with the same variables and Cargo rebuild
-    /// reasons in plain text. Omits the timings report so a no-op build cannot
-    /// overwrite it.
     #[test]
     fn a_rebuild_check_repeats_its_step_building_only() {
         let mut lane = suite_lane();

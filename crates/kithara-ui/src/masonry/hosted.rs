@@ -18,8 +18,8 @@ use crate::{
         tree::Tree,
     },
     draw::{Pt, Rect},
-    engine::{Descriptor, Engine, Target, TextInputSnapshot},
-    expand::{Binding, ControlSpec},
+    engine::{Engine, Target, TextInputSnapshot},
+    expand::Binding,
     hosts::{
         hosted::{
             HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan,
@@ -27,7 +27,6 @@ use crate::{
         },
         picker::picker_hits,
     },
-    ids::InternId,
     interact::Hit,
     masonry::paint::tree::Drawn as TreeDrawn,
     module::{TableColumn, TableFrame},
@@ -74,23 +73,6 @@ impl HostedState for MasonryHostedState {
         );
         let _ = state.source.get_or_init(|| source);
     }
-}
-
-pub(crate) fn hosted_control_plan(
-    path: InternId,
-    spec: &ControlSpec,
-    read: Option<&Binding>,
-    ctx: Ctx<'_, '_>,
-    skin: &Skin,
-) -> Option<HostedControlPlan<MasonryHostedState>> {
-    HostedControlPlan::resolved(
-        ctx.ui.resolve(path),
-        spec,
-        read.and_then(|binding| ctx.read(binding)),
-        read,
-        ctx.scope(read),
-        Resolving { skin, ctx },
-    )
 }
 
 pub(crate) trait TableProjection {
@@ -181,22 +163,6 @@ pub(crate) struct TreeSource {
 }
 
 impl HostedControlPlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        if let Self::Tree(plan) = self {
-            return plan.descriptor_count();
-        }
-        if let Self::Table(plan) = self {
-            return plan.descriptor_count();
-        }
-        1
-    }
-
-    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
-        let mut descriptors = Vec::with_capacity(self.descriptor_count());
-        self.append_descriptors(&mut descriptors);
-        descriptors
-    }
-
     pub(crate) fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -258,17 +224,7 @@ impl HostedControlPlan<MasonryHostedState> {
                 path,
                 Hit::new(point, fader_bounds(bounds, *style, *labelled, *metrics)),
             )),
-            Self::Activation { path, .. }
-            | Self::Crossing { path }
-            | Self::Segmented { path, .. }
-            | Self::Crossfader { path }
-            | Self::Knob { path, .. }
-            | Self::StereoMeter { path }
-            | Self::VerticalVu { path }
-            | Self::Wave { path }
-            | Self::HeroWave { path, .. } => {
-                targets.push(Target::new(path, Hit::new(point, bounds)));
-            }
+            _ => targets.push(self.target(Hit::new(point, bounds))),
         }
     }
 
@@ -278,13 +234,16 @@ impl HostedControlPlan<MasonryHostedState> {
             _ => None,
         }
     }
+
+    #[cfg(test)]
+    fn descriptors(&self) -> Vec<crate::engine::Descriptor> {
+        let mut descriptors = Vec::new();
+        self.append_descriptors(&mut descriptors);
+        descriptors
+    }
 }
 
 impl TreePlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
-    }
-
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -398,22 +357,6 @@ impl TreePlan<MasonryHostedState> {
 }
 
 impl TablePlan<MasonryHostedState> {
-    fn descriptor_count(&self) -> usize {
-        let picture = self.picture.borrow();
-        picture
-            .columns()
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(picture.columns(), *index))
-            .count()
-            + picture
-                .columns()
-                .iter()
-                .filter(|column| column.column.write().is_some())
-                .count()
-            + 3
-    }
-
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,

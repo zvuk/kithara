@@ -28,6 +28,8 @@ pub mod mock;
 pub mod plugins;
 pub mod pools;
 pub mod recording;
+#[cfg(feature = "gui")]
+pub(crate) mod signal;
 pub mod sources;
 #[cfg(feature = "gui")]
 pub mod state;

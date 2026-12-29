@@ -395,11 +395,15 @@ impl Saturator {
         Ok(())
     }
 
-    /// True when both filters hold no history and level matching settled on
-    /// the power floor. Sound after silence then starts like a fresh saturator.
+    /// True when Drive and its fade have settled, both filters hold no history
+    /// and level matching lies on the power floor. Sound after silence then
+    /// starts like a fresh saturator.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
-        self.at_rest() && self.settled
+        self.drive.has_settled()
+            && self.fade == fade_of(self.drive.current_value())
+            && self.at_rest()
+            && self.settled
     }
 
     fn at_rest(&self) -> bool {
@@ -418,6 +422,10 @@ impl DeckEffect for Saturator {
             left.fill(0.0);
             right.fill(0.0);
         }
+    }
+
+    fn reset(&mut self) {
+        Self::reset(self);
     }
 
     fn set(&mut self, change: FxParamChange) {
@@ -530,17 +538,17 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     }
 }
 
-fn fade_of(drive: f64) -> f64 {
+pub(super) fn fade_of(drive: f64) -> f64 {
     if drive > 0.0 { 1.0 } else { 0.0 }
 }
 
-fn fade_step(rate: NonZeroU32) -> f64 {
+pub(super) fn fade_step(rate: NonZeroU32) -> f64 {
     (consts::SATURATOR_FADE_SECONDS * f64::from(rate.get()))
         .max(1.0)
         .recip()
 }
 
-fn blend_of(fade: f64) -> f64 {
+pub(super) fn blend_of(fade: f64) -> f64 {
     fade * fade * (-2.0_f64).mul_add(fade, 3.0)
 }
 
@@ -560,7 +568,7 @@ fn low_pass() -> Result<Biquad, FilterError> {
     Ok(filter)
 }
 
-fn parameter_domains() -> Result<[FxParamDescriptor; 1], SaturatorError> {
+pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 1], SaturatorError> {
     let Some(drive) = FxParamDescriptor::checked(
         f64::from(Drive::MIN)..=f64::from(Drive::MAX),
         FxParamUnit::Ratio,
@@ -577,12 +585,11 @@ mod tests {
 
     use super::*;
 
-    const LOUD: usize = 4_800;
-    const SILENT_SECONDS: usize = 40;
-    const SECOND: usize = 48_000;
-
     #[kithara::test(timeout(Long))]
     fn matching_history_never_turns_subnormal_in_long_silence() {
+        const SECOND: usize = 48_000;
+        const LOUD: usize = SECOND / 10;
+        const SILENT_SECONDS: usize = 40;
         let rate = NonZeroU32::new(48_000).expect("48 kHz is nonzero");
         let mut effect = Saturator::new(
             rate,

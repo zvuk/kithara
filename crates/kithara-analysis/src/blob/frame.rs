@@ -20,15 +20,23 @@ pub(crate) fn write_frame(out: &mut Vec<u8>, magic: [u8; 4], body: &[u8]) -> Res
 }
 
 pub(crate) fn read_frame(bytes: &[u8], magic: [u8; 4]) -> Result<Vec<u8>, BlobError> {
+    read_bounded_frame(bytes, magic, consts::MAX_DECODED_ANALYSIS_BYTES)
+}
+
+pub(super) fn read_bounded_frame(
+    bytes: &[u8],
+    magic: [u8; 4],
+    ceiling: usize,
+) -> Result<Vec<u8>, BlobError> {
     let mut reader = Reader::new(bytes);
     let flags = reader.read_header(magic, 1)?;
     let decoded_len = reader.read_u32()? as usize;
-    if decoded_len > consts::MAX_DECODED_ANALYSIS_BYTES {
+    if decoded_len > ceiling {
         return Err(BlobError::TooLarge);
     }
     let body = reader.read_slice(reader.remaining())?;
     if flags == 1 {
-        inflate(body, decoded_len, consts::MAX_DECODED_ANALYSIS_BYTES)
+        inflate(body, decoded_len, ceiling)
     } else if body.len() == decoded_len {
         Ok(body.to_vec())
     } else {

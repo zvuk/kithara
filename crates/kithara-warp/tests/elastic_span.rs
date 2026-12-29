@@ -113,12 +113,11 @@ fn reverse_quantization_keeps_a_descending_cursor_inside_the_rate_envelope() {
     assert_close(plan.cursor().continuous(), 120.0);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 #[case::reverse(360.0, [359.25, 239.25, 119.25], -120.0)]
 #[case::forward(0.75, [0.0, 120.0, 240.0], 120.0)]
 fn a_negative_phase_error_converges_without_a_source_jump(
@@ -131,12 +130,11 @@ fn a_negative_phase_error_converges_without_a_source_jump(
     assert_eq!(residuals, vec![-0.75, -0.5, -0.25, 0.0]);
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn small_phase_error_converges_without_a_source_jump_and_is_partition_independent() {
     let (residuals, cursor) = phase_residuals(source_cursor(0.0), [0.75, 120.75, 240.75], 120.0);
 
@@ -149,12 +147,11 @@ fn small_phase_error_converges_without_a_source_jump_and_is_partition_independen
     assert_eq!(whole.cursor().integer(), cursor.integer());
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn one_frame_error_is_continuous_but_larger_error_requires_relocation() {
     let cursor = Some(source_cursor(0.0));
     plan(&[span(1.0, 121.0, 120)], cursor)
@@ -170,12 +167,11 @@ fn one_frame_error_is_continuous_but_larger_error_requires_relocation() {
     ));
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn correction_respects_configured_rate_headroom() {
     let cursor = Some(source_cursor(0.0));
     let error = plan(&[span(0.75, 4.75, 1)], cursor)
@@ -245,12 +241,11 @@ fn plan_limits_apply_to_the_complete_backend_block() {
     );
 }
 
-#[cfg(any(
+#[kithara::test(cfg(any(
     feature = "stretch-signalsmith",
     feature = "stretch-bungee",
     feature = "stretch-glide"
-))]
-#[kithara::test]
+)))]
 fn one_span_must_fit_the_prepared_source_limit() {
     let limit = capabilities().max_source_frames();
     let source_end = f64::from(u32::try_from(limit + 1).expect("the source limit fits u32"));

@@ -78,19 +78,11 @@ pub(super) struct BridgeConfig {
     pub(super) gitlab_project_path: String,
     pub(super) gitlab_username: String,
     pub(super) gitlab_token_file: PathBuf,
-    /// The default branch on each side, named separately.
-    ///
-    /// One key served both while the two repositories agreed on the name. They
-    /// no longer do: GitLab calls its default branch `develop` and GitHub calls
-    /// its own `main`, and a single value cannot be right for both.
+    /// Separate default branches (GitLab uses `develop`; GitHub uses `main`).
     pub(super) github_branch: String,
     pub(super) gitlab_branch: String,
     pub(super) state_dir: PathBuf,
-    /// Numeric GitHub user IDs (`user.id`) whose pull requests can check on GitLab.
-    ///
-    /// Entries can be positive integers, decimal ID strings, or `$VAR_NAME`
-    /// references resolved from GitLab CI/CD project variables on each tick.
-    /// Empty by default, which skips GitLab verification for every pull request.
+    /// Numeric GitHub user IDs or `$VAR_NAME` GitLab refs allowed to run on GitLab.
     #[serde(default)]
     pub(super) trusted_authors: Vec<TrustedAuthorValue>,
 }
@@ -264,12 +256,7 @@ impl TrustedAuthors {
     }
 }
 
-/// The secrets a bridge configuration points at, for the installer that has to
-/// check who owns them before activating the service.
-///
-/// It reads them from here instead of declaring the file shape twice. A
-/// separate copy kept asking for the GitHub App private key after the move to
-/// tokens. That would have rejected valid configs at the last switchover step.
+/// Secret file paths read from `config` for installer ownership checks.
 pub(crate) fn secret_files(config: &Path) -> Result<[PathBuf; 2]> {
     let config = BridgeConfig::load(config)?;
     Ok([config.github_token_file, config.gitlab_token_file])
@@ -426,10 +413,6 @@ mod tests {
         );
     }
 
-    /// The list is anchored in the host's configuration using immutable numeric
-    /// GitHub user IDs and can include `$VAR` references to GitLab CI/CD project
-    /// variables. Absent by default, so every contributor is treated as
-    /// untrusted until configured otherwise.
     #[test]
     fn trusted_authors_come_from_the_host_configuration_and_default_to_none() {
         let none = toml::from_str::<BridgeConfig>(&example()).unwrap();
@@ -536,10 +519,6 @@ mod tests {
         );
     }
 
-    /// What the installer checks ownership of before it activates the service.
-    /// A separate declaration kept asking for a GitHub App private key after the
-    /// bridge moved to a token. Both tokens must come from the parsed config
-    /// and exist.
     #[test]
     fn the_installer_is_handed_both_tokens_from_the_bridge_configuration() {
         let directory = tempfile::tempdir().unwrap();

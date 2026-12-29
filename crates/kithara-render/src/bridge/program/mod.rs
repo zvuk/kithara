@@ -6,5 +6,6 @@ pub(crate) use curve::{CurveCursor, ParameterCurve};
 pub use curve::{ParameterCurveError, ParameterKnot};
 pub use deck::{DeckParameter, DeckProgram, FxTarget, LayoutRevision};
 pub use rack::{
-    FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot,
+    FxCellChange, FxRackSnapshot, FxSlotAddress, FxSlotChange, FxSlotEdit, FxSlotParamSnapshot,
+    FxSlotRefusal, FxSlotSnapshot,
 };

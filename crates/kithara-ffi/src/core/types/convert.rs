@@ -53,6 +53,7 @@ impl From<PlayError> for FfiError {
             PlayError::EngineNotRunning => Self::EngineNotRunning,
             err @ (PlayError::ItemConsumed { .. }
             | PlayError::ArmedItemMismatch { .. }
+            | PlayError::FxSlot(_)
             | PlayError::EqBandOutOfRange { .. }
             | PlayError::InvalidParameter { .. }) => Self::InvalidArgument {
                 reason: err.to_string(),

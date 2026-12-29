@@ -17,9 +17,7 @@ use crate::{
     publish,
 };
 
-/// What the release publishes, rendered locally. CI publishes through
-/// `ci release publish`, which runs the channel's steps in order: tag,
-/// releases, Pages, crates.
+/// Local release artifact renderer; CI publishes through `ci release publish`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ReleaseArgs {
     #[command(subcommand)]
@@ -34,7 +32,7 @@ enum ReleaseCommand {
         #[arg(long)]
         identity: Option<String>,
     },
-    /// Render the changelog from the history and the release tags.
+    /// Fetch the release tags that branch checkouts omit and render the changelog.
     Changelog {
         /// Name the commits after the last release tag as this version.
         #[arg(long)]
@@ -64,8 +62,6 @@ pub(crate) fn run(args: &ReleaseArgs, ctx: &Ctx) -> Result<()> {
             if let Some(version) = version {
                 tag::validate_version(version)?;
             }
-            // The release tags sit beside the branch, so no branch fetch
-            // brought them, and without them every release folds into one.
             Remote::github(&cfg.github_repo, None)?.fetch_tags(&ctx.root)?;
             changelog::write(&ctx.root, &cfg.changelog, tools, version.as_deref())
         }
@@ -88,10 +84,8 @@ pub(crate) fn run(args: &ReleaseArgs, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Stamp `version` on top of `source` and tag the stamp on both remotes.
-/// `crates` are the crates the release publishes: while crates.io holds none
-/// of them at `version`, a tag another build made is replaced. Answers the
-/// tagged commit.
+/// Stamps `version` on `source` and tags both remotes; replaces an existing
+/// tag while crates.io lacks `version`.
 pub(crate) fn tag_release(
     ctx: &Ctx,
     source: &str,
@@ -168,11 +162,7 @@ pub(crate) fn publish_pages(
     Ok(())
 }
 
-/// The rolling build channel. A nightly has no version, manifest checksum, or
-/// registry entry. It shows what the default branch head builds today. One tag
-/// holds it, and each run replaces the tag, release, and assets. Assets cannot
-/// take new bytes under an existing name. A consumer pins the tag once and
-/// follows the branch.
+/// Replaces the rolling nightly tag, release, and assets from `source`.
 pub(crate) fn publish_nightly(ctx: &Ctx, source: &str, artifacts: &Path) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     let cfg = &ext.release;
@@ -185,7 +175,7 @@ pub(crate) fn publish_nightly(ctx: &Ctx, source: &str, artifacts: &Path) -> Resu
     let sha = git(root, &["rev-parse", &format!("{source}^{{commit}}")])?;
     let date = git(root, &["show", "-s", "--format=%cI", &sha])?;
     let subject = git(root, &["show", "-s", "--format=%s", &sha])?;
-    let assets = nightly_assets(cfg, artifacts)?;
+    let assets = release_assets(cfg, artifacts)?;
     let notes = notes::nightly(&cfg.title, &sha, &date, &subject, &checksums(&assets)?);
     let title = format!("{} nightly", cfg.title);
 
@@ -211,7 +201,6 @@ fn build_site(
     site::assemble(cfg, tools, artifacts, &section, out)
 }
 
-/// Every configured artifact: a release ships all of them.
 fn release_assets(cfg: &ReleaseConfig, artifacts: &Path) -> Result<Vec<PathBuf>> {
     cfg.assets()
         .map(|name| {
@@ -225,30 +214,6 @@ fn release_assets(cfg: &ReleaseConfig, artifacts: &Path) -> Result<Vec<PathBuf>>
             Ok(path)
         })
         .collect()
-}
-
-/// Whatever the build jobs handed over. The primary framework must exist so
-/// the channel publishes real output. Other artifacts ship when built, so one
-/// lane failure spares the rest.
-fn nightly_assets(cfg: &ReleaseConfig, artifacts: &Path) -> Result<Vec<PathBuf>> {
-    let primary = artifacts.join(&cfg.core_asset);
-    if !primary.is_file() {
-        bail!(
-            "the nightly channel needs {}, which the release build jobs did not leave at {}",
-            cfg.core_asset,
-            primary.display()
-        );
-    }
-    let mut assets = Vec::new();
-    for name in cfg.assets() {
-        let path = artifacts.join(name);
-        if path.is_file() {
-            assets.push(path);
-        } else {
-            println!("[nightly] {name} was not built — skipping");
-        }
-    }
-    Ok(assets)
 }
 
 fn checksums(assets: &[PathBuf]) -> Result<Vec<(String, String)>> {
@@ -314,25 +279,26 @@ mod tests {
         }
     }
 
-    /// The nightly publishes whatever the lanes built, but the framework the
-    /// channel exists to carry is not optional.
     #[test]
-    fn the_nightly_channel_ships_what_was_built() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let cfg = config();
-
-        let error = nightly_assets(&cfg, dir.path()).expect_err("no primary artifact");
-        assert!(error.to_string().contains("primary.zip"), "{error}");
-
-        for name in ["primary.zip", "kithara.aar"] {
-            fs::write(dir.path().join(name), b"x").expect("write artifact");
+    fn neither_channel_can_publish_a_partial_set_of_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = KitharaExt::load(&crate::testing::workspace::root())
+            .unwrap()
+            .release;
+        for name in cfg.assets() {
+            fs::write(dir.path().join(name), b"x").unwrap();
         }
-        let assets = nightly_assets(&cfg, dir.path()).expect("primary artifact is there");
-        let names: Vec<_> = assets.iter().map(|p| file_name(p).unwrap()).collect();
-        assert_eq!(names, ["primary.zip", "kithara.aar"]);
+        let assets = release_assets(&cfg, dir.path()).unwrap();
+        assert_eq!(assets.len(), cfg.assets().count());
+        for name in cfg.assets() {
+            let asset = dir.path().join(name);
+            fs::remove_file(&asset).unwrap();
+            let error = release_assets(&cfg, dir.path()).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+            fs::write(asset, b"x").unwrap();
+        }
     }
 
-    /// A release is every configured artifact or nothing.
     #[test]
     fn a_release_needs_every_artifact() {
         let dir = tempfile::tempdir().expect("temp dir");

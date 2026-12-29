@@ -98,16 +98,28 @@ pub(crate) fn decoded_profile(
     }
 }
 
-/// Frame-level codec contract paired with a [`crate::demuxer::Demuxer`] in
-/// `ComposedDecoder<D, C, S>`.
-///
-/// Implementations consume one demuxed frame at a time and write
-/// interleaved f32 PCM into the caller-given pool buffer (`out`).
-/// They never see container bytes - container parsing is the demuxer's
-/// job. They never allocate their own `Vec<f32>`. Output uses the injected
-/// typed pool region, keeping warm hot paths zero-alloc.
-pub(crate) trait FrameCodec: Send + 'static {
-    /// Decode one demuxed frame into `out` (interleaved f32 from the shared
+pub(crate) trait FrameBuffer {
+    fn clear_pcm(&mut self);
+}
+
+impl FrameBuffer for SampleBuffer {
+    fn clear_pcm(&mut self) {
+        self.clear();
+    }
+}
+
+#[cfg(any(feature = "symphonia", android_backend))]
+impl<T: kithara_signal::SampleRepr> FrameBuffer
+    for kithara_bufpool::PooledVec<kithara_signal::Sample<T>, 8>
+{
+    fn clear_pcm(&mut self) {
+        self.clear();
+    }
+}
+
+/// Decode demuxed packets into the selected interleaved pool storage.
+pub(crate) trait FrameCodec<B: FrameBuffer = SampleBuffer>: Send + 'static {
+    /// Decode one demuxed frame into `out` (interleaved PCM from the shared
     /// pool). Returns frames written, or `0` for warm-up or backpressure. The
     /// frame keeps its encoded presentation interval. `packet_desc` holds
     /// opaque VBR metadata (Apple `AudioStreamPacketDescription`); empty for
@@ -122,7 +134,7 @@ pub(crate) trait FrameCodec: Send + 'static {
         &mut self,
         frame: crate::demuxer::Frame<'_>,
         metadata: crate::demuxer::PacketMetadata,
-        out: &mut SampleBuffer,
+        out: &mut B,
     ) -> DecodeResult<DecodedPacket>;
 
     fn decoded_codec(&self) -> Option<AudioCodec> {
@@ -151,6 +163,12 @@ pub(crate) trait FrameCodec: Send + 'static {
     /// reset.
     fn flush(&mut self) -> DecodeResult<()>;
 
+    /// The decoded packet identity after a successful flush.
+    /// `Kept` requires stable PCM and packet geometry across the reset.
+    fn landing_clock(&self) -> crate::LandingClock {
+        crate::LandingClock::Kept
+    }
+
     fn has_output(&self) -> bool {
         false
     }
@@ -171,7 +189,7 @@ pub(crate) trait FrameCodec: Send + 'static {
         self.spec().sample_rate.get() != source_sample_rate
     }
 
-    fn prepare_output(&self, _out: &mut SampleBuffer) -> DecodeResult<()> {
+    fn prepare_output(&self, _out: &mut B) -> DecodeResult<()> {
         Ok(())
     }
 
@@ -187,8 +205,8 @@ pub(crate) trait FrameCodec: Send + 'static {
 
     fn spec(&self) -> AudioSpec;
 
-    fn take_output(&mut self, out: &mut SampleBuffer) -> DecodeResult<DecodedPacket> {
-        out.clear();
+    fn take_output(&mut self, out: &mut B) -> DecodeResult<DecodedPacket> {
+        out.clear_pcm();
         Ok(DecodedPacket::new(
             0,
             crate::demuxer::PacketMetadata::default(),

@@ -4,10 +4,10 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
     command::When,
-    effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit},
+    effects::DeckEffect,
     play::{
-        CurveShape, DeckParameter, DeckProgram, DeckRefusal, FxTarget, ParameterKnot, PlayError,
-        RouteKnob,
+        CurveShape, DeckParameter, DeckProgram, DeckRefusal, FxParamChange, FxParamDescriptor,
+        FxParamMapping, FxParamUnit, FxTarget, ParameterKnot, PlayError, RouteKnob,
     },
     queue::QueueError,
     signal::SessionFrame,

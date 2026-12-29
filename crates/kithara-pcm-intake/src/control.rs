@@ -250,8 +250,7 @@ mod tests {
         assert!(control.try_enter_write().is_none());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test]
+    #[kithara::test(cfg(not(target_arch = "wasm32")))]
     fn concurrent_write_admission_and_finish_never_drop_published_block() {
         use kithara_platform::{sync::Arc, thread};
 

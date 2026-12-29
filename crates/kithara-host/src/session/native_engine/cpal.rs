@@ -83,10 +83,7 @@ impl AcquiredOutput {
     }
 }
 
-/// A missing device displaces a pinned selection. An invalidated stream
-/// (reported by `CoreAudio` on nominal rate change) or a changed default
-/// only requests reopen. The requested device resolves again before any
-/// fallback.
+/// A missing device displaces the selection. Other route faults only request reopen.
 fn route_change_reason(kind: ErrorKind) -> Option<RouteChangeReason> {
     match kind {
         ErrorKind::DeviceNotAvailable => Some(RouteChangeReason::OldDeviceUnavailable),
@@ -303,34 +300,27 @@ impl ConvertedOutput {
         output: &mut [T],
         info: &cpal::OutputCallbackInfo,
     ) {
-        let frames = self.scope.frames_for_samples(output.len());
+        let total_frames = output
+            .len()
+            .checked_div(usize::from(self.scope.channels))
+            .unwrap_or(0);
+        let frames = u64::try_from(total_frames).unwrap_or(u64::MAX);
         let seq = self.scope.emit_begin(frames);
+        let mut invocation = self.callback.begin_invocation(total_frames, info);
         let mut subchunks: u64 = 0;
-        let mut inferred_underflow = false;
-        let mut inferred_dropped_frames: u64 = 0;
         for chunk in output.chunks_mut(self.capacity) {
             let scratch = self
                 .scratch
                 .get_mut(..chunk.len())
                 .expect("invariant: conversion chunk fits prepared scratch");
-            let outcome = self.callback.process(scratch, info);
-            inferred_underflow |= outcome.inferred_underflow;
-            inferred_dropped_frames =
-                inferred_dropped_frames.saturating_add(outcome.inferred_dropped_frames);
+            self.callback.render_chunk(&mut invocation, scratch);
             for (dst, sample) in chunk.iter_mut().zip(scratch.iter()) {
                 *dst = T::from_sample_(*sample);
             }
             subchunks = subchunks.saturating_add(1);
         }
-        self.scope.emit_end(
-            seq,
-            frames,
-            subchunks,
-            CallbackOutcome {
-                inferred_underflow,
-                inferred_dropped_frames,
-            },
-        );
+        self.scope
+            .emit_end(seq, frames, subchunks, invocation.outcome);
     }
 }
 
@@ -409,19 +399,41 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{hint::black_box, num::NonZeroU32};
+    use std::{cell::RefCell, hint::black_box, num::NonZeroU32};
 
+    use kithara_command::When;
+    use kithara_events::{EventBus, EventReceiver};
+    use kithara_platform::tokio::sync::broadcast::error::TryRecvError;
+    use kithara_play::Tempo;
     use kithara_test_utils::test::usdt;
+    use kithara_warp::BeatGridId;
     use ringbuf::HeapCons;
 
     use super::*;
-    use crate::session::context::SessionGraph;
+    use crate::{
+        session::{TransportEvent, context::SessionGraph, tests::graph::GraphSession},
+        settings::HostSettingsChange,
+    };
 
     fn test_callback_info(playback_ms: u64) -> cpal::OutputCallbackInfo {
         cpal::OutputCallbackInfo::new(cpal::OutputStreamTimestamp {
             callback: cpal::StreamInstant::ZERO,
             playback: cpal::StreamInstant::from_millis(playback_ms),
         })
+    }
+
+    fn open_processor(rate: u32, max_block_frames: u32) -> (SessionGraph, SessionProcessor) {
+        let mut graph = SessionGraph::new(firewheel::FirewheelConfig::default());
+        let processor = graph
+            .activate(ActivateInfo {
+                sample_rate: NonZeroU32::new(rate).expect("rate"),
+                max_block_frames: NonZeroU32::new(max_block_frames).expect("block"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .expect("processor");
+        (graph, processor)
     }
 
     fn setup_processor(
@@ -432,16 +444,7 @@ mod tests {
         HeapProd<SessionProcessor>,
         HeapCons<SessionProcessor>,
     ) {
-        let mut graph = SessionGraph::new(firewheel::FirewheelConfig::default());
-        let proc_node = graph
-            .activate(ActivateInfo {
-                sample_rate: NonZeroU32::new(rate).expect("rate"),
-                max_block_frames: NonZeroU32::new(max_block_frames).expect("block"),
-                num_stream_in_channels: 0,
-                num_stream_out_channels: 2,
-                input_to_output_latency_seconds: 0.0,
-            })
-            .expect("processor");
+        let (graph, proc_node) = open_processor(rate, max_block_frames);
         let (mut install, incoming) = HeapRb::new(1).split();
         assert!(install.try_push(proc_node).is_ok());
         (graph, install, incoming)
@@ -584,9 +587,6 @@ mod tests {
         );
     }
 
-    /// A sentinel buffer proves the trailing 116-frame chunk converted
-    /// before close. The end record counts converted chunks, so an early
-    /// record publishes 3 instead of 4 (`rtsan-admit` reads that count).
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();
@@ -596,7 +596,6 @@ mod tests {
             OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
             128 * 2,
         );
-        // 500 frames: three whole 128-frame conversion chunks and a 116-frame tail.
         let mut buffer = [i16::MAX; 500 * 2];
         output.process(&mut buffer, &test_callback_info(0));
         assert!(
@@ -613,8 +612,6 @@ mod tests {
         );
     }
 
-    /// A registered emitter that runs no device invocation publishes no begin or
-    /// end record, so an enabled-emitter admission has nothing to admit.
     #[kithara::test]
     fn a_registered_emitter_publishes_no_record_without_an_invocation() {
         probe::register_probes();
@@ -679,5 +676,313 @@ mod tests {
         let mut buf = [0.0_f32; 128 * 2];
         output.process(&mut buf, &test_callback_info(0));
         let _ = black_box(forbidden_allocation_fixture());
+    }
+
+    #[kithara::test]
+    fn start_with_play_registers_probes_off_rt_before_first_callback_runs() {
+        let (graph, processor) = open_processor(48_000, 256);
+        let (install, incoming) = HeapRb::new(1).split();
+        let output = RefCell::new(F32Output {
+            scope: OutputCallbackScope::new(
+                next_stream_id(),
+                48_000,
+                2,
+                SampleFormatCode::F32 as u16,
+            ),
+            callback: OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
+        });
+        let mut buffer = [0.0_f32; 256 * 2];
+        let trace = usdt::scope();
+        let (_install, output) = start_with_play(install, output, processor, |stream| {
+            stream
+                .borrow_mut()
+                .process(&mut buffer, &test_callback_info(0));
+            Ok(())
+        })
+        .expect("f32 start");
+        let recorded = trace.events();
+        drop(trace);
+        assert_eq!(output.into_inner().scope.invocation_seq, 1);
+        assert_eq!(graph.heartbeat(), 256);
+        assert!(
+            recorded
+                .iter()
+                .all(|event| event.target != "kithara_host_probe")
+        );
+
+        let (graph, processor) = open_processor(48_000, 128);
+        let (install, incoming) = HeapRb::new(1).split();
+        let output = RefCell::new(ConvertedOutput::new(
+            OutputCallbackScope::new(next_stream_id(), 48_000, 2, SampleFormatCode::I16 as u16),
+            OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
+            128 * 2,
+        ));
+        let mut buffer = [i16::MAX; 500 * 2];
+        let trace = usdt::scope();
+        let (_install, output) = start_with_play(install, output, processor, |stream| {
+            stream
+                .borrow_mut()
+                .process(&mut buffer, &test_callback_info(0));
+            Ok(())
+        })
+        .expect("converted start");
+        let recorded = trace.events();
+        drop(trace);
+        assert!(buffer.iter().all(|&sample| sample == 0));
+        assert_eq!(output.into_inner().scope.invocation_seq, 1);
+        assert_eq!(graph.heartbeat(), 500);
+        assert!(
+            recorded
+                .iter()
+                .all(|event| event.target != "kithara_host_probe")
+        );
+
+        let (_graph, held) = open_processor(48_000, 128);
+        let (mut install, _incoming) = HeapRb::new(1).split();
+        assert!(install.try_push(held).is_ok());
+        let (_graph, extra) = open_processor(48_000, 128);
+        let error = start_with_play(install, (), extra, |_| Ok(()))
+            .err()
+            .expect("full install");
+        assert_eq!(error.kind(), ErrorKind::BackendError);
+
+        let (_graph, processor) = open_processor(48_000, 128);
+        let (install, _incoming) = HeapRb::new(1).split();
+        let error = start_with_play(install, (), processor, |_| {
+            Err(cpal::Error::new(ErrorKind::DeviceNotAvailable))
+        })
+        .err()
+        .expect("play");
+        assert_eq!(error.kind(), ErrorKind::DeviceNotAvailable);
+    }
+
+    #[kithara::test]
+    fn converted_multi_subchunk_stream_retains_geometry_error_wire_and_on_time_period() {
+        probe::register_probes();
+        let (graph, _install, incoming) = setup_processor(48_000, 128);
+        let mut output = ConvertedOutput::new(
+            OutputCallbackScope::new(next_stream_id(), 48_000, 2, SampleFormatCode::I16 as u16),
+            OutputCallback::new(incoming, 2, NonZeroU32::new(48_000).expect("rate")),
+            128 * 2,
+        );
+        let trace = usdt::scope();
+        let mut first = [i16::MAX; 500 * 2];
+        output.process(&mut first, &test_callback_info(0));
+        let mut second = [i16::MAX; 512 * 2];
+        output.process(&mut second, &test_callback_info(10));
+        let recorded = trace.events();
+        drop(trace);
+        assert!(first.iter().all(|&sample| sample == 0));
+        assert!(second.iter().all(|&sample| sample == 0));
+        assert_eq!(output.scope.invocation_seq, 2);
+        assert_eq!(graph.heartbeat(), 1_012);
+        assert!(graph.audio_clock_instant().is_some());
+        assert!(
+            recorded
+                .iter()
+                .all(|event| event.target != "kithara_host_probe")
+        );
+
+        let first_id = next_stream_id();
+        let second_id = next_stream_id();
+        assert!(second_id > first_id);
+
+        for (channels, rate, format) in [
+            (1_u16, 44_100_u32, SampleFormatCode::I8),
+            (2, 48_000, SampleFormatCode::I32),
+            (6, 96_000, SampleFormatCode::F64),
+        ] {
+            let mut scope = OutputCallbackScope::new(1, rate, channels, format as u16);
+            let [op, _, _, _, packed_rate, packed] = scope.begin_args(64);
+            assert_eq!(op, consts::OP_OUTPUT_CALLBACK_BEGIN);
+            assert_eq!(packed_rate, u64::from(rate));
+            assert_eq!(
+                packed,
+                (u64::from(channels) << consts::CALLBACK_GEOMETRY_CHANNELS_SHIFT)
+                    | u64::from(format as u16)
+            );
+        }
+        assert_eq!(
+            [
+                SampleFormatCode::F32 as u16,
+                SampleFormatCode::I8 as u16,
+                SampleFormatCode::I16 as u16,
+                SampleFormatCode::I32 as u16,
+                SampleFormatCode::I64 as u16,
+                SampleFormatCode::U8 as u16,
+                SampleFormatCode::U16 as u16,
+                SampleFormatCode::U32 as u16,
+                SampleFormatCode::U64 as u16,
+                SampleFormatCode::F64 as u16,
+            ],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+        assert_eq!(
+            (
+                error_kind_code(ErrorKind::DeviceNotAvailable) as u64,
+                error_kind_code(ErrorKind::StreamInvalidated) as u64,
+                error_kind_code(ErrorKind::Xrun) as u64,
+                error_kind_code(ErrorKind::BackendError) as u64,
+                error_kind_code(ErrorKind::Other) as u64,
+            ),
+            (1, 2, 3, 4, 0)
+        );
+
+        let (mut failed, _received) = HeapRb::new(2).split();
+        let trace = usdt::scope();
+        report_error(
+            1,
+            &cpal::Error::new(ErrorKind::DeviceNotAvailable),
+            &mut failed,
+        );
+        report_error(
+            1,
+            &cpal::Error::new(ErrorKind::StreamInvalidated),
+            &mut failed,
+        );
+        report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
+        report_error(1, &cpal::Error::new(ErrorKind::BackendError), &mut failed);
+        report_error(1, &cpal::Error::new(ErrorKind::Other), &mut failed);
+        let recorded = trace.events();
+        drop(trace);
+        assert!(
+            recorded
+                .iter()
+                .all(|event| event.target != "kithara_host_probe")
+        );
+    }
+
+    fn stream_activation_boundary(trace: &usdt::Scope) -> usize {
+        if !cfg!(feature = "usdt") {
+            return 0;
+        }
+        let recorded = trace.events();
+        let (index, event) = recorded
+            .iter()
+            .enumerate()
+            .find(|(_, event)| event.target == "kithara_host_probe")
+            .expect("host activation probe");
+        assert_eq!(event.probe, "start_stream");
+        assert_eq!(event.field("sample_rate"), Some(48_000));
+        index + 1
+    }
+
+    #[kithara::test]
+    fn enabled_raw_emitter_preserves_transport_event_publication_order_and_timestamps() {
+        const TRANSPORT_CALLBACK_INVOCATIONS: u64 = 4;
+        let mut session =
+            GraphSession::<(HeapProd<SessionProcessor>, ConvertedOutput)>::with_sample_rate(
+                NonZeroU32::new(48_000).expect("rate"),
+                |ctx, sample_rate, _decks| {
+                    let rate = NonZeroU32::new(sample_rate).expect("rate");
+                    let processor = ctx
+                        .activate(ActivateInfo {
+                            sample_rate: rate,
+                            max_block_frames: NonZeroU32::new(128).expect("block"),
+                            num_stream_in_channels: 0,
+                            num_stream_out_channels: 2,
+                            input_to_output_latency_seconds: 0.0,
+                        })
+                        .map_err(|error| error.to_string())?;
+                    let (install, incoming) = HeapRb::new(1).split();
+                    let output = ConvertedOutput::new(
+                        OutputCallbackScope::new(
+                            next_stream_id(),
+                            sample_rate,
+                            2,
+                            SampleFormatCode::I16 as u16,
+                        ),
+                        OutputCallback::new(incoming, 2, rate),
+                        128 * 2,
+                    );
+                    start_with_play(install, output, processor, |_| Ok(()))
+                        .map_err(|error| error.to_string())
+                },
+            );
+        let trace = usdt::scope();
+        let bus = EventBus::default();
+        let mut events: EventReceiver<TransportEvent> = bus.subscribe();
+        session
+            .install(BeatGridId::allocate().expect("grid id"), bus)
+            .expect("install");
+        let after_start = stream_activation_boundary(&trace);
+        let mut buf = [i16::MAX; 512 * 2];
+        session
+            .stream_mut()
+            .expect("stream")
+            .1
+            .process(&mut buf, &test_callback_info(0));
+        session.tick().expect("tick");
+        let initial = session.transport().expect("initial transport");
+        let t0 = session
+            .ctx_mut()
+            .expect("ctx")
+            .audio_clock_instant()
+            .expect("clock");
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+
+        session
+            .configure(
+                HostSettingsChange::Tempo(Tempo::new(90.0).expect("tempo")),
+                When::Next,
+            )
+            .expect("configure");
+        buf = [i16::MAX; 512 * 2];
+        session
+            .stream_mut()
+            .expect("stream")
+            .1
+            .process(&mut buf, &test_callback_info(10));
+        buf = [i16::MAX; 512 * 2];
+        session
+            .stream_mut()
+            .expect("stream")
+            .1
+            .process(&mut buf, &test_callback_info(20));
+        session.tick().expect("tick");
+        let committed = session.transport().expect("committed transport");
+        assert_eq!(
+            events.try_recv().expect("tempo event").event,
+            TransportEvent::TempoCommitted {
+                beats_per_minute: 90.0,
+                revision: u64::from(committed.revision()),
+            }
+        );
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        assert!(committed.revision() > initial.revision());
+        assert!(f64::from(committed.position()) > f64::from(initial.position()));
+        assert!(
+            session
+                .ctx_mut()
+                .expect("ctx")
+                .audio_clock_instant()
+                .expect("clock")
+                >= t0
+        );
+
+        buf = [i16::MAX; 512 * 2];
+        session
+            .stream_mut()
+            .expect("stream")
+            .1
+            .process(&mut buf, &test_callback_info(30));
+        session.tick().expect("tick");
+        assert_eq!(
+            session.transport().expect("transport").revision(),
+            committed.revision()
+        );
+        assert!(matches!(events.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(
+            session.stream_mut().expect("stream").1.scope.invocation_seq,
+            TRANSPORT_CALLBACK_INVOCATIONS
+        );
+        let recorded = trace.events();
+        drop(trace);
+        assert!(
+            recorded
+                .iter()
+                .skip(after_start)
+                .all(|event| event.target != "kithara_host_probe")
+        );
     }
 }

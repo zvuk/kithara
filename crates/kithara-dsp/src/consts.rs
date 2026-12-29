@@ -22,6 +22,8 @@ pub(crate) const SETTLE_CHUNK: usize = 64;
 pub(crate) const SETTLE_FLOOR_LOG2: f64 = -24.0;
 /// Biquad input and output peaks at or below this reset the state.
 pub(crate) const SILENT_PEAK: f32 = 1.0e-9;
+/// Exponent per dB of the fourth root of an amplitude.
+pub(crate) const QUARTER_NEPERS_PER_DB: f64 = std::f64::consts::LN_10 / 80.0;
 /// Summed squared all-pass states and previous output, per channel, at or
 /// below which a silent cascade clears its history: -120 dBFS.
 pub(crate) const ALLPASS_RESIDUAL_ENERGY: f64 = 1.0e-12;
@@ -56,3 +58,7 @@ pub(crate) const FAST_MAX_LEN: usize = MAX_FAST_CHUNKS * FAST_LANE_LEN;
 pub(crate) const FAST_MAX_PAST: usize = 32;
 /// Capacity of the FIR fast input stream, including past frames.
 pub(crate) const PAST_STREAM_CAP: usize = FAST_MAX_LEN + FAST_MAX_PAST;
+pub(crate) const MAX_FRACTIONAL_BITS: u32 = 126;
+pub(crate) const COEFFICIENT_BITS: u32 = 56;
+pub(crate) const GUARD_BITS: u32 = 16;
+pub(crate) const STATE_LIMIT: i128 = 1_i128 << 88;

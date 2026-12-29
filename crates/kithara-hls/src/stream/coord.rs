@@ -7,11 +7,11 @@ use std::{
 };
 
 use delegate::delegate;
-use kithara_abr::{AbrHandle, AbrState};
-use kithara_assets::{AssetScope, ResourceKey};
+use kithara_abr::AbrHandle;
+use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_platform::{
-    CancelToken, SerialLane,
+    CancelToken,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -30,8 +30,8 @@ use super::{
 };
 use crate::{
     HlsEvent, HlsFailure, OtherFailure,
-    config::HlsConfig,
     event::HlsEvents,
+    peer::AbrTransitions,
     signal::SizeSignal,
     variant::{HlsVariant, PlanCtx},
 };
@@ -42,13 +42,9 @@ pub(crate) struct HlsCoordEnv<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) emit: Arc<HlsEvents>,
-    pub(crate) scope: AssetScope<S>,
+    pub(crate) emit: HlsEvents,
+    pub(crate) plan: PlanCtx<S>,
     pub(crate) cancel: CancelToken,
-    pub(crate) config: Arc<HlsConfig<S>>,
-    pub(crate) look_ahead_segments: Option<usize>,
-    pub(crate) signal: SizeSignal,
-    pub(crate) lane: SerialLane,
 }
 
 /// Coordinator over fixed variants and one authoritative active reader session.
@@ -58,15 +54,11 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub(crate) abr: AbrHandle,
-    pub(crate) emit: Arc<HlsEvents>,
+    pub(crate) emit: HlsEvents,
     pub(crate) variants: Arc<[Arc<HlsVariant<S>>]>,
-    pub(crate) scope: AssetScope<S>,
+    pub(crate) plan: PlanCtx<S>,
     pub(crate) cancel: CancelToken,
-    pub(crate) config: Arc<HlsConfig<S>>,
-    pub(crate) look_ahead_segments: Option<usize>,
-    /// Blocking-pool lane for this stream's acquisition and settlement jobs.
-    pub(crate) lane: SerialLane,
-    pub(super) abr_state: Arc<AbrState>,
+    pub(super) abr_state: AbrTransitions,
     /// One authoritative active session and at most one exact incoming session.
     pub(super) sessions: SessionSlots<S>,
     pub(super) inactive: super::inactive::InactiveSlot<S>,
@@ -75,7 +67,6 @@ where
     playhead: Arc<PlayheadState>,
     activity: Activity,
     activity_writer: Mutex<Option<ActivityWriter>>,
-    signal: SizeSignal,
     /// Version of the inputs to the resident plans' next dispatch.
     dispatch_generation: AtomicU64,
 }
@@ -89,7 +80,7 @@ where
         playhead: Arc<PlayheadState>,
         writer: ActivityWriter,
         abr: AbrHandle,
-        abr_state: Arc<AbrState>,
+        abr_state: AbrTransitions,
         variants: Arc<[Arc<HlsVariant<S>>]>,
     ) -> Self {
         assert!(
@@ -111,7 +102,7 @@ where
         );
         let active_session = Arc::new(HlsSession::active(
             env.cancel.child(),
-            env.signal.clone(),
+            env.plan.signal.clone(),
             active_index,
             Arc::clone(&active_variant),
             0,
@@ -124,14 +115,10 @@ where
             abr_state,
             variants,
             cancel: env.cancel,
-            scope: env.scope,
-            config: env.config,
-            look_ahead_segments: env.look_ahead_segments,
+            plan: env.plan,
             emit: env.emit,
             sessions: SessionSlots::new(active_session),
             inactive: super::inactive::InactiveSlot::default(),
-            signal: env.signal,
-            lane: env.lane,
             dispatch_generation: AtomicU64::default(),
         }
     }
@@ -195,6 +182,16 @@ where
         self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
+    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
+        self.emit.enqueue(HlsEvent::Error {
+            error: Self::live_refresh_failure(error),
+        });
+        self.emit.flush();
+        for variant in self.variants.iter() {
+            variant.fail_live(ctx);
+        }
+    }
+
     /// A failed live refresh settles as its typed transport failure.
     /// Refusals keep HTTP status and `Retry-After`; malformed playlists keep `UnsupportedMedia`.
     /// Anything else settles untyped rather than as media.
@@ -207,71 +204,6 @@ where
             crate::HlsError::PlaylistParse(_) => HlsFailure::Playlist(error.to_string()),
             _ => HlsFailure::Other(OtherFailure::from(error.to_string())),
         }
-    }
-
-    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
-        self.emit.enqueue(HlsEvent::Error {
-            error: Self::live_refresh_failure(error),
-        });
-        self.emit.flush();
-        for variant in self.variants.iter() {
-            variant.fail_live(ctx);
-        }
-    }
-
-    /// Segment lookup in the audible variant's byte space. Returns `None`
-    /// when no media segment of that variant claims the offset.
-    pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
-        self.active().find_at_offset(byte_offset)
-    }
-
-    /// Track-level phase. Master-cancel takes precedence (terminal
-    /// `Cancelled`); otherwise the variant that serves
-    /// `range.start` decides - mid-buffer boundary cross resolves to
-    /// the right `range_gate` / `total_bytes` view.
-    pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
-        if self.cancel.is_cancelled() {
-            return SourcePhase::Cancelled;
-        }
-        self.active().phase_at(range)
-    }
-
-    pub(crate) fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
-        Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
-    }
-
-    pub(crate) fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
-        Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
-    }
-
-    /// Retire the incoming session before seeking the active source.
-    pub(crate) fn prepare_for_seek(&self) {
-        self.cancel_incoming_for_seek();
-        if !self.active().layout_seek_invariant() {
-            self.reset_for_seek();
-        }
-        self.signal.fire();
-    }
-
-    /// Single wake-free readiness probe (the wake-free `HlsVariant::wait_range`
-    /// behind the coord's fence/cancel short-circuits). Shared by the RT probe
-    /// path and the off-RT blocking loop's per-iteration check.
-    fn probe_range(
-        &self,
-        range: Range<u64>,
-        timeout: Option<Duration>,
-    ) -> StreamResult<WaitOutcome> {
-        if self.cancel.is_cancelled() {
-            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
-        }
-        self.active().wait_range(range, timeout)
-    }
-
-    pub(crate) fn read_at(&self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
-        if self.cancel.is_cancelled() {
-            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
-        }
-        self.active().read_at(offset, buf)
     }
 
     /// Reconcile the ABR escape flag against the live stall geometry.
@@ -323,6 +255,66 @@ where
             .chain(head)
             .min()
     }
+}
+
+impl<S> HlsCoord<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Segment lookup in the audible variant's byte space. Returns `None`
+    /// when no media segment of that variant claims the offset.
+    pub(crate) fn find_at_offset(&self, byte_offset: u64) -> Option<(u32, u64, u64)> {
+        self.active().find_at_offset(byte_offset)
+    }
+
+    /// Track-level phase. Master-cancel takes precedence (terminal
+    /// `Cancelled`); otherwise the variant that serves
+    /// `range.start` decides - mid-buffer boundary cross resolves to
+    /// the right `range_gate` / `total_bytes` view.
+    pub(crate) fn phase_at(&self, range: Range<u64>) -> SourcePhase {
+        if self.cancel.is_cancelled() {
+            return SourcePhase::Cancelled;
+        }
+        self.active().phase_at(range)
+    }
+
+    pub(crate) fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
+        Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
+    }
+
+    pub(crate) fn playhead_write(&self) -> Arc<dyn PlayheadWrite> {
+        Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
+    }
+
+    /// Retire the incoming session before seeking the active source.
+    pub(crate) fn prepare_for_seek(&self) {
+        self.cancel_incoming_for_seek();
+        if !self.active().layout_seek_invariant() {
+            self.reset_for_seek();
+        }
+        self.plan.signal.fire();
+    }
+
+    /// Single wake-free readiness probe (the wake-free `HlsVariant::wait_range`
+    /// behind the coord's fence/cancel short-circuits). Shared by the RT probe
+    /// path and the off-RT blocking loop's per-iteration check.
+    fn probe_range(
+        &self,
+        range: Range<u64>,
+        timeout: Option<Duration>,
+    ) -> StreamResult<WaitOutcome> {
+        if self.cancel.is_cancelled() {
+            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
+        }
+        self.active().wait_range(range, timeout)
+    }
+
+    pub(crate) fn read_at(&self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
+        if self.cancel.is_cancelled() {
+            return Err(StreamError::Source(crate::HlsError::Cancelled.into()));
+        }
+        self.active().read_at(offset, buf)
+    }
 
     pub(crate) fn seek_time_anchor(
         &self,
@@ -343,20 +335,20 @@ where
         deferred: Arc<DeferredWake>,
         direct: Arc<dyn kithara_stream::WorkerWake>,
     ) {
-        self.signal.set_peer_wake(deferred, direct);
+        self.plan.signal.set_peer_wake(deferred, direct);
     }
 
     /// Install the audio worker's data-arrival wake (idempotent - only the
     /// first set sticks). Called by `HlsSource::set_worker_wake` once the
     /// worker exists; downloader fetch closures read it lock-free thereafter.
     pub(crate) fn set_worker_wake(&self, wake: Arc<dyn kithara_stream::WorkerWake>) {
-        self.signal.set_worker_wake(wake);
+        self.plan.signal.set_worker_wake(wake);
     }
 
     /// The unified reader-wake handle, handed to [`PlanCtx`] so variant fetch
     /// closures can [`SizeSignal::fire`] on segment write/commit/fail.
     pub(crate) fn signal(&self) -> SizeSignal {
-        self.signal.clone()
+        self.plan.signal.clone()
     }
 
     pub(crate) fn take_activity_writer(&self) -> Option<ActivityWriter> {
@@ -375,6 +367,7 @@ where
             return self.probe_range(range, timeout);
         }
         let outcome = self
+            .plan
             .signal
             .wait_range_blocking(&self.cancel, reader_cancel, || {
                 self.probe_range(range.clone(), Some(Duration::ZERO))
@@ -481,7 +474,7 @@ where
             self.active_session(),
             reader.control(),
             reader.construction_gate(),
-            Arc::clone(&self.emit),
+            self.emit.clone(),
         )
     }
 
@@ -581,7 +574,7 @@ pub(super) mod tests {
     use kithara_download::RequestPriority;
     use kithara_events::EventBus;
     use kithara_platform::{
-        CancelScope,
+        CancelScope, SerialLane,
         sync::{Arc, Mutex, Notify, mpsc},
         time::timeout,
         tokio::{runtime::Handle, task::spawn_blocking_on},
@@ -796,18 +789,17 @@ pub(super) mod tests {
         abr_state.request_target(VariantIndex::new(1), reason);
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                lane: ctx.lane.clone(),
                 cancel,
-                signal,
-                scope: ctx.scope.clone(),
-                config: Arc::clone(&ctx.config),
-                look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(HlsEvents::new(bus.clone(), 8)),
+                emit: HlsEvents::new(bus.clone(), 8),
+                plan: PlanCtx {
+                    signal,
+                    ..ctx.clone()
+                },
             },
             Arc::new(PlayheadState::new()),
             ActivityWriter::new(),
             handle,
-            Arc::clone(&abr_state),
+            AbrTransitions::new(Arc::clone(&abr_state)),
             variants,
         ));
         (coord, bus, ctx, abr_state, v0_slots)
@@ -872,7 +864,7 @@ pub(super) mod tests {
         let (second, second_slots) = native::sibling_coord(&first, &ctx);
         assert!(first_slots[0].mark_loaded());
         assert!(second_slots[0].mark_loaded());
-        let downloader = first.config.downloader.clone();
+        let downloader = first.plan.config.downloader.clone();
         let scope = usdt::scope();
         let handles = [first, second]
             .map(|coord| downloader.register(native::activate_test_peer(coord), None));
@@ -958,7 +950,7 @@ pub(super) mod tests {
 
         let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
         let peer = native::activate_test_peer(Arc::clone(&coord));
-        let (release, occupied) = native::occupy_lane(&coord.lane).await;
+        let (release, occupied) = native::occupy_lane(&coord.plan.lane).await;
         let scope = usdt::scope();
         assert!(
             peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
@@ -967,6 +959,7 @@ pub(super) mod tests {
         release.send(()).expect("release blocking worker");
         occupied.await.expect("blocking worker released");
         coord
+            .plan
             .lane
             .spawn(|| {})
             .await
@@ -978,6 +971,7 @@ pub(super) mod tests {
                 .is_ready()
         );
         coord
+            .plan
             .lane
             .spawn(|| {})
             .await
@@ -1017,7 +1011,7 @@ pub(super) mod tests {
 
         let (coord, _, _, _, slots) = switch_coord_slots(AbrReason::ManualOverride, 1, 1);
         let peer = native::activate_test_peer(Arc::clone(&coord));
-        let (release, occupied) = native::occupy_lane(&coord.lane).await;
+        let (release, occupied) = native::occupy_lane(&coord.plan.lane).await;
         let _scope = usdt::scope();
         assert!(
             peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
@@ -1032,6 +1026,7 @@ pub(super) mod tests {
         occupied.await.expect("worker released");
         if cancel_track {
             coord
+                .plan
                 .lane
                 .spawn(|| {})
                 .await
@@ -1066,7 +1061,7 @@ pub(super) mod tests {
             .expect("segment command");
         command.take_writer().expect("segment writer")(&[0x5c; 8]).expect("segment bytes");
         let initial_dispatches = usdt::count("dispatch_from");
-        let (release, occupied) = native::occupy_lane(&coord.lane).await;
+        let (release, occupied) = native::occupy_lane(&coord.plan.lane).await;
         assert!(
             peer.poll_next(&mut Context::from_waker(Waker::noop()), 1)
                 .is_pending()
@@ -1075,6 +1070,7 @@ pub(super) mod tests {
         release.send(()).expect("release blocking worker");
         occupied.await.expect("worker released");
         coord
+            .plan
             .lane
             .spawn(|| {})
             .await
@@ -1251,7 +1247,7 @@ pub(super) mod tests {
     async fn exact_session_starts_with_one_resident() {
         let (coord, _bus, _ctx, _abr_state) = switch_coord();
 
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 0);
     }
 
@@ -1273,9 +1269,8 @@ pub(super) mod tests {
         );
         assert_eq!(plan.media_info().variant_index, Some(1));
         assert_eq!(plan.landing_time(), Duration::ZERO);
-        assert_eq!(
-            coord.sessions.resident_count(),
-            1,
+        assert!(
+            coord.sessions.incoming_session().is_none(),
             "planning must not open the incoming session"
         );
     }
@@ -1398,14 +1393,14 @@ pub(super) mod tests {
                 .expect("reject stale plan"),
             None
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(
             coord
                 .prepare_planned_variant_reader(current.clone(), incremental_profile(32))
                 .expect("prepare current plan"),
             Some(current.transition())
         );
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
         assert!(coord.abort_variant(current.transition()));
     }
 
@@ -1433,7 +1428,6 @@ pub(super) mod tests {
             coord.promote_planned_variant(transition),
             VariantPromotion::Stale
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert!(coord.sessions.incoming_session().is_none());
@@ -1447,7 +1441,7 @@ pub(super) mod tests {
         let transition = prepare_incoming(&coord, incremental_profile(32))
             .expect("prepare incoming")
             .expect("pending switch");
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
 
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(coord.position(), 17);
@@ -1461,7 +1455,7 @@ pub(super) mod tests {
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(coord.position(), 17);
         assert!(coord.abort_variant(transition));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert_eq!(coord.position(), 17);
@@ -1627,7 +1621,7 @@ pub(super) mod tests {
             coord.promote_planned_variant(transition),
             VariantPromotion::Promoted
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.variant_index(), 1);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(1));
         assert_eq!(coord.abr.current_variant_index(), Some(1));
@@ -1810,18 +1804,19 @@ pub(super) mod tests {
             });
             let second = Arc::new(HlsCoord::new(
                 HlsCoordEnv {
-                    lane: SerialLane::default(),
                     cancel: first.cancel.child(),
-                    signal,
-                    scope: ctx.scope.clone(),
-                    config: Arc::clone(&ctx.config),
-                    look_ahead_segments: None,
-                    emit: Arc::clone(&first.emit),
+                    emit: first.emit.clone(),
+                    plan: PlanCtx {
+                        signal,
+                        look_ahead_segments: None,
+                        lane: SerialLane::default(),
+                        ..ctx.clone()
+                    },
                 },
                 Arc::new(PlayheadState::new()),
                 ActivityWriter::new(),
                 first.abr.clone(),
-                Arc::clone(&first.abr_state),
+                first.abr_state.clone(),
                 variants.into(),
             ));
             (second, slots[0].clone())
@@ -2068,7 +2063,7 @@ pub(super) mod tests {
         );
         assert_eq!(coord.variant_index(), 0);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
-        assert_eq!(coord.sessions.resident_count(), 2);
+        assert!(coord.sessions.incoming_session().is_some());
 
         coord.abr.unlock();
         let ready = coord
@@ -2088,7 +2083,7 @@ pub(super) mod tests {
         );
         assert_eq!(coord.variant_index(), 1);
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(1));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
     }
 
     #[kithara::test(tokio)]
@@ -2105,7 +2100,6 @@ pub(super) mod tests {
         );
         assert_eq!(abr_state.current_variant_index(), VariantIndex::new(0));
         assert_eq!(coord.variant_index(), 0);
-        assert_eq!(coord.sessions.resident_count(), 1);
         assert!(coord.sessions.incoming_session().is_none());
     }
 
@@ -2128,7 +2122,7 @@ pub(super) mod tests {
             coord.plan_variant_reader(None).expect("reject old epoch"),
             None
         );
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(abr_state.pending_target(), Some(VariantIndex::new(1)));
     }
 
@@ -2151,7 +2145,7 @@ pub(super) mod tests {
                 .expect("retired reader"),
             VariantReaderTake::Stale
         ));
-        assert_eq!(coord.sessions.resident_count(), 1);
+        assert!(coord.sessions.incoming_session().is_none());
         assert_eq!(coord.abr.claim_pending_decision(), Some(claim));
     }
 
@@ -2207,7 +2201,7 @@ pub(super) mod tests {
             Arc::clone(&session),
             session.new_reader_control(),
             None,
-            Arc::clone(&coord.emit),
+            coord.emit.clone(),
         );
         deferred.flush();
         assert!(
@@ -2291,7 +2285,7 @@ pub(super) mod tests {
     async fn open_active_test_reader(coord: &Arc<TestHlsCoord>) -> OpenedReader {
         let source = HlsSource::new(
             Arc::clone(coord),
-            Arc::clone(&coord.emit),
+            coord.emit.clone(),
             CancelScope::new(Some(coord.cancel.clone())),
         );
         let mut stream = Stream::<ReaderStream>::new(source)
@@ -2322,7 +2316,7 @@ pub(super) mod tests {
         let retired_map = opened.byte_map().expect("fixed outgoing byte map");
         let mut retired_sink = opened.take_event_sink().expect("fixed outgoing event sink");
         let mut active_sink =
-            crate::reader::HlsReaderEventSink::new(Arc::clone(&coord.emit), Arc::clone(&coord));
+            crate::reader::HlsReaderEventSink::new(coord.emit.clone(), Arc::clone(&coord));
         active_sink.on_seek(ReaderSeekSignal::Landed {
             landed_byte: Some(17),
             preroll: PrerollHint::NotNeeded,
@@ -3232,18 +3226,17 @@ pub(super) mod tests {
         let handle = controller.register(&peer);
         let coord = Arc::new(HlsCoord::new(
             HlsCoordEnv {
-                lane: ctx.lane.clone(),
                 cancel,
-                signal,
-                scope: ctx.scope.clone(),
-                config: Arc::clone(&ctx.config),
-                look_ahead_segments: ctx.look_ahead_segments,
-                emit: Arc::new(HlsEvents::new(bus, 8)),
+                emit: HlsEvents::new(bus, 8),
+                plan: PlanCtx {
+                    signal,
+                    ..ctx.clone()
+                },
             },
             Arc::new(PlayheadState::new()),
             ActivityWriter::new(),
             handle,
-            abr_state,
+            AbrTransitions::new(abr_state),
             Arc::from(vec![variant]),
         ));
         coord.refresh_cached();

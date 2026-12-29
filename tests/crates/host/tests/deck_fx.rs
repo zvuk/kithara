@@ -57,6 +57,8 @@ impl DeckEffect for Curve {
         }
     }
 
+    fn reset(&mut self) {}
+
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
@@ -116,6 +118,11 @@ impl DeckEffect for Echo {
         }
     }
 
+    fn reset(&mut self) {
+        self.line.fill([0.0; 2]);
+        self.quiet = self.line.len();
+    }
+
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
@@ -141,6 +148,8 @@ impl DeckEffect for Clock {
             (*left, *right) = (self.0, self.0);
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, _: FxParamChange) {}
 
@@ -931,6 +940,8 @@ impl DeckEffect for ParameterGain {
             }
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, change: FxParamChange) {
         self.gain = change.value;

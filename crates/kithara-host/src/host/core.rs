@@ -333,7 +333,7 @@ where
         match command {
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
             HostCommand::Configure(change, at) => self.exec(change, at, &mut ()),
-            HostCommand::Fx { at, changes } => self.session.exec_fx(at, changes),
+            HostCommand::Fx { at, changes } => self.session.exec_fx(at, &changes),
             HostCommand::Close(id) => self.close(id).map(|()| None),
             HostCommand::Release(id) => self.release(id).map(|()| None),
             HostCommand::AttachOutputs { tap, outputs } => {

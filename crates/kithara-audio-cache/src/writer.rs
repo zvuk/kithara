@@ -1,10 +1,15 @@
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, OnceLock},
+};
 use kithara_signal::{PlaneStorage, SourceSpan};
 
 use crate::{
     AudioCache, AudioProducer, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
     MaterializedAudio, SpillStatus, cache::Page,
 };
+
+pub(crate) type DiskLease = OnceLock<Option<Arc<dyn Send + Sync>>>;
 
 /// Off-RT write capability for one immutable source revision.
 #[derive(fieldwork::Fieldwork)]
@@ -15,7 +20,7 @@ pub struct AudioCacheWriter {
     pub(crate) cancel: Arc<CancelToken>,
     pub(crate) policy: CacheWritePolicy,
     pub(crate) key: MaterializationKey,
-    pub(crate) _lease: Option<Arc<dyn Send + Sync>>,
+    pub(crate) lease: DiskLease,
 }
 
 /// Result of one page admission.
@@ -28,24 +33,23 @@ pub enum WriteStatus {
 }
 
 impl AudioCacheWriter {
-    /// Publish one complete page. An existing page is never mutated.
-    ///
-    /// # Errors
-    /// Returns an error for cancellation, invalid producer output, or budget refusal.
-    pub fn write<S, B, P>(
+    fn can_reuse<B: PlaneStorage>(
         &self,
-        cache: &mut AudioCache<S, B>,
+        page: &Page<B>,
+        frames: usize,
+        span: Option<SourceSpan>,
+    ) -> bool {
+        self.policy == CacheWritePolicy::BackgroundScan
+            || (page.frames == frames && page.span == span)
+    }
+
+    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
+        &self,
+        cache: &AudioCache<S, B>,
         index: usize,
         frames: usize,
         span: Option<SourceSpan>,
-        producer: &mut P,
-    ) -> Result<WriteStatus, CacheError>
-    where
-        S: Send + Sync + 'static,
-        B: PlaneStorage + Send + Sync + 'static,
-        B::Element: CacheElement,
-        P: AudioProducer<B::Element> + ?Sized,
-    {
+    ) -> Result<(), CacheError> {
         if self.cancel.is_cancelled() {
             return Err(CacheError::Cancelled);
         }
@@ -66,7 +70,32 @@ impl AudioCacheWriter {
         {
             return Err(CacheError::Configuration);
         }
-        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
+        Ok(())
+    }
+
+    /// Publish one complete page. An existing page is never mutated.
+    ///
+    /// # Errors
+    /// Returns an error for cancellation, invalid samples, budget refusal, or failed disk invalidation.
+    pub fn write<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
+        self.check_write(cache, index, frames, span)?;
+        let pf = cache.config.page_frames;
+        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index))
+            && self.can_reuse(&entry.page, frames, span)
+        {
             cache.clock = cache.clock.saturating_add(1);
             entry.touched = cache.clock;
             return Ok(WriteStatus::Resident);
@@ -98,11 +127,16 @@ impl AudioCacheWriter {
             frames,
             span,
         };
-        let bg_disk = self.policy == CacheWritePolicy::BackgroundScan
-            && cache.config.disk.is_some()
-            && cache.config.codec.is_some();
-        if bg_disk {
-            return Ok(WriteStatus::Disk(cache.spill(&self.key, index, &page)));
+        if let (Some(disk), Some(_)) = (&cache.config.disk, &cache.config.codec) {
+            if self.policy == CacheWritePolicy::BackgroundScan {
+                return Ok(WriteStatus::Disk(cache.spill(
+                    &self.key,
+                    index,
+                    &page,
+                    Some(&self.lease),
+                )));
+            }
+            disk.invalidate_superseded(&self.key, (index, frames), span)?;
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)

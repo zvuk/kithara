@@ -10,11 +10,7 @@ use super::{
 };
 use crate::{ci::config::CiPins, consts};
 
-/// Render the whole fleet as one Compose project, generated from the profile.
-///
-/// Pure validation and formatting: writes nothing, so callers can reject an
-/// invalid profile or an untrusted host seed before any file or registration
-/// changes.
+/// Pure render and validation (writes nothing).
 pub(super) fn render(host: &LinuxHost, pins: &CiPins) -> Result<String> {
     let cores = std::thread::available_parallelism()
         .context("reading this machine's core count")?
@@ -22,13 +18,7 @@ pub(super) fn render(host: &LinuxHost, pins: &CiPins) -> Result<String> {
     project(host, pins, cores)
 }
 
-/// Write a rendered Compose project to disk.
-///
-/// systemd stays the supervisor. A runner takes one job and exits using a
-/// single-use registration. A Compose `restart:` policy would reuse a spent
-/// credential. Compose manages the fleet as a unit: start, inspect, stop, and
-/// regenerate from the profile. Both this file and the units come from
-/// `linux-host.toml` as one source.
+/// Writes the rendered Compose file; no `restart:` policy (JIT tokens are single-use).
 pub(super) fn write(host: &LinuxHost, project: &str, out: &Path) -> Result<()> {
     std::fs::write(out, project).with_context(|| format!("writing {}", out.display()))?;
     info!(
@@ -201,9 +191,6 @@ mod tests {
         }
     }
 
-    /// The fleet is generated, not hand-written. Every profile runner gets a
-    /// service, and none carries a restart policy that would reuse a spent
-    /// registration.
     #[test]
     fn every_runner_in_the_profile_becomes_a_service() {
         let host = host_fixture();
@@ -223,9 +210,6 @@ mod tests {
         );
     }
 
-    /// The compiler cache was in the image and reaching nothing. Each runner
-    /// must be told to use it. Otherwise every job compiles from source, and
-    /// runners share only an unusable build directory.
     #[test]
     fn a_runner_is_told_to_use_the_compiler_cache() {
         let host = host_fixture();
@@ -251,8 +235,6 @@ mod tests {
         );
     }
 
-    /// A mount a job must not write is read-only in the project docker runs,
-    /// not only in the description the project was rendered from.
     #[test]
     fn a_project_mounts_seeded_action_archives_read_only() {
         let host = host_fixture();
@@ -295,8 +277,6 @@ mod tests {
         );
     }
 
-    /// The fleet's memory budget binds a Compose-started runner exactly as it
-    /// binds one systemd starts.
     #[test]
     fn every_service_draws_on_the_fleet_memory_budget() {
         let host = host_fixture();
@@ -309,8 +289,6 @@ mod tests {
         );
     }
 
-    /// A Compose-started job can raise its audio threads' priority exactly as
-    /// one systemd starts can.
     #[test]
     fn every_service_lets_its_jobs_raise_a_thread_priority() {
         let host = host_fixture();
@@ -326,8 +304,6 @@ mod tests {
         );
     }
 
-    /// The Android runner reaches hardware a plain one must not, and Compose
-    /// has to carry that as faithfully as the unit does.
     #[test]
     fn a_runner_that_needs_a_device_is_given_it() {
         let host = host_fixture();

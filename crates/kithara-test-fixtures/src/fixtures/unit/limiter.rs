@@ -65,26 +65,23 @@ pub fn limiter_spike() -> Vec<f32> {
     samples(&assets::unit_pcm_limiter_spike())
 }
 
-/// Prepared build-time PCM input for a limiter signal that stays below the ceiling
-/// between its samples as well as at them: a smooth sinusoid at half scale.
+/// A half-scale sine wave that stays below the limiter ceiling at and between samples.
 #[kithara::fixture]
 #[must_use]
 pub fn limiter_smooth() -> Vec<f32> {
     samples(&assets::unit_pcm_limiter_smooth())
 }
 
-/// Prepared build-time PCM input for a limiter overload whose true peak is stable:
-/// a smooth sinusoid at twice full scale, free of the discontinuity that makes a
-/// step's reconstructed peak depend on the reconstruction kernel.
+/// A sine wave at twice full scale overloads the limiter with a stable true peak.
+/// A step would make the peak depend on the reconstruction kernel.
 #[kithara::fixture]
 #[must_use]
 pub fn limiter_sine() -> Vec<f32> {
     samples(&assets::unit_pcm_limiter_sine())
 }
 
-/// Prepared build-time PCM input for limiter inter-sample peaks: a quarter-rate
-/// sinusoid sampled at its 45-degree phase, so every sample sits at 1/sqrt(2)
-/// while the reconstructed waveform reaches full scale between them.
+/// A sine wave at one quarter of the sample rate starts at 45 degrees.
+/// Each sample has magnitude `1/sqrt(2)`. The waveform reaches full scale between samples.
 #[kithara::fixture]
 #[must_use]
 pub fn limiter_intersample() -> Vec<f32> {

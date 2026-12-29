@@ -209,6 +209,7 @@ impl PlayerImpl {
         self.withdraw_play();
         if let Some(loading) = self.loading.as_mut() {
             loading.speed = None;
+            loading.host_rate = None;
         }
         if let Some(seq) = self.playback_commands.iter().rev().find_map(|operation| {
             operation

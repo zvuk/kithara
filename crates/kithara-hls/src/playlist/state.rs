@@ -164,13 +164,6 @@ impl PlaylistState {
 }
 
 #[cfg(test)]
-impl PlaylistState {
-    fn num_variants(&self) -> usize {
-        self.variants.len()
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
@@ -231,7 +224,7 @@ mod tests {
     fn test_playlist_state_basic_access() {
         let state = PlaylistState::new(vec![make_variant(0, 5), make_variant(1, 3)]);
 
-        assert_eq!(state.num_variants(), 2);
+        assert_eq!(state.variants.len(), 2);
         assert_eq!(state.num_segments(0), Some(5));
         assert_eq!(state.num_segments(1), Some(3));
 
@@ -360,7 +353,7 @@ mod tests {
         let media_playlists = [playlist];
         let state = PlaylistState::build(&variants[..], &media_playlists[..]);
 
-        assert_eq!(state.num_variants(), 1);
+        assert_eq!(state.variants.len(), 1);
 
         assert_eq!(state.num_segments(0), Some(2));
 

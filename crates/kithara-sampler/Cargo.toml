@@ -1,0 +1,72 @@
+[package]
+name = "kithara-sampler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded polyphonic sampler voices with resident and DFD stream backings."
+keywords = ["audio", "sampler", "voices", "dsp", "realtime"]
+categories = ["multimedia::audio"]
+
+[features]
+default = ["symphonia", "client-reqwest", "tls-rustls"]
+symphonia = ["kithara-audio?/symphonia"]
+client-reqwest = ["kithara-audio?/client-reqwest"]
+client-wreq = ["kithara-audio?/client-wreq"]
+tls-rustls = ["kithara-audio?/tls-rustls"]
+tls-native = ["kithara-audio?/tls-native"]
+stream = ["dep:kithara-audio"]
+dfd = ["stream", "dep:kithara-events", "dep:kithara-render", "dep:kithara-stream", "dep:kithara-worker", "dep:ringbuf", "kithara-render/stretch-identity"]
+flash = ["kithara-platform/flash", "kithara-render?/flash", "kithara-stream?/flash"]
+no-block = ["kithara-platform/no-block", "kithara-render?/no-block", "kithara-stream?/no-block"]
+
+[dependencies]
+kithara-audio = { workspace = true, default-features = false, optional = true }
+kithara-bufpool = { workspace = true }
+kithara-command = { workspace = true }
+kithara-config = { workspace = true }
+kithara-derive = { workspace = true, features = ["built-default"] }
+kithara-dsp = { workspace = true, features = ["spectrum"] }
+kithara-events = { workspace = true, optional = true }
+kithara-platform = { workspace = true }
+kithara-render = { workspace = true, default-features = false, optional = true }
+kithara-signal = { workspace = true }
+kithara-stream = { workspace = true, default-features = false, optional = true }
+kithara-worker = { workspace = true, optional = true }
+
+delegate = { workspace = true }
+fieldwork = { workspace = true }
+num-traits = { workspace = true }
+ringbuf = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
+kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
+
+[dev-dependencies]
+kithara-assets = { workspace = true }
+kithara-audio = { workspace = true, default-features = false, features = ["mock", "symphonia"] }
+kithara-audio-cache = { workspace = true }
+kithara-file = { workspace = true, default-features = false, features = ["client-reqwest", "tls-rustls"] }
+kithara-render = { workspace = true, features = ["mock", "stretch-identity"] }
+kithara-sampler = { path = ".", default-features = false, features = ["dfd"] }
+kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "mock"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "voices"
+harness = false
+required-features = ["dfd"]
+
+[[example]]
+name = "consumer"
+path = "external-sampler-consumer/main.rs"
+
+[[test]]
+name = "suite"

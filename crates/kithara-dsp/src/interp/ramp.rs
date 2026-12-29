@@ -76,6 +76,10 @@ impl RateRamp {
         (frames - steps) * self.to + ramp
     }
 
+    pub(crate) fn parts(self) -> (f64, f64, u32) {
+        (self.from, self.to, self.frames)
+    }
+
     /// Fastest rate among the next `frames` frames, and never below
     /// [`current`](Self::current): a linear ramp peaks at an end.
     #[must_use]
@@ -93,8 +97,10 @@ impl RateRamp {
         crate::backend::rate_ramp_positions(self, start, end, output)
     }
 
-    pub(crate) fn parts(self) -> (f64, f64, u32) {
-        (self.from, self.to, self.frames)
+    /// Remaining ramp frames before the rate is held.
+    #[must_use]
+    pub const fn remaining(self) -> u32 {
+        self.frames
     }
 
     fn step(self) -> f64 {

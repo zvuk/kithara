@@ -8,7 +8,7 @@ use kithara_bufpool::PoolRegion;
 use kithara_command::{Live, When};
 use kithara_effects::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxPrepareError,
-    FxSlot, FxSlotParam, LimiterConfig,
+    FxSlot, FxSlotParam, LimiterConfig, MasterFx, MasterSlot,
 };
 use kithara_platform::sync::{Arc, Mutex, mpsc};
 use kithara_play::{
@@ -51,6 +51,8 @@ impl DeckEffect for Silent {
             channel.fill(0.0);
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, _: FxParamChange) {}
 
@@ -123,6 +125,15 @@ impl RackHost {
     }
 
     fn with_rack_and_rates(requested_hz: u32, actual_hz: u32, fx_rack: FxRack<TestPools>) -> Self {
+        Self::with_slots_and_rates(requested_hz, actual_hz, fx_rack, Vec::new())
+    }
+
+    fn with_slots_and_rates(
+        requested_hz: u32,
+        actual_hz: u32,
+        fx_rack: FxRack<TestPools>,
+        master_fx: FxRack<TestPools>,
+    ) -> Self {
         let rate = NonZeroU32::new(requested_hz).expect("fixture rate");
         let root = HostRoot::new(BeatGridId::allocate().expect("fixture grid"), rate);
         let settings = HostSettings::builder().sample_rate(rate).build();
@@ -134,7 +145,7 @@ impl RackHost {
             SessionOutput::new(
                 LimiterConfig::default(),
                 fx_rack,
-                Vec::new(),
+                master_fx,
                 crate::consts::DEFAULT_MAX_SAMPLE_RATE,
                 rate,
                 pools(),
@@ -275,7 +286,7 @@ fn an_offline_fx_rack_with_no_decks_stays_prepared_through_quiet_renders() {
 }
 
 struct RateDelayProbeEffect {
-    params: [FxParamDescriptor; 1],
+    params: Vec<FxParamDescriptor>,
     delivered: Arc<AtomicU64>,
 }
 
@@ -289,6 +300,8 @@ impl DeckEffect for RateDelayProbeEffect {
             channel.fill(0.0);
         }
     }
+
+    fn reset(&mut self) {}
 
     fn set(&mut self, change: FxParamChange) {
         if change.index == 0 {
@@ -347,7 +360,7 @@ impl FxSlot<TestPools> for RateDelayProbe {
         _: &PoolRegion<TestPools>,
     ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
         Ok(Box::new(RateDelayProbeEffect {
-            params: [self.descriptor.clone()],
+            params: vec![self.descriptor.clone()],
             delivered: Arc::clone(&self.delivered),
         }))
     }
@@ -441,21 +454,39 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     );
 }
 
-/// A slot whose negotiated parameters widen the schema it declares, behind a
-/// processor that still declares the declared schema.
-struct WideningSchemaProbe {
-    declared: FxParamDescriptor,
-    negotiated: FxParamDescriptor,
+/// Each number is the upper bound of one parameter.
+struct SchemaProbe {
+    declared: &'static [f64],
+    negotiated: &'static [f64],
+    prepared: &'static [f64],
     delivered: Arc<AtomicU64>,
 }
 
-impl FxSlot<TestPools> for WideningSchemaProbe {
+impl SchemaProbe {
+    fn domains(ends: &[f64]) -> impl Iterator<Item = FxParamDescriptor> {
+        let domain = |end: &f64| {
+            let linear = Some(FxParamMapping::Linear);
+            FxParamDescriptor::checked(0.0..=*end, FxParamUnit::Ratio, linear).expect("a domain")
+        };
+        ends.iter().map(domain)
+    }
+
+    fn params(ends: &[f64]) -> Vec<FxSlotParam> {
+        let param = |domain: FxParamDescriptor| {
+            let half = domain.range().end() / 2.0;
+            FxSlotParam::checked(domain, half).expect("a value within its domain")
+        };
+        Self::domains(ends).map(param).collect()
+    }
+}
+
+impl FxSlot<TestPools> for SchemaProbe {
     fn parameters(&self) -> Vec<FxSlotParam> {
-        vec![FxSlotParam::checked(self.declared.clone(), 0.5).expect("declared default")]
+        Self::params(self.declared)
     }
 
     fn parameters_at(&self, _: NonZeroU32) -> Vec<FxSlotParam> {
-        vec![FxSlotParam::checked(self.negotiated.clone(), 2.0).expect("negotiated default")]
+        Self::params(self.negotiated)
     }
 
     fn prepare(
@@ -465,7 +496,7 @@ impl FxSlot<TestPools> for WideningSchemaProbe {
         _: &PoolRegion<TestPools>,
     ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
         Ok(Box::new(RateDelayProbeEffect {
-            params: [self.declared.clone()],
+            params: Self::domains(self.prepared).collect(),
             delivered: Arc::clone(&self.delivered),
         }))
     }
@@ -473,30 +504,54 @@ impl FxSlot<TestPools> for WideningSchemaProbe {
 
 #[kithara::test]
 fn first_activation_refuses_negotiated_defaults_outside_the_declared_schema() {
-    let linear = Some(FxParamMapping::Linear);
-    let declared =
-        FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear).expect("declared domain");
-    let negotiated = FxParamDescriptor::checked(0.0..=10.0, FxParamUnit::Ratio, linear)
-        .expect("negotiated domain");
+    const ONE: &[f64] = &[1.0];
+    const TWO: &[f64] = &[1.0, 1.0];
+    const TEN: &[f64] = &[10.0];
     let delivered = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
-    let rack: FxRack<TestPools> = vec![Arc::new(WideningSchemaProbe {
+    let probe = |[declared, negotiated, prepared]: [&'static [f64]; 3]| SchemaProbe {
         declared,
         negotiated,
+        prepared,
         delivered: Arc::clone(&delivered),
-    })];
-    let mut host = RackHost::with_rack_and_rates(44_100, 48_000, rack);
-    let refused = host
-        .owner
-        .prepare_offline()
-        .expect_err("a slot whose negotiated schema disagrees with its declared one is refused");
-    assert!(refused.to_string().contains("FX rack slot 0"), "{refused}");
-    assert_eq!(
-        host.owner.session.fx_values.value(Rack(0), 0),
-        Some(0.5),
-        "the declared initial value stays published"
-    );
-    assert!(
-        f64::from_bits(delivered.load(Ordering::Relaxed)).is_nan(),
-        "no processor receives the out-of-domain default"
-    );
+    };
+    let menu = |sub, drive| -> FxRack<TestPools> {
+        let slot = MasterSlot::new(MasterFx::Sub).offer(MasterFx::Sub, probe(sub));
+        vec![Arc::new(slot.offer(MasterFx::Drive, probe(drive)))]
+    };
+    let rack: FxRack<TestPools> = vec![Arc::new(probe([ONE, TEN, ONE]))];
+    let master_rate = "FX master slot 0 parameters at the negotiated rate";
+    for (rack, master, reason) in [
+        (
+            rack,
+            Vec::new(),
+            "FX rack slot 0 parameters at the negotiated rate",
+        ),
+        (
+            vec![],
+            menu([TWO, TWO, ONE], [ONE, ONE, TWO]),
+            "FX choice Sub",
+        ),
+        (
+            vec![],
+            menu([TWO, ONE, TWO], [ONE, TWO, ONE]),
+            "FX choice Sub",
+        ),
+        (
+            vec![],
+            menu([TWO, ONE, ONE], [ONE, TWO, TWO]),
+            "FX choice Sub",
+        ),
+        (vec![], menu([ONE; 3], [ONE, TEN, ONE]), master_rate),
+        (vec![], menu([ONE; 3], [ONE, ONE, TEN]), "FX choice Drive"),
+    ] {
+        let mut host = RackHost::with_slots_and_rates(44_100, 48_000, rack, master);
+        let declared = host.owner.session.fx_values.clone();
+        let refused = host.owner.prepare_offline().expect_err(reason);
+        assert!(refused.to_string().contains(reason), "{refused}");
+        assert_eq!(host.owner.session.fx_values, declared, "{reason}");
+        assert!(
+            f64::from_bits(delivered.load(Ordering::Relaxed)).is_nan(),
+            "no processor receives a value"
+        );
+    }
 }
