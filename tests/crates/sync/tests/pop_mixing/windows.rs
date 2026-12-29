@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use kithara_integration_tests::cochlea::phase::{Deck, Percussion, measure_phase};
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,17 @@ fn milliseconds(frames: i64, rate: u32) -> f64 {
         / f64::from(rate)
 }
 
+fn unique_owner<I: Iterator<Item = (i64, i64)>>(
+    annotations: I,
+    candidate: i64,
+    beat: i64,
+    rate: u32,
+) -> bool {
+    let mut owners =
+        annotations.filter(|&(_, consumed)| consumed.abs_diff(candidate) <= u64::from(rate) / 12);
+    owners.next().map(|(host, _)| host) == Some(beat) && owners.next().is_none()
+}
+
 fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, i64)>, &'static str> {
     if !matches!(side["profile"].as_str(), Some("Kick" | "Backbeat")) {
         return Err("profile");
@@ -110,6 +121,12 @@ fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, i64)>, &'stat
         let candidate = beat.checked_add(offset).ok_or("offset")?;
         if !candidates.contains(&candidate) {
             return Err("candidate_offset");
+        }
+        let annotations = notes
+            .iter()
+            .filter_map(|note| Some((note["host"].as_i64()?, note["consumed"].as_i64()?)));
+        if !unique_owner(annotations, candidate, beat, window.sample_rate) {
+            return Err("candidate_owner");
         }
         previous = Some((beat, source, consumed));
         measured.push((beat, offset));
@@ -224,6 +241,80 @@ pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) 
     }
 }
 
+fn shared_evidence(windows: &[Window]) -> Result<(), &'static str> {
+    let Some(first) = windows.first() else {
+        return Ok(());
+    };
+    for deck in 0..2 {
+        let mut known: BTreeMap<i64, (&Value, Option<&Value>)> = BTreeMap::new();
+        for window in windows {
+            if window.sample_rate != first.sample_rate {
+                return Err("sample_rate");
+            }
+            let side = &window.oracle["sides"][deck];
+            if side["profile"] != first.oracle["sides"][deck]["profile"] {
+                return Err("conflicting_profile");
+            }
+            let notes = side["annotations"].as_array().ok_or("annotations")?;
+            let offsets = side["offsets"].as_array().ok_or("offsets")?;
+            for (index, note) in notes.iter().enumerate() {
+                let host = note["host"].as_i64().ok_or("host_beat")?;
+                let offset = offsets.get(index);
+                if let Some((previous, existing)) = known.get_mut(&host) {
+                    if *previous != note {
+                        return Err("conflicting_annotation");
+                    }
+                    if let (Some(before), Some(after)) = (*existing, offset)
+                        && before != after
+                    {
+                        return Err("conflicting_offset");
+                    }
+                    if existing.is_none() {
+                        *existing = offset;
+                    }
+                } else {
+                    known.insert(host, (note, offset));
+                }
+            }
+        }
+        for window in windows {
+            let start = window.oracle["frames"]["start"].as_i64().ok_or("frames")?;
+            let end = window.oracle["frames"]["end"].as_i64().ok_or("frames")?;
+            if start >= end {
+                return Err("frames");
+            }
+            let side = &window.oracle["sides"][deck];
+            let notes = side["annotations"].as_array().ok_or("annotations")?;
+            let actual: Vec<_> = notes
+                .iter()
+                .map(|note| note["host"].as_i64())
+                .collect::<Option<_>>()
+                .ok_or("host_beat")?;
+            let expected: Vec<_> = known.range(start..end).map(|(&host, _)| host).collect();
+            if actual != expected {
+                return Err("missing_shared_annotation");
+            }
+            if window.oracle["verdict"] != "Passed" {
+                continue;
+            }
+            let offsets = side["offsets"].as_array().ok_or("offsets")?;
+            for (note, offset) in notes.iter().zip(offsets) {
+                let beat = note["host"].as_i64().ok_or("host_beat")?;
+                let candidate = beat
+                    .checked_add(offset.as_i64().ok_or("offset")?)
+                    .ok_or("offset")?;
+                let annotations = known.iter().filter_map(|(&host, (note, _))| {
+                    note["consumed"].as_i64().map(|consumed| (host, consumed))
+                });
+                if !unique_owner(annotations, candidate, beat, window.sample_rate) {
+                    return Err("candidate_owner");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn score(windows: &[Window]) -> Value {
     let mut receipts = Vec::with_capacity(windows.len());
     let mut pooled = Measurements {
@@ -232,6 +323,9 @@ pub(super) fn score(windows: &[Window]) -> Value {
         mutual: Vec::new(),
     };
     let mut invalid = Vec::new();
+    if let Err(reason) = shared_evidence(windows) {
+        invalid.push(reason);
+    }
     let mut failed = false;
     let mut scored = 0;
     for window in windows {
@@ -555,6 +649,30 @@ mod tests {
             let receipt = score(&[window]);
             assert_eq!(receipt["status"], expected, "{receipt}");
             assert_eq!(receipt["windows"][0]["common_beat_count"], 8);
+        }
+    }
+
+    #[kithara::test]
+    fn consumed_candidate_ownership_uses_the_native_radius() {
+        for (consumed, expected) in [(124_096, "passed"), (124_097, "indeterminate")] {
+            let mut input = window(4, 96, 96);
+            input.oracle["sides"][0]["annotations"][1]["consumed"] = json!(consumed);
+            assert_eq!(score(&[input])["status"], expected);
+        }
+    }
+
+    #[kithara::test]
+    fn shared_host_beats_cannot_change_across_windows() {
+        let matching = [window(4, 96, 96), window(5, 96, 96)];
+        check_coverage(&matching, 48_000, 96_000..504_000);
+        assert_eq!(score(&matching)["status"], "passed");
+        let contradictory = [window(4, 96, 96), window(5, 192, 192)];
+        check_coverage(&contradictory, 48_000, 96_000..504_000);
+        assert_eq!(score(&contradictory)["status"], "indeterminate");
+        for field in ["source", "consumed"] {
+            let mut inputs = [window(4, 96, 96), window(5, 96, 96)];
+            inputs[1].oracle["sides"][0]["annotations"][0][field] = json!(120_001);
+            assert_eq!(score(&inputs)["status"], "indeterminate", "{field}");
         }
     }
 

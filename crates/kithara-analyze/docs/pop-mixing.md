@@ -66,6 +66,8 @@ Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
 `sample_rate` and `oracle`. Store the serialized
 `kithara_integration_tests::cochlea::phase::Window` in `oracle` without changes.
 Keep its verdict, signed frame offsets, and annotation Host frames.
+Each candidate needs one consumed owner within the oracle search radius.
+Shared annotations and offsets must agree across overlapping windows.
 
 The scorer joins offsets by common Host frame. Four bars span 16 Host beats.
 The window needs at least four attacks per side and four common Host beats.
