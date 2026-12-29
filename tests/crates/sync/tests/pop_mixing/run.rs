@@ -17,10 +17,19 @@ pub(super) struct Corpus {
 
 impl Corpus {
     pub(super) fn read(root: &Path) -> Self {
+        let expected = env::var("KITHARA_POP_ROSTER_SHA256").expect("archived study roster digest");
+        Self::read_pinned(root, &expected)
+    }
+
+    pub(super) fn read_pinned(root: &Path, expected: &str) -> Self {
+        check_hash(expected);
         let bytes = fs::read(root.join("corpus.json")).expect("private manifest");
         let manifest: Manifest = serde_json::from_slice(&bytes).expect("annotations");
+        let roster = serde_json::to_vec(&manifest.original_ids).expect("ordered IDs");
+        assert_eq!(digest(&roster), expected, "archived study roster mismatch");
         let hash = digest(&bytes);
         let mut audit = validate(&manifest);
+        audit["roster_sha256"] = json!(expected);
         audit["corpus_sha256"] = json!(hash);
         Self {
             tracks: manifest.tracks,
@@ -54,6 +63,36 @@ impl Corpus {
         }
         reports
     }
+}
+
+#[kithara::test]
+fn archived_digest_rejects_reordered_and_substituted_cohorts() {
+    use std::panic::catch_unwind;
+
+    let dir = tempfile::tempdir().expect("private controls");
+    let root = dir.path();
+    let mut manifest = super::control_corpus();
+    let pin = digest(&serde_json::to_vec(&manifest.original_ids).expect("archive"));
+    let write_fixture = |input: &Manifest| {
+        fs::write(
+            root.join("corpus.json"),
+            serde_json::to_vec(input).expect("manifest"),
+        )
+        .expect("write fixture");
+    };
+    let load = || Corpus::read_pinned(root, &pin);
+    write_fixture(&manifest);
+    assert_eq!(load().audit["roster_sha256"], pin);
+    manifest.original_ids.swap(0, 1);
+    write_fixture(&manifest);
+    assert!(catch_unwind(load).is_err());
+    manifest.original_ids.swap(0, 1);
+    let replacement = (manifest.tracks.len() + 1).to_string();
+    manifest.original_ids[0].clone_from(&replacement);
+    manifest.tracks[0] = super::control_track(&replacement, "pop", "dev", 120.0);
+    assert!(validate(&manifest)["legacy"].is_array());
+    write_fixture(&manifest);
+    assert!(catch_unwind(load).is_err());
 }
 
 pub(super) fn name(variable: &str) -> String {

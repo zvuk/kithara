@@ -108,9 +108,8 @@ fn split(before: &Value, after: &Value) -> Value {
     })
 }
 
-pub(super) fn compare(root: &Path, before: &str, after: &str) -> Value {
+pub(super) fn compare(root: &Path, corpus: &Corpus, before: &str, after: &str) -> Value {
     assert_ne!(before, after, "distinct runs");
-    let corpus = Corpus::read(root);
     let [a, b] = [before, after].map(|name| {
         let mut reports = corpus.reports(root, name);
         for (split, report) in SPLITS.into_iter().zip(&mut reports) {
@@ -133,7 +132,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{SPLITS, compare, pair};
+    use super::{Corpus, SPLITS, compare, pair};
     use crate::{Row, Track, catalog, control_corpus, digest, measure, report, run, score};
 
     fn analyzed<'a>(root: &Path, track: &'a Track, after: bool) -> Row<'a> {
@@ -153,8 +152,9 @@ mod tests {
         }
     }
 
-    async fn controls(root: &Path) -> [usize; 2] {
+    async fn controls(root: &Path) -> Corpus {
         let manifest = control_corpus();
+        let pin = digest(&serde_json::to_vec(&manifest.original_ids).expect("archive"));
         let bytes = serde_json::to_vec(&manifest).expect("corpus");
         let tracks = &manifest.tracks;
         fs::write(root.join("corpus.json"), &bytes).expect("corpus");
@@ -177,15 +177,22 @@ mod tests {
                 );
             }
         }
-        SPLITS.map(|split| tracks.iter().filter(|track| track.split == split).count())
+        Corpus::read_pinned(root, &pin)
     }
 
     #[kithara::test(native, tokio, flash(false), timeout(Long))]
     async fn comparison_replays_both_splits_and_preserves_every_denominator() {
         let dir = tempfile::tempdir().expect("comparison");
         let root = dir.path();
-        let counts = controls(root).await;
-        let result = compare(root, "before", "after");
+        let corpus = controls(root).await;
+        let counts = SPLITS.map(|split| {
+            corpus
+                .tracks
+                .iter()
+                .filter(|track| track.split == split)
+                .count()
+        });
+        let result = compare(root, &corpus, "before", "after");
         let splits = result["splits"].as_array().expect("splits");
         assert_eq!(splits.len(), counts.len());
         for (split, count) in splits.iter().zip(counts) {
@@ -222,12 +229,12 @@ mod tests {
     async fn comparison_rejects_mismatched_corpus_pins_and_missing_evidence_files() {
         let dir = tempfile::tempdir().expect("comparison");
         let root = dir.path();
-        controls(root).await;
+        let corpus = controls(root).await;
         let path = root.join("after-heldout.json");
         let bytes = fs::read(&path).expect("heldout");
         let original: Value = serde_json::from_slice(&bytes).expect("report");
-        let check = || compare(root, "before", "after");
-        assert!(catch_unwind(|| compare(root, "before", "before")).is_err());
+        let check = || compare(root, &corpus, "before", "after");
+        assert!(catch_unwind(|| compare(root, &corpus, "before", "before")).is_err());
         for (field, value) in [
             ("/corpus_sha256", json!(digest(b"changed annotations"))),
             ("/split", json!("dev")),

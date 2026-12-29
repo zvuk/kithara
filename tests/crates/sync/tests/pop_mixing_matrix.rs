@@ -334,7 +334,8 @@ fn private_comparison() {
     };
     let before = run::name("KITHARA_POP_BEFORE");
     let after = run::name("KITHARA_POP_AFTER");
-    let result = compare::compare(&root, &before, &after);
+    let corpus = run::Corpus::read(&root);
+    let result = compare::compare(&root, &corpus, &before, &after);
     let path = root.join(format!("{before}.{after}.comparison.json"));
     run::write(&path, &result);
 }

@@ -128,7 +128,13 @@ fn curation_requires_receipts_diversity_and_distinct_recordings() {
             .audit
             .enrichment = None;
     });
-    rejects(|tracks| tracks[0].id = "01".into());
+    rejects(|tracks| {
+        let addition = tracks
+            .iter_mut()
+            .find(|t| t.audit.enrichment.is_some())
+            .expect("addition");
+        addition.id.insert(0, '0');
+    });
     rejects(|tracks| {
         for pop in tracks
             .iter_mut()

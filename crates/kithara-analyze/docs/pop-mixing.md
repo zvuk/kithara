@@ -30,9 +30,15 @@ Store each delivered rendition as `<id>.mp3`.
 Freeze `corpus.json` as an object with two ordered arrays.
 Use `original_ids` for the 48 decimal ID strings in the original study order.
 Take this roster from the archived study input before classification.
-Keep it fixed when the demo playlist changes. The corpus digest binds the
-roster and the annotations together. Use `tracks` for all original and
-additional entries with these fields.
+Keep it fixed when the demo playlist changes.
+
+For every private step, set `KITHARA_POP_ROSTER_SHA256` to the lowercase
+SHA-256 digest from the independent study archive. The digest covers the
+ordered array of ID strings in compact UTF-8 JSON without a final newline.
+Never derive this value from the submitted corpus. The audit records this
+digest and the digest of the complete corpus separately.
+
+Use `tracks` for all original and additional entries with these fields.
 
 - `id` is a positive decimal Zvuk ID string without leading zeros.
   `sha256` is the lowercase digest of the delivered MP3. Both must be unique.
