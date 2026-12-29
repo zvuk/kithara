@@ -5,7 +5,7 @@ use kithara_devtools::{common::timestamp::unix_time_secs, junit::parse_junit};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::{
+use super::super::{
     github, gitlab,
     projection::{Evidence, GitlabTarget, Snapshot, check, project_source},
 };
@@ -19,10 +19,11 @@ use crate::{
         },
         lane::{plan::bridge::Assignment, select::Fleet},
     },
-    consts,
+    consts::STATUS_CONTEXT,
 };
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;
 
 pub(in crate::ci::bridge) struct Projection {
@@ -145,26 +146,13 @@ fn retirement_statuses(
     latest: &BTreeMap<String, Value>,
     preserve_default: bool,
 ) -> Vec<CheckStatus> {
-    let mut statuses = vec![check("kithara/ci", "pending", "Placement changed", None)];
-    statuses.extend(placement.plan.checks.keys().map(|id| {
-        check(
-            format!("kithara/check/{id}"),
-            "pending",
-            "Placement changed",
-            None,
-        )
-    }));
+    let pending = |name: String| check(name, "pending", "Placement changed", None);
+    let mut statuses = vec![pending("kithara/ci".into())];
+    let ids = placement.plan.checks.keys();
+    statuses.extend(ids.map(|id| pending(format!("kithara/check/{id}"))));
     retire_missing(&mut statuses, latest);
-    let contexts = [
-        consts::STATUS_CONTEXT,
-        "kithara/github-ci",
-        "GitLab / pipeline",
-    ];
-    statuses.extend(
-        contexts
-            .map(|name| check(name, "pending", "Placement changed", None))
-            .to_vec(),
-    );
+    let contexts = [STATUS_CONTEXT, "kithara/github-ci", "GitLab / pipeline"];
+    statuses.extend(contexts.map(|name| pending(name.into())));
     if preserve_default {
         statuses.retain(|status| {
             (status.context == "kithara/ci" || status.context.starts_with("kithara/check/"))
@@ -179,7 +167,10 @@ fn retirement_statuses(
     statuses
 }
 
-pub(super) fn retire_missing(statuses: &mut Vec<CheckStatus>, latest: &BTreeMap<String, Value>) {
+pub(in crate::ci::bridge::checks) fn retire_missing(
+    statuses: &mut Vec<CheckStatus>,
+    latest: &BTreeMap<String, Value>,
+) {
     for name in latest
         .keys()
         .filter(|name| name.eq_ignore_ascii_case("kithara/ci"))
@@ -258,7 +249,7 @@ where
         .find(|status| status.context == "GitLab / pipeline")
         .cloned()
         .unwrap_or_else(|| check("GitLab / pipeline", "error", "Missing GitLab summary", None));
-    verification.context = consts::STATUS_CONTEXT.into();
+    verification.context = STATUS_CONTEXT.into();
     constrain(&mut verification, &gitlab.control);
     let mut logical = Vec::new();
     for (id, assignment) in &plan.checks {
@@ -303,12 +294,7 @@ where
                 status.description = "No unique current placement for this head".into();
             }
         }
-        verification = check(
-            consts::STATUS_CONTEXT,
-            "error",
-            "Placement unavailable",
-            None,
-        );
+        verification = check(STATUS_CONTEXT, "error", "Placement unavailable", None);
     }
     complete_projection(
         attempt,
@@ -566,23 +552,20 @@ impl<'a> EvidenceSet<'a> {
                 check("", "failure", "Ambiguous GitLab attempt", None),
             );
         }
+        let complete = pipeline_finished(parent["status"].as_str().unwrap_or_default());
         let control = single_job(
             controls,
             "verify:plan",
             Fleet::Gitlab,
             attempt,
-            pipeline_finished(parent["status"].as_str().unwrap_or_default()),
+            complete,
             Some(blocked),
         );
         if control.state == "failure" {
             return Self::rejected(attempt, control);
         }
         let Some(child) = child else {
-            let mut waiting = Self::bound(
-                attempt,
-                &[],
-                pipeline_finished(parent["status"].as_str().unwrap_or_default()),
-            );
+            let mut waiting = Self::bound(attempt, &[], complete);
             waiting.control = control;
             return waiting;
         };
@@ -604,15 +587,8 @@ impl<'a> EvidenceSet<'a> {
     }
 
     fn refused(attempt: &'a Attempt<'a>, provider: &str, code: u16) -> Self {
-        Self::rejected(
-            attempt,
-            check(
-                "",
-                "failure",
-                format!("{provider} refused dispatch (HTTP {code})"),
-                None,
-            ),
-        )
+        let reason = format!("{provider} refused dispatch (HTTP {code})");
+        Self::rejected(attempt, check("", "failure", reason, None))
     }
 
     fn rejected(attempt: &'a Attempt<'a>, control: CheckStatus) -> Self {
@@ -714,12 +690,8 @@ impl<'a> EvidenceSet<'a> {
             );
             constrain(&mut result, &verdict);
             if result.state == "success" && !self.current_reports(assignment) {
-                return check(
-                    "",
-                    "failure",
-                    "Report verdict predates producer results",
-                    None,
-                );
+                let reason = "Report verdict predates producer results";
+                return check("", "failure", reason, None);
             }
         }
         constrain(&mut result, &self.control);

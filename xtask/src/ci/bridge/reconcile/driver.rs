@@ -1,3 +1,4 @@
+#[path = "delegated.rs"]
 mod delegated;
 
 use std::{
@@ -14,7 +15,7 @@ use kithara_devtools::{
 };
 use tracing::{info, warn};
 
-use super::{
+use super::super::{
     api::{BoundDraftTests, Github, Gitlab, RecoveredScope, Run, recovered_scope_matches},
     checks::{self, GitlabTarget, PullTarget},
     command::{BridgeConfig, TrustedAuthors},
@@ -29,7 +30,7 @@ use super::{
 };
 use crate::ci::{log_rotation, run::PipelineKind};
 
-pub(super) struct Bridge {
+pub(in crate::ci::bridge) struct Bridge {
     config: BridgeConfig,
     github: Github,
     gitlab: Gitlab,
@@ -387,7 +388,7 @@ fn open_reconcile_lock(state_dir: &Path) -> Result<File> {
 }
 
 impl Bridge {
-    pub(super) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
+    pub(in crate::ci::bridge) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
         let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
         let ledger = Ledger::new(&self.config.state_dir)?;
         if let Some(entry) = ledger.get(head, base)?
@@ -408,13 +409,13 @@ impl Bridge {
         ledger.retry(head, base)
     }
 
-    pub(super) fn readmit(&self, head: &str, expected_base: &str) -> Result<LedgerEntry> {
-        readmit_on_current_base(&self.config.state_dir, head, expected_base, || {
+    pub(in crate::ci::bridge) fn readmit(&self, head: &str, base: &str) -> Result<LedgerEntry> {
+        readmit_on_current_base(&self.config.state_dir, head, base, || {
             Ok((self.github.head()?, self.gitlab.head()?))
         })
     }
 
-    pub(super) fn new(config: BridgeConfig) -> Result<Self> {
+    pub(in crate::ci::bridge) fn new(config: BridgeConfig) -> Result<Self> {
         fs::create_dir_all(&config.state_dir)
             .with_context(|| format!("creating bridge state {}", config.state_dir.display()))?;
         Ok(Self {
@@ -425,7 +426,7 @@ impl Bridge {
         })
     }
 
-    pub(super) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
+    pub(in crate::ci::bridge) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
         run_with_log_rotation(&self.config.state_dir, log, || {
             reconcile_main_first(
                 || self.reconcile_main(),
@@ -1709,7 +1710,12 @@ fn pending_description(github_branch: &str, base_sha: &str, last_pass: Option<&s
 /// `KITHARA_QUARANTINE_HEAD_SHA` and `KITHARA_QUARANTINE_BASE_SHA` hold full
 /// shas, and `verification_pipelines` rejects mismatches. The branch rule
 /// matches the `quarantine/` prefix alone.
-pub(super) fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) -> String {
+pub(in crate::ci::bridge) fn quarantine_ref(
+    head_sha: &str,
+    base_sha: &str,
+    attempt: u64,
+    scope: Scope,
+) -> String {
     format!(
         "quarantine/gh/{}-{}/{}-{attempt}",
         abbreviate(head_sha),
