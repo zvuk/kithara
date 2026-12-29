@@ -15,8 +15,8 @@ use super::{
         command::BridgeConfig,
         ledger::Repeat,
         model::{
-            PipelineObservation, PullRequest, Scope, pipeline_observation, simple_repository,
-            validate_sha,
+            PipelineObservation, PullRequest, Scope, pipeline_finished, pipeline_observation,
+            simple_repository, validate_sha,
         },
         placement::{Cancellation, Execution, Placement, StopReport},
     },
@@ -242,8 +242,22 @@ impl Github {
             &format!("/repos/{repository}/actions/runs/{id}"),
             None,
         )?;
-        check_placement_run(run, &workflow)?;
-        if workflow["status"] == "completed" {
+        if workflow["run_attempt"]
+            .as_u64()
+            .is_some_and(|attempt| attempt > 1)
+        {
+            let original = self.request(
+                &Method::GET,
+                &format!("/repos/{repository}/actions/runs/{id}/attempts/1"),
+                None,
+            )?;
+            ensure!(
+                hosted_finished(run, &original)?,
+                "original hosted attempt is not terminal"
+            );
+            return Ok(Some(Cancellation::Observed));
+        }
+        if hosted_finished(run, &workflow)? {
             return Ok(Some(Cancellation::Observed));
         }
         if run.github_cancellation.is_none() {
@@ -544,31 +558,14 @@ impl Gitlab {
             return Ok(false);
         }
         let variables = self.pipeline_variables(pipeline_id)?;
-        let reference = placement.reference(attempt);
-        let parents = self.placement_pipelines(&reference, "api")?;
-        let children = self.placement_pipelines(&reference, "parent_pipeline")?;
-        let bridges = self.pipeline_bridges(pipeline_id)?;
-        let downstream = match bridges.as_slice() {
-            [] => None,
-            [bridge] if bridge["downstream_pipeline"].is_null() => None,
-            [bridge]
-                if bridge["downstream_pipeline"]["project_id"] == self.config.gitlab_project_id =>
-            {
-                Some(
-                    bridge["downstream_pipeline"]["id"]
-                        .as_u64()
-                        .context("missing child ID")?,
-                )
-            }
-            _ => return Ok(false),
-        };
-        Ok(
-            placement_graph(pipeline_id, downstream, &parents, &children)
-                && check_variables(&placement.variables(attempt)?, &variables).is_ok(),
-        )
+        Ok(check_variables(&placement.variables(attempt)?, &variables).is_ok())
     }
 
-    fn placement_pipelines(&self, reference: &str, source: &str) -> Result<Vec<Value>> {
+    pub(in crate::ci::bridge) fn placement_pipelines(
+        &self,
+        reference: &str,
+        source: &str,
+    ) -> Result<Vec<Value>> {
         let mut url = self.project_url("pipelines")?;
         url.query_pairs_mut()
             .append_pair("ref", reference)
@@ -663,7 +660,7 @@ impl Gitlab {
         let parent_status = parent["status"]
             .as_str()
             .context("GitLab pipeline response has no status")?;
-        if !finished(parent_status) {
+        if !pipeline_finished(parent_status) {
             return Ok(PipelineObservation::Running);
         }
         if parent_status != "success" {
@@ -775,7 +772,8 @@ fn cancel_ref_pipelines(
         let status = pipeline["status"]
             .as_str()
             .context("GitLab pipeline list entry has no status")?;
-        if !finished(status) || (reference.starts_with("quarantine/gh/plan-") && status == "manual")
+        if !pipeline_finished(status)
+            || (reference.starts_with("quarantine/gh/plan-") && status == "manual")
         {
             let id = pipeline["id"]
                 .as_u64()
@@ -937,13 +935,6 @@ fn merged_pull_number(
             .then(|| pull.get("number").and_then(Value::as_u64))
             .flatten()
     }))
-}
-
-fn finished(status: &str) -> bool {
-    matches!(
-        status,
-        "success" | "failed" | "canceled" | "skipped" | "manual"
-    )
 }
 
 fn verification_variables(value: &Value, head_sha: &str, base_sha: &str) -> Result<()> {
@@ -1215,19 +1206,9 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
-fn placement_graph(
-    parent: u64,
-    downstream: Option<u64>,
-    parents: &[Value],
-    children: &[Value],
-) -> bool {
-    parents.len() == 1
-        && parents[0]["id"] == parent
-        && match (downstream, children) {
-            (None, []) => true,
-            (Some(id), [child]) => id != 0 && child["id"] == id,
-            _ => false,
-        }
+fn hosted_finished(run: &Execution, workflow: &Value) -> Result<bool> {
+    check_placement_run(run, workflow)?;
+    Ok(workflow["status"] == "completed")
 }
 
 fn check_placement_run(run: &Execution, workflow: &Value) -> Result<()> {
@@ -1331,29 +1312,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn placement_graph_requires_the_only_parent_and_its_own_child() {
-        let parents = [json!({"id":11})];
-        let children = [json!({"id":12})];
-        assert!(placement_graph(11, Some(12), &parents, &children));
-        assert!(placement_graph(11, None, &parents, &[]));
-        assert!(!placement_graph(10, Some(12), &parents, &children));
-        assert!(!placement_graph(11, Some(13), &parents, &children));
-        assert!(!placement_graph(11, None, &parents, &children));
-        assert!(!placement_graph(
-            11,
-            Some(12),
-            &[parents[0].clone(), json!({"id":13})],
-            &children
-        ));
-        assert!(!placement_graph(
-            11,
-            Some(12),
-            &parents,
-            &[children[0].clone(), json!({"id":14})]
-        ));
-    }
-
-    #[test]
     fn hosted_cancellation_requires_the_recorded_run_identity() {
         let placement = Placement {
             plan: crate::ci::lane::plan::tests::ready_placement(),
@@ -1367,10 +1325,17 @@ mod tests {
         run.github_run = Some(5);
         let workflow = json!({
             "id":5, "run_attempt":1, "event":"workflow_dispatch",
+            "status":"completed",
             "path":".github/workflows/ci.yml", "head_sha":run.placement.plan.request.identity.head,
             "head_branch":"topic", "head_repository":{"full_name":run.placement.plan.request.identity.repository},
         });
         check_placement_run(&run, &workflow).unwrap();
+        assert!(hosted_finished(&run, &workflow).unwrap());
+        let mut active = workflow.clone();
+        active["status"] = json!("in_progress");
+        assert!(!hosted_finished(&run, &active).unwrap());
+        active["run_attempt"] = json!(2);
+        assert!(hosted_finished(&run, &active).is_err());
         for (field, wrong) in [
             ("id", json!(6)),
             ("run_attempt", json!(2)),

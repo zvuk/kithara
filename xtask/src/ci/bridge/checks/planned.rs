@@ -13,8 +13,8 @@ use crate::{
     ci::{
         bridge::{
             api::{Github, Gitlab},
-            model::{CheckStatus, PullRequest, VerificationState},
-            placement::Execution,
+            model::{CheckStatus, PullRequest, VerificationState, pipeline_finished},
+            placement::{Execution, Placement},
         },
         lane::{plan::bridge::Assignment, select::Fleet},
     },
@@ -107,11 +107,28 @@ where
     Ok(true)
 }
 
-pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<()> {
+pub(in crate::ci::bridge) fn retire_plan(github: &Github, placement: &Placement) -> Result<()> {
+    let head = &placement.plan.request.identity.head;
     let read = github.latest_statuses(head);
     let empty = BTreeMap::new();
     let latest = read.as_ref().unwrap_or(&empty);
+    github.report_checks(head, &retirement_statuses(placement, latest), latest)?;
+    read.map(drop)
+}
+
+fn retirement_statuses(
+    placement: &Placement,
+    latest: &BTreeMap<String, Value>,
+) -> Vec<CheckStatus> {
     let mut statuses = vec![check("kithara/ci", "pending", "Placement changed", None)];
+    statuses.extend(placement.plan.checks.keys().map(|id| {
+        check(
+            format!("kithara/check/{id}"),
+            "pending",
+            "Placement changed",
+            None,
+        )
+    }));
     retire_missing(&mut statuses, latest);
     let contexts = [
         consts::STATUS_CONTEXT,
@@ -123,8 +140,7 @@ pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<
             .map(|name| check(name, "pending", "Placement changed", None))
             .to_vec(),
     );
-    github.report_checks(head, &statuses, latest)?;
-    read.map(drop)
+    statuses
 }
 
 pub(super) fn retire_missing(statuses: &mut Vec<CheckStatus>, latest: &BTreeMap<String, Value>) {
@@ -515,14 +531,18 @@ impl<'a> EvidenceSet<'a> {
             "verify:plan",
             Fleet::Gitlab,
             attempt,
-            parent["status"] == "success",
+            pipeline_finished(parent["status"].as_str().unwrap_or_default()),
             Some(blocked),
         );
         if control.state == "failure" {
             return Self::rejected(attempt, control);
         }
         let Some(child) = child else {
-            let mut waiting = Self::bound(attempt, &[], parent["status"] == "success");
+            let mut waiting = Self::bound(
+                attempt,
+                &[],
+                pipeline_finished(parent["status"].as_str().unwrap_or_default()),
+            );
             waiting.control = control;
             return waiting;
         };
@@ -534,7 +554,11 @@ impl<'a> EvidenceSet<'a> {
         {
             return Self::missing(attempt);
         }
-        let mut set = Self::bound(attempt, jobs, child["status"] == "success");
+        let mut set = Self::bound(
+            attempt,
+            jobs,
+            pipeline_finished(child["status"].as_str().unwrap_or_default()),
+        );
         set.control = control;
         set
     }
@@ -770,12 +794,30 @@ fn single_job(
         | "requested" => "pending",
         _ => "failure",
     };
+    let waiting = matches!(
+        outcome,
+        "queued"
+            | "waiting"
+            | "pending"
+            | "created"
+            | "preparing"
+            | "waiting_for_resource"
+            | "scheduled"
+            | "requested"
+    );
     if let Some(blocked) = blocked
         && state != "failure"
-        && started.map_or_else(
-            || !matches!(outcome, "running" | "in_progress") && attempt.now >= attempt.run.deadline,
-            |start| start >= attempt.run.deadline,
-        )
+        && if waiting {
+            attempt.now >= attempt.run.deadline
+        } else {
+            started.map_or_else(
+                || {
+                    !matches!(outcome, "running" | "in_progress")
+                        && attempt.now >= attempt.run.deadline
+                },
+                |start| start >= attempt.run.deadline,
+            )
+        }
     {
         *blocked = true;
         return check(

@@ -75,7 +75,11 @@ impl Bridge {
         {
             return Ok(());
         }
-        checks::retire_plan(&self.github, &identity.head)?;
+        let current = ledger
+            .placements()?
+            .into_iter()
+            .find(|current| current.plan.request.identity.head == identity.head);
+        checks::retire_plan(&self.github, current.as_ref().unwrap_or(&placement))?;
         let entry = ledger.place(placement)?;
         info!(head = %pull.head_sha, attempt = entry.attempt, "placement reserved");
         Ok(())
@@ -91,16 +95,16 @@ impl Bridge {
         require_sha("placement head", head)?;
         require_sha("placement base", base)?;
         let ledger = Ledger::new(&self.config.state_dir)?;
+        let entry = ledger.get(head, base)?.context("missing placement")?;
+        let run = entry.execution.as_ref().context("missing execution")?;
         ensure!(
             ledger
                 .latest_base(head)?
                 .is_some_and(|latest| latest.base == base)
-                && ledger
-                    .get(head, base)?
-                    .is_some_and(|entry| { entry.execution.is_some() && entry.attempt == attempt }),
+                && entry.attempt == attempt,
             "restore requires the current placement attempt"
         );
-        checks::retire_plan(&self.github, head)?;
+        checks::retire_plan(&self.github, &run.placement)?;
         ledger.restore_native(head, base, attempt)
     }
 
@@ -116,11 +120,13 @@ impl Bridge {
             .as_deref()
             .context("missing placement base")?;
         let head = &pull.head_sha;
-        if input.uncertain {
-            return checks::retire_plan(&self.github, head);
-        }
         let run = entry.execution.as_ref().context("missing execution")?;
         let placement = &run.placement;
+        let size = self.report_review_size(pull, input.base_sha);
+        if input.uncertain || !input.accepts_base(entry.scope, entry.state) {
+            checks::retire_plan(&self.github, placement)?;
+            return size;
+        }
         let owned = input.owns(placement.pull_number);
         let valid = owned
             && placement.matches(pull)
@@ -129,7 +135,6 @@ impl Bridge {
             && entry.scope == placement.scope()
             && run.cancellation.is_none()
             && !run.queue_blocked;
-        let size = self.report_review_size(pull, input.base_sha);
         if valid
             && entry.state == VerificationState::Testing
             && size.is_ok()
@@ -181,6 +186,9 @@ impl Bridge {
                 projection.queue_blocked,
                 summary.description.clone(),
             )?;
+        }
+        if !input.accepts_base(entry.scope, projection.state) {
+            return checks::retire_plan(&self.github, placement);
         }
         let published = self
             .github

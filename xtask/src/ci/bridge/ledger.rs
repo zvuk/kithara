@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -225,17 +225,18 @@ impl Ledger {
         })
     }
 
-    pub(super) fn placement_heads(&self) -> Result<BTreeSet<String>> {
+    pub(super) fn placements(&self) -> Result<Vec<Placement>> {
         self.with_locked_data(|data| {
             Ok(data
                 .verifications
-                .keys()
-                .filter_map(|key| key.split_once(':').map(|(head, _)| head))
-                .filter(|head| {
-                    latest_verification(data, head)
-                        .is_some_and(|(_, entry)| entry.execution.is_some())
+                .values()
+                .filter_map(|entry| entry.execution.as_ref())
+                .filter(|run| {
+                    let identity = &run.placement.plan.request.identity;
+                    latest_verification(data, &identity.head)
+                        .is_some_and(|(base, _)| base == identity.base)
                 })
-                .map(str::to_owned)
+                .map(|run| run.placement.clone())
                 .collect())
         })
     }

@@ -14,12 +14,29 @@ struct Pipeline {
     parent: Value,
     bridges: Vec<Value>,
     child: Option<Value>,
+    placement: Option<PlacementGraph>,
+}
+
+#[derive(Eq, PartialEq)]
+struct PlacementGraph {
+    parents: Vec<Value>,
+    children: Vec<Value>,
 }
 
 pub(super) fn placement(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Snapshot> {
     observe_current_pipeline(
         scope,
-        || read_pipeline(gitlab, id, scope),
+        || {
+            let mut pipeline = read_pipeline(gitlab, id, scope)?;
+            let reference = pipeline.parent["ref"]
+                .as_str()
+                .context("missing placement ref")?;
+            pipeline.placement = Some(PlacementGraph {
+                parents: gitlab.placement_pipelines(reference, "api")?,
+                children: gitlab.placement_pipelines(reference, "parent_pipeline")?,
+            });
+            Ok(pipeline)
+        },
         |id| gitlab.placement_jobs(id),
     )
 }
@@ -194,6 +211,7 @@ fn read_pipeline(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Pipeline> {
         parent,
         bridges,
         child,
+        placement: None,
     })
 }
 
@@ -225,6 +243,42 @@ fn observe_current_pipeline(
         snapshot.evidence = Some(Evidence::Changing);
         return Ok(snapshot);
     }
+    if let Some(graph) = &current.placement {
+        let parent = &current.parent["id"];
+        let child = current.child.as_ref().map(|child| &child["id"]);
+        if graph.parents.len() > 1
+            || graph.children.len() > 1
+            || graph
+                .parents
+                .first()
+                .is_some_and(|entry| &entry["id"] != parent)
+            || (child.is_some()
+                && graph
+                    .children
+                    .first()
+                    .is_some_and(|entry| Some(&entry["id"]) != child))
+        {
+            return Ok(Snapshot {
+                statuses: vec![check(
+                    "GitLab / pipeline",
+                    "failure",
+                    "Ambiguous placement pipeline graph",
+                    current.parent["web_url"].as_str(),
+                )],
+                complete: true,
+                evidence: None,
+                target_url: None,
+            });
+        }
+        if graph.parents.is_empty() || graph.children.is_empty() != child.is_none() {
+            let mut snapshot = pending(
+                current.parent["web_url"].as_str(),
+                "Waiting for placement pipeline graph",
+            );
+            snapshot.evidence = Some(Evidence::Changing);
+            return Ok(snapshot);
+        }
+    }
     statuses.extend(job_checks("GitLab", &current.bridges)?);
     let mut snapshot = summary(&current.parent, &current.bridges, scope)?;
     if snapshot.statuses[0].state == "success"
@@ -246,7 +300,8 @@ fn observe_current_pipeline(
 
 fn same_pipeline(previous: &Pipeline, current: &Pipeline) -> bool {
     let pipeline_fields = ["/id", "/sha", "/status", "/ref", "/updated_at"];
-    same_fields(&previous.parent, &current.parent, &pipeline_fields)
+    previous.placement == current.placement
+        && same_fields(&previous.parent, &current.parent, &pipeline_fields)
         && previous.bridges.len() == current.bridges.len()
         && previous
             .bridges
@@ -386,11 +441,55 @@ mod tests {
                 json!({"id":10, "name":"dispatch:quarantine", "status":"success", "downstream_pipeline":{"id":child_id, "project_id":2747, "status":child_status}}),
             ],
             child: Some(json!({"id":child_id, "sha":"head", "status":child_status})),
+            placement: None,
         }
     }
 
     fn success_jobs(id: u64) -> Vec<Value> {
         vec![json!({"name":format!("pipeline-{id}-job"), "status":"success"})]
+    }
+
+    fn placement_pipeline(parents: &[u64], children: &[u64]) -> Pipeline {
+        let mut current = pipeline(12, "success");
+        current.placement = Some(PlacementGraph {
+            parents: parents.iter().map(|id| json!({"id":id})).collect(),
+            children: children.iter().map(|id| json!({"id":id})).collect(),
+        });
+        current
+    }
+
+    #[test]
+    fn placement_graph_waits_for_creation_and_rejects_stable_duplicates() {
+        for (parents, children, expected) in [
+            (vec![1], vec![12], "success"),
+            (vec![1], vec![], "pending"),
+            (vec![], vec![12], "pending"),
+            (vec![1, 2], vec![12], "failure"),
+            (vec![2], vec![12], "failure"),
+            (vec![1], vec![12, 13], "failure"),
+            (vec![1], vec![13], "failure"),
+        ] {
+            let observed = observe_current_pipeline(
+                Scope::Full,
+                || Ok(placement_pipeline(&parents, &children)),
+                |id| Ok(success_jobs(id)),
+            )
+            .unwrap();
+            assert_eq!(observed.statuses[0].state, expected);
+        }
+        let mut reads = [
+            placement_pipeline(&[1], &[]),
+            placement_pipeline(&[1], &[12]),
+        ]
+        .into_iter();
+        let observed = observe_current_pipeline(
+            Scope::Full,
+            || Ok(reads.next().unwrap()),
+            |id| Ok(success_jobs(id)),
+        )
+        .unwrap();
+        assert_eq!(observed.statuses[0].state, "pending");
+        assert!(matches!(observed.evidence, Some(Evidence::Changing)));
     }
 
     fn unit_job(name: &str, state: &'static str, description: &str) -> CheckStatus {

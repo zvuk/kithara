@@ -24,6 +24,7 @@ use super::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
         direction_for, simple_repository, validate_sha,
     },
+    placement::Placement,
 };
 use crate::ci::{log_rotation, run::PipelineKind};
 
@@ -101,6 +102,12 @@ struct JudgeInput<'a> {
 }
 
 impl JudgeInput<'_> {
+    fn accepts_base(&self, scope: Scope, state: VerificationState) -> bool {
+        scope != Scope::Full
+            || state != VerificationState::Verified
+            || self.verified_base.as_deref() == Some(self.base_sha)
+    }
+
     fn owns(&self, number: u64) -> bool {
         !self.uncertain
             && self.pull.number == number
@@ -130,7 +137,7 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
-    fn retire_placement(&self, head: &str) -> Result<()>;
+    fn retire_placement(&self, placement: &Placement) -> Result<()>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn judge_placement(
         &self,
@@ -189,8 +196,8 @@ trait PullBridge {
 impl PullBridge for Bridge {
     type Source = checks::SourceCi;
 
-    fn retire_placement(&self, head: &str) -> Result<()> {
-        checks::retire_plan(&self.github, head)
+    fn retire_placement(&self, placement: &Placement) -> Result<()> {
+        checks::retire_plan(&self.github, placement)
     }
 
     fn config(&self) -> &BridgeConfig {
@@ -374,7 +381,7 @@ impl Bridge {
         let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
         let ledger = Ledger::new(&self.config.state_dir)?;
         if let Some(entry) = ledger.get(head, base)?
-            && entry.execution.is_some()
+            && let Some(run) = &entry.execution
         {
             if entry.state == VerificationState::Testing
                 || ledger
@@ -383,7 +390,7 @@ impl Bridge {
             {
                 bail!("only the current terminal placement can retry");
             }
-            checks::retire_plan(&self.github, head)?;
+            checks::retire_plan(&self.github, &run.placement)?;
         }
         ledger.retry(head, base)
     }
@@ -588,11 +595,11 @@ fn verify_open_pulls_with<B: PullBridge>(
     ledger: &Ledger,
     base_sha: &str,
 ) -> Result<()> {
-    let suspend = || match ledger.placement_heads() {
-        Ok(heads) => {
-            for head in heads {
-                if let Err(failure) = bridge.retire_placement(&head) {
-                    warn!(%head, %failure, "placement authorization unavailable");
+    let suspend = || match ledger.placements() {
+        Ok(placements) => {
+            for placement in placements {
+                if let Err(failure) = bridge.retire_placement(&placement) {
+                    warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
                 }
             }
         }
@@ -2174,6 +2181,11 @@ mod tests {
             input.uncertain = false;
             input.owners = None;
             assert!(!input.owns(7));
+            assert!(!input.accepts_base(Scope::Full, VerificationState::Verified));
+            assert!(input.accepts_base(Scope::Full, VerificationState::Testing));
+            assert!(input.accepts_base(Scope::Draft, VerificationState::Verified));
+            input.verified_base = Some(input.base_sha.into());
+            assert!(input.accepts_base(Scope::Full, VerificationState::Verified));
         }
     }
 
@@ -4480,8 +4492,13 @@ mod tests {
     impl PullBridge for FakeBridge {
         type Source = ();
 
-        fn retire_placement(&self, head: &str) -> Result<()> {
-            self.report_status(head, "pending", "Placement authorization unavailable", None)
+        fn retire_placement(&self, placement: &Placement) -> Result<()> {
+            self.report_status(
+                &placement.plan.request.identity.head,
+                "pending",
+                "Placement authorization unavailable",
+                None,
+            )
         }
 
         fn judge_placement(&self, _: &Ledger, _: &JudgeInput<'_>, _: &LedgerEntry) -> Result<()> {

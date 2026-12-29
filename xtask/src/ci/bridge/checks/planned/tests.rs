@@ -16,6 +16,21 @@ use crate::ci::{
 const CHECK: &str = "linux-lint@merge/linux/x86_64";
 const LINK: &str = "https://gitlab.example/project/-/jobs/42";
 
+#[test]
+fn retirement_keeps_known_logical_contexts_without_status_reads() {
+    let placement = placement();
+    let statuses = retirement_statuses(&placement, &BTreeMap::new());
+    assert_eq!(statuses[0].context, "kithara/ci");
+    for id in placement.plan.checks.keys() {
+        assert!(
+            statuses
+                .iter()
+                .any(|status| status.context == format!("kithara/check/{id}")
+                    && status.state == "pending")
+        );
+    }
+}
+
 fn placement() -> Placement {
     Placement {
         plan: ready_placement(),
@@ -268,12 +283,25 @@ fn a_new_attempt_rejects_late_evidence_and_exposes_queue_expiry() {
     assert!(!delegated(&current, Err(anyhow!("receipt unreadable"))).queue_blocked);
     current.pipeline = Some(11);
     current.state = VerificationState::Rejected;
-    let mut queued = job("linux:lint", "pending");
-    queued["started_at"] = Value::Null;
-    let expired = delegated(&current, Ok(pipeline(&run, vec![queued])));
-    assert!(expired.queue_blocked);
-    assert_eq!(expired.state, VerificationState::Rejected);
-    assert!(status(&expired, "kithara/ci").description.contains("queue"));
+    for started in [Value::Null, json!("2026-01-02T03:04:05Z")] {
+        let mut queued = job("linux:lint", "pending");
+        queued["started_at"] = started;
+        let expired = delegated(&current, Ok(pipeline(&run, vec![queued])));
+        assert!(expired.queue_blocked);
+        assert_eq!(expired.state, VerificationState::Rejected);
+        assert!(status(&expired, "kithara/ci").description.contains("queue"));
+    }
+    for state in ["failed", "canceled", "skipped", "manual"] {
+        let mut terminal = pipeline(&run, vec![]);
+        if let Some(Evidence::Gitlab { parent, child, .. }) = &mut terminal.evidence {
+            parent["status"] = json!(state);
+            *child = None;
+        }
+        terminal.statuses[0].state = "failure";
+        let rejected = delegated(&current, Ok(terminal));
+        assert_eq!(rejected.state, VerificationState::Rejected);
+        assert!(!rejected.queue_blocked);
+    }
     for has_child in [false, true] {
         let mut pending = pipeline(&run, vec![]);
         if let Some(Evidence::Gitlab { parent, child, .. }) = &mut pending.evidence {

@@ -47,7 +47,9 @@
 ### Lifecycle and recovery
 
 - When default branches match, the bridge reserves exact head/base, pushes one quarantine ref, and dispatches a GitLab pipeline (advisory; maintainer merges).
-- Base moves mark prior passes `pending` and reserve a new ref on the next try. Judge on the dispatch-triggered child, never the parent.
+- Native admission carries a Full pass across a disjoint, clean merge. Other target changes retire success before new native admission.
+- Active placements finish on the recorded base. If the target advances, settled Full success becomes pending until an explicit placement uses the current base.
+- Placement target changes do not start replacement runs. Judge on the dispatch-triggered child, never the parent.
 - Rejections refuse the same head/base until `ci bridge retry` reopens that key. Stopped runs (canceled, emptied queues, runner loss) release the pipeline and retry automatically.
 - `ci bridge readmit --config <config> --github-sha <head> --base-sha <expected-base>` admits a settled head on the synchronized base under the reconciliation lock without starting a pipeline. Old `Testing` entries block re-admission.
 - Delete verification branches when base moves or no open PR matches head; cancel queued runs first.
