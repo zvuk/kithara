@@ -109,19 +109,26 @@ pub(in crate::ci::bridge) fn report_pull(
             return Err(error);
         }
     };
+    let verification = gitlab::observe(gitlab, target.gitlab, target.scope, target.repeat);
+    let statuses = pull_statuses(&latest, &target, source, verification);
+    github.report_checks(&pull.head_sha, &statuses, &latest)
+}
+
+fn pull_statuses(
+    latest: &BTreeMap<String, Value>,
+    target: &PullTarget<'_>,
+    source: SourceCi,
+    verification: Result<Snapshot>,
+) -> Vec<CheckStatus> {
     let sources = [
         ("GitHub / ", "kithara/github-ci", source.0),
-        (
-            "GitLab / ",
-            "GitLab / pipeline",
-            gitlab::observe(gitlab, target.gitlab, target.scope, target.repeat),
-        ),
+        ("GitLab / ", "GitLab / pipeline", verification),
     ];
-    let mut statuses = native_retirements(&latest, &target);
+    let mut statuses = native_retirements(latest, target);
     for (prefix, summary, observed) in sources {
-        statuses.extend(project_source(prefix, summary, observed, &latest));
+        statuses.extend(project_source(prefix, summary, observed, latest));
     }
-    github.report_checks(&pull.head_sha, &statuses, &latest)
+    statuses
 }
 
 fn native_retirements(
@@ -296,36 +303,31 @@ mod tests {
 
     #[test]
     fn native_retirement_precedes_every_raw_mirror() {
-        let latest = BTreeMap::from([
-            ("kithara/ci".into(), json!({"state":"success"})),
-            ("kithara/check/lint".into(), json!({"state":"success"})),
-            (
-                crate::consts::STATUS_CONTEXT.into(),
-                json!({"state":"success"}),
-            ),
-        ]);
+        let verdict = crate::consts::STATUS_CONTEXT;
+        let native = ["kithara/ci", "kithara/check/lint", verdict];
+        let latest = BTreeMap::from(native.map(|name| (name.into(), json!({"state":"success"}))));
         let target = PullTarget {
             gitlab: GitlabTarget::Untrusted,
             scope: Scope::Full,
             repeat: None,
             placement: None,
         };
-        let mut statuses = native_retirements(&latest, &target);
-        assert_eq!(statuses[0].context, "kithara/ci");
-        statuses.push(check("GitHub / raw", "failure", "failed", None));
-        assert_eq!(statuses.len(), 4);
-        for name in [
-            "kithara/ci",
-            "kithara/check/lint",
-            crate::consts::STATUS_CONTEXT,
-        ] {
-            let index = statuses
-                .iter()
-                .position(|status| status.context == name)
-                .unwrap();
-            assert!(index < 3);
-            assert_eq!(statuses[index].state, "pending");
-        }
+        let raw = |name: &str| {
+            Ok(Snapshot {
+                evidence: None,
+                statuses: vec![check(name, "failure", "failed", None)],
+                complete: true,
+                target_url: None,
+            })
+        };
+        let source = SourceCi(raw("GitHub / raw"));
+        let statuses = pull_statuses(&latest, &target, source, raw("GitLab / raw"));
+        let actual = statuses.iter().map(|s| (s.context.as_str(), s.state));
+        let expected = native
+            .into_iter()
+            .map(|name| (name, "pending"))
+            .chain([("GitHub / raw", "failure"), ("GitLab / raw", "failure")]);
+        assert!(actual.eq(expected));
     }
 
     #[test]

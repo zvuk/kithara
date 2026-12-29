@@ -1,8 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+use kithara_devtools::common::project::ProjectConfig;
 use serde_json::{Value, json};
 
 use super::{
@@ -96,9 +97,9 @@ fn policy(catalog: &Catalog, request: &PlanRequest) -> PlanningPolicy {
         revision: request.identity.policy_revision.clone(),
         catalog_digest: catalog.fingerprint().unwrap(),
         mode: PlacementMode::Hybrid,
+        platforms,
         portable: BTreeMap::new(),
         ready_narrow: None,
-        platforms,
         pools,
         assignments,
         qualification: BTreeSet::new(),
@@ -152,8 +153,8 @@ fn equivalent_review_events_resolve_one_normalized_contract() {
 
 fn review_catalog(lane: &str) -> Catalog {
     let mut catalog = Catalog {
-        root: Default::default(),
-        project: Default::default(),
+        root: PathBuf::new(),
+        project: ProjectConfig::default(),
         checks: BTreeMap::new(),
         bindings: BTreeMap::new(),
         build_and_test: Value::Null,
