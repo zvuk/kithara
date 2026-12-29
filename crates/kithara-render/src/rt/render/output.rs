@@ -23,10 +23,9 @@ pub(super) enum OutputFactor {
 }
 
 impl OutputFactor {
-    pub(super) fn combined(mix: DeckMixSettings, index: usize) -> Self {
-        let level = output_amplitude(mix, index);
+    pub(super) fn combined(level: f32, mute_gain: f32) -> Self {
         Self::Combined {
-            gain: if mix.muted() { 0.0 } else { level },
+            gain: mute_gain * level,
             stable: Some(level),
         }
     }
@@ -65,15 +64,9 @@ impl RenderPass {
     }
 
     pub(super) fn release_output(&mut self, index: usize) {
-        self.output_factors[index] = OutputFactor::combined(self.mix, index);
-        let (volume, cross) = if index == DeckParameter::VOLUME {
-            (f32::from(self.mix.volume()), 1.0)
-        } else {
-            (1.0, f32::from(self.mix.crossfader()))
-        };
-        let mut current = [self.output_current];
-        kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
-        self.snap_output(current[0]);
+        let level = output_amplitude(self.mix, index);
+        self.output_factors[index] = OutputFactor::combined(level, self.mute_gain);
+        self.snap_output(self.output_current * level);
     }
 
     pub(super) fn finish_takeovers(&mut self) {
@@ -97,7 +90,7 @@ impl RenderPass {
             if factor.separate() {
                 continue;
             }
-            *factor = OutputFactor::combined(self.mix, index);
+            *factor = OutputFactor::combined(output_amplitude(self.mix, index), self.mute_gain);
         }
     }
 

@@ -609,6 +609,42 @@ fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted:
 }
 
 #[kithara::test]
+#[case::volume_first(true)]
+#[case::crossfader_first(false)]
+fn releasing_held_volume_preserves_unmute_in_either_order(#[case] volume_first: bool) {
+    let (mut mixer, mut ends, _, start) = mute_with_held_volume(false, 1.0, 0.5);
+    let before = render_frames(&mut mixer, start, 8);
+    let takeover = start + 8;
+    let cross = part(
+        &mut ends,
+        program(DeckParameter::Crossfader, takeover, takeover + 32, 0.5, 0.5),
+    );
+    let seq = send(&mut ends, at(takeover), vec![cross]);
+    let mut manual = vec![
+        channel_mix(DeckParameter::Volume, 1.0),
+        channel_mix(DeckParameter::Crossfader, 0.5),
+    ];
+    if !volume_first {
+        manual.reverse();
+    }
+    let owner = send(&mut ends, at(takeover), manual);
+    let after = render_frames(&mut mixer, takeover, 8);
+    let mut mute = kithara_dsp::param::SmoothedParam::new(
+        0.0,
+        crate::consts::GAIN_SPAN,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    mute.set_value(1.0);
+    for sample in before.into_iter().chain(after) {
+        assert_eq!(sample.to_bits(), (mute.next_smoothed() * 0.5).to_bits());
+    }
+    let replies = receipts(&mut ends);
+    assert_applied_at(outcome_of(&replies, seq), takeover);
+    assert_applied_at(outcome_of(&replies, owner), takeover);
+}
+
+#[kithara::test]
 #[case::mute(true)]
 #[case::unmute(false)]
 fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {

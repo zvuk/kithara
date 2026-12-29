@@ -65,6 +65,7 @@ impl RenderPass {
         };
         let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
         let mix = config.mix();
+        let mute_gain = mute_amplitude(mix);
         let mut filter = FilterEffect::new(shape.sample_rate, config.filter());
         filter.configure(mix.filter());
         filter.reset();
@@ -75,14 +76,11 @@ impl RenderPass {
             trim: smoothed(f32::from(mix.trim()), shape.sample_rate),
             output: smoothed(mix.output_gain(), shape.sample_rate),
             output_current: mix.output_gain(),
-            mute_gain: mute_amplitude(mix),
+            mute_gain,
             output_factors: [
-                OutputFactor::Combined {
-                    gain: 1.0,
-                    stable: Some(1.0),
-                },
-                OutputFactor::combined(mix, DeckParameter::VOLUME),
-                OutputFactor::combined(mix, DeckParameter::CROSSFADER),
+                OutputFactor::combined(1.0, 1.0),
+                OutputFactor::combined(output_amplitude(mix, DeckParameter::VOLUME), mute_gain),
+                OutputFactor::combined(output_amplitude(mix, DeckParameter::CROSSFADER), mute_gain),
             ],
             eq,
             units: Box::default(),
@@ -164,7 +162,8 @@ impl RenderPass {
             if matches!(self.output_factors[index], OutputFactor::Program(_)) {
                 continue;
             }
-            self.output_factors[index] = OutputFactor::combined(self.mix, index);
+            self.output_factors[index] =
+                OutputFactor::combined(output_amplitude(self.mix, index), self.mute_gain);
         }
         self.snap_output(output_target(self.mix, &self.output_factors));
     }
