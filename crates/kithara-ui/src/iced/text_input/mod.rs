@@ -6,4 +6,4 @@ mod widget;
 #[cfg(test)]
 pub(crate) use clipboard::ClipboardText;
 pub(crate) use clipboard::paste;
-pub(crate) use widget::{blur_fields, search_input, sync_text_input};
+pub(crate) use widget::{blur_field, search_input, sync_text_input};

@@ -1,31 +1,18 @@
 use kithara_test_utils::kithara;
 use kithara_ui::{
-    draw::{Pt, Rect},
+    app::Ui,
+    draw::Rect,
     interact::{Input, Key, PointerButton, PointerId, PointerInput, PointerPhase, mouse},
     render::{
         UiEvent, WriteValue,
-        custom::{Axis, CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
+        custom::{Axis, CustomKinds, PairAction, TwoAxis},
     },
 };
 
-use super::pair_host::{MODULE, frame, mount, send, switch, write};
+use super::pair_host::{MODULE, Panel, arc, area, frame, mount, point, send, switch, write};
 
-fn example(rectangle: bool) -> TwoAxis {
-    let area = Surface::rectangle(Size2::new(140.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
-        .expect("area");
-    if rectangle {
-        TwoAxis::new(8, ["X", "Y"], [0.5; 2], 0.25, area).expect("rectangle")
-    } else {
-        TwoAxis::new(
-            7,
-            ["Angle", "Radius"],
-            [0.5; 2],
-            0.25,
-            area.semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, Some(10.0))
-                .expect("band"),
-        )
-        .expect("arc")
-    }
+fn rectangle() -> TwoAxis {
+    TwoAxis::new(8, ["X", "Y"], [0.5; 2], 0.25, area()).expect("rectangle")
 }
 
 fn map(action: PairAction) -> UiEvent {
@@ -39,32 +26,40 @@ fn map(action: PairAction) -> UiEvent {
 
 fn kinds() -> CustomKinds {
     CustomKinds::default()
-        .with("two-axis", || example(false), map)
-        .with("two-axis-rect", || example(true), map)
+        .with("two-axis", arc, map)
+        .with("two-axis-rect", rectangle, map)
+}
+
+fn diagonal() -> [UiEvent; 3] {
+    [
+        write("preview", 0.0, 0.0),
+        write("preview", 1.0, 1.0),
+        write("commit", 1.0, 1.0),
+    ]
+}
+
+fn commit_corner(ui: &mut Ui<'_, Panel>, rect: Rect) {
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        send(ui, rect, phase, 130.0, 10.0);
+    }
+}
+
+fn values(ui: &Ui<'_, Panel>) -> [f32; 2] {
+    ui.axes("demo/rect").expect("rectangle").map(|a| a.value)
 }
 
 #[kithara::test]
 fn skin_switch_restores_commit_and_cancels_only_the_live_preview() {
     mount(&kinds(), MODULE, |ui| {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
-        for phase in [PointerPhase::Down, PointerPhase::Up] {
-            send(ui, rect, phase, 130.0, 10.0);
-        }
+        commit_corner(ui, rect);
         switch(ui);
-        assert_eq!(
-            ui.axes("demo/rect").expect("committed").map(|a| a.value),
-            [1.0, 0.0]
-        );
-        assert_eq!(
-            ui.app().events,
-            [write("preview", 1.0, 0.0), write("commit", 1.0, 0.0)]
-        );
+        assert_eq!(values(ui), [1.0, 0.0]);
+        let trace = ["preview", "commit"].map(|key| write(key, 1.0, 0.0));
+        assert_eq!(ui.app().events, trace);
         send(ui, rect, PointerPhase::Down, 70.0, 50.0);
         switch(ui);
-        assert_eq!(
-            ui.axes("demo/rect").expect("restored").map(|a| a.value),
-            [1.0, 0.0]
-        );
+        assert_eq!(values(ui), [1.0, 0.0]);
         assert_eq!(ui.app().events.last(), Some(&write("cancel", 1.0, 0.0)));
         send(ui, rect, PointerPhase::Up, 70.0, 50.0);
         assert_eq!(
@@ -103,27 +98,15 @@ fn only_the_focused_axis_steps_in_a_mounted_pair() {
                 ]
             );
         }
-        assert!(
-            ui.axes("demo/rect")
-                .expect("rectangle")
-                .iter()
-                .all(|a| !a.focused)
-        );
+        let rect = ui.axes("demo/rect").expect("rectangle");
+        assert!(rect.iter().all(|a| !a.focused));
     });
 }
 
 fn finger(id: u64, phase: PointerPhase, rect: Rect) -> Input<'static> {
-    let at = Pt {
-        x: rect.x + rect.w * 0.5,
-        y: rect.y + rect.h * 0.5,
-    };
-    Input::Pointer(PointerInput::new(
-        PointerId::finger(id),
-        None,
-        phase,
-        Some(at),
-        1,
-    ))
+    let at = Some(point(rect, rect.w * 0.5, rect.h * 0.5));
+    let id = PointerId::finger(id);
+    Input::Pointer(PointerInput::new(id, None, phase, at, 1))
 }
 
 #[kithara::test(timeout(Long))]
@@ -140,15 +123,8 @@ fn escape_and_blur_admit_a_new_finger_before_the_old_one_lifts() {
             ui.input(finger(2, PointerPhase::Down, rect));
             ui.input(finger(1, PointerPhase::Up, rect));
             ui.input(finger(2, PointerPhase::Up, rect));
-            assert_eq!(
-                ui.app().events,
-                [
-                    write("preview", 0.5, 0.5),
-                    write("cancel", 0.5, 0.5),
-                    write("preview", 0.5, 0.5),
-                    write("commit", 0.5, 0.5)
-                ]
-            );
+            let trace = ["preview", "cancel", "preview", "commit"];
+            assert_eq!(ui.app().events, trace.map(|key| write(key, 0.5, 0.5)));
         });
     }
 }
@@ -191,10 +167,7 @@ fn double_click_admits_a_finger(#[case] explicit: bool) {
     mount(&kinds(), MODULE, |ui| {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
         send(ui, rect, PointerPhase::Down, 10.0, 10.0);
-        let at = Some(Pt {
-            x: rect.x + 130.0,
-            y: rect.y + 90.0,
-        });
+        let at = Some(point(rect, 130.0, 90.0));
         for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
             let mut foreign = mouse(PointerPhase::Up, at);
             foreign.button = Some(button);
@@ -226,9 +199,7 @@ fn hiding_a_captured_leaf_delivers_cancel_once(#[case] remount: bool) {
     child:Custom(id:"rect",kind:"two-axis-rect",size:(w:Fixed(140.0),h:Fixed(100.0))))]))"#;
     mount(&kinds(), module, |ui| {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
-        for phase in [PointerPhase::Down, PointerPhase::Up] {
-            send(ui, rect, phase, 130.0, 10.0);
-        }
+        commit_corner(ui, rect);
         ui.input(finger(1, PointerPhase::Down, rect));
         ui.app().open.set(true);
         frame(ui);
@@ -244,10 +215,7 @@ fn hiding_a_captured_leaf_delivers_cancel_once(#[case] remount: bool) {
         }
         ui.app().open.set(false);
         frame(ui);
-        assert_eq!(
-            ui.axes("demo/rect").expect("visible").map(|a| a.value),
-            [1.0, 0.0]
-        );
+        assert_eq!(values(ui), [1.0, 0.0]);
         assert_eq!(ui.app().events.len(), 4);
     });
 }
@@ -271,15 +239,8 @@ fn escape_transfers_geometry_tracking_to_the_next_pair() {
         assert_eq!(ui.rect_of("demo/a"), Some(a));
         assert_ne!(ui.rect_of("demo/b").expect("moved").x, b.x);
         ui.input(finger(2, PointerPhase::Up, b));
-        assert_eq!(
-            ui.app().events,
-            [
-                write("preview", 0.5, 0.5),
-                write("cancel", 0.5, 0.5),
-                write("preview", 0.5, 0.5),
-                write("cancel", 0.5, 0.5),
-            ]
-        );
+        let trace = ["preview", "cancel", "preview", "cancel"];
+        assert_eq!(ui.app().events, trace.map(|key| write(key, 0.5, 0.5)));
     });
 }
 
@@ -291,13 +252,7 @@ fn unsupported_buttons_preserve_the_primary_drag(#[case] end: PointerPhase) {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
         send(ui, rect, PointerPhase::Down, 10.0, 10.0);
         for phase in [PointerPhase::Down, end] {
-            let mut input = mouse(
-                phase,
-                Some(Pt {
-                    x: rect.x + 70.0,
-                    y: rect.y + 50.0,
-                }),
-            );
+            let mut input = mouse(phase, Some(point(rect, 70.0, 50.0)));
             input.button = Some(PointerButton::Other(7));
             ui.input(Input::Pointer(input));
             assert_eq!(ui.app().events, [write("preview", 0.0, 0.0)]);
@@ -305,14 +260,7 @@ fn unsupported_buttons_preserve_the_primary_drag(#[case] end: PointerPhase) {
         send(ui, rect, PointerPhase::Move, 130.0, 90.0);
         assert_eq!(ui.app().events.last(), Some(&write("preview", 1.0, 1.0)));
         send(ui, rect, PointerPhase::Up, 130.0, 90.0);
-        assert_eq!(
-            ui.app().events,
-            [
-                write("preview", 0.0, 0.0),
-                write("preview", 1.0, 1.0),
-                write("commit", 1.0, 1.0)
-            ]
-        );
+        assert_eq!(ui.app().events, diagonal());
     });
 }
 
@@ -322,14 +270,8 @@ fn unsupported_buttons_preserve_the_primary_drag(#[case] end: PointerPhase) {
 fn unsupported_down_leaves_the_next_pointer_free_to_drag(#[case] button: Option<PointerButton>) {
     mount(&kinds(), MODULE, |ui| {
         let rect = ui.rect_of("demo/rect").expect("rectangle");
-        let start = Some(Pt {
-            x: rect.x + 10.0,
-            y: rect.y + 10.0,
-        });
-        let end = Some(Pt {
-            x: rect.x + 130.0,
-            y: rect.y + 90.0,
-        });
+        let start = Some(point(rect, 10.0, 10.0));
+        let end = Some(point(rect, 130.0, 90.0));
         let mut input = mouse(PointerPhase::Down, start);
         input.button = Some(PointerButton::Other(7));
         ui.input(Input::Pointer(input));
@@ -339,22 +281,10 @@ fn unsupported_down_leaves_the_next_pointer_free_to_drag(#[case] button: Option<
             (PointerPhase::Move, None, end),
             (PointerPhase::Up, button, end),
         ] {
-            ui.input(Input::Pointer(PointerInput::new(
-                PointerId::finger(2),
-                changed,
-                phase,
-                at,
-                1,
-            )));
+            let id = PointerId::finger(2);
+            ui.input(Input::Pointer(PointerInput::new(id, changed, phase, at, 1)));
         }
-        assert_eq!(
-            ui.app().events,
-            [
-                write("preview", 0.0, 0.0),
-                write("preview", 1.0, 1.0),
-                write("commit", 1.0, 1.0)
-            ]
-        );
+        assert_eq!(ui.app().events, diagonal());
     });
 }
 
@@ -367,19 +297,10 @@ fn a_repeated_adaptive_pair_keeps_its_commit_across_skin_remount() {
         size:(w:Fixed(140.0),h:Fixed(100.0))))]))"#;
     mount(&kinds(), module, |ui| {
         let rect = ui.rect_of("demo/rect").expect("second occurrence");
-        for phase in [PointerPhase::Down, PointerPhase::Up] {
-            send(ui, rect, phase, 130.0, 10.0);
-        }
+        commit_corner(ui, rect);
         switch(ui);
-        assert_eq!(
-            ui.axes("demo/rect")
-                .expect("restored pair")
-                .map(|axis| axis.value),
-            [1.0, 0.0]
-        );
-        assert_eq!(
-            ui.app().events,
-            [write("preview", 1.0, 0.0), write("commit", 1.0, 0.0)]
-        );
+        assert_eq!(values(ui), [1.0, 0.0]);
+        let trace = ["preview", "commit"].map(|key| write(key, 1.0, 0.0));
+        assert_eq!(ui.app().events, trace);
     });
 }

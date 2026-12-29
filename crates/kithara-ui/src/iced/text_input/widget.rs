@@ -60,7 +60,7 @@ pub(crate) fn search_input<'a>(
     }
 }
 
-pub(crate) fn blur_fields(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+pub(crate) fn blur_field(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
     if tree.tag == Tag::of::<TextInputState>() {
         let field = tree.state.downcast_mut::<TextInputState>();
         if let Some(engine) = field.engine.as_mut().filter(|_| field.snapshot.focused) {
@@ -68,9 +68,6 @@ pub(crate) fn blur_fields(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
             field.refresh();
             shell.request_redraw();
         }
-    }
-    for child in &mut tree.children {
-        blur_fields(child, shell);
     }
 }
 

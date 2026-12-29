@@ -24,7 +24,7 @@ use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::absorb_shell,
+    iced::tree::{absorb_shell, blur_skipped},
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
@@ -42,6 +42,12 @@ struct Held {
     last_frame: Option<Instant>,
     focused: bool,
     window: Window,
+}
+
+pub(crate) fn blur_window(tree: &mut Tree) {
+    if tree.tag == Tag::of::<Held>() {
+        tree.state.downcast_mut::<Held>().focused = false;
+    }
 }
 
 pub(crate) fn viewport_window(tree: &Tree) -> Option<&Window> {
@@ -323,6 +329,9 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
         let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
+            if matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
+                blur_skipped(&mut tree.children[0], shell);
+            }
             return;
         };
         if held.window.snapping()

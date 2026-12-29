@@ -6,8 +6,14 @@ use kithara_ui::{
     builtin,
     draw::{Pt, Rect},
     interact::{Input, Modifiers, PointerPhase, mouse},
-    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
-    render::{ReadValue, Reads, Skin, UiEvent, WriteValue, custom::CustomKinds},
+    registry::{
+        EndpointCategory::{Command, Model},
+        EndpointDesc, MapEndpoints, ValueKind,
+    },
+    render::{
+        ReadValue, Reads, Skin, UiEvent, WriteValue,
+        custom::{CustomKinds, Half, Size2, Surface, TwoAxis},
+    },
     source::MemResolver,
 };
 
@@ -65,46 +71,49 @@ pub(super) fn mount(kinds: &CustomKinds, module: &str, run: impl FnOnce(&mut Ui<
     );
     resolver.insert("panel.kmodule.ron", module);
     let mut endpoints = MapEndpoints::default();
-    endpoints.insert(
-        EndpointCategory::Model,
-        "fixture.open",
-        EndpointDesc::new(ValueKind::Bool),
-    );
-    endpoints.insert(
-        EndpointCategory::Command,
-        "fixture.close",
-        EndpointDesc::new(ValueKind::Trigger),
-    );
+    for (category, key, kind) in [
+        (Model, "fixture.open", ValueKind::Bool),
+        (Command, "fixture.close", ValueKind::Trigger),
+    ] {
+        endpoints.insert(category, key, EndpointDesc::new(kind));
+    }
     let config = Config::builder()
         .endpoints(&endpoints)
         .resolver(&resolver)
         .kinds(kinds)
         .text(builtin::text_doc())
         .build();
-    let mut ui = Ui::new(
-        Panel {
-            skins: pair_skins::skins(),
-            light: Cell::new(false),
-            open: Cell::new(false),
-            events: Vec::new(),
-        },
-        config,
-        (640, 960),
-        1.0,
-    )
-    .expect("panel");
+    let panel = Panel {
+        skins: pair_skins::skins(),
+        light: Cell::new(false),
+        open: Cell::new(false),
+        events: Vec::new(),
+    };
+    let mut ui = Ui::new(panel, config, (640, 960), 1.0).expect("panel");
     frame(&mut ui);
     run(&mut ui);
 }
 
+pub(super) fn area() -> Surface {
+    Surface::rectangle(Size2::new(140.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0)).expect("area")
+}
+
+pub(super) fn arc() -> TwoAxis {
+    let band = area()
+        .semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, Some(10.0))
+        .expect("band");
+    TwoAxis::new(7, ["Angle", "Radius"], [0.5; 2], 0.25, band).expect("arc")
+}
+
+pub(super) fn point(rect: Rect, x: f32, y: f32) -> Pt {
+    Pt {
+        x: rect.x + x,
+        y: rect.y + y,
+    }
+}
+
 pub(super) fn send(ui: &mut Ui<'_, Panel>, rect: Rect, phase: PointerPhase, x: f32, y: f32) {
-    ui.input(Input::Pointer(mouse(
-        phase,
-        Some(Pt {
-            x: rect.x + x,
-            y: rect.y + y,
-        }),
-    )));
+    ui.input(Input::Pointer(mouse(phase, Some(point(rect, x, y)))));
 }
 
 pub(super) fn switch(ui: &mut Ui<'_, Panel>) {

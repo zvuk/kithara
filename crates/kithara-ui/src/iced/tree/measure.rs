@@ -12,6 +12,7 @@ use iced::{
     },
 };
 
+use super::blur_skipped;
 use crate::{
     hosts::{
         scroll::Window,
@@ -544,6 +545,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         let press = matches!(input, Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
         let container = tree.state.downcast_ref::<State>().container;
         if press && !Rectangle::new(layout.position(), container).intersects(viewport) {
+            blur_skipped(tree, shell);
             return;
         }
         let traversal = press_viewport(tree, layout.bounds(), *viewport, input);
@@ -551,7 +553,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         let deliver =
             |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
                 if press && shell.is_event_captured() {
-                    crate::iced::text_input::blur_fields(tree, shell);
+                    blur_skipped(tree, shell);
                     return;
                 }
                 let area = press_viewport(tree, layout.bounds(), traversal, input);

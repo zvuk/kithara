@@ -25,11 +25,11 @@ use crate::{
     expand::ExpandedNode,
     iced::{
         controls::{blur_artwork, snapped, sync_tree_scroll},
-        immediate::{Pressed, clipped},
+        immediate::{Pressed, blur_window, clipped},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
         table::sync_table_scroll,
-        text_input::sync_text_input,
+        text_input::{blur_field, sync_text_input},
         tree::{engine as engine_event, measure},
     },
     interact::{Hit, Input, PointerPhase, iced as iced_interact},
@@ -61,17 +61,39 @@ pub(super) fn module_host<'a>(
 }
 
 pub(super) fn blur_tree(tree: &mut Tree) {
+    blur(tree, None);
+}
+
+pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+    blur(tree, Some(shell));
+}
+
+fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     if tree.tag == Tag::of::<State>() {
         let engine = &mut tree.state.downcast_mut::<State>().engine;
-        engine.retain_visible_input(&[]);
+        if let Some(shell) = skipped.as_deref_mut() {
+            if engine.focused_path().is_some() {
+                engine.router.clear_focus(&mut engine.components);
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+        } else {
+            engine.retain_visible_input(&[]);
+        }
     } else if tree.tag == Tag::of::<measure::State>()
         && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
     {
         surface.close();
     } else {
         blur_artwork(tree);
+        if let Some(shell) = skipped.as_deref_mut() {
+            blur_window(tree);
+            blur_field(tree, shell);
+        }
     }
-    tree.children.iter_mut().for_each(blur_tree);
+    for child in &mut tree.children {
+        blur(child, skipped.as_deref_mut());
+    }
 }
 
 pub(super) fn hosted<'a>(

@@ -10,10 +10,12 @@ use kithara_ui::{
     registry::MapEndpoints,
     render::{
         ReadValue, Reads, ScrollPhase, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue,
-        custom::{CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
+        custom::{CustomKinds, PairAction},
     },
     source::MemResolver,
 };
+
+use super::pair_host::{arc, point};
 
 struct Pages {
     snap: ScrollSnap,
@@ -46,15 +48,6 @@ impl App for Pages {
     fn update(&mut self, event: UiEvent) {
         self.events.get_mut().push(event);
     }
-}
-
-fn control() -> TwoAxis {
-    let area = Surface::rectangle(Size2::new(140.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
-        .and_then(|area| {
-            area.semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, Some(10.0))
-        })
-        .expect("upper band");
-    TwoAxis::new(7, ["Angle", "Radius"], [0.5, 0.5], 0.25, area).expect("pair")
 }
 
 fn send(ui: &mut Ui<'_, Pages>, phase: PointerPhase, x: f32, y: f32) {
@@ -115,7 +108,7 @@ fn the_page_moves_only_on_free_swipes() {
     let resolver = page_documents();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&actions);
-    let kinds = CustomKinds::default().with("pair", control, move |action| {
+    let kinds = CustomKinds::default().with("pair", arc, move |action| {
         record.borrow_mut().push(action);
         UiEvent::Write {
             key: "fixture.pair".into(),
@@ -179,14 +172,8 @@ fn the_page_moves_only_on_free_swipes() {
         actions.take().as_slice(),
         [PairAction::Preview(7, _), PairAction::Cancel(7, _)]
     ));
-    let free = Pt {
-        x: bounds.x + 120.0,
-        y: bounds.y + 90.0,
-    };
-    let edit = Pt {
-        x,
-        y: bounds.y + 30.0,
-    };
+    let free = point(bounds, 120.0, 90.0);
+    let edit = point(bounds, 70.0, 30.0);
     finger(&mut ui, 1, PointerPhase::Down, edit);
     finger(&mut ui, 2, PointerPhase::Down, free);
     let end = Pt {
@@ -214,10 +201,7 @@ fn the_page_moves_only_on_free_swipes() {
         let frozen = offset(&ui);
         assert!(frozen > 0.0 && frozen < 50.0);
         let rect = ui.rect_of("demo/pad").expect("coasting pad");
-        let at = Pt {
-            x: rect.x + 70.0,
-            y: rect.y + dy,
-        };
+        let at = point(rect, 70.0, dy);
         send(&mut ui, PointerPhase::Down, at.x, at.y);
         ui.app().events.borrow_mut().clear();
         for _ in 0..2 {
