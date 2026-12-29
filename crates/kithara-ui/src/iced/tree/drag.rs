@@ -346,12 +346,15 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let root = state.downcast_mut::<Root>();
         let mut release = Release::default();
         super::measure::retired(&mut children[0], &mut release.0);
-        if captured(&children[0]) {
+        let opened = super::measure::opened(&mut children[0]);
+        if opened {
+            cancel_captures(&mut children[0], &mut release.0);
+        } else if captured(&children[0]) {
             let layout = Layout::with_offset(root.origin - node.bounds().position(), &node);
             child.operate(&mut children[0], layout, renderer, &mut release);
         }
         root.retire(release.0);
-        if super::measure::opened(&mut children[0]) {
+        if opened {
             root.session = DragSession::default();
             root.lead.admits(PointerInput::cancel_every());
             super::host::blur_tree(&mut children[0]);

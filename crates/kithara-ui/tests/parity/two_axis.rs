@@ -35,44 +35,30 @@ fn deliver(control: &mut TwoAxis, pointer: PointerInput) -> Outcome<PairAction> 
 }
 
 fn point(pad: &mut TwoAxis, phase: PointerPhase, x: f32, y: f32) -> Outcome<PairAction> {
-    let at = Pt { x, y };
+    let hit = Hit::new(Some(Pt { x, y }), BOX);
     let window = Pt {
         x: x.mul_add(2.0, 30.0),
         y: y.mul_add(0.5, 80.0),
     };
-    pad.input(
-        Input::Pointer(mouse(phase, Some(window))),
-        Hit::new(Some(at), BOX),
-    )
+    pad.input(Input::Pointer(mouse(phase, Some(window))), hit)
 }
 
 #[kithara::test]
 fn absolute_points_follow_the_inset_local_box() {
-    let area = Surface::rectangle(Size2::new(120.0, 80.0), [5.0; 4], Size2::new(10.0, 10.0))
-        .expect("rectangle");
-    let mut control = pad(area);
-    let bounds = Rect {
-        w: 120.0,
-        h: 80.0,
-        ..BOX
-    };
+    let mut control = pad(surface(None));
     for (phase, x, y, pair) in [
         (PointerPhase::Down, 10.0, 10.0, [0.0, 0.0]),
-        (PointerPhase::Move, 60.0, 40.0, [0.5, 0.5]),
-        (PointerPhase::Move, 110.0, 70.0, [1.0, 1.0]),
+        (PointerPhase::Move, 70.0, 50.0, [0.5, 0.5]),
+        (PointerPhase::Move, 130.0, 90.0, [1.0, 1.0]),
         (PointerPhase::Move, -30.0, 100.0, [0.0, 1.0]),
         (PointerPhase::Move, 200.0, -1.0, [1.0, 0.0]),
     ] {
-        let hit = Hit::new(Some(Pt { x, y }), bounds);
-        let result = control.input(
-            Input::Pointer(mouse(phase, Some(Pt { x: 400.0, y: 500.0 }))),
-            hit,
-        );
+        let result = point(&mut control, phase, x, y);
         assert_eq!(result.value(), Some(PairAction::Preview(7, pair)));
-        let handle = control.handle(bounds).expect("handle");
+        let handle = control.handle(BOX).expect("handle");
         assert_eq!(
             (handle.x, handle.y),
-            (x.clamp(10.0, 110.0) - 5.0, y.clamp(10.0, 70.0) - 5.0)
+            (x.clamp(10.0, 130.0) - 5.0, y.clamp(10.0, 90.0) - 5.0)
         );
     }
 }

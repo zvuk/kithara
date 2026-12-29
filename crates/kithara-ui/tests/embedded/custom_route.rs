@@ -673,50 +673,39 @@ fn translated_scaled_pair_commits_once_and_returns_to_idle(
     let area =
         Surface::rectangle(Size2::new(40.0, 40.0), [3.0; 4], Size2::new(4.0, 4.0)).expect("area");
     let control = TwoAxis::new(9, ["X", "Y"], [0.5, 0.5], 0.1, area).expect("control");
-    let mut root = mount_with(&ui, &skin(), &Squash::default(), control, |action| {
-        Out::Probe(Probe::Pair(action))
-    });
+    let publish = |action| Out::Probe(Probe::Pair(action));
+    let mut root = mount_with(&ui, &skin(), &Squash::default(), control, publish);
     let at = |n| {
         let p = transform.matrix().apply(Pt { x: n, y: n });
         (f64::from(ORIGIN.x + p.x), f64::from(ORIGIN.y + p.y))
     };
-    send(
-        &mut root,
-        [
-            PointerEvent::Down(PointerButtonEvent {
-                state: state(at(5.0), press, 1),
-                button: press,
-                pointer: info(1),
-            }),
-            moved(1, at(20.0)),
-            down(1, at(20.0), MasonryButton::Secondary, 1),
-            up(1, at(20.0), MasonryButton::Secondary, 1),
-            down(1, at(20.0), MasonryButton::Auxiliary, 1),
-            up(1, at(20.0), MasonryButton::Auxiliary, 1),
-            moved(1, at(80.0)),
-            PointerEvent::Up(PointerButtonEvent {
-                state: state(at(80.0), None, 1),
-                button: release,
-                pointer: info(1),
-            }),
-        ],
-    );
-    assert_eq!(
-        root.take_actions(),
-        [
-            PairAction::Preview(9, [0.0, 0.0]),
-            PairAction::Preview(9, [0.5, 0.5]),
-            PairAction::Preview(9, [1.0, 1.0]),
-            PairAction::Commit(9, [1.0, 1.0])
-        ]
-        .map(|action| Out::Probe(Probe::Pair(action)))
-    );
+    let button = |n, pressed, button| PointerButtonEvent {
+        state: state(at(n), pressed, 1),
+        button,
+        pointer: info(1),
+    };
+    let events = [
+        PointerEvent::Down(button(5.0, press, press)),
+        moved(1, at(20.0)),
+        down(1, at(20.0), MasonryButton::Secondary, 1),
+        up(1, at(20.0), MasonryButton::Secondary, 1),
+        down(1, at(20.0), MasonryButton::Auxiliary, 1),
+        up(1, at(20.0), MasonryButton::Auxiliary, 1),
+        moved(1, at(80.0)),
+        PointerEvent::Up(button(80.0, None, release)),
+    ];
+    send(&mut root, events);
+    let expected = [
+        PairAction::Preview(9, [0.0; 2]),
+        PairAction::Preview(9, [0.5; 2]),
+        PairAction::Preview(9, [1.0; 2]),
+        PairAction::Commit(9, [1.0; 2]),
+    ];
+    assert_eq!(root.take_actions(), expected.map(publish));
     assert!(super::custom_frames::run(&mut root) <= 2);
     assert!(!root.needs_frame());
     assert!(root.root().pointer_capture_target().is_none());
     send(&mut root, [down(2, at(20.0), MasonryButton::Primary, 1)]);
-    assert_eq!(
-        root.take_actions(),
-        [Out::Probe(Probe::Pair(PairAction::Preview(9, [0.5, 0.5])))]
-    );
+    let preview = publish(PairAction::Preview(9, [0.5; 2]));
+    assert_eq!(root.take_actions(), [preview]);
 }

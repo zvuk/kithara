@@ -5744,11 +5744,12 @@ mod tests {
         use super::*;
         use crate::{
             iced::{
-                immediate::{Custom, Modal, Viewport},
+                immediate::{Anchored, Custom, Modal, Placement, Viewport},
                 testing::{pair_kinds, pair_write, snap, touch},
                 tree::{drag::drag_root, measure::width_switch},
             },
             interact::PointerPhase::{Down, Move, Up},
+            module::{PopoverAlign, PopoverAt},
             render::{UiEvent, custom::CustomKinds},
         };
 
@@ -5757,6 +5758,50 @@ mod tests {
                 .width(100)
                 .height(100)
                 .into()
+        }
+
+        fn frames() -> impl FnMut(Element<'_, Published>, Size, &[Event], Point) -> Vec<Published> {
+            let renderer = headless_renderer();
+            let mut tree = Tree::empty();
+            move |mut root, size, events, at| {
+                tree.diff(root.as_widget());
+                let limits = Limits::new(Size::ZERO, size);
+                let node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
+                let mut trace = Vec::new();
+                for event in events {
+                    let out = dispatch(&mut root, &mut tree, &node, &renderer, size, event, at);
+                    trace.extend(out.0);
+                }
+                trace
+            }
+        }
+
+        #[kithara::test]
+        fn modal_takeover_cancels_the_popover_edit_once() {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let x = 50.0 + skin.pop.frame.border_width;
+            let at = Point::new(x, x + skin.pop.cap_height);
+            let place = Placement {
+                at: PopoverAt::Anchor,
+                align: PopoverAlign::Start,
+            };
+            let mut frame = frames();
+            let mut send = |open, event, point| {
+                let close = Published::window(WindowCommand::Close);
+                let anchor = Space::new().into();
+                let pop = Anchored::new(anchor, pad(&kinds), true, place, close.clone(), skin);
+                let modal = Modal::new(Space::new().into(), open, close, skin);
+                let root = drag_root(row![pop, modal].into(), skin);
+                frame(root, Size::new(240.0, 240.0), &[Event::Mouse(event)], point)
+            };
+            let down = mouse::Event::ButtonPressed(Button::Left);
+            let up = mouse::Event::ButtonReleased(Button::Left);
+            assert_eq!(send(false, down, at), [pair_write("preview", 0.5, 0.5)]);
+            let released = send(true, up, Point::new(220.0, 220.0));
+            assert_eq!(released, [pair_write("cancel", 0.5, 0.5)]);
+            let moved = mouse::Event::CursorMoved { position: at };
+            assert!(send(false, moved, at).is_empty());
         }
 
         #[derive(Clone, Copy, Debug)]
@@ -5802,34 +5847,27 @@ mod tests {
                 let close = Published::window(WindowCommand::Close);
                 drag_root(Modal::new(content, true, close, skin).into(), skin)
             };
-            let renderer = headless_renderer();
+            let mut frame = frames();
             let mut size = Size::new(240.0, 240.0);
             let (initial, at) = match mount {
                 Mount::Offset(_) => (Mount::Offset(100), Point::new(150.0, 50.0)),
                 _ => (mount, Point::new(120.0, 120.0)),
             };
-            let mut root = view(if adaptive { 1 } else { 2 }, initial);
-            let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
-            let down = touch(1, Down, at);
-            let start = dispatch(&mut root, &mut tree, &node, &renderer, size, &down, at);
-            assert_eq!(start.0, [pair_write("preview", 0.5, 0.5)]);
-            root = view(page, mount);
-            tree.diff(root.as_widget());
+            let root = view(if adaptive { 1 } else { 2 }, initial);
+            let start = frame(root, size, &[touch(1, Down, at)], at);
+            assert_eq!(start, [pair_write("preview", 0.5, 0.5)]);
             if adaptive {
                 size.width = 160.0;
             }
-            let limits = Limits::new(Size::ZERO, size);
-            node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
-            let up = touch(1, Up, at);
-            let finish = dispatch(&mut root, &mut tree, &node, &renderer, size, &up, at);
-            assert_eq!(finish.0, [pair_write(end, 0.5, 0.5)]);
+            let finish = frame(view(page, mount), size, &[touch(1, Up, at)], at);
+            assert_eq!(finish, [pair_write(end, 0.5, 0.5)]);
         }
 
         #[kithara::test(timeout(Long))]
-        #[case::escape(false, false)]
-        #[case::blur(true, false)]
-        #[case::modal(false, true)]
-        fn cancellation_releases_the_lead_once(#[case] blur: bool, #[case] modal: bool) {
+        #[case::escape(Some(key_event(Named::Escape, Code::Escape)))]
+        #[case::blur(Some(Event::Window(window::Event::Unfocused)))]
+        #[case::modal(None)]
+        fn cancellation_releases_the_lead_once(#[case] interrupt: Option<Event>) {
             let kinds = pair_kinds();
             let skin = builtin::skin();
             let view = |open| {
@@ -5837,38 +5875,22 @@ mod tests {
                 let veil = Modal::new(pad(&kinds), open, close, skin);
                 drag_root(row![pad(&kinds), veil].into(), skin)
             };
-            let mut root = view(false);
-            let renderer = headless_renderer();
+            let mut frame = frames();
             let size = Size::new(100.0, 100.0);
-            let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
-            let position = Point::new(50.0, 50.0);
-            let send =
-                |root: &mut Element<'_, Published>, tree: &mut Tree, node: &layout::Node, event| {
-                    dispatch(root, tree, node, &renderer, size, &event, position).0
-                };
-            let mut trace = send(&mut root, &mut tree, &node, touch(1, Down, position));
-            if modal {
-                root = view(true);
-                tree.diff(root.as_widget());
-                let limits = Limits::new(Size::ZERO, size);
-                node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let at = Point::new(50.0, 50.0);
+            let modal = interrupt.is_none();
+            let mut events = vec![touch(1, Down, at)];
+            let mut trace = Vec::new();
+            if let Some(event) = interrupt {
+                events.push(event);
             } else {
-                let event = if blur {
-                    Event::Window(window::Event::Unfocused)
-                } else {
-                    key_event(Named::Escape, Code::Escape)
-                };
-                trace.extend(send(&mut root, &mut tree, &node, event));
+                trace = frame(view(false), size, &events, at);
+                events.clear();
             }
-            for (id, phase) in [(2, Down), (2, Up), (1, Up)] {
-                let event = touch(id, phase, position);
-                trace.extend(send(&mut root, &mut tree, &node, event));
-            }
-            let keys = trace.iter().map(|message| match message {
-                Published::Host(UiEvent::Write { key, .. }) => key.as_str(),
-                _ => panic!("unexpected message"),
-            });
-            assert!(keys.eq(["preview", "cancel", "preview", "commit"]));
+            events.extend([touch(2, Down, at), touch(2, Up, at), touch(1, Up, at)]);
+            trace.extend(frame(view(modal), size, &events, at));
+            let keys = ["preview", "cancel", "preview", "commit"];
+            assert_eq!(trace, keys.map(|key| pair_write(key, 0.5, 0.5)));
         }
 
         #[kithara::test]
