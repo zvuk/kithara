@@ -1,6 +1,7 @@
 use std::ops::{Add, Div, Mul, Neg};
 
 use fearless_simd::{Level, dispatch};
+use kithara_sample::TpdfDither;
 use kithara_test_utils::kithara;
 
 use crate::backend::{conversion, route::table};
@@ -63,6 +64,32 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
                     .expect("output contains suffix"),
                 &[7.0; 3]
             );
+        }
+    }
+}
+
+#[kithara::test]
+fn decode_every_code_with_a_truncated_destination_and_an_odd_wire_tail() {
+    let codes: Vec<_> = (i16::MIN..=i16::MAX).collect();
+    for (name, decode) in table::pcm16le_to_f32::routes()
+        .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+    {
+        for block in codes.chunks(17) {
+            let mut wire = [0x5a; 38];
+            let (_, bytes) = wire.split_first_mut().expect("alignment prefix");
+            for (pair, code) in bytes.chunks_exact_mut(2).zip(block) {
+                pair.copy_from_slice(&code.to_le_bytes());
+            }
+            let mut guarded = [7.0_f32; 19];
+            let (prefix, rest) = guarded.split_first_mut().expect("guard");
+            let (output, suffix) = rest.split_at_mut(block.len());
+            assert_eq!(decode(bytes, output), block.len(), "{name}");
+            for (sample, &code) in output.iter().zip(block) {
+                let expected = f32::from(code).div(32_768.0);
+                assert_eq!(sample.to_bits(), expected.to_bits(), "{name} {code}");
+            }
+            assert_eq!(prefix.to_bits(), 7.0_f32.to_bits());
+            assert!(suffix.iter().all(|v| v.to_bits() == 7.0_f32.to_bits()));
         }
     }
 }
@@ -153,6 +180,51 @@ fn encode_matches_original_rounding_and_saturation_on_all_routes() {
 }
 
 #[kithara::test]
+fn encode_half_steps_and_rails_at_each_block_remainder() {
+    let half = 0.5_f32.div(32_768.0);
+    let upper = 32_766.5_f32.div(32_768.0);
+    let lower = (-32_767.5_f32).div(32_768.0);
+    let cases = [
+        (half.next_down(), 0),
+        (half, 1),
+        (half.next_up(), 1),
+        (half.next_down().neg(), 0),
+        (half.neg(), -1),
+        (half.next_up().neg(), -1),
+        (upper.next_down(), 32_766),
+        (upper, i16::MAX),
+        (lower.next_up(), -32_767),
+        (lower, i16::MIN),
+        (1.0, i16::MAX),
+        (-1.0, i16::MIN),
+        (f32::MAX, i16::MAX),
+        (f32::MIN, i16::MIN),
+        (f32::NAN, 0),
+        (f32::INFINITY, i16::MAX),
+        (f32::NEG_INFINITY, i16::MIN),
+    ];
+    for (name, encode) in table::f32_to_pcm16::routes()
+        .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+    {
+        for (input, expected) in cases {
+            let samples = [input; 65];
+            for len in 1..=samples.len() {
+                let mut guarded = [123; 67];
+                let (prefix, rest) = guarded.split_first_mut().expect("guard");
+                let (output, suffix) = rest.split_at_mut(len);
+                assert_eq!(encode(&samples, output), len, "{name}");
+                assert!(
+                    output.iter().all(|&code| code == expected),
+                    "{name} {input} {len}"
+                );
+                assert_eq!(*prefix, 123);
+                assert!(suffix.iter().all(|&code| code == 123));
+            }
+        }
+    }
+}
+
+#[kithara::test]
 fn encode_short_shapes_keep_suffix() {
     let values = encoding_cases();
     for input_len in 0..=65 {
@@ -189,10 +261,10 @@ fn dither_partitions_short_outputs_and_exceptional_draws() {
     .cycle()
     .take(513)
     .collect();
-    let mut reference = kithara_sample::TpdfDither::new(0);
+    let mut reference = TpdfDither::new(0);
     let expected: Vec<_> = input.iter().map(|&x| reference.quantize(x)).collect();
     for split in 0..=input.len() {
-        let mut state = kithara_sample::TpdfDither::new(0);
+        let mut state = TpdfDither::new(0);
         let output_len = input.len().checked_add(3).expect("fixture length fits");
         let mut output = vec![123; output_len];
         assert_eq!(crate::f32_to_pcm16_dithered(&input, &mut [], &mut state), 0);
@@ -209,6 +281,11 @@ fn dither_partitions_short_outputs_and_exceptional_draws() {
             ),
             split
         );
+        let draws = u64::try_from(split)
+            .expect("fixture length fits")
+            .wrapping_mul(2);
+        assert_eq!(state.state(), 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(draws));
+        assert!(output.iter().skip(split).all(|&code| code == 123));
         let remaining = input.get(split..).expect("split is within input");
         assert_eq!(
             crate::f32_to_pcm16_dithered(

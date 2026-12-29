@@ -186,3 +186,95 @@ fn native_pcm16_encode(mut prepared: Pcm16Prepared) -> Pcm16Prepared {
     ));
     prepared
 }
+
+#[derive(Clone)]
+struct Pcm16Quantization {
+    input: Vec<f32>,
+    output: Vec<i16>,
+    state: Option<TpdfDither>,
+}
+
+impl Pcm16Quantization {
+    fn run(&mut self) -> usize {
+        let input = std::hint::black_box(self.input.as_slice());
+        let output = std::hint::black_box(self.output.as_mut_slice());
+        match &mut self.state {
+            Some(state) => kithara_dsp::f32_to_pcm16_dithered(input, output, state),
+            None => kithara_dsp::f32_to_pcm16(input, output),
+        }
+    }
+}
+
+fn prepare_pcm16_quantization(size: usize, dither: bool) -> Pcm16Quantization {
+    let half = 0.5_f32 / 32_768.0;
+    let input = [
+        -1.0,
+        -half.next_up(),
+        -half,
+        -half.next_down(),
+        0.0,
+        half.next_down(),
+        half,
+        half.next_up(),
+        0.125,
+        32_766.5 / 32_768.0,
+        1.0,
+    ]
+    .into_iter()
+    .cycle()
+    .take(size)
+    .collect();
+    let prepared = Pcm16Quantization {
+        input,
+        output: vec![POISON16; size + SUFFIX],
+        state: dither.then(|| TpdfDither::new(0)),
+    };
+    let mut probe = prepared.clone();
+    let mut expected = prepared.output.clone();
+    let mut oracle = prepared.state.clone();
+    let count = match &mut oracle {
+        Some(state) => encode_dither(&prepared.input, &mut expected, state),
+        None => original_pcm16_encode(&prepared.input, &mut expected),
+    };
+    assert_eq!(count, size);
+    assert_eq!(probe.run(), size);
+    assert_eq!(probe.output, expected);
+    assert_eq!(probe.state, oracle);
+    prepared
+}
+
+fn pcm16_quantization(c: &mut Criterion) {
+    let mut group = c.benchmark_group("pcm16_quantization");
+    for size in [128, 512, 513, 4_096] {
+        throughput(&mut group, size);
+        for (name, dither) in [("off", false), ("tpdf", true)] {
+            let prepared = prepare_pcm16_quantization(size, dither);
+            let id = BenchmarkId::new("case", canonical_id(format!("{name}_{size}")));
+            group.bench_function(id, |b| {
+                b.iter_batched_ref(
+                    || prepared.clone(),
+                    |work| {
+                        let count = work.run();
+                        std::hint::black_box((count, &work.output, &work.state));
+                    },
+                    BatchSize::SmallInput,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
+#[metabench::benchmark(KERNEL_PCM16_QUANTIZATION, "pcm16_quantization", "case", gungraun_setup = prepare_pcm16_quantization)]
+#[bench::case_off_128(args = (128_usize, false))]
+#[bench::case_tpdf_128(args = (128_usize, true))]
+#[bench::case_off_512(args = (512_usize, false))]
+#[bench::case_tpdf_512(args = (512_usize, true))]
+#[bench::case_off_513(args = (513_usize, false))]
+#[bench::case_tpdf_513(args = (513_usize, true))]
+#[bench::case_off_4096(args = (4096_usize, false))]
+#[bench::case_tpdf_4096(args = (4096_usize, true))]
+fn native_pcm16_quantization(mut prepared: Pcm16Quantization) -> Pcm16Quantization {
+    std::hint::black_box(prepared.run());
+    prepared
+}

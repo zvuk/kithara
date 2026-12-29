@@ -72,12 +72,12 @@ where
     group.finish();
 }
 
-fn gain_pair<T: pcm::Kernel>(
+fn gain_pair<T: pcm::Kernel, F: Fn(Sample<T>) -> Sample<T>>(
     c: &mut Criterion,
     name: &str,
     input: Vec<Sample<T>>,
     gain: T::Gain,
-    scale: impl Fn(Sample<T>) -> Sample<T>,
+    scale: F,
 ) where
     Sample<T>: PartialEq,
 {
@@ -116,11 +116,96 @@ fn gain_pair<T: pcm::Kernel>(
     group.finish();
 }
 
+fn i16_lane_width() -> usize {
+    fn width<S: Simd>(_: S) -> usize {
+        S::i16s::LEN
+    }
+    dispatch!(Level::new(), simd => width(simd))
+}
+
+fn matched_gain<T, F>(
+    c: &mut Criterion,
+    name: &str,
+    lanes: usize,
+    gain: T::Gain,
+    poison: T::Raw,
+    convert: F,
+) where
+    T: pcm::Kernel,
+    Sample<T>: PartialEq,
+    F: Fn(i16) -> T::Raw,
+{
+    let mut group = c.benchmark_group(format!("pcm_half_gain_{name}"));
+    let poison = Sample::<T>::new(poison).expect("valid poison");
+    let sample = |code| Sample::<T>::new(convert(code)).expect("dyadic input");
+    for frames in probe_sizes(i16_lane_width()) {
+        for channels in [1, 2] {
+            let size = frames * channels;
+            let codes = dyadic_i16(size);
+            let input: Vec<_> = codes.iter().copied().map(sample).collect();
+            let expected: Vec<_> = codes.iter().map(|&code| sample(code / 2)).collect();
+            throughput(&mut group, size);
+            for off in [0, 1] {
+                let prepare = || {
+                    let (mut data, start) = prefixed(&input, off, poison);
+                    data.extend(std::iter::repeat_n(poison, SUFFIX));
+                    (data, start)
+                };
+                for route in [Route::Scalar, Route::Simd, Route::Default] {
+                    let run = |buf: &mut [Sample<T>]| {
+                        routes::scale_in_place(buf, gain, Store::Checked, route)
+                    };
+                    let (mut probe, start) = prepare();
+                    let end = start + size;
+                    let result = run(&mut probe[start..end]);
+                    if matches!(result, Err(PcmError::SimdUnavailable)) {
+                        assert_eq!(route, Route::Simd);
+                        continue;
+                    }
+                    let (count, meta) = result.expect("available gain route");
+                    assert_eq!(count, size);
+                    assert_eq!(&probe[start..end], expected.as_slice());
+                    assert!(
+                        probe[..start]
+                            .iter()
+                            .chain(&probe[end..])
+                            .all(|&v| v == poison)
+                    );
+                    let label = format!(
+                        "{route:?}_{:?}_{:?}_{}",
+                        meta.form, meta.working, meta.target
+                    );
+                    let id = case_id(channels, off, &label, size, lanes);
+                    group.bench_function(id, |b| {
+                        b.iter_batched_ref(
+                            prepare,
+                            |(buf, start)| {
+                                let data = &mut buf[*start..*start + size];
+                                let result = run(data).expect("gain");
+                                std::hint::black_box((result, data));
+                            },
+                            BatchSize::SmallInput,
+                        );
+                    });
+                }
+            }
+        }
+    }
+    group.finish();
+}
+
 fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_layout::<f32, _>(c, "typed_layout_f32", POISON32, dyadic_f32, false);
     bench_layout::<i16, _>(c, "typed_layout_i16", POISON16, even_i16, false);
     bench_layout::<f64, _>(c, "typed_layout_f64", 7.0, dyadic_f64, true);
     let half = BinaryGain::try_new(1, 1).expect("half");
+    matched_gain::<i16, _>(c, "i16", i16_lane_width(), half, POISON16, |x| x);
+    matched_gain::<f32, _>(c, "f32", lane_width(false), GAIN32, POISON32, |x| {
+        f32::from(x) / 32_768.0
+    });
+    matched_gain::<f64, _>(c, "f64", lane_width(true), GAIN64, 7.0, |x| {
+        f64::from(x) / 32_768.0
+    });
     for size in TYPED_SIZES {
         gain_pair(c, "i16", typed_codes::<i16>(&even_i16(size)), half, |x| {
             Sample::new(x.get() / 2).expect("even half")
