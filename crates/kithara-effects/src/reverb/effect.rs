@@ -259,7 +259,7 @@ pub struct Reverb {
 }
 
 impl ReverbConfig {
-    fn declarations(&self) -> Vec<crate::FxSlotParam> {
+    pub(super) fn declarations(&self) -> Vec<crate::FxSlotParam> {
         let domains = parameter_domains().expect("invariant: reverb parameter domains");
         let vals = [
             f64::from(self.decay()),
