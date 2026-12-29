@@ -21,7 +21,7 @@ mod origin;
 mod reader;
 mod segment;
 #[cfg(feature = "symphonia")]
-mod software;
+pub(crate) mod software;
 #[cfg(any(apple_backend, feature = "symphonia"))]
 mod transport;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]

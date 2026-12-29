@@ -3,11 +3,12 @@ use kithara_platform::time::Duration;
 
 use crate::{codec::FrameCodec, composed::ComposedDecoder, demuxer::Demuxer};
 
-impl<D, C, S> ComposedDecoder<D, C, S>
+impl<D, C, S, B> ComposedDecoder<D, C, S, B>
 where
     D: Demuxer,
-    C: FrameCodec,
-    S: HasPool<f32>,
+    B: crate::composed::state::PacketBuffer,
+    C: FrameCodec<B>,
+    S: HasPool<B::Key>,
 {
     pub(in crate::composed) fn edit_projection(&self) -> Option<(Duration, Duration)> {
         if let Some((edit, media)) = self.resolved_edit() {

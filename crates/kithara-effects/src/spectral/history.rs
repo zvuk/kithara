@@ -100,7 +100,6 @@ fn delay_plane(
     }
 }
 
-/// Keep rounded bin depths within the longest time and the prepared history.
 pub(super) fn fill_depths(
     depth: &mut [f32],
     fft_len: FftLen,
@@ -109,6 +108,25 @@ pub(super) fn fill_depths(
     longest: Longest,
     tilt: Tilt,
     max_hops: usize,
+) -> Result<(), SpectralDelayError> {
+    fill_depths_with(
+        depth.len(),
+        (fft_len, rate, hop, longest, tilt, max_hops),
+        |bin, hops| depth[bin] = hops.to_f32().unwrap_or(0.0),
+    )
+}
+
+pub(super) fn fill_depths_with(
+    bins: usize,
+    (fft_len, rate, hop, longest, tilt, max_hops): (
+        FftLen,
+        NonZeroU32,
+        usize,
+        Longest,
+        Tilt,
+        usize,
+    ),
+    mut write: impl FnMut(usize, usize),
 ) -> Result<(), SpectralDelayError> {
     if hop == 0 {
         return Err(SpectralDelayError::Geometry(rate));
@@ -123,15 +141,18 @@ pub(super) fn fill_depths(
         .to_usize()
         .ok_or(SpectralDelayError::Geometry(rate))?
         .min(max_hops);
-    for (bin, slot) in depth.iter_mut().enumerate() {
+    for bin in 0..bins {
         let mut axis = log_axis(bin, fft_len, rate_hz);
         if tilt < 0.0 {
             axis = 1.0 - axis;
         }
         let time = longest * ((1.0 - mag) + mag * axis);
-        let hops = (time * rate_hz / hop).round();
-        let hops = hops.to_usize().unwrap_or(0).min(max_depth);
-        *slot = hops.to_f32().unwrap_or(0.0);
+        let hops = (time * rate_hz / hop)
+            .round()
+            .to_usize()
+            .unwrap_or(0)
+            .min(max_depth);
+        write(bin, hops);
     }
     Ok(())
 }

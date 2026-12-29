@@ -11,7 +11,7 @@ use crate::traits::BoxedSource;
 /// Stays armed until the open commits. The wrapped source seeks back to the
 /// contract origin on drop while the hold is armed, including after a backend
 /// has taken the source.
-pub(super) struct OriginHold {
+pub(crate) struct OriginHold {
     armed: Option<Arc<AtomicBool>>,
     control: Option<ReaderControl>,
 }
@@ -29,7 +29,7 @@ impl OriginHold {
         self.armed.clone()
     }
 
-    pub(super) fn commit(self) {
+    pub(crate) fn commit(self) {
         if let Some(armed) = &self.armed {
             armed.store(false, Ordering::Release);
         }
@@ -139,13 +139,6 @@ mod tests {
         test_pools::{TestPools, pools},
     };
 
-    /// Bytes a stalling source serves before it stalls: a `RIFF` header,
-    /// short of the `fmt ` chunk a format reader needs next.
-    const SERVED: u64 = 12;
-
-    /// A WAV header without its `fmt ` chunk.
-    const WAV_HEADER: [u8; 12] = *b"RIFF\x24\x00\x00\x00WAVE";
-
     /// Serves the first bytes, then waits like a shared stream until its
     /// reader is cancelled. Like a shared stream, it refuses seeks from a
     /// cancelled reader when no retired seek runs. It also reports its final
@@ -159,6 +152,7 @@ mod tests {
 
     impl Read for StallingSource {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            const SERVED: u64 = 12;
             if self.cursor.position() >= SERVED {
                 *self.stalled.lock() = true;
                 self.stalled.notify_all();
@@ -237,7 +231,7 @@ mod tests {
             &control,
             &stalled,
             &landed,
-            WAV_HEADER.to_vec(),
+            b"RIFF\x24\x00\x00\x00WAVE".to_vec(),
         ));
         let (source, hold) = hold_contract_origin(source, 0, &control);
         let canceller = kithara_platform::thread::spawn_named("kithara-cancel-open", {

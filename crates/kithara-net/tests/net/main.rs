@@ -8,6 +8,7 @@
 
 mod client_contract;
 mod http_client;
+mod range_policy;
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "flash", not(feature = "client-host"), target_os = "android")

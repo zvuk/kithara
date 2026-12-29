@@ -17,31 +17,30 @@ mod kithara {
 pub use crate::platform::HttpBody;
 use crate::{
     error::NetError,
+    range_response::ResponseRange,
     types::{Headers, RangeSpec},
 };
 
-/// HTTP byte stream with response headers.
-///
-/// Wraps a streaming body together with the HTTP response headers so that
-/// callers can inspect metadata (for example `Content-Length`) without an extra
-/// HEAD request.
-///
-/// Implements [`Stream`] by delegating to the inner body, so it can be
-/// passed directly to any consumer that expects a byte stream.
-#[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in, get)]
+/// A byte stream with the original GET headers and the effective URL.
+/// If the server ignores a range, the body starts at the requested offset.
+/// The headers still describe the full representation.
 pub struct ByteStream {
     pub headers: Headers,
     pub url: Option<Url>,
-    inner: HttpBody,
-    #[field(get = is_partial)]
-    partial: bool,
+    pub(crate) inner: HttpBody,
+    pub(crate) response: ResponseRange,
 }
 
 impl ByteStream {
     #[must_use]
     pub fn new(headers: Headers, inner: HttpBody) -> Self {
-        Self::with_partial(headers, inner, false)
+        let response = ResponseRange::whole(&headers);
+        Self {
+            headers,
+            url: None,
+            inner,
+            response,
+        }
     }
 
     #[must_use = "the wrapper is consumed; dropping the stream discards the response body"]
@@ -49,13 +48,11 @@ impl ByteStream {
         self.inner
     }
 
-    #[must_use]
-    pub fn with_partial(headers: Headers, inner: HttpBody, partial: bool) -> Self {
-        Self {
-            headers,
-            url: None,
-            inner,
-            partial,
+    pub(crate) const fn prefix_len(&self) -> u64 {
+        if self.response.span.is_some() {
+            0
+        } else {
+            self.response.resume.start
         }
     }
 }
