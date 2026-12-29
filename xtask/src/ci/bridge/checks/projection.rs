@@ -12,12 +12,28 @@ use crate::ci::bridge::{
     api::{Github, Gitlab},
     ledger::Repeat,
     model::{CheckStatus, PullRequest, Scope},
+    placement::Placement,
 };
 
 pub(super) struct Snapshot {
+    pub(super) evidence: Option<Evidence>,
     pub(super) statuses: Vec<CheckStatus>,
     pub(super) complete: bool,
     pub(super) target_url: Option<String>,
+}
+
+pub(super) enum Evidence {
+    Changing,
+    Github {
+        run: Value,
+        jobs: Vec<Value>,
+    },
+    Gitlab {
+        parent: Value,
+        controls: Vec<Value>,
+        child: Option<Value>,
+        jobs: Vec<Value>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +41,13 @@ pub(in crate::ci::bridge) enum GitlabTarget {
     Untrusted,
     Pending,
     Pipeline(u64),
+}
+
+pub(in crate::ci::bridge) struct PullTarget<'a> {
+    pub(in crate::ci::bridge) gitlab: GitlabTarget,
+    pub(in crate::ci::bridge) scope: Scope,
+    pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
+    pub(in crate::ci::bridge) placement: Option<&'a Placement>,
 }
 
 /// What GitHub CI reports on a pull request's head, read once a tick for both
@@ -53,13 +76,21 @@ pub(in crate::ci::bridge) fn report_pull(
     gitlab: &Gitlab,
     pull: &PullRequest,
     source: SourceCi,
-    gitlab_target: GitlabTarget,
-    scope: Scope,
-    repeat: Option<&Repeat>,
+    target: &PullTarget<'_>,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
         Err(error) => {
+            if target.gitlab == GitlabTarget::Untrusted {
+                let mut pending = native_retirements(&BTreeMap::new(), target);
+                if target.placement.is_none() {
+                    pending.extend(
+                        ["kithara/ci", crate::consts::STATUS_CONTEXT]
+                            .map(|name| check(name, "pending", "No trusted owner", None)),
+                    );
+                }
+                github.report_checks(&pull.head_sha, &pending, &BTreeMap::new())?;
+            }
             let statuses = [
                 check(
                     "kithara/github-ci",
@@ -78,22 +109,56 @@ pub(in crate::ci::bridge) fn report_pull(
             return Err(error);
         }
     };
-    let sources = [
-        ("GitHub / ", "kithara/github-ci", source.0),
-        (
-            "GitLab / ",
-            "GitLab / pipeline",
-            gitlab::observe(gitlab, gitlab_target, scope, repeat),
-        ),
-    ];
-    let mut statuses = Vec::new();
-    for (prefix, summary, observed) in sources {
-        statuses.extend(project_source(prefix, summary, observed, &latest));
-    }
+    let verification = gitlab::observe(gitlab, target.gitlab, target.scope, target.repeat);
+    let statuses = pull_statuses(&latest, target, source, verification);
     github.report_checks(&pull.head_sha, &statuses, &latest)
 }
 
-fn project_source(
+fn pull_statuses(
+    latest: &BTreeMap<String, Value>,
+    target: &PullTarget<'_>,
+    source: SourceCi,
+    verification: Result<Snapshot>,
+) -> Vec<CheckStatus> {
+    let sources = [
+        ("GitHub / ", "kithara/github-ci", source.0),
+        ("GitLab / ", "GitLab / pipeline", verification),
+    ];
+    let mut statuses = native_retirements(latest, target);
+    for (prefix, summary, observed) in sources {
+        statuses.extend(project_source(prefix, summary, observed, latest));
+    }
+    statuses
+}
+
+fn native_retirements(
+    latest: &BTreeMap<String, Value>,
+    target: &PullTarget<'_>,
+) -> Vec<CheckStatus> {
+    let mut statuses = Vec::new();
+    if let Some(placement) = target.placement {
+        statuses.push(check("kithara/ci", "pending", "No trusted owner", None));
+        statuses.extend(placement.plan.checks.keys().map(|id| {
+            check(
+                format!("kithara/check/{id}"),
+                "pending",
+                "No trusted owner",
+                None,
+            )
+        }));
+    }
+    super::planned::retire_missing(&mut statuses, latest);
+    let verdict = crate::consts::STATUS_CONTEXT;
+    if target.gitlab == GitlabTarget::Untrusted
+        && (target.placement.is_some()
+            || latest.get(verdict).is_some_and(|s| s["state"] == "success"))
+    {
+        statuses.push(check(verdict, "pending", "No trusted owner", None));
+    }
+    statuses
+}
+
+pub(super) fn project_source(
     prefix: &str,
     summary: &str,
     observed: Result<Snapshot>,
@@ -104,6 +169,7 @@ fn project_source(
         Err(error) => {
             tracing::warn!(source = prefix, error = %format_args!("{error:#}"), "reading PR checks failed");
             Snapshot {
+                evidence: None,
                 statuses: vec![check(
                     summary,
                     "error",
@@ -236,9 +302,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_retirement_precedes_every_raw_mirror() {
+        let verdict = crate::consts::STATUS_CONTEXT;
+        let native = ["kithara/ci", "kithara/check/lint", verdict];
+        let latest = BTreeMap::from(native.map(|name| (name.into(), json!({"state":"success"}))));
+        let target = PullTarget {
+            gitlab: GitlabTarget::Untrusted,
+            scope: Scope::Full,
+            repeat: None,
+            placement: None,
+        };
+        let raw = |name: &str| {
+            Ok(Snapshot {
+                evidence: None,
+                statuses: vec![check(name, "failure", "failed", None)],
+                complete: true,
+                target_url: None,
+            })
+        };
+        let source = SourceCi(raw("GitHub / raw"));
+        let statuses = pull_statuses(&latest, &target, source, raw("GitLab / raw"));
+        let actual = statuses.iter().map(|s| (s.context.as_str(), s.state));
+        let expected = native
+            .into_iter()
+            .map(|name| (name, "pending"))
+            .chain([("GitHub / raw", "failure"), ("GitLab / raw", "failure")]);
+        assert!(actual.eq(expected));
+    }
+
+    #[test]
     fn only_a_finished_red_github_ci_holds_the_verification() {
         let source = |state| {
             SourceCi(Ok(Snapshot {
+                evidence: None,
                 statuses: vec![check("kithara/github-ci", state, "", None)],
                 complete: state != "pending",
                 target_url: None,
@@ -341,6 +437,7 @@ mod tests {
                 healthy_prefix,
                 healthy_summary,
                 Ok(Snapshot {
+                    evidence: None,
                     statuses: vec![
                         check(healthy_summary, "success", "passed", None),
                         check(
@@ -373,6 +470,7 @@ mod tests {
             ("GitLab / keep".into(), json!({"state": "failure"})),
         ]);
         let mut snapshot = Snapshot {
+            evidence: None,
             statuses: Vec::new(),
             complete: false,
             target_url: None,
@@ -417,6 +515,7 @@ mod tests {
                 ));
             }
             Snapshot {
+                evidence: None,
                 statuses,
                 complete,
                 target_url: None,

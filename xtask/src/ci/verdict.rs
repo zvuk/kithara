@@ -535,7 +535,7 @@ fn declared_reports<'a>(ci: &'a CiProjectConfig, check_id: &str) -> Result<&'a B
     bail!("required check `{check_id}` is not declared in ext.ci")
 }
 
-fn report_artifact_file(check_id: &str, report_id: &str) -> Result<String> {
+pub(super) fn report_artifact_file(check_id: &str, report_id: &str) -> Result<String> {
     crate::config::validate_report_id(&format!("check `{check_id}` declared report"), report_id)?;
     let Some(stem) = report_id
         .strip_suffix("-junit")
