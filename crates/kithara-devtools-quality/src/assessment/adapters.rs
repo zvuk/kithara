@@ -164,10 +164,7 @@ fn architecture_coverage(
     push_coverage_tools(
         coverage,
         &["cargo-depgraph", "cargo-modules-structure"],
-        match decision.status {
-            CoverageStatus::Reused => CoverageStatus::CoveredBy,
-            status => status,
-        },
+        decision.alias_status,
         CoverageNote {
             artifacts: &decision.artifacts,
             note: "the architecture graph owns the equivalent topology evidence",
@@ -999,6 +996,13 @@ mod tests {
             tool_state("similarity-native"),
             Some(CoverageStatus::Reused)
         );
+        for alias in ["cargo-depgraph", "cargo-modules-structure"] {
+            assert_eq!(
+                tool_state(alias),
+                Some(CoverageStatus::CoveredBy),
+                "{alias}"
+            );
+        }
         assert!(
             matched.findings.is_empty(),
             "dirty stamp must skip clean quality-lab"
@@ -1319,11 +1323,6 @@ mod tests {
             .expect("similarity manifest");
             let output =
                 collect(&ctx, &source, "workspace", &args, &stages).expect("child evidence");
-            let expected = if case == "compatible" {
-                CoverageStatus::Executed
-            } else {
-                CoverageStatus::EvidenceGap
-            };
             for tool in [
                 "architecture",
                 "cargo-depgraph",
@@ -1336,6 +1335,13 @@ mod tests {
                     .iter()
                     .find(|entry| entry.tool == tool)
                     .expect("tool coverage");
+                let expected = match (case == "compatible", tool) {
+                    (false, _) => CoverageStatus::EvidenceGap,
+                    (true, "cargo-depgraph" | "cargo-modules-structure") => {
+                        CoverageStatus::CoveredBy
+                    }
+                    (true, _) => CoverageStatus::Executed,
+                };
                 assert_eq!(coverage.status, expected, "{case}: {tool}");
             }
         }

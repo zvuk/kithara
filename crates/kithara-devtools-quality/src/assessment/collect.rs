@@ -1078,10 +1078,15 @@ exclude_modules = ["*::z", "*::a"]
         args.reuse_existing = false;
         let assessment = collect(&args, &ctx, &source, &[stage]).expect("assessment");
         assert_eq!(assessment.status, AnalysisStatus::Complete);
-        for tool in ["architecture", "cargo-depgraph", "cargo-modules-structure"] {
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "architecture"),
+            CoverageStatus::Executed
+        );
+        for alias in ["cargo-depgraph", "cargo-modules-structure"] {
             assert_eq!(
-                coverage_status(&assessment.tool_coverage, tool),
-                CoverageStatus::Executed
+                coverage_status(&assessment.tool_coverage, alias),
+                CoverageStatus::CoveredBy,
+                "{alias}"
             );
         }
         super::super::artifact::write_payloads(&assessment, root, &ctx.config.quality.render)

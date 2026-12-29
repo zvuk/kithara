@@ -178,9 +178,11 @@ jobs:
                       or report["profile"] != "product" or report["depth"] != "standard"):
                   raise SystemExit(f"Invalid {directory} assessment for {sha}")
               coverage = {item["tool"]: item["status"] for item in report["tool_coverage"]}
-              for tool in ("architecture", "cargo-depgraph", "cargo-modules-structure"):
-                  if coverage.get(tool) != "executed":
-                      raise SystemExit(f"Missing {directory} evidence for {tool}")
+              for tool, status in (("architecture", "executed"),
+                                   ("cargo-depgraph", "covered-by"),
+                                   ("cargo-modules-structure", "covered-by")):
+                  if coverage.get(tool) != status:
+                      raise SystemExit(f"Missing {directory} evidence for {tool}: expected {status}")
               return report
 
           def metrics(report):
@@ -206,7 +208,7 @@ jobs:
           delta = current["comparison"]["debt_delta"]
           if delta != after["Debt"] - before["Debt"]:
               raise SystemExit("::error::Inconsistent debt comparison")
-          added = sorted(violations(current) - violations(base))
+          candidate = sorted(violations(current))
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
               print(f"## Quality delta against main `{base['revision']}`\n", file=summary)
               print("| Metric | Main | PR | Delta |\n| --- | ---: | ---: | ---: |", file=summary)
@@ -214,8 +216,10 @@ jobs:
                   print(f"| {name} | {before[name]} | {value} | {value - before[name]:+.5f} |", file=summary)
           if delta > 0:
               print(f"::error::Debt delta {delta:+d}")
-          if added:
-              print("::error::New hard invariant failures: " + ", ".join(added))
-          if delta > 0 or added:
+          if candidate:
+              print("::error::Candidate hard invariant failures lack per-failure identity, so a new "
+                    "failure inside an already failing stage is indistinguishable: "
+                    + ", ".join(candidate))
+          if delta > 0 or candidate:
               raise SystemExit(1)
           PY
