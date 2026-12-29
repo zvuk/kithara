@@ -184,9 +184,9 @@ impl<P: Track> Linked<P> {
             }
         };
         SyncObservation {
-            requested: self.sync_requested(),
             status,
             accepted,
+            requested: self.sync_requested(),
         }
     }
 
