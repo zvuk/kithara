@@ -80,8 +80,11 @@ pub(crate) fn scale_progress(done: usize, old: NonZeroUsize, new: NonZeroUsize) 
 }
 
 /// Safe pooled `f64` storage backed by a session byte buffer.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct F64Buf {
     bytes: ByteBuffer,
+    #[field(get(const_fn), vis = "pub(crate)")]
     len: usize,
 }
 
@@ -97,10 +100,6 @@ impl F64Buf {
         let mut bytes = p.get_with_len::<u8>(byte_len)?;
         bytes.fill(0);
         Ok(Self { bytes, len: n })
-    }
-
-    pub(crate) const fn len(&self) -> usize {
-        self.len
     }
 
     pub(crate) fn get(&self, index: usize) -> f64 {

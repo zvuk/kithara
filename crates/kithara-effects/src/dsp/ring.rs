@@ -5,8 +5,11 @@ use kithara_dsp::{StatefulSample, filter::StatefulError};
 use num_traits::{FromBytes, ToBytes, ToPrimitive};
 
 /// Working history in the session byte pool. Reads precede the write at the same frame.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(crate) struct Ring<T: StatefulSample, const N: usize = { crate::consts::STEREO.get() }> {
     bytes: ByteBuffer,
+    #[field(get, vis = "pub(crate)")]
     capacity: usize,
     cursor: usize,
     valid: usize,
@@ -36,10 +39,6 @@ where
             valid: 0,
             sample: PhantomData,
         })
-    }
-
-    pub(crate) fn capacity(&self) -> usize {
-        self.capacity
     }
 
     pub(crate) fn reset(&mut self) {
