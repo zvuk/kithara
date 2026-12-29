@@ -10,7 +10,13 @@ use crate::{Envelope, EventBus, EventMeta, TopicReceiver};
 ///
 /// Implemented only through `#[derive(Event)]` outside this crate; the
 /// `derivable_event` idiom check denies a hand-written impl anywhere else.
-pub trait Event: Clone + Debug + Send + Sync + 'static {}
+pub trait Event: Clone + Debug + Send + Sync + 'static {
+    /// Lowercase type name without the trailing `Event` suffix.
+    const TOPIC: &'static str;
+
+    /// Variant name for enums or type name for structs.
+    fn kind(&self) -> &'static str;
+}
 
 /// One or more [`Event`] types a consumer wants on a single receiver.
 ///

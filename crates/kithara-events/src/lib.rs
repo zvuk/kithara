@@ -12,6 +12,7 @@ mod ids;
 mod meta;
 mod receiver;
 mod scope;
+mod tap;
 mod topic;
 
 pub use bus::{DEFAULT_EVENT_BUS_CAPACITY, EventBus};
@@ -27,6 +28,7 @@ pub use kithara_platform::tokio::{
 pub use meta::{Envelope, EventMeta, ScopeLabel};
 pub use receiver::{EventReceiver, TopicReceiver};
 pub use scope::BusScope;
+pub use tap::{BufferedEventTap, EventRecord, EventTap};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
