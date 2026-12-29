@@ -62,13 +62,8 @@ fn send(ui: &mut Ui<'_, Pages>, phase: PointerPhase, x: f32, y: f32) {
 }
 
 fn finger(ui: &mut Ui<'_, Pages>, id: u64, phase: PointerPhase, at: Pt) {
-    ui.input(Input::Pointer(PointerInput::new(
-        PointerId::finger(id),
-        None,
-        phase,
-        Some(at),
-        1,
-    )));
+    let pointer = PointerInput::new(PointerId::finger(id), None, phase, Some(at), 1);
+    ui.input(Input::Pointer(pointer));
 }
 
 fn advance(ui: &mut Ui<'_, Pages>, elapsed: Duration) {
@@ -101,8 +96,7 @@ fn assert_edit(trace: &[PairAction], dy: f32, cancel: bool, previews: usize) {
     ));
 }
 
-#[kithara::test]
-fn the_page_moves_only_on_free_swipes() {
+fn page_documents() -> MemResolver {
     let mut resolver = MemResolver::default();
     resolver.insert(
         "page.klayout.ron",
@@ -113,6 +107,12 @@ fn the_page_moves_only_on_free_swipes() {
         root:Scroll(id:"strip",size:(w:Fill,h:Fill),child:Row(size:(w:Fixed(480.0),h:Fill),pad:0.0,gap:0.0,children:[
         Custom(id:"pad",kind:"pair",size:(w:Fixed(140.0),h:Fixed(100.0))),
         Spacer(id:"space",size:Some((w:Fixed(340.0),h:Fill)))])))"#);
+    resolver
+}
+
+#[kithara::test]
+fn the_page_moves_only_on_free_swipes() {
+    let resolver = page_documents();
     let actions = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&actions);
     let kinds = CustomKinds::default().with("pair", control, move |action| {
@@ -225,13 +225,8 @@ fn the_page_moves_only_on_free_swipes() {
             assert_eq!(offset(&ui), frozen);
             assert_eq!(ui.rect_of("demo/pad"), Some(rect));
         }
-        assert!(
-            ui.app()
-                .events
-                .borrow()
-                .iter()
-                .all(|event| !matches!(event, UiEvent::Scroll { .. }))
-        );
+        let scrolled = |event: &UiEvent| matches!(event, UiEvent::Scroll { .. });
+        assert!(!ui.app().events.borrow().iter().any(scrolled));
         if cancel {
             ui.input(super::key_press(Key::Escape));
         }

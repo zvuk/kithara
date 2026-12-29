@@ -20,6 +20,7 @@ use super::{Root, drag_root};
 use crate::{
     builtin,
     draw::{Pt, Transform},
+    hosts::scroll::Window,
     iced::{
         immediate::{Custom, Viewport, viewport_window},
         placed::placed,
@@ -212,7 +213,7 @@ fn snap(keys: Vec<u64>) -> ScrollSnap {
 
 fn page(tree: &Tree) -> Option<ScrollPosition> {
     viewport_window(tree)
-        .and_then(|window| window.position())
+        .and_then(Window::position)
         .or_else(|| tree.children.iter().find_map(page))
 }
 

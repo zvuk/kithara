@@ -14,6 +14,7 @@ use iced::{
 
 use crate::{
     hosts::{
+        scroll::Window,
         solve::{self, Distribution, Input, Item, Measure},
         surface::SteppingSurface,
     },
@@ -312,7 +313,7 @@ pub(super) fn retired(tree: &mut Tree, pending: &mut Vec<(PointerId, Option<Publ
     } else if tree.tag == Tag::of::<Drawn>() {
         pending.append(&mut tree.state.downcast_mut::<Drawn>().retired);
     }
-    if crate::iced::immediate::viewport_window(tree).is_some_and(|window| window.empty()) {
+    if crate::iced::immediate::viewport_window(tree).is_some_and(Window::empty) {
         crate::iced::immediate::cancel_captures(tree, pending);
     }
     for child in &mut tree.children {
