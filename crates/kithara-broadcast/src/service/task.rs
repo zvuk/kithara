@@ -1,14 +1,16 @@
 use kithara_bufpool::{RingCons, SampleBuffer};
-use kithara_encode::{StreamBackend, StreamEncoder};
+use kithara_encode::{EncodedAccessUnit, StreamBackend, StreamEncoder};
 use kithara_output::{Drain, LiveConsumer};
-use kithara_pcm_intake::{FormatQueue, is_stereo_channels, pop_stereo_scratch};
+use kithara_pcm_intake::{
+    FormatChange, FormatQueue, STEREO_CHANNELS, is_stereo_channels, pop_stereo_scratch,
+};
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
 
-use super::{Control, FormatChange};
+use super::feed::Control;
 use crate::{
-    BroadcastResult,
+    BroadcastError, BroadcastResult,
     config::BroadcastConfig,
     segment::{Segment, Segmenter},
     server::Origin,
@@ -33,7 +35,6 @@ struct BroadcastStream<S> {
     segmenter: Segmenter,
     marked_drops: u64,
     frames: u64,
-    generation_capacity: usize,
 }
 
 impl<S> BroadcastTask<S>
@@ -53,24 +54,22 @@ where
         let encoder = BroadcastStream::open_encoder(&config)?;
         let encoder_delay_frames = encoder.encoder_delay_frames();
         let segmenter = Segmenter::new(&config)?;
-        let generation_capacity = config.generation_capacity.get();
         let mut snapshot = window.snapshot();
         snapshot.encoder_delay_frames = encoder_delay_frames;
         origin.snapshot.store(Arc::new(snapshot));
         let stream = BroadcastStream {
-            completed: Some(completed),
-            config,
             control,
-            marked_drops: 0,
+            origin,
+            config,
+            formats: FormatQueue::new(formats),
+            pcm,
+            window,
+            completed: Some(completed),
             encoder: Some(encoder),
             encoder_delay_frames,
-            formats: FormatQueue::new(formats),
-            frames: 0,
-            generation_capacity,
-            origin,
-            pcm,
             segmenter,
-            window,
+            marked_drops: 0,
+            frames: 0,
         };
         Ok(Self { scratch, stream })
     }
@@ -78,16 +77,22 @@ where
 
 impl<S: Send + Sync + 'static> BroadcastStream<S> {
     fn complete(&mut self) {
-        if let Some(completed) = self.completed.take() {
-            let _ = completed.send(());
+        if let Some(completed) = self.completed.take()
+            && completed.send(()).is_err()
+        {
+            tracing::debug!("the broadcast handle closed before completion");
         }
     }
 
-    fn fail(&mut self, error: &dyn std::fmt::Display) -> TickResult {
+    fn fail(&mut self, error: &BroadcastError) -> TickResult {
         tracing::error!(%error, "the live packager stopped");
         self.origin.set_last_error(error.to_string());
         self.control.intake.finish();
         self.encoder.take();
+        self.finish_window()
+    }
+
+    fn finish_window(&mut self) -> TickResult {
         if let Some(segment) = self.segmenter.flush() {
             self.publish(segment);
         }
@@ -97,23 +102,9 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
         TickResult::Done
     }
 
-    fn finish(&mut self) -> BroadcastResult<()> {
-        self.finish_encoder()?;
-        if let Some(segment) = self.segmenter.flush() {
-            self.publish(segment);
-        }
-        self.window.finish();
-        self.publish_snapshot();
-        Ok(())
-    }
-
     fn finish_encoder(&mut self) -> BroadcastResult<()> {
         if let Some(encoder) = self.encoder.take() {
-            for unit in encoder.finish()? {
-                if let Some(segment) = self.segmenter.push(&unit)? {
-                    self.publish(segment);
-                }
-            }
+            self.package(encoder.finish()?)?;
         }
         Ok(())
     }
@@ -139,6 +130,16 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
             .build()?)
     }
 
+    fn package(&mut self, units: Vec<EncodedAccessUnit>) -> BroadcastResult<()> {
+        for unit in units {
+            let Some(segment) = self.segmenter.push(&unit)? else {
+                continue;
+            };
+            self.publish(segment);
+        }
+        Ok(())
+    }
+
     fn publish(&mut self, segment: Segment) {
         self.window.push(segment);
         self.control.segments.fetch_add(1, Ordering::Relaxed);
@@ -153,7 +154,7 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 
     fn reconfigure(&mut self, change: FormatChange) -> BroadcastResult<()> {
         if !is_stereo_channels(change.spec.channels()) {
-            return Err(crate::BroadcastError::LiveChannelCount {
+            return Err(BroadcastError::LiveChannelCount {
                 channels: change.spec.channels(),
             });
         }
@@ -173,12 +174,12 @@ impl<S: Send + Sync + 'static> BroadcastStream<S> {
 }
 
 impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
-    type Error = crate::BroadcastError;
+    type Error = BroadcastError;
 
     fn check(&self) -> BroadcastResult<()> {
         if self.control.intake.is_generation_overflowed() {
-            return Err(crate::BroadcastError::GenerationQueueOverflow {
-                capacity: self.generation_capacity,
+            return Err(BroadcastError::GenerationQueueOverflow {
+                capacity: self.config.generation_capacity.get(),
             });
         }
         Ok(())
@@ -206,18 +207,15 @@ impl<S: Send + Sync + 'static> LiveConsumer for BroadcastStream<S> {
 
     fn push(&mut self, samples: &[f32]) -> BroadcastResult<()> {
         if let Some(encoder) = self.encoder.as_mut() {
-            for unit in encoder.push(samples)? {
-                if let Some(segment) = self.segmenter.push(&unit)? {
-                    self.publish(segment);
-                }
-            }
+            let units = encoder.push(samples)?;
+            self.package(units)?;
         }
-        let frames = u64::try_from(samples.len() / 2)
-            .map_err(|_| crate::BroadcastError::CapacityOverflow)?;
+        let frames = u64::try_from(samples.len() / STEREO_CHANNELS)
+            .map_err(|_| BroadcastError::CapacityOverflow)?;
         self.frames = self
             .frames
             .checked_add(frames)
-            .ok_or(crate::BroadcastError::CapacityOverflow)?;
+            .ok_or(BroadcastError::CapacityOverflow)?;
         Ok(())
     }
 }
@@ -238,162 +236,16 @@ impl<S: Send + Sync + 'static> Task for BroadcastTask<S> {
         stream.mark_drops();
         match state {
             Drain::Progress => TickResult::Progress,
-            Drain::Waiting => TickResult::Waiting,
             Drain::Finished => {
-                if let Err(error) = stream.finish() {
+                if let Err(error) = stream.finish_encoder() {
                     return stream.fail(&error);
                 }
-                stream.complete();
-                TickResult::Done
+                stream.finish_window()
             }
+            _ => TickResult::Waiting,
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
-
-    use kithara_bufpool::RingProd;
-    use kithara_pcm_intake::ReconfigurePolicy;
-    use kithara_platform::sync::mpsc;
-    use kithara_signal::{AudioSpec, ChannelLayout};
-    use kithara_test_utils::{
-        bufpool::{TestPools, pools},
-        kithara,
-    };
-    use kithara_worker::{Worker, WorkerConfig};
-    use ringbuf::{
-        HeapProd, HeapRb,
-        traits::{Producer, Split},
-    };
-
-    use super::*;
-    use crate::{
-        server::{self, Origin},
-        window::PlaylistSnapshot,
-    };
-
-    struct Fixture {
-        task: BroadcastTask<TestPools>,
-        formats: HeapProd<FormatChange>,
-        samples: RingProd<SampleBuffer>,
-    }
-
-    fn task() -> Fixture {
-        let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
-            .generation_capacity(NonZeroUsize::new(2).expect("capacity"))
-            .build();
-        let (samples, pcm) = config.pools.ring::<f32>(8_192).expect("test PCM ring");
-        let scratch = config.pools.get_with_len::<f32>(8_192).expect("test scratch");
-        let (formats, changes) = HeapRb::new(config.generation_capacity.get()).split();
-        let (completed, _) = mpsc::channel();
-        let origin = Arc::new(Origin::new(
-            Arc::from(server::master_playlist(config.bit_rate)),
-            PlaylistSnapshot::empty(),
-        ));
-        let task = BroadcastTask::new(
-            config,
-            pcm,
-            changes,
-            Arc::new(Control::default()),
-            scratch,
-            completed,
-            origin,
-        )
-        .expect("test broadcast task");
-        Fixture {
-            task,
-            formats,
-            samples,
-        }
-    }
-
-    #[kithara::test(native)]
-    fn a_format_inside_one_block_splits_generations_without_losing_frames() {
-        let Fixture {
-            mut task,
-            mut formats,
-            mut samples,
-        } = task();
-        assert!(
-            formats
-                .try_push(FormatChange {
-                    spec: AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
-                    frame: 1_025,
-                })
-                .is_ok()
-        );
-        assert_eq!(samples.push_slice(&vec![0.1; 8_192]), 8_192);
-        task.stream.control.intake.finish();
-        assert_eq!(task.tick(), TickResult::Done);
-        assert!(task.stream.origin.last_error().is_none());
-        assert_eq!(task.stream.frames, 4_096);
-        let snapshot = task.stream.origin.snapshot.load();
-        assert!(snapshot.is_finished);
-        assert_eq!(snapshot.segments.len(), 2);
-        assert_eq!(snapshot.segments[0].timescale, 48_000);
-        assert_eq!(snapshot.segments[1].timescale, 44_100);
-        assert!(!snapshot.segments[0].discontinuity);
-        assert!(snapshot.segments[1].discontinuity);
-        assert_eq!(task.stream.control.dropped(), 0);
-    }
-
-    #[kithara::test(native)]
-    fn a_failed_format_stops_at_its_boundary_and_remains_pending_on_empty_input() {
-        let Fixture {
-            mut task,
-            mut formats,
-            mut samples,
-        } = task();
-        assert!(
-            formats
-                .try_push(FormatChange {
-                    spec: AudioSpec::new(
-                        ChannelLayout::unspecified(1),
-                        NonZeroU32::new(44_100).expect("test rate")
-                    ),
-                    frame: 3,
-                })
-                .is_ok()
-        );
-        assert_eq!(samples.push_slice(&[0.1; 16]), 16);
-        assert!(matches!(
-            task.stream.drain(&mut task.scratch),
-            Err(crate::BroadcastError::LiveChannelCount { channels: 1 })
-        ));
-        assert_eq!(task.stream.frames, 3);
-        assert!(matches!(
-            task.stream.drain(&mut task.scratch),
-            Err(crate::BroadcastError::LiveChannelCount { channels: 1 })
-        ));
-        assert_eq!(task.stream.frames, 3);
-    }
-
-    #[kithara::test(native)]
-    fn format_overflow_is_terminal_even_with_an_empty_pcm_ring() {
-        let Fixture {
-            mut task,
-            mut formats,
-            ..
-        } = task();
-        let intake = &task.stream.control.intake;
-        for (rate, accepted) in [(44_100, true), (48_000, true), (32_000, false)] {
-            let change = FormatChange {
-                spec: AudioSpec::stereo(NonZeroU32::new(rate).expect("rate")),
-                frame: 0,
-            };
-            assert_eq!(
-                intake.reconfigure(&mut formats, change, ReconfigurePolicy::Finish),
-                accepted
-            );
-        }
-        assert!(matches!(
-            task.stream.drain(&mut task.scratch),
-            Err(crate::BroadcastError::GenerationQueueOverflow { capacity: 2 })
-        ));
-        assert_eq!(task.tick(), TickResult::Done);
-        assert!(task.stream.origin.last_error().is_some());
-        assert!(task.stream.origin.snapshot.load().is_finished);
-    }
-}
+mod tests;

@@ -1,25 +1,24 @@
-use std::{net::SocketAddr, num::NonZeroU32};
+use std::{io, net::SocketAddr, num::NonZeroU32, thread::JoinHandle};
 
-use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::{LiveProducer, LiveSender};
-use kithara_pcm_intake::{
-    LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, push_stereo_interleaved,
-    stereo_sample_capacities,
-};
+use kithara_bufpool::HasPool;
+use kithara_pcm_intake::{is_stereo_channels, stereo_sample_capacities};
 use kithara_platform::{
     CancelGroup, CancelScope, CancelToken,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::Ordering,
         mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake};
-use ringbuf::{HeapProd, HeapRb, traits::Split};
+use ringbuf::{HeapRb, traits::Split};
 
-use super::task::BroadcastTask;
+use super::{
+    feed::{BroadcastFeed, BroadcastOutput, Control},
+    task::BroadcastTask,
+};
 use crate::{
     BroadcastError, BroadcastResult,
     config::BroadcastConfig,
@@ -27,18 +26,17 @@ use crate::{
     window::PlaylistSnapshot,
 };
 
-mod consts {
-    pub(super) const CHANNELS: u16 = 2;
+fn join_server_thread(thread: JoinHandle<()>) {
+    if thread.join().is_err() {
+        tracing::error!("the broadcast server thread panicked");
+    }
 }
-
-pub(crate) use kithara_pcm_intake::FormatChange;
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BroadcastStatus {
     pub url: Arc<str>,
-    /// The stream is still taking audio; `false` once the tail is a VOD
-    /// playlist.
+    /// False after the server publishes the final playlist.
     pub is_live: bool,
     pub dropped_samples: u64,
     pub segments: u64,
@@ -49,73 +47,6 @@ pub struct BroadcastStatus {
     pub active_listeners: u32,
     pub served_requests: u64,
     pub last_error: Option<Arc<str>>,
-}
-
-#[derive(Default)]
-pub(crate) struct Control {
-    pub(crate) intake: LiveIntakeControl,
-    dropped: AtomicU64,
-    pub(super) segments: AtomicU64,
-}
-
-impl Control {
-    pub(crate) fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Acquire)
-    }
-}
-
-/// Real-time broadcast endpoint. Pressure drops the unwritten stereo tail.
-pub type BroadcastOutput = LiveSender<BroadcastFeed>;
-
-/// Count missing samples without stopping the broadcast.
-#[non_exhaustive]
-pub struct BroadcastFeed {
-    control: Arc<Control>,
-    wake: Wake,
-}
-
-impl LiveProducer for BroadcastFeed {
-    type Formats = HeapProd<FormatChange>;
-    type Pcm = RingProd<SampleBuffer>;
-
-    fn try_enter(&self) -> Option<impl Drop + '_> {
-        self.control.intake.try_enter_write()
-    }
-
-    fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
-        self.control.intake.reconfigure(
-            formats,
-            FormatChange { spec, frame },
-            ReconfigurePolicy::Finish,
-        )
-    }
-
-    fn send(
-        &self,
-        pcm: &mut Self::Pcm,
-        _frame: u64,
-        frames: usize,
-        left: &[f32],
-        right: &[f32],
-    ) -> usize {
-        let (pushed, dropped) = push_stereo_interleaved(pcm, frames, left, right);
-        if dropped > 0 {
-            let count = u64::try_from(dropped).unwrap_or(u64::MAX);
-            let total = self.control.dropped.load(Ordering::Relaxed);
-            self.control
-                .dropped
-                .store(total.saturating_add(count), Ordering::Release);
-        }
-        pushed / STEREO_CHANNELS
-    }
-
-    fn finish(&self) {
-        self.control.intake.finish();
-    }
-
-    fn defer(&self) {
-        self.wake.defer();
-    }
 }
 
 pub struct Broadcast;
@@ -132,7 +63,7 @@ impl Broadcast {
         S: HasPool<f32> + Send + Sync + 'static,
     {
         config.validate()?;
-        if config.channels != consts::CHANNELS {
+        if !is_stereo_channels(config.channels) {
             return Err(BroadcastError::LiveChannelCount {
                 channels: config.channels,
             });
@@ -151,8 +82,12 @@ impl Broadcast {
             Arc::from(server::master_playlist(config.bit_rate)),
             PlaylistSnapshot::empty(),
         ));
-        let channels = config.channels;
-        let sample_rate = config.sample_rate;
+        let spec = AudioSpec::new(
+            ChannelLayout::unspecified(config.channels),
+            NonZeroU32::new(config.sample_rate).ok_or(BroadcastError::InvalidConfig {
+                field: "sample_rate",
+            })?,
+        );
         let stop_timeout = config.stop_timeout;
         let dispatcher = config.worker.dispatcher(
             DispatcherConfig::builder()
@@ -189,11 +124,11 @@ impl Broadcast {
             };
         let Some(url_addr) = server::reachable_url_addr(bind_addr, server::resolve_lan_ip()) else {
             scope.cancel();
-            let _ = server_thread.join();
+            join_server_thread(server_thread);
             return Err(BroadcastError::Bind {
                 addr: bind_addr,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
+                source: io::Error::new(
+                    io::ErrorKind::AddrNotAvailable,
                     "no reachable LAN interface found",
                 ),
             });
@@ -203,7 +138,7 @@ impl Broadcast {
             Ok(task) => task,
             Err(error) => {
                 scope.cancel();
-                let _ = server_thread.join();
+                join_server_thread(server_thread);
                 return Err(error.into());
             }
         };
@@ -212,32 +147,28 @@ impl Broadcast {
                 control: Arc::clone(&control),
                 wake: wake.clone(),
             },
-            AudioSpec::new(
-                ChannelLayout::unspecified(channels),
-                NonZeroU32::new(sample_rate).ok_or(BroadcastError::InvalidConfig {
-                    field: "sample_rate",
-                })?,
-            ),
+            spec,
             pcm_tx,
             format_tx,
         );
         let handle = BroadcastHandle {
             control,
-            dispatcher,
             origin,
-            scope,
-            stop_timeout,
-            task,
-            wake,
-            completed: Mutex::new(Some(completed_rx)),
-            server_thread: Mutex::new(Some(server_thread)),
             url,
             bind_addr,
+            scope,
+            dispatcher,
+            stop_timeout,
+            completed: Mutex::new(Some(completed_rx)),
+            server_thread: Mutex::new(Some(server_thread)),
+            task,
+            wake,
         };
         Ok((output, handle))
     }
 }
 
+#[non_exhaustive]
 pub struct BroadcastHandle {
     control: Arc<Control>,
     origin: Arc<Origin>,
@@ -247,7 +178,7 @@ pub struct BroadcastHandle {
     dispatcher: Dispatcher,
     stop_timeout: Duration,
     completed: Mutex<Option<mpsc::Receiver<()>>>,
-    server_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    server_thread: Mutex<Option<JoinHandle<()>>>,
     task: TaskHandle,
     wake: Wake,
 }
@@ -313,8 +244,9 @@ impl BroadcastHandle {
     }
 
     fn join_server(&self) {
-        if let Some(thread) = self.server_thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.server_thread.lock().take();
+        if let Some(thread) = thread {
+            join_server_thread(thread);
         }
     }
 }
@@ -337,7 +269,6 @@ mod tests {
     };
 
     use kithara_output::LiveOutput;
-    use kithara_pcm_intake::{FormatQueue, pop_stereo_scratch};
     use kithara_stream::{AudioCodec, ContainerFormat};
     use kithara_test_utils::{
         TestBudget,
@@ -397,7 +328,7 @@ mod tests {
         ));
     }
 
-    fn write_second(output: &mut impl LiveOutput) {
+    fn write_second(output: &mut BroadcastOutput) {
         static LEFT: [f32; consts::BROADCAST_SAMPLE_RATE] =
             [consts::AMPLITUDE; consts::BROADCAST_SAMPLE_RATE];
         static RIGHT: [f32; consts::BROADCAST_SAMPLE_RATE] =
@@ -406,50 +337,11 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn full_ring_counts_missing_samples_and_places_formats_after_accepted_frames() {
-        let control = Arc::new(Control::default());
-        let (pcm, mut samples) = pools().ring::<f32>(4).expect("PCM ring");
-        let (formats, changes) = HeapRb::new(1).split();
-        let first = AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"));
-        let second = AudioSpec::stereo(NonZeroU32::new(44_100).expect("rate"));
-        let mut output = BroadcastOutput::new(
-            BroadcastFeed {
-                control: Arc::clone(&control),
-                wake: Wake::default(),
-            },
-            first,
-            pcm,
-            formats,
-        );
-        output.write_stereo(3, &[1.0, 2.0, 3.0], &[-1.0, -2.0, -3.0]);
-        output.write_stereo(1, &[4.0], &[-4.0]);
-        output.reconfigure(second);
-        output.reconfigure(second);
-        assert_eq!(control.dropped(), 4);
-        assert!(!control.intake.is_generation_overflowed());
-        output.reconfigure(first);
-        assert!(control.intake.is_generation_overflowed());
-        assert!(!control.intake.is_accepting());
-
-        let mut scratch = [0.0; 4];
-        assert_eq!(pop_stereo_scratch(&mut samples, &mut scratch), 4);
-        assert_eq!(scratch, [1.0, -1.0, 2.0, -2.0]);
-        let mut queue = FormatQueue::new(changes);
-        assert_eq!(queue.due_format(1), None);
-        let change = FormatChange {
-            spec: second,
-            frame: 2,
-        };
-        assert_eq!(queue.due_format(2), Some(change));
-        output.write_stereo(1, &[5.0], &[-5.0]);
-        assert_eq!(pop_stereo_scratch(&mut samples, &mut scratch), 0);
-    }
-
-    #[kithara::test(native)]
     fn a_final_gap_is_counted_before_the_tail_finishes() {
+        const MISSING_FRAMES: usize = 3;
         let (mut output, handle) = start();
         write_second(&mut output);
-        output.write_stereo(3, &[], &[]);
+        output.write_stereo(MISSING_FRAMES, &[], &[]);
         assert_eq!(handle.status().dropped_samples, 6);
         handle.stop();
 
@@ -477,9 +369,15 @@ mod tests {
         write_second(&mut output);
 
         drop(output);
-        handle.stop();
+        let completed = handle.completed.lock().take().expect("completion receiver");
+        completed
+            .recv_timeout(Instant::now() + handle.stop_timeout)
+            .expect("output drop must finish the broadcast");
 
-        assert!(!handle.status().is_live);
+        let status = handle.status();
+        assert!(!status.is_live);
+        assert!(status.last_error.is_none());
+        assert!(status.segments > 0);
         assert!(playlist(&handle).contains("#EXT-X-ENDLIST\n"));
     }
 

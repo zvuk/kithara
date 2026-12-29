@@ -22,6 +22,4 @@ pub(crate) const TICK_FRAMES: NonZeroUsize = match NonZeroUsize::new(1_024) {
     None => unreachable!(),
 };
 
-pub(crate) const CHANNELS: u16 = 2;
 pub(crate) const NO_CUT: u64 = u64::MAX;
-pub(crate) const STEREO: usize = 2;

@@ -1,8 +1,10 @@
 use std::{cell::Cell, collections::VecDeque, mem, num::NonZeroU32};
 
+use kithara_signal::AudioSpec;
 use kithara_test_utils::kithara;
 
-use super::*;
+use super::{Drain, LiveConsumer, LiveProducer, LiveSender};
+use crate::LiveOutput;
 
 fn stereo(rate: u32) -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(rate).expect("sample rate"))
@@ -15,7 +17,7 @@ struct Feed {
     wakes: Cell<usize>,
 }
 
-struct Guard<'a>(&'a Cell<bool>);
+struct Guard<'writing>(&'writing Cell<bool>);
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
@@ -37,7 +39,7 @@ impl LiveProducer for Feed {
 
     fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
         assert!(self.writing.get());
-        if formats.len() == 2 {
+        if formats.len() == formats.capacity() {
             self.closed.set(true);
             return false;
         }
@@ -55,7 +57,10 @@ impl LiveProducer for Feed {
     ) -> usize {
         assert!(self.writing.get());
         assert_eq!(frame, u64::try_from(pcm.len()).expect("frame"));
-        let count = frames.min(3 - pcm.len());
+        let count = frames
+            .min(left.len())
+            .min(right.len())
+            .min(pcm.capacity() - pcm.len());
         pcm.extend(left.iter().zip(right).take(count).map(|(&l, &r)| [l, r]));
         count
     }
@@ -178,7 +183,7 @@ fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
     let mut sender = LiveSender::new(
         Feed::default(),
         stereo(48_000),
-        VecDeque::new(),
+        VecDeque::with_capacity(1),
         VecDeque::with_capacity(2),
     );
     sender.reconfigure(stereo(44_100));
@@ -187,6 +192,24 @@ fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
     assert_eq!(sender.spec, stereo(32_000));
     assert_eq!(sender.producer.wakes.get(), 3);
     assert!(sender.producer.closed.get());
+}
+
+#[kithara::test]
+fn a_short_channel_places_the_boundary_after_the_last_complete_pair() {
+    let first = stereo(48_000);
+    let second = stereo(44_100);
+    let mut sender = LiveSender::new(
+        Feed::default(),
+        first,
+        VecDeque::with_capacity(3),
+        VecDeque::with_capacity(1),
+    );
+    sender.write_stereo(2, &[1.0, 2.0], &[-1.0]);
+    sender.reconfigure(second);
+    sender.write_stereo(1, &[3.0], &[-3.0]);
+    assert_eq!(sender.formats, VecDeque::from([(1, second)]));
+    assert_eq!(sender.pcm, VecDeque::from([[1.0, -1.0], [3.0, -3.0]]));
+    assert_eq!(sender.frames, 2);
 }
 
 #[kithara::test]

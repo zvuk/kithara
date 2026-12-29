@@ -2,7 +2,9 @@ use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_output::{Drain, LiveConsumer};
-use kithara_pcm_intake::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
+use kithara_pcm_intake::{
+    FormatChange, FormatQueue, STEREO_CHANNELS, is_stereo_channels, pop_stereo_scratch,
+};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
@@ -116,12 +118,9 @@ impl<F: PartSinkFactory> Recording<F> {
         let Some(core) = self.core.take() else {
             return Err(LiveRecordingError::FrameCountOverflow);
         };
-        let (_output, part_bytes) =
-            core.finish_with_len()
-                .map_err(|source| LiveRecordingError::Part {
-                    part,
-                    source: Box::new(source),
-                })?;
+        let (_output, part_bytes) = core
+            .finish_with_len()
+            .map_err(|source| LiveRecordingError::part(part, source))?;
         let part_index = self.parts;
         let part_frames = self.part_frames;
         self.parts = part;
@@ -141,25 +140,22 @@ impl<F: PartSinkFactory> Recording<F> {
         Ok(())
     }
 
-    fn open_part(&mut self, part: u64) -> Result<(), LiveRecordingError> {
-        if self.core.is_some() {
-            return Ok(());
-        }
-        let sink = self
-            .factory
-            .open(part)
-            .map_err(|source| LiveRecordingError::OpenPart {
-                part,
-                source: Box::new(source),
-            })?;
-        let core = RecordingCore::new(&self.config, sink, None).map_err(|source| {
-            LiveRecordingError::Part {
-                part,
-                source: Box::new(source),
+    fn open_part(&mut self, part: u64) -> Result<&mut RecordingCore<F::Sink>, LiveRecordingError> {
+        match &mut self.core {
+            Some(core) => Ok(core),
+            slot @ None => {
+                let sink =
+                    self.factory
+                        .open(part)
+                        .map_err(|source| LiveRecordingError::OpenPart {
+                            part,
+                            source: Box::new(source),
+                        })?;
+                let core = RecordingCore::new(&self.config, sink, None)
+                    .map_err(|source| LiveRecordingError::part(part, source))?;
+                Ok(slot.insert(core))
             }
-        })?;
-        self.core = Some(core);
-        Ok(())
+        }
     }
 
     fn publish(&self, result: Result<LiveRecordingReport, LiveRecordingError>) {
@@ -222,21 +218,15 @@ impl<F: PartSinkFactory> LiveConsumer for Recording<F> {
     }
 
     fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error> {
-        let frames = u64::try_from(samples.len() / consts::STEREO)
+        let frames = u64::try_from(samples.len() / STEREO_CHANNELS)
             .map_err(|_| LiveRecordingError::FrameCountOverflow)?;
         let part = self.next_part()?;
-        self.open_part(part)?;
-        let core = self
-            .core
-            .as_mut()
-            .ok_or(LiveRecordingError::FrameCountOverflow)?;
+        let core = self.open_part(part)?;
         core.push(samples)
-            .map_err(|source| LiveRecordingError::Part {
-                part,
-                source: Box::new(source),
-            })?;
+            .map_err(|source| LiveRecordingError::part(part, source))?;
+        let bytes = core.bytes_written();
         self.control.bytes_written.store(
-            self.committed_bytes.saturating_add(core.bytes_written()),
+            self.committed_bytes.saturating_add(bytes),
             Ordering::Release,
         );
         self.frames = self
@@ -270,7 +260,6 @@ impl<F: PartSinkFactory> Task for RecordingTask<F> {
         match recording.drain(&mut self.scratch) {
             Err(error) => recording.fail(error),
             Ok(Drain::Progress) => TickResult::Progress,
-            Ok(Drain::Waiting) => TickResult::Waiting,
             Ok(Drain::Finished) => {
                 if let Err(error) = recording.finish_part() {
                     return recording.fail(error);
@@ -281,6 +270,7 @@ impl<F: PartSinkFactory> Task for RecordingTask<F> {
                 }));
                 TickResult::Done
             }
+            Ok(_) => TickResult::Waiting,
         }
     }
 }

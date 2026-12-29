@@ -101,6 +101,7 @@ impl<P: LiveProducer> Drop for LiveSender<P> {
 
 /// Result of one bounded PCM drain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Drain {
     /// The worker consumed PCM or a boundary and can run again.
     Progress,

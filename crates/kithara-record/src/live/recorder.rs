@@ -3,7 +3,8 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
 use kithara_output::{LiveProducer, LiveSender};
 use kithara_pcm_intake::{
-    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, stereo_sample_capacities,
+    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, is_stereo_channels,
+    stereo_sample_capacities,
 };
 use kithara_platform::sync::{
     Arc, Mutex,
@@ -29,7 +30,7 @@ pub struct LiveRecordingReport {
     pub parts: u64,
 }
 
-type ResultSlot = Arc<Mutex<Option<Result<LiveRecordingReport, LiveRecordingError>>>>;
+type ResultSlot = Mutex<Option<Result<LiveRecordingReport, LiveRecordingError>>>;
 
 /// One committed, independently playable recording part.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,7 +140,10 @@ impl LiveProducer for RecordingFeed {
         let Some(samples) = frames.checked_mul(STEREO_CHANNELS) else {
             return self.overflow();
         };
-        let Some(end) = u64::try_from(frames).ok().and_then(|n| frame.checked_add(n)) else {
+        let Some(end) = u64::try_from(frames)
+            .ok()
+            .and_then(|n| frame.checked_add(n))
+        else {
             return self.overflow();
         };
         if left.len() < frames || right.len() < frames || pcm.vacant_len() < samples {
@@ -177,6 +181,7 @@ impl LiveProducer for RecordingFeed {
 }
 
 /// Off-RT recording controls and completion observation.
+#[non_exhaustive]
 pub struct LiveRecordingHandle {
     control: Arc<Control>,
     dispatcher: Dispatcher,
@@ -267,10 +272,9 @@ impl LiveRecorder {
         F: PartSinkFactory,
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        if config.recording.encode().channels != consts::CHANNELS {
-            return Err(LiveRecordingError::ChannelCount(
-                config.recording.encode().channels,
-            ));
+        let channels = config.recording.encode().channels;
+        if !is_stereo_channels(channels) {
+            return Err(LiveRecordingError::ChannelCount(channels));
         }
         let buffer_frames = config.buffer_frames.get();
         let (buffer_samples, tick_samples) =
@@ -281,10 +285,7 @@ impl LiveRecorder {
         let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
         let sample_rate = NonZeroU32::new(config.recording.encode().sample_rate)
             .ok_or(LiveRecordingError::InvalidSampleRate)?;
-        let spec = AudioSpec::new(
-            ChannelLayout::unspecified(config.recording.encode().channels),
-            sample_rate,
-        );
+        let spec = AudioSpec::new(ChannelLayout::unspecified(channels), sample_rate);
         let worker = config.worker.clone();
         let dispatcher = worker.dispatcher(
             DispatcherConfig::builder()

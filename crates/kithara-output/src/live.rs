@@ -16,6 +16,7 @@ pub trait LiveOutput: Send + 'static {
 
 /// One master-output endpoint that fans each block out to independent outputs.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct OutputGroup {
     outputs: Vec<Box<dyn LiveOutput>>,
 }

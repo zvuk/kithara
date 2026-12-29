@@ -1,5 +1,6 @@
 mod broadcast;
+mod feed;
 mod task;
 
-pub use broadcast::{Broadcast, BroadcastHandle, BroadcastOutput, BroadcastStatus};
-pub(super) use broadcast::{Control, FormatChange};
+pub use broadcast::{Broadcast, BroadcastHandle, BroadcastStatus};
+pub use feed::BroadcastOutput;
