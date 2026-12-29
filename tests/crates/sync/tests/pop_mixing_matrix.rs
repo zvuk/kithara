@@ -591,6 +591,20 @@ fn verify_master(host: &Value, root: &Path) {
 }
 
 fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
+    for receipt in receipts
+        .iter()
+        .filter(|receipt| !receipt.windows.is_empty())
+    {
+        let tracks = report["tracks"].as_array().expect("measured tracks");
+        let sources = [&receipt.from, &receipt.to].map(|id| {
+            let track = tracks
+                .iter()
+                .find(|row| row["id"] == id.as_str())
+                .expect("measured pair member");
+            &track["metrics"]["source"]
+        });
+        windows::check_sources(&receipt.windows, sources);
+    }
     for pair in report["pairs"].as_array_mut().expect("pair rows") {
         let Some(index) = receipts
             .iter()
@@ -655,7 +669,11 @@ fn independent_evidence_binds_to_the_recorded_master() {
     let hash = digest(&audio);
     let path = dir.path().join(format!("{hash}.f32le"));
     fs::write(&path, audio).expect("PCM");
-    let mut baseline = json!({"pairs":[{
+    let source = json!({"sample_rate":48000, "media_origin_s":0.0, "extent_frames":1440000});
+    let mut baseline = json!({"tracks":[
+        {"id":"a", "metrics":{"source":source}},
+        {"id":"b", "metrics":{"source":source}}
+    ], "pairs":[{
         "from":"a", "to":"b", "mode":"next",
         "audio_sha256":[digest(b"a"),digest(b"b")],
         "grid_sha256":[digest(b"grid-a"),digest(b"grid-b")],
@@ -721,6 +739,9 @@ fn independent_evidence_binds_to_the_recorded_master() {
     changed["pairs"][0]["host"]["start_frames"][1] = json!(95_999);
     rejects(changed, vec![receipt()]);
     rejects(baseline.clone(), vec![receipt(), receipt()]);
+    let mut impossible = receipt();
+    impossible.windows[0].oracle["sides"][0]["annotations"][15]["source"] = json!(2_880_000);
+    rejects(baseline.clone(), vec![impossible]);
     let mut shifted = receipt();
     shifted.windows[0].oracle["frames"]["start"] = json!(0);
     rejects(baseline.clone(), vec![shifted]);

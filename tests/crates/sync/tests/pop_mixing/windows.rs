@@ -1,5 +1,6 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, num::NonZeroU32, ops::Range};
 
+use kithara::{platform::time::Duration, signal::AudioSpec};
 use kithara_integration_tests::cochlea::phase::{Deck, Percussion, measure_phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -270,6 +271,35 @@ pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) 
     }
 }
 
+pub(super) fn check_sources(windows: &[Window], sources: [&Value; 2]) {
+    if windows.is_empty() {
+        return;
+    }
+    for (deck, source) in sources.into_iter().enumerate() {
+        let rate = u32::try_from(source["sample_rate"].as_u64().expect("source sample rate"))
+            .expect("source rate fits u32");
+        let spec = AudioSpec::mono(NonZeroU32::new(rate).expect("nonzero source rate"));
+        let origin =
+            Duration::try_from_secs_f64(source["media_origin_s"].as_f64().expect("media origin"))
+                .expect("finite nonnegative media origin");
+        let extent = source["extent_frames"].as_u64().expect("source extent");
+        let end = spec.duration_for(extent).expect("source endpoint");
+        assert!(origin < end, "source has a media interval");
+        for window in windows {
+            let clock = AudioSpec::mono(NonZeroU32::new(window.sample_rate).expect("oracle rate"));
+            for note in window.oracle["sides"][deck]["annotations"]
+                .as_array()
+                .expect("annotations")
+            {
+                let frame = note["source"].as_u64().expect("annotated source frame");
+                let elapsed = clock.duration_for(frame).expect("media source position");
+                let position = origin.checked_add(elapsed).expect("raw source position");
+                assert!(position < end, "attack outside measured source extent");
+            }
+        }
+    }
+}
+
 fn shared_evidence(windows: &[Window]) -> Result<(), &'static str> {
     let Some(first) = windows.first() else {
         return Ok(());
@@ -424,7 +454,7 @@ mod tests {
     };
     use serde_json::{Value, from_value, json};
 
-    use super::{Window, check_coverage, frame_p95, score};
+    use super::{Window, check_coverage, check_sources, frame_p95, score};
 
     fn side(hosts: &[i64], offsets: Vec<i64>) -> Side {
         let annotations = hosts
@@ -740,6 +770,22 @@ mod tests {
             inputs[1].oracle["sides"][0]["annotations"][0][field] = json!(120_001);
             assert_eq!(score(&inputs)["status"], "indeterminate", "{field}");
         }
+    }
+
+    #[kithara::test]
+    fn source_coordinates_use_recorded_extent_rate_and_media_origin() {
+        let source = json!({"sample_rate":48000, "media_origin_s":0.0, "extent_frames":1440000});
+        let mut valid = window(4, 96, 96);
+        check_sources(&[window(4, 96, 96)], [&source, &source]);
+        valid.oracle["sides"][0]["annotations"][15]["source"] = json!(2_880_000);
+        assert!(catch_unwind(|| check_sources(&[valid], [&source, &source])).is_err());
+        let native = json!({"sample_rate":44100, "media_origin_s":0.1, "extent_frames":1327410});
+        let mut before_end = window(4, 96, 96);
+        before_end.oracle["sides"][0]["annotations"][15]["source"] = json!(1_439_999);
+        check_sources(&[before_end], [&native, &source]);
+        let mut at_end = window(4, 96, 96);
+        at_end.oracle["sides"][0]["annotations"][15]["source"] = json!(1_440_000);
+        assert!(catch_unwind(|| check_sources(&[at_end], [&native, &source])).is_err());
     }
 
     #[kithara::test]

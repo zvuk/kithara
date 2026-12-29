@@ -69,6 +69,10 @@ Keep its verdict, signed frame offsets, and annotation Host frames.
 Each candidate needs one consumed owner within the oracle search radius.
 Shared annotations and offsets must agree across overlapping windows.
 
+Annotation `source` uses media frames at the receipt `sample_rate`.
+The scorer adds the decoder media origin and checks the recorded raw extent.
+Both source rate and media origin come from the measured track record.
+
 The scorer joins offsets by common Host frame. Four bars span 16 Host beats.
 The window needs at least four attacks per side and four common Host beats.
 A backbeat window can contain eight attacks. Oracle failures remain failed,
