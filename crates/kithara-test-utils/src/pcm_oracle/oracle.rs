@@ -150,8 +150,8 @@ impl ContinuityOracle {
             let second = pcm[..frame]
                 .last_chunk::<2>()
                 .map_or(0.0, |[a, b]| (delta - (b - a)).abs());
-            let (past, future) = before.predictions(&after, pcm);
-            let forward = delta - past.slope(preceding(&pcm[..frame]));
+            let (past, future) = before.predict(&after, pcm, frame);
+            let forward = delta - past.slope(differences(pcm, frame, false));
             let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
             let short_edge = forward.abs() > consts::DC_THRESHOLD.max(noise);
             if let Some(jump) = self.dc_jump(pcm, channel, frame, delta, short_edge) {
@@ -175,7 +175,7 @@ impl ContinuityOracle {
             } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
                 forward.abs()
             } else {
-                pulse_height(&pcm[frame..], forward, &future)
+                pulse_height(pcm, frame, forward, &future)
             };
             let steep = first > bound.max(slope) || pulse > bound.max(noise);
             if steep || second > bound.max(curvature) {
@@ -228,9 +228,10 @@ impl ContinuityOracle {
         let mut future = Envelope::default();
         past.slide(pcm, frame - self.dc_window..frame);
         future.slide(pcm, frame..frame + self.dc_window);
-        let (past, future) = past.predictions(&future, pcm);
-        let left = preceding(before);
-        let right = following(after);
+        let (past, future) = past.predict(&future, pcm, frame);
+        let span = &pcm[frame - self.dc_window..frame + self.dc_window];
+        let left = differences(span, self.dc_window, false);
+        let right = differences(span, self.dc_window, true);
         let edge = common_shift(delta - past.slope(&left), delta - future.slope(&right));
         if edge.abs() <= consts::DC_THRESHOLD {
             return None;
@@ -309,19 +310,26 @@ fn same_phase(before: &[f64], after: &[f64]) -> bool {
         <= consts::MAX_CLICK_FRAMES
 }
 
-fn preceding(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
-    move |lag| samples[samples.len() - lag] - samples[samples.len() - lag - 1]
+/// Use the opposite cycle at a capture edge. Two exact cycles meet at their wrap.
+fn differences(pcm: &[f64], frame: usize, future: bool) -> impl Fn(usize) -> f64 + '_ {
+    let (left, right) = pcm.split_at(frame);
+    move |lag| {
+        if future && lag < right.len() {
+            right[lag] - right[lag - 1]
+        } else if lag < left.len() {
+            left[left.len() - lag] - left[left.len() - lag - 1]
+        } else {
+            let cycle = if future { right } else { left };
+            cycle[0] - cycle[lag - 1]
+        }
+    }
 }
 
-fn following(samples: &[f64]) -> impl Fn(usize) -> f64 + '_ {
-    move |lag| samples[lag] - samples[lag - 1]
-}
-
-fn pulse_height(pcm: &[f64], forward: f64, future: &Prediction) -> f64 {
-    (1..=consts::MAX_CLICK_FRAMES.min(pcm.len() - 1))
-        .map(|width| {
-            let expected = future.slope(following(&pcm[width..]));
-            common_shift(forward, pcm[width - 1] - pcm[width] + expected).abs()
+fn pulse_height(pcm: &[f64], frame: usize, forward: f64, future: &Prediction) -> f64 {
+    (frame + 1..=(frame + consts::MAX_CLICK_FRAMES).min(pcm.len() - 1))
+        .map(|end| {
+            let expected = future.slope(differences(pcm, end, true));
+            common_shift(forward, pcm[end - 1] - pcm[end] + expected).abs()
         })
         .fold(0.0, f64::max)
 }

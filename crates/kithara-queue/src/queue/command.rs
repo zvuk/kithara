@@ -232,7 +232,8 @@ where
         | QueueCommand::Insert { id, .. }
         | QueueCommand::ReplaceAt { id, .. } = command
             && (self.tracks.records().iter().any(|entry| entry.id == *id)
-                || self.has_queued_material(*id))
+                || self.has_queued_material(*id)
+                || matches!(command, QueueCommand::ReplaceAt { .. }) && self.current == Some(*id))
         {
             return Err(QueueError::DuplicateTrackId(*id));
         }

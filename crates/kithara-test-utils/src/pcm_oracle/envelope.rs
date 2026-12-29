@@ -67,7 +67,7 @@ impl Envelope {
         )
     }
 
-    pub(super) fn predictions(&self, after: &Self, pcm: &[f64]) -> (Prediction, Prediction) {
+    pub(super) fn predict(&self, after: &Self, pcm: &[f64], at: usize) -> (Prediction, Prediction) {
         let left = self.frames.len();
         let right = after.frames.len();
         let past = self.trend.prediction(left);
@@ -75,19 +75,15 @@ impl Envelope {
         if matches!(past.model, Model::Pair { .. }) || matches!(future.model, Model::Pair { .. }) {
             let span = &pcm[self.frames.start..after.frames.end];
             let gap = left.saturating_sub(1)..span.len() - right;
-            let max = left.min(right).saturating_sub(1).max(left.max(right) / 2);
-            if let Some((lag, noise)) = repeated_period(span, gap, max, self.slope + after.slope) {
-                let cycle = |length, fallback| {
-                    if length > lag {
-                        Prediction {
-                            model: Model::Cycle(lag),
-                            noise,
-                        }
-                    } else {
-                        fallback
-                    }
+            if let Some((lag, noise)) = repeated_period(span, gap, self.slope + after.slope) {
+                let cycle = Prediction {
+                    model: Model::Cycle(lag),
+                    noise,
                 };
-                return (cycle(left, past), cycle(right, future));
+                return (
+                    if at >= lag { cycle } else { past },
+                    if pcm.len() - at >= lag { cycle } else { future },
+                );
             }
         }
         (past, future)
@@ -164,9 +160,9 @@ impl Trend {
 }
 
 /// Compare derivatives across both flanks. Omit differences that touch the possible defect.
-fn repeated_period(pcm: &[f64], gap: Range<usize>, max: usize, power: f64) -> Option<(usize, f64)> {
+fn repeated_period(pcm: &[f64], gap: Range<usize>, power: f64) -> Option<(usize, f64)> {
     let limit = f64::from(f32::EPSILON) * power;
-    (consts::MIN_PERIOD..=max).find_map(|lag| {
+    (consts::MIN_PERIOD..=pcm.len() / 2).find_map(|lag| {
         let mut error = 0.0;
         let mut count = 0;
         for i in 0..pcm.len() - lag - 1 {
@@ -185,6 +181,7 @@ fn repeated_period(pcm: &[f64], gap: Range<usize>, max: usize, power: f64) -> Op
 }
 
 /// Each tone contributes a factor `z^2 - 2 cos(w) z + 1` to the recurrence.
+#[derive(Clone, Copy)]
 enum Model {
     Constant,
     Cycle(usize),
@@ -192,6 +189,7 @@ enum Model {
     Pair { outer: f64, center: f64 },
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Prediction {
     model: Model,
     pub(super) noise: f64,

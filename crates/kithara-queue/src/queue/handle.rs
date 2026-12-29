@@ -212,6 +212,7 @@ where
     /// Replaces the indexed occurrence in one owner pass.
     /// Behind an earlier replacement that did not enter, it waits in order.
     /// The occurrence then changes when the waiting replacement starts.
+    /// The current receiver reserves its ID until the handover completes.
     /// # Errors
     /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
     pub fn replace_at_with_id<T: Into<TrackSource<S>>>(

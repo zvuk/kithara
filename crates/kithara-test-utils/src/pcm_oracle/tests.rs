@@ -218,17 +218,10 @@ fn quarter_rate_impulse_needs_no_return_edge(#[case] frames: usize) {
 
 #[kithara::test]
 fn dc_step_starts_at_the_first_shifted_sample() {
-    let mut pcm: Vec<f32> = (0..2 * SEAM)
+    let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (0.5 * tone(frame, 500.0, RATE)).as_())
         .collect();
-    ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("steady tone");
-    for sample in &mut pcm[SEAM..] {
-        *sample += 0.25;
-    }
-    let report = ContinuityOracle::check(STRICT, &pcm, 1, RATE);
-    let step = matching(&report, ContinuityArtifactKind::DcJump, SEAM, 0);
-    assert!((step.magnitude - 0.25).abs() < 1e-6);
-    assert!(report.artifacts.iter().all(|hit| hit.frame == SEAM));
+    check_carrier(&pcm, SEAM, 1e-6);
 }
 
 #[kithara::test]
@@ -293,16 +286,14 @@ fn dropout_needs_the_first_whole_frame_at_the_limit(
 ) {
     let short = audio_with_gap(rate, length - 1);
     let report = ContinuityOracle::check(profile, &short, 1, rate);
+    let gap = ContinuityArtifactKind::DigitalDropout;
     assert!(
-        report
-            .artifacts
-            .iter()
-            .all(|hit| hit.kind != ContinuityArtifactKind::DigitalDropout),
+        report.artifacts.iter().all(|hit| hit.kind != gap),
         "{report:?}"
     );
     let pcm = audio_with_gap(rate, length);
     let report = ContinuityOracle::check(profile, &pcm, 1, rate);
-    let gap = matching(&report, ContinuityArtifactKind::DigitalDropout, SEAM, 0);
+    let gap = matching(&report, gap, SEAM, 0);
     assert!((gap.duration_ms - number(length) * 1_000.0 / f64::from(rate)).abs() < 1e-9);
     assert!(gap.rms_before > 0.17 && gap.rms_after > 0.17);
 }
@@ -509,10 +500,12 @@ fn nonaligned_cycle_keeps_edges(#[case] error: f32) {
 }
 
 #[kithara::test]
-fn a_long_cycle_can_span_the_seam() {
-    let mut cycle = [&[-0.5; 6][..], &[0.5; 6]].concat().repeat(19);
+#[case::period_248(19, 139)]
+#[case::period_476(38, 119)]
+fn a_long_cycle_can_span_the_seam(#[case] pairs: usize, #[case] phase: usize) {
+    let mut cycle = [&[-0.5; 6][..], &[0.5; 6]].concat().repeat(pairs);
     cycle.extend([-0.5; 10]);
     cycle.extend([0.5; 10]);
-    let pcm: Vec<_> = cycle.into_iter().cycle().skip(139).take(960).collect();
+    let pcm: Vec<_> = cycle.into_iter().cycle().skip(phase).take(960).collect();
     check_carrier(&pcm, 480, 1e-6);
 }

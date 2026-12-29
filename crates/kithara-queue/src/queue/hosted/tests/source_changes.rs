@@ -702,10 +702,15 @@ async fn a_queued_entry_replacement_follows_a_failed_one(#[by_ref] worker_owner:
     let mut rig = Material::playing(&worker_owner.0, 4).await;
     let (second, third) = (TrackId::allocate(), TrackId::allocate());
     rig.replace_at(second, "b.wav").unwrap();
+    assert!(matches!(
+        rig.queue.validate_command(&rig.entry_at(rig.first, "entry.wav")),
+        Err(QueueError::DuplicateTrackId(id)) if id == rig.first
+    ));
     assert_eq!(rig.replace_at(third, "c.wav"), None);
     rig.seek(10);
     rig.refuse();
     rig.enter_all(&[(third, "c.wav", 10)]);
+    assert_eq!(rig.position(), Position::from_millis(10));
     rig.close().await;
 }
 
