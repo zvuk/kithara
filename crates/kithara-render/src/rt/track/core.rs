@@ -166,6 +166,18 @@ impl PlayerTrack {
         }
     }
 
+    pub(in crate::rt) fn material_cut(&mut self) {
+        self.fade.declick_out(
+            CrossfadeSettings {
+                duration: Seconds(crate::consts::MATERIAL_CUT_SECONDS),
+                curve: CrossfadeCurve::Linear,
+                depth: 0.0,
+                position: 0.5,
+            },
+            self.sample_rate,
+        );
+    }
+
     pub(crate) fn frames_until_boundary(&self, at: SessionFrame) -> Option<usize> {
         let packet = (self.state == SlotState::Playing)
             .then(|| self.resource.frames_until_boundary())

@@ -144,6 +144,13 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
     }
     mixer.deck.recycle.fill(usize::MAX);
     mixer.deck.arrivals(&mut level);
+    mixer.deck.fire_material_cuts(
+        &mut level,
+        start,
+        start,
+        crate::rt::RenderClock::Prepared,
+        read_pcm,
+    );
     loop {
         let Some(due) = level.next_due(start, 1) else {
             break;
@@ -175,6 +182,7 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
         .frames_until_due(start)
         .and_then(|frames| usize::try_from(frames).ok())
         .unwrap_or(frames);
+    let material = mixer.deck.material_cut_boundary(start).unwrap_or(frames);
     mixer
         .deck
         .tracks
@@ -184,7 +192,7 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
                 .then(|| track.frames_until_boundary(start))
                 .flatten()
         })
-        .fold(frames.min(commands), usize::min)
+        .fold(frames.min(commands).min(material), usize::min)
         .max(1)
 }
 

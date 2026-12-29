@@ -48,20 +48,23 @@ impl Deck {
         read_pcm: ReadPcm,
     ) {
         loop {
-            let next =
-                self.armed
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, armed)| {
-                        let armed = (*armed)?;
-                        let from = Slot::new(u16::try_from(index).ok()?);
-                        (!matches!(armed.action, EndAction::ContinueSource { .. })
-                            && self.tracks.at(from).is_some_and(|track| {
-                                track.state() == crate::bridge::SlotState::Ended
-                            }))
-                        .then_some((index, armed))
-                    })
-                    .min_by_key(|(_, armed)| armed.seq);
+            let next = self
+                .armed
+                .iter()
+                .enumerate()
+                .filter_map(|(index, armed)| {
+                    let armed = (*armed)?;
+                    let from = Slot::new(u16::try_from(index).ok()?);
+                    (!matches!(
+                        armed.action,
+                        EndAction::ContinueSource { .. } | EndAction::MaterialCut { .. }
+                    ) && self
+                        .tracks
+                        .at(from)
+                        .is_some_and(|track| track.state() == crate::bridge::SlotState::Ended))
+                    .then_some((index, armed))
+                })
+                .min_by_key(|(_, armed)| armed.seq);
             let Some((index, armed)) = next else { break };
             self.armed[index] = None;
             let Some(mut due) = level.resume(armed.seq, start, at) else {
@@ -165,6 +168,38 @@ impl Deck {
                 return;
             }
         };
+        if let Some(DeckPart::MaterialCut { from }) = due.commands().first() {
+            let from = *from;
+            if self.armed[from.index()].is_some() {
+                due.refuse(DeckRefusal::Occupied { slot: from });
+                return;
+            }
+            due.commands_mut().remove(0);
+            let frames = kithara_signal::FrameCount::for_seconds(
+                crate::consts::MATERIAL_CUT_SECONDS,
+                self.sample_rate,
+            );
+            let playing = self
+                .tracks
+                .at(from)
+                .is_some_and(|track| track.state() == crate::bridge::SlotState::Playing);
+            self.tails[from.index()].limit(frames.get());
+            if playing || self.tails[from.index()].is_sounding() {
+                if playing && let Some(track) = self.tracks.at_mut(from) {
+                    track.material_cut();
+                }
+                let deadline = due.at() + frames;
+                self.armed[from.index()] = Some(Armed {
+                    seq: due.defer(),
+                    action: EndAction::MaterialCut {
+                        deadline,
+                        epoch: self.epoch,
+                    },
+                });
+                return;
+            }
+            self.tails[from.index()].clear();
+        }
         let context_valid = clock.is_valid();
         let cut = match self.prepare_continuation(&mut due, context_valid, prefix) {
             Ok(super::continuation::Preparation::Ready(cut)) => cut,
@@ -256,6 +291,11 @@ impl Deck {
                     };
                     *entry = Some(*segment);
                 }
+                DeckPart::MaterialCut { from } => {
+                    if self.held.get(from.index()).is_none() {
+                        return Err(DeckRefusal::Empty { slot: *from });
+                    }
+                }
                 DeckPart::Start { slot, .. }
                 | DeckPart::Stop { slot, .. }
                 | DeckPart::Fade { slot, .. } => {
@@ -300,12 +340,25 @@ impl Deck {
             return Err(DeckRefusal::Deferral);
         }
         self.validate(commands)?;
+        if commands
+            .iter()
+            .skip(1)
+            .any(|part| matches!(part, DeckPart::MaterialCut { .. }))
+            || (matches!(commands.first(), Some(DeckPart::MaterialCut { .. }))
+                && commands
+                    .iter()
+                    .any(|part| matches!(part, DeckPart::ContinueSource { .. })))
+        {
+            return Err(DeckRefusal::Deferral);
+        }
         Self::validate_program_at(commands, at)?;
         if !clock.is_valid()
             && commands.iter().any(|part| {
                 matches!(
                     part,
-                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
+                    DeckPart::GainProgram { .. }
+                        | DeckPart::Program { .. }
+                        | DeckPart::MaterialCut { .. }
                 )
             })
         {

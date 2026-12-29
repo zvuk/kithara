@@ -21,6 +21,8 @@ pub(crate) const DEFAULT_DECLICK: SmootherConfig = SmootherConfig {
     settle_ratio: DEFAULT_SETTLE_RATIO,
 };
 
+pub(crate) const MATERIAL_CUT_SECONDS: f32 = 0.004;
+
 /// Frames of a replaced consumer a slot plays out of its tail.
 pub(crate) const DEFAULT_EVICT_FADE: FrameCount = FrameCount::new(512);
 

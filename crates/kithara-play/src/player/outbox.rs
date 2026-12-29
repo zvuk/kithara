@@ -302,6 +302,15 @@ impl<'a> Outbox<'a> {
         Ok(())
     }
 
+    /// Fades the outgoing material before the current timed batch enters.
+    /// # Errors
+    /// Requires a timed group and an outgoing slot.
+    pub fn material_cut(&mut self, from: Slot) -> Result<(), PlayError> {
+        let at = self.group.as_ref().ok_or(PlayError::Untimed)?.at;
+        self.deck(at, vec![DeckPart::MaterialCut { from }])?;
+        Ok(())
+    }
+
     pub(crate) fn deck(
         &mut self,
         at: When<SessionFrame>,
@@ -586,7 +595,8 @@ impl<'a> Outbox<'a> {
 
 pub(crate) fn slots(part: &DeckPart) -> impl Iterator<Item = Slot> {
     let (first, second) = match *part {
-        DeckPart::Attach { slot, .. }
+        DeckPart::MaterialCut { from: slot }
+        | DeckPart::Attach { slot, .. }
         | DeckPart::Detach { slot }
         | DeckPart::Start { slot, .. }
         | DeckPart::Stop { slot, .. }

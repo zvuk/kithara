@@ -154,6 +154,10 @@ pub enum TrackClock {
 
 /// Parts are applied in order after validation against the whole batch.
 pub enum DeckPart {
+    /// Fades the outgoing slot to silence in 4 ms, then applies the rest of the batch.
+    MaterialCut {
+        from: Slot,
+    },
     Attach {
         slot: Slot,
         item_id: TrackId,
@@ -363,6 +367,10 @@ impl fmt::Debug for DeckPart {
                 .field("slot", slot)
                 .field("envelope", envelope)
                 .field("dir", dir)
+                .finish(),
+            Self::MaterialCut { from } => formatter
+                .debug_struct("MaterialCut")
+                .field("from", from)
                 .finish(),
             Self::Chain { from, to } => formatter
                 .debug_struct("Chain")

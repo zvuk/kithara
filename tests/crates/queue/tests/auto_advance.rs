@@ -26,6 +26,7 @@ use kithara_test_fixtures::{
     assets,
     signal::{deinterleave_left, max_silence_run},
 };
+use kithara_test_utils::pcm_oracle::{ContinuityOracle, OracleProfile};
 use num_traits::AsPrimitive;
 
 use crate::bufpool_ext::TestPools;
@@ -102,6 +103,31 @@ fn first_onset_frame(pcm: &[f32], threshold: f32) -> Option<usize> {
     let channels = usize::from(CHANNELS);
     pcm.chunks_exact(channels)
         .position(|frame| frame.iter().any(|s| s.abs() > threshold))
+}
+
+fn peak_abs(pcm: &[f32], frame_offset: usize, frames: usize) -> Option<f32> {
+    let channels = usize::from(CHANNELS);
+    let start = frame_offset.checked_mul(channels)?;
+    let end = start.checked_add(frames.checked_mul(channels)?)?;
+    if end > pcm.len() {
+        return None;
+    }
+    Some(
+        pcm[start..end]
+            .iter()
+            .copied()
+            .map(f32::abs)
+            .fold(0.0, f32::max),
+    )
+}
+
+fn start_marker_after(pcm: &[f32], onset: usize) -> bool {
+    const MARKER_START: usize = 17_640;
+    let loud = peak_abs(pcm, onset + 1_000, BLOCK_FRAMES).unwrap_or(0.0);
+    let quiet = (0..16)
+        .filter_map(|step| peak_abs(pcm, onset + MARKER_START - 512 + step * 128, BLOCK_FRAMES))
+        .fold(f32::MAX, f32::min);
+    loud > 0.1 && quiet < loud * 0.3
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
@@ -253,9 +279,10 @@ async fn crossfade_started_requires_a_live_predecessor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn repeat_one_natural_advance_keeps_current_track() {
+    const TRACK_SECONDS: f64 = 6.0;
     let harness = offline_harness(0.0, true).await;
     let queue = controlled_queue(&harness, 0.0).await;
-    let one = assets::constant_wav_three_1s();
+    let one = assets::marked_sine_wav_a440_6s();
     let id = append_loaded(&harness, &queue, &one).await;
     select_track(&harness, &queue, id).await;
     let mut receiver: EventReceiver<QueueEvent> = queue.subscribe();
@@ -269,8 +296,20 @@ async fn repeat_one_natural_advance_keeps_current_track() {
     ));
     let mut loads: EventReceiver<TestEvent> = queue.subscribe();
     let mut repeats = 0;
+    let mut pcm = Vec::new();
+    let mut wrap_samples = None;
+    let mut max_position = 0.0_f64;
+    let mut awaiting_reset = false;
+    let mut saw_reset = false;
     for _ in 0..MAX_BLOCKS {
-        let _ = render_loop(&queue, &harness, 1).await;
+        if let Some(position) = queue.position_seconds() {
+            max_position = max_position.max(position);
+            if awaiting_reset && position < 1.0 {
+                awaiting_reset = false;
+                saw_reset = true;
+            }
+        }
+        pcm.extend(render_loop(&queue, &harness, 1).await);
         while let Ok(envelope) = receiver.try_recv() {
             match envelope.event {
                 QueueEvent::TrackStatusChanged {
@@ -284,12 +323,33 @@ async fn repeat_one_natural_advance_keeps_current_track() {
                 QueueEvent::CurrentTrackAdvance {
                     id: Some(repeated),
                     reason: AdvanceReason::NaturalEof,
-                } if repeated == id => repeats += 1,
+                } if repeated == id => {
+                    repeats += 1;
+                    assert_eq!(queue.current().map(|entry| entry.id), Some(id));
+                    assert!(
+                        max_position > TRACK_SECONDS * 0.8,
+                        "NaturalEof follows a render that reached the track end: {max_position:.3}"
+                    );
+                    wrap_samples.get_or_insert(pcm.len());
+                    awaiting_reset = true;
+                    max_position = 0.0;
+                    if queue
+                        .position_seconds()
+                        .is_some_and(|position| position < 1.0)
+                    {
+                        awaiting_reset = false;
+                        saw_reset = true;
+                    }
+                }
                 _ => {}
             }
         }
     }
     assert!(repeats > 0, "natural EOF must restart the selected track");
+    assert!(
+        saw_reset,
+        "NaturalEof resets the source position after the wrap render"
+    );
     assert_eq!(queue.current().map(|entry| entry.id), Some(id));
     assert!(
         queue.is_playing(),
@@ -299,6 +359,21 @@ async fn repeat_one_natural_advance_keeps_current_track() {
         harness.metrics(),
         receiver.try_recv().map(|envelope| envelope.event),
     );
+    let onset = first_onset_frame(&pcm, 0.005).expect("the repeated track is audible");
+    assert!(
+        start_marker_after(&pcm, onset),
+        "the first play carries the marked track start"
+    );
+    let wrap_at = wrap_samples.expect("NaturalEof records the wrap capture");
+    let wrap_onset = first_onset_frame(&pcm[wrap_at..], 0.005)
+        .map(|offset| wrap_at / usize::from(CHANNELS) + offset)
+        .expect("the wrap restart is audible");
+    assert!(
+        start_marker_after(&pcm, wrap_onset),
+        "the wrap restarts the marked track start rather than stale PCM"
+    );
+    ContinuityOracle::check(OracleProfile::StrictUnit, &pcm, CHANNELS, SAMPLE_RATE)
+        .assert_clean("loop_wrap");
     drop(queue);
     harness.close().await;
 }

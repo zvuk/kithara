@@ -66,6 +66,7 @@ impl Deck {
         self.interrupt_underrun(&part, at);
         let carried = cut.is_some_and(|cut| cut.carries(&part));
         match part {
+            DeckPart::MaterialCut { .. } => None,
             DeckPart::Attach {
                 slot,
                 item_id,

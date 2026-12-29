@@ -318,6 +318,13 @@ impl<E: SessionInbox> DeckMixer<E> {
             let at = SessionFrame::new(
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
+            self.deck.fire_material_cuts(
+                level,
+                start,
+                at,
+                RenderClock::Live(context),
+                PlayerResource::read,
+            );
             self.deck.apply_fx_changes_at(level, fx_slots, cursor);
             loop {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
@@ -362,7 +369,12 @@ impl<E: SessionInbox> DeckMixer<E> {
                     (frames - cursor)
                         .min(command_frames)
                         .min(tempo_frames)
-                        .min(fx_slot_frames),
+                        .min(fx_slot_frames)
+                        .min(
+                            self.deck
+                                .material_cut_boundary(at)
+                                .unwrap_or(frames - cursor),
+                        ),
                     usize::min,
                 )
                 .max(1);

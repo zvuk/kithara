@@ -95,6 +95,9 @@ fn part_envelope(part: &DeckPart) -> Option<CrossfadeEnvelope> {
 
 #[derive(Clone, Copy)]
 pub(in crate::rt) enum EndAction {
+    MaterialCut {
+        deadline: SessionFrame,
+    },
     Chain {
         to: Slot,
     },
@@ -122,7 +125,8 @@ pub(in crate::rt) fn shifted_slot(part: &DeckPart) -> Option<Slot> {
         | DeckPart::Stop { slot, .. }
         | DeckPart::Adopt { slot, .. }
         | DeckPart::Replace { slot, .. } => Some(*slot),
-        DeckPart::Fade { .. }
+        DeckPart::MaterialCut { .. }
+        | DeckPart::Fade { .. }
         | DeckPart::Program { .. }
         | DeckPart::GainProgram { .. }
         | DeckPart::Chain { .. }
