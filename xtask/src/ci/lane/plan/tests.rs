@@ -189,6 +189,7 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
     let catalog = review_catalog("probe");
     let ci = CiProjectConfig::default();
     let mut request = plan_request(&[]);
+    request.identity.repository = "fork/kithara".into();
     request.identity.expected_trees = BTreeMap::from([(Purpose::Merge, "c".repeat(40))]);
     request.identity.policy_revision = request.identity.base.clone();
     let mut policy = policy(&catalog, &request);

@@ -8,6 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{
+    common::git::workspace_command,
     io::remove_file_if_exists,
     lock::{FileLock, Wait},
 };
@@ -419,7 +420,7 @@ impl Bridge {
         Ok(Self {
             github: Github::new(&config)?,
             gitlab: Gitlab::new(&config)?,
-            repo: GitRepo::new(&config.state_dir, &config)?,
+            repo: GitRepo::new(&config, workspace_command)?,
             config,
         })
     }
@@ -2238,11 +2239,11 @@ mod tests {
     }
 
     fn placement_for(pull: &PullRequest) -> Placement {
-        Placement {
-            pull_number: pull.number,
-            branch: pull.head_branch.clone(),
-            ..fixture()
-        }
+        let mut placement = fixture();
+        placement.pull_number = pull.number;
+        placement.branch.clone_from(&pull.head_branch);
+        assert!(placement.matches(pull));
+        placement
     }
 
     fn active_placement(ledger: &Ledger, placement: &Placement) -> u64 {
@@ -2266,16 +2267,11 @@ mod tests {
         let id = &placement.plan.request.identity;
         let attempt = active_placement(&ledger, &placement);
         let reference = placement.reference(attempt);
-        assert!(
-            ledger
-                .request_cancellation("quarantine/gh/plan-unknown")
-                .is_err()
-        );
-        assert!(
-            ledger
-                .record_cancellation(&reference, Some(&StopReport::Terminal(vec![99])), None)
-                .is_err()
-        );
+        let unknown = "quarantine/gh/plan-unknown";
+        assert!(ledger.request_cancellation(unknown).is_err());
+        let unbound = StopReport::Terminal(vec![99]);
+        let result = ledger.record_cancellation(&reference, Some(&unbound), None);
+        assert!(result.is_err());
         assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
         ledger.attach(&id.head, &id.base, attempt, 99).unwrap();
         ledger
@@ -2294,10 +2290,8 @@ mod tests {
             .record_pipeline(&reference, 99, Some(12), true)
             .unwrap();
         let reopened = Ledger::new(directory.path()).unwrap();
-        assert_eq!(
-            reopened.entry_for_ref(&reference).unwrap().pipeline_id,
-            Some(99)
-        );
+        let receipt = || reopened.entry_for_ref(&reference).unwrap();
+        assert_eq!(receipt().pipeline_id, Some(99));
         for (parent, child) in [(100, Some(12)), (99, Some(13))] {
             assert!(
                 reopened
@@ -2308,7 +2302,6 @@ mod tests {
         let observed = Some(Cancellation::Observed);
         let failure = Err(anyhow::anyhow!("GitLab response lost"));
         assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed)).is_err());
-        let receipt = || reopened.entry_for_ref(&reference).unwrap();
         let progress = receipt().execution.unwrap();
         assert_eq!(progress.cancellation, Some(Cancellation::Requested));
         assert_eq!(progress.github_cancellation, observed);
@@ -4700,9 +4693,7 @@ mod tests {
                 error
             );
             assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
-            if error {
-                assert_eq!(fs::read(&path).unwrap(), snapshot);
-            }
+            assert_eq!(fs::read(&path).unwrap(), snapshot);
             assert!(bridge.retired_checks.borrow().contains(&expected));
             assert!(bridge.dispatches.borrow().is_empty());
             assert!(bridge.pushes.borrow().is_empty());
