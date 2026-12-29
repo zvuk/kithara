@@ -442,16 +442,18 @@ impl Ledger {
         })
     }
 
-    pub(super) fn bind_cancellation_parent(
+    pub(super) fn record_pipeline(
         &self,
         reference: &str,
         id: u64,
         child: Option<u64>,
+        stopping: bool,
     ) -> Result<()> {
         self.with_locked_data(|data| {
             let entry = data.placement_for_ref(reference)?;
             ensure!(
                 id > 0
+                    && child.is_none_or(|id| id > 0)
                     && entry.pipeline_id.is_none_or(|bound| bound == id)
                     && entry
                         .execution
@@ -466,10 +468,10 @@ impl Ledger {
             );
             let changed = entry.pipeline_id.is_none()
                 || run.gitlab_child != child
-                || run.cancellation.is_none();
+                || (stopping && run.cancellation.is_none());
             entry.pipeline_id = Some(id);
             run.gitlab_child = child;
-            if run.cancellation.is_none() {
+            if stopping && run.cancellation.is_none() {
                 run.cancellation = Some(Cancellation::Requested);
             }
             if changed {

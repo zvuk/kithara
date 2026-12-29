@@ -280,20 +280,24 @@ pub(super) fn check_request(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ci::lane::plan::tests::ready_placement;
 
-    #[test]
-    fn gitlab_requires_the_admitted_checkout_and_unmodified_review_controls() {
-        let placement = Placement {
+    pub(in crate::ci::bridge) fn fixture() -> Placement {
+        Placement {
             plan: ready_placement(),
             pull_number: 1,
-            branch: "topic".into(),
+            branch: "feature".into(),
             source_tree: "d".repeat(40),
             merge_commit: "e".repeat(40),
             queue_seconds: NonZeroU64::new(30).unwrap(),
-        };
+        }
+    }
+
+    #[test]
+    fn gitlab_requires_the_admitted_checkout_and_unmodified_review_controls() {
+        let placement = fixture();
         let mut vars = placement.variables(2).unwrap();
         vars.extend([
             ("CI_COMMIT_SHA".into(), placement.merge_commit.clone()),

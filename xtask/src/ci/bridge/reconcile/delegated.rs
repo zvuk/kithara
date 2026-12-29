@@ -183,7 +183,15 @@ impl Bridge {
             &attempt,
             &latest,
             valid && read_error.is_none(),
+            ledger,
         )?;
+        let current = ledger
+            .get(head, base)?
+            .context("placement disappeared after observation")?;
+        ensure!(
+            current.attempt == entry.attempt,
+            "placement superseded during observation"
+        );
         if valid
             && projection.state != VerificationState::Testing
             && (current.state == VerificationState::Testing

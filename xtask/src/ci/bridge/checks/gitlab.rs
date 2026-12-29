@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 
 use super::projection::{Evidence, GitlabTarget, Snapshot, check, check_context, job_contexts};
@@ -26,11 +26,26 @@ struct PlacementGraph {
     children: Vec<Value>,
 }
 
-pub(super) fn placement(gitlab: &Gitlab, id: u64, scope: Scope) -> Result<Snapshot> {
+pub(super) fn placement<F>(
+    gitlab: &Gitlab,
+    id: u64,
+    scope: Scope,
+    mut record: F,
+) -> Result<Snapshot>
+where
+    F: FnMut(u64) -> Result<()>,
+{
     observe_current_pipeline(
         scope,
         || {
             let mut pipeline = read_pipeline(gitlab, id, scope)?;
+            if let Some(child) = &pipeline.child {
+                ensure!(
+                    child["ref"] == pipeline.parent["ref"] && child["source"] == "parent_pipeline",
+                    "wrong placement child"
+                );
+                record(child["id"].as_u64().context("missing child ID")?)?;
+            }
             let reference = pipeline.parent["ref"]
                 .as_str()
                 .context("missing placement ref")?;

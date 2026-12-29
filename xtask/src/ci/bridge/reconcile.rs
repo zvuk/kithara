@@ -83,6 +83,13 @@ enum LiveRef {
 }
 
 impl LiveRef {
+    fn placement(entry: LedgerEntry) -> Option<Self> {
+        let run = entry.execution?;
+        (run.cancellation != Some(Cancellation::Observed)
+            || (run.github_requested && run.github_cancellation != Some(Cancellation::Observed)))
+        .then(|| Self::Placement(run.placement.reference(entry.attempt)))
+    }
+
     fn names(&self, reference: &str) -> bool {
         match self {
             Self::Exact(verification) => verification.names(reference),
@@ -241,7 +248,7 @@ impl PullBridge for Bridge {
             let entry = ledger.request_cancellation(reference)?;
             let run = entry.execution.as_ref().context("missing execution")?;
             let report = self.gitlab.cancel_placement(&entry, |id, child| {
-                ledger.bind_cancellation_parent(reference, id, child)
+                ledger.record_pipeline(reference, id, child, true)
             });
             let hosted = self.github.stop_placement(run);
             record_provider_stops(&ledger, reference, report, hosted, run.github_cancellation)?;
@@ -726,9 +733,9 @@ fn judge_pull<B: PullBridge>(
         if let Err(error) = bridge.judge_placement(ledger, &input, &entry) {
             warn!(pull_number = pull.number, %error, "placement reconciliation failed");
         }
-        return Ok(Some(LiveRef::Placement(
-            run.placement.reference(entry.attempt),
-        )));
+        let reference = run.placement.reference(entry.attempt);
+        let current = ledger.entry_for_ref(&reference)?;
+        return Ok(LiveRef::placement(current));
     }
     let Some(verified_base) = input.verified_base else {
         let live_ref = input
@@ -2195,7 +2202,7 @@ mod tests {
         super::ledger::{DefaultBranchStatus, Repeat},
         *,
     };
-    use crate::consts;
+    use crate::{ci::bridge::placement::tests::fixture, consts};
 
     fn status_config() -> BridgeConfig {
         let mut config: BridgeConfig = toml::from_str(include_str!(
@@ -2226,12 +2233,9 @@ mod tests {
 
     fn placement_for(pull: &PullRequest) -> Placement {
         Placement {
-            plan: crate::ci::lane::plan::tests::ready_placement(),
             pull_number: pull.number,
             branch: pull.head_branch.clone(),
-            source_tree: "d".repeat(40),
-            merge_commit: "e".repeat(40),
-            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+            ..fixture()
         }
     }
 
@@ -2261,33 +2265,37 @@ mod tests {
                 .is_err()
         );
         assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
+        ledger
+            .attach(&identity.head, &identity.base, entry.attempt, 99)
+            .unwrap();
+        ledger
+            .record_pipeline(&reference, 99, Some(12), false)
+            .unwrap();
+        let seen = ledger.entry_for_ref(&reference).unwrap();
+        let seen = seen.execution.unwrap();
+        assert_eq!(seen.gitlab_child, Some(12));
+        assert!(seen.cancellation.is_none());
         ledger.request_cancellation(&reference).unwrap();
         ledger
-            .bind_cancellation_parent(&reference, 99, Some(12))
+            .record_pipeline(&reference, 99, Some(12), true)
             .unwrap();
         let reopened = Ledger::new(directory.path()).unwrap();
         assert_eq!(
             reopened.entry_for_ref(&reference).unwrap().pipeline_id,
             Some(99)
         );
-        assert!(
-            reopened
-                .bind_cancellation_parent(&reference, 100, Some(12))
-                .is_err()
-        );
-        assert!(
-            reopened
-                .bind_cancellation_parent(&reference, 99, Some(13))
-                .is_err()
-        );
+        for (parent, child) in [(100, Some(12)), (99, Some(13))] {
+            assert!(
+                reopened
+                    .record_pipeline(&reference, parent, child, true)
+                    .is_err()
+            );
+        }
         let observed = Some(Cancellation::Observed);
         let failure = Err(anyhow::anyhow!("GitLab response lost"));
         assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed), None).is_err());
-        let progress = reopened
-            .entry_for_ref(&reference)
-            .unwrap()
-            .execution
-            .unwrap();
+        let progress = reopened.entry_for_ref(&reference).unwrap();
+        let progress = progress.execution.unwrap();
         assert_eq!(progress.cancellation, Some(Cancellation::Requested));
         assert_eq!(progress.github_cancellation, observed);
         assert_eq!(progress.gitlab_child, Some(12));
@@ -2296,6 +2304,7 @@ mod tests {
         let terminal = reopened.entry_for_ref(&reference).unwrap();
         assert_eq!(terminal.state, VerificationState::Cancelled);
         assert_eq!(terminal.pipeline_id, Some(99));
+        assert!(LiveRef::placement(terminal).is_none());
     }
 
     #[test]

@@ -1443,14 +1443,8 @@ mod tests {
 
     #[test]
     fn hosted_cancellation_requires_the_recorded_run_identity() {
-        let placement = Placement {
-            plan: crate::ci::lane::plan::tests::ready_placement(),
-            pull_number: 1,
-            branch: "topic".into(),
-            source_tree: "d".repeat(40),
-            merge_commit: "e".repeat(40),
-            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
-        };
+        let mut placement = crate::ci::bridge::placement::tests::fixture();
+        placement.branch = "topic".into();
         let mut run = Execution::new(placement).unwrap();
         run.github_run = Some(5);
         let workflow = json!({

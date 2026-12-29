@@ -13,6 +13,7 @@ use crate::{
     ci::{
         bridge::{
             api::{Github, Gitlab},
+            ledger::Ledger,
             model::{CheckStatus, PullRequest, VerificationState, pipeline_finished},
             placement::{Execution, Placement},
         },
@@ -61,6 +62,7 @@ pub(in crate::ci::bridge) fn project_plan(
     attempt: &Attempt<'_>,
     latest: &BTreeMap<String, Value>,
     authorized: bool,
+    ledger: &Ledger,
 ) -> Result<Projection> {
     let source = github::observe(github, pull);
     let placement = &attempt.run.placement;
@@ -76,7 +78,9 @@ pub(in crate::ci::bridge) fn project_plan(
                     target_url: None,
                 });
             }
-            return gitlab::placement(gitlab, id, placement.scope());
+            return gitlab::placement(gitlab, id, placement.scope(), |child| {
+                ledger.record_pipeline(&placement.reference(attempt.number), id, Some(child), false)
+            });
         }
         gitlab::observe(gitlab, GitlabTarget::Pending, placement.scope(), None)
     })();
