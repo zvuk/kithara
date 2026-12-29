@@ -34,7 +34,7 @@ For a local build, run this command from the workspace root.
 ./android/gradlew -p android :lib:publishToMavenLocal :okhttp:publishToMavenLocal
 ```
 
-Add `mavenLocal()` to the consumer repositories for that build.
+For that build, enable the local Maven repository in the consumer project.
 Use the version in the workspace manifest. Choose one line.
 
 ```kotlin

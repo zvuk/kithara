@@ -82,7 +82,7 @@ pub(crate) enum WasmCommand {
     },
     /// Pack the npm SDK and type-check a consumer of the archive.
     Pack {
-        /// Directory for the verified tarball.
+        /// Directory for the checked tarball.
         #[arg(long)]
         output: PathBuf,
     },

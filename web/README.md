@@ -111,5 +111,5 @@ just tooling xtask wasm pack --output target/npm
 The command installs TypeScript in `web/`. The `npm pack` hook builds the
 typed SDK with the FFI Trunk config. The test installs that tarball offline,
 checks the assets, and runs `tsc --noEmit` on an isolated consumer.
-Only the verified tarball goes to the output directory. The command cannot
+Only the checked tarball goes to the output directory. The command cannot
 replace an existing tarball. Browser playback needs a separate check.
