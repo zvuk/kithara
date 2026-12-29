@@ -121,8 +121,12 @@ trait PullBridge {
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
-    fn judge_placement(&self, ledger: &Ledger, input: &JudgeInput<'_>, entry: &LedgerEntry)
-        -> Result<()>;
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        input: &JudgeInput<'_>,
+        entry: &LedgerEntry,
+    ) -> Result<()>;
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
 
@@ -227,8 +231,12 @@ impl PullBridge for Bridge {
         Ok(())
     }
 
-    fn judge_placement(&self, ledger: &Ledger, input: &JudgeInput<'_>, entry: &LedgerEntry)
-        -> Result<()> {
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        input: &JudgeInput<'_>,
+        entry: &LedgerEntry,
+    ) -> Result<()> {
         self.reconcile_placement(ledger, input, entry)
     }
 
@@ -354,7 +362,9 @@ impl Bridge {
             && entry.execution.is_some()
         {
             if entry.state == VerificationState::Testing
-                || ledger.latest_base(head)?.is_none_or(|latest| latest.base != base)
+                || ledger
+                    .latest_base(head)?
+                    .is_none_or(|latest| latest.base != base)
             {
                 bail!("only the current terminal placement can retry");
             }
@@ -524,7 +534,9 @@ fn run_with_log_rotation(
 }
 
 fn shared_head(pulls: &[PullRequest], pull: &PullRequest) -> bool {
-    pulls.iter().any(|other| other.number != pull.number && other.head_sha == pull.head_sha)
+    pulls
+        .iter()
+        .any(|other| other.number != pull.number && other.head_sha == pull.head_sha)
 }
 
 fn is_trusted_pull(pull: &PullRequest, trusted: &TrustedAuthors, target_repo: &str) -> bool {
@@ -572,7 +584,10 @@ fn verify_open_pulls_with<B: PullBridge>(
     let mut owners = BTreeMap::<&str, BTreeSet<u64>>::new();
     for pull in &pulls {
         if is_trusted_pull(pull, &trusted, target_repo) {
-            owners.entry(&pull.head_sha).or_default().insert(pull.number);
+            owners
+                .entry(&pull.head_sha)
+                .or_default()
+                .insert(pull.number);
         }
     }
     let mut workspace = None;
@@ -643,7 +658,9 @@ fn judge_pull<B: PullBridge>(
         if let Err(error) = bridge.judge_placement(ledger, &input, &entry) {
             warn!(pull_number = pull.number, %error, "placement reconciliation failed");
         }
-        return Ok(Some(LiveRef::Placement(run.placement.reference(entry.attempt))));
+        return Ok(Some(LiveRef::Placement(
+            run.placement.reference(entry.attempt),
+        )));
     }
     let Some(verified_base) = input.verified_base else {
         let live_ref = input
@@ -746,7 +763,9 @@ fn base_for<B: PullBridge>(
 ) -> Result<String> {
     let latest = ledger.latest_base(&pull.head_sha)?;
     if let Some(prior) = &latest
-        && ledger.get(&pull.head_sha, &prior.base)?.is_some_and(|entry| entry.execution.is_some())
+        && ledger
+            .get(&pull.head_sha, &prior.base)?
+            .is_some_and(|entry| entry.execution.is_some())
     {
         return Ok(prior.base.clone());
     }

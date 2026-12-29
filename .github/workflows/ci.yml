@@ -193,8 +193,18 @@ jobs:
           REF: ${{ github.ref }}
           BRANCH: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          KITHARA_VERIFIED_PLAN: ${{ inputs.expected_sha != '' && steps.verify.outputs.plan != '' && '.ci-artifacts/plan/verified.json' || '' }}
         run: |
-          if [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+          if [ -n "$KITHARA_VERIFIED_PLAN" ]; then
+            set -euo pipefail
+            SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')
+            BASE_REPOSITORY="$REPOSITORY"
+            if jq -e '.plan.providers.github | length > 0' "$KITHARA_VERIFIED_PLAN" >/dev/null; then
+              BASE_REPOSITORY=$(gh api "repos/$REPOSITORY" --jq '.parent.full_name // .full_name')
+            fi
+            export SOURCE_TREE BASE_REPOSITORY
+            cargo run --locked -p xtask --no-default-features --bin ci-bootstrap -- github planned-kind
+          elif [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
             echo "kind=main" >> "$GITHUB_OUTPUT"
             echo "priority=false" >> "$GITHUB_OUTPUT"
           else

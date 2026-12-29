@@ -331,9 +331,15 @@ fn check_detail(conclusion: &str, title: Option<&str>) -> String {
 }
 
 fn same_run(previous: &Value, current: &Value) -> bool {
-    ["id", "run_attempt", "check_suite_id", "status", "conclusion"]
-        .iter()
-        .all(|field| previous[*field] == current[*field])
+    [
+        "id",
+        "run_attempt",
+        "check_suite_id",
+        "status",
+        "conclusion",
+    ]
+    .iter()
+    .all(|field| previous[*field] == current[*field])
 }
 
 fn pending(run: Option<&Value>, detail: &str) -> Snapshot {

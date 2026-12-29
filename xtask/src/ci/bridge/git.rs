@@ -19,7 +19,10 @@ use super::{
 };
 use crate::{
     ci::{
-        lane::plan::{PlanRequest, PlanningPolicy, Purpose, bridge::{Routes, freeze}},
+        lane::plan::{
+            PlanRequest, PlanningPolicy, Purpose,
+            bridge::{Routes, freeze},
+        },
         process::path_text,
     },
     consts,
@@ -245,7 +248,10 @@ impl GitRepo {
         self.with_checkout(head, |tree| Self::judge_in(tree, base))
     }
 
-    fn with_checkout<T>(&self, commit: &str, read: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    fn with_checkout<T, F>(&self, commit: &str, read: F) -> Result<T>
+    where
+        F: FnOnce(&Path) -> Result<T>,
+    {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
         self.run(
@@ -287,7 +293,11 @@ impl GitRepo {
                 "placement paths differ from the pull request"
             );
         }
-        self.check_controls(&base, &merge_commit, github_control.then_some(head.as_str()))?;
+        self.check_controls(
+            &base,
+            &merge_commit,
+            github_control.then_some(head.as_str()),
+        )?;
         let plan = self.with_checkout(&base, |root| {
             freeze(root, request, policy, routes, github_control)
         })?;
@@ -313,8 +323,11 @@ impl GitRepo {
             "scripts",
         ];
         for object in [Some(merge), hosted_head].into_iter().flatten() {
-            let inputs = consts::WORKSPACE_INPUTS.iter().chain(consts::GLOBAL_CI_INPUTS)
-                .map(|path| path.trim_end_matches('/')).chain(controls);
+            let inputs = consts::WORKSPACE_INPUTS
+                .iter()
+                .chain(consts::GLOBAL_CI_INPUTS)
+                .map(|path| path.trim_end_matches('/'))
+                .chain(controls);
             ensure!(
                 self.diff_names(&[base, object], inputs)?.is_empty(),
                 "review checkout changes trusted CI controls"
@@ -346,7 +359,10 @@ impl GitRepo {
             self.rev_parse(&format!("{merge}^1"))? == head
                 && self.rev_parse(&format!("{merge}^2"))? == base
         };
-        ensure!(relation, "placement parents differ from the authorized head and base");
+        ensure!(
+            relation,
+            "placement parents differ from the authorized head and base"
+        );
         Ok(())
     }
 
@@ -759,6 +775,14 @@ fn collect_dep_names(
     }
 }
 
+pub(super) fn checkout_identity(root: &Path) -> Result<(String, String)> {
+    let output = String::from_utf8(git_in(root, &["rev-parse", "HEAD", "HEAD^{tree}"])?)?;
+    let mut lines = output.lines();
+    let commit = lines.next().context("missing checkout commit")?;
+    let tree = lines.next().context("missing checkout tree")?;
+    Ok((commit.into(), tree.into()))
+}
+
 fn git_in(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let output = workspace_command()?
         .current_dir(tree)
@@ -1154,7 +1178,10 @@ mod tests {
         assert!(repo.check_relation(&additive, &product, &merge).is_err());
         assert!(repo.check_relation(&product, &additive, &product).is_err());
         repo.check_controls(&additive, &merge, None).unwrap();
-        assert!(repo.check_controls(&additive, &merge, Some(&product)).is_err());
+        assert!(
+            repo.check_controls(&additive, &merge, Some(&product))
+                .is_err()
+        );
         assert!(repo.check_controls(&base, &head, None).is_err());
     }
 

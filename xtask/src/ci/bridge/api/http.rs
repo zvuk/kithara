@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use reqwest::{
-    Method, Url,
+    Method, StatusCode, Url,
     blocking::{Client, RequestBuilder, Response},
 };
 use serde_json::Value;
@@ -57,8 +57,10 @@ impl Api {
     }
 
     pub(super) fn gitlab_get(&self, url: &Url, token: &str) -> Result<Response> {
-        let response = self.build_request(&Method::GET, url, ("PRIVATE-TOKEN", token), None)
-            .send()?.error_for_status()?;
+        let response = self
+            .build_request(&Method::GET, url, ("PRIVATE-TOKEN", token), None)
+            .send()?
+            .error_for_status()?;
         if !response.status().is_success() {
             bail!("unexpected GitLab status {} for {url}", response.status());
         }
@@ -84,6 +86,11 @@ impl Api {
     }
 }
 
+pub(in crate::ci::bridge) fn dispatch_rejection(error: &anyhow::Error) -> Option<u16> {
+    let status = *error.downcast_ref::<StatusCode>()?;
+    (status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT).then_some(status.as_u16())
+}
+
 fn response_json(request: RequestBuilder, method: &Method, url: &Url) -> Result<Value> {
     send_optional_json(request, method, url, false)?.context("missing response value")
 }
@@ -101,7 +108,7 @@ fn send_optional_json(
     let request_id = response.headers().get("x-github-request-id").cloned();
     let server = response.headers().get("server").cloned();
     let date = response.headers().get("date").cloned();
-    if allow_not_found && status == reqwest::StatusCode::NOT_FOUND {
+    if allow_not_found && status == StatusCode::NOT_FOUND {
         let body = response
             .text()
             .with_context(|| format!("reading {method} {url} 404 response"))?;
@@ -175,6 +182,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_a_definitive_dispatch_refusal_can_end_the_attempt() {
+        for (code, expected) in [(400, Some(400)), (408, None), (422, Some(422)), (502, None)] {
+            let error = anyhow::Error::msg(StatusCode::from_u16(code).unwrap()).context("POST");
+            assert_eq!(dispatch_rejection(&error), expected);
+        }
+        assert_eq!(dispatch_rejection(&anyhow::anyhow!("no receipt")), None);
+    }
 
     #[test]
     fn http_failure_keeps_headers_when_the_body_is_incomplete() {

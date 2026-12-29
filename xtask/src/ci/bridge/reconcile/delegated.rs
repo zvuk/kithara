@@ -9,7 +9,10 @@ use super::{
     is_trusted_pull, require_sha, resolve_pipeline,
 };
 use crate::ci::{
-    bridge::placement::{Cancellation, Execution},
+    bridge::{
+        api::dispatch_rejection,
+        placement::{Cancellation, Execution},
+    },
     lane::plan::{PlanRequest, PlanningPolicy, bridge::Routes},
 };
 
@@ -33,7 +36,9 @@ impl Bridge {
             pull.head_sha == identity.head
                 && is_trusted_pull(pull, &trusted, &self.config.github_repo)
         });
-        let pull = matching.next().context("no trusted open pull for this head")?;
+        let pull = matching
+            .next()
+            .context("no trusted open pull for this head")?;
         ensure!(matching.next().is_none(), "ambiguous pull request head");
         ensure!(
             !trusted.is_incomplete() || !super::shared_head(&pulls, pull),
@@ -45,18 +50,28 @@ impl Bridge {
         let prior = ledger.latest_base(&identity.head)?;
         ensure!(
             identity.base == current
-                || prior.as_ref().is_some_and(|latest| latest.base == identity.base),
+                || prior
+                    .as_ref()
+                    .is_some_and(|latest| latest.base == identity.base),
             "placement must use the current or recorded base"
         );
         self.fetch_pull_head(pull.number, &identity.head)?;
-        let placement = self.repo
-            .placement(pull, request, policy, routes, queue_seconds, github_control)?;
+        let placement =
+            self.repo
+                .placement(pull, request, policy, routes, queue_seconds, github_control)?;
         self.repo.check_objects(&placement)?;
         let identity = &placement.plan.request.identity;
-        if prior.as_ref().is_some_and(|latest| latest.base == identity.base)
-            && ledger.get(&identity.head, &identity.base)?.is_some_and(|entry| {
-                entry.execution.as_ref().is_some_and(|run| run.placement == placement)
-            })
+        if prior
+            .as_ref()
+            .is_some_and(|latest| latest.base == identity.base)
+            && ledger
+                .get(&identity.head, &identity.base)?
+                .is_some_and(|entry| {
+                    entry
+                        .execution
+                        .as_ref()
+                        .is_some_and(|run| run.placement == placement)
+                })
         {
             return Ok(());
         }
@@ -77,10 +92,12 @@ impl Bridge {
         require_sha("placement base", base)?;
         let ledger = Ledger::new(&self.config.state_dir)?;
         ensure!(
-            ledger.latest_base(head)?.is_some_and(|latest| latest.base == base)
-                && ledger.get(head, base)?.is_some_and(|entry| {
-                    entry.execution.is_some() && entry.attempt == attempt
-                }),
+            ledger
+                .latest_base(head)?
+                .is_some_and(|latest| latest.base == base)
+                && ledger
+                    .get(head, base)?
+                    .is_some_and(|entry| { entry.execution.is_some() && entry.attempt == attempt }),
             "restore requires the current placement attempt"
         );
         checks::retire_plan(&self.github, head)?;
@@ -94,7 +111,10 @@ impl Bridge {
         entry: &LedgerEntry,
     ) -> Result<()> {
         let pull = input.pull;
-        let base = input.verified_base.as_deref().context("missing placement base")?;
+        let base = input
+            .verified_base
+            .as_deref()
+            .context("missing placement base")?;
         let head = &pull.head_sha;
         if input.uncertain {
             return checks::retire_plan(&self.github, head);
@@ -119,8 +139,19 @@ impl Bridge {
         let current = ledger.get(head, base)?.context("placement disappeared")?;
         ensure!(current.attempt == entry.attempt, "placement superseded");
         let run = current.execution.as_ref().context("missing execution")?;
-        let LedgerEntry { attempt: number, pipeline_id: pipeline, state, .. } = current;
-        let attempt = checks::Attempt { run, number, pipeline, now, state };
+        let LedgerEntry {
+            attempt: number,
+            pipeline_id: pipeline,
+            state,
+            ..
+        } = current;
+        let attempt = checks::Attempt {
+            run,
+            number,
+            pipeline,
+            now,
+            state,
+        };
         let (latest, read_error) = match self.github.latest_statuses(head) {
             Ok(statuses) => (statuses, None),
             Err(error) => (BTreeMap::new(), Some(error)),
@@ -133,15 +164,25 @@ impl Bridge {
             &latest,
             valid && read_error.is_none() && input.owners.is_some_and(|ids| ids.len() == 1),
         );
-        if valid && projection.state != VerificationState::Testing
+        if valid
+            && projection.state != VerificationState::Testing
             && (current.state == VerificationState::Testing || projection.queue_blocked)
         {
-            let summary = projection.statuses.iter().find(|status| status.context == "kithara/ci")
+            let summary = projection
+                .statuses
+                .iter()
+                .find(|status| status.context == "kithara/ci")
                 .context("missing placement aggregate")?;
-            ledger.finish_placement(&current, projection.state, projection.queue_blocked,
-                summary.description.clone())?;
+            ledger.finish_placement(
+                &current,
+                projection.state,
+                projection.queue_blocked,
+                summary.description.clone(),
+            )?;
         }
-        let published = self.github.report_checks(head, &projection.statuses, &latest);
+        let published = self
+            .github
+            .report_checks(head, &projection.statuses, &latest);
         let stopping =
             projection.queue_blocked || !placement.matches(pull) || run.cancellation.is_some();
         let hosted_active =
@@ -166,6 +207,9 @@ impl Bridge {
         run: &Execution,
         now: u64,
     ) -> Result<()> {
+        if run.gitlab_rejection.is_some() {
+            return Ok(());
+        }
         let placement = &run.placement;
         let identity = &placement.plan.request.identity;
         let (head, base) = (&identity.head, &identity.base);
@@ -173,25 +217,43 @@ impl Bridge {
         let reference = placement.reference(attempt);
         if entry.pipeline_id.is_none() {
             self.repo.check_objects(placement)?;
-            ensure!(run.gitlab_requested || now < run.deadline, "admission expired");
+            ensure!(
+                run.gitlab_requested || now < run.deadline,
+                "admission expired"
+            );
             if !run.gitlab_requested {
                 self.push_gitlab(&placement.merge_commit, &reference)?;
             }
-            self.gitlab.check_review_ref(&reference, &placement.merge_commit)?;
+            self.gitlab
+                .check_review_ref(&reference, &placement.merge_commit)?;
             let previous = self.verification_pipelines(&reference, head, base)?;
             let id = if run.gitlab_requested {
                 let id = resolve_pipeline(&previous)?.context("waiting for GitLab receipt")?;
-                ensure!(self.gitlab.check_placement(placement, attempt, id)?, "wrong receipt");
+                ensure!(
+                    self.gitlab.check_placement(placement, attempt, id)?,
+                    "wrong receipt"
+                );
                 id
             } else {
                 ensure!(previous.is_empty(), "unexpected pipeline before dispatch");
                 ledger.update_execution(head, base, attempt, |run| run.gitlab_requested = true)?;
-                self.gitlab.create_placement(placement, attempt)?
+                let result = self.gitlab.create_placement(placement, attempt);
+                if let Err(error) = &result
+                    && let Some(code) = dispatch_rejection(error)
+                {
+                    ledger.update_execution(head, base, attempt, |run| {
+                        run.gitlab_requested = false;
+                        run.gitlab_rejection = Some(code);
+                    })?;
+                }
+                result?
             };
             ledger.attach(head, base, attempt, id)?;
         }
-        if placement.plan.github.is_some() && !run.github_requested
-            && run.github_rejection.is_none() && now < run.deadline
+        if placement.plan.github.is_some()
+            && !run.github_requested
+            && run.github_rejection.is_none()
+            && now < run.deadline
         {
             self.github.dispatch_placement(placement, |result| {
                 ledger.update_execution(head, base, attempt, |run| {

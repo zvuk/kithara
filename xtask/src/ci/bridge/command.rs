@@ -315,8 +315,9 @@ pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
             github_sha,
             base_sha,
             attempt,
-        } => Bridge::new(BridgeConfig::load(config)?)?
-            .restore_native(github_sha, base_sha, *attempt),
+        } => {
+            Bridge::new(BridgeConfig::load(config)?)?.restore_native(github_sha, base_sha, *attempt)
+        }
         BridgeCommand::Validate { config } => {
             BridgeConfig::load(config)?;
             Ok(())

@@ -12,10 +12,10 @@ use super::{
     catalog::Catalog,
     frontend,
     request::{PlacementMode, Platform},
-    resolve::{Check, bind_ready_narrow, resolve},
+    resolve::{Check, Plan, bind_ready_narrow, resolve},
 };
 use crate::{
-    ci::{lane::select::Fleet, verdict},
+    ci::{PipelineKind, lane::select::Fleet, verdict},
     config::{CiProjectConfig, KitharaExt},
 };
 
@@ -72,12 +72,13 @@ pub(in crate::ci) fn freeze(
         serde_json::from_value(gitlab["variables"].clone())?;
     let mut checks = BTreeMap::new();
     let mut owners = BTreeSet::new();
-    let mut required_reports = BTreeSet::new();
     for (provider, admissions) in &plan.providers {
         for admission in admissions {
             let check = &plan.checks[&admission.check];
             let definition = &check.definition;
-            let route = routes.get(&admission.pool).context("unqualified native pool")?;
+            let route = routes
+                .get(&admission.pool)
+                .context("unqualified native pool")?;
             ensure!(
                 route.provider == *provider
                     && route.platform == check.platform
@@ -93,31 +94,42 @@ pub(in crate::ci) fn freeze(
             );
             let jobs = match (*provider, check.purpose) {
                 (Fleet::Gitlab, Purpose::Merge) => {
-                    if ci.lanes.get(definition).and_then(|lane| lane.gitlab.pool.as_deref())
+                    if ci
+                        .lanes
+                        .get(definition)
+                        .and_then(|lane| lane.gitlab.pool.as_deref())
                         == Some(".linux-pool")
                     {
-                        ensure!(route.platform.os == "linux", "non-Linux route for {definition}");
+                        ensure!(
+                            route.platform.os == "linux",
+                            "non-Linux route for {definition}"
+                        );
                     }
-                    if !check.reports.is_empty() {
-                        for report in &check.reports {
-                            verdict::report_artifact_file(definition, report)?;
-                        }
-                        required_reports.insert(definition.as_str());
+                    for report in &check.reports {
+                        verdict::report_artifact_file(definition, report)?;
                     }
                     gitlab_jobs(&catalog, definition)
                 }
                 (Fleet::Github, Purpose::SourceHead) => {
-                    ensure!(check.reports.is_empty(), "no GitHub report binding for {definition}");
+                    ensure!(
+                        check.reports.is_empty(),
+                        "no GitHub report binding for {definition}"
+                    );
                     BTreeSet::from([github_job(&ci, &github, check)?])
                 }
                 _ => anyhow::bail!("no isolated native checkout for {}", admission.check),
             };
             ensure!(!jobs.is_empty(), "{definition} has no native job");
-            ensure!(check.reports.is_empty()
-                || jobs.iter().filter(|name| !name.ends_with("-build")).count() == 1,
-                "ambiguous report producer for {definition}");
+            ensure!(
+                check.reports.is_empty()
+                    || jobs.iter().filter(|name| !name.ends_with("-build")).count() == 1,
+                "ambiguous report producer for {definition}"
+            );
             for job in &jobs {
-                ensure!(owners.insert((*provider, job.clone())), "ambiguous native job: {job}");
+                ensure!(
+                    owners.insert((*provider, job.clone())),
+                    "ambiguous native job: {job}"
+                );
             }
             let acceptance = check.contract["definition"]["semantics"]["acceptance"]
                 .as_str()
@@ -151,15 +163,12 @@ pub(in crate::ci) fn freeze(
                 && plan.providers[&Fleet::Github].is_empty()),
         "only a GitLab-only policy can omit hosted control"
     );
-    if !required_reports.is_empty() {
+    if let Some(reports) = required_reports(&plan) {
         ensure!(
-            plan.request.kind != crate::ci::PipelineKind::Branch,
+            plan.request.kind != PipelineKind::Branch,
             "Draft has no report verdict"
         );
-        variables.insert(
-            "KITHARA_REQUIRED_CHECKS".into(),
-            required_reports.into_iter().collect::<Vec<_>>().join(","),
-        );
+        variables.insert("KITHARA_REQUIRED_CHECKS".into(), reports);
     }
     let compact = github_control
         .then(|| frontend::compact_projection(&github))
@@ -175,6 +184,16 @@ pub(in crate::ci) fn freeze(
     })
 }
 
+pub(super) fn required_reports(plan: &Plan) -> Option<String> {
+    let names = plan.providers[&Fleet::Gitlab]
+        .iter()
+        .map(|admission| &plan.checks[&admission.check])
+        .filter(|check| !check.reports.is_empty())
+        .map(|check| check.definition.as_str())
+        .collect::<BTreeSet<_>>();
+    (!names.is_empty()).then(|| names.into_iter().collect::<Vec<_>>().join(","))
+}
+
 fn gitlab_jobs(catalog: &Catalog, definition: &str) -> BTreeSet<String> {
     catalog
         .bindings
@@ -188,7 +207,11 @@ fn github_job(ci: &CiProjectConfig, projection: &Value, check: &Check) -> Result
     if check.definition == "deep-ui" {
         return Ok("UI / UI tests and host parity".into());
     }
-    let role = match ci.lanes.get(&check.definition).map(|lane| lane.role.as_str()) {
+    let role = match ci
+        .lanes
+        .get(&check.definition)
+        .map(|lane| lane.role.as_str())
+    {
         Some("gate") => "Gate",
         Some("platforms") => "Platforms",
         Some("quality") => "Quality",

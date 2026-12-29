@@ -161,20 +161,31 @@ pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
     let mut policy = policy(&catalog, &request);
     policy.pools.get_mut("pool-linux-x86-64").unwrap().provider = Fleet::Gitlab;
     policy.mode = PlacementMode::GitlabOnly;
-    let routes: Routes = policy.pools.iter().enumerate().map(|(index, (id, pool))| {
-        (id.clone(), NativePool {
-            provider: pool.provider,
-            platform: pool.platform.clone(),
-            runners: BTreeSet::from([index as u64 + 1]),
+    let routes: Routes = policy
+        .pools
+        .iter()
+        .enumerate()
+        .map(|(index, (id, pool))| {
+            (
+                id.clone(),
+                NativePool {
+                    provider: pool.provider,
+                    platform: pool.platform.clone(),
+                    runners: BTreeSet::from([index as u64 + 1]),
+                },
+            )
         })
-    }).collect();
+        .collect();
     for (id, check) in &catalog.checks {
         if check.platforms.len() > 1 && check.platforms.contains("linux") {
-            let pool = match id.as_str() {
-                "android-test" => "pool-macos-aarch64",
-                _ => "pool-linux-x86-64",
+            let pool = if id == "android-test" {
+                "pool-macos-aarch64"
+            } else {
+                "pool-linux-x86-64"
             };
-            policy.portable.insert(id.clone(), policy.pools[pool].platform.clone());
+            policy
+                .portable
+                .insert(id.clone(), policy.pools[pool].platform.clone());
         }
     }
     let plan = freeze(&root, request, &policy, &routes, false).unwrap();

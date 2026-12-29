@@ -139,9 +139,10 @@ impl LedgerData {
             .values_mut()
             .chain(self.retired.values_mut())
             .find(|entry| {
-                entry.execution.as_ref().is_some_and(|run| {
-                    run.placement.reference(entry.attempt) == reference
-                })
+                entry
+                    .execution
+                    .as_ref()
+                    .is_some_and(|run| run.placement.reference(entry.attempt) == reference)
             })
             .context("unknown placement ref")
     }
@@ -214,11 +215,13 @@ impl Ledger {
     /// Latest verification base for `head_sha`; ties pick the later key.
     pub(super) fn latest_base(&self, head_sha: &str) -> Result<Option<Latest>> {
         self.with_locked_data(|data| {
-            Ok(latest_verification(data, head_sha).map(|(base, entry)| Latest {
-                base: base.to_owned(),
-                state: entry.state,
-                scope: entry.scope,
-            }))
+            Ok(
+                latest_verification(data, head_sha).map(|(base, entry)| Latest {
+                    base: base.to_owned(),
+                    state: entry.state,
+                    scope: entry.scope,
+                }),
+            )
         })
     }
 
@@ -228,16 +231,27 @@ impl Ledger {
             let key = ledger_key(&identity.head, &identity.base);
             if let Some((base, entry)) = latest_verification(data, &identity.head)
                 && base == identity.base
-                && entry.execution.as_ref().is_some_and(|run| run.placement == placement)
+                && entry
+                    .execution
+                    .as_ref()
+                    .is_some_and(|run| run.placement == placement)
             {
                 return Ok(entry.clone());
             }
             if let Some((base, prior)) = latest_verification(data, &identity.head)
-                && base != identity.base && prior.state == VerificationState::Testing
+                && base != identity.base
+                && prior.state == VerificationState::Testing
             {
-                ensure!(prior.execution.is_some(), "native verification is still active");
+                ensure!(
+                    prior.execution.is_some(),
+                    "native verification is still active"
+                );
                 let old = ledger_key(&identity.head, base);
-                cancel_unstarted(data.verifications.get_mut(&old).context("missing attempt")?);
+                cancel_unstarted(
+                    data.verifications
+                        .get_mut(&old)
+                        .context("missing attempt")?,
+                );
             }
             let mut next = fresh(placement.scope())?;
             next.updated_at = admitted_updated_at(data, &identity.head)?;
@@ -254,7 +268,10 @@ impl Ledger {
         let key = ledger_key(head, base);
         self.with_locked_data(|data| {
             require_current_placement(data, &key)?;
-            let entry = data.verifications.get(&key).context("no placement to restore")?;
+            let entry = data
+                .verifications
+                .get(&key)
+                .context("no placement to restore")?;
             require_attempt(entry, &key, attempt)?;
             ensure!(entry.execution.is_some(), "native admission already active");
             let mut next = fresh(entry.scope)?;
@@ -272,9 +289,15 @@ impl Ledger {
     ) -> Result<LedgerEntry> {
         if let Some(mut previous) = data.verifications.remove(&key) {
             cancel_unstarted(&mut previous);
-            next.attempt = previous.attempt.checked_add(1).context("attempt overflow")?;
+            next.attempt = previous
+                .attempt
+                .checked_add(1)
+                .context("attempt overflow")?;
             let receipt = format!("{key}:{}", previous.attempt);
-            ensure!(data.retired.insert(receipt, previous).is_none(), "duplicate receipt");
+            ensure!(
+                data.retired.insert(receipt, previous).is_none(),
+                "duplicate receipt"
+            );
         }
         data.verifications.insert(key, next.clone());
         self.write(data)?;
@@ -298,13 +321,16 @@ impl Ledger {
         })
     }
 
-    pub(super) fn update_execution(
+    pub(super) fn update_execution<F>(
         &self,
         head: &str,
         base: &str,
         attempt: u64,
-        change: impl FnOnce(&mut Execution),
-    ) -> Result<()> {
+        change: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut Execution),
+    {
         self.update(head, base, |data, key| {
             let entry = testing_attempt(data, key, attempt)?;
             let run = entry.execution.as_mut().context("missing placement")?;
@@ -324,17 +350,25 @@ impl Ledger {
         let identity = &run.placement.plan.request.identity;
         self.update(&identity.head, &identity.base, |data, key| {
             require_current_placement(data, key)?;
-            let entry = data.verifications.get_mut(key).context("missing placement")?;
+            let entry = data
+                .verifications
+                .get_mut(key)
+                .context("missing placement")?;
             ensure!(*entry == *current, "placement changed during observation");
             let execution = entry.execution.as_mut().context("missing execution")?;
             if entry.state == VerificationState::Rejected && blocked {
                 execution.queue_blocked = true;
                 return Ok(!run.queue_blocked);
             }
-            ensure!(entry.state == VerificationState::Testing, "terminal placement");
+            ensure!(
+                entry.state == VerificationState::Testing,
+                "terminal placement"
+            );
             let verified = state == VerificationState::Verified && entry.pipeline_id.is_some();
-            ensure!(state == VerificationState::Rejected || (verified && !blocked),
-                "invalid terminal placement state");
+            ensure!(
+                state == VerificationState::Rejected || (verified && !blocked),
+                "invalid terminal placement state"
+            );
             execution.queue_blocked = blocked;
             entry.state = state;
             entry.detail = Some(detail);
@@ -344,7 +378,10 @@ impl Ledger {
 
     pub(super) fn execution_for_ref(&self, reference: &str) -> Result<Execution> {
         self.with_locked_data(|data| {
-            data.placement_for_ref(reference)?.execution.clone().context("missing placement")
+            data.placement_for_ref(reference)?
+                .execution
+                .clone()
+                .context("missing placement")
         })
     }
 
@@ -364,7 +401,9 @@ impl Ledger {
                         return Ok(true);
                     }
                     ensure!(
-                        entry.pipeline_id.map_or(ids.len() == 1, |id| ids.contains(&id)),
+                        entry
+                            .pipeline_id
+                            .map_or(ids.len() == 1, |id| ids.contains(&id)),
                         "missing parent termination evidence"
                     );
                     Cancellation::Observed
@@ -372,8 +411,8 @@ impl Ledger {
             };
             let stopped = state == Cancellation::Observed
                 && (!run.github_requested || github == Some(Cancellation::Observed));
-            let changed = run.cancellation != Some(state)
-                && run.cancellation != Some(Cancellation::Observed);
+            let changed =
+                run.cancellation != Some(state) && run.cancellation != Some(Cancellation::Observed);
             if changed {
                 run.cancellation = Some(state);
             }
@@ -410,7 +449,10 @@ impl Ledger {
         self.with_locked_data(|data| {
             let key = ledger_key(head_sha, base_sha);
             if let Some(entry) = data.verifications.get_mut(&key) {
-                ensure!(entry.execution.is_none(), "placement owns this verification");
+                ensure!(
+                    entry.execution.is_none(),
+                    "placement owns this verification"
+                );
                 if entry.scope == Scope::Draft && scope == Scope::Full {
                     match (entry.state, entry.pipeline_id) {
                         (VerificationState::Testing, Some(_)) => entry.turned_ready = true,
@@ -786,7 +828,10 @@ impl Ledger {
                     })
                 })
                 .context("a recorded head has no latest verification")?;
-            ensure!(latest.1.execution.is_none(), "place the new base explicitly");
+            ensure!(
+                latest.1.execution.is_none(),
+                "place the new base explicitly"
+            );
             let mut entry = fresh(latest.1.scope)?;
             entry.updated_at = admitted_updated_at(data, head_sha)?;
             let admitted = entry.clone();
@@ -936,8 +981,12 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
 }
 
 fn cancel_unstarted(entry: &mut LedgerEntry) -> bool {
-    if entry.state == VerificationState::Testing && entry.pipeline_id.is_none()
-        && entry.execution.as_ref().is_some_and(|run| !run.gitlab_requested)
+    if entry.state == VerificationState::Testing
+        && entry.pipeline_id.is_none()
+        && entry
+            .execution
+            .as_ref()
+            .is_some_and(|run| !run.gitlab_requested)
     {
         entry.state = VerificationState::Cancelled;
         return true;
@@ -962,7 +1011,10 @@ fn require_current_placement(data: &LedgerData, key: &str) -> Result<()> {
     {
         ensure!(
             current.execution.is_none()
-                && data.verifications.get(key).is_none_or(|entry| entry.execution.is_none()),
+                && data
+                    .verifications
+                    .get(key)
+                    .is_none_or(|entry| entry.execution.is_none()),
             "cannot update a superseded placement"
         );
     }

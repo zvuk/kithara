@@ -218,10 +218,12 @@ fn observe_current_pipeline(
     }
     let current = read_pipeline()?;
     if !same_pipeline(&initial, &current) {
-        return Ok(pending(
+        let mut snapshot = pending(
             current.parent["web_url"].as_str(),
             "GitLab verification changed while reading jobs; waiting for its current run",
-        ));
+        );
+        snapshot.evidence = Some(Evidence::Changing);
+        return Ok(snapshot);
     }
     statuses.extend(job_checks("GitLab", &current.bridges)?);
     let mut snapshot = summary(&current.parent, &current.bridges, scope)?;
@@ -350,7 +352,12 @@ fn job_checks(host: &str, jobs: &[Value]) -> Result<Vec<CheckStatus>> {
                 "failed" | "canceled" => "failure",
                 _ => "pending",
             };
-            let context = if jobs.iter().filter(|other| other["name"] == job["name"]).count() > 1 {
+            let context = if jobs
+                .iter()
+                .filter(|other| other["name"] == job["name"])
+                .count()
+                > 1
+            {
                 format!("{context} [job {}]", job["id"])
             } else {
                 context

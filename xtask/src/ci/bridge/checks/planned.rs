@@ -53,27 +53,37 @@ pub(in crate::ci::bridge) fn project_plan(
             if !gitlab.check_placement(placement, attempt.number, id)? {
                 let status = check("GitLab / pipeline", "failure", "Invalid plan receipt", None);
                 let statuses = vec![status];
-                return Ok(Snapshot { statuses, complete: false, evidence: None, target_url: None });
+                return Ok(Snapshot {
+                    statuses,
+                    complete: false,
+                    evidence: None,
+                    target_url: None,
+                });
             }
             return gitlab::placement(gitlab, id, placement.scope());
         }
         gitlab::observe(gitlab, GitlabTarget::Pending, placement.scope(), None)
     })();
-    evaluate(attempt, source, verification, latest, authorized, |rule, job| {
-        let runner = match rule.provider {
-            Fleet::Gitlab => job["runner"]["id"].as_u64(),
-            Fleet::Github => github.job_runner(attempt.run, job)?,
-        };
-        qualify(rule, job, runner, |id, file| gitlab.report(id, file))
-    })
+    evaluate(
+        attempt,
+        source,
+        verification,
+        latest,
+        authorized,
+        |rule, job| {
+            let runner = match rule.provider {
+                Fleet::Gitlab => job["runner"]["id"].as_u64(),
+                Fleet::Github => github.job_runner(attempt.run, job)?,
+            };
+            qualify(rule, job, runner, |id, file| gitlab.report(id, file))
+        },
+    )
 }
 
-fn qualify(
-    rule: &Assignment,
-    job: &Value,
-    runner: Option<u64>,
-    read: impl Fn(u64, &str) -> Result<String>,
-) -> Result<bool> {
+fn qualify<F>(rule: &Assignment, job: &Value, runner: Option<u64>, read: F) -> Result<bool>
+where
+    F: Fn(u64, &str) -> Result<String>,
+{
     if runner.is_none_or(|id| !rule.runners.contains(&id)) {
         return Ok(false);
     }
@@ -82,9 +92,9 @@ fn qualify(
         for report in &rule.reports {
             let file = crate::ci::verdict::report_artifact_file(name, report)?;
             let xml = read(job["id"].as_u64().context("missing job ID")?, &file)?;
-            if !parse_junit(&xml).is_ok_and(|cases| {
-                !cases.is_empty() && cases.iter().all(|case| !case.failing())
-            }) {
+            if !parse_junit(&xml)
+                .is_ok_and(|cases| !cases.is_empty() && cases.iter().all(|case| !case.failing()))
+            {
                 return Ok(false);
             }
         }
@@ -96,8 +106,15 @@ pub(in crate::ci::bridge) fn retire_plan(github: &Github, head: &str) -> Result<
     let read = github.latest_statuses(head);
     let empty = BTreeMap::new();
     let latest = read.as_ref().unwrap_or(&empty);
-    let contexts = ["kithara/ci", consts::STATUS_CONTEXT, "kithara/github-ci", "GitLab / pipeline"];
-    let mut statuses = contexts.map(|name| check(name, "pending", "Placement changed", None)).to_vec();
+    let contexts = [
+        "kithara/ci",
+        consts::STATUS_CONTEXT,
+        "kithara/github-ci",
+        "GitLab / pipeline",
+    ];
+    let mut statuses = contexts
+        .map(|name| check(name, "pending", "Placement changed", None))
+        .to_vec();
     retire_missing(&mut statuses, latest);
     github.report_checks(head, &statuses, latest)?;
     read.map(drop)
@@ -107,21 +124,31 @@ pub(super) fn retire_missing(statuses: &mut Vec<CheckStatus>, latest: &BTreeMap<
     for name in latest.keys() {
         let lower = name.to_ascii_lowercase();
         if (lower == "kithara/ci" || lower.starts_with("kithara/check/"))
-            && !statuses.iter().any(|status| status.context.eq_ignore_ascii_case(name))
+            && !statuses
+                .iter()
+                .any(|status| status.context.eq_ignore_ascii_case(name))
         {
-            statuses.push(check(name, "pending", "Superseded by current verification", None));
+            statuses.push(check(
+                name,
+                "pending",
+                "Superseded by current verification",
+                None,
+            ));
         }
     }
 }
 
-fn evaluate(
+fn evaluate<F>(
     attempt: &Attempt<'_>,
     mut source: Result<Snapshot>,
     mut verification: Result<Snapshot>,
     latest: &BTreeMap<String, Value>,
     authorized: bool,
-    prove: impl Fn(&Assignment, &Value) -> Result<bool>,
-) -> Projection {
+    prove: F,
+) -> Projection
+where
+    F: Fn(&Assignment, &Value) -> Result<bool>,
+{
     let plan = &attempt.run.placement.plan;
     let source_read = source.is_ok();
     let pipeline_read = verification.is_ok();
@@ -129,30 +156,37 @@ fn evaluate(
     let source_jobs = source.as_mut().ok().and_then(evidence);
     let gitlab_jobs = verification.as_mut().ok().and_then(evidence);
     let mut statuses = project_source("GitHub / ", "kithara/github-ci", source, latest);
-    statuses.extend(project_source("GitLab / ", "GitLab / pipeline", verification, latest));
+    statuses.extend(project_source(
+        "GitLab / ",
+        "GitLab / pipeline",
+        verification,
+        latest,
+    ));
     let expired = attempt.now >= attempt.run.deadline;
-    let undispatched_host = plan.github.is_some() && !attempt.run.github_requested
+    let undispatched_host = plan.github.is_some()
+        && !attempt.run.github_requested
         && attempt.run.github_rejection.is_none();
     let mut queue_blocked = attempt.run.queue_blocked
-        || (expired && !attempt.run.gitlab_requested)
+        || (expired && !attempt.run.gitlab_requested && attempt.run.gitlab_rejection.is_none())
         || (expired && attempt.pipeline.is_some() && undispatched_host);
     let github = EvidenceSet::github(attempt, source_jobs.as_ref(), &mut queue_blocked);
     let gitlab = EvidenceSet::gitlab(attempt, gitlab_jobs.as_ref(), &mut queue_blocked);
-    let assigned = plan.checks.values().any(|check| check.provider == Fleet::Github);
-    let source = statuses.iter_mut().find(|status| status.context == "kithara/github-ci");
-    if let Some(summary) = source {
-        if plan.github.is_none() && !assigned {
-            *summary = check("kithara/github-ci", "pending", "GitHub execution not assigned", None);
-        } else if !github.bound && summary.state != "error" {
-            summary.state = if expired { "error" } else { "pending" };
-            summary.description = "Awaiting current hosted control".into();
-        } else {
-            constrain(summary, &github.control);
-            if !assigned {
-                let state = summary.state;
-                summary.description = format!("GitHub execution not assigned, hosted control {state}");
-            }
-        }
+    let assigned = plan
+        .checks
+        .values()
+        .any(|check| check.provider == Fleet::Github);
+    if let Some(summary) = statuses
+        .iter_mut()
+        .find(|status| status.context == "kithara/github-ci")
+    {
+        github.hosted_summary(summary, assigned);
+    }
+    if gitlab.binding == Binding::Refused
+        && let Some(summary) = statuses
+            .iter_mut()
+            .find(|status| status.context == "GitLab / pipeline")
+    {
+        constrain(summary, &gitlab.control);
     }
     let mut verification = statuses
         .iter()
@@ -167,7 +201,7 @@ fn evaluate(
             Fleet::Github => (&github, source_read),
             Fleet::Gitlab => (&gitlab, pipeline_read),
         };
-        let mut status = if readable {
+        let mut status = if readable || provider.binding == Binding::Refused {
             provider.evaluate(assignment, &mut queue_blocked, &prove)
         } else {
             check("", "error", "Provider evidence unreadable", None)
@@ -186,31 +220,54 @@ fn evaluate(
         );
         if assignment.provider == Fleet::Gitlab {
             constrain(&mut verification, &status);
-        } else if let Some(summary) = statuses.iter_mut().find(|s| s.context == "kithara/github-ci")
+        } else if let Some(summary) = statuses
+            .iter_mut()
+            .find(|s| s.context == "kithara/github-ci")
         {
             constrain(summary, &status);
         }
         logical.push(status);
     }
-    let changing = match &source_jobs {
-        Some(Evidence::Changing) => plan.github.is_some(),
-        Some(Evidence::Github { run, .. }) => run["status"] != "completed"
-            && attempt.run.github_run.is_some_and(|id| run["id"].as_u64() > Some(id)),
-        _ => false,
-    };
-    if changing && let Some(summary) = statuses.iter_mut().find(|s| s.context == "kithara/github-ci") {
-        summary.state = "pending";
-        summary.description = "Waiting for current hosted run".into();
-    }
     if !authorized || attempt.run.cancellation.is_some() {
         for status in &mut statuses {
-            if matches!(status.context.as_str(), "kithara/github-ci" | "GitLab / pipeline") {
+            if matches!(
+                status.context.as_str(),
+                "kithara/github-ci" | "GitLab / pipeline"
+            ) {
                 status.state = "error";
                 status.description = "No unique current placement for this head".into();
             }
         }
-        verification = check(consts::STATUS_CONTEXT, "error", "Placement unavailable", None);
+        verification = check(
+            consts::STATUS_CONTEXT,
+            "error",
+            "Placement unavailable",
+            None,
+        );
     }
+    complete_projection(
+        attempt,
+        statuses,
+        verification,
+        logical,
+        latest,
+        queue_blocked,
+    )
+}
+
+fn complete_projection(
+    attempt: &Attempt<'_>,
+    mut statuses: Vec<CheckStatus>,
+    mut verification: CheckStatus,
+    logical: Vec<CheckStatus>,
+    latest: &BTreeMap<String, Value>,
+    queue_blocked: bool,
+) -> Projection {
+    let plan = &attempt.run.placement.plan;
+    let assigned = plan
+        .checks
+        .values()
+        .any(|check| check.provider == Fleet::Github);
     let mut aggregate = verification.clone();
     if plan.github.is_some() || assigned {
         if let Some(summary) = statuses.iter().find(|s| s.context == "kithara/github-ci") {
@@ -225,8 +282,6 @@ fn evaluate(
     if queue_blocked {
         aggregate.state = "error";
         aggregate.description = "Infrastructure blocked by the placement queue budget".into();
-    } else if let Some(code) = attempt.run.github_rejection {
-        aggregate = check("", "failure", format!("GitHub refused dispatch (HTTP {code})"), None);
     } else if aggregate.state == "success" && attempt.state == VerificationState::Rejected {
         aggregate.state = "failure";
         aggregate.description = "Attempt rejected, explicit retry required".into();
@@ -252,13 +307,20 @@ fn evaluate(
     } else {
         statuses[..=index].rotate_right(1);
     }
-    Projection { statuses, state, queue_blocked }
+    Projection {
+        statuses,
+        state,
+        queue_blocked,
+    }
 }
 
 impl Attempt<'_> {
     fn identity(&self) -> String {
         let plan = &self.run.placement.plan;
-        format!("{:.12}#{} base {:.12}", plan.generation, self.number, plan.request.identity.base)
+        format!(
+            "{:.12}#{} base {:.12}",
+            plan.generation, self.number, plan.request.identity.base
+        )
     }
 }
 
@@ -278,28 +340,74 @@ fn constrain(summary: &mut CheckStatus, status: &CheckStatus) {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Binding {
+    Missing,
+    Changing,
+    Refused,
+    Current,
+}
+
 struct EvidenceSet<'a> {
     attempt: &'a Attempt<'a>,
-    bound: bool,
+    binding: Binding,
     complete: bool,
     jobs: &'a [Value],
     control: CheckStatus,
 }
 
 impl<'a> EvidenceSet<'a> {
+    fn hosted_summary(&self, summary: &mut CheckStatus, assigned: bool) {
+        if self.attempt.run.placement.plan.github.is_none() && !assigned {
+            *summary = check(
+                "kithara/github-ci",
+                "pending",
+                "GitHub execution not assigned",
+                None,
+            );
+        } else if self.binding == Binding::Changing {
+            summary.state = "pending";
+            summary.description.clone_from(&self.control.description);
+        } else if self.binding == Binding::Missing && summary.state != "error" {
+            summary.state = if self.attempt.now >= self.attempt.run.deadline {
+                "error"
+            } else {
+                "pending"
+            };
+            summary.description = "Awaiting current hosted control".into();
+        } else {
+            constrain(summary, &self.control);
+            if !assigned && self.binding != Binding::Refused {
+                let state = summary.state;
+                summary.description =
+                    format!("GitHub execution not assigned, hosted control {state}");
+            }
+        }
+    }
+
     fn github(
         attempt: &'a Attempt<'a>,
         evidence: Option<&'a Evidence>,
         blocked: &mut bool,
     ) -> Self {
-        let Some(Evidence::Github { run, jobs }) = evidence else {
-            return Self::missing(attempt);
+        if let Some(code) = attempt.run.github_rejection {
+            return Self::refused(attempt, "GitHub", code);
+        }
+        let (run, jobs) = match evidence {
+            Some(Evidence::Changing) => return Self::changing(attempt, None),
+            Some(Evidence::Github { run, jobs }) => (run, jobs),
+            _ => return Self::missing(attempt),
         };
         let (Some(recorded), Some(latest)) = (attempt.run.github_run, run["id"].as_u64()) else {
             return Self::missing(attempt);
         };
-        if latest < recorded || (latest > recorded && run["status"] != "completed") {
+        if latest < recorded {
             return Self::missing(attempt);
+        }
+        if (latest > recorded || run["run_attempt"].as_u64().is_some_and(|number| number > 1))
+            && run["status"] != "completed"
+        {
+            return Self::changing(attempt, run["html_url"].as_str());
         }
         if latest > recorded {
             let mut set = Self::bound(attempt, &[], true);
@@ -325,7 +433,19 @@ impl<'a> EvidenceSet<'a> {
         evidence: Option<&'a Evidence>,
         blocked: &mut bool,
     ) -> Self {
-        let Some(Evidence::Gitlab { parent, controls, child, jobs }) = evidence else {
+        if let Some(code) = attempt.run.gitlab_rejection {
+            return Self::refused(attempt, "GitLab", code);
+        }
+        if let Some(Evidence::Changing) = evidence {
+            return Self::changing(attempt, None);
+        }
+        let Some(Evidence::Gitlab {
+            parent,
+            controls,
+            child,
+            jobs,
+        }) = evidence
+        else {
             return Self::missing(attempt);
         };
         let placement = &attempt.run.placement;
@@ -334,13 +454,22 @@ impl<'a> EvidenceSet<'a> {
             || parent["id"].as_u64() != attempt.pipeline
             || parent["sha"] != placement.merge_commit
             || parent["ref"] != reference
-            || controls.iter().any(|job| job["pipeline"]["id"] != parent["id"])
+            || controls
+                .iter()
+                .any(|job| job["pipeline"]["id"] != parent["id"])
         {
             return Self::missing(attempt);
         }
         let control = if distinct(controls.iter().chain(jobs)) {
             let done = parent["status"] == "success";
-            single_job(controls, "verify:plan", Fleet::Gitlab, attempt, done, Some(blocked))
+            single_job(
+                controls,
+                "verify:plan",
+                Fleet::Gitlab,
+                attempt,
+                done,
+                Some(blocked),
+            )
         } else {
             check("", "failure", "Ambiguous GitLab attempt", None)
         };
@@ -362,9 +491,30 @@ impl<'a> EvidenceSet<'a> {
         set
     }
 
+    fn refused(attempt: &'a Attempt<'a>, provider: &str, code: u16) -> Self {
+        Self {
+            binding: Binding::Refused,
+            control: check(
+                "",
+                "failure",
+                format!("{provider} refused dispatch (HTTP {code})"),
+                None,
+            ),
+            ..Self::bound(attempt, &[], true)
+        }
+    }
+
+    fn changing(attempt: &'a Attempt<'a>, url: Option<&str>) -> Self {
+        Self {
+            binding: Binding::Changing,
+            control: check("", "pending", "Waiting for current native run", url),
+            ..Self::bound(attempt, &[], false)
+        }
+    }
+
     fn missing(attempt: &'a Attempt<'a>) -> Self {
         Self {
-            bound: false,
+            binding: Binding::Missing,
             control: check("", "pending", "Waiting for current native execution", None),
             ..Self::bound(attempt, &[], false)
         }
@@ -372,22 +522,34 @@ impl<'a> EvidenceSet<'a> {
 
     fn bound(attempt: &'a Attempt<'a>, jobs: &'a [Value], complete: bool) -> Self {
         let control = check("", "success", "Control passed", None);
-        Self { attempt, bound: true, complete, jobs, control }
+        Self {
+            attempt,
+            binding: Binding::Current,
+            complete,
+            jobs,
+            control,
+        }
     }
 
-    fn evaluate(
-        &self,
-        assignment: &Assignment,
-        blocked: &mut bool,
-        prove: impl Fn(&Assignment, &Value) -> Result<bool>,
-    ) -> CheckStatus {
+    fn evaluate<F>(&self, assignment: &Assignment, blocked: &mut bool, prove: &F) -> CheckStatus
+    where
+        F: Fn(&Assignment, &Value) -> Result<bool>,
+    {
         if assignment.acceptance != "native-exit" || assignment.jobs.is_empty() {
             return check("", "failure", "No matching acceptance evidence", None);
+        }
+        if matches!(self.binding, Binding::Changing | Binding::Refused) {
+            return self.control.clone();
         }
         let mut result = check("", "success", "Executed successfully", None);
         for name in &assignment.jobs {
             let mut job = single_job(
-                self.jobs, name, assignment.provider, self.attempt, self.complete, Some(blocked),
+                self.jobs,
+                name,
+                assignment.provider,
+                self.attempt,
+                self.complete,
+                Some(blocked),
             );
             if job.state == "success"
                 && let Some(native) = self.jobs.iter().find(|job| job["name"] == *name)
@@ -411,11 +573,22 @@ impl<'a> EvidenceSet<'a> {
             if assignment.provider != Fleet::Gitlab {
                 return check("", "failure", "Missing provider report binding", None);
             }
-            let verdict =
-                single_job(self.jobs, "verdict", Fleet::Gitlab, self.attempt, self.complete, None);
+            let verdict = single_job(
+                self.jobs,
+                "verdict",
+                Fleet::Gitlab,
+                self.attempt,
+                self.complete,
+                None,
+            );
             constrain(&mut result, &verdict);
             if result.state == "success" && !self.current_reports(assignment) {
-                return check("", "failure", "Report verdict predates producer results", None);
+                return check(
+                    "",
+                    "failure",
+                    "Report verdict predates producer results",
+                    None,
+                );
             }
         }
         constrain(&mut result, &self.control);
@@ -423,21 +596,35 @@ impl<'a> EvidenceSet<'a> {
     }
 
     fn current_reports(&self, assignment: &Assignment) -> bool {
-        let Some(started) = self.jobs.iter()
+        let Some(started) = self
+            .jobs
+            .iter()
             .find(|job| job["name"] == "verdict")
             .and_then(|job| timestamp(&job["started_at"]))
         else {
             return false;
         };
-        self.jobs.iter()
-            .filter(|job| job["name"].as_str().is_some_and(|name| assignment.jobs.contains(name)))
+        self.jobs
+            .iter()
+            .filter(|job| {
+                job["name"]
+                    .as_str()
+                    .is_some_and(|name| assignment.jobs.contains(name))
+            })
             .all(|job| timestamp(&job["finished_at"]).is_some_and(|end| end <= started))
     }
 }
 
-fn distinct<'a>(mut jobs: impl Iterator<Item = &'a Value>) -> bool {
+fn distinct<'a, I>(mut jobs: I) -> bool
+where
+    I: Iterator<Item = &'a Value>,
+{
     let mut ids = BTreeSet::new();
-    jobs.all(|job| job["id"].as_u64().is_some_and(|id| id > 0 && ids.insert(id)))
+    jobs.all(|job| {
+        job["id"]
+            .as_u64()
+            .is_some_and(|id| id > 0 && ids.insert(id))
+    })
 }
 
 fn timestamp(value: &Value) -> Option<OffsetDateTime> {
@@ -457,7 +644,11 @@ fn single_job(
         if complete {
             return check("", "failure", format!("Missing {name}"), None);
         }
-        let state = if attempt.now >= attempt.run.deadline { "error" } else { "pending" };
+        let state = if attempt.now >= attempt.run.deadline {
+            "error"
+        } else {
+            "pending"
+        };
         return check("", state, format!("Waiting for {name}"), None);
     };
     if matches.next().is_some() || job["id"].as_u64().is_none_or(|id| id == 0) {
@@ -487,15 +678,26 @@ fn single_job(
             (status, "web_url")
         }
     };
-    let Some(url) = job[link].as_str().filter(|value| value.starts_with("https://")) else {
+    let Some(url) = job[link]
+        .as_str()
+        .filter(|value| value.starts_with("https://"))
+    else {
         return check("", "failure", "Missing native job link", None);
     };
-    let started = timestamp(&job["started_at"])
-        .and_then(|date| u64::try_from(date.unix_timestamp()).ok());
+    let started =
+        timestamp(&job["started_at"]).and_then(|date| u64::try_from(date.unix_timestamp()).ok());
     let state = match outcome {
         "success" if started.is_some() => "success",
-        "queued" | "waiting" | "pending" | "created" | "preparing" | "running"
-        | "in_progress" | "waiting_for_resource" | "scheduled" | "requested" => "pending",
+        "queued"
+        | "waiting"
+        | "pending"
+        | "created"
+        | "preparing"
+        | "running"
+        | "in_progress"
+        | "waiting_for_resource"
+        | "scheduled"
+        | "requested" => "pending",
         _ => "failure",
     };
     if let Some(blocked) = blocked
@@ -506,7 +708,12 @@ fn single_job(
         )
     {
         *blocked = true;
-        return check("", "error", format!("Queue budget exceeded for {name}"), Some(url));
+        return check(
+            "",
+            "error",
+            format!("Queue budget exceeded for {name}"),
+            Some(url),
+        );
     }
     check("", state, format!("{name} {outcome}"), Some(url))
 }
