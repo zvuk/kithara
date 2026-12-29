@@ -12,8 +12,9 @@ use kithara_worker::Worker;
 use super::{
     ActionAtItemEnd, DeckPart, DeckPass, FixtureSource, FrameCount, HostedDeck, LaneFrame, Outbox,
     Outcome, PlayError, Player, PlayingStatus, Queue, QueueCommand, QueueError, QueueEvent,
-    QueueFixture, Returned, Seq, SessionFrame, TestPools, TrackId, TrackReceipt, TrackStatus, When,
-    WorkerOwner, answer_load, empty_queue, mock, tick_fixture, with_outbox, worker_owner,
+    QueueFixture, Rejection, Returned, Seq, SessionFrame, SlotMark, TestPools, TrackId,
+    TrackReceipt, TrackStatus, When, WorkerOwner, answer_load, empty_queue, mock, tick_fixture,
+    with_outbox, worker_owner,
 };
 use crate::{
     AdvanceReason, Transition, consts,
@@ -148,17 +149,6 @@ fn cut_frames() -> FrameCount {
     FrameCount::for_seconds(consts::MATERIAL_CUT_SECONDS, mock::SAMPLE_RATE)
 }
 
-fn applied_frame(outcome: &Outcome<DeckProtocol>, parts: &[DeckPart]) -> Option<SessionFrame> {
-    let Outcome::Applied { at, .. } = outcome else {
-        return None;
-    };
-    let Some(DeckPart::MaterialCut { entry, .. }) = parts.first() else {
-        return Some(*at);
-    };
-    assert_eq!(*at + cut_frames(), *entry);
-    Some(*entry)
-}
-
 struct Material {
     queue: Queue<TestPools>,
     deck: mock::DeckRig<TestPools>,
@@ -172,7 +162,7 @@ struct Opened {
 }
 
 impl Opened {
-    fn answer_seek(&mut self, expected: Position) {
+    fn answer_seek(&mut self, expected: Position) -> LaneFrame {
         self.lane.drain();
         let due = self
             .lane
@@ -189,6 +179,7 @@ impl Opened {
             ready: Some(segment),
         });
         self.assert_idle();
+        LaneFrame { segment, frame: 0 }
     }
 
     fn assert_idle(&mut self) {
@@ -218,11 +209,7 @@ impl Material {
             position: Position::ZERO,
         })
         .unwrap();
-        rig.apply(QueueCommand::Select {
-            id: first,
-            transition: Transition::None,
-        })
-        .unwrap();
+        rig.select(first);
         answer_load(&mut rig.queue, &mut rig.deck, FixtureSource::Synthetic).await;
         finish(&mut rig.queue, &mut rig.deck);
         assert_eq!(rig.queue.current, Some(first));
@@ -236,6 +223,11 @@ impl Material {
 
     fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
         apply(&mut self.queue, &mut self.deck, command)
+    }
+
+    fn select(&mut self, id: TrackId) {
+        let transition = Transition::None;
+        self.apply(QueueCommand::Select { id, transition }).unwrap();
     }
 
     fn deliver_in(&mut self, frames: usize) {
@@ -342,10 +334,11 @@ impl Material {
         for receipt in receipts {
             let seq = receipt.seq();
             let (mut outcome, mut batch) = receipt.into();
-            if let Some(entry) = applied_frame(&outcome, &batch.commands)
-                && let Outcome::Applied { at, .. } = &mut outcome
+            if let Outcome::Applied { at, .. } = &mut outcome
+                && let Some(DeckPart::MaterialCut { entry, .. }) = batch.commands.first()
             {
-                *at = entry;
+                assert_eq!(*at + cut_frames(), *entry);
+                *at = *entry;
             }
             with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
                 Player::settle(
@@ -376,7 +369,7 @@ impl Material {
         self.queue.active.get(index).unwrap().slot
     }
 
-    fn handover(&mut self) -> (SessionFrame, Vec<Receipt<DeckProtocol>>) {
+    fn handover(&mut self) -> Vec<Receipt<DeckProtocol>> {
         let target = self.queue.target.expect("submitted target");
         let seq = self.queue.pending_handover.map_or_else(
             || target.continued.expect("submitted seat").seq(),
@@ -395,23 +388,26 @@ impl Material {
                 .expect("scheduled handover");
             receipts.extend(self.run(i64::try_from(wait).expect("scheduled frame fits i64")));
             if let Some(receipt) = receipts.iter().find(|receipt| receipt.seq() == seq) {
-                let at = applied_frame(receipt.outcome(), &receipt.batch().commands)
-                    .expect("the entry applies");
-                return (at, receipts);
+                assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+                return receipts;
             }
         }
     }
 
-    fn enter(&mut self) -> SessionFrame {
-        let (at, receipts) = self.handover();
-        self.settle(receipts);
-        at
+    fn settle_withdrawal(&mut self, seq: Seq) {
+        let replies = self.run(0);
+        let reply = replies.iter().find(|r| r.seq() == seq).unwrap();
+        assert!(matches!(
+            reply.outcome(),
+            Outcome::Rejected(Rejection::Stale)
+        ));
+        self.settle(replies);
     }
 
-    fn enter_cut(&mut self) -> SessionFrame {
+    fn enter_cut(&mut self) {
         let from = self.slot();
         let pending = self.queue.pending_handover.expect("submitted cut");
-        let (at, receipts) = self.handover();
+        let receipts = self.handover();
         let parts = &receipts
             .iter()
             .find(|receipt| receipt.seq() == pending.seq)
@@ -437,7 +433,6 @@ impl Material {
             ));
         }
         self.settle(receipts);
-        at
     }
 
     fn enter_all(&mut self, steps: &[(TrackId, &str, u64)]) {
@@ -458,7 +453,7 @@ impl Material {
     }
 
     fn enter_continued(&mut self) {
-        let (_, receipts) = self.handover();
+        let receipts = self.handover();
         let mut parts = receipts
             .iter()
             .flat_map(|receipt| &receipt.batch().commands);
@@ -506,13 +501,7 @@ async fn reprepare(#[by_ref] worker_owner: &WorkerOwner, #[case] slots: usize, #
             }),
             Err(PlayError::Full("material entry"))
         ));
-        let replies = rig.run(0);
-        assert!(
-            replies
-                .iter()
-                .any(|r| r.seq() == seq && matches!(r.outcome(), Outcome::Rejected(_)))
-        );
-        rig.settle(replies);
+        rig.settle_withdrawal(seq);
     } else {
         assert_eq!(rig.entry(), Some(MaterialEntry::Bound(to)));
         assert!(rig.queue.pending_handover.is_none());
@@ -551,15 +540,28 @@ async fn committed_seek(
     rig.replace("c.wav").unwrap();
     let mut incoming = rig.open();
     rig.attach();
-    let applied = (!paused).then(|| rig.handover().1);
+    let applied = (!paused).then(|| rig.handover());
     rig.seek(10);
-    let receipts = applied.unwrap_or_else(|| rig.handover().1);
+    let receipts = applied.unwrap_or_else(|| rig.handover());
     rig.settle(receipts);
     old.assert_idle();
-    incoming.answer_seek(Position::from_millis(10));
+    let position = Position::from_millis(10);
+    let lane = incoming.answer_seek(position);
+    rig.attach();
+    let index = usize::from(rig.slot().get());
+    let slot = &mut rig.queue.deck.mixer.slots[index];
+    slot.source.insert(fixture_chunk()).segment = lane.segment;
+    slot.position = position.as_secs_f64();
+    slot.mark = Some(SlotMark {
+        session: SessionFrame::new(0),
+        lane,
+        position,
+    });
+    tick_fixture(&mut rig.queue, &mut rig.deck);
+    assert!(rig.queue.held_position.is_none());
     rig.attach();
     assert_eq!(rig.url(), Some(rig.uri("c.wav")));
-    assert_eq!(rig.position(), Position::from_millis(10));
+    assert_eq!(rig.position(), position);
     if paused {
         assert!(!rig.queue.control().is_playing());
         rig.apply(QueueCommand::Play { at: When::Next }).unwrap();
@@ -600,7 +602,7 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
         rig.attach();
         opened.assert_idle();
         let seq = rig.queue.pending_handover.unwrap().seq;
-        let (at, receipts) = rig.handover();
+        let receipts = rig.handover();
         let receipt = receipts.iter().find(|receipt| receipt.seq() == seq);
         let &Outcome::Applied { at: marker, .. } = receipt.unwrap().outcome() else {
             panic!("the marker applies");
@@ -610,9 +612,9 @@ async fn burst(#[by_ref] worker_owner: &WorkerOwner, #[case] hosted: bool, #[cas
         if let Some(previous) = previous {
             assert_eq!(marker, previous + consts::MATERIAL_DWELL);
         }
-        previous = Some(at);
         rig.settle(receipts);
         let since = marker + cut_frames();
+        previous = Some(since);
         let status = rig.queue.current_track().unwrap().snapshot().status;
         assert_eq!(status, PlayingStatus::Playing { since });
         assert_eq!(rig.url(), Some(rig.uri(name)));
@@ -703,12 +705,7 @@ async fn a_queued_entry_replacement_follows_a_failed_one(#[by_ref] worker_owner:
     assert_eq!(rig.replace_at(third, "c.wav"), None);
     rig.seek(10);
     rig.refuse();
-    assert_eq!(rig.queue.target.map(|target| target.to), Some(third));
-    let opened = rig.open();
-    assert_eq!(opened.position, Position::from_millis(10));
-    rig.attach();
-    rig.enter_cut();
-    assert_eq!(rig.queue.current, Some(third));
+    rig.enter_all(&[(third, "c.wav", 10)]);
     rig.close().await;
 }
 
@@ -813,7 +810,8 @@ async fn transport_and_navigation_drop_queued_replacements(
         assert_eq!((target.to, target.playing), (other, true));
         let _opened = rig.open();
         rig.attach();
-        rig.enter();
+        let receipts = rig.handover();
+        rig.settle(receipts);
         assert_eq!(rig.queue.current, Some(other));
         assert!(rig.queue.target.is_none());
     }
@@ -852,6 +850,7 @@ async fn teardown_backlog(#[by_ref] worker_owner: &WorkerOwner, #[case] close: b
 #[case::free_slot(4, 0)]
 #[case::selected_neighbor(4, 1)]
 #[case::auto_neighbor(4, 2)]
+#[case::submitted_neighbor(4, 3)]
 async fn distinct_material_uses_cut(
     #[by_ref] worker_owner: &WorkerOwner,
     #[case] slots: usize,
@@ -864,24 +863,35 @@ async fn distinct_material_uses_cut(
         next
     } else {
         let next = rig.append();
-        with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
-            queue.next_target(
-                Transition::None,
-                AdvanceReason::NaturalEof,
-                When::Next,
-                mode == 2,
-                Some(&mock::output(None).get()),
-                out,
-            )
-        })
-        .unwrap();
-        rig.apply(QueueCommand::Remove(rig.first)).unwrap();
-        assert!(rig.queue.target.unwrap().needs_cut());
+        if mode == 2 {
+            with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
+                queue.next_target(
+                    Transition::None,
+                    AdvanceReason::NaturalEof,
+                    When::Next,
+                    true,
+                    Some(&mock::output(None).get()),
+                    out,
+                )
+            })
+            .unwrap();
+        } else {
+            rig.select(next);
+        }
+        if mode != 3 {
+            rig.apply(QueueCommand::Remove(rig.first)).unwrap();
+        }
         next
     };
     let opened = rig.open();
     assert_eq!(opened.position, Position::ZERO);
     rig.attach();
+    if mode == 3 {
+        let seq = rig.queue.pending_handover.unwrap().seq;
+        rig.apply(QueueCommand::Remove(rig.first)).unwrap();
+        rig.settle_withdrawal(seq);
+    }
+    assert!(rig.queue.target.unwrap().needs_cut());
     rig.enter_cut();
     assert_eq!(rig.queue.current, Some(next));
     rig.close().await;

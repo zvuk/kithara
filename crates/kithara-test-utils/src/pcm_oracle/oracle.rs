@@ -150,9 +150,8 @@ impl ContinuityOracle {
             let second = pcm[..frame]
                 .last_chunk::<2>()
                 .map_or(0.0, |[a, b]| (delta - (b - a)).abs());
-            let past = before.prediction(pcm);
+            let (past, future) = before.predictions(&after, pcm);
             let forward = delta - past.slope(preceding(&pcm[..frame]));
-            let future = after.prediction(pcm);
             let noise = consts::DIFFERENCE_RATIO * past.noise.max(future.noise);
             let short_edge = forward.abs() > consts::DC_THRESHOLD.max(noise);
             if let Some(jump) = self.dc_jump(pcm, channel, frame, delta, short_edge) {
@@ -225,8 +224,11 @@ impl ContinuityOracle {
         if !short_edge && !aligned {
             return None;
         }
-        let past = Prediction::fit(before);
-        let future = Prediction::fit(after);
+        let mut past = Envelope::default();
+        let mut future = Envelope::default();
+        past.slide(pcm, frame - self.dc_window..frame);
+        future.slide(pcm, frame..frame + self.dc_window);
+        let (past, future) = past.predictions(&future, pcm);
         let left = preceding(before);
         let right = following(after);
         let edge = common_shift(delta - past.slope(&left), delta - future.slope(&right));

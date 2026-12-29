@@ -67,8 +67,30 @@ impl Envelope {
         )
     }
 
-    pub(super) fn prediction(&self, pcm: &[f64]) -> Prediction {
-        self.trend.prediction(&pcm[self.frames.clone()])
+    pub(super) fn predictions(&self, after: &Self, pcm: &[f64]) -> (Prediction, Prediction) {
+        let left = self.frames.len();
+        let right = after.frames.len();
+        let past = self.trend.prediction(left);
+        let future = after.trend.prediction(right);
+        if matches!(past.model, Model::Pair { .. }) || matches!(future.model, Model::Pair { .. }) {
+            let span = &pcm[self.frames.start..after.frames.end];
+            let gap = left.saturating_sub(1)..span.len() - right;
+            let max = left.min(right).saturating_sub(1).max(left.max(right) / 2);
+            if let Some((lag, noise)) = repeated_period(span, gap, max, self.slope + after.slope) {
+                let cycle = |length, fallback| {
+                    if length > lag {
+                        Prediction {
+                            model: Model::Cycle(lag),
+                            noise,
+                        }
+                    } else {
+                        fallback
+                    }
+                };
+                return (cycle(left, past), cycle(right, future));
+            }
+        }
+        (past, future)
     }
 
     pub(super) fn has_trend_window(&self) -> bool {
@@ -106,8 +128,8 @@ impl Trend {
         self.far_power += weight * far * far;
     }
 
-    fn prediction(&self, pcm: &[f64]) -> Prediction {
-        let count = pcm.len().saturating_sub(consts::TREND_FRAMES - 1);
+    fn prediction(&self, length: usize) -> Prediction {
+        let count = length.saturating_sub(consts::TREND_FRAMES - 1);
         if count == 0 || self.power <= 0.0 {
             return Prediction {
                 model: Model::Constant,
@@ -120,12 +142,6 @@ impl Trend {
             return Prediction {
                 model: Model::Tone(ratio.clamp(-consts::MAX_TONE_FACTOR, consts::MAX_TONE_FACTOR)),
                 noise: root_mean(residual, count),
-            };
-        }
-        if let Some((period, noise)) = repeated_period(pcm, self.power) {
-            return Prediction {
-                model: Model::Cycle(period),
-                noise,
             };
         }
         let sum = (self.far_outer - ratio * self.far_center) / residual;
@@ -147,18 +163,24 @@ impl Trend {
     }
 }
 
-/// A period needs two cycles with prediction error bounded by flank energy.
-fn repeated_period(pcm: &[f64], power: f64) -> Option<(usize, f64)> {
+/// Compare derivatives across both flanks. Omit differences that touch the possible defect.
+fn repeated_period(pcm: &[f64], gap: Range<usize>, max: usize, power: f64) -> Option<(usize, f64)> {
     let limit = f64::from(f32::EPSILON) * power;
-    (consts::MIN_PERIOD..=pcm.len() / 2).find_map(|lag| {
-        let error = pcm
-            .array_windows::<2>()
-            .zip(pcm[lag..].array_windows::<2>())
-            .try_fold(0.0, |sum, ([a, b], [c, d])| {
-                let error = sum + ((b - a) - (d - c)).powi(2);
-                (error <= limit).then_some(error)
-            })?;
-        Some((lag, root_mean(error, pcm.len() - lag - 1)))
+    (consts::MIN_PERIOD..=max).find_map(|lag| {
+        let mut error = 0.0;
+        let mut count = 0;
+        for i in 0..pcm.len() - lag - 1 {
+            let j = i + lag;
+            if gap.contains(&i) || gap.contains(&j) {
+                continue;
+            }
+            error += ((pcm[i + 1] - pcm[i]) - (pcm[j + 1] - pcm[j])).powi(2);
+            if error > limit {
+                return None;
+            }
+            count += 1;
+        }
+        (count >= consts::TREND_FRAMES).then(|| (lag, root_mean(error, count)))
     })
 }
 
@@ -176,14 +198,6 @@ pub(super) struct Prediction {
 }
 
 impl Prediction {
-    pub(super) fn fit(pcm: &[f64]) -> Self {
-        let mut trend = Trend::default();
-        for samples in pcm.array_windows() {
-            trend.update(samples, 1.0);
-        }
-        trend.prediction(pcm)
-    }
-
     pub(super) fn can_extrapolate(&self, rms: f64) -> bool {
         !matches!(self.model, Model::Constant) && self.noise <= f64::from(f32::EPSILON).sqrt() * rms
     }

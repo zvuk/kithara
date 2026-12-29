@@ -344,9 +344,10 @@ where
             continued: None,
             repeat: None,
             chained: false,
-            material: self.material.take_start(id).or_else(|| {
-                (reason == AdvanceReason::RemovedCurrent).then_some(MaterialEntry::Origin)
-            }),
+            material: self
+                .material
+                .take_start(id)
+                .or(MaterialEntry::for_reason(reason)),
         };
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);

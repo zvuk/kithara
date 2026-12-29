@@ -507,3 +507,12 @@ fn nonaligned_cycle_keeps_edges(#[case] error: f32) {
     pcm[0] += error;
     check_carrier(&pcm, 480, 0.01);
 }
+
+#[kithara::test]
+fn a_long_cycle_can_span_the_seam() {
+    let mut cycle = [&[-0.5; 6][..], &[0.5; 6]].concat().repeat(19);
+    cycle.extend([-0.5; 10]);
+    cycle.extend([0.5; 10]);
+    let pcm: Vec<_> = cycle.into_iter().cycle().skip(139).take(960).collect();
+    check_carrier(&pcm, 480, 1e-6);
+}

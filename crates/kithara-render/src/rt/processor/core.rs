@@ -318,14 +318,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             let at = SessionFrame::new(
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
-            if cursor == 0 {
-                while let Some(due) = level.next_immediate(at) {
-                    self.deck
-                        .take_due(due, RenderClock::Live(context), PlayerResource::read);
-                    self.deck.resolve_armed(level, start, at);
-                }
-            }
-            self.deck.fire_material_cuts(
+            self.deck.apply_boundary(
                 level,
                 start,
                 at,

@@ -177,7 +177,9 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         if self.material_owner() == Some(id) {
-            self.check_material_source(id, &source)?;
+            if let Some(loader) = &self.loader {
+                loader.source_config(id, source.clone())?;
+            }
             return self.queue_material(id, source, None);
         }
         self.start_material((id, MaterialEntry::Unbound), |queue| {
@@ -193,15 +195,11 @@ where
         if self.material_owner().is_none() {
             return Ok(false);
         }
-        let occupied = self.material.pending.back().map_or_else(
-            || {
-                self.target
-                    .and_then(|target| target.material?.position())
-                    .is_some()
-            },
-            |pending| pending.entry.is_some(),
+        let entry = self.material.pending.back().map_or_else(
+            || self.target?.material?.position(),
+            |pending| pending.entry,
         );
-        if occupied {
+        if entry.is_some() {
             return Err(PlayError::Full("material entry").into());
         }
         self.refuse_material_custody()?;
@@ -225,17 +223,6 @@ where
             }
         }
         Ok(true)
-    }
-
-    fn check_material_source(
-        &self,
-        id: TrackId,
-        source: &TrackSource<S>,
-    ) -> Result<(), QueueError> {
-        if let Some(loader) = &self.loader {
-            loader.source_config(id, source.clone())?;
-        }
-        Ok(())
     }
 
     fn refuse_material_custody(&mut self) -> Result<(), PlayError> {
@@ -336,10 +323,10 @@ where
 
     fn material_busy(&self) -> bool {
         self.pending_handover.is_some()
-            || self.target.is_some_and(|target| {
-                !target.auto
-                    && (target.material.is_some() || self.incoming_index(target.to).is_some())
-            })
+            || self.active_material().is_some()
+            || self
+                .target
+                .is_some_and(|target| !target.auto && self.incoming_index(target.to).is_some())
     }
 
     pub(super) fn continues_source(&self, id: TrackId) -> bool {
@@ -359,16 +346,10 @@ where
             .iter()
             .position(|record| record.id == old)
             .ok_or(QueueError::UnknownTrackId(old))?;
-        let playing = self
-            .target
-            .filter(|target| target.material.is_some())
-            .map_or_else(
-                || {
-                    self.current
-                        .is_some_and(|current| self.is_entry_playing(current))
-                },
-                |target| target.playing,
-            );
+        let playing = match self.target {
+            Some(target) if target.material.is_some() => target.playing,
+            _ => self.current.is_some_and(|id| self.is_entry_playing(id)),
+        };
         self.remove_record(index, old, Some(id));
         self.insert_entry(id, source, Position::ZERO, Placement::At(index));
         self.request_transition(

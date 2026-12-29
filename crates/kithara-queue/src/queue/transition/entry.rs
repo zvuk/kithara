@@ -231,9 +231,7 @@ where
         target.settings = settings;
         target.transition = transition;
         target.reason = reason;
-        if reason == AdvanceReason::RemovedCurrent {
-            target.material.get_or_insert(MaterialEntry::Origin);
-        }
+        target.material = target.material.or(MaterialEntry::for_reason(reason));
         let load = self
             .incoming_index(id)
             .and_then(|index| self.active.get(index))

@@ -154,9 +154,8 @@ where
                 output,
                 out,
             )?;
-            if let Some(pending) = pending
-                && let Some(seq) = removal_seq
-                && let Some(target) = &mut self.target
+            if let (Some(pending), Some(seq), Some(target)) =
+                (pending, removal_seq, &mut self.target)
             {
                 target.continued = Some(Continuation::Removal {
                     seq,

@@ -421,7 +421,7 @@ where
         }
         self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
         self.enter_target(index, self.earliest()?, target.reason)?;
-        if target.playing && self.target.is_none() {
+        if let (true, None) = (target.playing, self.target) {
             let at = match target.bound {
                 Some(TargetBound::At(frame)) => When::At(frame),
                 _ => When::Next,

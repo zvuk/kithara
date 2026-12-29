@@ -1,12 +1,10 @@
-use kithara_test_utils::kithara;
-
-use super::Slot;
-use crate::{
-    Batch, ChannelConfig, Outcome, Protocol, Publication, PublicationState, Rejection, Seq, When,
-    channel,
+use super::{
+    Batch, ChannelConfig, NonZeroUsize, Outcome, Protocol, Rejection, Seq, Slot, When, channel,
+    kithara, outcomes,
 };
+use crate::{Publication, PublicationState};
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 struct Held;
 
 impl Protocol for Held {
@@ -27,17 +25,20 @@ impl Protocol for Held {
     }
 }
 
+fn entry(at: u64, basis: Option<Seq>) -> Batch<Held> {
+    Batch {
+        basis: vec![(Slot(0), basis)],
+        commands: vec![at],
+    }
+}
+
 #[kithara::test]
 #[case::enters(false, true)]
 #[case::parked(true, true)]
 #[case::scheduled(true, false)]
 fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool) {
     let (mut sender, mut inbox) = channel::<Held>(ChannelConfig::builder().targets(1).build());
-    let make = |entry| Batch {
-        basis: vec![(Slot(0), None)],
-        commands: vec![entry],
-    };
-    let held = sender.send(When::At(5), make(10)).unwrap();
+    let held = sender.send(When::At(5), entry(10, None)).unwrap();
     assert_eq!(sender.basis(Slot(0), When::At(7)), None);
     assert_eq!(sender.basis(Slot(0), When::At(10)), Some(held));
     inbox.drain();
@@ -47,23 +48,15 @@ fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool)
         assert_eq!(due.defer(), held);
     }
     let other = if intervene {
-        let seq = sender.send(When::At(7), make(7)).unwrap();
+        let seq = sender.send(When::At(7), entry(7, None)).unwrap();
         assert_eq!(sender.basis(Slot(0), When::At(10)), Some(seq));
         Some(seq)
     } else {
         None
     };
-    let (proposal, mut votes) = Publication::new(std::num::NonZeroUsize::MIN);
-    sender
-        .propose(
-            12,
-            Batch {
-                basis: vec![(Slot(0), Some(other.unwrap_or(held)))],
-                commands: vec![12],
-            },
-            votes.pop().unwrap(),
-        )
-        .unwrap();
+    let (proposal, mut votes) = Publication::new(NonZeroUsize::MIN);
+    let next = entry(12, other.or(Some(held)));
+    sender.propose(12, next, votes.pop().unwrap()).unwrap();
     inbox.drain();
     inbox.prepare_timed(if parked { 5 } else { 0 }, |_| Ok(()));
     assert_eq!(proposal.state(), PublicationState::Ready);
@@ -76,27 +69,13 @@ fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool)
     } else {
         inbox.resume(held, 10, 10).unwrap().apply(());
     }
-    let replies: Vec<_> = sender
-        .receipts()
-        .map(|reply| {
-            let seq = reply.seq();
-            let (outcome, _): (Outcome<Held>, Batch<Held>) = reply.into();
-            (seq, outcome)
-        })
-        .collect();
+    let replies = outcomes(&mut sender);
     if let Some(other) = other {
         assert_eq!(replies.len(), 2);
-        assert!(
-            replies.iter().any(|(seq, outcome)| *seq == held
-                && matches!(outcome, Outcome::Rejected(Rejection::Stale)))
-        );
-        assert!(replies.iter().any(
-            |(seq, outcome)| *seq == other && matches!(outcome, Outcome::Applied { at: 7, .. })
-        ));
+        assert!(replies.contains(&(held, Outcome::Rejected(Rejection::Stale))));
+        assert!(replies.contains(&(other, Outcome::Applied { at: 7, data: () })));
     } else {
-        assert!(
-            matches!(replies.as_slice(), [(seq, Outcome::Applied { at: 10, .. })] if *seq == held)
-        );
+        assert_eq!(replies, [(held, Outcome::Applied { at: 10, data: () })]);
     }
 }
 
@@ -109,18 +88,8 @@ fn scoped_sender_projects_the_entry_frame() {
             .build(),
     );
     let scope = sender.open(1).unwrap();
-    let seq = sender
-        .scope(scope)
-        .unwrap()
-        .send(
-            When::At(5),
-            Batch {
-                basis: vec![(Slot(0), None)],
-                commands: vec![10],
-            },
-        )
-        .unwrap();
-    let port = sender.scope(scope).unwrap();
+    let mut port = sender.scope(scope).unwrap();
+    let seq = port.send(When::At(5), entry(10, None)).unwrap();
     assert_eq!(port.basis(Slot(0), When::At(7)), None);
     assert_eq!(port.basis(Slot(0), When::At(10)), Some(seq));
 }

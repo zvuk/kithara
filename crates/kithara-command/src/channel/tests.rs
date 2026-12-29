@@ -1,6 +1,5 @@
 #[path = "admission.rs"]
 mod admission;
-#[path = "projection_tests.rs"]
 mod projection;
 
 use std::{
@@ -84,12 +83,12 @@ fn run_block(inbox: &mut Inbox<Test>, start: u64, frames: usize) -> Vec<(usize, 
     applied
 }
 
-fn outcomes(sender: &mut Sender<Test>) -> Vec<(Seq, Outcome<Test>)> {
+fn outcomes<P: Protocol>(sender: &mut Sender<P>) -> Vec<(Seq, Outcome<P>)> {
     sender
         .receipts()
         .map(|receipt| {
             let seq = receipt.seq();
-            let (outcome, _): Parts = receipt.into();
+            let (outcome, _): (Outcome<P>, Batch<P>) = receipt.into();
             (seq, outcome)
         })
         .collect()

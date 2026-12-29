@@ -122,6 +122,10 @@ pub(super) enum MaterialEntry {
 }
 
 impl MaterialEntry {
+    pub(super) fn for_reason(reason: AdvanceReason) -> Option<Self> {
+        (reason == AdvanceReason::RemovedCurrent).then_some(Self::Origin)
+    }
+
     pub(super) const fn held(self) -> Option<Position> {
         match self {
             Self::Held(to) => Some(to),
