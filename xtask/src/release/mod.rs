@@ -8,12 +8,14 @@
 mod app;
 mod artifact;
 mod changelog;
+mod coherence;
 mod command;
 mod git;
 mod github;
 mod gitlab;
 mod notes;
 mod site;
+mod swift;
 mod tag;
 
 pub(crate) use artifact::sha256;

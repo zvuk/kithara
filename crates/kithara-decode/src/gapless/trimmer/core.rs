@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 use crate::{DecodeResult, GaplessInfo, GaplessTailCompensation};
 
 /// Inline batch of chunks released by one `GaplessTrimmer` operation.
-pub type GaplessOutput = SmallVec<[AudioChunk; 2]>;
+pub type GaplessOutput<C = AudioChunk> = SmallVec<[C; 2]>;
 
 use super::buffer::{BufferedChunks, chunk_frames, output_with, trim_leading, validate_geometry};
 

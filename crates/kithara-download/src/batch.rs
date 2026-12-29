@@ -213,7 +213,7 @@ fn spawn_fetch(
         let slow_bus = bus.clone();
         let fetch = async move {
             let result = RequestContext::new(&client, &cancel, request_id, bus.as_ref())
-                .establish(cmd)
+                .establish(cmd, &internal.response)
                 .await;
             deliver(
                 request_id,

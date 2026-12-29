@@ -1,11 +1,12 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::PoolRegion;
+use kithara_dsp::StatefulSample;
 use num_traits::AsPrimitive;
 
 use crate::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError, FxSlot, FxSlotParam,
-    consts, deck_effect::stereo_frame_count,
+    DeckEffect, EffectFormat, FxParamChange, FxParamDescriptor, FxParamUnit, FxPrepareError,
+    FxSlot, FxSlotParam, consts, deck_effect::stereo_frame_count,
 };
 
 /// A slot definition that puts the processor `inner` prepares behind a switch.
@@ -26,7 +27,10 @@ impl<C> Switch<C> {
     }
 }
 
-impl<S, C: FxSlot<S>> FxSlot<S> for Switch<C> {
+impl<S, W: EffectFormat, C: FxSlot<S, W>> FxSlot<S, W> for Switch<C>
+where
+    W::Plane: WorkingPlane,
+{
     delegate::delegate! {
         to self.0 {
             #[expr(with_enabled($))]
@@ -41,7 +45,7 @@ impl<S, C: FxSlot<S>> FxSlot<S> for Switch<C> {
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+    ) -> Result<Box<dyn DeckEffect<W>>, FxPrepareError> {
         let inner = self.0.prepare(rate, max_rate, pools)?;
         let controls = inner.parameters().iter().cloned().enumerate();
         let cells = controls
@@ -65,13 +69,15 @@ pub(crate) enum Cell {
     },
 }
 
+type Scratch<P> = [[P; consts::SWITCH_CHUNK_FRAMES]; 2];
+
 /// Prepared processors behind one switch, of which at most one stands there.
 ///
 /// The output sums the input and every choice by shares that move linearly over
 /// 5 ms to one source. A choice without a share is absent: it takes edits but no
 /// audio, and it starts reset when the fade to it starts.
-pub(crate) struct Switched {
-    choices: Box<[Box<dyn DeckEffect>]>,
+pub(crate) struct Switched<W: EffectFormat> {
+    choices: Box<[Box<dyn DeckEffect<W>>]>,
     cells: Box<[Cell]>,
     parameters: Box<[FxParamDescriptor]>,
     selected: usize,
@@ -79,17 +85,20 @@ pub(crate) struct Switched {
     /// The source the fade moves to: 0 is the input, then the choices.
     target: usize,
     /// The share of the input and of each choice where the fade started.
-    from: Box<[f32]>,
+    from: Box<[f64]>,
     step: usize,
     steps: usize,
-    scratch: [[f32; consts::SWITCH_CHUNK_FRAMES]; 2],
+    scratch: Box<[Scratch<W::Plane>]>,
 }
 
-impl Switched {
+impl<W: EffectFormat> Switched<W>
+where
+    W::Plane: WorkingPlane,
+{
     /// Puts `choices` behind a switch that starts off, with `selected`
     /// standing there. `cells` declares its parameters in index order.
     pub(crate) fn new(
-        choices: Box<[Box<dyn DeckEffect>]>,
+        choices: Box<[Box<dyn DeckEffect<W>>]>,
         cells: Vec<(Cell, FxParamDescriptor)>,
         selected: usize,
         rate: NonZeroU32,
@@ -101,6 +110,8 @@ impl Switched {
                 .into_iter()
                 .chain(choices.iter().map(|_| 0.0))
                 .collect(),
+            scratch: vec![[[W::Plane::ZERO; consts::SWITCH_CHUNK_FRAMES]; 2]; choices.len()]
+                .into_boxed_slice(),
             choices,
             cells: cells.into(),
             parameters: parameters.into(),
@@ -109,7 +120,6 @@ impl Switched {
             target: 0,
             step: steps,
             steps,
-            scratch: [[0.0; consts::SWITCH_CHUNK_FRAMES]; consts::STEREO.get()],
         }
     }
 
@@ -117,25 +127,30 @@ impl Switched {
         if self.on { self.selected } else { 0 }
     }
 
-    fn mix(&mut self, input: [&[f32]; 2], [left, right]: [&mut [f32]; 2]) {
+    fn mix(&mut self, input: [&[W::Plane]; 2], [left, right]: [&mut [W::Plane]; 2]) {
         let frames = input[0].len();
-        for (dry, out) in input.into_iter().zip([&mut *left, &mut *right]) {
-            for (frame, (dry, out)) in dry.iter().zip(out).enumerate() {
-                *out = self.share(0, frame + 1) * dry;
-            }
+        let active = self
+            .choices
+            .iter_mut()
+            .zip(&mut self.scratch)
+            .enumerate()
+            .filter(|(i, _)| i + 1 == self.target || self.from[i + 1] != 0.0);
+        for (_, (choice, [left, right])) in active {
+            choice.process(input, [&mut left[..frames], &mut right[..frames]]);
         }
-        for index in 0..self.choices.len() {
-            let source = index + 1;
-            if source != self.target && self.from[source] == 0.0 {
-                continue;
-            }
-            let [wet_left, wet_right] = &mut self.scratch;
-            let wet = [&mut wet_left[..frames], &mut wet_right[..frames]];
-            self.choices[index].process(input, wet);
-            for (wet, out) in self.scratch.iter().zip([&mut *left, &mut *right]) {
-                for (frame, (wet, out)) in wet.iter().zip(out).enumerate() {
-                    *out += self.share(source, frame + 1) * wet;
+        for (channel, out) in [left, right].into_iter().enumerate() {
+            for (frame, sample) in out.iter_mut().enumerate() {
+                let mut values = [W::Plane::ZERO; consts::SWITCH_INPUTS];
+                let mut shares = [0.0; consts::SWITCH_INPUTS];
+                values[0] = input[channel][frame];
+                shares[0] = self.share(0, frame + 1);
+                for (i, scratch) in self.scratch.iter().enumerate() {
+                    shares[i + 1] = self.share(i + 1, frame + 1);
+                    if shares[i + 1] != 0.0 {
+                        values[i + 1] = scratch[channel][frame];
+                    }
                 }
+                *sample = W::Plane::mix(values, shares, self.target);
             }
         }
         self.step += frames;
@@ -160,7 +175,7 @@ impl Switched {
         }
     }
 
-    fn settle(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+    fn settle(&mut self, input: [&[W::Plane]; 2], output: [&mut [W::Plane]; 2]) {
         self.step = self.steps;
         if let Some(choice) = self.target_choice() {
             choice.process(input, output);
@@ -171,30 +186,33 @@ impl Switched {
         }
     }
 
-    fn share(&self, source: usize, frames: usize) -> f32 {
+    fn share(&self, source: usize, frames: usize) -> f64 {
         let goal = if source == self.target { 1.0 } else { 0.0 };
         let step = self.step + frames;
         if step >= self.steps {
             return goal;
         }
-        let (step, steps): (f32, f32) = (step.as_(), self.steps.as_());
+        let (step, steps): (f64, f64) = (step.as_(), self.steps.as_());
         self.from[source] + step / steps * (goal - self.from[source])
     }
 
-    fn target_choice(&mut self) -> Option<&mut Box<dyn DeckEffect>> {
+    fn target_choice(&mut self) -> Option<&mut Box<dyn DeckEffect<W>>> {
         self.choices.get_mut(self.target.checked_sub(1)?)
     }
 }
 
-impl DeckEffect for Switched {
+impl<W: EffectFormat> DeckEffect<W> for Switched<W>
+where
+    W::Plane: WorkingPlane,
+{
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 
-    fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
+    fn process(&mut self, input: [&[W::Plane]; 2], output: [&mut [W::Plane]; 2]) {
         let Some(frames) = stereo_frame_count(input, &output) else {
             for out in output {
-                out.fill(0.0);
+                out.fill(W::Plane::ZERO);
             }
             return;
         };
@@ -286,4 +304,65 @@ fn fade_steps(rate: NonZeroU32) -> usize {
     (u64::from(rate.get()) * consts::SWITCH_FADE_MS)
         .div_ceil(1_000)
         .as_()
+}
+
+pub(crate) trait WorkingPlane: Copy + Send + 'static {
+    const ZERO: Self;
+
+    fn mix(
+        values: [Self; consts::SWITCH_INPUTS],
+        shares: [f64; consts::SWITCH_INPUTS],
+        anchor: usize,
+    ) -> Self;
+}
+
+impl WorkingPlane for f32 {
+    const ZERO: Self = 0.0;
+
+    fn mix(
+        values: [Self; consts::SWITCH_INPUTS],
+        shares: [f64; consts::SWITCH_INPUTS],
+        _: usize,
+    ) -> Self {
+        values
+            .into_iter()
+            .zip(shares)
+            .map(|(x, gain)| {
+                let gain: Self = gain.as_();
+                x * gain
+            })
+            .sum()
+    }
+}
+
+impl WorkingPlane for f64 {
+    const ZERO: Self = 0.0;
+
+    fn mix(
+        values: [Self; consts::SWITCH_INPUTS],
+        shares: [f64; consts::SWITCH_INPUTS],
+        _: usize,
+    ) -> Self {
+        values
+            .into_iter()
+            .zip(shares)
+            .map(|(x, gain)| x * gain)
+            .sum()
+    }
+}
+
+impl WorkingPlane for i128 {
+    const ZERO: Self = 0;
+
+    fn mix(
+        mut values: [Self; consts::SWITCH_INPUTS],
+        mut shares: [f64; consts::SWITCH_INPUTS],
+        anchor: usize,
+    ) -> Self {
+        values.swap(0, anchor);
+        shares.swap(0, anchor);
+        let gains =
+            shares.map(|gain| i64::coefficient(gain).expect("invariant: finite switch share"));
+        i64::weighted_from(values[0], &values[1..], &gains[1..]).unwrap_or(0)
+    }
 }

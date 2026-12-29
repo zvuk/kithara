@@ -92,3 +92,15 @@ arbitrary sleeps unless real-time.
 - Owner suite first; new file only for named repro. Large scenarios go in
   `tests/`; small unit tests stay in `#[cfg(test)]`.
 - Keep test helpers out of production; test every public API change.
+
+## Organization & TDD
+
+### No Config-Copy Tests
+
+Test code contracts with synthetic fixtures. Do not read live repository
+config, workflows, or manifests to assert CI policy values. For example, give
+the renderer a test lane and check rule order. Do not list the scheduled jobs.
+
+Only structural schema checks and generated-file drift checks can read live
+config. Compare committed output with the generator output, without a second
+copy of the policy.

@@ -55,6 +55,7 @@ kithara-test-utils = { workspace = true, features = ["test", "temp-dir", "mock"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { workspace = true }
+metabench = { workspace = true }
 
 [lints]
 workspace = true

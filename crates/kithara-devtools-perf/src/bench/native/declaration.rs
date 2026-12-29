@@ -83,6 +83,12 @@ pub(super) struct Arm {
     pub(super) truth: Truth,
 }
 
+impl Arm {
+    pub(super) fn is_yuby(&self) -> bool {
+        self.id == "native_decode/case/yuby"
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Truth {
@@ -180,7 +186,7 @@ impl Declaration {
                 !matches!(case.role, Role::Shipping)
                     || ((case.candidate.id.starts_with("native_decode/case/factory_")
                         || case.candidate.id == "native_decode/case/apple")
-                        && case.reference.id == "native_decode/case/yuby"),
+                        && case.reference.is_yuby()),
                 "shipping cases require a product factory and admitted peer"
             );
             if matches!(case.role, Role::Optimization) {

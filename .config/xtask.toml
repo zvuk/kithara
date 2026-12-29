@@ -5807,6 +5807,7 @@ path_globs = [
   "tests/crates/decode-seek/**/*",
   "tests/crates/decode/**/*",
   "tests/crates/hls/**/*",
+  "tests/crates/host-real-media/**/*",
   "tests/crates/host/**/*",
   "tests/crates/integration/**/*",
   "tests/crates/play-quality-switch/**/*",
@@ -5817,6 +5818,7 @@ path_globs = [
   "tests/crates/queue-network/**/*",
   "tests/crates/queue-zvuk/**/*",
   "tests/crates/queue/**/*",
+  "tests/crates/sync/**/*",
   "tests/src/**/*",
   "xtask/Cargo.toml",
   "xtask/build.rs",
@@ -5930,7 +5932,7 @@ steps = [
   ], label = "Apple MSRV check", env = { RUSTUP_TOOLCHAIN = "{pin.msrv_toolchain}" } },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "weekly"]
+kinds_gitlab = ["platforms", "weekly"]
 kinds_github = []
 timeout_minutes = 60
 
@@ -6090,7 +6092,7 @@ steps = [
   ], label = "Apple flash-off gate", env = { KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "platforms"
-kinds_gitlab = ["platforms", "main", "weekly"]
+kinds_gitlab = ["platforms", "weekly"]
 kinds_github = []
 timeout_minutes = 60
 

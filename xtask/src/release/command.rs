@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -8,16 +9,17 @@ use kithara_devtools::{Ctx, common::tools::ToolsConfig};
 
 use super::{
     artifact::{file_name, sha256},
-    changelog,
+    changelog, coherence,
     git::{Remote, git},
-    github, gitlab, notes, site, tag,
+    github, gitlab, notes, site, swift, tag,
 };
 use crate::{
+    ci::process::Process,
     config::{KitharaExt, ReleaseConfig},
     publish,
 };
 
-/// Local release artifact renderer; CI publishes through `ci release publish`.
+/// Render and check local release artifacts.
 #[derive(Debug, clap::Args)]
 pub(crate) struct ReleaseArgs {
     #[command(subcommand)]
@@ -50,6 +52,14 @@ enum ReleaseCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Check SDK versions against the latest release in the changelog.
+    VerifyCoherence {
+        /// Expected release version without the `v` prefix.
+        #[arg(long)]
+        version: String,
+    },
+    /// Check the Swift consumer and documentation dependency graphs.
+    VerifySwift,
 }
 
 pub(crate) fn run(args: &ReleaseArgs, ctx: &Ctx) -> Result<()> {
@@ -58,6 +68,10 @@ pub(crate) fn run(args: &ReleaseArgs, ctx: &Ctx) -> Result<()> {
     let tools = &ctx.config.tools;
     match &args.command {
         ReleaseCommand::App { identity } => super::app::build(ctx, identity.as_deref()),
+        ReleaseCommand::VerifyCoherence { version } => {
+            coherence::verify(&Process::new(&ctx.root, BTreeMap::new()), cfg, version)
+        }
+        ReleaseCommand::VerifySwift => swift::verify(&ctx.root, cfg, tools.program("swift")),
         ReleaseCommand::Changelog { version } => {
             if let Some(version) = version {
                 tag::validate_version(version)?;
@@ -258,8 +272,6 @@ fn require_config(cfg: &ReleaseConfig) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::{config::DocsChannel, consts};
 
@@ -282,9 +294,7 @@ mod tests {
     #[test]
     fn neither_channel_can_publish_a_partial_set_of_assets() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = KitharaExt::load(&crate::testing::workspace::root())
-            .unwrap()
-            .release;
+        let cfg = config();
         for name in cfg.assets() {
             fs::write(dir.path().join(name), b"x").unwrap();
         }

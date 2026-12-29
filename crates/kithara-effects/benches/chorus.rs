@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroU32;
-
 use criterion::{BenchmarkId, Criterion, Throughput};
 use kithara_effects::chorus::{Chorus, ChorusConfig};
 use kithara_test_utils::bufpool::pools;
+use serde_json::json;
+
+mod typed_support;
+
+use typed_support::probe::{BENCH_RATE, bench_switch_all, observe, switch_observation};
 
 struct Prepared {
+    frames: usize,
     effect: Chorus,
     input: Vec<f32>,
     left: Vec<f32>,
@@ -21,14 +25,10 @@ fn prepare(frames: usize) -> Prepared {
         .collect();
     let left = vec![0.0; frames];
     let right = left.clone();
-    let effect = Chorus::new(
-        NonZeroU32::new(48_000).expect("bench rate"),
-        NonZeroU32::new(48_000).expect("bench maximum rate"),
-        ChorusConfig::default(),
-        &pools(),
-    )
-    .expect("prepared chorus");
+    let effect = Chorus::new(BENCH_RATE, BENCH_RATE, ChorusConfig::default(), &pools())
+        .expect("prepared chorus");
     Prepared {
+        frames,
         effect,
         input,
         left,
@@ -53,7 +53,13 @@ fn process(prepared: &mut Prepared) {
     std::hint::black_box((&prepared.left, &prepared.right));
 }
 
-#[metabench::benchmark(CHORUS_STEREO, "chorus_process_48khz", "stereo", gungraun_setup = prepare)]
+#[metabench::benchmark(
+    CHORUS_STEREO,
+    "chorus_process_48khz",
+    "stereo",
+    gungraun_setup = prepare,
+    gungraun_teardown = observe_timing
+)]
 #[bench::frames_128(128_usize)]
 #[bench::frames_512(512_usize)]
 fn stereo_case(mut prepared: Prepared) -> Prepared {
@@ -61,7 +67,15 @@ fn stereo_case(mut prepared: Prepared) -> Prepared {
     prepared
 }
 
+fn observe_timing(p: Prepared) {
+    let s = switch_observation(ChorusConfig::default(), p.frames.max(2048), 1e-4);
+    let id = format!("chorus_process_48khz/stereo/frames_{}", p.frames);
+    observe(&id, &json!({"switch": s}));
+    drop(p);
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
+    bench_switch_all(c, "chorus_switch_512", 512, ChorusConfig::default());
     let mut group = c.benchmark_group("chorus_process_48khz");
     for frames in [128, 512] {
         group.throughput(Throughput::Elements(

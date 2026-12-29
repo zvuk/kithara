@@ -27,7 +27,7 @@ use crate::error::{DecodeError, DecodeResult};
 pub(crate) struct ReaderBootstrap {
     pub(crate) metadata: crate::TrackMetadata,
     pub(crate) byte_len_handle: Arc<AtomicU64>,
-    pub(crate) byte_pos_handle: Arc<AtomicU64>,
+    pub(crate) byte_pos_handle: Arc<super::super::adapter::ParserCursor>,
     pub(crate) format_reader: Box<dyn FormatReader>,
     pub(crate) wav_block_align: Option<NonZeroU16>,
 }

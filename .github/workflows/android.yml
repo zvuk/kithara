@@ -31,7 +31,7 @@ env:
   RUST_BACKTRACE: 1
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: ${{ inputs.plan != '' && format('android-placement-{0}', github.run_id) || format('android-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:

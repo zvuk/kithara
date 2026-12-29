@@ -1,8 +1,9 @@
 use std::io::{Seek, SeekFrom};
 
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolRegion, VecKey};
 use kithara_platform::sync::Arc;
-use kithara_resampler::ResamplerBackend;
+use kithara_resampler::{NoResamplerBackend, ResamplerBackend};
+use kithara_signal::{Sample, SampleRepr};
 use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, ReaderControl};
 
 #[cfg(feature = "ape")]
@@ -13,12 +14,48 @@ use super::{
     segment::{build_fmp4_segment_decoder, should_use_segment_aware},
 };
 use crate::{
-    DecodeError, DecodeResult, Decoder, DecoderConfig,
+    Admission, DecodeError, DecodeResult, Decoder, DecoderConfig, DecoderInput, TypedStream,
     demuxer::Demuxer,
     gapless::scoped_probe,
-    symphonia::{FileOpen, SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer},
+    probe::{ProbeHint, probe_source_hint, resolve_codec_container},
+    symphonia::{FileOpen, SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer, TypedDecoder},
     traits::BoxedSource,
 };
+
+impl<T: SampleRepr, S> TypedStream<T, S>
+where
+    Sample<T>: Send,
+    S: HasPool<u8> + HasPool<VecKey<Sample<T>, 8>>,
+{
+    /// # Errors
+    /// Returns a probe, codec or precision error.
+    pub fn open<I: DecoderInput + 'static>(
+        source: I,
+        pools: PoolRegion<S>,
+        admission: Admission,
+        variant: Option<usize>,
+        revision: u64,
+        control: ReaderControl,
+    ) -> DecodeResult<Self> {
+        let mut source: BoxedSource = Box::new(source);
+        let hint = probe_source_hint(&mut source, &ProbeHint::default(), &pools)?;
+        let (codec, container) = resolve_codec_container(&hint)?;
+        let config = DecoderConfig::<NoResamplerBackend, S>::builder()
+            .pools(pools)
+            .reader_control(control.clone())
+            .build();
+        let (demuxer, hold) = open_file_demuxer(source, codec, container, &config)?;
+        let decoder = TypedDecoder::<T>::new(
+            &demuxer.native_params,
+            admission,
+            demuxer.track_info().gapless,
+        )?;
+        let stream =
+            Self::new(demuxer, decoder, config.pools, control).with_epoch(variant, revision);
+        hold.commit();
+        Ok(stream)
+    }
+}
 
 pub(super) fn create<B, S>(
     source: BoxedSource,
@@ -99,7 +136,7 @@ where
 /// and MP4 edit-list presentation applied. Every codec that decodes the
 /// demuxer's packets shares this, so the decoded timeline does not depend on
 /// the codec.
-pub(super) fn open_file_demuxer<B, S>(
+pub(crate) fn open_file_demuxer<B, S>(
     mut source: BoxedSource,
     codec: AudioCodec,
     container: Option<ContainerFormat>,
