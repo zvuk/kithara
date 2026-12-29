@@ -45,6 +45,12 @@ impl CeilingGlide {
         self.level.has_settled().then_some(target)
     }
 
+    pub(super) fn settled_f64(&self) -> Option<f64> {
+        self.level
+            .has_settled()
+            .then(|| f64::from(f32::from(self.target)))
+    }
+
     /// The ceiling over the next frame.
     pub fn step(&mut self) -> f32 {
         if !self.level.has_settled() {
@@ -52,6 +58,14 @@ impl CeilingGlide {
             self.level.settle();
         }
         self.current()
+    }
+
+    pub(super) fn step_f64(&mut self) -> f64 {
+        if !self.level.has_settled() {
+            self.level.next_smoothed();
+            self.level.settle();
+        }
+        self.current_f64()
     }
 
     delegate::delegate! {
@@ -68,6 +82,11 @@ impl CeilingGlide {
     /// The lowest ceiling the frames before the next [`set`](Self::set) can hold.
     pub(super) fn lowest(&self) -> f32 {
         self.current().min(f32::from(self.target))
+    }
+
+    pub(super) fn current_f64(&self) -> f64 {
+        self.settled_f64()
+            .unwrap_or_else(|| self.level.current_value().exp())
     }
 
     fn current(&self) -> f32 {
