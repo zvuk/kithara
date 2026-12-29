@@ -285,7 +285,16 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     fn diff(&self, tree: &mut Tree) {
         let root = tree.state.downcast_mut::<Root>();
         root.ghost = DragGhost::new(root.session.label(), self.skin);
+        let mut captured = Vec::new();
+        crate::iced::immediate::take_captures(&mut tree.children[0], &mut captured);
         tree.diff_children(std::slice::from_ref(&self.child));
+        crate::iced::immediate::restore_captures(&mut tree.children[0], &mut captured);
+        let root = tree.state.downcast_mut::<Root>();
+        for mut retired in captured {
+            if crate::iced::immediate::cancel_captures(&mut retired, &mut root.pending) {
+                root.lead.admits(PointerInput::cancel_every());
+            }
+        }
     }
 
     fn draw(
@@ -336,6 +345,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             .as_widget_mut()
             .layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
+        if super::measure::retired(&mut children[0], &mut root.pending) {
+            root.lead.admits(PointerInput::cancel_every());
+        }
         if super::measure::opened(&mut children[0]) {
             root.session = DragSession::default();
             root.lead.admits(PointerInput::cancel_every());
@@ -516,3 +528,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "drag/tests.rs"]
+mod tests;

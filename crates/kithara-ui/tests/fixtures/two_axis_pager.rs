@@ -128,6 +128,14 @@ fn the_page_moves_only_on_free_swipes() {
             );
             assert_eq!(offset(&ui), 0.0);
         }
+        for key in [Key::ArrowRight, Key::PageDown, Key::End] {
+            ui.input(Input::KeyPressed {
+                key,
+                modifiers: Modifiers::default(),
+                text: None,
+            });
+            assert_eq!(offset(&ui), 0.0);
+        }
         send(&mut ui, PointerPhase::Move, -40.0, y);
         assert_eq!(offset(&ui), 0.0);
         if blur {

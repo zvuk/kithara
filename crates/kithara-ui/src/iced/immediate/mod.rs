@@ -12,7 +12,7 @@ mod wheel;
 
 pub(crate) use anchored::{Anchored, Placement, opened};
 pub(crate) use chrome::{ModuleChrome, corner_radius, drop_outline, frame_overlay};
-pub(crate) use custom::Custom;
+pub(crate) use custom::{Captured, Custom, cancel_captures, restore_captures, take_captures};
 pub(crate) use modal::Modal;
 pub use preview::LayoutPreview;
 pub(crate) use text::Text;

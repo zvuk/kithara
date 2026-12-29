@@ -649,6 +649,7 @@ where
             declared,
             owner: owns_pointer,
             path: route,
+            reading_path: path,
             plan: plan.as_ref(),
             read,
             skin: self.skin.at(path),

@@ -17,10 +17,9 @@ use iced::{
     window,
 };
 
-use super::cache::{MarkReplay, mark_and_replay};
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
-    iced::controls::{PaintState, Probe, snapped},
+    iced::controls::{PaintState, Probe, paint_region, snapped},
     interact::{Hit, Input, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact},
     render::{
         Published, Skin,
@@ -90,6 +89,8 @@ impl Focusable for CustomState {
 }
 
 struct CustomState {
+    path: String,
+    holds: Option<PointerInput>,
     key_ownership: PointerOwnership,
     focused: bool,
     drawn: Option<IcedInstant>,
@@ -99,16 +100,23 @@ struct CustomState {
 }
 
 impl CustomState {
-    fn new(kind: &str, kinds: Option<&CustomKinds>) -> Self {
-        let widget = kinds.and_then(|kinds| kinds.make(kind));
-        if widget.is_none() {
+    fn new(path: &str, kind: &str, kinds: Option<&CustomKinds>) -> Self {
+        let mut state = Self::vacant(path, kind);
+        *state.widget.get_mut() = kinds.and_then(|kinds| kinds.make(kind));
+        if state.widget.get_mut().is_none() {
             tracing::error!(kind, "no registered widget for this kind");
         }
+        state
+    }
+
+    fn vacant(path: &str, kind: &str) -> Self {
         Self {
+            path: path.to_owned(),
+            holds: None,
             key_ownership: PointerOwnership::Unchanged,
             focused: false,
             kind: kind.to_owned(),
-            widget: RefCell::new(widget),
+            widget: RefCell::new(None),
             paint: PaintState::default(),
             drawn: None,
         }
@@ -183,18 +191,20 @@ impl Custom<'_> {
         list.finish()
     }
 
-    /// State for this leaf, rebuilt when ownership of the slot changes. All
-    /// custom leaves share one state tag, so `kind` identifies the widget.
     fn state_for<'s>(&self, tree: &'s mut Tree) -> &'s mut CustomState {
         let state = tree.state.downcast_mut::<CustomState>();
-        if state.kind != self.kind {
-            *state = CustomState::new(self.kind, self.kinds);
+        if state.kind != self.kind || state.path != self.path {
+            *state = CustomState::new(self.path, self.kind, self.kinds);
         }
         state
     }
 }
 
 impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
+    fn diff(&self, tree: &mut Tree) {
+        self.state_for(tree);
+    }
+
     fn draw(
         &self,
         tree: &Tree,
@@ -207,16 +217,18 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<CustomState>();
-        mark_and_replay(
-            &mut MarkReplay {
-                paint: &state.paint,
-                renderer,
-                text_resources: self.skin.text_resources.as_ref(),
-                layout_bounds: bounds,
-                paint_bounds: snapped(bounds),
-            },
-            |_| Redrawn,
-            |local| self.list(state, local),
+        if bounds.width < 1.0 || bounds.height < 1.0 {
+            return;
+        }
+        let bounds = snapped(bounds);
+        state.paint.mark(Redrawn, || {
+            self.list(state, Rectangle::with_size(bounds.size()).into())
+        });
+        state.paint.replay(
+            renderer,
+            bounds,
+            |list| paint_region(self.transform, bounds.size(), list),
+            self.skin.text_resources.as_ref(),
         );
     }
 
@@ -250,7 +262,35 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        let bounds = layout.bounds();
+        let points = [
+            Pt { x: 0.0, y: 0.0 },
+            Pt {
+                x: bounds.width,
+                y: 0.0,
+            },
+            Pt {
+                x: 0.0,
+                y: bounds.height,
+            },
+            Pt {
+                x: bounds.width,
+                y: bounds.height,
+            },
+        ]
+        .map(|point| self.transform.apply(point));
+        let left = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+        let top = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let right = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+        let bottom = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let posed = Rectangle {
+            x: bounds.x + left,
+            y: bounds.y + top,
+            width: right - left,
+            height: bottom - top,
+        };
         let state = self.state_for(tree);
+        operation.custom(None, posed, &mut state.holds);
         if state.key_ownership == PointerOwnership::Release {
             operation.custom(None, layout.bounds(), &mut state.key_ownership);
         }
@@ -267,9 +307,9 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         for mut axis in axes {
             let id = Id::from(format!("{}/{:?}", self.path, axis.axis));
             state.focused = focused && axis.focused;
-            operation.focusable(Some(&id), layout.bounds(), state);
+            operation.focusable(Some(&id), posed, state);
             axis.focused = state.focused;
-            operation.custom(Some(&id), layout.bounds(), &mut axis);
+            operation.custom(Some(&id), posed, &mut axis);
             if axis.focused {
                 selected = Some(axis.axis);
             }
@@ -287,7 +327,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     }
 
     fn state(&self) -> State {
-        State::new(CustomState::new(self.kind, self.kinds))
+        State::new(CustomState::new(self.path, self.kind, self.kinds))
     }
 
     fn tag(&self) -> Tag {
@@ -343,6 +383,15 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         if matches!(input, Input::KeyPressed { .. }) {
             state.key_ownership = outcome.ownership();
         }
+        match outcome.ownership() {
+            PointerOwnership::Claim => {
+                if let Input::Pointer(pointer) = input {
+                    state.holds = Some(pointer);
+                }
+            }
+            PointerOwnership::Release => state.holds = None,
+            PointerOwnership::Unchanged => {}
+        }
         let captured = outcome.is_captured();
         if let Some(published) = outcome.value() {
             shell.publish(published);
@@ -354,6 +403,80 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         if state.repaint() != Repaint::None {
             shell.request_redraw();
         }
+    }
+}
+
+pub(crate) fn take_captures(tree: &mut Tree, captured: &mut Vec<Tree>) {
+    if tree.tag == Tag::of::<CustomState>()
+        && tree.state.downcast_ref::<CustomState>().holds.is_some()
+    {
+        let state = tree.state.downcast_ref::<CustomState>();
+        let placeholder = State::new(CustomState::vacant(&state.path, &state.kind));
+        captured.push(Tree {
+            tag: tree.tag,
+            state: std::mem::replace(&mut tree.state, placeholder),
+            children: Vec::new(),
+        });
+        return;
+    }
+    for child in &mut tree.children {
+        take_captures(child, captured);
+    }
+}
+
+pub(crate) fn restore_captures(tree: &mut Tree, captured: &mut Vec<Tree>) {
+    if tree.tag == Tag::of::<CustomState>() {
+        let state = tree.state.downcast_ref::<CustomState>();
+        if let Some(index) = captured.iter().position(|old| {
+            let old = old.state.downcast_ref::<CustomState>();
+            old.kind == state.kind && old.path == state.path
+        }) {
+            *tree = captured.swap_remove(index);
+        }
+        return;
+    }
+    for child in &mut tree.children {
+        restore_captures(child, captured);
+    }
+}
+
+pub(crate) fn cancel_captures(tree: &mut Tree, pending: &mut Vec<Published>) -> bool {
+    let mut released = false;
+    if tree.tag == Tag::of::<CustomState>() {
+        let state = tree.state.downcast_mut::<CustomState>();
+        if state.holds.take().is_some() {
+            released = true;
+            state.focused = false;
+            if let Some(widget) = state.widget.get_mut().as_mut()
+                && let Some(action) = widget
+                    .input(
+                        Input::Pointer(PointerInput::cancel_every()),
+                        Hit::new(None, Rectangle::default().into()),
+                    )
+                    .value()
+            {
+                pending.push(action);
+            }
+        }
+    }
+    for child in &mut tree.children {
+        released |= cancel_captures(child, pending);
+    }
+    released
+}
+
+#[derive(Default)]
+pub(crate) struct Captured(pub(crate) bool);
+
+impl Operation for Captured {
+    fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn std::any::Any) {
+        if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
+            self.0 |= holds.is_some();
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
     }
 }
 
@@ -488,7 +611,7 @@ mod tests {
     fn drawn(skin: &Skin) -> DrawList {
         let kinds = kinds(Repaint::None);
         let custom = Custom::new(consts::KIND, Some(&kinds), skin);
-        let state = CustomState::new(consts::KIND, Some(&kinds));
+        let state = CustomState::new(consts::KIND, consts::KIND, Some(&kinds));
         custom.list(
             &state,
             Rect {
@@ -835,6 +958,51 @@ mod tests {
                 key: "pair".into(),
                 value: crate::render::WriteValue::Point(Pt { x, y })
             }))
+        );
+    }
+
+    #[kithara::test]
+    fn translated_custom_ink_and_focus_extend_past_the_layout_box() {
+        struct FocusBounds(Vec<Rectangle>);
+        impl Operation for FocusBounds {
+            fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+                self.0.push(bounds);
+            }
+        }
+        let kinds = CustomKinds::default().with(
+            "pair",
+            || {
+                let surface =
+                    Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
+                        .expect("surface");
+                TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, surface).expect("pair")
+            },
+            |_| UiEvent::Window(WindowCommand::Minimize),
+        );
+        let renderer = renderer();
+        let pose = Transform::translate(Pt { x: 120.0, y: -30.0 });
+        let mut custom = Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", pose);
+        let mut tree = Tree::new(&custom as &dyn IcedWidget<Published, Theme, Renderer>);
+        let node = custom.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(100.0, 100.0)),
+        );
+        let state = tree.state.downcast_ref::<CustomState>();
+        let list = custom.list(state, Rectangle::with_size(node.size()).into());
+        let clip = paint_region(pose, node.size(), &list);
+        assert!(clip.contains(Point::new(170.0, 20.0)));
+        assert!(clip.y < 0.0);
+        let mut bounds = FocusBounds(Vec::new());
+        custom.operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
+        assert_eq!(
+            bounds.0,
+            [Rectangle {
+                x: 120.0,
+                y: -30.0,
+                width: 100.0,
+                height: 100.0
+            }; 2]
         );
     }
 }

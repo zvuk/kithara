@@ -101,6 +101,13 @@ where
         let Some(index) = self.aligned.iter().position(|item| item.target.node == id) else {
             return Ok(false);
         };
+        if self.root.pointer_capture_target().is_some_and(|owner| {
+            self.root
+                .get_widget(id)
+                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+        }) {
+            return Ok(true);
+        }
         self.scroll_input(index, input, None)
     }
 

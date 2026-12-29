@@ -56,6 +56,8 @@ struct ChildLayout {
 #[derive(Default)]
 pub(super) struct State {
     pub(super) surface: Option<(String, Box<SteppingSurface>)>,
+    retired: Vec<Published>,
+    cancelled: bool,
     shown: Vec<bool>,
     slots: Vec<usize>,
 }
@@ -214,6 +216,8 @@ impl<'a> Flex<'a> {
         for (index, shown) in state.shown.iter_mut().enumerate() {
             let visible = room.is_none_or(|room| self.child_layouts[index].band.stands(room));
             if *shown && !visible {
+                state.cancelled |=
+                    crate::iced::immediate::cancel_captures(&mut trees[index], &mut state.retired);
                 trees[index] = Tree::new(&self.children[index]);
             }
             *shown = visible;
@@ -291,6 +295,24 @@ pub(super) fn opened(tree: &mut Tree) -> bool {
         changed |= standing(shown, index) && opened(child);
     }
     changed
+}
+
+pub(super) fn retired(tree: &mut Tree, pending: &mut Vec<Published>) -> bool {
+    let mut cancelled = if tree.tag == Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        pending.append(&mut state.retired);
+        std::mem::take(&mut state.cancelled)
+    } else if tree.tag == Tag::of::<Drawn>() {
+        let state = tree.state.downcast_mut::<Drawn>();
+        pending.append(&mut state.retired);
+        std::mem::take(&mut state.cancelled)
+    } else {
+        false
+    };
+    for child in &mut tree.children {
+        cancelled |= retired(child, pending);
+    }
+    cancelled
 }
 
 /// Returns the last layout record, or `None` if child counts differ. Unlaid
@@ -617,6 +639,8 @@ pub(super) struct Measured<'a> {
 #[derive(Default)]
 struct Drawn {
     drawn: usize,
+    retired: Vec<Published>,
+    cancelled: bool,
 }
 
 impl<'a> Measured<'a> {
@@ -694,8 +718,13 @@ impl IcedWidget<Published, Theme, Renderer> for Measured<'_> {
         let drawn = self.pick(limits.max());
         let previous = self.drawn(tree);
         if previous != drawn {
+            let state = tree.state.downcast_mut::<Drawn>();
+            state.cancelled |= crate::iced::immediate::cancel_captures(
+                &mut tree.children[previous],
+                &mut state.retired,
+            );
             tree.children[previous] = Tree::new(&self.branches[previous]);
-            tree.state.downcast_mut::<Drawn>().drawn = drawn;
+            state.drawn = drawn;
         }
 
         let mut nodes = vec![LayoutNode::default(); self.branches.len()];

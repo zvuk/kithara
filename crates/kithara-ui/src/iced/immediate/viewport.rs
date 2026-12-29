@@ -351,7 +351,16 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             && shown.is_some()
             && !shell.is_event_captured()
         {
-            held.after_child(input, &hit, bar, bounds, shell);
+            let mut captured = super::Captured::default();
+            self.child.as_widget_mut().operate(
+                &mut tree.children[0],
+                child,
+                renderer,
+                &mut captured,
+            );
+            if !captured.0 {
+                held.after_child(input, &hit, bar, bounds, shell);
+            }
         }
     }
 }
@@ -592,6 +601,10 @@ pub(crate) struct Admission<'shell, 'messages> {
 
 impl Operation for Admission<'_, '_> {
     fn custom(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
+            self.claimed |= holds.is_some_and(|press| press.owns(self.pointer));
+            return;
+        }
         let Some(held) = state.downcast_mut::<Held>() else {
             return;
         };

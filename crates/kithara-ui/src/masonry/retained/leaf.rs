@@ -238,11 +238,27 @@ impl Node {
         self.leaf_input(ctx, &cancel, input, Hit::new(None, area));
     }
 
-    /// Masonry releases capture on any button up. Filter other buttons before dispatch.
-    pub(crate) fn rejects_button(root: &RenderRoot, event: &PointerEvent) -> bool {
-        let (phase, button) = match event {
-            PointerEvent::Down(button) => (PointerPhase::Down, button),
-            PointerEvent::Up(button) => (PointerPhase::Up, button),
+    /// Filter foreign terminal events before Masonry releases native capture.
+    pub(crate) fn rejects_pointer(root: &RenderRoot, event: &PointerEvent) -> bool {
+        let input = match event {
+            PointerEvent::Down(button) | PointerEvent::Up(button) => PointerInput::new(
+                portable_pointer_id(event),
+                button.button.map(pointer_button),
+                if matches!(event, PointerEvent::Down(_)) {
+                    PointerPhase::Down
+                } else {
+                    PointerPhase::Up
+                },
+                None,
+                button.state.count,
+            ),
+            PointerEvent::Cancel(_) => PointerInput::new(
+                portable_pointer_id(event),
+                None,
+                PointerPhase::Cancel,
+                None,
+                0,
+            ),
             _ => return false,
         };
         root.pointer_capture_target()
@@ -250,15 +266,7 @@ impl Node {
             .and_then(|widget| widget.downcast::<Self>())
             .filter(|node| matches!(node.layout, NodeLayout::Leaf(Leaf::Custom { .. })))
             .and_then(|node| node.leaf_holds)
-            .is_some_and(|press| {
-                !press.owns(PointerInput::new(
-                    portable_pointer_id(event),
-                    button.button.map(pointer_button),
-                    phase,
-                    None,
-                    button.state.count,
-                ))
-            })
+            .is_some_and(|press| !press.owns(input))
     }
 
     fn release_leaf(&mut self, ctx: &mut EventCtx<'_>) {

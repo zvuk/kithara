@@ -379,3 +379,29 @@ fn unsupported_down_leaves_the_next_pointer_free_to_drag(#[case] button: Option<
         );
     });
 }
+
+#[kithara::test]
+fn a_repeated_adaptive_pair_keeps_its_commit_across_skin_remount() {
+    let module = r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,
+    root:Adaptive(id:"bank",measure:Width,size:(w:Fill,h:Fill),
+    base:Custom(id:"rect",kind:"two-axis-rect",size:(w:Fixed(140.0),h:Fixed(100.0))),
+    steps:[(from:400.0,node:Custom(id:"rect",kind:"two-axis-rect",
+        size:(w:Fixed(140.0),h:Fixed(100.0))))]))"#;
+    mount(&kinds(), module, |ui| {
+        let rect = ui.rect_of("demo/rect").expect("second occurrence");
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            send(ui, rect, phase, 130.0, 10.0);
+        }
+        switch(ui);
+        assert_eq!(
+            ui.axes("demo/rect")
+                .expect("restored pair")
+                .map(|axis| axis.value),
+            [1.0, 0.0]
+        );
+        assert_eq!(
+            ui.app().events,
+            [write("preview", 1.0, 0.0), write("commit", 1.0, 0.0)]
+        );
+    });
+}

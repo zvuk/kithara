@@ -92,7 +92,7 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        if Node::rejects_button(&self.root, &event) || self.scroll_event(&event, self.scale)? {
+        if Node::rejects_pointer(&self.root, &event) || self.scroll_event(&event, self.scale)? {
             return Ok(Handled::Yes);
         }
         let (window_first, picked) = self.prepare_pointer(&event);

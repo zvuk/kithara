@@ -1217,6 +1217,10 @@ fn custom_pointer_capture_keeps_moves_after_the_pointer_leaves() {
             .all(|signal| !matches!(signal, RenderRootSignal::StartIme)),
         "a pointer-only custom component must not start a platform IME session"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation is ignored");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 50.0))
             .unwrap_or_else(|error| panic!("captured move must remain typed: {error}")),
