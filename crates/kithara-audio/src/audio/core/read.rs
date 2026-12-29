@@ -43,6 +43,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
     }
 
     pub(super) fn commit_read(&mut self, meta: AudioChunkInfo) {
+        self.decoded_source = Some((meta.source_revision, meta.variant_index));
         self.release_seek_lock();
         if std::mem::take(&mut self.seek_pending) {
             self.emit.enqueue(AudioEvent::SeekLifecycle {
@@ -329,6 +330,7 @@ fn read_geometry_coalesces(
     let changed = previous_meta.is_some_and(|previous| {
         previous.spec != current_meta.spec
             || previous.source_revision != current_meta.source_revision
+            || previous.variant_index != current_meta.variant_index
             || previous.visible_origin != current_meta.visible_origin
             || previous.media_origin != current_meta.media_origin
     });

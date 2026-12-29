@@ -30,6 +30,11 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
         Duration::from_secs(0)
     }
 
+    /// Source revision and variant of the last PCM returned to the caller.
+    fn decoded_source(&self) -> Option<(u64, Option<usize>)> {
+        None
+    }
+
     /// Read a decoded chunk with metadata, yielding the unread tail of a partial [`AudioRead::read`].
     /// Returns a chunk or natural EOF; the default reports immediate EOF without chunk-level support.
     ///
@@ -73,8 +78,8 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
 
     fn spec(&self) -> AudioSpec;
 
-    /// A terminal failure must also stop reads served from a cache.
-    fn terminal_failure(&self) -> Option<FailureSource> {
+    /// Settle cancellation and release pending reads before a cache lookup.
+    fn terminal_failure(&mut self) -> Option<FailureSource> {
         None
     }
 

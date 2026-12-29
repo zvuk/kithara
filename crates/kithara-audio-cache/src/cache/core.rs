@@ -77,19 +77,43 @@ where
         self.collect();
         let bytes = self.page_payload_bytes(k.spec)?;
         self.make_room_with(bytes, 0, pol)?;
+        let page = self.allocate_samples(bytes / size_of::<B::Element>(), pol)?;
+        self.make_room_with(page_bytes(&page), 0, pol)?;
+        Ok(page)
+    }
+
+    fn allocate_samples(&mut self, samples: usize, pol: CacheWritePolicy) -> Result<B, CacheError> {
         loop {
-            match (self.allocate)(&self.pools, bytes / size_of::<B::Element>()) {
-                Ok(page) => {
-                    self.make_room_with(page_bytes(&page), 0, pol)?;
-                    return Ok(page);
-                }
+            match (self.allocate)(&self.pools, samples) {
                 Err(CacheError::Budget) if pol == CacheWritePolicy::Playback => self.evict_one()?,
-                Err(error) => return Err(error),
+                result => return result,
             }
         }
     }
 
-    /// Allocate a decoder page and charge its actual pooled capacity.
+    /// Allocate caller-owned PCM from the registered pool for one page or less.
+    ///
+    /// # Errors
+    /// Returns an error for invalid geometry or pool exhaustion.
+    pub fn allocate_output(
+        &mut self,
+        key: &MaterializationKey,
+        frames: FrameCount,
+        policy: CacheWritePolicy,
+    ) -> Result<B, CacheError> {
+        self.validate_key(key)?;
+        if frames.get() > self.page_frames() {
+            return Err(CacheError::Configuration);
+        }
+        let samples = key
+            .spec
+            .sample_count(frames)
+            .map_err(|_| CacheError::Configuration)?;
+        self.collect();
+        self.allocate_samples(samples.get(), policy)
+    }
+
+    /// Reserve a decoder page and return the pin count that leaves room for replacement.
     /// Release the reservation with `reserve_staging(0, policy)` after drop.
     ///
     /// # Errors
@@ -98,16 +122,33 @@ where
         &mut self,
         key: &MaterializationKey,
         policy: CacheWritePolicy,
-    ) -> Result<B, CacheError> {
+    ) -> Result<(B, usize), CacheError> {
         self.validate_key(key)?;
         if self.staging_bytes != 0 {
             return Err(CacheError::Configuration);
         }
+        let bytes = self.page_payload_bytes(key.spec)?;
+        const STAGING_AND_PAGE: usize = 2;
+        if self.admission_limit(bytes, policy) / bytes < STAGING_AND_PAGE {
+            return Err(CacheError::Budget);
+        }
         let page = self.allocate_page(key, policy)?;
-        self.reserve_staging(page_bytes(&page), policy)?;
-        Ok(page)
+        let capacity = page_bytes(&page);
+        self.reserve_staging(capacity, policy)?;
+        let room = self
+            .admission_limit(capacity, policy)
+            .saturating_sub(capacity);
+        let slots = (room / capacity).saturating_sub(1).max(1);
+        Ok((page, slots))
     }
+}
 
+impl<S, B> AudioCache<S, B>
+where
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+{
     /// Return displaced pages to the pool after all callback windows retire.
     pub fn collect(&mut self) {
         self.retired.collect();
@@ -208,21 +249,25 @@ where
         })
     }
 
+    fn admission_limit(&self, bytes: usize, pol: CacheWritePolicy) -> usize {
+        const MIN_PAGES_WITH_SCAN: usize = 3;
+        let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
+        let scan_room = self.config.disk.is_some()
+            && self.config.codec.is_some()
+            && pol == CacheWritePolicy::Playback
+            && limit.saturating_sub(self.staging_bytes) / bytes.max(1) >= MIN_PAGES_WITH_SCAN;
+        limit.saturating_sub(if scan_room { bytes } else { 0 })
+    }
+
     pub(crate) fn make_room_with(
         &mut self,
         bytes: usize,
         extra: usize,
         pol: CacheWritePolicy,
     ) -> Result<(), CacheError> {
-        const MIN_PAGES_WITH_SCAN: usize = 3;
         let requested = bytes.checked_add(extra).ok_or(CacheError::Budget)?;
-        let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
-        let scan_room = self.config.disk.is_some()
-            && self.config.codec.is_some()
-            && pol == CacheWritePolicy::Playback
-            && limit.saturating_sub(self.staging_bytes) / bytes.max(1) >= MIN_PAGES_WITH_SCAN;
-        let room = limit
-            .saturating_sub(if scan_room { bytes } else { 0 })
+        let room = self
+            .admission_limit(bytes, pol)
             .checked_sub(requested)
             .filter(|&n| n >= self.staging_bytes)
             .ok_or(CacheError::Budget)?;

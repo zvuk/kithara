@@ -48,6 +48,66 @@ fn produced<T>(chunk: T) -> TrackStep<T> {
 }
 
 #[kithara::test]
+fn adjacent_variants_end_the_current_read_before_the_new_packet() {
+    let scope = CancelScope::new(None);
+    let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
+    let packets = [0_u64, 2].map(|start| {
+        let info = AudioChunkInfo {
+            variant_index: Some(usize::try_from(start).expect("variant")),
+            timestamp: span.position_at(start).expect("start"),
+            end_timestamp: span.position_at(start + 2).expect("end"),
+            frame_offset: start,
+            source_span: span.for_output_range(start..start + 2),
+            ..meta(spec(), 2)
+        };
+        produced(chunk::<i64>(info, &[1, -1, 2, -2]))
+    });
+    let mut audio = scripted_chunks(&scope.token(), spec(), packets);
+    let mut out = fill::<i64>(8);
+    for variant in [0, 2] {
+        let read = audio.read(&mut out).expect("variant");
+        assert!(matches!(read, ReadOutcome::Frames { count, .. } if count.get() == 4));
+        assert_eq!(audio.decoded_source(), Some((0, Some(variant))));
+    }
+}
+
+#[kithara::test]
+fn ordinary_reads_isolate_packet_variants_without_an_abr_handle() {
+    let scope = CancelScope::new(None);
+    let mut cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
+        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
+            .expect("cache");
+    let mut prior = None;
+    for (variant, value) in [(None, 7_i64), (Some(1), 13), (Some(2), 19)] {
+        let info = AudioChunkInfo {
+            variant_index: variant,
+            ..meta(spec(), 2)
+        };
+        let packet = chunk::<i64>(info, &[value, -value, 3, -3]);
+        let audio = scripted_chunks(&scope.token(), spec(), [produced(packet)]);
+        let mut reader = cache
+            .wrap_reader(audio, TrackScope::new(7))
+            .expect("reader");
+        let mut out = fill::<i64>(4);
+        let read = reader.read(&mut out).expect("decode");
+        assert!(matches!(read, ReadOutcome::Frames { count, .. } if count.get() == 4));
+        assert_eq!(out[0].get(), value);
+        if let Some(key) = prior.replace(reader.key().clone()) {
+            assert_ne!(reader.key(), &key);
+        }
+        reader.seek(Duration::ZERO).expect("cached seek");
+        let ChunkOutcome::Chunk(replay) = reader.next_chunk().expect("replay") else {
+            panic!("missing cached packet");
+        };
+        assert_eq!(replay.meta().variant_index, variant);
+        assert_eq!(replay.meta().source_geometry(), info.source_geometry());
+        assert_eq!(replay.samples().expect("samples")[0].get(), value);
+        assert_eq!(reader.source_discontinuity().expect("source").revision(), 0);
+        (_, cache) = reader.into();
+    }
+}
+
+#[kithara::test]
 fn cached_typed_reads_share_exact_samples_and_observe_source_cancellation() {
     let source = CancelScope::new(None);
     let pool = CancelScope::new(None);
@@ -101,6 +161,15 @@ fn cached_typed_reads_share_exact_samples_and_observe_source_cancellation() {
     let mut left = fill::<i64>(2);
     reader.read_planar(&mut [&mut left]).expect("cached plane");
     assert_eq!(left[0].get(), wide);
+    let target = spec().duration_for(1).expect("target");
+    reader.seek(target).expect("partial page");
+    let ChunkOutcome::Chunk(partial) = reader.next_chunk().expect("chunk") else {
+        panic!("missing partial page");
+    };
+    assert_eq!(partial.meta().timestamp, target);
+    assert_eq!((partial.meta().frame_offset, partial.meta().frames), (1, 1));
+    assert_eq!(partial.samples().expect("samples")[1].get(), -2);
+    assert_eq!(reader.position(), spec().duration_for(2).expect("end"));
     source.cancel();
     assert!(reader.read(&mut out).is_err());
     assert!(reader.pin_window(0..2).is_err());
@@ -405,6 +474,40 @@ mod packets {
             reader.seek(Duration::from_millis(2990)).unwrap(),
             SeekOutcome::PastEof { .. }
         ));
+    }
+
+    #[kithara::test(native)]
+    fn cancelled_cached_seek_releases_the_abr_lock_before_drop() {
+        let scope = CancelScope::new(None);
+        let (abr, _state) = seek_abr(scope.token());
+        let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
+        let mut control = None;
+        let audio = Audio::<(), Chunk<f32>>::open(
+            |c| {
+                control = Some(c);
+                wave(32, 2, &data)
+            },
+            pools(),
+            Admission::Exact,
+            Some(abr.clone()),
+            &scope.token(),
+        )
+        .expect("open");
+        let cache: AudioCache<_, PooledVec<Sample<f32>, 8>> = AudioCache::try_new::<Key<f32>>(
+            AudioCacheConfig::new(16_384, 2),
+            pools(),
+            &scope.token(),
+        )
+        .expect("cache");
+        let mut reader = cache
+            .wrap_reader(audio, TrackScope::new(1))
+            .expect("reader");
+        reader.seek(Duration::ZERO).expect("seek");
+        assert!(abr.is_locked());
+        control.expect("control").cancel();
+        assert!(reader.next_chunk().is_err());
+        assert!(!abr.is_locked());
+        assert!(reader.read(&mut fill::<f32>(2)).is_err());
     }
 
     #[kithara::test(native)]

@@ -32,12 +32,13 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
-    fn terminal_failure(&self) -> Option<FailureSource> {
+    fn decoded_source(&self) -> Option<(u64, Option<usize>)> {
+        self.decoded_source
+    }
+
+    fn terminal_failure(&mut self) -> Option<FailureSource> {
+        self.discard_stale();
         self.failure
-            .or_else(|| {
-                self.is_cancelled()
-                    .then_some(TrackFailureKind::SourceCancelled)
-            })
             .map(|failure| FailureSource::Producer { failure })
     }
 

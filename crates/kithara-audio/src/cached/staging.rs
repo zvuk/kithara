@@ -1,6 +1,6 @@
 use std::{
     io::Error as IoError,
-    num::{NonZeroU32, NonZeroU128, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU128},
     ops::Range,
 };
 
@@ -188,32 +188,12 @@ where
     B: PlaneStorage + Send + Sync + 'static,
     B::Element: CacheElement,
 {
-    fn allocate(&mut self) -> Result<(), CacheError> {
-        let spec = self.key.spec();
-        let frames = FrameCount::new(self.cache.page_frames());
-        let bytes = spec
-            .sample_count(frames)
-            .map_err(|_| CacheError::Configuration)?
-            .get()
-            .checked_mul(size_of::<B::Element>())
-            .ok_or(CacheError::Budget)?;
-        let limit = self
-            .cache
-            .ram_bytes()
-            .min(self.cache.pools().stats().max_bytes);
-        const STAGING_AND_PAGE: usize = 2;
-        if limit / bytes < STAGING_AND_PAGE {
-            return Err(CacheError::Budget);
-        }
-        let page = self
-            .cache
-            .allocate_staging(&self.key, self.scope.policy())?;
-        let capacity = page.capacity() * size_of::<B::Element>();
-        self.slots = (limit.saturating_sub(capacity) / bytes)
-            .saturating_sub(1)
-            .max(1);
-        self.staging = Some(page);
-        Ok(())
+    pub(super) fn chunk_buffer(&mut self, frames: usize) -> Result<B, CacheError> {
+        self.clear_pending();
+        self.staging = None;
+        self.cache.reserve_staging(0, self.scope.policy())?;
+        self.cache
+            .allocate_output(&self.key, FrameCount::new(frames), self.scope.policy())
     }
 
     pub(super) fn append(
@@ -241,8 +221,11 @@ where
             return Ok(Some(range.end));
         }
         if self.staging.is_none() {
-            match self.allocate() {
-                Ok(()) => {}
+            match self.cache.allocate_staging(&self.key, self.scope.policy()) {
+                Ok((page, slots)) => {
+                    self.staging = Some(page);
+                    self.slots = slots;
+                }
                 Err(CacheError::Budget) => return Ok(Some(range.end)),
                 Err(e) => return Err(cache_error(e)),
             }
@@ -297,9 +280,8 @@ where
         &self,
         output: &mut Output<'_, '_, B::Element>,
         frame: usize,
-        count: NonZeroUsize,
         frames: usize,
-    ) -> Result<ReadOutcome, AudioReadError> {
+    ) -> Result<SourceSpan, AudioReadError> {
         let pf = self.cache.page_frames();
         let (index, off) = (frame / pf, frame % pf);
         let page = self
@@ -309,26 +291,12 @@ where
         let range = u64::try_from(off)
             .ok()
             .zip(u64::try_from(off + frames).ok());
-        let source_span = Some(
-            page.source_span()
-                .and_then(|span| {
-                    let (start, end) = range?;
-                    span.for_output_range(start..end)
-                })
-                .ok_or_else(|| cache_error(CacheError::Configuration))?,
-        );
-        let after =
-            u64::try_from(frame + frames).map_err(|_| cache_error(CacheError::Configuration))?;
-        let position = self
-            .key
-            .spec()
-            .duration_for(after)
-            .map_err(DecodeError::from)?;
-        Ok(ReadOutcome::Frames {
-            count,
-            position,
-            source_span,
-        })
+        page.source_span()
+            .and_then(|span| {
+                let (start, end) = range?;
+                span.for_output_range(start..end)
+            })
+            .ok_or_else(|| cache_error(CacheError::Configuration))
     }
 
     fn identity(scope: TrackScope, source: u64, variant: Option<usize>) -> TrackScope {

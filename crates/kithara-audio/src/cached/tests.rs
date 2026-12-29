@@ -75,6 +75,25 @@ fn switch_during_decode_never_publishes_to_the_prior_generation() {
 }
 
 #[kithara::test]
+fn cached_seek_resumes_at_the_nearest_frame_after_a_rate_change() {
+    let (_scope, mut reader) = setup();
+    drain(&mut reader, 1);
+    reader.seek(time(reader.spec(), 1)).expect("resident seek");
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    reader.set_host_sample_rate(rate);
+    assert_eq!(reader.position(), time(reader.spec(), 1));
+    assert!(reader.open_rt_reader().page(0).is_err());
+    let mut samples = [0.; 4];
+    let read = reader.read(&mut samples).expect("resume");
+    assert!(
+        matches!(read, ReadOutcome::Frames { position, source_span: Some(span), .. }
+        if position == time(reader.spec(), 3) && span.sample_rate() == rate && span.start() == 1)
+    );
+    assert_eq!(samples, [1., -1., 2., -2.]);
+    assert_eq!((reader.inner.calls, reader.inner.seeks), (2, 1));
+}
+
+#[kithara::test]
 fn coarse_landing_trims_preroll_and_rejects_overshoot() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
@@ -222,6 +241,8 @@ fn chunk_eof_publishes_the_final_partial_page() {
             matches!(reader.read(&mut [0.; 6]), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 6)
         );
         assert_eq!(reader.inner.decoder.calls, 2);
+        reader.inner.decoder.fail_seeks = true;
+        reader.inner.decoder.fail_reads = true;
         reader.seek(Duration::ZERO).expect("chunk seek");
         let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("resumed chunk") else {
             panic!("chunk");
@@ -231,7 +252,10 @@ fn chunk_eof_publishes_the_final_partial_page() {
         assert!(
             matches!(reader.next_chunk(), Ok(ChunkOutcome::Eof { position }) if position == end)
         );
-        assert_eq!(reader.inner.decoder.seeks, 1);
+        assert_eq!(
+            (reader.inner.decoder.calls, reader.inner.decoder.seeks),
+            (2, 0)
+        );
         assert_eq!(reader.cache().valid_frames(reader.key(), 0), Some(3));
         scope.cancel();
     }
@@ -485,6 +509,8 @@ mod disk {
         drain(&mut play, 12);
         let key = play.key().clone();
         assert!(play.cache().contains_page(&key, 11) && !play.cache().contains_page(&key, 0));
+        play.inner.fail_seeks = true;
+        play.inner.fail_reads = true;
         play.seek(Duration::ZERO).expect("seek0");
         drain(&mut play, 1);
         let mut rev = [0.; 4];
