@@ -13,7 +13,11 @@ pub(super) fn verify(root: &Path, cfg: &ReleaseConfig, swift: &str) -> Result<()
     )?;
     let process = Process::new(staging.path(), BTreeMap::new());
     check_consumer(&process, swift)?;
-    dump(&process, swift, Some("1"))
+    for flag in ["0", "true", "1"] {
+        dump(&process, swift, Some(flag))
+            .with_context(|| format!("checking Swift dependencies with KITHARA_DOCS={flag}"))?;
+    }
+    Ok(())
 }
 
 fn stage_package(root: &Path, manifest: &str) -> Result<tempfile::TempDir> {
