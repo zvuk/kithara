@@ -37,7 +37,7 @@ pub struct SamplerConfig {
     /// Maximum concurrent voices; exceeding it refuses without stealing.
     #[config(builder(default = consts::VOICES))]
     pub(crate) voices: NonZeroUsize,
-    /// Stereo output destinations sharing the voice pool.
+    /// Stereo output destinations sharing the voice pool (`1..=32`).
     #[config(builder(default = consts::BUSES))]
     pub(crate) buses: NonZeroUsize,
     /// Maximum concurrent DFD streaming tails.
@@ -91,8 +91,9 @@ impl Sampler {
         drones: DronePool,
     ) -> SamplerResult<Self> {
         static NEXT_BUS_SCOPE: AtomicU64 = AtomicU64::new(1);
+        let bus_count = config.validate_buses()?;
         let channels = config.channels()?;
-        if config.buses.get() > 1 && channels.get() < consts::DEFAULT_CHANNELS {
+        if bus_count > 1 && channels.get() < consts::DEFAULT_CHANNELS {
             return Err(SamplerError::Channels);
         }
         let bus_scope = NEXT_BUS_SCOPE
@@ -129,7 +130,7 @@ impl Sampler {
         let voices = config.voices.get();
         let mut table = config.initial_slots;
         table.resize_with(slots, || None);
-        let buses: Box<[BusId]> = (0..config.buses.get())
+        let buses: Box<[BusId]> = (0..bus_count)
             .map(|index| BusId {
                 scope: bus_scope,
                 index,
@@ -193,8 +194,10 @@ impl Sampler {
         max_drone_voices: usize,
         pools: &PoolRegion<S>,
     ) -> SamplerResult<Self> {
+        config.validate_buses()?;
+        let channels = config.channels()?;
         let count = max_drone_voices.min(config.voices.get());
-        let drones = DronePool::try_new(count, config.channels()?.get(), pools)?;
+        let drones = DronePool::try_new(count, channels.get(), pools)?;
         Self::prepare(config, count, drones)
     }
 
@@ -258,6 +261,17 @@ impl SamplerConfig {
         NonZeroUsize::new(self.max_channels)
             .filter(|n| n.get() <= consts::MAX_CHANNELS)
             .ok_or(SamplerError::Channels)
+    }
+
+    fn validate_buses(&self) -> SamplerResult<usize> {
+        let requested = self.buses.get();
+        if requested > consts::MAX_BUSES {
+            return Err(SamplerError::Buses {
+                requested,
+                max: consts::MAX_BUSES,
+            });
+        }
+        Ok(requested)
     }
 }
 
@@ -562,6 +576,8 @@ pub enum SamplerError {
     Slots { required: usize, capacity: usize },
     #[error("maximum channels must be in 1..=8")]
     Channels,
+    #[error("buses ({requested}) must be in 1..={max}")]
+    Buses { requested: usize, max: usize },
     #[error("bus scopes exhausted")]
     BusScope,
     #[error("invalid initial slot {slot:?}: {reason}")]

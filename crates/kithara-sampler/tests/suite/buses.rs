@@ -356,8 +356,8 @@ fn slot_bus_defaults_start_override_and_foreign_slot_refuse() {
 }
 
 #[kithara::test]
-fn bus_counts_two_five_and_seven_route_the_last_index() {
-    for buses in [2, 5, 7] {
+fn bus_counts_two_five_seven_and_thirty_two_route_and_thirty_three_refuses() {
+    for buses in [2, 5, 7, 32] {
         let mut rig = BusRig::open(cfg(1, buses), mono_clip(&RAMP16, hz(RATE)));
         assert_eq!(rig.control.buses().len(), buses);
         assert_eq!(rig.control.bus(buses), None);
@@ -371,6 +371,21 @@ fn bus_counts_two_five_and_seven_route_the_last_index() {
         assert_eq!(pair(&out, buses - 1).0, [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(pair(&out, buses - 1).1, [1.0, 2.0, 3.0, 4.0]);
     }
+    assert!(matches!(
+        Sampler::new(cfg(1, 33)),
+        Err(SamplerError::Buses {
+            requested: 33,
+            max: 32
+        })
+    ));
+    let drone_pools = kithara_test_utils::bufpool::pools();
+    assert!(matches!(
+        Sampler::with_drones(cfg(1, 33), 1, &drone_pools),
+        Err(SamplerError::Buses {
+            requested: 33,
+            max: 32
+        })
+    ));
     let config = SamplerConfig::builder()
         .buses(count(2))
         .max_channels(1)

@@ -1,7 +1,7 @@
 use firewheel::error::DeactivateError;
 use kithara_platform::time::{Duration, Instant};
 
-use super::SessionGraph;
+use super::{GraphError, SessionGraph};
 
 impl SessionGraph {
     pub(crate) fn deactivate_blocking(&mut self, timeout: Duration) -> Result<(), DeactivateError> {
@@ -14,6 +14,10 @@ impl SessionGraph {
             std::thread::yield_now();
         }
         Ok(())
+    }
+
+    pub(crate) const fn output_ready(&self) -> Result<bool, GraphError> {
+        Ok(true)
     }
 }
 

@@ -1,4 +1,4 @@
-use firewheel::node::NodeID;
+use firewheel::{channel_config::ChannelCount, node::NodeID};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::ScopeId;
 use kithara_events::EventBus;
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     DeckId, SamplerRegistration,
-    consts::STEREO_PORTS,
+    consts::{STEREO_CHANNELS, STEREO_PORTS},
     rt::{PlayerNode, TapNode},
     sampler::SamplerNode,
     session::context::SessionGraph,
@@ -78,12 +78,13 @@ where
 {
     let id = registration.id;
     let buses = registration.bus_count;
-    if state.session_output_node_id.is_none() {
-        return Err(SessionError::NoContext);
-    }
+    let master = state
+        .session_output_node_id
+        .ok_or(SessionError::NoContext)?;
     let shape = {
         let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
         let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
+        validate_sampler_graph(ctx, master, buses)?;
         ctx.reserve()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
         shape
@@ -143,6 +144,32 @@ where
     connect_deck(state, deck, Ok(()), Some((buses, bus_outputs)))
 }
 
+fn validate_sampler_graph(
+    ctx: &mut SessionGraph,
+    master: NodeID,
+    buses: usize,
+) -> Result<(), SessionError> {
+    let _ = u32::try_from(buses.saturating_mul(STEREO_CHANNELS))
+        .ok()
+        .and_then(ChannelCount::new)
+        .ok_or_else(|| SessionError::Graph("sampler output channels exceed graph limit".into()))?;
+    let Some(master_channels) = ctx.node_channel_config(master) else {
+        return Err(SessionError::Graph(
+            "session output master node is missing".into(),
+        ));
+    };
+    if master == ctx.graph_in_node_id() || master_channels.num_inputs.get() < STEREO_PORTS {
+        return Err(SessionError::Graph(
+            "session output master node lacks stereo inputs".into(),
+        ));
+    }
+    ctx.cycle_detected()
+        .map_err(|error| SessionError::Graph(error.to_string()))?;
+    ctx.output_ready()
+        .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
+    Ok(())
+}
+
 fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId) {
     if let Some(channel) = state.channel.as_mut() {
         let _ = channel.close(scope);
@@ -189,7 +216,6 @@ fn connect_deck<T, S>(
             let scope = link.scope();
             link.retire();
             let staged = retire_deck_nodes(ctx, &mut deck);
-            ctx.cancel_reservation();
             if !staged {
                 state.retired_decks.push(RetiredDeck { deck, staged });
             }
@@ -197,7 +223,6 @@ fn connect_deck<T, S>(
             return Err(error);
         }
         let staged = retire_deck_nodes(ctx, &mut deck);
-        ctx.cancel_reservation();
         state.retired_decks.push(RetiredDeck { deck, staged });
         return Err(error);
     }
@@ -513,6 +538,13 @@ pub(crate) mod tap {
         outputs: OutputGroup,
     ) -> Result<(), SessionError> {
         let fw_ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
+        if fw_ctx.node_channel_config(from).is_none_or(|cfg| {
+            from == fw_ctx.graph_out_node_id() || cfg.num_outputs.get() < STEREO_PORTS
+        }) {
+            return Err(SessionError::Graph(
+                "connect session output->tap failed: source node lacks stereo outputs".into(),
+            ));
+        }
         let tap_id = add_graph_node(fw_ctx, TapNode::new(outputs))?;
         if let Err(err) = connect_stereo(fw_ctx, from, tap_id, "connect session output->tap") {
             TapNode::evict(fw_ctx, tap_id);

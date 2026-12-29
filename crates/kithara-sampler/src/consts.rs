@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 
 pub(crate) const MAX_CHANNELS: usize = 8;
+pub(crate) const MAX_BUSES: usize = 32;
 pub(crate) const VOICE_CHUNK: usize = 64;
 #[cfg(feature = "stream")]
 pub(crate) const LOAD_CHUNK_FRAMES: usize = 4096;

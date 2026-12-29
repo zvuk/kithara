@@ -709,8 +709,7 @@ fn refuse_voices(control: &mut HostedSampler) {
     ));
 }
 
-fn run_pool_case(buses: usize, voices: usize, check_storage: bool) {
-    let rate = hz(48_000);
+fn run_pool_case(rate: NonZeroU32, buses: usize, voices: usize, check_storage: bool) {
     let clip_pools = pools();
     let clip = stereo_clip(&clip_pools, rate, 128);
     let session_pools = pools();
@@ -820,8 +819,145 @@ fn run_pool_case(buses: usize, voices: usize, check_storage: bool) {
     }
 }
 
+fn run_live_pool_case(rate: NonZeroU32) {
+    const BUSES: usize = 5;
+    const VOICES: usize = 34;
+    let clip_pools = pools();
+    let clip = stereo_clip(&clip_pools, rate, 128);
+    let session_pools = pools();
+    let mut host = live_host(session_pools.clone(), rate);
+    let mut sampler = make_sampler(clip.clip.clone(), BUSES, VOICES);
+    let ids = bus_ids(&mut sampler, BUSES);
+    let taps: Vec<_> = (0..BUSES)
+        .map(|_| LockFreeStereoTap::with_frames(TAP_FRAMES))
+        .collect();
+    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
+    host.attach_outputs(Tap::Master, attach_group(&master))
+        .expect("master");
+    let before_insert = session_pools.stats().allocated_bytes;
+    let outputs = attach_buses(&ids, &taps);
+    let mut control = host
+        .insert_sampler_with_outputs(sampler, outputs)
+        .expect("attach");
+    assert!(session_pools.stats().allocated_bytes > before_insert);
+    wait_until_blocking(Duration::from_secs(2), "clock", || {
+        control.snapshot().is_ok()
+    })
+    .expect("clock");
+    let steady_allocated = session_pools.stats().allocated_bytes;
+    let steady_peak = session_pools.stats().peak_allocated_bytes;
+    let plan = control.snapshot().expect("clock");
+    let bus_origin = frame_of(plan.applied().output_frames().end)
+        - i64::try_from(plan.processed_blocks()).expect("blocks") * 64;
+    assert!(bus_origin >= 0);
+    let t0 = plan.interval().start + FrameCount::new(128);
+    let base = frame_of(t0);
+    let hosted_buses = control.buses().to_vec();
+    let voice_ids = start_many(&mut control, &plan, &hosted_buses, VOICES, t0, 0.015_625);
+    let mut extra = control.batch();
+    extra
+        .start(Start::new(SlotId(0)).with_bus(hosted_buses[4]))
+        .expect("extra");
+    let extra_seq = extra
+        .submit_at(&plan, SessionFrame::new(base + 16))
+        .expect("extra at")
+        .seq();
+    let mut mixed = control.batch();
+    mixed.push(Command::Release(voice_ids[0])).expect("release");
+    mixed
+        .start(Start::new(SlotId(0)).with_bus(hosted_buses[3]))
+        .expect("mixed start");
+    let mixed_seq = mixed
+        .submit_at(&plan, SessionFrame::new(base + 24))
+        .expect("mixed at")
+        .seq();
+
+    let done_i64 = base + 144;
+    let done = SessionFrame::new(done_i64);
+    let needed_bus_frames = usize::try_from(done_i64 - bus_origin).expect("needed");
+    let mut applied = 0_usize;
+    let mut refused = Vec::new();
+    wait_until_blocking(Duration::from_secs(2), "live pool", || {
+        for receipt in control.receipts() {
+            match receipt.outcome() {
+                Outcome::Applied { .. } => applied += 1,
+                Outcome::Rejected(Rejection::Refused(Refusal::Voices)) => {
+                    refused.push(receipt.seq());
+                }
+                other => panic!("unexpected receipt: {other:?}"),
+            }
+        }
+        control.snapshot().is_ok_and(|snapshot| {
+            snapshot.applied().output_frames().end >= done && snapshot.processed_blocks() > 0
+        }) && applied == VOICES
+            && refused.len() == 2
+            && taps.iter().all(|tap| tap.frames() >= needed_bus_frames)
+            && master.frames() >= needed_bus_frames
+    })
+    .expect("live pool");
+    assert_eq!(refused, vec![extra_seq, mixed_seq]);
+    assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
+    assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
+    retire(&mut host, &control);
+    drop(host);
+
+    let bus_total_frames = taps[0].frames();
+    assert!(bus_total_frames >= needed_bus_frames);
+    for tap in &taps {
+        assert_eq!(tap.hz(), rate.get());
+        assert_eq!(tap.frames(), bus_total_frames);
+    }
+    let end_frame = bus_origin + i64::try_from(bus_total_frames).expect("bus total");
+    let master_total_frames = master.frames();
+    assert!(master_total_frames >= bus_total_frames);
+    let master_origin = end_frame - i64::try_from(master_total_frames).expect("master total");
+    assert!(master_origin >= 0 && master_origin <= bus_origin);
+    let total = usize::try_from(end_frame).expect("end");
+    let notes: Vec<_> = (0..VOICES)
+        .map(|index| Note {
+            release_at: None,
+            gain: 0.015_625,
+            start: base,
+            release_frames: 0,
+            bus: index % BUSES,
+        })
+        .collect();
+    let expected = mix_buses(&notes, &clip, total, BUSES);
+    let expected_master = master_sum(&expected);
+    for (tap, bus_expected) in taps.iter().zip(&expected) {
+        assert_eq!(
+            tap.pcm().as_slice(),
+            slice_pcm(bus_expected, bus_origin, bus_total_frames)
+        );
+    }
+    assert_eq!(master.hz(), rate.get());
+    assert_eq!(
+        master.pcm().as_slice(),
+        slice_pcm(&expected_master, master_origin, master_total_frames)
+    );
+
+    let mut reuse_host = live_host(session_pools.clone(), rate);
+    let reuse_taps: Vec<_> = (0..BUSES)
+        .map(|_| LockFreeStereoTap::with_frames(1_024))
+        .collect();
+    let mut replacement = make_sampler(clip.clip, BUSES, VOICES);
+    let replacement_ids = bus_ids(&mut replacement, BUSES);
+    let replacement_outputs = attach_buses(&replacement_ids, &reuse_taps);
+    let again = reuse_host
+        .insert_sampler_with_outputs(replacement, replacement_outputs)
+        .expect("reuse reclaimed live storage");
+    assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
+    assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
+    retire(&mut reuse_host, &again);
+    drop(reuse_host);
+}
+
 #[kithara::test(native)]
 fn shared_pool_refuses_start_thirty_five_and_reclaims_bus_storage() {
-    run_pool_case(5, 34, true);
-    run_pool_case(7, 11, false);
+    for raw in [44_100, 48_000] {
+        let rate = hz(raw);
+        run_pool_case(rate, 5, 34, true);
+        run_live_pool_case(rate);
+    }
+    run_pool_case(hz(48_000), 7, 11, false);
 }

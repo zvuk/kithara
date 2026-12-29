@@ -413,19 +413,23 @@ impl SamplerRegistration {
         ))
     }
 
-    pub(super) fn prepare(
-        host: DeckId,
-        id: DeckId,
-        sampler: Sampler,
-        outputs: SamplerOutputs,
-    ) -> Result<(Self, HostedSampler), SamplerError> {
-        let requested = sampler.buses().len();
+    pub(super) const fn check_bus_count(requested: usize) -> Result<(), SamplerError> {
         if requested > MAX_SAMPLER_BUSES {
             return Err(SamplerError::Buses {
                 requested,
                 max: MAX_SAMPLER_BUSES,
             });
         }
+        Ok(())
+    }
+
+    pub(super) fn prepare(
+        host: DeckId,
+        id: DeckId,
+        sampler: Sampler,
+        outputs: SamplerOutputs,
+    ) -> Result<(Self, HostedSampler), SamplerError> {
+        Self::check_bus_count(sampler.buses().len())?;
         if let Some(bus) = outputs.routes.iter().enumerate().find_map(|(idx, &(bus, _))| {
             (sampler.bus(bus.index()) != Some(bus)
                 || outputs.routes[..idx]

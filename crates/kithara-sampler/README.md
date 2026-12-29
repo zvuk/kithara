@@ -84,7 +84,7 @@ Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 
 Use `Sampler::split` to move only the render half to the callback.
 Use `mix_into` for additive output and `render` to clear the block first.
-Set `SamplerConfig::builder().buses(...)` for stereo buses that share the voice pool.
+Set `SamplerConfig::builder().buses(...)` to 1 through 32 stereo buses (default 1).
 `SamplerControl::buses` lists `BusId` values. `Start::with_bus` selects one bus.
 `render_buses` and `mix_into_buses` take `2 * bus_count` planes.
 
