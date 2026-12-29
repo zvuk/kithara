@@ -38,28 +38,22 @@ where
     }
 }
 
-pub(crate) fn from_unit_f64<T: StatefulSample>(
-    value: f64,
-    scale: f64,
-) -> Result<T::History, StatefulError>
+pub(crate) fn from_unit_f64<T: StatefulSample>(v: f64, s: f64) -> Result<T::History, StatefulError>
 where
     T::History: FromPrimitive,
 {
-    if !value.is_finite() {
+    if !v.is_finite() {
         return Err(overflow());
     }
-    match T::DOMAIN {
-        SampleDomain::Float => {
-            let clean = if value.is_subnormal() { 0.0 } else { value };
-            T::History::from_f64(clean).ok_or_else(overflow)
+    if T::DOMAIN == SampleDomain::Float {
+        let clean = if v.is_subnormal() { 0.0 } else { v };
+        T::History::from_f64(clean).ok_or_else(overflow)
+    } else {
+        let raw = (v * s).round().to_i128().ok_or_else(overflow)?;
+        if raw.unsigned_abs() > consts::WORKING_STATE_LIMIT {
+            return Err(overflow());
         }
-        _ => {
-            let raw = (value * scale).round().to_i128().ok_or_else(overflow)?;
-            if raw.unsigned_abs() > consts::WORKING_STATE_LIMIT {
-                return Err(overflow());
-            }
-            T::History::from_i128(raw).ok_or_else(overflow)
-        }
+        T::History::from_i128(raw).ok_or_else(overflow)
     }
 }
 
@@ -92,34 +86,35 @@ pub(crate) struct F64Buf {
 }
 
 impl F64Buf {
-    pub(crate) fn try_new<S: HasPool<u8>>(
-        len: usize,
-        pools: &PoolRegion<S>,
-    ) -> Result<Self, PoolError> {
+    pub(crate) fn try_new<S: HasPool<u8>>(n: usize, p: &PoolRegion<S>) -> Result<Self, PoolError> {
         let element_size = size_of::<f64>();
-        let byte_len = len
+        let byte_len = n
             .checked_mul(element_size)
             .ok_or(PoolError::CapacityOverflow {
-                elements: len,
+                elements: n,
                 element_size,
             })?;
-        let mut bytes = pools.get_with_len::<u8>(byte_len)?;
+        let mut bytes = p.get_with_len::<u8>(byte_len)?;
         bytes.fill(0);
-        Ok(Self { bytes, len })
+        Ok(Self { bytes, len: n })
     }
+
     pub(crate) const fn len(&self) -> usize {
         self.len
     }
+
     pub(crate) fn get(&self, index: usize) -> f64 {
         let s = index * size_of::<f64>();
         let mut raw = [0_u8; size_of::<f64>()];
         raw.copy_from_slice(&self.bytes[s..s + size_of::<f64>()]);
         f64::from_ne_bytes(raw)
     }
+
     pub(crate) fn set(&mut self, index: usize, value: f64) {
         let s = index * size_of::<f64>();
         self.bytes[s..s + size_of::<f64>()].copy_from_slice(&value.to_ne_bytes());
     }
+
     pub(crate) fn fill_zero(&mut self) {
         self.bytes.fill(0);
     }

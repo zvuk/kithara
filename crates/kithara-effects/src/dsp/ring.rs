@@ -37,12 +37,15 @@ where
             sample: PhantomData,
         })
     }
+
     pub(crate) fn capacity(&self) -> usize {
         self.capacity
     }
+
     pub(crate) fn reset(&mut self) {
         self.valid = 0;
     }
+
     pub(crate) fn write(&mut self, frame: [T::History; N]) {
         let start = self.cursor * size_of::<[T::History; N]>();
         let samples = self.bytes[start..].chunks_exact_mut(size_of::<T::History>());
@@ -52,18 +55,17 @@ where
         self.cursor = (self.cursor + 1) % self.capacity;
         self.valid = (self.valid + 1).min(self.capacity);
     }
+
     pub(crate) fn behind(&self, distance: usize) -> [T::History; N] {
         if distance > self.valid {
             return [T::ZERO; N];
         }
         let index = (self.cursor + self.capacity - distance) % self.capacity;
         let width = size_of::<T::History>();
-        std::array::from_fn(|channel| {
-            let start = (index * N + channel) * width;
+        std::array::from_fn(|ch| {
+            let s = (index * N + ch) * width;
             let mut bytes = <T::History as FromBytes>::Bytes::default();
-            bytes
-                .as_mut()
-                .copy_from_slice(&self.bytes[start..start + width]);
+            bytes.as_mut().copy_from_slice(&self.bytes[s..s + width]);
             T::History::from_ne_bytes(&bytes)
         })
     }

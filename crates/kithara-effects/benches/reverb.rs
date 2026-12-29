@@ -71,6 +71,7 @@ fn observe_timing(p: Prepared) {
     let s = switch_observation(ReverbConfig::default(), p.frames.max(4096), 1e-4);
     let id = format!("reverb_process_48khz/stereo/frames_{}", p.frames);
     observe(&id, &json!({"switch": s}));
+    drop(p);
 }
 
 fn scratch() {

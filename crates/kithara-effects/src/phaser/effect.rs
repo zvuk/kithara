@@ -303,6 +303,28 @@ where
         self.silent = true;
     }
 
+    fn check_quiet(&mut self, channel: usize, a: f64, feedback: f64) -> Result<(), StatefulError> {
+        if !self.silent {
+            return Ok(());
+        }
+        let mut energy = 0.0;
+        for stage in &self.stages {
+            energy += stage[channel].to_f64().ok_or(StatefulError::Shape)?.powi(2);
+        }
+        energy += self.previous[channel]
+            .to_f64()
+            .ok_or(StatefulError::Shape)?
+            .powi(2);
+        let stages = consts::PHASER_STAGES.to_f64().ok_or(StatefulError::Shape)?;
+        let rounding = stages * stages.sqrt() / ((1.0 - a.abs()) * (1.0 - feedback));
+        let floor = crate::dsp::residual::<T>(
+            consts::PHASER_TAIL_FLOOR,
+            rounding.min(consts::PHASER_RESIDUAL_UNITS),
+        );
+        self.silent &= energy <= floor * floor;
+        Ok(())
+    }
+
     fn frame(
         &mut self,
         input: [T::History; 2],
@@ -318,31 +340,15 @@ where
         self.silent = silent;
         for (channel, cutoff) in cutoffs.into_iter().enumerate() {
             let g = (std::f64::consts::PI * cutoff / rate).tan();
-            let a = (1.0 - g) / (1.0 + g);
-            let b = T::coefficient(2.0 * g.sqrt() / (1.0 + g))?;
-            let output = [T::coefficient(-a)?, b];
-            let memory = [b, T::coefficient(a)?];
+            let (output, memory, a) = stage_coefficients::<T>(g)?;
             let mut x = T::weighted(&[input[channel], self.previous[channel]], &gains)?;
-            let mut energy = 0.0;
             for stage in &mut self.stages {
                 let pair = [x, stage[channel]];
                 x = T::weighted(&pair, &output)?;
                 stage[channel] = T::weighted(&pair, &memory)?;
-                if silent {
-                    energy += stage[channel].to_f64().ok_or(StatefulError::Shape)?.powi(2);
-                }
             }
             self.previous[channel] = x;
-            if silent {
-                energy += x.to_f64().ok_or(StatefulError::Shape)?.powi(2);
-                let stages = consts::PHASER_STAGES.to_f64().ok_or(StatefulError::Shape)?;
-                let rounding = stages * stages.sqrt() / ((1.0 - a.abs()) * (1.0 - feedback));
-                let floor = crate::dsp::residual::<T>(
-                    consts::PHASER_TAIL_FLOOR,
-                    rounding.min(consts::PHASER_RESIDUAL_UNITS),
-                );
-                self.silent &= energy <= floor * floor;
-            }
+            self.check_quiet(channel, a, feedback)?;
         }
         let result = self.previous;
         if self.silent {
@@ -350,6 +356,14 @@ where
         }
         Ok(result)
     }
+}
+
+fn stage_coefficients<T: StatefulSample>(
+    g: f64,
+) -> Result<([T::History; 2], [T::History; 2], f64), StatefulError> {
+    let a = (1.0 - g) / (1.0 + g);
+    let b = T::coefficient(2.0 * g.sqrt() / (1.0 + g))?;
+    Ok(([T::coefficient(-a)?, b], [b, T::coefficient(a)?], a))
 }
 
 impl<S, T> crate::FxSlot<S, kithara_signal::Sample<T>> for crate::TypedSlot<T, PhaserConfig>
@@ -441,4 +455,35 @@ where
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use kithara_test_utils::{bufpool::pools, kithara};
+
+    use super::{Center, Depth, PhaserConfig, PhaserFeedback};
+    use crate::{FxSlot, TypedSlot, consts::TEST_RATE};
+
+    #[kithara::test]
+    fn overflow_clears_only_the_failed_stereo_frame() {
+        let config = PhaserConfig::builder()
+            .center(Center::MIN)
+            .depth(Depth::MIN)
+            .feedback(PhaserFeedback::checked(0.5).unwrap())
+            .build();
+        let slot = TypedSlot::<f64, _>::new(config);
+        let mut fx = slot.prepare(TEST_RATE, TEST_RATE, &pools()).unwrap();
+        let dry = [f64::MAX, f64::MAX, 0.25];
+        let [mut left, mut right] = [[0.0; 3]; 2];
+        fx.process([&dry; 2], [&mut left, &mut right]);
+        assert_eq!(left, right);
+        assert!(left[0].is_finite() && left[0] > 0.0);
+        assert_eq!(left[1], 0.0);
+        assert!(left[2] > 0.0 && left[2] < 0.25);
+        fx.reset();
+        let split = dry.map(|sample| {
+            let [mut a, mut b] = [[0.0]; 2];
+            fx.process([&[sample]; 2], [&mut a, &mut b]);
+            assert_eq!(a, b);
+            a[0]
+        });
+        assert_eq!(left, split);
+    }
+}

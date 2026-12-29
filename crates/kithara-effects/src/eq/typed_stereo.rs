@@ -13,10 +13,7 @@ use num_traits::ToPrimitive;
 use super::{EqBandConfig, EqConfig, EqError};
 use crate::{
     GainDb,
-    consts::{
-        ISOLATOR_ALLPASS_GAIN as ALLPASS_GAIN, ISOLATOR_CROSSOVER_STAGES as STAGES, NYQUIST_RATIO,
-        STEREO,
-    },
+    consts::{ISOLATOR_ALLPASS_GAIN, ISOLATOR_CROSSOVER_STAGES, NYQUIST_RATIO, STEREO},
     dsp::{
         filter::{Section, validate_frequencies},
         scale_progress,
@@ -24,16 +21,37 @@ use crate::{
 };
 
 struct Split<T: StatefulSample> {
-    stages: [Section<T, 2>; STAGES * 2],
+    stages: [Section<T, 2>; ISOLATOR_CROSSOVER_STAGES * 2],
     allpass: Box<[Section<T, 2>]>,
 }
 
 impl<T: StatefulSample> Split<T> {
     fn reset(&mut self) {
-        self.stages
-            .iter_mut()
-            .chain(self.allpass.iter_mut())
-            .for_each(Section::reset);
+        for s in self.stages.iter_mut().chain(&mut self.allpass) {
+            s.reset();
+        }
+    }
+
+    fn split_band(
+        &mut self,
+        mut rem: [T::History; 2],
+        allpass_count: usize,
+    ) -> Result<([T::History; 2], [T::History; 2]), StatefulError>
+    where
+        T::History: PartialEq + ToPrimitive,
+    {
+        let (low, high) = self.stages.split_at_mut(ISOLATOR_CROSSOVER_STAGES);
+        let mut band = rem;
+        for s in low {
+            band = s.frame(band)?;
+        }
+        for s in high {
+            rem = s.frame(rem)?;
+        }
+        for s in self.allpass.iter_mut().take(allpass_count) {
+            band = s.frame(band)?;
+        }
+        Ok((band, rem))
     }
 }
 
@@ -54,11 +72,8 @@ fn step_smoother(s: &mut SmoothedParam64) -> f64 {
 impl BandGain {
     fn set_kill(&mut self, on: bool) {
         self.killed = on;
-        self.smoother.set_value(if on {
-            0.0
-        } else {
-            f64::from(self.target.linear())
-        });
+        let g = f64::from(self.target.linear());
+        self.smoother.set_value(if on { 0.0 } else { g });
     }
 }
 
@@ -124,6 +139,7 @@ where
         iso.tune_splits(rate);
         Ok(iso)
     }
+
     fn tune_splits(&mut self, rate: NonZeroU32) {
         let nyquist = f64::from(rate.get()) * NYQUIST_RATIO;
         let active = self.crossovers.iter().take_while(|&&f| f < nyquist).count();
@@ -132,12 +148,16 @@ where
         let warp = |f: f64| (PI * f.min(SvfDesign::max_cutoff(rate)) / f64::from(rate.get())).tan();
         let freqs = &self.crossovers[..active];
         for (i, (split, &freq)) in self.splits.iter_mut().zip(freqs).enumerate() {
-            let (low, high) = split.stages.split_at_mut(STAGES);
+            let (low, high) = split.stages.split_at_mut(ISOLATOR_CROSSOVER_STAGES);
             let g = warp(freq);
-            low.iter_mut().for_each(|s| s.tune(g, k, [0.0, 0.0, 1.0]));
-            high.iter_mut().for_each(|s| s.tune(g, k, [1.0, -k, -1.0]));
+            for s in low {
+                s.tune(g, k, [0.0, 0.0, 1.0]);
+            }
+            for s in high {
+                s.tune(g, k, [1.0, -k, -1.0]);
+            }
             for (s, &next) in split.allpass.iter_mut().zip(&freqs[i + 1..]) {
-                s.tune(warp(next), k, [1.0, ALLPASS_GAIN * k, 0.0]);
+                s.tune(warp(next), k, [1.0, ISOLATOR_ALLPASS_GAIN * k, 0.0]);
             }
             split.reset();
         }
@@ -145,11 +165,13 @@ where
             rest.iter_mut().for_each(Split::reset);
         }
     }
+
     /// Number of prepared bands.
     #[must_use]
     pub const fn band_count(&self) -> usize {
         self.gains.len()
     }
+
     fn sync_bypass(&mut self) {
         let active = self
             .gains
@@ -157,6 +179,7 @@ where
             .any(|g| g.killed || g.target != GainDb::DEFAULT);
         self.bypass.set_value(f64::from(active));
     }
+
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if self.rate == rate {
             return;
@@ -168,56 +191,53 @@ where
             .for_each(|g| g.smoother.update_sample_rate(rate));
         self.tune_splits(rate);
     }
+
     fn is_tail_exhausted(&self) -> bool {
         let rest = |s: &Split<T>| s.stages.iter().chain(&s.allpass).all(Section::is_reset);
         self.bypass.has_settled()
             && self.gains.iter().all(|g| g.smoother.has_settled())
             && self.splits.iter().all(rest)
     }
+
     fn frame_or_reset(&mut self, dry: [T::History; 2]) -> [T::History; 2] {
         self.step_frame(dry).unwrap_or_else(|_| {
             self.splits.iter_mut().for_each(Split::reset);
             [T::ZERO; STEREO.get()]
         })
     }
-    fn step_frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
-        let wet_mix = step_smoother(&mut self.bypass);
+
+    fn settled_shortcut(&mut self, x: [T::History; 2], mix: f64) -> Option<[T::History; 2]> {
         let settled = self.gains.iter().all(|g| g.smoother.has_settled());
         if self.bypass.has_settled() && settled {
-            if wet_mix == 0.0 {
+            if mix == 0.0 {
                 self.splits.iter_mut().for_each(Split::reset);
-                return Ok(input);
+                return Some(x);
             }
             let killed = !self.gains.is_empty()
                 && self
                     .gains
                     .iter()
                     .all(|g| g.killed || g.target == GainDb::MIN);
-            if wet_mix == 1.0 && killed {
+            if mix == 1.0 && killed {
                 self.splits.iter_mut().for_each(Split::reset);
-                return Ok([T::ZERO; STEREO.get()]);
+                return Some([T::ZERO; STEREO.get()]);
             }
+        }
+        None
+    }
+
+    fn step_frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
+        let wet_mix = step_smoother(&mut self.bypass);
+        if let Some(shortcut) = self.settled_shortcut(input, wet_mix) {
+            return Ok(shortcut);
         }
         let (unity, active) = (T::coefficient(1.0)?, self.active_splits);
         let (mut rem, mut sum) = (input, [T::ZERO; STEREO.get()]);
         for (i, split) in self.splits.iter_mut().take(active).enumerate() {
-            let (low, high) = split.stages.split_at_mut(STAGES);
-            let mut band = rem;
-            for s in low {
-                band = s.frame(band)?;
-            }
-            for s in high {
-                rem = s.frame(rem)?;
-            }
-            for s in split.allpass.iter_mut().take(active.saturating_sub(i + 1)) {
-                band = s.frame(band)?;
-            }
-            add_weighted::<T>(
-                &mut sum,
-                band,
-                step_smoother(&mut self.gains[i].smoother),
-                unity,
-            )?;
+            let (band, next) = split.split_band(rem, active.saturating_sub(i + 1))?;
+            rem = next;
+            let g = step_smoother(&mut self.gains[i].smoother);
+            add_weighted::<T>(&mut sum, band, g, unity)?;
         }
         if let Some(last) = self.gains.get_mut(active) {
             let gain = step_smoother(&mut last.smoother);
@@ -227,10 +247,9 @@ where
                 add_weighted::<T>(&mut sum, rem, gain, unity)?;
             }
         }
-        if let Some(above) = self.gains.get_mut(active.saturating_add(1)..) {
-            above.iter_mut().for_each(|g| {
-                let _ = step_smoother(&mut g.smoother);
-            });
+        let rest = self.gains.get_mut(active.saturating_add(1)..);
+        for g in rest.into_iter().flatten() {
+            let _ = step_smoother(&mut g.smoother);
         }
         if wet_mix < 1.0 {
             return Ok([
@@ -258,11 +277,9 @@ fn add_weighted<T: StatefulSample>(
 }
 
 fn fade_steps(rate: NonZeroU32, smoothing: SmootherConfig) -> usize {
-    (f64::from(rate.get()) * f64::from(smoothing.smooth_seconds.max(0.0)))
-        .ceil()
-        .to_usize()
-        .unwrap_or(1)
-        .max(1)
+    let secs = f64::from(smoothing.smooth_seconds.max(0.0));
+    let n = (f64::from(rate.get()) * secs).ceil();
+    n.to_usize().unwrap_or(1).max(1)
 }
 
 /// Stereo equalizer that crossfades typed layouts on unpacked `T::History` planes.
@@ -298,6 +315,7 @@ where
             fade_steps: steps,
         }
     }
+
     /// Creates a stereo EQ sounding `layout` immediately without a crossfade.
     #[must_use]
     pub fn with_layout<S>(
@@ -311,12 +329,15 @@ where
             ..Self::new(config, rate)
         }
     }
+
     fn target(&self) -> Option<&TypedIsolatorEq<T>> {
         self.pending.as_deref().or(self.active.as_deref())
     }
+
     fn target_mut(&mut self) -> Option<&mut TypedIsolatorEq<T>> {
         self.pending.as_deref_mut().or(self.active.as_deref_mut())
     }
+
     /// Processes the common prefix of `left` and `right` in place without float staging.
     pub fn process(&mut self, left: &mut [T::History], right: &mut [T::History]) {
         if self.active.is_none() && self.pending.is_none() {
@@ -342,11 +363,8 @@ where
                     .as_deref_mut()
                     .map_or(dry, |ret| ret.frame_or_reset(dry));
                 if self.fade_step < self.fade_steps {
-                    let frac = self
-                        .fade_step
-                        .to_f64()
-                        .zip(self.fade_steps.to_f64())
-                        .map_or(1.0, |(a, b)| a / b);
+                    let (a, b) = (self.fade_step.to_f64(), self.fade_steps.to_f64());
+                    let frac = a.zip(b).map_or(1.0, |(a, b)| a / b);
                     wet = [
                         T::lerp(old[0], wet[0], frac).unwrap_or(wet[0]),
                         T::lerp(old[1], wet[1], frac).unwrap_or(wet[1]),
@@ -356,21 +374,25 @@ where
             [*l, *r] = wet;
         }
     }
+
     /// Returns the number of bands in the layout that receives commands.
     #[must_use]
     pub fn band_count(&self) -> usize {
         self.target().map_or(0, TypedIsolatorEq::band_count)
     }
+
     /// Returns the target gain of `band` in the command-addressable layout.
     #[must_use]
     pub fn target_gain(&self, band: usize) -> Option<GainDb> {
         self.target()?.gains.get(band).map(|g| g.target)
     }
+
     /// Returns whether `band` is killed in the command-addressable layout.
     #[must_use]
     pub fn killed(&self, band: usize) -> Option<bool> {
         self.target()?.gains.get(band).map(|g| g.killed)
     }
+
     /// Sets the target gain of `band` in the command-addressable layout.
     pub fn set_gain(&mut self, band: usize, gain_db: GainDb) {
         if let Some(l) = self.target_mut()
@@ -383,6 +405,7 @@ where
             l.sync_bypass();
         }
     }
+
     /// Sets kill state of `band` in the command-addressable layout.
     pub fn set_kill(&mut self, band: usize, on: bool) {
         if let Some(l) = self.target_mut()
@@ -392,6 +415,7 @@ where
             l.sync_bypass();
         }
     }
+
     /// Resets every band of the command-addressable layout to neutral gain with kill off.
     pub fn reset_gains(&mut self) {
         if let Some(l) = self.target_mut() {
@@ -402,6 +426,7 @@ where
             l.sync_bypass();
         }
     }
+
     /// Stages `layout` to crossfade in once the active fade settles.
     pub fn take_layout(
         &mut self,
@@ -416,6 +441,7 @@ where
         layout.sync_bypass();
         self.pending.replace(layout).or_else(|| self.retired.take())
     }
+
     /// Retunes every held layout and fade timer to `rate` without allocating.
     pub fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if self.sample_rate == rate {
@@ -426,7 +452,7 @@ where
             self.fade_step = scale_progress(self.fade_step, old, new);
         }
         (self.fade_steps, self.sample_rate) = (steps, rate);
-        for l in [
+        [
             &mut self.active,
             &mut self.retiring,
             &mut self.pending,
@@ -434,10 +460,9 @@ where
         ]
         .into_iter()
         .flatten()
-        {
-            l.update_sample_rate(rate);
-        }
+        .for_each(|l| l.update_sample_rate(rate));
     }
+
     /// Whether no layout fade is pending and held layouts are at rest.
     #[must_use]
     pub fn is_tail_exhausted(&self) -> bool {

@@ -328,7 +328,7 @@ impl WorkingPlane for f32 {
             .into_iter()
             .zip(shares)
             .map(|(x, gain)| {
-                let gain: f32 = gain.as_();
+                let gain: Self = gain.as_();
                 x * gain
             })
             .sum()

@@ -97,7 +97,7 @@ pub trait EffectFormat: 'static {
 }
 
 impl EffectFormat for f32 {
-    type Plane = f32;
+    type Plane = Self;
 }
 
 impl<T: StatefulSample> EffectFormat for kithara_signal::Sample<T> {

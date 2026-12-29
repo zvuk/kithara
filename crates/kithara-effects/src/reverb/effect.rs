@@ -1,5 +1,3 @@
-mod typed;
-
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
@@ -83,16 +81,16 @@ impl Comb {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Geometry {
-    combs: [NonZeroUsize; consts::REVERB_COMBS],
-    diffusers: [NonZeroUsize; consts::REVERB_DIFFUSER_LENGTHS.len()],
+pub(super) struct Geometry {
+    pub(super) combs: [NonZeroUsize; consts::REVERB_COMBS],
+    pub(super) diffusers: [NonZeroUsize; consts::REVERB_DIFFUSER_LENGTHS.len()],
     shortest: NonZeroUsize,
-    longest_comb: NonZeroUsize,
-    diffuser_tail: u64,
+    pub(super) longest_comb: NonZeroUsize,
+    pub(super) diffuser_tail: u64,
 }
 
 impl Geometry {
-    fn try_new(rate: NonZeroU32, channel: usize) -> Result<Self, ReverbError> {
+    pub(super) fn try_new(rate: NonZeroU32, channel: usize) -> Result<Self, ReverbError> {
         let mut combs = [NonZeroUsize::MIN; consts::REVERB_COMBS];
         let mut shortest =
             NonZeroUsize::MIN.saturating_add(consts::REVERB_SCRATCH.saturating_sub(1));
@@ -509,7 +507,7 @@ impl Reverb {
 
 crate::deck_effect::impl_deck_effect!(Reverb);
 
-fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
+pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
     checked_domains([
         (
             f64::from(Decay::MIN)..=f64::from(Decay::MAX),
@@ -534,7 +532,11 @@ fn damping_coefficient(damping: Damping) -> Option<f32> {
     (consts::REVERB_DAMPING_SCALE * f64::from(damping)).to_f32()
 }
 
-fn feedback_ratio(rate: NonZeroU32, frames: usize, decay: Decay) -> Result<f64, ReverbError> {
+pub(super) fn feedback_ratio(
+    rate: NonZeroU32,
+    frames: usize,
+    decay: Decay,
+) -> Result<f64, ReverbError> {
     let frames = frames.to_f64().ok_or(ReverbError::Geometry(rate))?;
     Ok(f64::from(consts::DB_LOG_BASE)
         .powf(-consts::REVERB_RT60_DECADES * frames / (f64::from(rate.get()) * f64::from(decay))))
@@ -564,7 +566,7 @@ fn tail_frames(rate: NonZeroU32, decay: Decay, banks: &[Bank; 2]) -> Result<u64,
     )
 }
 
-fn ring_out(
+pub(super) fn ring_out(
     rate: NonZeroU32,
     decay: Decay,
     longest: NonZeroUsize,

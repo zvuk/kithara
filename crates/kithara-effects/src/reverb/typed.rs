@@ -2,11 +2,13 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_dsp::{StatefulSample, filter::StatefulError};
+use kithara_signal::Sample;
 use num_traits::{FromBytes, ToBytes, ToPrimitive};
 
 use super::{
-    Damping, Decay, Geometry, ReverbConfig, ReverbError, ReverbParam, Width, feedback_ratio,
-    parameter_domains, ring_out,
+    Damping, Decay, ReverbConfig, ReverbError, Width,
+    effect::{Geometry, feedback_ratio, parameter_domains, ring_out},
+    parameters::ReverbParam,
 };
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
@@ -60,24 +62,20 @@ where
             damping: [T::ZERO; consts::REVERB_COMBS],
         })
     }
-    fn frame(
-        &mut self,
-        input: T::History,
-        tuning: &Tuning<T>,
-        damping: f64,
-    ) -> Result<T::History, StatefulError> {
+
+    fn frame(&mut self, x: T::History, t: &Tuning<T>, d: f64) -> Result<T::History, StatefulError> {
         let unity = T::coefficient(1.0)?;
         let mut wet = T::ZERO;
         for (i, line) in self.combs.iter_mut().enumerate() {
-            let [tap] = line.behind(tuning.geometry.combs[i].get());
+            let [tap] = line.behind(t.geometry.combs[i].get());
             wet = T::weighted(&[wet, tap], &[unity, unity])?;
-            let filtered = T::lerp(tap, self.damping[i], damping)?;
+            let filtered = T::lerp(tap, self.damping[i], d)?;
             self.damping[i] = filtered;
-            line.write([T::weighted(&[filtered, input], &tuning.gains[i])?]);
+            line.write([T::weighted(&[filtered, x], &t.gains[i])?]);
         }
         let diffusion = T::coefficient(f64::from(consts::REVERB_DIFFUSION))?;
         let negative = T::coefficient(-1.0)?;
-        for (line, length) in self.diffusers.iter_mut().zip(tuning.geometry.diffusers) {
+        for (line, length) in self.diffusers.iter_mut().zip(t.geometry.diffusers) {
             let [tap] = line.behind(length.get());
             line.write([T::weighted(&[wet, tap], &[unity, diffusion])?]);
             wet = T::weighted(&[tap, wet], &[unity, negative])?;
@@ -102,22 +100,19 @@ impl<T: StatefulSample> Tuning<T> {
         }
         Ok(Self { geometry, gains })
     }
+
     fn pair(rate: NonZeroU32, decay: Decay) -> Result<([Self; 2], u64), FxPrepareError> {
-        let left = Self::try_new(rate, 0, decay)?;
-        let right = Self::try_new(rate, 1, decay)?;
-        let bound = ring_out(
-            rate,
-            decay,
-            left.geometry.longest_comb.max(right.geometry.longest_comb),
-            left.geometry
-                .diffuser_tail
-                .max(right.geometry.diffuser_tail),
-        )?;
-        Ok(([left, right], bound))
+        let (l, r) = (
+            Self::try_new(rate, 0, decay)?,
+            Self::try_new(rate, 1, decay)?,
+        );
+        let comb = l.geometry.longest_comb.max(r.geometry.longest_comb);
+        let diff = l.geometry.diffuser_tail.max(r.geometry.diffuser_tail);
+        Ok(([l, r], ring_out(rate, decay, comb, diff)?))
     }
 }
 
-impl<S: HasPool<u8>, T> FxSlot<S, kithara_signal::Sample<T>> for TypedSlot<T, ReverbConfig>
+impl<S: HasPool<u8>, T> FxSlot<S, Sample<T>> for TypedSlot<T, ReverbConfig>
 where
     T: StatefulSample,
     T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
@@ -125,12 +120,13 @@ where
     fn parameters(&self) -> Vec<FxSlotParam> {
         self.config.declarations()
     }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
-    ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, FxPrepareError> {
+    ) -> Result<Box<dyn DeckEffect<Sample<T>>>, FxPrepareError> {
         if rate > max_rate {
             return Err(ReverbError::Geometry(max_rate).into());
         }
@@ -155,7 +151,7 @@ where
     }
 }
 
-impl<T> DeckEffect<kithara_signal::Sample<T>> for Network<T>
+impl<T> DeckEffect<Sample<T>> for Network<T>
 where
     T: StatefulSample,
     T::History: Send + PartialEq + ToBytes + FromBytes<Bytes: Default>,
@@ -163,36 +159,31 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
+
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
-        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |effect, dry| {
+        crate::deck_effect::process_working::<T, _, _>(self, input, wet, |e, dry| {
             let silent = dry == [T::ZERO; consts::STEREO.get()];
-            if silent && effect.tail_exhausted() {
+            if silent && e.tail_exhausted() {
                 return Ok(dry);
             }
-            let tap = |i: usize, bank: &mut Channel<T>| {
-                bank.frame(dry[i], &effect.tuning[i], effect.damping)
-            };
-            let left = tap(0, &mut effect.channels[0])?;
-            let right = tap(1, &mut effect.channels[1])?;
-            let cross = (1.0 - effect.width) * 0.5;
+            let tap = |i, b: &mut Channel<T>| b.frame(dry[i], &e.tuning[i], e.damping);
+            let (left, right) = (tap(0, &mut e.channels[0])?, tap(1, &mut e.channels[1])?);
+            let cross = (1.0 - e.width) * 0.5;
             let l = T::lerp(left, right, cross)?;
-            let r = if effect.width == 0.0 {
+            let r = if e.width == 0.0 {
                 l
             } else {
                 T::lerp(right, left, cross)?
             };
-            effect.age = if silent && !effect.pending {
-                effect.age + 1
-            } else {
-                0
-            };
-            effect.pending = false;
-            if effect.tail_exhausted() {
-                effect.reset();
+            e.age = if silent && !e.pending { e.age + 1 } else { 0 };
+            e.pending = false;
+            if e.tail_exhausted() {
+                e.reset();
             }
             Ok([l, r])
         });
     }
+
     fn reset(&mut self) {
         for channel in &mut self.channels {
             channel.damping.fill(T::ZERO);
@@ -203,6 +194,7 @@ where
         self.age = self.bound;
         self.pending = false;
     }
+
     fn set(&mut self, change: FxParamChange) {
         match ReverbParam::try_from(change.index) {
             Ok(ReverbParam::Decay) => {
@@ -230,9 +222,11 @@ where
             Err(()) => {}
         }
     }
+
     fn tail_exhausted(&self) -> bool {
         self.age >= self.bound
     }
+
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if rate > self.max_rate || rate == self.rate {
             return;
@@ -240,11 +234,8 @@ where
         if let Ok((tuning, bound)) = Tuning::<T>::pair(rate, self.decay) {
             let elapsed = (u128::from(self.age) * u128::from(rate.get()))
                 .div_ceil(u128::from(self.rate.get()));
-            self.age = if self.tail_exhausted() {
-                bound
-            } else {
-                u64::try_from(elapsed).unwrap_or(u64::MAX)
-            };
+            let next = u64::try_from(elapsed).unwrap_or(u64::MAX);
+            self.age = if self.tail_exhausted() { bound } else { next };
             self.tuning = tuning;
             self.bound = bound;
             self.rate = rate;

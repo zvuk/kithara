@@ -32,12 +32,16 @@ impl Makeup {
                 filter.process(&mut [&mut average[..]], 0..1)?;
                 Ok(f64::from(average[0]))
             }
-            Self::Wide(value) => {
-                *value += step * (applied - *value);
-                Ok(*value)
-            }
+            Self::Wide(value) => Ok(one_pole_step(value, &[applied], step)),
         }
     }
+}
+
+fn one_pole_step(state: &mut f64, samples: &[f64], step: f64) -> f64 {
+    for &sample in samples {
+        *state += step * (sample - *state);
+    }
+    *state
 }
 
 /// Cascaded attack poles and a timed first-pole release, with reduction-averaged make-up.

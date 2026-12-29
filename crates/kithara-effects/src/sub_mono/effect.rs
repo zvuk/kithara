@@ -353,12 +353,9 @@ where
     T::History: PartialEq + num_traits::ToPrimitive,
 {
     fn tune_side(&mut self) {
-        self.side.retune(
-            self.rate,
-            self.frequency
-                .current_value()
-                .min(cutoff_ceiling(self.rate)),
-        );
+        let c = cutoff_ceiling(self.rate);
+        self.side
+            .retune(self.rate, self.frequency.current_value().min(c));
     }
 
     fn frame(&mut self, input: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {

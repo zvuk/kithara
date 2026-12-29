@@ -41,6 +41,7 @@ where
     fn parameters(&self) -> Vec<FxSlotParam> {
         self.config.declarations()
     }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -49,13 +50,11 @@ where
     ) -> Result<Box<dyn DeckEffect<kithara_signal::Sample<T>>>, FxPrepareError> {
         let config = self.config;
         let cutoff = f64::from(f32::from(config.high_pass()));
+        let fb = f64::from(f32::from(config.feedback()));
         Ok(Box::new(Delay::<T> {
             ring: Ring::try_new(config.capacity(), pools)?,
             filters: std::array::from_fn(|_| Section::high_pass(rate, cutoff)),
-            gains: [
-                T::coefficient(1.0)?,
-                T::coefficient(f64::from(f32::from(config.feedback())))?,
-            ],
+            gains: [T::coefficient(1.0)?, T::coefficient(fb)?],
             parameters: parameter_domains(config.capacity()),
             rate,
             cutoff,
@@ -101,6 +100,7 @@ where
         self.ramp = next.get();
         self.advance(0);
     }
+
     fn retime(&mut self, time: f64) {
         if self.cross.is_some() {
             self.pending = Some(time);
@@ -109,6 +109,7 @@ where
             self.time = time;
         }
     }
+
     fn advance(&mut self, frames: usize) {
         if let Some((from, done)) = self.cross {
             let next = done + frames;
@@ -120,12 +121,14 @@ where
             self.retime(time);
         }
     }
+
     fn filters_active(&self) -> bool {
         let limit = self.filters[0].floor.max(residual::<T>(0.0, self.floor));
         let above = |x: &T::History| x.to_f64().is_none_or(|v| v.abs() > limit);
         self.filters.iter().any(|f| f.has_energy(above))
     }
-    fn frame(&mut self, dry: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
+
+    fn read_wet(&self) -> Result<[T::History; 2], StatefulError> {
         let mut wet = self.ring.read(self.time)?;
         if let Some((from, done)) = self.cross.filter(|&(_, done)| done + 1 < self.ramp) {
             let step = (done + 1).to_f64().ok_or(StatefulError::Shape)?;
@@ -134,6 +137,23 @@ where
                 *sample = T::lerp(old, *sample, step / length)?;
             }
         }
+        Ok(wet)
+    }
+
+    fn retire_if_quiet(&mut self) {
+        if self.quiet != usize::MAX && self.cross.is_none() {
+            if self.gains[1] == T::ZERO {
+                if self.quiet >= self.ring.capacity() {
+                    self.quiet = usize::MAX;
+                }
+            } else if self.quiet >= self.window && !self.filters_active() {
+                self.reset();
+            }
+        }
+    }
+
+    fn frame(&mut self, dry: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
+        let wet = self.read_wet()?;
         let mut write = dry;
         for (i, filter) in self.filters.iter_mut().enumerate() {
             let filtered = filter.frame([wet[i]]);
@@ -149,21 +169,10 @@ where
             || write
                 .iter()
                 .any(|x| x.to_f64().is_none_or(|x| x.abs() > floor));
-        self.quiet = if loud {
-            0
-        } else {
-            self.quiet.saturating_add(1)
-        };
+        let q = self.quiet.saturating_add(1);
+        self.quiet = if loud { 0 } else { q };
         self.advance(1);
-        if self.quiet != usize::MAX && self.cross.is_none() {
-            if self.gains[1] == T::ZERO {
-                if self.quiet >= self.ring.capacity() {
-                    self.quiet = usize::MAX;
-                }
-            } else if self.quiet >= self.window && !self.filters_active() {
-                self.reset();
-            }
-        }
+        self.retire_if_quiet();
         Ok(wet)
     }
 }
@@ -176,9 +185,11 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
+
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, Self::frame);
     }
+
     fn reset(&mut self) {
         for filter in &mut self.filters {
             filter.reset();
@@ -188,6 +199,7 @@ where
         self.time = self.pending.take().unwrap_or(self.time);
         self.quiet = usize::MAX;
     }
+
     fn set(&mut self, change: FxParamChange) {
         let value = change.value;
         if !self
@@ -201,11 +213,8 @@ where
             Ok(DelayParam::Time) => self.retime(value),
             Ok(DelayParam::Feedback) => {
                 let next = T::coefficient(value).unwrap_or(self.gains[1]);
-                if self.gains[1] == T::ZERO
-                    && next != T::ZERO
-                    && self.quiet == usize::MAX
-                    && self.filters_active()
-                {
+                let silent = self.gains[1] == T::ZERO && self.quiet == usize::MAX;
+                if silent && next != T::ZERO && self.filters_active() {
                     self.quiet = 0;
                 }
                 self.gains[1] = next;
@@ -214,9 +223,11 @@ where
             Err(()) => {}
         }
     }
+
     fn tail_exhausted(&self) -> bool {
         self.quiet == usize::MAX && self.cross.is_none()
     }
+
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         self.tune(rate, self.cutoff);
     }

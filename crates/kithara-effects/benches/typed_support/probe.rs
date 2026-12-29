@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use std::{fs::OpenOptions, hint::black_box, io::Write, num::NonZeroU32};
 
 use criterion::{BenchmarkGroup, BenchmarkId, Criterion, Throughput, measurement::WallTime};
@@ -23,18 +21,15 @@ pub(crate) fn observe(identity: &str, observation: &Value) {
     let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
         return;
     };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .expect("open obs");
+    let mut opts = OpenOptions::new();
+    let mut file = opts.create(true).append(true).open(path).expect("open obs");
     let row = json!({"identity": identity, "observation": observation});
     serde_json::to_writer(&mut file, &row).expect("write obs");
     file.write_all(b"\n").expect("terminate obs");
 }
 
 fn probe<W: EffectFormat, C: FxSlot<TestPools, W>>(
-    slot: C,
+    slot: &C,
     impulse: W::Plane,
     reference: &mut [Vec<f64>; 2],
     record: bool,
@@ -54,11 +49,8 @@ where
         fx.set(FxParamChange { index, value });
         fx.reset();
         let start = WallInstant::now();
-        for ((x, l), r) in dry
-            .chunks(256)
-            .zip(left.chunks_mut(256))
-            .zip(right.chunks_mut(256))
-        {
+        let (xs, ls, rs) = (dry.chunks(256), left.chunks_mut(256), right.chunks_mut(256));
+        for ((x, l), r) in xs.zip(ls).zip(rs) {
             fx.process(black_box([x, x]), black_box([l, r]));
         }
         nanos[i] = start.elapsed().as_nanos();
@@ -87,9 +79,9 @@ where
     TypedSlot<i64, C>: FxSlot<TestPools, Sample<i64>>,
 {
     let (mut r, i64_s) = ([vec![0.0; len], vec![0.0; len]], typed_sw::<i64, _>(config));
-    let f32_o = probe(Switch::new(config), 0.5_f32, &mut r, true, tolerance);
-    let f64_o = probe(typed_sw::<f64, _>(config), 0.5, &mut r, false, tolerance);
-    let i64_o = probe(i64_s, IMPULSE_I128, &mut r, false, tolerance);
+    let f32_o = probe(&Switch::new(config), 0.5_f32, &mut r, true, tolerance);
+    let f64_o = probe(&typed_sw::<f64, _>(config), 0.5, &mut r, false, tolerance);
+    let i64_o = probe(&i64_s, IMPULSE_I128, &mut r, false, tolerance);
     json!({"frames": len, "f32": f32_o, "f64": f64_o, "i64": i64_o})
 }
 
@@ -97,7 +89,7 @@ fn pair<W: EffectFormat, S: FxSlot<TestPools, W>>(
     group: &mut BenchmarkGroup<'_, WallTime>,
     name: &str,
     frames: usize,
-    slot: S,
+    slot: &S,
     sample: W::Plane,
 ) where
     W::Plane: Default,
@@ -126,8 +118,8 @@ where
     let mut group = c.benchmark_group(group_name);
     let i64_s = typed_sw::<i64, _>(config);
     group.throughput(Throughput::Elements(u64::try_from(frames).expect("bench")));
-    pair(&mut group, "f32", frames, Switch::new(config), 0.5_f32);
-    pair(&mut group, "f64", frames, typed_sw::<f64, _>(config), 0.5);
-    pair(&mut group, "i64", frames, i64_s, IMPULSE_I128);
+    pair(&mut group, "f32", frames, &Switch::new(config), 0.5_f32);
+    pair(&mut group, "f64", frames, &typed_sw::<f64, _>(config), 0.5);
+    pair(&mut group, "i64", frames, &i64_s, IMPULSE_I128);
     group.finish();
 }

@@ -18,26 +18,28 @@ use super::{
 };
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, FxSlotParam, TypedSlot,
-    consts::{SPECTRAL_MAX_ODD_RADIX as MAX_ODD, SPECTRAL_SYNTHESIS_SCALE as SYN_SCALE, STEREO},
+    consts::{SPECTRAL_MAX_ODD_RADIX, SPECTRAL_SYNTHESIS_SCALE, STEREO},
     delay::Feedback,
     dsp::{F64Buf, from_unit_f64, full_scale, sanitize_working, to_unit_f64},
 };
 
+type Res<T> = Result<T, SpectralDelayError>;
+
 fn unit(n: usize) -> f64 {
     n.to_f64().unwrap_or(0.0)
 }
+
 fn cg(b: &F64Buf, i: usize) -> (f64, f64) {
     (b.get(i * 2), b.get(i * 2 + 1))
 }
+
 fn cs(b: &mut F64Buf, i: usize, (r, m): (f64, f64)) {
     b.set(i * 2, r);
     b.set(i * 2 + 1, m);
 }
+
 fn cm((ar, ai): (f64, f64), (br, bi): (f64, f64)) -> (f64, f64) {
     (ar * br - ai * bi, ar * bi + ai * br)
-}
-fn brev(i: usize, bits: u32) -> usize {
-    i.reverse_bits() >> (usize::BITS - bits)
 }
 
 fn butterflies(buf: &mut F64Buf, tw: &F64Buf, pow2: usize, off: usize) {
@@ -69,14 +71,11 @@ struct RealFft64 {
 }
 
 impl RealFft64 {
-    fn try_new<S: HasPool<u8>>(
-        len: FftLen,
-        pools: &PoolRegion<S>,
-    ) -> Result<Self, SpectralDelayError> {
+    fn try_new<S: HasPool<u8>>(len: FftLen, pools: &PoolRegion<S>) -> Res<Self> {
         let (n, half) = (len.get(), len.get() / 2);
         let odd = half >> half.trailing_zeros();
         let pow2 = half / odd;
-        debug_assert!(pow2.is_power_of_two() && odd <= MAX_ODD);
+        debug_assert!(pow2.is_power_of_two() && odd <= SPECTRAL_MAX_ODD_RADIX);
         let extra = usize::from(odd > 1);
         let mut fft = Self {
             half,
@@ -107,11 +106,12 @@ impl RealFft64 {
         }
         Ok(fft)
     }
+
     fn fft_half(&mut self) {
         let bits = self.pow2.trailing_zeros();
         if self.odd == 1 {
             for i in 0..self.pow2 {
-                let j = brev(i, bits);
+                let j = i.reverse_bits() >> (usize::BITS - bits);
                 if j > i {
                     let (p, q) = (cg(&self.z, i), cg(&self.z, j));
                     cs(&mut self.z, i, q);
@@ -123,15 +123,12 @@ impl RealFft64 {
         }
         for r in 0..self.odd {
             for m in 0..self.pow2 {
-                cs(
-                    &mut self.tmp,
-                    r * self.pow2 + brev(m, bits),
-                    cg(&self.z, r + self.odd * m),
-                );
+                let idx = r * self.pow2 + (m.reverse_bits() >> (usize::BITS - bits));
+                cs(&mut self.tmp, idx, cg(&self.z, r + self.odd * m));
             }
             butterflies(&mut self.tmp, &self.tw_r2, self.pow2, r * self.pow2);
         }
-        let mut mixed = [(0.0, 0.0); MAX_ODD];
+        let mut mixed = [(0.0, 0.0); SPECTRAL_MAX_ODD_RADIX];
         for s in 0..self.pow2 {
             for (r, slot) in mixed.iter_mut().take(self.odd).enumerate() {
                 let i = r * self.pow2 + s;
@@ -147,6 +144,7 @@ impl RealFft64 {
             }
         }
     }
+
     fn forward(&mut self, frame: &F64Buf, spec: &mut F64Buf) {
         for k in 0..self.half {
             cs(&mut self.z, k, (frame.get(k * 2), frame.get(k * 2 + 1)));
@@ -166,6 +164,7 @@ impl RealFft64 {
         let (mid, (mr, mi)) = (self.half / 2, cg(&self.z, self.half / 2));
         cs(spec, mid, (mr, -mi));
     }
+
     fn inverse(&mut self, spec: &F64Buf, frame: &mut F64Buf) {
         let (dc, nyq) = (cg(spec, 0).0, cg(spec, self.half).0);
         cs(&mut self.z, 0, (0.5 * (dc + nyq), 0.5 * (dc - nyq)));
@@ -203,6 +202,23 @@ struct SharedWork {
     depth: F64Buf,
 }
 
+impl SharedWork {
+    fn try_new<S: HasPool<u8>>(fft_len: FftLen, pools: &PoolRegion<S>) -> Res<Self> {
+        let (len, bins) = (fft_len.get(), fft_len.bins());
+        let mut analysis = F64Buf::try_new(len, pools)?;
+        for i in 0..len {
+            analysis.set(i, 0.5 * (1.0 - (TAU * unit(i) / unit(len)).cos()));
+        }
+        Ok(Self {
+            fft: RealFft64::try_new(fft_len, pools)?,
+            frame: F64Buf::try_new(len, pools)?,
+            analysis,
+            spec: F64Buf::try_new(bins * 2, pools)?,
+            depth: F64Buf::try_new(bins, pools)?,
+        })
+    }
+}
+
 struct Channel64 {
     input: F64Buf,
     output: F64Buf,
@@ -215,23 +231,20 @@ struct Channel64 {
 }
 
 impl Channel64 {
-    fn try_new<S: HasPool<u8>>(
-        len: FftLen,
-        hist_len: usize,
-        pools: &PoolRegion<S>,
-    ) -> Result<Self, SpectralDelayError> {
-        let n = len.get();
+    fn try_new<S: HasPool<u8>>(n: FftLen, hist: usize, p: &PoolRegion<S>) -> Res<Self> {
+        let len = n.get();
         Ok(Self {
-            input: F64Buf::try_new(n, pools)?,
-            output: F64Buf::try_new(n, pools)?,
-            hist: F64Buf::try_new(hist_len, pools)?,
+            input: F64Buf::try_new(len, p)?,
+            output: F64Buf::try_new(len, p)?,
+            hist: F64Buf::try_new(hist, p)?,
             write: 0,
             valid: 0,
             cursor: 0,
-            until_hop: hop_frames(len),
-            warmup: n,
+            until_hop: hop_frames(n),
+            warmup: len,
         })
     }
+
     fn tick(&mut self, work: &mut SharedWork, hops: usize, sample: f64, fb: f64) -> f64 {
         let len = work.frame.len();
         let mut out = self.output.get(self.cursor);
@@ -249,6 +262,7 @@ impl Channel64 {
         }
         out
     }
+
     fn hop(&mut self, work: &mut SharedWork, hops: usize, fb: f64) {
         let (len, bins, direct) = (work.frame.len(), work.depth.len(), (1.0 - fb).recip());
         for n in 0..len {
@@ -262,18 +276,13 @@ impl Channel64 {
             let (or, oi) = if delay == 0 {
                 (sr * direct, si * direct)
             } else if delay <= self.valid {
-                cg(
-                    &self.hist,
-                    ((self.write + hops - delay) % hops) * bins + bin,
-                )
+                let i = ((self.write + hops - delay) % hops) * bins + bin;
+                cg(&self.hist, i)
             } else {
                 (0.0, 0.0)
             };
-            cs(
-                &mut self.hist,
-                self.write * bins + bin,
-                (sr + fb * or, si + fb * oi),
-            );
+            let (slot, next) = (self.write * bins + bin, (sr + fb * or, si + fb * oi));
+            cs(&mut self.hist, slot, next);
             cs(&mut work.spec, bin, (or, oi));
         }
         self.write = (self.write + 1) % hops;
@@ -281,12 +290,11 @@ impl Channel64 {
         work.fft.inverse(&work.spec, &mut work.frame);
         for n in 0..len {
             let i = (self.cursor + n) % len;
-            self.output.set(
-                i,
-                self.output.get(i) + work.frame.get(n) * (work.analysis.get(n) / SYN_SCALE),
-            );
+            let s = work.frame.get(n) * (work.analysis.get(n) / SPECTRAL_SYNTHESIS_SCALE);
+            self.output.set(i, self.output.get(i) + s);
         }
     }
+
     fn reset(&mut self, len: usize) {
         self.input.fill_zero();
         self.output.fill_zero();
@@ -327,18 +335,15 @@ where
         ];
         FxSlotParam::from_domains(d, v)
     }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
     ) -> Result<Box<dyn DeckEffect<Sample<T>>>, FxPrepareError> {
-        Ok(Box::new(WorkingSpectralDelay::<T>::try_new(
-            rate,
-            max_rate,
-            self.config,
-            pools,
-        )?))
+        let d = WorkingSpectralDelay::<T>::try_new(rate, max_rate, self.config, pools)?;
+        Ok(Box::new(d))
     }
 }
 
@@ -351,31 +356,21 @@ where
         max_rate: NonZeroU32,
         cfg: SpectralDelayConfig,
         pools: &PoolRegion<S>,
-    ) -> Result<Self, SpectralDelayError> {
+    ) -> Res<Self> {
         if max_rate < rate {
             return Err(SpectralDelayError::Geometry(max_rate));
         }
         if f64::from(cfg.longest()) > f64::from(cfg.max_delay()) {
             return Err(SpectralDelayError::DelayRange);
         }
-        let (fft_len, len, bins) = (cfg.fft_len(), cfg.fft_len().get(), cfg.fft_len().bins());
+        let (fft_len, bins) = (cfg.fft_len(), cfg.fft_len().bins());
         let hops = history_hops(cfg.max_delay(), max_rate, hop_frames(fft_len), max_rate)?;
         let plane = hops
             .get()
             .checked_mul(bins)
             .and_then(|p| p.checked_mul(STEREO.get()))
             .ok_or(SpectralDelayError::Geometry(max_rate))?;
-        let mut analysis = F64Buf::try_new(len, pools)?;
-        for i in 0..len {
-            analysis.set(i, 0.5 * (1.0 - (TAU * unit(i) / unit(len)).cos()));
-        }
-        let work = SharedWork {
-            fft: RealFft64::try_new(fft_len, pools)?,
-            frame: F64Buf::try_new(len, pools)?,
-            analysis,
-            spec: F64Buf::try_new(bins * 2, pools)?,
-            depth: F64Buf::try_new(bins, pools)?,
-        };
+        let work = SharedWork::try_new(fft_len, pools)?;
         let ch = || Channel64::try_new(fft_len, plane, pools);
         let channels = [ch()?, ch()?];
         let mut d = Self {
@@ -395,15 +390,17 @@ where
             sample: PhantomData,
         };
         d.rebuild_depths(rate)?;
-        d.tail_bound = d.declared_tail(rate)?;
+        d.tail_bound = tail_frames(d.fft_len.get(), d.longest, rate, d.feedback)?;
         d.tail_age = d.tail_bound;
         Ok(d)
     }
-    fn rebuild_depths(&mut self, rate: NonZeroU32) -> Result<(), SpectralDelayError> {
+
+    fn rebuild_depths(&mut self, rate: NonZeroU32) -> Res<()> {
+        let h = hop_frames(self.fft_len);
         let args = (
             self.fft_len,
             rate,
-            hop_frames(self.fft_len),
+            h,
             self.longest,
             self.tilt,
             self.hops.get(),
@@ -412,54 +409,48 @@ where
             self.work.depth.set(bin, unit(hops));
         })
     }
-    fn declared_tail(&self, rate: NonZeroU32) -> Result<u64, SpectralDelayError> {
-        tail_frames(self.fft_len.get(), self.longest, rate, self.feedback)
-    }
-    fn apply_set(&mut self, change: FxParamChange) -> Result<(), SpectralDelayError> {
-        let invalid = || SpectralDelayError::Parameter {
-            index: change.index,
-            value: change.value,
-        };
-        if !self
-            .parameters
-            .get(change.index)
-            .is_some_and(|d| d.contains(change.value))
-        {
-            return Err(invalid());
+
+    fn apply_set(&mut self, change: FxParamChange) -> Option<()> {
+        if !self.parameters.get(change.index)?.contains(change.value) {
+            return None;
         }
         let was_exhausted = self.tail_exhausted();
         let val = change.value;
-        let param = SpectralParam::try_from(change.index).map_err(|()| invalid())?;
+        let param = SpectralParam::try_from(change.index).ok()?;
         let changed = match param {
             SpectralParam::Longest => {
-                let v = Longest::checked(val).ok_or_else(invalid)?;
+                let v = Longest::checked(val)?;
                 if f64::from(v) > f64::from(self.max_delay) {
-                    return Err(invalid());
+                    return None;
                 }
                 mem::replace(&mut self.longest, v) != v
             }
             SpectralParam::Tilt => {
-                let v = val.to_f32().and_then(Tilt::checked).ok_or_else(invalid)?;
+                let v = val.to_f32().and_then(Tilt::checked)?;
                 mem::replace(&mut self.tilt, v) != v
             }
             SpectralParam::Feedback => {
-                let v = val
-                    .to_f32()
-                    .and_then(Feedback::checked)
-                    .ok_or_else(invalid)?;
+                let v = val.to_f32().and_then(Feedback::checked)?;
                 mem::replace(&mut self.feedback, v) != v
             }
         };
         if !changed {
-            return Ok(());
+            return Some(());
         }
         if !matches!(param, SpectralParam::Feedback) {
-            self.rebuild_depths(self.sample_rate)?;
+            self.rebuild_depths(self.sample_rate).ok()?;
         }
-        self.tail_bound = self.declared_tail(self.sample_rate)?;
+        self.tail_bound = tail_frames(
+            self.fft_len.get(),
+            self.longest,
+            self.sample_rate,
+            self.feedback,
+        )
+        .ok()?;
         self.tail_age = if was_exhausted { self.tail_bound } else { 0 };
-        Ok(())
+        Some(())
     }
+
     fn frame(&mut self, [dl, dr]: [T::History; 2]) -> Result<[T::History; 2], StatefulError> {
         let silent = dl == T::ZERO && dr == T::ZERO;
         if silent && self.tail_exhausted() {
@@ -498,26 +489,31 @@ where
     fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
+
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
         crate::deck_effect::process_working::<T, _, _>(self, input, wet, Self::frame);
     }
+
     fn reset(&mut self) {
         let len = self.fft_len.get();
         self.channels.iter_mut().for_each(|c| c.reset(len));
         self.tail_age = self.tail_bound;
     }
+
     fn set(&mut self, change: FxParamChange) {
         let _ = self.apply_set(change);
     }
+
     fn tail_exhausted(&self) -> bool {
         self.tail_age >= self.tail_bound
     }
+
     fn update_sample_rate(&mut self, rate: NonZeroU32) {
         if rate > self.max_rate || rate == self.sample_rate {
             return;
         }
         let was_exhausted = self.tail_exhausted();
-        let Ok(bound) = self.declared_tail(rate) else {
+        let Ok(bound) = tail_frames(self.fft_len.get(), self.longest, rate, self.feedback) else {
             return;
         };
         if self.rebuild_depths(rate).is_err() {

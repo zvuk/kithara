@@ -71,6 +71,7 @@ fn observe_timing(p: Prepared) {
     let s = switch_observation(ChorusConfig::default(), p.frames.max(2048), 1e-4);
     let id = format!("chorus_process_48khz/stereo/frames_{}", p.frames);
     observe(&id, &json!({"switch": s}));
+    drop(p);
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
