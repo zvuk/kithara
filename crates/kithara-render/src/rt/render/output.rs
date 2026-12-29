@@ -92,8 +92,11 @@ impl RenderPass {
     pub(super) fn advance_combined(&mut self, frames: usize) {
         let mute_target = mute_amplitude(self.mix);
         if self.mute_gain != mute_target && self.output.has_settled() {
-            self.reset_combined();
-            return;
+            if self.mix.muted() {
+                self.reset_combined();
+                return;
+            }
+            self.mute_gain = mute_target;
         }
         let advance = |current: &mut f32, target: f32| {
             if *current == target {

@@ -645,6 +645,48 @@ fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {
 }
 
 #[kithara::test]
+fn unmuting_behind_a_closed_crossfader_preserves_the_volume_ramp() {
+    let mix = crate::bridge::DeckMixSettings::builder()
+        .muted(true)
+        .volume(kithara_signal::FaderValue::MIN)
+        .crossfader(crate::bridge::CrossfaderGain::MIN)
+        .build();
+    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+    let (mut mixer, mut ends) = mixer_with_config(config, 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    send(
+        &mut ends,
+        at(BLOCK),
+        vec![
+            DeckPart::Mix(DeckMixSettingsChange::Muted(false)),
+            channel_mix(DeckParameter::Volume, 1.0),
+        ],
+    );
+    assert_eq!(render_frames(&mut mixer, BLOCK, 1), [0.0]);
+    let takeover = BLOCK + 1;
+    let parameter = DeckParameter::Crossfader;
+    let cross = part(
+        &mut ends,
+        program(parameter, takeover, takeover + 32, 1.0, 1.0),
+    );
+    send(&mut ends, at(takeover), vec![cross]);
+    send(&mut ends, at(takeover), vec![channel_mix(parameter, 1.0)]);
+    let mut volume = kithara_dsp::param::SmoothedParam::new(
+        0.0,
+        crate::consts::GAIN_SPAN,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    volume.set_value(1.0);
+    let hidden = volume.next_smoothed();
+    let pcm = render_frames(&mut mixer, takeover, 8);
+    assert!(hidden < pcm[0] && pcm[0] < 1.0);
+    for sample in pcm {
+        assert_eq!(sample.to_bits(), volume.next_smoothed().to_bits());
+    }
+}
+
+#[kithara::test]
 #[case::volume(DeckParameter::Volume, DeckParameter::Crossfader)]
 #[case::crossfader(DeckParameter::Crossfader, DeckParameter::Volume)]
 fn entering_program_preserves_the_other_output_glide(
