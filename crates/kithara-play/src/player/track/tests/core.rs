@@ -396,20 +396,13 @@ fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
     let mut invalid = current;
     invalid.mark.as_mut().expect("current mark").lane.frame += 512;
     assert_eq!(observe(invalid).consumed_epoch, None);
-    for slot in [
-        SlotSnapshot {
-            mark: None,
-            ..current
-        },
-        SlotSnapshot {
-            binding: None,
-            ..current
-        },
-        SlotSnapshot {
-            source: None,
-            ..current
-        },
-    ] {
+    let mut unmarked = current;
+    unmarked.mark = None;
+    let mut unbound = current;
+    unbound.binding = None;
+    let mut unknown = current;
+    unknown.source = None;
+    for slot in [unmarked, unbound, unknown] {
         assert_eq!(observe(slot).consumed_epoch, None);
     }
     assert_eq!(observe(current).consumed_epoch, Some(epoch));

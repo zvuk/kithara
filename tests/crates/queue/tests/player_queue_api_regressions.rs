@@ -179,6 +179,7 @@ fn rate_pass<'a>(
         deck_delivery: FrameCount::new(PASS_FRAMES),
         output,
         deck,
+        tempo_revision: None,
         planned_tempo: tempo,
     }
 }

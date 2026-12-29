@@ -2202,6 +2202,9 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
         probe = "lane_source_ready", item = u64::from(item),
         lane_seq = initial.get(), segment = old_segment.get());
     let before = TrackSnapshot {
+        sync: None,
+        consumed_epoch: None,
+        segment: old_segment,
         controls: WarpControls::default(),
         output: kithara::play::SlotOutputSnapshot::default(),
         item,
@@ -3658,6 +3661,9 @@ fn observed_speed(item: TrackId, seq: Seq, host_input: usize) -> LinkSpeed {
         at: When::At(SessionFrame::new(0)),
         landing: None,
         before: TrackSnapshot {
+            sync: None,
+            consumed_epoch: None,
+            segment: SegmentId::FIRST,
             controls: WarpControls::default(),
             output: kithara::play::SlotOutputSnapshot::default(),
             item,

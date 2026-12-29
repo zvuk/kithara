@@ -860,12 +860,17 @@ pub(super) fn load(deck: &mut Deck, rig: &mut Rig, cue: u32) -> Seq {
     .expect("load sequence")
 }
 
-pub(super) fn assert_scheduled(deck: &Deck, at: SessionFrame) {
+pub(super) fn observation(deck: &Deck) -> kithara_play::SyncObservation {
     let snapshot = deck.snapshot();
-    let observation = snapshot.as_ref().sync.expect("linked observation");
-    assert_eq!(snapshot.sync, SyncStatus::Scheduled { at });
-    assert_eq!(observation.status, snapshot.sync);
-    assert_eq!(observation.accepted, None);
+    let sync = snapshot.as_ref().sync.expect("linked observation");
+    assert_eq!(sync.status, snapshot.sync);
+    sync
+}
+
+pub(super) fn assert_scheduled(deck: &Deck, at: SessionFrame) {
+    let sync = observation(deck);
+    assert_eq!(sync.status, SyncStatus::Scheduled { at });
+    assert_eq!(sync.accepted, None);
 }
 
 pub(super) fn answer(deck: &mut Deck, rig: &mut Rig, model: BeatGridModel) {

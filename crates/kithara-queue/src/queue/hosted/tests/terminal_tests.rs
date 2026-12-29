@@ -731,13 +731,14 @@ fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool, #[case]
     let control = queue.control();
     let index = queue.active_current_index().expect("initial track");
     let selected = queue.active.get_mut(index).expect("current");
-    selected.track.0.sync = Some(SyncObservation {
+    let scheduled = SyncObservation {
         requested: true,
         status: SyncStatus::Scheduled {
             at: SessionFrame::new(128),
         },
         accepted: None,
-    });
+    };
+    selected.track.0.sync = Some(scheduled);
     queue.publish();
     let before = control.snapshot();
     let seek = before.seek_command(1.0).expect("seek");
@@ -771,14 +772,8 @@ fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool, #[case]
     assert_eq!(shown.item, if handover { other } else { current });
     assert_eq!(shown.sync, None);
     assert_eq!(after.requested_position, None);
-    assert!(matches!(
-        before
-            .track
-            .as_ref()
-            .and_then(|track| track.sync)
-            .map(|sync| sync.status),
-        Some(SyncStatus::Scheduled { .. })
-    ));
+    let original = before.track.as_ref().expect("original track");
+    assert_eq!(original.sync, Some(scheduled));
 }
 
 fn report(queue: &mut TestQueue, event: DeckEvent) {

@@ -1,20 +1,13 @@
 use kithara_command::When;
-use kithara_play::{CrossfadeSettings, FadeDir, Player, SyncObservation, TrackCommand};
+use kithara_play::{CrossfadeSettings, FadeDir, Player, TrackCommand};
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, deck, grid, load, position,
-    sound, sounding, trajectory,
+    Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, deck, grid, load, observation,
+    position, sound, sounding, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
-
-fn observation(deck: &Deck) -> SyncObservation {
-    let snapshot = deck.snapshot();
-    let sync = snapshot.as_ref().sync.expect("linked observation");
-    assert_eq!(sync.status, snapshot.sync);
-    sync
-}
 
 fn tick(deck: &mut Deck, rig: &mut Rig) {
     let now = rig.now;
@@ -132,21 +125,14 @@ fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) 
     rig.now = SessionFrame::new(95_872);
     rig.revision = Some(second);
     control.edit(|script| script.snapshot.declick = FrameCount::new(32));
-    let seq = rig
-        .run(|out| {
-            if seek {
-                deck.apply(
-                    TrackCommand::Seek {
-                        to: position(180_000),
-                    },
-                    out,
-                )
-            } else {
-                deck.sync(true, out)
-            }
-        })
-        .expect("admitted alignment")
-        .expect("native operation");
+    let seq = if seek {
+        let to = position(180_000);
+        rig.run(|out| deck.apply(TrackCommand::Seek { to }, out))
+    } else {
+        rig.run(|out| deck.sync(true, out))
+    }
+    .expect("admitted alignment")
+    .expect("native operation");
     let commands = control.commands();
     let [(_, Command::Speed(..)), (_, Command::Jump(_, requested))] = commands.as_slice() else {
         panic!("one phase landing");

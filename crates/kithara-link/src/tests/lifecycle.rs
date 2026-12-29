@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 
 use super::fixtures::{
     Command, Control, Deck, Rig, Sequence, answer, assert_scheduled, consume, grid, horizon, load,
-    loaded, position, sound, sounding, source_grid, trajectory,
+    loaded, observation, position, sound, sounding, source_grid, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -54,10 +54,7 @@ fn a_published_tempo_child_still_defers_an_unrelated_pending_lane(#[case] replac
     rig.run(|out| Track::prepare_tempo(&mut deck, &mut proposal, out))
         .expect("prepared vote");
     assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
-    assert_eq!(
-        deck.snapshot().as_ref().sync.expect("linked").accepted,
-        None
-    );
+    assert_eq!(observation(&deck).accepted, None);
     decision.publish().expect("prepared proposal");
     if replace_grid {
         control.edit(|script| script.snapshot.lane_room = 0);
@@ -78,10 +75,7 @@ fn a_published_tempo_child_still_defers_an_unrelated_pending_lane(#[case] replac
     rig.apply(&mut deck, seq, i64::from(at));
     consume(&control, 48_000);
     rig.run(|out| Player::tick(&mut deck, at, out));
-    assert_eq!(
-        deck.snapshot().as_ref().sync.expect("linked").accepted,
-        Some(revision)
-    );
+    assert_eq!(observation(&deck).accepted, Some(revision));
 }
 
 #[kithara::test]
@@ -337,8 +331,7 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         }
     );
     sound(&control, &mut rig, 96_000, 0);
-    let accepted = |deck: &Deck| deck.snapshot().as_ref().sync.expect("linked").accepted;
-    assert_eq!(accepted(&deck), Some(initial));
+    assert_eq!(observation(&deck).accepted, Some(initial));
     rig.revision = Some(replacement);
     let second = rig
         .run(|out| {
@@ -356,13 +349,13 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         control.commands(),
         [(second, Command::Play(When::At(SessionFrame::new(192_000))))]
     );
-    assert_eq!(accepted(&deck), Some(initial));
+    assert_eq!(observation(&deck).accepted, Some(initial));
     if !applied {
         assert!(matches!(
             rig.settle(&mut deck, second, &Outcome::Rejected(Rejection::Late)),
             Settled::Rejected { seq, .. } if seq == second
         ));
-        assert_eq!(accepted(&deck), Some(initial));
+        assert_eq!(observation(&deck).accepted, Some(initial));
         return;
     }
     assert!(
@@ -375,10 +368,10 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         }
     );
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(accepted(&deck), Some(initial));
+    assert_eq!(observation(&deck).accepted, Some(initial));
     consume(&control, 192_000);
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
-    assert_eq!(accepted(&deck), Some(replacement));
+    assert_eq!(observation(&deck).accepted, Some(replacement));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
 }
 
@@ -565,10 +558,7 @@ fn a_presented_retarget_locks_the_member_on_its_new_map() {
     );
     rig.run_pass(|out, pass| HostedDeck::tick(&mut deck, pass, out));
     assert_eq!(deck.snapshot().sync, SyncStatus::On);
-    assert_eq!(
-        deck.snapshot().as_ref().sync.expect("linked").accepted,
-        Some(revision)
-    );
+    assert_eq!(observation(&deck).accepted, Some(revision));
     assert_eq!(deck.snapshot().as_ref().speed, 1.25);
 }
 
