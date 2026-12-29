@@ -194,7 +194,7 @@ impl Player for PlayerImpl {
             sync: None,
             consumed_epoch: self
                 .mark_epoch
-                .filter(|_| speed.is_ok() && self.planned_span().is_ok()),
+                .filter(|_| speed.is_ok() && self.consumed_mark().is_some()),
             segment: self.segment.id,
             output: self.output,
             item: self.item,

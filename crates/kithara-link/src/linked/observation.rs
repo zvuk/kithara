@@ -254,7 +254,7 @@ impl<P: Track> Linked<P> {
                 EntryAdmission::Sent(_, at) => at,
                 EntryAdmission::Applied(at)
                     if matches!(track.status, TrackStatus::Playing { since } if since <= at)
-                        && track.mark.is_none_or(|mark| mark.session < at) =>
+                        && track.mark.is_none_or(|mark| mark.session <= at) =>
                 {
                     Some(at)
                 }

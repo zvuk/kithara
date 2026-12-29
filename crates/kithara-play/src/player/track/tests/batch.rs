@@ -1223,6 +1223,16 @@ fn a_sounding_seek_waits_for_its_own_lane_receipt(#[case] align: bool, #[case] a
             engine_latency: FrameCount::new(0),
             ready: None,
         });
+        assert_eq!(track.seek_applied(seq), None);
+        track.mark_epoch = Some(kithara_signal::SessionEpoch::new(1));
+        for lane in [32, 33] {
+            let mark = track.mark.as_mut().expect("playing mark");
+            mark.session = frame(lane);
+            mark.lane.frame = lane.to_u64().expect("positive frame");
+            mark.position = if lane == 32 { Duration::ZERO } else { to };
+            retain_projection_source(&mut track, mock::SAMPLE_RATE);
+            assert_eq!(track.seek_applied(seq), (lane > 32).then_some(true));
+        }
     } else {
         due.refuse(TrackFailureKind::SourceCancelled);
     }

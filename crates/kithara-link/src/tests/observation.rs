@@ -40,17 +40,17 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
         .run(|out| deck.apply(TrackCommand::Play { at: When::At(at) }, out))
         .expect("play")
         .expect("entry");
-    let scheduled = observation(&deck);
-    assert_eq!(scheduled.status, SyncStatus::Scheduled { at });
-    assert_eq!(scheduled.accepted, None);
+    assert_scheduled(&deck, at);
     rig.revision = Some((epoch, roots.next()));
     rig.apply(&mut deck, seq, i64::from(at));
-    assert_eq!(observation(&deck), scheduled);
+    assert_scheduled(&deck, at);
     sound(&control, &mut rig, 96_000, 0);
+    control.edit(|script| script.snapshot.consumed_epoch = None);
+    assert_scheduled(&deck, at);
+    control.edit(|script| script.snapshot.consumed_epoch = Some(epoch));
+    consume(&control, 96_001);
     assert_eq!(observation(&deck).accepted, Some(later));
     assert_eq!(observation(&deck).status, SyncStatus::On);
-    control.edit(|script| script.snapshot.consumed_epoch = None);
-    assert_eq!(observation(&deck).accepted, None);
     control.edit(|script| script.snapshot.consumed_epoch = Some(SessionEpoch::new(2)));
     assert_eq!(observation(&deck).accepted, None);
     assert_ne!(observation(&deck).status, SyncStatus::On);

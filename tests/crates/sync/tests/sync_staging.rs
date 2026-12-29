@@ -412,7 +412,7 @@ async fn a_cued_sync_installs_mapped_pcm_before_anything_sounds(
         .map(|(snapshot, _)| snapshot)
         .find(|snapshot| snapshot.track.item == item)
         .expect("owner reports the paused linked track");
-    assert_eq!(snapshot.sync, SyncStatus::On);
+    assert_eq!(snapshot.sync, SyncStatus::Preparing);
     assert!(
         !snapshot.track.pending_lane,
         "paused SYNC segment is Ready before Play"
@@ -707,7 +707,7 @@ async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(
                 .map(|(snapshot, _)| snapshot)
                 .find(|snapshot| snapshot.track.item == item)
                 .expect("owner reports the successor linked track");
-            assert_eq!(snapshot.sync, SyncStatus::On);
+            assert_eq!(snapshot.sync, SyncStatus::Preparing);
             assert!(!snapshot.track.pending_lane, "successor segment is Ready");
             hang_reset!();
             break;

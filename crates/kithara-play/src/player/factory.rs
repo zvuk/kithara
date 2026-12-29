@@ -178,8 +178,8 @@ pub trait Track:
         Ok(sent.map(batch))
     }
 
-    /// The seek's result while its lane effect is live; an unanswered batch
-    /// returns None and a retired request returns false.
+    /// A jump waits for consumption past its declick. Other lane seeks wait
+    /// for their receipt. A retired request returns false.
     fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
 
     /// The source scope has completed retirement and its final intake.

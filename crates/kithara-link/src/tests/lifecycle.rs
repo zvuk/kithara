@@ -316,22 +316,6 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
         })
         .expect("first entry")
         .expect("start");
-    assert_eq!(
-        control.commands(),
-        [(first, Command::Play(When::At(SessionFrame::new(96_000))))]
-    );
-    assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
-    assert!(
-        matches!(rig.apply(&mut deck, first, 96_000), Settled::Applied { seq, at } if seq == first && at == SessionFrame::new(96_000))
-    );
-    assert_eq!(
-        deck.snapshot().as_ref().status,
-        TrackStatus::Playing {
-            since: SessionFrame::new(96_000)
-        }
-    );
-    sound(&control, &mut rig, 96_000, 0);
-    assert_eq!(observation(&deck).accepted, Some(initial));
     rig.revision = Some(replacement);
     let second = rig
         .run(|out| {
@@ -347,8 +331,22 @@ fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied:
     assert_ne!(first, second);
     assert_eq!(
         control.commands(),
-        [(second, Command::Play(When::At(SessionFrame::new(192_000))))]
+        [
+            (first, Command::Play(When::At(SessionFrame::new(96_000)))),
+            (second, Command::Play(When::At(SessionFrame::new(192_000))))
+        ]
     );
+    assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
+    assert!(
+        matches!(rig.apply(&mut deck, first, 96_000), Settled::Applied { seq, at } if seq == first && at == SessionFrame::new(96_000))
+    );
+    assert_eq!(
+        deck.snapshot().as_ref().status,
+        TrackStatus::Playing {
+            since: SessionFrame::new(96_000)
+        }
+    );
+    sound(&control, &mut rig, 96_000, 0);
     assert_eq!(observation(&deck).accepted, Some(initial));
     if !applied {
         assert!(matches!(

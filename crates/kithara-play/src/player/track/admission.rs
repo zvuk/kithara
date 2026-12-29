@@ -296,8 +296,16 @@ impl Track for PlayerImpl {
         self.lane_commands
             .operations()
             .iter()
-            .find(|operation| operation.seq == seq)
-            .map_or(Some(false), |operation| operation.applied.then_some(true))
+            .rfind(|op| op.seq == seq)
+            .map_or(Some(false), |op| {
+                if op.applied && matches!(op.command, LaneCommand::Jump { .. }) {
+                    let mark = self.consumed_mark()?;
+                    let at = op.frame_for(mark.lane.segment)?;
+                    let elapsed = mark.lane.frame.checked_sub(at)?;
+                    return (elapsed > self.geometry.declick.get().to_u64()?).then_some(true);
+                }
+                op.applied.then_some(true)
+            })
     }
 
     fn source_closed(&self) -> bool {
@@ -485,7 +493,13 @@ impl PlayerImpl {
         .ok_or(PlayError::Untimed)
     }
 
-    pub(super) fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
+    pub(super) fn consumed_mark(&self) -> Option<SlotMark> {
+        self.mark_epoch?;
+        let (mark, ..) = self.planned_span().ok()?;
+        (mark.lane.frame > 0).then_some(mark)
+    }
+
+    fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
         let mark = self.mark.ok_or(PlayError::Untimed)?;
         let source = self.observed_source.ok_or(PlayError::Untimed)?;
         if mark.lane.segment != self.segment.id || source.segment != self.segment.id {

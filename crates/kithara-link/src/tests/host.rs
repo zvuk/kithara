@@ -192,12 +192,8 @@ fn registration_projects_the_canonical_member_grid() {
     ));
     assert!(control.commands().is_empty());
     probe.read(|observation| {
-        assert_eq!(
-            observation.snapshot.sync,
-            SyncStatus::Scheduled {
-                at: SessionFrame::new(96_128)
-            }
-        );
+        let at = SessionFrame::new(96_128);
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at });
         assert_eq!(
             (
                 observation.snapshot.as_ref().item,

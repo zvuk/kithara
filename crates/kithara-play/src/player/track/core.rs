@@ -6,7 +6,7 @@ use kithara_events::TrackId;
 use kithara_platform::sync::Arc;
 use kithara_render::{
     LaneFrame, LaneProtocol, ServiceClass,
-    bridge::{DeckPart, Fade, Slot, SlotMark, SlotOutputSnapshot, TrackClock},
+    bridge::{DeckPart, Fade, Slot, SlotMark, SlotOutputSnapshot, SlotState, TrackClock},
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_stream::PlayheadRead;
@@ -228,12 +228,6 @@ impl PlayerImpl {
                     return;
                 }
                 self.output = slot.output;
-                if slot
-                    .source
-                    .is_some_and(|source| source.segment == self.segment.id)
-                {
-                    self.mark_epoch = Some(binding.epoch());
-                }
             }
             self.mark = slot
                 .mark
@@ -241,6 +235,9 @@ impl PlayerImpl {
             if let Some(source) = slot.source.filter(|info| info.segment == self.segment.id)
                 && !matches!(self.status, TrackStatus::Released)
             {
+                if slot.state == SlotState::Playing {
+                    self.mark_epoch = slot.binding.map(|binding| binding.epoch());
+                }
                 if self.segment.origin.is_none() {
                     self.segment.origin = Some(source.timestamp);
                 }

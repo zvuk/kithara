@@ -307,12 +307,8 @@ fn a_receipt_reaches_the_nested_group_that_issued_it() {
     })
     .expect("routed receipt");
     probe.read(|observation| {
-        assert_eq!(
-            observation.snapshot.sync,
-            SyncStatus::Scheduled {
-                at: SessionFrame::new(96_000)
-            }
-        );
+        let at = SessionFrame::new(96_000);
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at });
         assert_eq!(
             observation.snapshot.as_ref().status,
             TrackStatus::Playing {

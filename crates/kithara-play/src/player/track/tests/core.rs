@@ -25,7 +25,7 @@ pub(super) use crate::{
 pub(super) const A: Slot = Slot::new(0);
 pub(super) const B: Slot = Slot::new(1);
 
-fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
+pub(super) fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
     let mark = track.mark.expect("observed fixture mark");
     let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
@@ -379,6 +379,9 @@ fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
     let epoch = deck.epoch.expect("mixer epoch");
     let track = &mut prepared.tracks[1];
     let current = deck.slots[1];
+    let TrackStatus::Playing { since } = track.status else {
+        panic!("prepared start");
+    };
     let mut foreign = deck.slots[0];
     let mut higher = current.mark.expect("consumed frame");
     higher.lane.segment = higher.lane.segment.next();
@@ -396,13 +399,18 @@ fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
     let mut invalid = current;
     invalid.mark.as_mut().expect("current mark").lane.frame += 512;
     assert_eq!(observe(invalid).consumed_epoch, None);
+    let mut stopped = current;
+    stopped.state = SlotState::Stopped;
+    stopped.mark.as_mut().expect("peek mark").session = since;
+    let mut start = current;
+    start.mark = Some(playing_mark(SegmentId::FIRST, Duration::ZERO));
     let mut unmarked = current;
     unmarked.mark = None;
     let mut unbound = current;
     unbound.binding = None;
     let mut unknown = current;
     unknown.source = None;
-    for slot in [unmarked, unbound, unknown] {
+    for slot in [stopped, start, unmarked, unbound, unknown] {
         assert_eq!(observe(slot).consumed_epoch, None);
     }
     assert_eq!(observe(current).consumed_epoch, Some(epoch));
