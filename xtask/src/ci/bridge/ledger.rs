@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -222,6 +222,21 @@ impl Ledger {
                     scope: entry.scope,
                 }),
             )
+        })
+    }
+
+    pub(super) fn placement_heads(&self) -> Result<BTreeSet<String>> {
+        self.with_locked_data(|data| {
+            Ok(data
+                .verifications
+                .keys()
+                .filter_map(|key| key.split_once(':').map(|(head, _)| head))
+                .filter(|head| {
+                    latest_verification(data, head)
+                        .is_some_and(|(_, entry)| entry.execution.is_some())
+                })
+                .map(str::to_owned)
+                .collect())
         })
     }
 

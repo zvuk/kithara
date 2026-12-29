@@ -167,7 +167,8 @@ impl Bridge {
         )?;
         if valid
             && projection.state != VerificationState::Testing
-            && (current.state == VerificationState::Testing || projection.queue_blocked)
+            && (current.state == VerificationState::Testing
+                || (current.state == VerificationState::Rejected && projection.queue_blocked))
         {
             let summary = projection
                 .statuses

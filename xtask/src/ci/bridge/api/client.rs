@@ -544,17 +544,47 @@ impl Gitlab {
             return Ok(false);
         }
         let variables = self.pipeline_variables(pipeline_id)?;
+        let reference = placement.reference(attempt);
+        let parents = self.placement_pipelines(&reference, "api")?;
+        let children = self.placement_pipelines(&reference, "parent_pipeline")?;
+        let bridges = self.pipeline_bridges(pipeline_id)?;
+        let downstream = match bridges.as_slice() {
+            [] => None,
+            [bridge] if bridge["downstream_pipeline"].is_null() => None,
+            [bridge]
+                if bridge["downstream_pipeline"]["project_id"] == self.config.gitlab_project_id =>
+            {
+                Some(
+                    bridge["downstream_pipeline"]["id"]
+                        .as_u64()
+                        .context("missing child ID")?,
+                )
+            }
+            _ => return Ok(false),
+        };
+        Ok(
+            placement_graph(pipeline_id, downstream, &parents, &children)
+                && check_variables(&placement.variables(attempt)?, &variables).is_ok(),
+        )
+    }
+
+    fn placement_pipelines(&self, reference: &str, source: &str) -> Result<Vec<Value>> {
         let mut url = self.project_url("pipelines")?;
         url.query_pairs_mut()
-            .append_pair("ref", &placement.reference(attempt))
-            .append_pair("source", "parent_pipeline")
+            .append_pair("ref", reference)
+            .append_pair("source", source)
             .append_pair("per_page", "2");
-        let children =
+        let pipelines =
             self.api
                 .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        let children = children.as_array().context("missing GitLab child list")?;
-        Ok(children.len() <= 1
-            && check_variables(&placement.variables(attempt)?, &variables).is_ok())
+        let entries = pipelines
+            .as_array()
+            .context("missing placement pipeline list")?;
+        ensure!(
+            entries.iter().all(|pipeline| pipeline["ref"] == reference),
+            "unexpected placement ref"
+        );
+        Ok(entries.clone())
     }
 
     delegate::delegate! {
@@ -1185,6 +1215,21 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
+fn placement_graph(
+    parent: u64,
+    downstream: Option<u64>,
+    parents: &[Value],
+    children: &[Value],
+) -> bool {
+    parents.len() == 1
+        && parents[0]["id"] == parent
+        && match (downstream, children) {
+            (None, []) => true,
+            (Some(id), [child]) => id != 0 && child["id"] == id,
+            _ => false,
+        }
+}
+
 fn check_placement_run(run: &Execution, workflow: &Value) -> Result<()> {
     let identity = &run.placement.plan.request.identity;
     ensure!(
@@ -1284,6 +1329,29 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn placement_graph_requires_the_only_parent_and_its_own_child() {
+        let parents = [json!({"id":11})];
+        let children = [json!({"id":12})];
+        assert!(placement_graph(11, Some(12), &parents, &children));
+        assert!(placement_graph(11, None, &parents, &[]));
+        assert!(!placement_graph(10, Some(12), &parents, &children));
+        assert!(!placement_graph(11, Some(13), &parents, &children));
+        assert!(!placement_graph(11, None, &parents, &children));
+        assert!(!placement_graph(
+            11,
+            Some(12),
+            &[parents[0].clone(), json!({"id":13})],
+            &children
+        ));
+        assert!(!placement_graph(
+            11,
+            Some(12),
+            &parents,
+            &[children[0].clone(), json!({"id":14})]
+        ));
+    }
 
     #[test]
     fn hosted_cancellation_requires_the_recorded_run_identity() {

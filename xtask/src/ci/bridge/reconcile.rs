@@ -130,6 +130,7 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
+    fn retire_placement(&self, head: &str) -> Result<()>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn judge_placement(
         &self,
@@ -187,6 +188,10 @@ trait PullBridge {
 
 impl PullBridge for Bridge {
     type Source = checks::SourceCi;
+
+    fn retire_placement(&self, head: &str) -> Result<()> {
+        checks::retire_plan(&self.github, head)
+    }
 
     fn config(&self) -> &BridgeConfig {
         &self.config
@@ -583,11 +588,23 @@ fn verify_open_pulls_with<B: PullBridge>(
     ledger: &Ledger,
     base_sha: &str,
 ) -> Result<()> {
-    let pulls = bridge.open_pull_requests()?;
+    let suspend = || match ledger.placement_heads() {
+        Ok(heads) => {
+            for head in heads {
+                if let Err(failure) = bridge.retire_placement(&head) {
+                    warn!(%head, %failure, "placement authorization unavailable");
+                }
+            }
+        }
+        Err(failure) => warn!(%failure, "cannot read current placement identities"),
+    };
+    let pulls = bridge.open_pull_requests().inspect_err(|_| suspend())?;
     let trusted = if pulls.is_empty() {
         TrustedAuthors::default()
     } else {
-        bridge.resolve_trusted_authors()?
+        bridge
+            .resolve_trusted_authors()
+            .inspect_err(|_| suspend())?
     };
     let target_repo = &bridge.config().github_repo;
     ledger.retire_orphans(&pulls)?;
@@ -2100,6 +2117,8 @@ mod tests {
         collections::BTreeMap,
         rc::Rc,
     };
+
+    use anyhow::ensure;
 
     use super::{
         super::ledger::{DefaultBranchStatus, Repeat},
@@ -4336,6 +4355,7 @@ mod tests {
     struct FakeBridge {
         config: BridgeConfig,
         pulls: RefCell<Vec<PullRequest>>,
+        list_error: Cell<bool>,
         variable: RefCell<FakeVariable>,
         source_failed: Cell<bool>,
         review_size_error: Cell<Option<&'static str>>,
@@ -4377,6 +4397,7 @@ mod tests {
             Self {
                 config,
                 pulls: RefCell::new(Vec::new()),
+                list_error: Cell::new(false),
                 variable: RefCell::new(FakeVariable::Value(None)),
                 source_failed: Cell::new(false),
                 review_size_error: Cell::new(None),
@@ -4412,8 +4433,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unreadable_trust_retires_placements_without_changing_receipts_or_refs() {
+        for (list_error, variable) in [
+            (false, FakeVariable::Error("HTTP 502")),
+            (false, FakeVariable::Value(Some("invalid".into()))),
+            (true, FakeVariable::Value(Some("42".into()))),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let pull = ready_pull();
+            let placement = crate::ci::bridge::placement::Placement {
+                plan: crate::ci::lane::plan::tests::ready_placement(),
+                pull_number: pull.number,
+                branch: pull.head_branch.clone(),
+                source_tree: "d".repeat(40),
+                merge_commit: "e".repeat(40),
+                queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+            };
+            ledger.place(placement).unwrap();
+            let snapshot =
+                std::fs::read(directory.path().join("verification-ledger.json")).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
+                "$AUTHORS".into(),
+            )]);
+            bridge
+                .report_status(&pull.head_sha, "success", "accepted", None)
+                .unwrap();
+            *bridge.variable.borrow_mut() = variable;
+            bridge.list_error.set(list_error);
+            *bridge.pulls.borrow_mut() = vec![pull.clone()];
+            assert!(verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err());
+            assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
+            assert_eq!(
+                std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+                snapshot
+            );
+            assert!(bridge.dispatches.borrow().is_empty());
+            assert!(bridge.pushes.borrow().is_empty());
+            assert!(bridge.cancelled_refs.borrow().is_empty());
+            assert!(bridge.deleted_refs.borrow().is_empty());
+            assert_eq!(bridge.sweep_list_calls.get(), 0);
+        }
+    }
+
     impl PullBridge for FakeBridge {
         type Source = ();
+
+        fn retire_placement(&self, head: &str) -> Result<()> {
+            self.report_status(head, "pending", "Placement authorization unavailable", None)
+        }
 
         fn judge_placement(&self, _: &Ledger, _: &JudgeInput<'_>, _: &LedgerEntry) -> Result<()> {
             bail!("native fixture cannot dispatch a placement")
@@ -4424,6 +4493,7 @@ mod tests {
         }
 
         fn open_pull_requests(&self) -> Result<Vec<PullRequest>> {
+            ensure!(!self.list_error.get(), "cannot read current pulls");
             Ok(self.pulls.borrow().clone())
         }
 

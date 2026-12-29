@@ -149,16 +149,37 @@ fn no_github_execution_needs_real_delegated_evidence() {
     let waiting = delegated(&current, Ok(active));
     assert_eq!(status(&waiting, "kithara/ci").state, "pending");
     let candidate = || Ok(pipeline(&run, vec![job("linux:lint", "success")]));
+    let latest = BTreeMap::from([("kithara/check/old".into(), json!({"state":"success"}))]);
     let withheld = evaluate(
         &current,
         Err(anyhow!("shared")),
         candidate(),
-        &BTreeMap::new(),
+        &latest,
         false,
         proof,
     );
     for context in ["kithara/ci", consts::STATUS_CONTEXT, "GitLab / pipeline"] {
         assert_eq!(status(&withheld, context).state, "error");
+    }
+    let raw = withheld
+        .statuses
+        .iter()
+        .position(|status| status.context == "GitLab / pipeline")
+        .unwrap();
+    for context in [
+        "kithara/ci",
+        consts::STATUS_CONTEXT,
+        "kithara/check/old",
+        &format!("kithara/check/{CHECK}"),
+    ] {
+        assert!(
+            withheld
+                .statuses
+                .iter()
+                .position(|status| status.context == context)
+                .unwrap()
+                < raw
+        );
     }
     let mut other = job("linux:lint", "success");
     other["runner"]["id"] = json!(8);
@@ -253,6 +274,22 @@ fn a_new_attempt_rejects_late_evidence_and_exposes_queue_expiry() {
     assert!(expired.queue_blocked);
     assert_eq!(expired.state, VerificationState::Rejected);
     assert!(status(&expired, "kithara/ci").description.contains("queue"));
+    for has_child in [false, true] {
+        let mut pending = pipeline(&run, vec![]);
+        if let Some(Evidence::Gitlab { parent, child, .. }) = &mut pending.evidence {
+            parent["status"] = json!("running");
+            if has_child {
+                child.as_mut().unwrap()["status"] = json!("running");
+            } else {
+                *child = None;
+            }
+        }
+        pending.statuses[0].state = "pending";
+        pending.complete = false;
+        let expired = delegated(&current, Ok(pending));
+        assert!(expired.queue_blocked);
+        assert_eq!(expired.state, VerificationState::Rejected);
+    }
 }
 
 #[test]
@@ -323,10 +360,13 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         };
         let mut source = Snapshot {
             evidence: Some(Evidence::Github {
-                run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1, "status":state}),
+                run: json!({"id":id, "event":"workflow_dispatch", "run_attempt":1, "status":state, "conclusion":"success"}),
                 jobs: controls.into(),
             }),
-            statuses: vec![check("kithara/github-ci", "success", "passed", None)],
+            statuses: vec![
+                check("kithara/github-ci", "failure", "external failure", None),
+                check("GitHub / external", "failure", "failed", None),
+            ],
             complete: true,
             target_url: None,
         };
@@ -344,6 +384,14 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
             source.evidence = Some(Evidence::Changing);
         }
         let observed = evaluate(&current, Ok(source), jobs, &BTreeMap::new(), true, proof);
+        assert_eq!(status(&observed, "GitHub / external").state, "failure");
+        if id == 5 && conclusion == "success" {
+            assert!(
+                status(&observed, "kithara/github-ci")
+                    .description
+                    .contains("hosted control success")
+            );
+        }
         assert_eq!(status(&observed, "kithara/ci").state, expected);
         assert_eq!(
             observed.state == VerificationState::Rejected,
@@ -379,6 +427,7 @@ fn assigned_hosted_checks_follow_the_current_run_after_the_deadline() {
     plan.checks.insert(id.into(), hosted);
     let current = Attempt {
         now: run.deadline,
+        state: VerificationState::Verified,
         ..attempt(&run)
     };
     for (run_id, number, state, expected) in [
@@ -392,8 +441,13 @@ fn assigned_hosted_checks_follow_the_current_run_after_the_deadline() {
             Evidence::Changing
         } else {
             Evidence::Github {
-                run: json!({"id":run_id, "event":"workflow_dispatch", "run_attempt":number, "status":state}),
-                jobs: vec![],
+                run: json!({"id":run_id, "event":"workflow_dispatch", "run_attempt":number, "status":state, "conclusion":"success"}),
+                jobs: vec![json!({
+                    "id":100, "name":"Gate / lane / linux-lint",
+                    "status":"completed", "conclusion":"success", "app":{"id":15368},
+                    "head_sha":"a".repeat(40), "started_at":"2030-01-02T03:04:05Z",
+                    "html_url":"https://github.com/source/project/actions/runs/5/job/100"
+                })],
             }
         };
         let source = Snapshot {

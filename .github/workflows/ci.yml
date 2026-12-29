@@ -87,7 +87,7 @@ env:
 # does not cancel the run already in progress, so that run can finish and
 # publish a warm cache for later pull requests.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ (inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') && format('ci-placement-{0}', github.run_id) || format('ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
