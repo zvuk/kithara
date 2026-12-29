@@ -151,6 +151,7 @@ impl Peer for PackPeer {
         if budget == 0 {
             return Poll::Pending;
         }
-        Poll::Ready(self.command.lock().take().map(|command| vec![command]))
+        let command = self.command.lock().take();
+        Poll::Ready(command.map(|cmd| vec![cmd]))
     }
 }

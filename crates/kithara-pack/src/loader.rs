@@ -24,7 +24,7 @@ use kithara_platform::tokio::task::spawn_sync;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, OnceLock},
-    tokio::{self, task::spawn_on},
+    tokio::{self, runtime::Handle, task::spawn_on},
 };
 use kithara_storage::StorageError;
 use url::Url;
@@ -94,7 +94,7 @@ enum Source<S: HasPool<u8> + Send + Sync + 'static> {
 /// Keep the transfer alive until concurrent callers finish attachment.
 struct Waiter<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
-    runtime: tokio::runtime::Handle,
+    runtime: Handle,
     transfer: Option<Shared<Completion>>,
     key: ResourceKey,
 }
@@ -137,7 +137,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         decoder: Decoder,
         cancel: &CancelToken,
     ) -> Result<(AssetReader<S>, Admission<S>), LoadError> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| LoadError::Runtime)?;
+        let runtime = Handle::try_current().map_err(|_| LoadError::Runtime)?;
         #[cfg(not(target_arch = "wasm32"))]
         self.check_disk_hit(key)?;
         let context = Arc::new(Session::new());
@@ -299,13 +299,16 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
     }
 
-    fn read_chunks(
+    fn read_chunks<F>(
         pools: &PoolRegion<S>,
         pin: PackPin,
         cancel: &CancelToken,
         mut stage: Stage<S>,
-        mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, StorageError>,
-    ) -> Result<Directory, LoadError> {
+        mut read: F,
+    ) -> Result<Directory, LoadError>
+    where
+        F: FnMut(u64, &mut [u8]) -> Result<usize, StorageError>,
+    {
         let chunk_size = usize::try_from(pin.byte_length)
             .unwrap_or(usize::MAX)
             .min(consts::SCAN_CHUNK_BYTES);
