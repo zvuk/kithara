@@ -82,13 +82,13 @@ impl State {
             if cause.retryability() == Retryability::Fatal {
                 return Err(cause);
             }
-            if self.resumes >= self.policy.max_retries {
+            if self.resumes >= self.policy.max_retries || self.reached_expected_len() {
                 if let Some(observer) = self.observer.as_ref() {
                     observer
                         .0
-                        .retry_exhausted(self.policy.max_retries, self.consumed, &cause);
+                        .retry_exhausted(self.resumes, self.consumed, &cause);
                 }
-                return Err(exhausted(self.policy.max_retries, cause));
+                return Err(exhausted(self.resumes, cause));
             }
             if let NetError::Timeout = cause
                 && let Some(observer) = self.observer.as_ref()
@@ -217,7 +217,6 @@ pub(crate) fn resumable_body(
                     Err(error) => return Some((Err(error), None)),
                 },
                 None => return None,
-                Some(Err(error)) if st.reached_expected_len() => return Some((Err(error), None)),
                 Some(Err(cause)) => cause,
             };
             if let Err(terminal) = st.resume(cause).await {
@@ -532,6 +531,49 @@ mod tests {
         fn retry_exhausted(&self, _max_retries: u32, _consumed: u64, _error: &NetError) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_reset_after_the_last_resumed_byte_exhausts_once() {
+        let first = byte_stream_with_len(consts::BODY_LEN, vec![Ok(Bytes::from_static(b"abc"))]);
+        let refetch: Refetch = Box::new(|range| {
+            assert_eq!(range.start, consts::RESUME_OFFSET);
+            Box::pin(async move {
+                let mut resumed = byte_stream_with_len(
+                    consts::BODY_LEN,
+                    vec![
+                        Ok(Bytes::from_static(b"abcdef")),
+                        Err(NetError::Network("reset".into())),
+                    ],
+                );
+                resumed.response.resume = range;
+                Ok(resumed)
+            })
+        });
+        let count = Arc::new(ExhaustionCount::default());
+        let mut body = resumable_body(
+            first,
+            refetch,
+            test_url(),
+            consts::STALL,
+            policy(consts::SINGLE_RETRY),
+            cancel_token(),
+            Some(Observer(count.clone())),
+        );
+        assert_eq!(body.next().await.expect("prefix").expect("data"), "abc");
+        assert_eq!(body.next().await.expect("suffix").expect("data"), "def");
+        let error = body.next().await.expect("terminal").expect_err("reset");
+        assert_eq!(error.retryability(), Retryability::Fatal);
+        assert!(matches!(error.cause(), NetError::Network(_)));
+        assert!(matches!(
+            error,
+            NetError::RetryExhausted {
+                max_retries: consts::SINGLE_RETRY,
+                ..
+            }
+        ));
+        assert!(body.next().await.is_none());
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
     }
 
     fn status_error(code: u16) -> NetError {

@@ -56,7 +56,13 @@ impl HttpTransport for Chunks {
             }
             Ok(bytes.slice(start..bytes.len().min(start + 257)))
         });
-        Ok(Response::new(Box::pin(stream::iter(chunks))))
+        let body: HttpBody = Box::pin(stream::iter(chunks));
+        let response = Response::builder();
+        #[cfg(target_arch = "wasm32")]
+        let response = response
+            .header("content-encoding", "gzip")
+            .header("content-length", "128");
+        Ok(response.body(body).expect("streaming response"))
     }
 }
 
@@ -81,21 +87,27 @@ impl HttpTransport for StreamTransport {
 }
 
 #[kithara::test(tokio, browser, flash(false))]
-async fn a_follower_resumes_the_same_transfer_after_the_first_waiter_leaves() {
-    let (release, gate) = oneshot::channel();
-    let transfer = Transfer::new(Box::pin(async move {
-        gate.await.expect("release transfer");
-        Err(Arc::new(LoadError::Cancelled))
-    }));
-    let mut first = Box::pin(transfer.wait());
-    let mut follower = Box::pin(transfer.wait());
-    assert!(poll!(&mut first).is_pending());
-    assert!(poll!(&mut follower).is_pending());
-    drop(first);
-    release.send(()).expect("transfer still alive");
-    let received = follower.await.expect_err("shared error");
-    let cached = transfer.wait().await.expect_err("terminal result");
-    assert!(Arc::ptr_eq(&received, &cached));
+async fn a_follower_can_finish_while_the_first_waiter_is_idle_or_gone() {
+    for retain in [true, false] {
+        let (release, gate) = oneshot::channel();
+        let transfer = Transfer::new(Box::pin(async move {
+            gate.await.expect("release transfer");
+            Err(Arc::new(LoadError::Cancelled))
+        }));
+        let mut first = Box::pin(transfer.wait());
+        let mut follower = Box::pin(transfer.wait());
+        assert!(poll!(&mut first).is_pending());
+        assert!(poll!(&mut follower).is_pending());
+        let retained = retain.then_some(first);
+        release.send(()).expect("transfer still alive");
+        let received = follower.await.expect_err("follower must advance the work");
+        let cached = transfer.wait().await.expect_err("terminal result");
+        assert!(Arc::ptr_eq(&received, &cached));
+        if let Some(first) = retained {
+            let original = first.await.expect_err("shared result");
+            assert!(Arc::ptr_eq(&received, &original));
+        }
+    }
 }
 
 #[kithara::test(tokio, browser, flash(false))]

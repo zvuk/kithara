@@ -6,7 +6,11 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-use std::{future::poll_fn, marker::PhantomData, sync::atomic::AtomicU64};
+use std::{
+    marker::PhantomData,
+    sync::atomic::AtomicU64,
+    task::{Context, Poll, Wake, Waker},
+};
 
 use futures::{FutureExt, future::BoxFuture};
 use kithara_assets::{
@@ -16,12 +20,14 @@ use kithara_assets::{
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_download::Downloader;
 use kithara_net::NetError;
+#[cfg(target_arch = "wasm32")]
+use kithara_platform::thread;
 #[cfg(not(target_arch = "wasm32"))]
 use kithara_platform::tokio::task::spawn_sync;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex, OnceLock, Weak},
-    tokio::{self, runtime::Handle, sync::OnceCell, task::spawn_on},
+    tokio::{self, runtime::Handle, sync::watch, task::spawn_on},
 };
 use kithara_storage::StorageError;
 use url::Url;
@@ -75,25 +81,59 @@ type TransferResult = Result<Arc<Directory>, Arc<LoadError>>;
 /// Waiters own the writer lease. The store context must not keep that lease alive.
 type Session = OnceLock<Weak<Transfer>>;
 
-/// One caller polls the transfer. If it leaves, the next caller resumes the same work.
+struct Progress(watch::Sender<()>);
+
+impl Wake for Progress {
+    fn wake(self: Arc<Self>) {
+        self.0.send_replace(());
+    }
+}
+
+enum Work {
+    Pending(BoxFuture<'static, TransferResult>),
+    Done(TransferResult),
+}
+
+/// Each waiter can advance the work. The work must wake all registered waiters.
 struct Transfer {
-    work: Mutex<BoxFuture<'static, TransferResult>>,
-    result: OnceCell<TransferResult>,
+    work: Mutex<Work>,
+    progress: Arc<Progress>,
 }
 
 impl Transfer {
     fn new(work: BoxFuture<'static, TransferResult>) -> Self {
         Self {
-            work: Mutex::new(work),
-            result: OnceCell::default(),
+            work: Mutex::new(Work::Pending(work)),
+            progress: Arc::new(Progress(watch::channel(()).0)),
         }
     }
 
+    fn poll(&self, waker: &Waker) -> Poll<TransferResult> {
+        let mut work = self.work.lock();
+        let result = match &mut *work {
+            Work::Done(result) => return Poll::Ready(result.clone()),
+            Work::Pending(future) => {
+                std::task::ready!(future.poll_unpin(&mut Context::from_waker(waker)))
+            }
+        };
+        *work = Work::Done(result.clone());
+        drop(work);
+        waker.wake_by_ref();
+        Poll::Ready(result)
+    }
+
     async fn wait(&self) -> TransferResult {
-        self.result
-            .get_or_init(|| poll_fn(|cx| self.work.lock().poll_unpin(cx)))
-            .await
-            .clone()
+        let mut progress = self.progress.0.subscribe();
+        let waker = Waker::from(self.progress.clone());
+        loop {
+            if let Poll::Ready(result) = self.poll(&waker) {
+                return result;
+            }
+            progress
+                .changed()
+                .await
+                .map_err(|_| Arc::new(LoadError::Interrupted))?;
+        }
     }
 }
 
@@ -102,6 +142,8 @@ impl Transfer {
 pub struct PackLoader<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     pools: PoolRegion<S>,
+    #[cfg(target_arch = "wasm32")]
+    worker: worker::Worker,
 }
 
 enum Source<S: HasPool<u8> + Send + Sync + 'static> {
@@ -151,7 +193,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     /// Bind the application's store and byte pool.
     #[must_use]
     pub const fn new(store: AssetStore<S>, pools: PoolRegion<S>) -> Self {
-        Self { store, pools }
+        Self {
+            store,
+            pools,
+            #[cfg(target_arch = "wasm32")]
+            worker: worker::Worker::new(),
+        }
     }
 
     async fn attach(
@@ -379,14 +426,18 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             url: url.clone(),
             discriminator,
         };
-        self.open(
-            identity,
-            Source::Remote(downloader.clone(), url, PhantomData),
-            pin,
-            limits,
-            cancel,
-        )
-        .await
+        let source = Source::Remote(downloader.clone(), url, PhantomData);
+        #[cfg(target_arch = "wasm32")]
+        if thread::is_main_thread() {
+            let loader = Self::new(self.store.clone(), self.pools.clone());
+            return self
+                .worker
+                .run(
+                    move || async move { loader.open(identity, source, pin, limits, cancel).await },
+                )
+                .await;
+        }
+        self.open(identity, source, pin, limits, cancel).await
     }
 
     async fn scan(
@@ -491,3 +542,6 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
+
+#[cfg(target_arch = "wasm32")]
+mod worker;

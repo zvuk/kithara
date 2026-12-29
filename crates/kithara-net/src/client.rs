@@ -71,7 +71,8 @@ async fn body_bytes(resp: Response<HttpBody>, inactivity: Duration) -> Result<By
     Ok(buf.freeze())
 }
 
-fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Result<(), NetError> {
+fn normalize_content_encoding(resp: &mut Response<HttpBody>, url: &Url) -> Result<(), NetError> {
+    let mut decoded = false;
     for value in resp.headers().get_all("content-encoding") {
         let value = value.to_str().map_err(|error| {
             NetError::Decode(format!(
@@ -83,10 +84,18 @@ fn reject_undecoded_content_encoding(resp: &Response<HttpBody>, url: &Url) -> Re
             .map(str::trim)
             .any(|coding| !coding.eq_ignore_ascii_case("identity"))
         {
-            return Err(NetError::Decode(format!(
-                "response body for {url} retained content-encoding: {value}"
-            )));
+            if consts::ENCODING_HEADER_TRACKS_BODY || resp.status() == StatusCode::PARTIAL_CONTENT {
+                return Err(NetError::Decode(format!(
+                    "response body for {url} retained content-encoding: {value}"
+                )));
+            }
+            decoded = true;
+            break;
         }
+    }
+    if decoded {
+        resp.headers_mut().remove("content-length");
+        resp.headers_mut().remove("content-encoding");
     }
     Ok(())
 }
@@ -198,7 +207,7 @@ impl RawHttp {
         observer: Option<&Observer>,
     ) -> Result<Response<HttpBody>, NetError> {
         let started = Instant::now();
-        let resp = self.send_idle_bounded(req).await?;
+        let mut resp = self.send_idle_bounded(req).await?;
         let status = resp.status();
         if let Some(observer) = observer {
             observer.0.first_byte(
@@ -220,9 +229,7 @@ impl RawHttp {
             return Err(status_error(url, status.as_u16(), body, retry_after_secs));
         }
 
-        if consts::ENCODING_HEADER_TRACKS_BODY {
-            reject_undecoded_content_encoding(&resp, &url)?;
-        }
+        normalize_content_encoding(&mut resp, &url)?;
 
         Ok(resp)
     }
