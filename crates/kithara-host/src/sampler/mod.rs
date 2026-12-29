@@ -8,4 +8,5 @@ pub use control::{HostedSampler, SamplerBatch, SamplerTarget};
 pub use registration::{
     SamplerError, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
 };
+pub(crate) use node::SamplerNode;
 pub(crate) use registration::{SamplerLink, SamplerPort};

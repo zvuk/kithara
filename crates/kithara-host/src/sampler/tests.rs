@@ -1186,44 +1186,108 @@ fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
     let zero_limiter = LimiterConfig::builder()
         .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
         .build();
+    let probe_region = pools();
+    let (mut probe_graph, mut probe_reader) = live_graph_with(
+        64,
+        rate(),
+        zero_limiter,
+        probe_region.clone(),
+        NonZeroU16::new(2).expect("two scopes"),
+    );
+    let (probe_one, _) = SamplerRegistration::prepare(
+        probe_graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        bus_bank(1, &[0.25]),
+        SamplerOutputs::new(),
+    )
+    .expect("probe one");
+    install_sampler(&mut probe_graph, probe_one).expect("probe one installed");
+    let (probe_two, _) = SamplerRegistration::prepare(
+        probe_graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        bus_bank(2, &[0.125, 0.0625]),
+        SamplerOutputs::new(),
+    )
+    .expect("probe two");
+    install_sampler(&mut probe_graph, probe_two).expect("probe two installed");
+    live_frames(&mut probe_graph, 0, 64);
+    let _ = probe_reader.drain(64);
+    let three_bus_live_budget = probe_region.stats().allocated_bytes;
+    drop(probe_graph);
+
+    let constrained = pools_with_budget(three_bus_live_budget);
     let (mut graph, mut reader) = live_graph_with(
         64,
         rate(),
         zero_limiter,
-        pools(),
+        constrained.clone(),
         NonZeroU16::new(2).expect("two scopes"),
     );
-    let (first_reg, mut first) = device_bank(graph.root.id(), rate());
+    let (first_reg, mut first) = SamplerRegistration::prepare(
+        graph.root.id(),
+        DeckId::allocate().expect("deck"),
+        bus_bank(1, &[0.25]),
+        SamplerOutputs::new(),
+    )
+    .expect("first prepared");
     install_sampler(&mut graph, first_reg).expect("first sampler");
     live_frames(&mut graph, 0, 64);
     let _ = reader.drain(64);
-    immediate(&mut first).expect("first voice");
+    start_buses(&mut first);
 
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
     let saved_master = graph.session_output_node_id;
     graph.session_output_node_id = Some(NodeID::DANGLING);
-    let (failed_reg, mut failed_handle) = device_bank(graph.root.id(), rate());
-    assert!(install_sampler(&mut graph, failed_reg).is_err());
-    assert!(matches!(failed_handle.snapshot(), Err(SamplerError::Retired)));
+    for attempt in 0..4_usize {
+        let candidate = bus_bank(2, &[0.125, 0.0625]);
+        let mut outputs = SamplerOutputs::new();
+        for bus in candidate.buses() {
+            let mut group = OutputGroup::new();
+            group.push(TapWitness {
+                calls: Arc::clone(&calls),
+                drops: Arc::clone(&drops),
+            });
+            outputs.attach(*bus, group).expect("attach");
+        }
+        let (failed_reg, mut failed_handle) = SamplerRegistration::prepare(
+            graph.root.id(),
+            DeckId::allocate().expect("deck"),
+            candidate,
+            outputs,
+        )
+        .expect("candidate prepared");
+        assert!(install_sampler(&mut graph, failed_reg).is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), (attempt + 1) * 2);
+        assert!(matches!(failed_handle.snapshot(), Err(SamplerError::Retired)));
+        assert_eq!(constrained.stats().allocated_bytes, three_bus_live_budget);
+        let clock = 64 * (attempt as u64 + 1);
+        live_frames(&mut graph, clock, 64);
+        assert_master_sum(&reader.drain(64), 0.25);
+    }
     graph.session_output_node_id = saved_master;
     assert!(graph.stream.is_some());
 
-    live_frames(&mut graph, 64, 64);
-    assert_master_sum(&reader.drain(64), 0.25);
-
+    let admitted = bus_bank(2, &[0.125, 0.0625]);
+    let (outputs, mut bus_readers) = attach_all(&admitted);
     let (third_reg, mut third) = SamplerRegistration::prepare(
         graph.root.id(),
         DeckId::allocate().expect("deck"),
-        bank(rate(), &[0.125; 256], 448),
-        SamplerOutputs::new(),
+        admitted,
+        outputs,
     )
     .expect("third prepared");
-    install_sampler(&mut graph, third_reg).expect("reclaimed second scope while stream ran");
-    live_frames(&mut graph, 128, 64);
-    let _ = reader.drain(64);
-    immediate(&mut first).expect("first again");
-    immediate(&mut third).expect("third active");
-    live_frames(&mut graph, 192, 64);
-    assert_master_sum(&reader.drain(64), 0.375);
+    install_sampler(&mut graph, third_reg).expect("reclaimed pool buffers and second scope");
+    live_frames(&mut graph, 320, 64);
+    assert_master_sum(&reader.drain(64), 0.25);
+    assert_bus_pcm(&mut bus_readers, 64, &[0.0, 0.0]);
+    start_buses(&mut third);
+    live_frames(&mut graph, 384, 64);
+    assert_bus_pcm(&mut bus_readers, 64, &[0.125, 0.0625]);
+    assert_master_sum(&reader.drain(64), 0.4375);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(constrained.stats().allocated_bytes, three_bus_live_budget);
 }
 
 fn live_graph_at(block: u32, hz: NonZeroU32) -> (GraphSession<RingBackend>, RingReader) {

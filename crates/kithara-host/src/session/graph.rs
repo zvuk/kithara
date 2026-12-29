@@ -22,7 +22,7 @@ use crate::{
     DeckId, SamplerRegistration,
     consts::STEREO_PORTS,
     rt::{PlayerNode, TapNode},
-    sampler::SamplerPort,
+    sampler::SamplerNode,
     session::context::SessionGraph,
 };
 
@@ -78,9 +78,9 @@ where
 {
     let id = registration.id;
     let buses = registration.bus_count;
-    let master = state
-        .session_output_node_id
-        .ok_or(SessionError::NoContext)?;
+    if state.session_output_node_id.is_none() {
+        return Err(SessionError::NoContext);
+    }
     let shape = {
         let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
         let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
@@ -119,14 +119,8 @@ where
         .ctx
         .as_mut()
         .ok_or(SessionError::NoContext)
-        .and_then(|ctx| {
-            if !ctx.contains_node(master) {
-                return Err(SessionError::Graph(
-                    "session output master node is missing".into(),
-                ));
-            }
-            add_graph_node(ctx, sampler)
-        }) {
+        .and_then(|ctx| add_graph_node(ctx, sampler))
+    {
         Ok(node) => node,
         Err(error) => {
             link.retire();
@@ -191,11 +185,11 @@ fn connect_deck<T, S>(
         Ok(())
     });
     if let Err(error) = installed {
-        ctx.cancel_reservation();
         if let Some(link) = deck.sampler.take() {
             let scope = link.scope();
             link.retire();
             let staged = retire_deck_nodes(ctx, &mut deck);
+            ctx.cancel_reservation();
             if !staged {
                 state.retired_decks.push(RetiredDeck { deck, staged });
             }
@@ -203,6 +197,7 @@ fn connect_deck<T, S>(
             return Err(error);
         }
         let staged = retire_deck_nodes(ctx, &mut deck);
+        ctx.cancel_reservation();
         state.retired_decks.push(RetiredDeck { deck, staged });
         return Err(error);
     }
@@ -218,6 +213,14 @@ fn connect_sampler_buses(
     bus_outputs: Box<[(usize, OutputGroup)]>,
     taps: &mut Vec<NodeID>,
 ) -> Result<(), SessionError> {
+    for (bus_index, output_group) in bus_outputs {
+        let tap_id = add_graph_node(ctx, TapNode::new(output_group))?;
+        taps.push(tap_id);
+        let index = u32::try_from(bus_index).unwrap_or(u32::MAX);
+        let base = index.saturating_mul(STEREO_PORTS);
+        ctx.connect(node, tap_id, &[(base, 0), (base.saturating_add(1), 1)], false)
+            .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
+    }
     let ports: SmallVec<[(u32, u32); 64]> = (0..buses)
         .flat_map(|bus| {
             let index = u32::try_from(bus).unwrap_or(u32::MAX);
@@ -228,18 +231,14 @@ fn connect_sampler_buses(
     ctx.connect(node, master, &ports, false).map_err(|err| {
         SessionError::Graph(format!("connect sampler buses to master failed: {err}"))
     })?;
-    for (bus_index, output_group) in bus_outputs {
-        let tap_id = add_graph_node(ctx, TapNode::new(output_group))?;
-        taps.push(tap_id);
-        let index = u32::try_from(bus_index).unwrap_or(u32::MAX);
-        let base = index.saturating_mul(STEREO_PORTS);
-        ctx.connect(node, tap_id, &[(base, 0), (base.saturating_add(1), 1)], false)
-            .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
-    }
     Ok(())
 }
 
 fn retire_deck_nodes(ctx: &mut SessionGraph, deck: &mut DeckNode) -> bool {
+    for tap in &deck.bus_taps {
+        TapNode::evict(ctx, *tap);
+    }
+    SamplerNode::evict(ctx, deck.node);
     let mut staged = true;
     deck.bus_taps.retain(|tap| match ctx.remove_node(*tap) {
         Ok(_) => false,
@@ -289,6 +288,7 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         }
         let mut full = false;
         while let Some(&tap) = retired.deck.bus_taps.last() {
+            TapNode::evict(ctx, tap);
             match ctx.remove_node(tap) {
                 Ok(_) => {
                     retired.deck.bus_taps.pop();
@@ -303,6 +303,7 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         if full {
             break;
         }
+        SamplerNode::evict(ctx, retired.deck.node);
         match ctx.remove_node(retired.deck.node) {
             Ok(_) => retired.staged = true,
             Err(GraphError::Full) => break,
@@ -514,6 +515,7 @@ pub(crate) mod tap {
         let fw_ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
         let tap_id = add_graph_node(fw_ctx, TapNode::new(outputs))?;
         if let Err(err) = connect_stereo(fw_ctx, from, tap_id, "connect session output->tap") {
+            TapNode::evict(fw_ctx, tap_id);
             if let Err(remove_err) = fw_ctx.remove_node(tap_id) {
                 warn!(?remove_err, "failed to remove the unconnected tap node");
             }

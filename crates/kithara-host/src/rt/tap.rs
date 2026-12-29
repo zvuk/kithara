@@ -1,26 +1,33 @@
 use core::num::NonZeroU32;
 
 use firewheel::{
-    StreamInfo,
+    FirewheelContext, StreamInfo,
     channel_config::{ChannelConfig, ChannelCount},
     node::{
         AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
-        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
+        NodeError, NodeID, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
     },
 };
 use kithara_output::{LiveOutput, OutputGroup};
-use kithara_platform::sync::Mutex;
+use kithara_platform::sync::{Arc, Mutex};
 use kithara_signal::AudioSpec;
 use kithara_test_utils::kithara;
 
+#[derive(Clone)]
 pub(crate) struct TapNode {
-    outputs: Mutex<Option<OutputGroup>>,
+    outputs: Arc<Mutex<Option<OutputGroup>>>,
 }
 
 impl TapNode {
     pub(crate) fn new(outputs: OutputGroup) -> Self {
         Self {
-            outputs: Mutex::new(Some(outputs)),
+            outputs: Arc::new(Mutex::new(Some(outputs))),
+        }
+    }
+
+    pub(crate) fn evict(context: &FirewheelContext, node: NodeID) {
+        if let Some(tap) = context.node_state::<Self>(node) {
+            drop(tap.outputs.lock().take());
         }
     }
 }
@@ -42,6 +49,7 @@ impl AudioNode for TapNode {
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
         Ok(AudioNodeInfo::new()
             .debug_name("session_tap")
+            .custom_state(self.clone())
             .channel_config(ChannelConfig {
                 num_inputs: ChannelCount::STEREO,
                 num_outputs: ChannelCount::ZERO,

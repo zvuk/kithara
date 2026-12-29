@@ -1,14 +1,15 @@
 use std::num::NonZeroU32;
 
 use firewheel::{
+    FirewheelContext,
     channel_config::{ChannelConfig, ChannelCount},
     node::{
         AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
-        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcessStatus,
+        NodeError, NodeID, ProcBuffers, ProcExtra, ProcInfo, ProcessStatus,
     },
 };
 use kithara_bufpool::SampleBuffer;
-use kithara_platform::sync::Mutex;
+use kithara_platform::sync::{Arc, Mutex};
 use kithara_render::{bridge::SessionInbox, rt::read_render_context};
 use kithara_sampler::{Refusal, SamplerRender};
 use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
@@ -18,16 +19,23 @@ use triple_buffer::{Input, Output};
 use super::registration::{Applied, Binding, Request, SamplerState};
 use crate::{consts::STEREO_CHANNELS, session::transport::TransportState};
 
+#[derive(Clone)]
 pub(crate) struct SamplerNode {
-    processor: Mutex<Option<Processor>>,
+    processor: Arc<Mutex<Option<Processor>>>,
     buses: usize,
 }
 
 impl SamplerNode {
     pub(super) fn new(buses: usize, processor: Processor) -> Self {
         Self {
-            processor: Mutex::new(Some(processor)),
+            processor: Arc::new(Mutex::new(Some(processor))),
             buses,
+        }
+    }
+
+    pub(crate) fn evict(context: &FirewheelContext, node: NodeID) {
+        if let Some(sampler) = context.node_state::<Self>(node) {
+            drop(sampler.processor.lock().take());
         }
     }
 }
@@ -53,6 +61,7 @@ impl AudioNode for SamplerNode {
             .ok_or_else(|| NodeError("sampler output channels exceed graph limit".into()))?;
         Ok(AudioNodeInfo::new()
             .debug_name("ResidentSampler")
+            .custom_state(self.clone())
             .channel_config(ChannelConfig {
                 num_inputs: ChannelCount::ZERO,
                 num_outputs: channels,
@@ -136,13 +145,21 @@ impl Processor {
     fn applied_state(
         &self,
         output: &OutputContext,
-        epoch: SessionEpoch,
+        frames: usize,
+        outputs_len: usize,
         binding: Binding,
         request: Option<Request>,
         restart: bool,
-        interrupted: bool,
     ) -> SamplerState {
-        if output.sample_rate() != self.rate {
+        let buses = self.render.bus_count();
+        let required_channels = buses.saturating_mul(STEREO_CHANNELS);
+        let interrupted = binding.version != self.version;
+        let epoch = output.session_epoch();
+        if output.sample_rate() != self.rate
+            || frames > self.max_block_frames
+            || outputs_len < required_channels
+            || self.bus_planes.len() != buses
+        {
             return SamplerState::Incompatible;
         }
         if restart || interrupted || binding.interrupted {
@@ -176,42 +193,16 @@ impl Processor {
             self.publish.write(None);
             return ProcessStatus::ClearAllOutputs;
         };
-        let buses = self.render.bus_count();
-        let required_channels = buses.saturating_mul(STEREO_CHANNELS);
+        let required_channels = self.render.bus_count().saturating_mul(STEREO_CHANNELS);
         let epoch = output.session_epoch();
         let start = output.output_frames().start;
         let previous = self.epoch.replace(epoch);
         let restart = previous.is_some_and(|old| old != epoch);
         let interrupted = binding.version != self.version;
-        self.version = binding.version;
-<<<<<<< HEAD
         let request = self.take_request();
-        let state = self.applied_state(output, epoch, binding, request, restart, interrupted);
-=======
-        let request = self
-            .requests
-            .update()
-            .then(|| *self.requests.output_buffer())
-            .flatten();
-        if let Some(request) = request {
-            self.serial = request.serial;
-        }
-        let state = if output.sample_rate() != self.rate
-            || frames > self.max_block_frames
-            || outputs.len() < required_channels
-            || self.bus_planes.len() != buses
-        {
-            SamplerState::Incompatible
-        } else if restart || interrupted || binding.interrupted {
-            SamplerState::Interrupted
-        } else if let Some(request) =
-            request.filter(|request| request.epoch == epoch && request.version == binding.version)
-        {
-            request.state
-        } else {
-            self.state
-        };
->>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
+        let state =
+            self.applied_state(output, frames, outputs.len(), binding, request, restart);
+        self.version = binding.version;
         if previous.is_none() || restart || interrupted || request.is_some() || self.state != state
         {
             self.changed_at = start;
@@ -220,19 +211,9 @@ impl Processor {
             self.fence(start, restart, state);
         }
         self.state = state;
-<<<<<<< HEAD
-        let Some(status) = self.render_state(output, planes, state) else {
+        let Some(status) = self.render_state(output, outputs, frames, required_channels, state)
+        else {
             return ProcessStatus::ClearAllOutputs;
-=======
-        let status = if state == SamplerState::Running {
-            if !self.render_buses(output, outputs, frames, required_channels) {
-                self.publish.write(None);
-                return ProcessStatus::ClearAllOutputs;
-            }
-            ProcessStatus::OutputsModified
-        } else {
-            ProcessStatus::ClearAllOutputs
->>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
         };
         self.publish.write(Some(Applied {
             output: output.clone(),
@@ -245,34 +226,6 @@ impl Processor {
         status
     }
 
-<<<<<<< HEAD
-    fn render_state(
-        &mut self,
-        output: &OutputContext,
-        planes: &mut [&mut [f32]],
-        state: SamplerState,
-    ) -> Option<ProcessStatus> {
-        if state != SamplerState::Running {
-            return Some(ProcessStatus::ClearAllOutputs);
-        }
-        if self.render.render(output, planes).is_err() {
-            self.publish.write(None);
-            return None;
-        }
-        Some(ProcessStatus::OutputsModified)
-    }
-
-    fn take_request(&mut self) -> Option<Request> {
-        let request = self
-            .requests
-            .update()
-            .then(|| *self.requests.output_buffer())
-            .flatten();
-        if let Some(request) = request {
-            self.serial = request.serial;
-        }
-        request
-=======
     fn render_buses(
         &mut self,
         output: &OutputContext,
@@ -281,7 +234,7 @@ impl Processor {
         required_channels: usize,
     ) -> bool {
         let max_block_frames = self.max_block_frames;
-        let Processor {
+        let Self {
             render, bus_planes, ..
         } = self;
         let mut planes: [&mut [f32]; firewheel::channel_config::MAX_CHANNELS] =
@@ -305,6 +258,35 @@ impl Processor {
             dst[..frames].copy_from_slice(&src[..frames]);
         }
         true
->>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
+    }
+
+    fn render_state(
+        &mut self,
+        output: &OutputContext,
+        outputs: &mut [&mut [f32]],
+        frames: usize,
+        required_channels: usize,
+        state: SamplerState,
+    ) -> Option<ProcessStatus> {
+        if state != SamplerState::Running {
+            return Some(ProcessStatus::ClearAllOutputs);
+        }
+        if !self.render_buses(output, outputs, frames, required_channels) {
+            self.publish.write(None);
+            return None;
+        }
+        Some(ProcessStatus::OutputsModified)
+    }
+
+    fn take_request(&mut self) -> Option<Request> {
+        let request = self
+            .requests
+            .update()
+            .then(|| *self.requests.output_buffer())
+            .flatten();
+        if let Some(request) = request {
+            self.serial = request.serial;
+        }
+        request
     }
 }
