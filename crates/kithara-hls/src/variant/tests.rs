@@ -1,7 +1,7 @@
 use std::{
     assert_matches,
     num::{NonZeroU16, NonZeroU64, NonZeroUsize},
-    sync::{Barrier, OnceLock, atomic::Ordering},
+    sync::{Barrier, OnceLock},
     thread,
 };
 
@@ -26,9 +26,11 @@ use kithara_stream::{
     ReaderWarmup, SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
     net_refusal,
 };
-use kithara_test_utils::{kithara, test::usdt};
+use kithara_test_utils::kithara;
+use tracing::Event;
 use url::Url;
 
+use self::probes::count_probe;
 use super::{
     DispatchTokens, PlaylistTail, SizeDemand, VariantParts, io::read::RangeGate,
     segment_placeholder_size,
@@ -3754,16 +3756,16 @@ async fn unchanged_pending_tail_is_not_rebuilt_across_cached_seeks() {
         variant.wait_range(200..300, Some(Duration::ZERO)),
         Ok(WaitOutcome::Ready)
     ));
-    let trace = usdt::scope();
+    let (_guard, rebuilds) = count_probe("rebuild_queue");
     for from in [0, 1, 0, 1, 0] {
         let revision = variant.flow.queue.lock().revision();
         variant.rebuild(&ctx, from);
         assert_ne!(variant.flow.queue.lock().revision(), revision);
     }
     assert_eq!(
-        trace.events_of("rebuild_queue").len(),
+        rebuilds.get(),
         2,
-        "only the initial tail and one prefix retirement may materialize a plan"
+        "only the initial tail and one prefix retirement can materialize a plan"
     );
     let pending: Vec<_> = variant
         .flow
@@ -4104,12 +4106,13 @@ async fn reading_waits_for_available_segment_bytes_before_opening_storage() {
     }
     .into_variant(0, &ctx, PlaylistTail::Complete);
     assert!(!v.segments()[0].size().is_exact());
+    let (_guard, opens) = count_probe("segment_resource_opened");
     v.read_at(0, &mut [0; 8]).expect("read unsized segment");
-    assert_eq!(v.resources.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(opens.get(), 0);
     v.segments()[0].size().set_exact(64);
     v.read_at(0, &mut [0; 8])
         .expect("read sized but absent segment");
-    assert_eq!(v.resources.opens.load(Ordering::Relaxed), 0);
+    assert_eq!(opens.get(), 0);
 
     let catalogue = v.segments();
     let key = catalogue[0].resource_id();
@@ -4130,6 +4133,7 @@ async fn reading_waits_for_available_segment_bytes_before_opening_storage() {
         ReadOutcome::Bytes(_)
     ));
     assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(opens.get(), 1);
 }
 
 #[kithara::test(tokio)]
@@ -4140,22 +4144,22 @@ async fn reading_across_segment_boundary_opens_each_resource_once() {
         write_seg_bytes(&v, &ctx, index, 64);
         settle_seg(&v, &ctx, index, 64);
     }
+    let (_guard, opens) = count_probe("segment_resource_opened");
     let mut bytes = [0; 8];
     assert!(matches!(
         v.read_at(0, &mut bytes).expect("first read"),
         ReadOutcome::Bytes(_)
     ));
     assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
-    let opens = v.resources.opens.load(Ordering::Relaxed);
+    assert_eq!(opens.get(), 1);
     assert!(matches!(
         v.read_at(64, &mut bytes).expect("next segment"),
         ReadOutcome::Bytes(_)
     ));
     assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(v.resources.opens.load(Ordering::Relaxed), opens + 1);
+    assert_eq!(opens.get(), 2);
 }
 
-/// A chunked run over one slot opens its resource once.
 #[kithara::test(tokio)]
 async fn reading_a_segment_in_chunks_opens_its_resource_once() {
     let ctx = test_ctx(1);
@@ -4163,6 +4167,7 @@ async fn reading_a_segment_in_chunks_opens_its_resource_once() {
     write_seg_bytes(&v, &ctx, 0, 64);
     settle_seg(&v, &ctx, 0, 64);
 
+    let (_guard, opens) = count_probe("segment_resource_opened");
     let mut buf = [0_u8; 8];
     for offset in (0..64_u64).step_by(8) {
         let outcome = v.read_at(offset, &mut buf).expect("chunked segment read");
@@ -4177,11 +4182,7 @@ async fn reading_a_segment_in_chunks_opens_its_resource_once() {
         );
     }
 
-    assert_eq!(
-        v.resources.opens.load(Ordering::Relaxed),
-        1,
-        "eight chunks over one segment must open its resource once"
-    );
+    assert_eq!(opens.get(), 1);
 }
 
 /// A `NotFound` while the fetch is in flight must not be held.
@@ -4207,7 +4208,6 @@ async fn a_read_before_the_bytes_land_does_not_stick() {
     );
 }
 
-/// Eviction takes the bytes away under the reader.
 #[kithara::test(tokio)]
 async fn an_evicted_slot_is_opened_again() {
     let ctx = test_ctx(1);
@@ -4215,22 +4215,19 @@ async fn an_evicted_slot_is_opened_again() {
     write_seg_bytes(&v, &ctx, 0, 64);
     settle_seg(&v, &ctx, 0, 64);
 
+    let (_guard, opens) = count_probe("segment_resource_opened");
     let mut buf = [0_u8; 8];
     let outcome = v.read_at(0, &mut buf).expect("first read");
     assert!(
         matches!(outcome, ReadOutcome::Bytes(_)),
         "the slot serves before eviction, got {outcome:?}"
     );
-    let before = v.resources.opens.load(Ordering::Relaxed);
+    assert_eq!(opens.get(), 1);
 
     let key = v.segments()[0].resource_id().clone();
     assert_eq!(v.on_evict(&key), Some(0), "seg 0 belongs to this variant");
-    let _outcome = v.read_at(0, &mut buf).expect("read after eviction");
-
-    assert!(
-        v.resources.opens.load(Ordering::Relaxed) > before,
-        "a read after eviction must open the resource again"
-    );
+    assert_matches!(v.read_at(0, &mut buf), Ok(ReadOutcome::Bytes(_)));
+    assert_eq!(opens.get(), 2);
 }
 
 /// The peer drains evictions on its own thread, so a commit eviction can race settle.
@@ -5162,15 +5159,83 @@ async fn live_retirement_rebases_a_forward_fmp4_seek_alias() {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-mod alias_publication {
-    use std::sync::atomic::AtomicU8;
+mod probes {
+    use std::{
+        fmt,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use tracing::{
-        Dispatch, Event, Metadata, Subscriber,
+        Metadata, Subscriber,
+        field::{Field, Visit},
         span::{Attributes, Id, Record},
-        subscriber::NoSubscriber,
+        subscriber::{self, DefaultGuard, NoSubscriber},
     };
+
+    use super::{Arc, Event};
+
+    pub(super) struct HlsProbes<F>(pub(super) F);
+
+    impl<F: Fn(&Event<'_>) + 'static> Subscriber for HlsProbes<F> {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "kithara_hls_probe"
+        }
+
+        fn enter(&self, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            (self.0)(event);
+        }
+
+        fn exit(&self, _: &Id) {}
+
+        fn new_span(&self, attrs: &Attributes<'_>) -> Id {
+            NoSubscriber::new().new_span(attrs)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+    }
+
+    pub(super) struct Counter {
+        name: &'static str,
+        hits: AtomicUsize,
+    }
+
+    impl Counter {
+        pub(super) fn get(&self) -> usize {
+            self.hits.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Visit for &Counter {
+        fn record_debug(&mut self, _: &Field, _: &dyn fmt::Debug) {}
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "probe" && value == self.name {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(super) fn count_probe(name: &'static str) -> (DefaultGuard, Arc<Counter>) {
+        let count = Arc::new(Counter {
+            name,
+            hits: AtomicUsize::new(0),
+        });
+        let counter = Arc::clone(&count);
+        let guard = subscriber::set_default(HlsProbes(move |event: &Event<'_>| {
+            event.record(&mut counter.as_ref());
+        }));
+        (guard, count)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod alias_publication {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use tracing::Dispatch;
 
     use super::*;
 
@@ -5180,13 +5245,7 @@ mod alias_publication {
         gate: Arc<Barrier>,
     }
 
-    impl Subscriber for PauseLookup {
-        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-            metadata.target() == "kithara_hls_probe"
-        }
-
-        fn enter(&self, _: &Id) {}
-
+    impl PauseLookup {
         fn event(&self, event: &Event<'_>) {
             let fields = event.metadata().fields();
             if fields.field("found_seg").is_some() {
@@ -5202,15 +5261,6 @@ mod alias_publication {
                 self.gate.wait();
             }
         }
-
-        fn exit(&self, _: &Id) {}
-
-        fn new_span(&self, attrs: &Attributes<'_>) -> Id {
-            NoSubscriber::new().new_span(attrs)
-        }
-
-        fn record(&self, _: &Id, _: &Record<'_>) {}
-        fn record_follows_from(&self, _: &Id, _: &Id) {}
     }
 
     #[kithara::test(tokio)]
@@ -5235,11 +5285,14 @@ mod alias_publication {
             let variant = variant.clone();
             let gate = gate.clone();
             thread::spawn(move || {
-                let dispatch = Dispatch::new(PauseLookup {
+                let pause = PauseLookup {
                     field: if descriptor { "idx" } else { "alias_segment" },
                     state: AtomicU8::new(u8::from(descriptor)),
                     gate,
-                });
+                };
+                let dispatch = Dispatch::new(probes::HlsProbes(move |event: &Event<'_>| {
+                    pause.event(event)
+                }));
                 let mut bytes = [0xa5];
                 let pending = tracing::dispatcher::with_default(&dispatch, || {
                     if descriptor {
