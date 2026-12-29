@@ -275,6 +275,7 @@ pub(super) fn run_lane(
     if cfg!(target_os = "linux")
         && lane_name == "ui"
         && matches!(lane.runner, TestRunner::Nextest(_))
+        && request.passthrough.is_empty()
         && let Err(error) = warm_binary(&lane, root, "kithara-ui")
     {
         tracing::warn!(%error, "read the compiled UI test binary before the run");
