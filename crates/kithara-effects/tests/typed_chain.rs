@@ -32,6 +32,8 @@ const FRAMES: usize = 64;
 const FADE: usize = 240;
 const BAND: usize = 6;
 
+type SlotCase<'a, T> = (&'a dyn FxSlot<TestPools, Sample<T>>, Option<f64>);
+
 fn render<W: EffectFormat>(effect: &mut dyn DeckEffect<W>, input: &[W::Plane]) -> Vec<W::Plane>
 where
     W::Plane: Default + PartialEq + std::fmt::Debug,
@@ -108,7 +110,7 @@ where
         .longest(longest)
         .build()
         .unwrap();
-    let slots: [(&dyn FxSlot<TestPools, Sample<T>>, Option<f64>); 10] = [
+    let slots: [SlotCase<'_, T>; 10] = [
         (&typed::<T, _>(delay(3.0, 8, 0.25, 1000.0)), None),
         (&typed::<T, _>(ChorusConfig::default()), None),
         (&typed::<T, _>(PhaserConfig::default()), None),
