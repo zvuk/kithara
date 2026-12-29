@@ -1,0 +1,35 @@
+{
+  "description": "Kithara browser audio player with WebAssembly and AudioWorklet",
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/kithara-ffi.js",
+    "dist/kithara-ffi.d.ts",
+    "dist/kithara-ffi_bg.wasm",
+    "dist/snippets/",
+    "dist/LICENSE-*"
+  ],
+  "license": "(MIT OR Apache-2.0)",
+  "name": "@kithara/player",
+  "repository": {
+    "directory": "web",
+    "type": "git",
+    "url": "git+https://github.com/zvuk/kithara.git"
+  },
+  "scripts": {
+    "prepack": "just platform wasm build --package player-sdk && tsc -p tsconfig.json",
+    "test": "node test/pack.mjs"
+  },
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "version": "0.0.1-alpha5"
+}

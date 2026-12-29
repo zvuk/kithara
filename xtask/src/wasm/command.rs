@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::LazyLock,
+};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::MetadataCommand;
@@ -10,7 +16,11 @@ use kithara_devtools::{
 use regex::Regex;
 
 use super::browser;
-use crate::{ci::process::Process, config::KitharaExt, consts};
+use crate::{
+    ci::{planned_pins, process::Process, required_pin},
+    config::KitharaExt,
+    consts,
+};
 
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub(crate) enum WebPackage {
@@ -19,6 +29,8 @@ pub(crate) enum WebPackage {
     KitharaFfi,
     /// The DJ application.
     KitharaApp,
+    /// The player bindings with declarations for the npm package.
+    PlayerSdk,
 }
 
 impl WebPackage {
@@ -26,14 +38,23 @@ impl WebPackage {
 
     const fn name(self) -> &'static str {
         match self {
-            Self::KitharaFfi => "kithara-ffi",
+            Self::KitharaFfi | Self::PlayerSdk => "kithara-ffi",
             Self::KitharaApp => "kithara-app",
         }
     }
 
+    fn toolchain(self, ctx: &Ctx) -> Result<String> {
+        if matches!(self, Self::PlayerSdk) {
+            let ext = KitharaExt::from_ctx(ctx)?;
+            let pins = planned_pins(&ctx.root.join(ext.ci.pins))?;
+            return Ok(required_pin(&pins, "nightly_toolchain")?.to_owned());
+        }
+        Ok(nightly_toolchain())
+    }
+
     fn features(self) -> Option<String> {
         match self {
-            Self::KitharaFfi => {
+            Self::KitharaFfi | Self::PlayerSdk => {
                 let selected = env::var("KITHARA_FFI_FEATURES").unwrap_or_default();
                 Some(if selected.trim().is_empty() {
                     "wasm".to_owned()
@@ -59,6 +80,12 @@ pub(crate) enum WasmCommand {
         #[arg(long, value_enum, default_value_t)]
         package: WebPackage,
     },
+    /// Pack the npm SDK and type-check a consumer of the archive.
+    Pack {
+        /// Directory for the checked tarball.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Build the bundle and weigh it against the budget it declares.
     SizeCheck {
         /// Build profile.
@@ -83,7 +110,10 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     let process = Process::new(&ctx.root, BTreeMap::new());
     match cmd {
         WasmCommand::Test(args) => browser::execute(&args, ctx, &process),
-        WasmCommand::Build { profile, package } => run_build(profile, package, tools, &process),
+        WasmCommand::Build { profile, package } => {
+            run_build(profile, package, tools, &process, &package.toolchain(ctx)?)
+        }
+        WasmCommand::Pack { output } => pack(&process, tools.program("npm"), &output),
         WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root, &process),
         WasmCommand::Doc => {
             let ext = KitharaExt::from_ctx(ctx)?;
@@ -99,11 +129,28 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     }
 }
 
+fn pack(process: &Process, npm: &str, output: &Path) -> Result<()> {
+    let mut install = process.command_in(npm, "web");
+    install.args([
+        "install",
+        "--ignore-scripts",
+        "--include=dev",
+        "--no-audit",
+        "--no-fund",
+        "--no-package-lock",
+    ]);
+    process.run_command(&mut install, "install SDK build tools")?;
+    let mut verify = process.command_in(npm, "web");
+    verify.args(["test", "--"]).arg(process.root().join(output));
+    process.run_command(&mut verify, "pack and verify @kithara/player")
+}
+
 fn run_build(
     profile: crate::BuildProfile,
     package: WebPackage,
     tools: &ToolsConfig,
     process: &Process,
+    toolchain: &str,
 ) -> Result<()> {
     let program = tools.program("trunk");
     check_tool(
@@ -111,10 +158,9 @@ fn run_build(
         &["--version"],
         tools.install_hint("trunk", "cargo install trunk"),
     )?;
-    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
+    crate::ci::ensure_nightly(process, toolchain)?;
 
-    let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
-    let root = metadata.workspace_root.as_std_path();
+    let root = process.root();
     let wasm_dir = root.join("crates").join(package.name());
 
     println!("==> Building {} (wasm32)", package.name());
@@ -126,10 +172,21 @@ fn run_build(
     if matches!(profile, crate::BuildProfile::Release) {
         cmd.arg("--release");
     }
-    if matches!(package, WebPackage::KitharaApp) {
-        cmd.env("CARGO_UNSTABLE_BUILD_STD", WebPackage::APP_BUILD_STD);
-    }
-    cmd.env("RUSTUP_TOOLCHAIN", nightly_toolchain());
+    let dist = match package {
+        WebPackage::PlayerSdk => {
+            let dist = root.join("web/dist");
+            cmd.arg("--dist")
+                .arg(&dist)
+                .arg(root.join("web/index.html"));
+            dist
+        }
+        WebPackage::KitharaApp => {
+            cmd.env("CARGO_UNSTABLE_BUILD_STD", WebPackage::APP_BUILD_STD);
+            wasm_dir.join("dist")
+        }
+        WebPackage::KitharaFfi => wasm_dir.join("dist"),
+    };
+    cmd.env("RUSTUP_TOOLCHAIN", toolchain);
     cmd.current_dir(&wasm_dir);
 
     let status = cmd.status().context("failed to run trunk build")?;
@@ -137,7 +194,13 @@ fn run_build(
         bail!("trunk build failed");
     }
 
-    println!("==> Done! Output in {}/dist/", wasm_dir.display());
+    if matches!(package, WebPackage::PlayerSdk) {
+        for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
+            fs::copy(root.join(license), dist.join(license))
+                .with_context(|| format!("copying {license} into the npm package"))?;
+        }
+    }
+    tracing::info!(path = %dist.display(), "built web package");
     Ok(())
 }
 
@@ -221,7 +284,13 @@ fn run_size_check(
     {
         return Err(error).with_context(|| format!("removing previous {}", report.display()));
     }
-    run_build(profile, WebPackage::KitharaFfi, tools, process)?;
+    run_build(
+        profile,
+        WebPackage::KitharaFfi,
+        tools,
+        process,
+        &nightly_toolchain(),
+    )?;
 
     let wasm_dir = root.join("crates/kithara-ffi");
     let config_path = wasm_dir.join(".wasm-slim.toml");
@@ -380,6 +449,42 @@ fn run_postbuild(staging_dir: &str, package: WebPackage) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci::process::Recording;
+
+    #[test]
+    fn sdk_build_requires_the_configured_nightly() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = toml::from_str("[ext.ci]\npins = \"pins.toml\"\n")?;
+        let ctx = Ctx::new(directory.path().to_path_buf(), config);
+        let pins = ctx.root.join("pins.toml");
+        fs::write(&pins, "nightly_toolchain = \"nightly-2026-01-02\"\n")?;
+        assert_eq!(WebPackage::PlayerSdk.toolchain(&ctx)?, "nightly-2026-01-02");
+        fs::write(&pins, "")?;
+        assert!(WebPackage::PlayerSdk.toolchain(&ctx).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pack_checks_the_consumer_before_exporting_the_archive() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let process = Process::recording(root, Recording::default());
+        pack(&process, "npm", Path::new("artifacts"))?;
+        let recording = process.recorded().expect("recorded package commands");
+        let steps = recording.steps();
+        assert_eq!(steps.len(), 2);
+        assert!(
+            steps
+                .iter()
+                .all(|step| step.relative_dir == "web" && step.program == "npm")
+        );
+        assert_eq!(steps[0].args[0], "install");
+        assert!(steps[0].args.iter().any(|arg| arg == "--include=dev"));
+        assert!(steps[0].args.iter().any(|arg| arg == "--ignore-scripts"));
+        assert_eq!(steps[1].args[..2], ["test", "--"]);
+        assert_eq!(Path::new(&steps[1].args[2]), root.join("artifacts"));
+        Ok(())
+    }
 
     #[test]
     fn a_failed_size_build_removes_the_previous_measurement() {
