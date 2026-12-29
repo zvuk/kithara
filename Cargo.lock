@@ -6973,6 +6973,7 @@ dependencies = [
  "kithara-sample",
  "kithara-test-utils",
  "kithara-workspace-hack",
+ "metabench",
  "num-traits",
  "ordered-float 5.5.1",
  "proptest",
