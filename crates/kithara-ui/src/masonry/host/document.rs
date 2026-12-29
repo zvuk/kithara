@@ -6,22 +6,16 @@ use std::{
 
 use masonry::core::{NewWidget, Widget, WidgetId};
 
-use super::super::{
+use super::super::retained::{
     CustomWidget, MasonryNode,
-    built::{BlockState, ColorTarget, LayerParts},
     controls::Painted,
     custom::{HostAction, MappedCustom},
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
-    modal::ModalLayer,
     mount::{Cx, Design, NodeLayout, Viewport, alignment, pointer_owner},
     node::{Detent, Face, Faces, Node},
     picker::SharedPointer,
     popover::{PopoverLayer, PopoverState, SurfaceKind},
-    shader::ShaderLeaf,
-    spot::{Grip, Spot},
-    vis::VisLeaf,
-    window_layer::WindowLayer,
 };
 use crate::{
     atoms::picture::illustrated::Illustrated,
@@ -39,7 +33,17 @@ use crate::{
     },
     ids::InternId,
     layout::{Axis, FrameSides, GeometryError},
-    masonry::refresh,
+    masonry::{
+        refresh,
+        widgets::{
+            built::{BlockState, ColorTarget, LayerParts},
+            modal::ModalLayer,
+            shader::ShaderLeaf,
+            spot::{Grip, Spot},
+            vis::VisLeaf,
+            window_layer::WindowLayer,
+        },
+    },
     module::{HitRegion, MeasureAxis, TabSide, TextStyle},
     mount::label::text::host::Text,
     render::{

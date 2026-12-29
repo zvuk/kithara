@@ -1,6 +1,6 @@
 use masonry::{app::RenderRoot, core::WidgetId};
 
-use super::{super::node::Node, document::MasonryState};
+use super::{super::retained::node::Node, document::MasonryState};
 use crate::render::custom::AxisValue;
 
 impl MasonryState {

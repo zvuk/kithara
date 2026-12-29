@@ -91,7 +91,6 @@ fn both_arcs_keep_the_angle_at_the_pole_and_clamp_without_wrap() {
 #[kithara::test]
 fn invalid_surfaces_cannot_claim_input() {
     const POLE: Pt = Pt { x: 70.0, y: 70.0 };
-
     let size = Size2::new(BOX.w, BOX.h);
     let handle = Size2::new(10.0, 10.0);
     for margin in [-1.0, f32::NAN, f32::INFINITY, 45.0] {
@@ -191,7 +190,6 @@ mod pair_skins;
 fn skins_preserve_the_external_pair_trace() {
     use PairAction::{Activate, Cancel, Commit, Preview};
     use PointerPhase::{Down, Move, Up};
-
     let mut control = pad(surface(Some(Half::Upper)));
     for (count, skin) in pair_skins::skins().into_iter().enumerate() {
         let skin = skin.custom("two-axis");
@@ -226,7 +224,6 @@ fn skins_preserve_the_external_pair_trace() {
 fn secondary_button_cannot_finish_a_primary_drag() {
     use PointerButton::{Primary, Secondary};
     use PointerPhase::{Down, Move, Up};
-
     let mut control = pad(surface(None));
     let preview = |x| Some(PairAction::Preview(7, [x, 0.5]));
     let commit = Some(PairAction::Commit(7, [1.0, 0.5]));

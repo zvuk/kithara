@@ -68,7 +68,7 @@ where
     }
 
     /// Keep installed content addressable by its document path.
-    pub(super) fn installed(
+    pub(in crate::masonry) fn installed(
         &self,
         widget: Box<dyn CustomWidget<Action = HostAction>>,
         path: &str,
