@@ -1,8 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io,
     path::Path,
     process::{Command, Stdio},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, bail};
@@ -91,7 +93,42 @@ pub(super) fn list_selection_from_archive(
     )
 }
 
-fn list_with(lane: &ResolvedLane, root: &Path, mut command: Command) -> Result<BTreeSet<TestId>> {
+fn list_with(lane: &ResolvedLane, root: &Path, command: Command) -> Result<BTreeSet<TestId>> {
+    let json = list_json(lane, root, command)?;
+    selected_inventory(decode_inventory(&json)?)
+}
+
+/// Reads one compiled test binary so the lane runs it from the page cache
+/// instead of faulting it in inside a test's own budget.
+///
+/// # Errors
+/// Returns an error if the inventory cannot be listed or names no readable
+/// binary for `binary`.
+pub(super) fn warm_binary(lane: &ResolvedLane, root: &Path, binary: &str) -> Result<()> {
+    let mut list = lane.command(NextestAction::List, &[])?;
+    list.args(["--list-type", "binaries-only", "--message-format", "json"]);
+    let json = list_json(lane, root, list)?;
+    let start = Instant::now();
+    let bytes = read_binary(&json, binary)?;
+    tracing::info!(
+        binary,
+        bytes,
+        elapsed = ?start.elapsed(),
+        "read the test binary before the run"
+    );
+    Ok(())
+}
+
+fn read_binary(json: &str, binary: &str) -> Result<u64> {
+    let inventory: serde_json::Value = serde_json::from_str(json)?;
+    let path = inventory["rust-binaries"][binary]["binary-path"]
+        .as_str()
+        .with_context(|| format!("nextest inventory has no path for `{binary}`"))?;
+    let mut file = fs::File::open(path).with_context(|| format!("open test binary {path}"))?;
+    io::copy(&mut file, &mut io::sink()).with_context(|| format!("read test binary {path}"))
+}
+
+fn list_json(lane: &ResolvedLane, root: &Path, mut command: Command) -> Result<String> {
     let output = command
         .current_dir(root)
         .stderr(Stdio::inherit())
@@ -103,8 +140,7 @@ fn list_with(lane: &ResolvedLane, root: &Path, mut command: Command) -> Result<B
             output.status.code(),
         ));
     }
-    let json = String::from_utf8(output.stdout).context("nextest inventory is not UTF-8")?;
-    selected_inventory(decode_inventory(&json)?)
+    String::from_utf8(output.stdout).context("nextest inventory is not UTF-8")
 }
 
 fn read_expected(path: &Path) -> Result<BTreeSet<TestId>> {
