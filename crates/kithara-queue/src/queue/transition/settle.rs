@@ -176,9 +176,7 @@ where
         reason: &Rejection<PlayError>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if matches!(reason, Rejection::Stale)
-            && self.target.is_some_and(|target| target.stale == Some(seq))
-        {
+        if timing_rejection(reason) && self.target.is_some_and(|target| target.stale == Some(seq)) {
             self.target.as_mut().ok_or(PlayError::NotReady)?.chained = false;
             if self.target.is_some_and(|target| !target.playing) {
                 return self.recover_paused_withdrawal(index);
@@ -189,7 +187,7 @@ where
             target.continued = Some(Continuation::Entry(seq));
             return Ok(());
         }
-        if matches!(reason, Rejection::Late | Rejection::Stale)
+        if timing_rejection(reason)
             && !self
                 .target
                 .is_some_and(|target| matches!(target.bound, Some(TargetBound::At(_))))
@@ -381,7 +379,7 @@ where
         reason: &Rejection<PlayError>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if outlives(reason) {
+        if timing_rejection(reason) {
             Ok(())
         } else {
             self.cancel_target(out).map_err(play_error)
@@ -512,7 +510,6 @@ fn enters(target: Target, continued: Option<Continuation>) -> bool {
     continued.is_some() || !target.playing && target.stale.is_some()
 }
 
-/// Whether a paused target survives a timing rejection of its continuation.
-fn outlives<R>(reason: &Rejection<R>) -> bool {
+fn timing_rejection<R>(reason: &Rejection<R>) -> bool {
     matches!(reason, Rejection::Late | Rejection::Stale)
 }

@@ -203,12 +203,7 @@ impl Material {
             dir,
             first,
         };
-        rig.apply(QueueCommand::Append {
-            id: first,
-            source: rig.uri("entry.wav").into(),
-            position: Position::ZERO,
-        })
-        .unwrap();
+        rig.append_first();
         rig.select(first);
         answer_load(&mut rig.queue, &mut rig.deck, FixtureSource::Synthetic).await;
         finish(&mut rig.queue, &mut rig.deck);
@@ -283,6 +278,15 @@ impl Material {
         self.apply(self.entry_at(id, name)).unwrap()
     }
 
+    fn append_first(&mut self) {
+        self.apply(QueueCommand::Append {
+            id: self.first,
+            source: self.uri("entry.wav").into(),
+            position: Position::ZERO,
+        })
+        .unwrap();
+    }
+
     fn append(&mut self) -> TrackId {
         let id = TrackId::allocate();
         let source = self.uri("entry.wav").into();
@@ -340,16 +344,13 @@ impl Material {
                 assert_eq!(*at + cut_frames(), *entry);
                 *at = *entry;
             }
+            let receipt = TrackReceipt::Deck {
+                seq,
+                outcome: &outcome,
+                batch: &mut batch,
+            };
             with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-                Player::settle(
-                    queue,
-                    TrackReceipt::Deck {
-                        seq,
-                        outcome: &outcome,
-                        batch: &mut batch,
-                    },
-                    out,
-                )
+                Player::settle(queue, receipt, out)
             });
         }
     }
@@ -379,11 +380,8 @@ impl Material {
         loop {
             self.deck.ring.publish().expect("publish handover");
             self.deck.inbox.drain();
-            let wait = self
-                .deck
-                .inbox
-                .scope(self.deck.scope)
-                .unwrap()
+            let level = self.deck.inbox.scope(self.deck.scope).unwrap();
+            let wait = level
                 .frames_until_due(SessionFrame::new(0))
                 .expect("scheduled handover");
             receipts.extend(self.run(i64::try_from(wait).expect("scheduled frame fits i64")));
@@ -396,11 +394,8 @@ impl Material {
 
     fn settle_withdrawal(&mut self, seq: Seq) {
         let replies = self.run(0);
-        let reply = replies.iter().find(|r| r.seq() == seq).unwrap();
-        assert!(matches!(
-            reply.outcome(),
-            Outcome::Rejected(Rejection::Stale)
-        ));
+        let outcome = replies.iter().find(|r| r.seq() == seq).unwrap().outcome();
+        assert!(matches!(outcome, Outcome::Rejected(Rejection::Stale)));
         self.settle(replies);
     }
 
@@ -408,12 +403,8 @@ impl Material {
         let from = self.slot();
         let pending = self.queue.pending_handover.expect("submitted cut");
         let receipts = self.handover();
-        let parts = &receipts
-            .iter()
-            .find(|receipt| receipt.seq() == pending.seq)
-            .unwrap()
-            .batch()
-            .commands;
+        let receipt = receipts.iter().find(|r| r.seq() == pending.seq).unwrap();
+        let parts = &receipt.batch().commands;
         assert!(
             matches!(parts.first(), Some(DeckPart::MaterialCut { from: cut, .. }) if *cut == from)
         );
@@ -515,6 +506,35 @@ async fn reprepare(#[by_ref] worker_owner: &WorkerOwner, #[case] slots: usize, #
     assert_eq!(rig.url(), Some(rig.uri("b.wav")));
     assert_eq!(rig.position(), to);
     assert!(rig.queue.control().is_playing());
+    rig.close().await;
+}
+
+#[kithara::test(tokio)]
+async fn late_handover_preserves_seek_and_fifo(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut rig = Material::playing(&worker_owner.0, 4).await;
+    rig.replace("b.wav").unwrap();
+    let mut opened = rig.open();
+    rig.attach();
+    let seq = rig.queue.pending_handover.unwrap().seq;
+    let replies = rig.run(512);
+    let outcome = replies.iter().find(|r| r.seq() == seq).unwrap().outcome();
+    assert!(matches!(outcome, Outcome::Rejected(Rejection::Late)));
+    rig.seek(10);
+    assert_eq!(rig.queue.target.unwrap().stale, Some(seq));
+    assert_eq!(rig.replace("c.wav"), None);
+    rig.seek(5);
+    rig.settle(replies);
+    rig.attach();
+    opened.answer_seek(Position::from_millis(10));
+    rig.attach();
+    rig.enter_cut();
+    assert_eq!(rig.url(), Some(rig.uri("b.wav")));
+    assert_eq!(rig.position(), Position::from_millis(10));
+    rig.enter_all(&[(rig.first, "c.wav", 5)]);
+    assert_eq!(rig.url(), Some(rig.uri("c.wav")));
+    assert_eq!(rig.position(), Position::from_millis(5));
+    assert!(rig.queue.target.is_none());
+    assert!(!rig.queue.material.is_waiting());
     rig.close().await;
 }
 
@@ -918,12 +938,7 @@ async fn removal_failure_drops_dependent_material(#[by_ref] worker_owner: &Worke
     ));
     assert!(!rig.queue.track_ids().contains(&rig.first));
     assert!(!rig.queue.material.is_waiting());
-    rig.apply(QueueCommand::Append {
-        id: rig.first,
-        source: rig.uri("entry.wav").into(),
-        position: Position::ZERO,
-    })
-    .unwrap();
+    rig.append_first();
     assert!(rig.queue.track_ids().contains(&rig.first));
     rig.close().await;
 }

@@ -152,7 +152,7 @@ pub(super) struct Target {
     pub(super) playing: bool,
     /// Scheduled ahead of the current track's end rather than pressed.
     pub(super) auto: bool,
-    /// The withdrawn transition whose stale receipt permits recomputation.
+    /// The withdrawn transition that awaits its receipt.
     pub(super) stale: Option<Seq>,
     pub(super) continued: Option<Continuation>,
     pub(super) repeat: Option<Seq>,

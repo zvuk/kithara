@@ -309,7 +309,7 @@ where
         Ok(())
     }
 
-    /// A Stop supersedes B's slot basis; only Stale allows the new entry.
+    /// A late or stale handover can retry after withdrawal.
     pub(in crate::queue) fn withdraw_transition(
         &mut self,
         out: &mut Outbox<'_>,

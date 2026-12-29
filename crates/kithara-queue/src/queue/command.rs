@@ -118,16 +118,19 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
         self.validate_command(&command)?;
-        if matches!(
+        let supersedes = matches!(
             command,
             QueueCommand::Select { .. }
                 | QueueCommand::Next { .. }
                 | QueueCommand::Previous(_)
                 | QueueCommand::Pause { .. }
-        ) {
-            return self.supersede_material(|queue| queue.dispatch_command(command, output, out));
+        );
+        let standing = self.target.map(|target| target.to);
+        let result = self.dispatch_command(command, output, out);
+        if supersedes && (result.is_ok() || self.target.map(|target| target.to) != standing) {
+            self.material.clear();
         }
-        self.dispatch_command(command, output, out)
+        result
     }
 
     fn dispatch_command(

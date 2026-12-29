@@ -15,7 +15,7 @@ use super::{
         Queue, Transition,
         command::play_error,
         slots::Role,
-        types::{MaterialEntry, Placement, SeekPosition, Target},
+        types::{MaterialEntry, Placement, Target},
     },
     TransitionRequest,
 };
@@ -129,21 +129,6 @@ where
             entry: None,
         });
         Ok(None)
-    }
-
-    pub(in crate::queue) fn supersede_material<G>(
-        &mut self,
-        run: G,
-    ) -> Result<Option<Seq>, QueueError>
-    where
-        G: FnOnce(&mut Self) -> Result<Option<Seq>, QueueError>,
-    {
-        let standing = self.target.map(|target| target.to);
-        let result = run(self);
-        if result.is_ok() || self.target.map(|target| target.to) != standing {
-            self.material.pending.clear();
-        }
-        result
     }
 }
 
@@ -264,24 +249,19 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) {
-        let PendingMaterial {
-            source,
-            entry,
-            replaces,
-            id,
-        } = pending;
-        let entry = match (entry, replaces) {
+        let id = pending.id;
+        let entry = match (pending.entry, pending.replaces) {
             (Some(to), _) => MaterialEntry::Held(to),
             (None, Some(_)) => MaterialEntry::Origin,
             (None, None) => MaterialEntry::Unbound,
         };
-        let result = self.start_material((id, entry), |queue| match replaces {
-            None => queue.replace_current_source(id, source, output, out),
-            Some(old) => queue.enter_queued_material((old, id), source, output, out),
+        let result = self.start_material((id, entry), |queue| match pending.replaces {
+            None => queue.replace_current_source(id, pending.source, output, out),
+            Some(old) => queue.enter_queued_material((old, id), pending.source, output, out),
         });
         if let Err(error) = result {
             warn!(?id, %error, "queued material replacement cannot start");
-            if replaces.is_none() {
+            if pending.replaces.is_none() {
                 self.tracks.fail_source(id);
             }
             self.announce(QueueEvent::TrackLoadFailed {
@@ -367,16 +347,11 @@ where
     }
 
     pub(super) fn material_floor(&self, earliest: SessionFrame) -> SessionFrame {
-        let since = self
-            .active_current_index()
-            .and_then(|index| self.active.get(index))
-            .and_then(|active| match active.track.snapshot().as_ref().status {
-                PlayingStatus::Playing { since } => Some(since),
-                _ => None,
-            });
-        since.map_or(earliest, |since| {
-            earliest.max(since + consts::MATERIAL_DWELL)
-        })
+        let current = self.active_current_index().and_then(|i| self.active.get(i));
+        match current.map(|active| active.track.snapshot().as_ref().status) {
+            Some(PlayingStatus::Playing { since }) => earliest.max(since + consts::MATERIAL_DWELL),
+            _ => earliest,
+        }
     }
 
     pub(super) fn prepare_material(
