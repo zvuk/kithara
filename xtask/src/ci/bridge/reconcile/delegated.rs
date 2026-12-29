@@ -47,6 +47,10 @@ impl Bridge {
         self.repo.fetch(&self.github, &self.gitlab)?;
         let current = self.github.head()?;
         ensure!(current == self.gitlab.head()?, "default branches differ");
+        ensure!(
+            identity.head != current,
+            "placement cannot own the default branch verdict"
+        );
         let prior = ledger.latest_base(&identity.head)?;
         ensure!(
             identity.base == current
@@ -75,11 +79,15 @@ impl Bridge {
         {
             return Ok(());
         }
-        let current = ledger
+        let previous = ledger
             .placements()?
             .into_iter()
             .find(|current| current.plan.request.identity.head == identity.head);
-        checks::retire_plan(&self.github, current.as_ref().unwrap_or(&placement))?;
+        checks::retire_plan(
+            &self.github,
+            previous.as_ref().unwrap_or(&placement),
+            &current,
+        )?;
         let entry = ledger.place(placement)?;
         info!(head = %pull.head_sha, attempt = entry.attempt, "placement reserved");
         Ok(())
@@ -104,7 +112,7 @@ impl Bridge {
                 && entry.attempt == attempt,
             "restore requires the current placement attempt"
         );
-        checks::retire_plan(&self.github, &run.placement)?;
+        checks::retire_plan(&self.github, &run.placement, &self.github.head()?)?;
         ledger.restore_native(head, base, attempt)
     }
 
@@ -124,7 +132,7 @@ impl Bridge {
         let placement = &run.placement;
         let size = self.report_review_size(pull, input.base_sha);
         if input.uncertain {
-            checks::retire_plan(&self.github, placement)?;
+            checks::retire_plan(&self.github, placement, input.base_sha)?;
             return size;
         }
         let owned = input.owns(placement.pull_number);

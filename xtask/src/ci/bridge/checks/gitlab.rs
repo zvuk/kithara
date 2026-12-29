@@ -276,6 +276,8 @@ fn observe_current_pipeline(
                 current.parent["web_url"].as_str(),
                 "Waiting for placement pipeline graph",
             );
+            statuses.extend(job_checks("GitLab", &current.bridges)?);
+            snapshot.statuses.extend(statuses);
             snapshot.evidence = Some(Evidence::Changing);
             return Ok(snapshot);
         }
@@ -492,10 +494,24 @@ mod tests {
             let observed = observe_current_pipeline(
                 Scope::Full,
                 || Ok(placement_pipeline(&parents, &children)),
-                |id| Ok(success_jobs(id)),
+                |id| {
+                    if children.is_empty() {
+                        Ok(vec![json!({"name":"raw-failure","status":"failed"})])
+                    } else {
+                        Ok(success_jobs(id))
+                    }
+                },
             )
             .unwrap();
             assert_eq!(observed.statuses[0].state, expected);
+            if children.is_empty() {
+                assert!(
+                    observed
+                        .statuses
+                        .iter()
+                        .any(|status| status.state == "failure" && status.description == "failed")
+                );
+            }
         }
         let mut reads = [
             placement_pipeline(&[1], &[]),

@@ -122,18 +122,24 @@ where
     Ok(true)
 }
 
-pub(in crate::ci::bridge) fn retire_plan(github: &Github, placement: &Placement) -> Result<()> {
+pub(in crate::ci::bridge) fn retire_plan(
+    github: &Github,
+    placement: &Placement,
+    target: &str,
+) -> Result<()> {
     let head = &placement.plan.request.identity.head;
     let read = github.latest_statuses(head);
     let empty = BTreeMap::new();
     let latest = read.as_ref().unwrap_or(&empty);
-    github.report_checks(head, &retirement_statuses(placement, latest), latest)?;
+    let statuses = retirement_statuses(placement, latest, target);
+    github.report_checks(head, &statuses, latest)?;
     read.map(drop)
 }
 
 fn retirement_statuses(
     placement: &Placement,
     latest: &BTreeMap<String, Value>,
+    target: &str,
 ) -> Vec<CheckStatus> {
     let mut statuses = vec![check("kithara/ci", "pending", "Placement changed", None)];
     statuses.extend(placement.plan.checks.keys().map(|id| {
@@ -155,6 +161,9 @@ fn retirement_statuses(
             .map(|name| check(name, "pending", "Placement changed", None))
             .to_vec(),
     );
+    if placement.plan.request.identity.head == target {
+        statuses.retain(|status| status.context != consts::STATUS_CONTEXT);
+    }
     statuses
 }
 

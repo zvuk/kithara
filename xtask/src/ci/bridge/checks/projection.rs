@@ -12,6 +12,7 @@ use crate::ci::bridge::{
     api::{Github, Gitlab},
     ledger::Repeat,
     model::{CheckStatus, PullRequest, Scope},
+    placement::Placement,
 };
 
 pub(super) struct Snapshot {
@@ -42,6 +43,13 @@ pub(in crate::ci::bridge) enum GitlabTarget {
     Pipeline(u64),
 }
 
+pub(in crate::ci::bridge) struct PullTarget<'a> {
+    pub(in crate::ci::bridge) gitlab: GitlabTarget,
+    pub(in crate::ci::bridge) scope: Scope,
+    pub(in crate::ci::bridge) repeat: Option<&'a Repeat>,
+    pub(in crate::ci::bridge) placement: Option<&'a Placement>,
+}
+
 /// What GitHub CI reports on a pull request's head, read once a tick for both
 /// the verification and the checks it publishes.
 pub(in crate::ci::bridge) struct SourceCi(Result<Snapshot>);
@@ -68,16 +76,19 @@ pub(in crate::ci::bridge) fn report_pull(
     gitlab: &Gitlab,
     pull: &PullRequest,
     source: SourceCi,
-    gitlab_target: GitlabTarget,
-    scope: Scope,
-    repeat: Option<&Repeat>,
+    target: PullTarget<'_>,
 ) -> Result<()> {
     let latest = match github.latest_statuses(&pull.head_sha) {
         Ok(latest) => latest,
         Err(error) => {
-            if gitlab_target == GitlabTarget::Untrusted {
-                let pending = ["kithara/ci", crate::consts::STATUS_CONTEXT]
-                    .map(|name| check(name, "pending", "No trusted owner", None));
+            if target.gitlab == GitlabTarget::Untrusted {
+                let mut pending = native_retirements(&BTreeMap::new(), &target);
+                if target.placement.is_none() {
+                    pending.extend(
+                        ["kithara/ci", crate::consts::STATUS_CONTEXT]
+                            .map(|name| check(name, "pending", "No trusted owner", None)),
+                    );
+                }
                 github.report_checks(&pull.head_sha, &pending, &BTreeMap::new())?;
             }
             let statuses = [
@@ -103,22 +114,37 @@ pub(in crate::ci::bridge) fn report_pull(
         (
             "GitLab / ",
             "GitLab / pipeline",
-            gitlab::observe(gitlab, gitlab_target, scope, repeat),
+            gitlab::observe(gitlab, target.gitlab, target.scope, target.repeat),
         ),
     ];
-    let mut statuses = native_retirements(&latest, gitlab_target);
+    let mut statuses = native_retirements(&latest, &target);
     for (prefix, summary, observed) in sources {
         statuses.extend(project_source(prefix, summary, observed, &latest));
     }
     github.report_checks(&pull.head_sha, &statuses, &latest)
 }
 
-fn native_retirements(latest: &BTreeMap<String, Value>, target: GitlabTarget) -> Vec<CheckStatus> {
+fn native_retirements(
+    latest: &BTreeMap<String, Value>,
+    target: &PullTarget<'_>,
+) -> Vec<CheckStatus> {
     let mut statuses = Vec::new();
+    if let Some(placement) = target.placement {
+        statuses.push(check("kithara/ci", "pending", "No trusted owner", None));
+        statuses.extend(placement.plan.checks.keys().map(|id| {
+            check(
+                format!("kithara/check/{id}"),
+                "pending",
+                "No trusted owner",
+                None,
+            )
+        }));
+    }
     super::planned::retire_missing(&mut statuses, latest);
     let verdict = crate::consts::STATUS_CONTEXT;
-    if target == GitlabTarget::Untrusted
-        && latest.get(verdict).is_some_and(|s| s["state"] == "success")
+    if target.gitlab == GitlabTarget::Untrusted
+        && (target.placement.is_some()
+            || latest.get(verdict).is_some_and(|s| s["state"] == "success"))
     {
         statuses.push(check(verdict, "pending", "No trusted owner", None));
     }
@@ -278,7 +304,13 @@ mod tests {
                 json!({"state":"success"}),
             ),
         ]);
-        let mut statuses = native_retirements(&latest, GitlabTarget::Untrusted);
+        let target = PullTarget {
+            gitlab: GitlabTarget::Untrusted,
+            scope: Scope::Full,
+            repeat: None,
+            placement: None,
+        };
+        let mut statuses = native_retirements(&latest, &target);
         assert_eq!(statuses[0].context, "kithara/ci");
         statuses.push(check("GitHub / raw", "failure", "failed", None));
         assert_eq!(statuses.len(), 4);

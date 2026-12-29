@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 use super::{
     api::{BoundDraftTests, Github, Gitlab, RecoveredScope, Run, recovered_scope_matches},
-    checks::{self, GitlabTarget},
+    checks::{self, GitlabTarget, PullTarget},
     command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
     intersection::{self, Workspace},
@@ -137,7 +137,7 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
-    fn retire_placement(&self, placement: &Placement) -> Result<()>;
+    fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn judge_placement(
         &self,
@@ -152,9 +152,7 @@ trait PullBridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: GitlabTarget,
-        scope: Scope,
-        repeat: Option<&Repeat>,
+        target: PullTarget<'_>,
     ) -> Result<()>;
 
     fn workspace(&self, commit: &str) -> Result<Workspace>;
@@ -196,8 +194,8 @@ trait PullBridge {
 impl PullBridge for Bridge {
     type Source = checks::SourceCi;
 
-    fn retire_placement(&self, placement: &Placement) -> Result<()> {
-        checks::retire_plan(&self.github, placement)
+    fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()> {
+        checks::retire_plan(&self.github, placement, target)
     }
 
     fn config(&self) -> &BridgeConfig {
@@ -287,19 +285,9 @@ impl PullBridge for Bridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: GitlabTarget,
-        scope: Scope,
-        repeat: Option<&Repeat>,
+        target: PullTarget<'_>,
     ) -> Result<()> {
-        checks::report_pull(
-            &self.github,
-            &self.gitlab,
-            pull,
-            source,
-            target,
-            scope,
-            repeat,
-        )
+        checks::report_pull(&self.github, &self.gitlab, pull, source, target)
     }
 
     fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
@@ -390,7 +378,7 @@ impl Bridge {
             {
                 bail!("only the current terminal placement can retry");
             }
-            checks::retire_plan(&self.github, &run.placement)?;
+            checks::retire_plan(&self.github, &run.placement, &self.github.head()?)?;
         }
         ledger.retry(head, base)
     }
@@ -598,7 +586,7 @@ fn verify_open_pulls_with<B: PullBridge>(
     let suspend = || match ledger.placements() {
         Ok(placements) => {
             for placement in placements {
-                if let Err(failure) = bridge.retire_placement(&placement) {
+                if let Err(failure) = bridge.retire_placement(&placement, base_sha) {
                     warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
                 }
             }
@@ -622,14 +610,6 @@ fn verify_open_pulls_with<B: PullBridge>(
                 .entry(&pull.head_sha)
                 .or_default()
                 .insert(pull.number);
-        }
-    }
-    for placement in ledger.placements()? {
-        let head = &placement.plan.request.identity.head;
-        if !owners.contains_key(head.as_str())
-            && let Err(failure) = bridge.retire_placement(&placement)
-        {
-            warn!(%head, %failure, "placement has no resolved trusted owner");
         }
     }
     let mut workspace = None;
@@ -689,6 +669,10 @@ fn judge_pull<B: PullBridge>(
     input: JudgeInput<'_>,
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
+    if pull.head_sha == input.base_sha {
+        bridge.report_review_size(pull, input.base_sha)?;
+        return Ok(None);
+    }
     if let Some(base) = &input.verified_base
         && let Some(entry) = ledger.get(&pull.head_sha, base)?
         && let Some(run) = &entry.execution
@@ -714,7 +698,16 @@ fn judge_pull<B: PullBridge>(
         }
         let (_, source) = bridge.observe_source(pull);
         let reason = untrusted_reason(pull, input.trusted);
-        if let Err(error) = report_untrusted_pull(bridge, pull, &reason, input.base_sha) {
+        let placement = ledger
+            .placements()?
+            .into_iter()
+            .find(|placement| placement.plan.request.identity.head == pull.head_sha);
+        let reported = if placement.is_some() {
+            bridge.report_review_size(pull, input.base_sha)
+        } else {
+            report_untrusted_pull(bridge, pull, &reason, input.base_sha)
+        };
+        if let Err(error) = reported {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -724,9 +717,16 @@ fn judge_pull<B: PullBridge>(
                 "GitLab untrusted-author status tick failed"
             );
         }
-        if let Err(error) =
-            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope, None)
-        {
+        if let Err(error) = bridge.report_pull_checks(
+            pull,
+            source,
+            PullTarget {
+                gitlab: GitlabTarget::Untrusted,
+                scope: pull.scope,
+                repeat: None,
+                placement: placement.as_ref(),
+            },
+        ) {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -777,7 +777,16 @@ fn judge_pull<B: PullBridge>(
     } else {
         None
     };
-    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope, repeat) {
+    if let Err(error) = bridge.report_pull_checks(
+        pull,
+        source,
+        PullTarget {
+            gitlab: target,
+            scope,
+            repeat,
+            placement: None,
+        },
+    ) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -4511,16 +4520,31 @@ mod tests {
             assert!(bridge.cancelled_refs.borrow().is_empty());
             assert!(bridge.deleted_refs.borrow().is_empty());
             assert_eq!(bridge.sweep_list_calls.get(), usize::from(!error));
+            if !error {
+                let posted = bridge.status_log.borrow().len();
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+                assert_eq!(bridge.status_log.borrow().len(), posted);
+                bridge
+                    .report_status(&pull.head_sha, "success", "default branch accepted", None)
+                    .unwrap();
+                for _ in 0..2 {
+                    verify_open_pulls_with(&bridge, &ledger, &pull.head_sha).unwrap();
+                    assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+                }
+            }
         }
     }
 
     impl PullBridge for FakeBridge {
         type Source = ();
 
-        fn retire_placement(&self, placement: &Placement) -> Result<()> {
+        fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()> {
             self.retired_checks
                 .borrow_mut()
                 .push(placement.plan.checks.keys().cloned().collect());
+            if placement.plan.request.identity.head == target {
+                return Ok(());
+            }
             self.report_status(
                 &placement.plan.request.identity.head,
                 "pending",
@@ -4590,15 +4614,19 @@ mod tests {
             &self,
             pull: &PullRequest,
             _source: Self::Source,
-            target: GitlabTarget,
-            scope: Scope,
-            repeat: Option<&Repeat>,
+            target: PullTarget<'_>,
         ) -> Result<()> {
+            if let Some(placement) = target.placement {
+                self.retired_checks
+                    .borrow_mut()
+                    .push(placement.plan.checks.keys().cloned().collect());
+                self.report_status(&pull.head_sha, "pending", "No trusted owner", None)?;
+            }
             self.pull_checks.borrow_mut().push((
                 pull.head_sha.clone(),
-                target,
-                scope,
-                repeat.cloned(),
+                target.gitlab,
+                target.scope,
+                target.repeat.cloned(),
             ));
             Ok(())
         }
