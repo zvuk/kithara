@@ -218,10 +218,8 @@ fn keyboard_steps_match_absolute_edits_and_expose_each_axis() {
             }
         }
         let mut fresh = pad(surface(mode));
-        assert_eq!(
-            point(&mut fresh, PointerPhase::Up, 50.0, 40.0),
-            Outcome::IGNORED
-        );
+        let stray = point(&mut fresh, PointerPhase::Up, 50.0, 40.0);
+        assert_eq!(stray, Outcome::IGNORED);
         assert_eq!(fresh.values(), [0.5, 0.5]);
     }
 }
@@ -231,6 +229,9 @@ mod pair_skins;
 
 #[kithara::test]
 fn skins_preserve_the_external_pair_trace() {
+    use PairAction::{Activate, Cancel, Commit, Preview};
+    use PointerPhase::{Down, Move, Up};
+
     let mut control = pad(surface(Some(Half::Upper)));
     for (count, skin) in pair_skins::skins().into_iter().enumerate() {
         let skin = skin.custom("two-axis");
@@ -251,60 +252,41 @@ fn skins_preserve_the_external_pair_trace() {
                 h: 10.0
             })
         );
-        let mut trace = Vec::new();
-        for (phase, x, y) in [
-            (PointerPhase::Down, 70.0, 70.0),
-            (PointerPhase::Up, 130.0, 70.0),
-            (PointerPhase::Down, 10.0, 70.0),
-            (PointerPhase::Move, 70.0, 10.0),
-            (PointerPhase::Up, 70.0, 10.0),
-            (PointerPhase::Down, 130.0, 70.0),
-            (PointerPhase::Cancel, 130.0, 70.0),
+        let cancelled = Some(Cancel(7, [0.5, 1.0]));
+        for (phase, x, y, expected) in [
+            (Down, 70.0, 70.0, Some(Activate(7))),
+            (Up, 130.0, 70.0, None),
+            (Down, 10.0, 70.0, Some(Preview(7, [0.0, 1.0]))),
+            (Move, 70.0, 10.0, Some(Preview(7, [0.5, 1.0]))),
+            (Up, 70.0, 10.0, Some(Commit(7, [0.5, 1.0]))),
+            (Down, 130.0, 70.0, Some(Preview(7, [1.0, 1.0]))),
+            (PointerPhase::Cancel, 130.0, 70.0, cancelled),
         ] {
-            trace.extend(point(&mut control, phase, x, y).value());
+            assert_eq!(point(&mut control, phase, x, y).value(), expected);
         }
-        assert_eq!(
-            trace,
-            [
-                PairAction::Activate(7),
-                PairAction::Preview(7, [0.0, 1.0]),
-                PairAction::Preview(7, [0.5, 1.0]),
-                PairAction::Commit(7, [0.5, 1.0]),
-                PairAction::Preview(7, [1.0, 1.0]),
-                PairAction::Cancel(7, [0.5, 1.0]),
-            ]
-        );
     }
 }
 
 #[kithara::test]
 fn secondary_button_cannot_finish_a_primary_drag() {
+    use PointerButton::{Primary, Secondary};
+    use PointerPhase::{Down, Move, Up};
+
     let mut control = pad(surface(None));
-    let mut trace = Vec::new();
-    for (phase, button, x) in [
-        (PointerPhase::Down, PointerButton::Primary, 10.0),
-        (PointerPhase::Move, PointerButton::Primary, 70.0),
-        (PointerPhase::Down, PointerButton::Secondary, 70.0),
-        (PointerPhase::Up, PointerButton::Secondary, 70.0),
-        (PointerPhase::Move, PointerButton::Primary, 200.0),
-        (PointerPhase::Up, PointerButton::Primary, 200.0),
+    let preview = |x| Some(PairAction::Preview(7, [x, 0.5]));
+    let commit = Some(PairAction::Commit(7, [1.0, 0.5]));
+    for (phase, button, x, expected) in [
+        (Down, Some(Primary), 10.0, preview(0.0)),
+        (Move, None, 70.0, preview(0.5)),
+        (Down, Some(Secondary), 70.0, None),
+        (Up, Some(Secondary), 70.0, None),
+        (Move, None, 200.0, preview(1.0)),
+        (Up, Some(Primary), 200.0, commit),
     ] {
-        let at = Some(Pt { x, y: 50.0 });
-        let mut pointer = mouse(phase, at);
-        if phase != PointerPhase::Move {
-            pointer.button = Some(button);
-        }
-        trace.extend(deliver(&mut control, pointer).value());
+        let mut pointer = mouse(phase, Some(Pt { x, y: 50.0 }));
+        pointer.button = button;
+        assert_eq!(deliver(&mut control, pointer).value(), expected);
     }
-    assert_eq!(
-        trace,
-        [
-            PairAction::Preview(7, [0.0, 0.5]),
-            PairAction::Preview(7, [0.5, 0.5]),
-            PairAction::Preview(7, [1.0, 0.5]),
-            PairAction::Commit(7, [1.0, 0.5]),
-        ]
-    );
 }
 
 #[kithara::test]
@@ -326,14 +308,10 @@ fn primary_release_commits_and_releases_the_pad(
     let at = Some(Pt { x: 70.0, y: 50.0 });
     let mut end = mouse(phase, at);
     end.button = explicit.then_some(PointerButton::Primary);
-    assert_eq!(
-        deliver(&mut control, end).value(),
-        Some(PairAction::Commit(7, [0.5; 2]))
-    );
+    let released = deliver(&mut control, end);
+    assert_eq!(released.value(), Some(PairAction::Commit(7, [0.5; 2])));
     let at = Some(Pt { x: 130.0, y: 50.0 });
     let press = PointerInput::new(PointerId::finger(1), None, PointerPhase::Down, at, 1);
-    assert_eq!(
-        deliver(&mut control, press).value(),
-        Some(PairAction::Preview(7, [1.0, 0.5]))
-    );
+    let next = deliver(&mut control, press);
+    assert_eq!(next.value(), Some(PairAction::Preview(7, [1.0, 0.5])));
 }

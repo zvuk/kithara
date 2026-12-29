@@ -501,8 +501,10 @@ impl Window {
 
     pub(crate) fn placement(&mut self, content: Pt, size: Pt) -> Pt {
         let Some(snap) = &mut self.snap else {
-            self.measured(content.y, size.y);
-            return self.translation();
+            return Pt {
+                x: 0.0,
+                y: -self.measured(content.y, size.y),
+            };
         };
         if snap.empty() {
             return Pt { x: 0.0, y: 0.0 };
@@ -523,15 +525,10 @@ impl Window {
                 self.offset = snap.aligned(snap.accepted);
             }
         }
-        self.translation()
-    }
-
-    pub(crate) fn translation(&self) -> Pt {
-        let start = self.snap.as_deref().map_or(0.0, Alignment::leading) - self.offset;
-        if self.horizontal() {
-            Pt { x: start, y: 0.0 }
-        } else {
-            Pt { x: 0.0, y: start }
+        let start = snap.leading() - self.offset;
+        match snap.binding.axis {
+            ScrollAxis::Horizontal => Pt { x: start, y: 0.0 },
+            ScrollAxis::Vertical => Pt { x: 0.0, y: start },
         }
     }
 

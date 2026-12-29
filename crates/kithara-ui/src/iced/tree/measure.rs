@@ -15,6 +15,7 @@ use iced::{
 use super::blur_skipped;
 use crate::{
     hosts::{
+        scroll::Window,
         solve::{self, Distribution, Input, Item, Measure},
         surface::SteppingSurface,
     },
@@ -309,23 +310,17 @@ pub(super) fn opened(tree: &mut Tree) -> bool {
     changed
 }
 
-pub(super) fn retired(tree: &mut Tree, mut shift: Vector, pending: &mut Retired) {
+pub(super) fn retired(tree: &mut Tree, pending: &mut Retired) {
     if tree.tag == Tag::of::<State>() {
         pending.append(&mut tree.state.downcast_mut::<State>().retired);
     } else if tree.tag == Tag::of::<Drawn>() {
         pending.append(&mut tree.state.downcast_mut::<Drawn>().retired);
-    } else if let Some(window) = immediate::viewport_window(tree) {
-        if window.empty() {
-            cancel_captures(tree, pending);
-        } else if window.snapping() {
-            let at = window.translation();
-            shift += Vector::new(at.x, at.y);
-        }
-    } else {
-        immediate::place_custom(tree, shift, pending);
+    }
+    if immediate::viewport_window(tree).is_some_and(Window::empty) {
+        cancel_captures(tree, pending);
     }
     for child in &mut tree.children {
-        retired(child, shift, pending);
+        retired(child, pending);
     }
 }
 

@@ -1,4 +1,7 @@
-use std::cell::{Cell, RefCell};
+use std::{
+    any::Any,
+    cell::{Cell, RefCell},
+};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme, Vector,
@@ -106,7 +109,7 @@ struct CustomState {
     route: String,
     slot_path: String,
     holds: Option<PointerInput>,
-    page_shift: Vector,
+    press_bounds: Rectangle,
     key_release: Option<PointerId>,
     overflows: bool,
     clip: Cell<Option<Rectangle>>,
@@ -320,8 +323,8 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             height,
         };
         let state = self.state_for(tree);
-        if state.key_release.is_some() {
-            operation.custom(None, posed, &mut state.key_release);
+        if state.holds.is_some() || state.key_release.is_some() {
+            operation.custom(None, bounds, state);
         }
         let Some(axes) = state
             .widget
@@ -427,6 +430,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
             match pointer.phase {
                 PointerPhase::Down if outcome.ownership() == PointerOwnership::Claim => {
                     state.holds = Some(pointer);
+                    state.press_bounds = snapped(layout.bounds());
                 }
                 PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => {
                     state.holds = None;
@@ -505,12 +509,23 @@ pub(crate) fn reconcile_captures(tree: &mut Tree, child: &Element<'_, Published>
     retired
 }
 
-pub(crate) fn place_custom(tree: &mut Tree, shift: Vector, pending: &mut Retired) {
-    if tree.tag == Tag::of::<CustomState>() {
-        let state = tree.state.downcast_mut::<CustomState>();
-        if std::mem::replace(&mut state.page_shift, shift) != shift {
-            state.cancel(pending);
+#[derive(Default)]
+pub(crate) struct Release(pub(crate) Retired);
+
+impl Operation for Release {
+    fn custom(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(state) = state.downcast_mut::<CustomState>() {
+            if let Some(id) = state.key_release.take() {
+                self.0.push((id, None));
+            }
+            if state.press_bounds != bounds {
+                state.cancel(&mut self.0);
+            }
         }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
     }
 }
 
@@ -586,7 +601,7 @@ fn traversal(
     }
 }
 
-pub(super) fn captured(tree: &Tree) -> bool {
+pub(crate) fn captured(tree: &Tree) -> bool {
     (tree.tag == Tag::of::<CustomState>()
         && tree.state.downcast_ref::<CustomState>().holds.is_some())
         || tree.children.iter().any(captured)
@@ -918,19 +933,15 @@ pub(super) mod tests {
             assert_eq!(state.repaint(), Repaint::NextFrame);
             pictures.push(custom.list(state, Rectangle::with_size(consts::VIEWPORT).into()));
             let commands = pictures.last().expect("picture").commands();
-            let [
-                ..,
-                DrawCmd::Fill {
-                    geom: Geom::RoundedRect { rect, .. },
-                    ..
-                },
-                DrawCmd::Fill {
-                    geom: Geom::Rect(mark),
-                    ..
-                },
-            ] = commands
-            else {
-                panic!("marker")
+            let mut fills = commands.iter().rev().map(|command| match command {
+                DrawCmd::Fill { geom, .. } => geom,
+                _ => panic!("marker fill"),
+            });
+            let Some(Geom::Rect(mark)) = fills.next() else {
+                panic!("mark")
+            };
+            let Some(Geom::RoundedRect { rect, .. }) = fills.next() else {
+                panic!("handle")
             };
             let x = 25.0 + 90.0 * values[0];
             let y = 15.0 + 50.0 * values[1];
@@ -982,16 +993,6 @@ pub(super) mod tests {
 
     #[kithara::test]
     fn translated_custom_ink_and_focus_extend_past_the_layout_box() {
-        struct FocusBounds(Vec<Rectangle>);
-        impl Operation for FocusBounds {
-            fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
-                self.0.push(bounds);
-            }
-
-            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-                operate(self);
-            }
-        }
         let kinds = pair_kinds();
         let renderer = renderer();
         let pose = Transform::translate(Pt { x: 120.0, y: -30.0 });
@@ -1005,9 +1006,9 @@ pub(super) mod tests {
         let clip = paint_region(pose, node.size(), &list);
         assert!(clip.contains(Point::new(170.0, 20.0)));
         assert!(clip.y < 0.0);
-        let mut bounds = FocusBounds(Vec::new());
+        let mut bounds = Readings::default();
         custom.operate(&mut tree, Layout::new(&node), &renderer, &mut bounds);
         let expected = Rectangle::new(Point::new(120.0, -30.0), size);
-        assert_eq!(bounds.0, [expected; 2]);
+        assert_eq!(bounds.1, [expected; 2]);
     }
 }

@@ -4,7 +4,7 @@ use std::any::Any;
 
 use iced::{
     Event, Pixels, Point, Rectangle, Renderer,
-    advanced::widget::{Id, Operation},
+    advanced::widget::{Id, Operation, operation::Focusable},
     keyboard::{
         self, Key, Location, Modifiers,
         key::{Code, Named, Physical},
@@ -35,13 +35,17 @@ pub(super) fn headless_renderer() -> Renderer {
 }
 
 #[derive(Default)]
-pub(super) struct Readings(pub(super) Vec<AxisValue>);
+pub(super) struct Readings(pub(super) Vec<AxisValue>, pub(super) Vec<Rectangle>);
 
 impl Operation for Readings {
     fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Any) {
         if let Some(axis) = state.downcast_ref::<AxisValue>() {
             self.0.push(*axis);
         }
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+        self.1.push(bounds);
     }
 
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {

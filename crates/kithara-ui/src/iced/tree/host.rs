@@ -5759,6 +5759,39 @@ mod tests {
                 .into()
         }
 
+        #[kithara::test]
+        #[case::moved(1, "cancel")]
+        #[case::unchanged(2, "commit")]
+        fn a_modal_checks_the_measured_page_before_release(#[case] page: u64, #[case] end: &str) {
+            let kinds = pair_kinds();
+            let skin = builtin::skin();
+            let view = |selected| {
+                let mut pages = snap(vec![1, 2]);
+                pages.selected = Some(selected);
+                let row = row![Space::new().width(100), pad(&kinds)];
+                let edge = Length::Fixed(100.0);
+                let scroll =
+                    Viewport::new(row.into(), edge, edge, skin).bind("pages", Some(&pages));
+                let close = Published::window(WindowCommand::Close);
+                drag_root(Modal::new(scroll.into(), true, close, skin).into(), skin)
+            };
+            let renderer = headless_renderer();
+            let size = Size::new(240.0, 240.0);
+            let at = Point::new(120.0, 120.0);
+            let mut root = view(2);
+            let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
+            let down = touch(1, Down, at);
+            let start = dispatch(&mut root, &mut tree, &node, &renderer, size, &down, at);
+            assert_eq!(start.0, [pair_write("preview", 0.5, 0.5)]);
+            root = view(page);
+            tree.diff(root.as_widget());
+            let limits = Limits::new(Size::ZERO, size);
+            node = root.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let up = touch(1, Up, at);
+            let finish = dispatch(&mut root, &mut tree, &node, &renderer, size, &up, at);
+            assert_eq!(finish.0, [pair_write(end, 0.5, 0.5)]);
+        }
+
         #[kithara::test(timeout(Long))]
         #[case::escape(false, false)]
         #[case::blur(true, false)]

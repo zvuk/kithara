@@ -24,11 +24,11 @@ use crate::{
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, Retired, cancel_captures, reconcile_captures},
+        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
         layer::draw_host_layer,
         table::carried,
     },
-    interact::{Input, LeadPointer, PointerId, PointerInput, PointerPhase, iced as iced_interact},
+    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
@@ -123,9 +123,9 @@ impl Root {
         if local.is_event_captured()
             && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
         {
-            let mut release = Release(Vec::new());
+            let mut release = Release::default();
             operate(&mut release);
-            self.retire(release.0.into_iter().map(|id| (id, None)).collect());
+            self.retire(release.0);
         }
         let mut followed = false;
         for event in published {
@@ -165,6 +165,15 @@ struct DragOverlay<'a> {
 }
 
 impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        let overlay = self.overlay.as_overlay_mut();
+        let node = overlay.layout(renderer, bounds);
+        let mut release = Release::default();
+        overlay.operate(Layout::new(&node), renderer, &mut release);
+        self.root.retire(release.0);
+        node
+    }
+
     fn overlay<'b>(
         &'b mut self,
         layout: Layout<'b>,
@@ -214,7 +223,6 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
 
     delegate::delegate! {
         to self.overlay.as_overlay_mut() {
-            fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node;
             fn operate(
                 &mut self,
                 layout: Layout<'_>,
@@ -239,22 +247,6 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
             ) -> mouse::Interaction;
             fn index(&self) -> f32;
         }
-    }
-}
-
-struct Release(Vec<PointerId>);
-
-impl Operation for Release {
-    fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
-        if let Some(released) = state.downcast_mut::<Option<PointerId>>()
-            && let Some(id) = released.take()
-        {
-            self.0.push(id);
-        }
-    }
-
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
     }
 }
 
@@ -348,14 +340,15 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         let Tree {
             state, children, ..
         } = tree;
-        let node = self
-            .child
-            .as_widget_mut()
-            .layout(&mut children[0], renderer, limits);
+        let child = self.child.as_widget_mut();
+        let node = child.layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
-        let mut retired = Vec::new();
-        super::measure::retired(&mut children[0], Vector::ZERO, &mut retired);
-        root.retire(retired);
+        let mut release = Release::default();
+        super::measure::retired(&mut children[0], &mut release.0);
+        if captured(&children[0]) {
+            child.operate(&mut children[0], Layout::new(&node), renderer, &mut release);
+        }
+        root.retire(release.0);
         if super::measure::opened(&mut children[0]) {
             root.session = DragSession::default();
             root.lead.admits(PointerInput::cancel_every());
