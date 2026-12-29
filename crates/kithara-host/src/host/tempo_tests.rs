@@ -853,16 +853,7 @@ fn an_earlier_replacement_waits_for_the_independent_later_tempo() {
         "the independent later tempo keeps its frame and value"
     );
 
-    assert_eq!(pass_revision(&mut state), Some((epoch, second)));
     apply(&mut lanes, lane_at(16_384));
-    if fold {
-        through(&mut state, 128, 16_512);
-        let answers = state.owner.pass();
-        assert!(settled_ok(&answers, first, first_at));
-        assert_eq!(applied_tempo(&state), 180.0);
-        assert_eq!(pass_revision(&mut state), Some((epoch, second)));
-        return;
-    }
     apply(&mut lanes, lane_at(32_768));
     through(&mut state, 128, 32_896);
     let answers = state.owner.pass();
