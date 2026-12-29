@@ -131,6 +131,11 @@ impl Percussion {
     }
 }
 
+struct Detected {
+    edges: Vec<(usize, bool)>,
+    kick_band: Option<Vec<f64>>,
+}
+
 struct Evidence {
     edges: Vec<(Option<i64>, i64)>,
     inverted: Vec<i64>,
@@ -377,11 +382,11 @@ impl Percussion {
         }
         let ref_sq = pred_sq.max(act_sq);
         let before = &signal[best.saturating_sub(tail)..best];
-        let isolated = dropout && dipped && signal[best] != 0.0 && before.iter().all(|&x| x == 0.0);
+        let isolated = dropout && dipped && before.iter().all(|&x| x.abs() <= limit);
         let short = end - at < 3 * step;
         let ok = matched > 0
-            && (isolated && (short || matched > 1) || short && matched >= tail)
-            && ref_sq > 0.0
+            && act_sq > 0.0
+            && (short && (dipped || matched >= tail) || isolated && matched > 1)
             && err_sq < 0.25 * ref_sq
             && (err_sq / matched as f64).sqrt() <= limit;
         if ok { best.min(at) } else { at }
@@ -418,7 +423,7 @@ impl Percussion {
                     || has_peaks(&signal[step..interior.min(13 * step)]))
     }
 
-    fn detect(self, pcm: &[[f32; 2]], rate: u32) -> (Vec<(usize, bool)>, Option<Vec<f64>>) {
+    fn detect(self, pcm: &[[f32; 2]], rate: u32) -> Detected {
         let step = rate as usize / 1000;
         let guard = match self {
             Self::Kick => 20,
@@ -488,7 +493,7 @@ impl Percussion {
             band.truncate(signal.len());
             band
         });
-        (edges, kick_band)
+        Detected { edges, kick_band }
     }
 }
 
@@ -517,7 +522,10 @@ fn inverted_blocks(deck: &Deck<'_>, rate: u32, start: i64) -> Vec<i64> {
 }
 
 fn analyze(deck: &Deck<'_>, rate: u32, start: i64) -> Evidence {
-    let (positions, kick_band) = deck.profile.detect(deck.pcm, rate);
+    let Detected {
+        edges: positions,
+        kick_band,
+    } = deck.profile.detect(deck.pcm, rate);
     let edges = positions
         .into_iter()
         .map(|(at, trusted)| {
@@ -888,7 +896,7 @@ mod regression {
                     *frame = [0.8 * phase.cos() as f32; 2];
                 }
                 for profile in [Percussion::Kick, Percussion::Backbeat] {
-                    let (hits, _) = profile.detect(&pcm, rate);
+                    let hits = profile.detect(&pcm, rate).edges;
                     assert!(hits.is_empty(), "{profile:?} {rate} {hz} Hz, {hits:?}");
                 }
             }
@@ -917,7 +925,7 @@ mod regression {
                             let decay = (-90.0 * i as f64 / f64::from(rate)).exp();
                             *frame = [frame[0] + (0.05 * hit * decay) as f32; 2];
                         }
-                        let (hits, _) = profile.detect(&pcm, rate);
+                        let hits = profile.detect(&pcm, rate).edges;
                         assert_eq!(
                             hits,
                             [(960, true)],
@@ -1121,17 +1129,23 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_kick_dropout() {
-        for (len, dip) in [
-            (240, 119),
-            (168, 30),
-            (168, 137),
-            (168, 10),
-            (153, 10),
-            (145, 2),
-            (144, 1),
+        for (pre, len, dip) in [
+            (0.0, 240, 119),
+            (0.0, 168, 30),
+            (0.0, 168, 137),
+            (0.0, 168, 10),
+            (0.0, 153, 10),
+            (0.0, 145, 2),
+            (0.0, 144, 1),
+            (1e-6, 168, 10),
+            (1e-6, 153, 10),
+            (1e-6, 145, 2),
+            (1e-6, 144, 1),
+            (0.05, 144, 1),
         ] {
             let [original, twin] = kick_pair(1, |pcm| {
                 for at in (48_000..pcm.len()).step_by(48_000) {
+                    pcm[at - 6] = [pre; 2];
                     kick(&mut pcm[at..], 0);
                     pcm[at + dip] = [0.0; 2];
                     pcm[at + len..at + 1920].fill([0.0; 2]);
@@ -1140,7 +1154,7 @@ mod regression {
             for (report, delay) in [(&original, 0), (&twin, 960)] {
                 let expected: Vec<i64> = (1..=15).map(|i| i * 24_000 + delay).collect();
                 let candidates = &report.windows[0].sides[1].candidates;
-                assert_eq!(candidates, &expected, "{len}/{dip}");
+                assert_eq!(candidates, &expected, "{pre}/{len}/{dip}");
                 assert!(!report.complete);
             }
             assert!(!original.discriminates_20ms(&twin));
