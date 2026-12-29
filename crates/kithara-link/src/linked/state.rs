@@ -2,6 +2,7 @@ use kithara_beat::BeatGridModel;
 use kithara_command::{Seq, When};
 use kithara_config::Config;
 use kithara_platform::time::Duration;
+pub use kithara_play::SyncStatus;
 use kithara_play::{
     Outbox, PlayError, Player, Position, SeekBatch, Settled, Track, TrackClock, TrackCommand,
     TrackSnapshot,
@@ -90,8 +91,6 @@ pub enum SyncMode {
     Unsyncable,
     NoGrid,
 }
-
-pub use kithara_play::SyncStatus;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Waiting {

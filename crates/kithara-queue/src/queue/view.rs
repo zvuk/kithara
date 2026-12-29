@@ -4,15 +4,17 @@ use kithara_bufpool::HasPool;
 use kithara_events::{EventReceiver, EventSet, TrackId};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, Player,
-    PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings, TrackSnapshot,
-    TrackStatus as PlayingStatus, WarpControls,
+    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, PlayError,
+    Player, PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings,
+    TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
 };
+use kithara_signal::SessionFrame;
+use num_traits::ToPrimitive;
 
-use super::{PlaybackView, Queue, QueueControl, slots::Role, types::SeekPosition};
+use super::{PlaybackView, Queue, QueueCommand, QueueControl, slots::Role, types::SeekPosition};
 use crate::{
-    ActionAtItemEnd, NavigationState, PlaybackOrder, QueueSettings, RepeatMode, TrackEntry,
-    TrackSource, TrackStatus,
+    ActionAtItemEnd, NavigationState, PlaybackOrder, QueueConfig, QueueSettings, RepeatMode,
+    TrackEntry, TrackSource, TrackStatus,
     track::{TrackRecord, TrackRow, Tracks},
 };
 
@@ -48,7 +50,14 @@ where
     pub total_duration: Duration,
     pub max_duration: Option<Duration>,
     pub(super) upcoming: Option<TrackId>,
+    /// The shown voice retains its source position, mark and SYNC observation.
     pub track: Option<TrackSnapshot>,
+    /// SYNC intent for subsequent tracks, including an empty linked deck.
+    pub sync_default: Option<bool>,
+    /// Host clock at the last queue pass.
+    pub session_frame: Option<SessionFrame>,
+    /// Seek preview in source time. This value does not confirm consumption.
+    pub requested_position: Option<Position>,
     follows_host: Option<bool>,
     pub settings: QueueSettings,
     rows: Arc<[TrackRow<S>]>,
@@ -61,7 +70,6 @@ where
     controls: Option<WarpControls>,
     slot: Option<SlotSnapshot>,
     sample_rate: u32,
-    held_position: Option<Position>,
     pub(super) deck: DeckObservation,
     engine_load: EngineLoadSnapshot,
 }
@@ -70,6 +78,44 @@ impl<S> QueueSnapshot<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Binds the seek to the voice shown in this snapshot.
+    /// # Errors
+    /// Returns an error if the media time is out of range.
+    pub fn seek_command(&self, seconds: f64) -> Result<QueueCommand<S>, PlayError> {
+        let seconds = if seconds.is_finite() {
+            seconds
+        } else if seconds == f64::INFINITY {
+            self.track
+                .as_ref()
+                .and_then(|track| track.duration)
+                .unwrap_or_default()
+                .as_secs_f64()
+        } else {
+            0.0
+        };
+        let value = seconds.to_f32().ok_or_else(|| {
+            PlayError::Internal("position diagnostic cannot be represented as f32".into())
+        })?;
+        let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
+            value,
+            name: "position".into(),
+        })?;
+        Ok(match &self.track {
+            Some(track) => QueueCommand::SeekTrack {
+                item: track.item,
+                segment: track.segment,
+                to,
+            },
+            None => QueueCommand::Seek { to },
+        })
+    }
+
+    fn position_seconds(&self) -> Option<f64> {
+        self.requested_position
+            .or_else(|| self.track.as_ref().map(|track| track.position))
+            .map(|position| position.as_secs_f64())
+    }
+
     pub(super) fn applied_rate(&self) -> f32 {
         if self.deck.suspended {
             return 0.0;
@@ -90,13 +136,10 @@ impl<S> QueueView<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn new(
+    pub(crate) fn new<F: TrackFactory>(
         tracks: &Tracks<S>,
         navigation: &NavigationState,
-        settings: QueueSettings,
-        initial: TrackSettings,
-        controls: Option<WarpControls>,
-        action: ActionAtItemEnd,
+        config: &QueueConfig<S, F>,
         deck: DeckObservation,
     ) -> Self {
         Self(Arc::new(ArcSwap::from_pointee(QueueSnapshot {
@@ -107,19 +150,21 @@ where
             max_duration: tracks.max_duration(),
             upcoming: None,
             track: None,
+            sync_default: config.factory.sync_default(),
+            session_frame: None,
+            requested_position: None,
             follows_host: None,
-            settings,
+            settings: config.settings,
             rows: tracks.rows(),
             revision: tracks.revision(),
             order: navigation.playback_order(),
             repeat: navigation.repeat_mode(),
-            action,
-            initial,
-            projected_rate: initial.speed(),
-            controls,
+            action: config.action_at_item_end,
+            initial: config.track,
+            projected_rate: config.track.speed(),
+            controls: config.warp_controls(),
             slot: None,
             sample_rate: 0,
-            held_position: None,
             deck,
             engine_load: EngineLoadSnapshot::default(),
         })))
@@ -167,18 +212,20 @@ where
         let follows_host = shown.map(Track::follows_host);
         let projected_rate = shown.map_or(self.config.track, Track::projected).speed();
         let mut track = shown.map(|track| track.snapshot().as_ref().clone());
-        if let Some(track) = &mut track {
-            if self.current == Some(track.item) {
-                track.duration = self.tracks.known_duration(track.item, track.duration);
-            }
-            match self.held_position {
-                Some(SeekPosition::Held(to)) => track.position = to,
-                Some(SeekPosition::Pending { item, to, .. }) if track.item == item => {
-                    track.position = to;
-                }
-                _ => {}
-            }
+        if let Some(track) = &mut track
+            && self.current == Some(track.item)
+        {
+            track.duration = self.tracks.known_duration(track.item, track.duration);
         }
+        let requested_position = match self.held_position {
+            Some(SeekPosition::Held(to)) => Some(to),
+            Some(SeekPosition::Pending { item, to, .. })
+                if receiver.is_some_and(|active| active.item == item) =>
+            {
+                Some(to)
+            }
+            _ => None,
+        };
         let slot = track
             .as_ref()
             .and_then(|track| track.slot)
@@ -207,6 +254,9 @@ where
             max_duration: self.tracks.max_duration(),
             upcoming,
             track,
+            sync_default: self.config.factory.sync_default(),
+            session_frame: self.clock.map(|(now, _)| now),
+            requested_position,
             follows_host,
             settings: self.config.settings,
             rows,
@@ -219,7 +269,6 @@ where
             controls: self.config.warp_controls(),
             slot,
             sample_rate: self.deck.mixer.sample_rate,
-            held_position: self.held_position.and_then(SeekPosition::held),
             deck: self.deck.clone(),
             engine_load: self
                 .config
@@ -398,11 +447,10 @@ where
     #[must_use]
     pub fn playback_view(&self) -> PlaybackView {
         let snapshot = self.view.read();
+        let position = snapshot.position_seconds();
         let Some(track) = &snapshot.track else {
             return PlaybackView {
-                position: snapshot
-                    .held_position
-                    .map(|position| position.as_secs_f64()),
+                position,
                 ..PlaybackView::default()
             };
         };
@@ -411,7 +459,7 @@ where
                 .slot
                 .map(|slot| slot.frontier.max(track.cached.as_secs_f64())),
             duration: track.duration.map(|duration| duration.as_secs_f64()),
-            position: Some(track.position.as_secs_f64()),
+            position,
             playing: !snapshot.deck.suspended
                 && matches!(track.status, PlayingStatus::Playing { .. }),
         }
@@ -421,16 +469,7 @@ where
     /// report their target; otherwise the position comes from confirmed render.
     #[must_use]
     pub fn position_seconds(&self) -> Option<f64> {
-        let snapshot = self.view.read();
-        snapshot
-            .track
-            .as_ref()
-            .map(|track| track.position.as_secs_f64())
-            .or_else(|| {
-                snapshot
-                    .held_position
-                    .map(|position| position.as_secs_f64())
-            })
+        self.view.read().position_seconds()
     }
 
     /// Target playback speed for the shown track, including accepted
@@ -540,6 +579,10 @@ where
             pub fn is_empty(&self) -> bool;
         }
         to self.view {
+            /// Reads the shown track and queue intent from one publication.
+            #[must_use]
+            #[call(read)]
+            pub fn snapshot(&self) -> Arc<QueueSnapshot<S>>;
             #[must_use]
             #[expr($.order)]
             #[call(read)]
@@ -751,7 +794,7 @@ mod tests {
         let queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
         let mut snapshot = (*queue.view.read()).clone();
         snapshot.track = None;
-        snapshot.held_position = Some(Duration::from_secs_f64(17.5));
+        snapshot.requested_position = Some(Duration::from_secs_f64(17.5));
         queue.view.publish(snapshot);
 
         assert_eq!(queue.control().playback_view().position, Some(17.5));

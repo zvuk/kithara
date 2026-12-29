@@ -647,6 +647,7 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
     .expect("queued Play")
     .expect("actual queued Start");
     assert_eq!(deck.snapshot().as_ref().status, TrackStatus::Loaded);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at: now });
     let cue = position(12_000);
     let seek = native_marked(&mut rig, current, |out| {
         deck.apply(TrackCommand::Seek { to: cue }, out)
@@ -810,6 +811,15 @@ async fn a_seek_before_a_queued_start_keeps_the_latest_cue_without_another_play(
         snapshot.as_ref().status,
         TrackStatus::Playing { since: entry }
     );
+    assert_eq!(snapshot.as_ref().consumed_epoch, None);
+    assert_eq!(
+        snapshot.as_ref().sync.expect("linked observation").accepted,
+        None
+    );
+    assert!(!matches!(
+        snapshot.sync,
+        SyncStatus::On | SyncStatus::Correcting { .. }
+    ));
     assert_eq!(snapshot.as_ref().position, cue);
     assert_eq!(
         snapshot.as_ref().mark.expect("current mark").lane.segment,

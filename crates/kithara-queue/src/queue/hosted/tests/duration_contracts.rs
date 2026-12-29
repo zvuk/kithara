@@ -103,6 +103,7 @@ impl DurationRig {
             deck_delivery: FrameCount::new(BLOCK_FRAMES),
             output: &output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = self

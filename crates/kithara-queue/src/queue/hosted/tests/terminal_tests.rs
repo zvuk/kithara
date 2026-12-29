@@ -7,11 +7,12 @@ use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
     Bound, DeckEvent, DeckPart, Outbox, PlayError, PlaybackFault, Player, PlayerConfig, SeekBatch,
-    Settled, Slot, SourceFailure, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
-    TrackSettingsChange, TrackSnapshot, TrackStatus as PlayerTrackStatus, WarpControls,
+    Settled, Slot, SourceFailure, SyncObservation, SyncStatus, Track, TrackCommand, TrackFactory,
+    TrackReceipt, TrackSettings, TrackSettingsChange, TrackSnapshot,
+    TrackStatus as PlayerTrackStatus, WarpControls,
 };
 use kithara_render::{LaneFrame, bridge::SlotMark};
-use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionFrame};
+use kithara_signal::{AudioSpec, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
 use super::*;
@@ -47,6 +48,9 @@ impl TrackFactory for SnapshotFactory {
     fn track(&self, config: PlayerConfig) -> Result<Self::Track, PlayError> {
         Ok(SnapshotTrack(
             TrackSnapshot {
+                sync: None,
+                consumed_epoch: None,
+                segment: SegmentId::FIRST,
                 controls: WarpControls::default(),
                 output: kithara_play::SlotOutputSnapshot::default(),
                 item: config.item,
@@ -668,6 +672,15 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     let index = queue.active_current_index().expect("current track");
     let track = &mut queue.active.get_mut(index).expect("current slot").track.0;
     track.position = Duration::from_millis(2_250);
+    track.segment = observed;
+    let epoch = SessionEpoch::new(1);
+    let sync = SyncObservation {
+        requested: true,
+        status: SyncStatus::On,
+        accepted: Some((epoch, fixture_seq())),
+    };
+    track.sync = Some(sync);
+    track.consumed_epoch = Some(epoch);
     track.mark = Some(SlotMark {
         session: SessionFrame::new(0),
         lane: LaneFrame {
@@ -680,6 +693,71 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     let expected = Some(if released { 2.25 } else { 2.0 });
     assert_eq!(queue.control().position_seconds(), expected);
     assert_eq!(queue.control().playback_view().position, expected);
+    let snapshot = queue.control().snapshot();
+    assert_eq!(
+        snapshot.requested_position,
+        (!released).then_some(Duration::from_secs(2))
+    );
+    let shown = snapshot.track.as_ref().expect("shown track");
+    assert_eq!(shown.item, current);
+    assert_eq!(shown.sync, Some(sync));
+    assert_eq!(shown.position, Duration::from_millis(2_250));
+    assert_eq!(shown.position, shown.mark.expect("consumed mark").position);
+    assert_eq!(shown.consumed_epoch, Some(epoch));
+}
+
+#[kithara::test]
+#[case::handover(true)]
+#[case::new_segment(false)]
+fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool) {
+    let (mut queue, other, current) = selected_second();
+    let control = queue.control();
+    let index = queue.active_current_index().expect("initial track");
+    let selected = queue.active.get_mut(index).expect("current");
+    selected.track.0.sync = Some(SyncObservation {
+        requested: true,
+        status: SyncStatus::Scheduled {
+            at: SessionFrame::new(128),
+        },
+        accepted: None,
+    });
+    queue.publish();
+    let before = control.snapshot();
+    let seek = before.seek_command(1.0).expect("seek");
+    if handover {
+        for active in queue.active.iter_mut() {
+            active.role = if active.item == other {
+                Role::Current
+            } else {
+                Role::Outgoing
+            };
+        }
+        queue.current = Some(other);
+    } else {
+        let track = &mut queue.active.get_mut(index).expect("current").track.0;
+        track.segment = track.segment.next();
+        track.sync = None;
+    }
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let mut out = Outbox::new(&mut deck, &mut dispatcher);
+    assert!(matches!(
+        queue.apply(seek, &mut out),
+        Err(PlayError::NotReady)
+    ));
+    let after = control.snapshot();
+    let shown = after.track.as_ref().expect("replacement");
+    assert_eq!(shown.item, if handover { other } else { current });
+    assert_eq!(shown.sync, None);
+    assert_eq!(after.requested_position, None);
+    assert!(matches!(
+        before
+            .track
+            .as_ref()
+            .and_then(|track| track.sync)
+            .map(|sync| sync.status),
+        Some(SyncStatus::Scheduled { .. })
+    ));
 }
 
 fn report(queue: &mut TestQueue, event: DeckEvent) {

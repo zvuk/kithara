@@ -201,6 +201,11 @@ pub trait Track:
 pub trait TrackFactory {
     type Track: Track;
 
+    /// SYNC intent for the next track. Ordinary tracks have no SYNC mode.
+    fn sync_default(&self) -> Option<bool> {
+        None
+    }
+
     /// Observes only the Host's accepted trajectory for subsequently built tracks.
     fn observe_tempo(&mut self, _trajectory: &kithara_sync::TempoTrajectory) {}
 

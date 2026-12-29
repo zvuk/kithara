@@ -103,15 +103,7 @@ where
         navigation.set_playback_order(config.playback_order, &[], None);
         let tracks = Tracks::default();
         let deck = DeckObservation::new(config.mixer);
-        let view = QueueView::new(
-            &tracks,
-            &navigation,
-            config.settings,
-            config.track,
-            config.warp_controls(),
-            config.action_at_item_end,
-            deck.clone(),
-        );
+        let view = QueueView::new(&tracks, &navigation, &config, deck.clone());
         Self {
             active: Slots::new(config.mixer.slots().get()),
             config,
@@ -485,6 +477,7 @@ pub(crate) mod tests {
             output: &output,
             deck: &deck,
             planned_tempo: &mock::planned_tempo(),
+            tempo_revision: None,
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
         let mut out = Outbox::new(&mut scope, &mut rig.dispatcher).in_pass(pass);

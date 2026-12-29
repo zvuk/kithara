@@ -48,6 +48,7 @@ fn apply_mix(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1247,6 +1248,7 @@ async fn suspended_output_keeps_the_last_measured_rate(#[by_ref] worker_owner: &
             deck_delivery: FrameCount::new(128),
             output: &output,
             deck: &queue.deck.mixer.clone(),
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1297,6 +1299,7 @@ async fn suspended_output_prepares_new_loads_at_the_last_measured_rate(
             deck_delivery: FrameCount::new(128),
             output: &suspended_output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1337,6 +1340,7 @@ fn drain_live_output(
         deck_delivery: FrameCount::new(128),
         output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1358,6 +1362,7 @@ fn tick_live_output(
         deck_delivery: FrameCount::new(128),
         output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1926,6 +1931,7 @@ async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track
             deck_delivery: FrameCount::new(128),
             output: &output_48,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");

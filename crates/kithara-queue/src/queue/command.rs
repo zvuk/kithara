@@ -8,7 +8,7 @@ use kithara_play::{
     SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
     TrackStatus as PlayingStatus, WarpControlsChange,
 };
-use kithara_signal::SessionFrame;
+use kithara_signal::{SegmentId, SessionFrame};
 
 use super::{
     Queue, Transition,
@@ -67,6 +67,12 @@ where
         at: When<SessionFrame>,
     },
     Seek {
+        to: Position,
+    },
+    /// Rejects the seek if the shown track or its source segment has changed.
+    SeekTrack {
+        item: TrackId,
+        segment: SegmentId,
         to: Position,
     },
     ConfigureTrack(TrackSettingsChange, When<SessionFrame>),
@@ -176,6 +182,15 @@ where
             QueueCommand::Play { at } => self.play_at(at, output, out),
             QueueCommand::Pause { at } => self.pause_at(at, out),
             QueueCommand::Seek { to } => self.seek_to(to, out),
+            QueueCommand::SeekTrack { item, segment, to } => {
+                let shown = self.shown_index().and_then(|index| self.active.get(index));
+                if !shown.is_some_and(|active| {
+                    active.item == item && active.track.snapshot().as_ref().segment == segment
+                }) {
+                    return Err(QueueError::NotReady(item));
+                }
+                self.seek_to(to, out)
+            }
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
             QueueCommand::Fx { at, changes } => out.fx(at, changes).map_err(Into::into),
@@ -761,11 +776,7 @@ where
                 return Err(QueueError::NotReady(id));
             }
         }
-        let index = self.active_current_index().or_else(|| {
-            self.target
-                .and_then(|target| self.incoming_index(target.to))
-        });
-        let Some(index) = index else {
+        let Some(index) = self.shown_index() else {
             self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);

@@ -95,6 +95,7 @@ fn mix_command(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -221,6 +222,7 @@ fn rejected_slot_volume_leaves_live_values_unchanged(#[by_ref] worker_owner: &Wo
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = idle.ring.scope(idle.scope).expect("idle scope");
@@ -815,6 +817,7 @@ fn a_host_pass_publishes_the_deck_mixer_counters(#[by_ref] worker_owner: &Worker
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut rig = mock::DeckRig::<TestPools>::new(DeckMixerConfig::default()).expect("deck rig");

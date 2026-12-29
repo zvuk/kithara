@@ -7,8 +7,8 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::fixtures::{
-    Command, Rig, answer, assert_scheduled, deck, grid, horizon, load, position, sound, source_grid,
-    trajectory,
+    Command, Rig, answer, assert_scheduled, deck, grid, horizon, load, position, sound,
+    source_grid, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 

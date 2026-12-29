@@ -228,11 +228,16 @@ impl PlayerImpl {
                     return;
                 }
                 self.output = slot.output;
-                if slot.source.is_some_and(|source| source.segment == self.segment.id) {
+                if slot
+                    .source
+                    .is_some_and(|source| source.segment == self.segment.id)
+                {
                     self.mark_epoch = Some(binding.epoch());
                 }
             }
-            self.mark = slot.mark.filter(|mark| mark.lane.segment == self.segment.id);
+            self.mark = slot
+                .mark
+                .filter(|mark| mark.lane.segment == self.segment.id);
             if let Some(source) = slot.source.filter(|info| info.segment == self.segment.id)
                 && !matches!(self.status, TrackStatus::Released)
             {

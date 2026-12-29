@@ -7,8 +7,8 @@ use kithara_sync::{Slew, SlewCause, slew};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, answer, assert_scheduled, grid, horizon, load, loaded, position, sounding, source_grid,
-    trajectory,
+    Command, answer, assert_scheduled, grid, horizon, load, loaded, position, sounding,
+    source_grid, trajectory,
 };
 use crate::{GridAnswer, LinkedPlayer, SyncStatus};
 
@@ -255,7 +255,10 @@ fn a_reload_takes_the_item_grid_again() {
     answer(&mut deck, &mut rig, grid(30_000, 0, None, 480_000));
     assert_eq!(control.commands().len(), 2);
     assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
-    assert_eq!(deck.snapshot().as_ref().sync.expect("linked").accepted, None);
+    assert_eq!(
+        deck.snapshot().as_ref().sync.expect("linked").accepted,
+        None
+    );
 }
 
 #[kithara::test]

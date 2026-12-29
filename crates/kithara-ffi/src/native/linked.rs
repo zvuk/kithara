@@ -104,6 +104,8 @@ impl PreparedQueue {
                     SyncStatus::Off => FfiSyncStatus::Off,
                     SyncStatus::On => FfiSyncStatus::On,
                     SyncStatus::WaitingForGrid { .. } => FfiSyncStatus::WaitingForGrid,
+                    SyncStatus::Preparing => FfiSyncStatus::Preparing,
+                    SyncStatus::Scheduled { .. } => FfiSyncStatus::Scheduled,
                     SyncStatus::Unsyncable => FfiSyncStatus::Unsyncable,
                     SyncStatus::Correcting { .. } => FfiSyncStatus::Correcting,
                 };

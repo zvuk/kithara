@@ -86,6 +86,8 @@ str_enum!(FfiStretchBackendKind, decode decode_stretch_backend_kind, encode stre
 str_enum!(FfiSyncStatus, decode decode_sync_status, encode sync_status_str, fallback Off => "Off", {
     "On" => On,
     "WaitingForGrid" => WaitingForGrid,
+    "Preparing" => Preparing,
+    "Scheduled" => Scheduled,
     "Unsyncable" => Unsyncable,
     "Correcting" => Correcting,
 });

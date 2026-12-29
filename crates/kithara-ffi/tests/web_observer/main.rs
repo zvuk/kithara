@@ -643,11 +643,23 @@ fn stretch_backend_event_preserves_kind_and_backend() {
     let sync_state = FfiSyncSnapshot {
         requested: true,
         key_lock: Some(true),
-        tracks: vec![FfiTrackSync {
-            item: TrackId(MAX_SAFE_INTEGER),
-            status: FfiSyncStatus::WaitingForGrid,
-            reason: Some("loading".to_owned()),
-        }],
+        tracks: vec![
+            FfiTrackSync {
+                item: TrackId(MAX_SAFE_INTEGER),
+                status: FfiSyncStatus::WaitingForGrid,
+                reason: Some("loading".to_owned()),
+            },
+            FfiTrackSync {
+                item: TrackId(2),
+                status: FfiSyncStatus::Preparing,
+                reason: None,
+            },
+            FfiTrackSync {
+                item: TrackId(3),
+                status: FfiSyncStatus::Scheduled,
+                reason: None,
+            },
+        ],
     };
     let encoded_sync = encode::encode(&FfiPlayerEvent::SynchronizationChanged {
         state: sync_state.clone(),

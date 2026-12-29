@@ -57,20 +57,26 @@ impl<P: Track> Linked<P> {
     }
 
     fn supersede_start(&mut self, segment: SegmentId) {
-        if !matches!(
+        if matches!(
             self.inner.snapshot().as_ref().status,
             TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
         ) {
-            for entry in self.entries.iter_mut().rev() {
-                if entry.segment == segment
-                    && let (EntryAdmission::Play(seq, _)
-                    | EntryAdmission::Sent(seq, _)
-                    | EntryAdmission::Chain(seq)) = entry.admission
-                {
-                    entry.admission = EntryAdmission::Replaced(seq);
-                    break;
-                }
-            }
+            return;
+        }
+        let current = self
+            .entries
+            .iter_mut()
+            .rev()
+            .filter(|entry| entry.segment == segment);
+        for entry in current {
+            let seq = match entry.admission {
+                EntryAdmission::Play(seq, _)
+                | EntryAdmission::Sent(seq, _)
+                | EntryAdmission::Chain(seq) => seq,
+                _ => continue,
+            };
+            entry.admission = EntryAdmission::Replaced(seq);
+            break;
         }
     }
 
@@ -121,9 +127,9 @@ impl<P: Track> Linked<P> {
         if at != since && !matches!(entry.admission, EntryAdmission::Chain(_)) {
             return;
         }
-        self.entries.retain(|prior| {
-            !matches!(prior.admission, EntryAdmission::Applied(frame) if frame == at)
-        });
+        self.entries.retain(
+            |prior| !matches!(prior.admission, EntryAdmission::Applied(frame) if frame == at),
+        );
         entry.admission = EntryAdmission::Applied(at);
         self.entries.push(entry);
     }
@@ -132,12 +138,10 @@ impl<P: Track> Linked<P> {
         let snapshot = self.inner.snapshot();
         let track = snapshot.as_ref();
         let epoch = out.pass().and_then(|pass| pass.deck.epoch);
-        let current = |op: RunningCorrection| {
-            op.segment == track.segment && op.program.epoch == epoch
-        };
-        self.entries.retain(|entry| {
-            entry.segment == track.segment && entry.program.epoch == epoch
-        });
+        let current =
+            |op: RunningCorrection| op.segment == track.segment && op.program.epoch == epoch;
+        self.entries
+            .retain(|entry| entry.segment == track.segment && entry.program.epoch == epoch);
         self.correction = self.correction.filter(|(_, op)| current(*op));
         self.speeds
             .retain(|(_, speed)| current(speed.state().operation()));
@@ -149,24 +153,22 @@ impl<P: Track> Linked<P> {
         if let TrackStatus::Playing { since } = track.status
             && mark.session >= since
         {
-            self.entries.retain(|entry| {
-                !matches!(entry.admission, EntryAdmission::Applied(at) if at < since)
-            });
+            self.entries.retain(
+                |entry| !matches!(entry.admission, EntryAdmission::Applied(at) if at < since),
+            );
         }
-        let mut active = self.correction;
-        for (seq, speed) in &self.speeds {
-            if let CorrectionState::Applied(op) = speed.state()
-                && mark.session >= op.at
-                && active.is_none_or(|(id, prior)| (op.at, *seq) > (prior.at, id))
-            {
-                active = Some((*seq, *op));
-            }
-        }
-        self.correction = active;
-        if let Some((id, prior)) = active {
-            self.speeds.retain(|(seq, speed)| {
-                (speed.state().operation().at, *seq) > (prior.at, id)
-            });
+        let reached = self.speeds.iter().filter_map(|(seq, speed)| {
+            let CorrectionState::Applied(op) = speed.state() else {
+                return None;
+            };
+            (mark.session >= op.at).then_some((*seq, *op))
+        });
+        self.correction = reached
+            .chain(self.correction)
+            .max_by_key(|(seq, op)| (op.at, *seq));
+        if let Some((id, prior)) = self.correction {
+            self.speeds
+                .retain(|(seq, speed)| (speed.state().operation().at, *seq) > (prior.at, id));
         }
     }
 
@@ -215,7 +217,9 @@ impl<P: Track> Linked<P> {
             return None;
         };
         let epoch = track.consumed_epoch?;
-        let mark = track.mark.filter(|mark| mark.lane.segment == track.segment)?;
+        let mark = track
+            .mark
+            .filter(|mark| mark.lane.segment == track.segment)?;
         let entries = self.entries.iter().filter_map(|entry| {
             let EntryAdmission::Applied(at) = entry.admission else {
                 return None;

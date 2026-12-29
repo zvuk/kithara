@@ -765,7 +765,10 @@ fn retime_reports_the_withdrawn_start_and_owns_the_replacement_start() {
     );
     assert_eq!(commands[1].1, Command::Seek(position(0)));
     assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
-    assert_eq!(deck.snapshot().as_ref().sync.expect("linked").accepted, None);
+    assert_eq!(
+        deck.snapshot().as_ref().sync.expect("linked").accepted,
+        None
+    );
     assert!(matches!(
         rig.apply(&mut deck, old_start, 96_000),
         Settled::Rejected {
