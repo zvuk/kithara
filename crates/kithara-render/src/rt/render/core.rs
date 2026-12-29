@@ -232,7 +232,6 @@ impl RenderPass {
                 .process(planes, 0..frames)
                 .expect("stereo planes");
         }
-        self.advance_combined(frames);
         let separate = self.output_factors.iter().any(OutputFactor::separate);
         let manual = separate && self.output_factors.iter().any(OutputFactor::manual_factor);
         if separate {
@@ -268,6 +267,7 @@ impl RenderPass {
             }
         }
         apply_gain(state, left, right, output);
+        self.advance_combined(frames);
         if manual {
             self.finish_takeovers();
         }

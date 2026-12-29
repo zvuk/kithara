@@ -1,7 +1,7 @@
 use super::{
-    A, BLOCK, DeckMixerConfig, GainDb, Outcome, Rejection, SmootherConfig, TestEnds, ToPrimitive,
-    assert_applied_at, at, eq_layout, frame_at, kithara, mixer_with_config, outcome_of, receipts,
-    render_frames, send, shape, start_dc,
+    A, BLOCK, DeckMixerConfig, GainDb, Outcome, Rejection, Seq, SmootherConfig, TestEnds,
+    TestMixer, ToPrimitive, assert_applied_at, at, eq_layout, frame_at, kithara, mixer_with_config,
+    outcome_of, receipts, render_frames, send, shape, start_dc,
 };
 use crate::bridge::{
     CurveShape, DeckEqChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
@@ -542,20 +542,21 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
     }
 }
 
-#[kithara::test]
-#[case::mute(true)]
-#[case::unmute(false)]
-fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted: bool) {
+fn mute_with_held_volume(
+    muted: bool,
+    level: f64,
+    crossfader: f32,
+) -> (TestMixer, TestEnds, Seq, usize) {
     let mix = crate::bridge::DeckMixSettings::builder()
         .muted(!muted)
-        .crossfader(crate::bridge::CrossfaderGain::checked(0.5).expect("crossfader"))
+        .crossfader(crate::bridge::CrossfaderGain::checked(crossfader).expect("crossfader"))
         .build();
     let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
     let (mut mixer, mut ends) = mixer_with_config(config, 64);
     start_dc(&mut mixer, &mut ends, &[A]);
     let volume = part(
         &mut ends,
-        program(DeckParameter::Volume, BLOCK, BLOCK + 2, 0.5, 0.5),
+        program(DeckParameter::Volume, BLOCK, BLOCK + 2, level, level),
     );
     let held = send(&mut ends, at(BLOCK), vec![volume]);
     render_frames(&mut mixer, BLOCK, 4);
@@ -565,6 +566,14 @@ fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted:
         at(start),
         vec![DeckPart::Mix(DeckMixSettingsChange::Muted(muted))],
     );
+    (mixer, ends, held, start)
+}
+
+#[kithara::test]
+#[case::mute(true)]
+#[case::unmute(false)]
+fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted: bool) {
+    let (mut mixer, mut ends, held, start) = mute_with_held_volume(muted, 0.5, 0.5);
     let smoother = |value| {
         kithara_dsp::param::SmoothedParam::new(
             value,
@@ -590,6 +599,42 @@ fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted:
     manual.set_value(1.0);
     for sample in render_frames(&mut mixer, at_write, 8) {
         let expected = mute.next_smoothed() * 0.25 * manual.next_smoothed();
+        assert_eq!(sample.to_bits(), expected.to_bits());
+    }
+    let snapshot = ends.deck.snapshot.read();
+    let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
+    let cross = snapshot.parameter(parameter).expect("crossfader");
+    assert_eq!(volume.program(), Some(held));
+    assert_eq!((cross.program(), cross.authority()), (None, Some(owner)));
+}
+
+#[kithara::test]
+#[case::mute(true)]
+#[case::unmute(false)]
+fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {
+    let low = 1.0_f32 / 128.0;
+    let (mut mixer, mut ends, held, start) = mute_with_held_volume(muted, 1.0, low);
+    let first = render_frames(&mut mixer, start, 1)[0];
+    assert!(first > 0.0 && first < low);
+    let settled = if muted { 0.0 } else { low };
+    assert_eq!(render_frames(&mut mixer, start + 1, 1), [settled]);
+    let takeover = start + 2;
+    let parameter = DeckParameter::Crossfader;
+    let cross = part(
+        &mut ends,
+        program(parameter, takeover, takeover + 32, f64::from(low), 0.0),
+    );
+    send(&mut ends, at(takeover), vec![cross]);
+    let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, 1.0)]);
+    let mut manual = kithara_dsp::param::SmoothedParam::new(
+        low,
+        crate::consts::GAIN_SPAN,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    manual.set_value(1.0);
+    for sample in render_frames(&mut mixer, takeover, BLOCK) {
+        let expected = if muted { 0.0 } else { manual.next_smoothed() };
         assert_eq!(sample.to_bits(), expected.to_bits());
     }
     let snapshot = ends.deck.snapshot.read();
