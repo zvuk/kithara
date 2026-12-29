@@ -22,6 +22,7 @@ mod percussion;
 mod probe;
 mod schedule;
 mod steady_lattice;
+mod steady_lattice_jitter;
 #[cfg(any(
     all(feature = "analysis-beat", feature = "analysis-waveform"),
     feature = "beat-backend"
