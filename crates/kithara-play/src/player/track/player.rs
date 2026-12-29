@@ -9,10 +9,12 @@ use kithara_sync::SpeedCurve;
 use tracing::warn;
 
 use super::{
-    super::outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    super::{
+        TrackSnapshot,
+        outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    },
     core::PlayerImpl,
     segment::{Adoption, Segment},
-    snapshot::TrackSnapshot,
     state::{
         PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackStatus,
     },

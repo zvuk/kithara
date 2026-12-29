@@ -6,7 +6,7 @@ use kithara_platform::time::Duration;
 use kithara_render::bridge::{Slot, SlotMark};
 use kithara_signal::{FrameCount, SegmentId, SessionEpoch, SessionFrame};
 
-use super::state::{Position, TrackStatus};
+use super::{Position, TrackStatus};
 
 /// Settled track state and the latest mixer observation.
 ///

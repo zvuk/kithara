@@ -752,7 +752,7 @@ async fn handover_uses_buffered_eof_when_duration_is_overestimated(
     assert_eq!(rig.ends, 0, "first full block must not emit EOF");
 }
 
-fn real_outbox<Value>(
+pub(super) fn real_outbox<Value>(
     queue: &mut Queue<TestPools>,
     mixer: &mut mock::MixerRig,
     loads: &mut mock::DeckRig<TestPools>,
@@ -785,7 +785,7 @@ fn real_outbox<Value>(
 }
 
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-fn real_block(
+pub(super) fn real_block(
     queue: &mut Queue<TestPools>,
     mixer: &mut mock::MixerRig,
     loads: &mut mock::DeckRig<TestPools>,
