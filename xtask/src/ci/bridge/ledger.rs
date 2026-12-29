@@ -426,7 +426,28 @@ impl Ledger {
         self.with_locked_data(|data| Ok(data.placement_for_ref(reference)?.clone()))
     }
 
-    pub(super) fn bind_cancellation_parent(&self, reference: &str, id: u64) -> Result<()> {
+    pub(super) fn request_cancellation(&self, reference: &str) -> Result<LedgerEntry> {
+        self.with_locked_data(|data| {
+            let entry = data.placement_for_ref(reference)?;
+            let run = entry.execution.as_mut().context("missing execution")?;
+            let changed = run.cancellation.is_none();
+            if changed {
+                run.cancellation = Some(Cancellation::Requested);
+            }
+            let current = entry.clone();
+            if changed {
+                self.write(data)?;
+            }
+            Ok(current)
+        })
+    }
+
+    pub(super) fn bind_cancellation_parent(
+        &self,
+        reference: &str,
+        id: u64,
+        child: Option<u64>,
+    ) -> Result<()> {
         self.with_locked_data(|data| {
             let entry = data.placement_for_ref(reference)?;
             ensure!(
@@ -438,8 +459,20 @@ impl Ledger {
                         .is_some_and(|run| run.gitlab_requested),
                 "wrong bound parent"
             );
-            if entry.pipeline_id.is_none() {
-                entry.pipeline_id = Some(id);
+            let run = entry.execution.as_mut().context("missing execution")?;
+            ensure!(
+                run.gitlab_child.is_none_or(|bound| Some(bound) == child),
+                "wrong bound child"
+            );
+            let changed = entry.pipeline_id.is_none()
+                || run.gitlab_child != child
+                || run.cancellation.is_none();
+            entry.pipeline_id = Some(id);
+            run.gitlab_child = child;
+            if run.cancellation.is_none() {
+                run.cancellation = Some(Cancellation::Requested);
+            }
+            if changed {
                 self.write(data)?;
             }
             Ok(())
@@ -458,11 +491,9 @@ impl Ledger {
             let state = match report {
                 StopReport::Requested => Cancellation::Requested,
                 StopReport::Terminal(ids) => {
-                    if !run.gitlab_requested {
-                        return Ok(true);
-                    }
                     ensure!(
-                        entry.pipeline_id.is_some_and(|id| ids.contains(&id)),
+                        !run.gitlab_requested
+                            || entry.pipeline_id.is_some_and(|id| ids.contains(&id)),
                         "missing parent termination evidence"
                     );
                     Cancellation::Observed
@@ -484,6 +515,25 @@ impl Ledger {
                 self.write(data)?;
             }
             Ok(stopped)
+        })
+    }
+
+    pub(super) fn record_hosted_stop(
+        &self,
+        reference: &str,
+        state: Option<Cancellation>,
+    ) -> Result<()> {
+        self.with_locked_data(|data| {
+            let run = data
+                .placement_for_ref(reference)?
+                .execution
+                .as_mut()
+                .context("missing execution")?;
+            if run.github_cancellation != state {
+                run.github_cancellation = state;
+                self.write(data)?;
+            }
+            Ok(())
         })
     }
 

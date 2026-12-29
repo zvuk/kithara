@@ -442,7 +442,7 @@ impl Gitlab {
         bind: F,
     ) -> Result<StopReport>
     where
-        F: FnOnce(u64) -> Result<()>,
+        F: FnOnce(u64, Option<u64>) -> Result<()>,
     {
         let run = entry.execution.as_ref().context("missing execution")?;
         if !run.gitlab_requested {
@@ -475,17 +475,29 @@ impl Gitlab {
                 "wrong placement dispatcher"
             );
             if !bridge["downstream_pipeline"].is_null() {
-                let child = self.pipeline_child(&bridge["downstream_pipeline"])?;
                 ensure!(
-                    child["ref"] == reference
-                        && child["sha"] == placement.merge_commit
-                        && child["source"] == "parent_pipeline",
-                    "unowned placement child"
+                    bridge["downstream_pipeline"]["project_id"] == self.config.gitlab_project_id,
+                    "wrong child project"
                 );
-                pipelines.push(child);
             }
         }
-        bind(parent)?;
+        let observed = bridges
+            .first()
+            .and_then(|bridge| bridge["downstream_pipeline"]["id"].as_u64());
+        let child = placement_child(run.gitlab_child, observed)?;
+        if let Some(id) = child {
+            let receipt = self.pipeline(id)?;
+            ensure!(
+                receipt["id"] == id
+                    && receipt["project_id"] == self.config.gitlab_project_id
+                    && receipt["ref"] == reference
+                    && receipt["sha"] == placement.merge_commit
+                    && receipt["source"] == "parent_pipeline",
+                "unowned placement child"
+            );
+            pipelines.push(receipt);
+        }
+        bind(parent, child)?;
         let mut requested = false;
         for pipeline in &pipelines {
             let state = pipeline["status"]
@@ -1259,6 +1271,18 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
+fn placement_child(recorded: Option<u64>, observed: Option<u64>) -> Result<Option<u64>> {
+    ensure!(
+        recorded
+            .zip(observed)
+            .is_none_or(|(bound, current)| bound == current),
+        "placement child changed"
+    );
+    let child = recorded.or(observed);
+    ensure!(child.is_none_or(|id| id > 0), "invalid placement child");
+    Ok(child)
+}
+
 fn termination_graph(parent: &Value, bridges: &[Value]) -> bool {
     let status = parent["status"].as_str().unwrap_or_default();
     pipeline_finished(status)
@@ -1407,6 +1431,14 @@ mod tests {
         assert!(placement_parent(None, &[]).is_err());
         assert!(placement_parent(None, &[11, 99]).is_err());
         assert!(placement_parent(Some(0), &[11]).is_err());
+    }
+
+    #[test]
+    fn cancellation_keeps_the_bound_child_when_discovery_disappears() {
+        assert_eq!(placement_child(Some(12), None).unwrap(), Some(12));
+        assert_eq!(placement_child(None, Some(12)).unwrap(), Some(12));
+        assert!(placement_child(Some(12), Some(13)).is_err());
+        assert!(placement_child(None, Some(0)).is_err());
     }
 
     #[test]

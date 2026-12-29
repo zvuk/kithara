@@ -77,44 +77,6 @@ fn execution() -> Execution {
     run
 }
 
-#[test]
-fn unknown_parent_requires_bound_termination_evidence() {
-    let directory = tempfile::tempdir().unwrap();
-    let ledger = Ledger::new(directory.path()).unwrap();
-    let placement = placement();
-    let identity = &placement.plan.request.identity;
-    let entry = ledger.place(placement.clone()).unwrap();
-    let reference = placement.reference(entry.attempt);
-    ledger
-        .update_execution(&identity.head, &identity.base, entry.attempt, |run| {
-            run.gitlab_requested = true
-        })
-        .unwrap();
-    assert!(ledger.entry_for_ref("quarantine/gh/plan-unknown").is_err());
-    assert!(
-        ledger
-            .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
-            .is_err()
-    );
-    assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
-    ledger.bind_cancellation_parent(&reference, 99).unwrap();
-    let reopened = Ledger::new(directory.path()).unwrap();
-    assert_eq!(
-        reopened.entry_for_ref(&reference).unwrap().pipeline_id,
-        Some(99)
-    );
-    assert!(reopened.bind_cancellation_parent(&reference, 100).is_err());
-    assert!(
-        ledger
-            .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
-            .unwrap()
-    );
-    assert_eq!(
-        ledger.entry_for_ref(&reference).unwrap().pipeline_id,
-        Some(99)
-    );
-}
-
 fn attempt(run: &Execution) -> Attempt<'_> {
     let state = VerificationState::Testing;
     Attempt {
@@ -682,25 +644,17 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
     let mut placement = placement();
     let head = &"a".repeat(40);
     let base = &"b".repeat(40);
+    let accepted = VerificationState::Verified;
     let native = ledger.reserve(head, base, Scope::Full).unwrap();
     ledger.attach(head, base, native.attempt, 7).unwrap();
     let active = ledger.place(placement.clone()).unwrap();
     assert_eq!(active.attempt, 2);
-    assert!(
-        ledger
-            .finish(head, base, 1, 7, VerificationState::Verified, None)
-            .is_err()
-    );
+    assert!(ledger.finish(head, base, 1, 7, accepted, None).is_err());
     ledger.attach(head, base, 2, 11).unwrap();
     ledger.retire_orphans(&[]).unwrap();
     let current = ledger.get(head, base).unwrap().unwrap();
     ledger
-        .finish_placement(
-            &current,
-            VerificationState::Verified,
-            false,
-            "accepted".into(),
-        )
+        .finish_placement(&current, accepted, false, "accepted".into())
         .unwrap();
     let replay = ledger.place(placement.clone()).unwrap();
     assert_eq!(replay.state, VerificationState::Verified);
@@ -731,22 +685,11 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
                 .is_err()
         );
     }
-    assert_eq!(
-        ledger
-            .get(head, base)
-            .unwrap()
-            .unwrap()
-            .execution
-            .unwrap()
-            .cancellation,
-        Some(Cancellation::Requested)
-    );
+    let stopping = ledger.entry_for_ref(&reference).unwrap().execution.unwrap();
+    assert_eq!(stopping.cancellation, Some(Cancellation::Requested));
     ledger.restore_native(head, base, 3).unwrap();
-    let restored = Ledger::new(directory.path())
-        .unwrap()
-        .get(head, base)
-        .unwrap()
-        .unwrap();
+    let reopened = Ledger::new(directory.path()).unwrap();
+    let restored = reopened.get(head, base).unwrap().unwrap();
     assert_eq!(restored.attempt, 4);
     assert!(restored.execution.is_none());
     let bytes = fs::read(directory.path().join("verification-ledger.json")).unwrap();

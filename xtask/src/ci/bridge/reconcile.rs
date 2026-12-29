@@ -24,7 +24,7 @@ use super::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
         direction_for, simple_repository, validate_sha,
     },
-    placement::Placement,
+    placement::{Cancellation, Placement, StopReport},
 };
 use crate::ci::{log_rotation, run::PipelineKind};
 
@@ -238,18 +238,13 @@ impl PullBridge for Bridge {
     fn cancel_pipelines(&self, reference: &str) -> Result<()> {
         if reference.starts_with("quarantine/gh/plan-") {
             let ledger = Ledger::new(&self.config.state_dir)?;
-            let entry = ledger.entry_for_ref(reference)?;
+            let entry = ledger.request_cancellation(reference)?;
             let run = entry.execution.as_ref().context("missing execution")?;
-            let report = self
-                .gitlab
-                .cancel_placement(&entry, |id| ledger.bind_cancellation_parent(reference, id))?;
+            let report = self.gitlab.cancel_placement(&entry, |id, child| {
+                ledger.bind_cancellation_parent(reference, id, child)
+            });
             let hosted = self.github.stop_placement(run);
-            let observed = hosted.as_ref().copied().unwrap_or(run.github_cancellation);
-            let stopped = ledger.record_cancellation(reference, &report, observed)?;
-            hosted?;
-            if !stopped {
-                bail!("waiting for termination of {reference}");
-            }
+            record_provider_stops(&ledger, reference, report, hosted, run.github_cancellation)?;
         } else {
             self.gitlab.cancel_pipelines(reference)?;
         }
@@ -321,6 +316,23 @@ impl PullBridge for Bridge {
     fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
         self.repo.delete_gitlab(&self.gitlab, refs)
     }
+}
+
+fn record_provider_stops(
+    ledger: &Ledger,
+    reference: &str,
+    report: Result<StopReport>,
+    hosted: Result<Option<Cancellation>>,
+    prior: Option<Cancellation>,
+) -> Result<()> {
+    let observed = hosted.as_ref().copied().unwrap_or(prior);
+    ledger.record_hosted_stop(reference, observed)?;
+    let stopped = ledger.record_cancellation(reference, &report?, observed)?;
+    hosted?;
+    if !stopped {
+        bail!("waiting for termination of {reference}");
+    }
+    Ok(())
 }
 
 struct ReconcileLock {
@@ -2210,6 +2222,80 @@ mod tests {
             author: "fork".into(),
             tests: Ok(None),
         }
+    }
+
+    fn placement_for(pull: &PullRequest) -> Placement {
+        Placement {
+            plan: crate::ci::lane::plan::tests::ready_placement(),
+            pull_number: pull.number,
+            branch: pull.head_branch.clone(),
+            source_tree: "d".repeat(40),
+            merge_commit: "e".repeat(40),
+            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+        }
+    }
+
+    #[test]
+    fn cancellation_intent_and_provider_progress_survive_lost_responses() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = placement_for(&ready_pull());
+        let identity = placement.plan.request.identity.clone();
+        let entry = ledger.place(placement.clone()).unwrap();
+        let reference = placement.reference(entry.attempt);
+        ledger
+            .update_execution(&identity.head, &identity.base, entry.attempt, |run| {
+                run.gitlab_requested = true;
+                run.github_requested = true;
+                run.github_run = Some(5);
+            })
+            .unwrap();
+        assert!(
+            ledger
+                .request_cancellation("quarantine/gh/plan-unknown")
+                .is_err()
+        );
+        assert!(
+            ledger
+                .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
+                .is_err()
+        );
+        assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
+        ledger.request_cancellation(&reference).unwrap();
+        ledger
+            .bind_cancellation_parent(&reference, 99, Some(12))
+            .unwrap();
+        let reopened = Ledger::new(directory.path()).unwrap();
+        assert_eq!(
+            reopened.entry_for_ref(&reference).unwrap().pipeline_id,
+            Some(99)
+        );
+        assert!(
+            reopened
+                .bind_cancellation_parent(&reference, 100, Some(12))
+                .is_err()
+        );
+        assert!(
+            reopened
+                .bind_cancellation_parent(&reference, 99, Some(13))
+                .is_err()
+        );
+        let observed = Some(Cancellation::Observed);
+        let failure = Err(anyhow::anyhow!("GitLab response lost"));
+        assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed), None).is_err());
+        let progress = reopened
+            .entry_for_ref(&reference)
+            .unwrap()
+            .execution
+            .unwrap();
+        assert_eq!(progress.cancellation, Some(Cancellation::Requested));
+        assert_eq!(progress.github_cancellation, observed);
+        assert_eq!(progress.gitlab_child, Some(12));
+        let stopped = Ok(StopReport::Terminal(vec![99]));
+        record_provider_stops(&reopened, &reference, stopped, Ok(observed), observed).unwrap();
+        let terminal = reopened.entry_for_ref(&reference).unwrap();
+        assert_eq!(terminal.state, VerificationState::Cancelled);
+        assert_eq!(terminal.pipeline_id, Some(99));
     }
 
     #[test]
@@ -4540,14 +4626,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let ledger = Ledger::new(directory.path()).unwrap();
             let pull = ready_pull();
-            let placement = crate::ci::bridge::placement::Placement {
-                plan: crate::ci::lane::plan::tests::ready_placement(),
-                pull_number: pull.number,
-                branch: pull.head_branch.clone(),
-                source_tree: "d".repeat(40),
-                merge_commit: "e".repeat(40),
-                queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
-            };
+            let placement = placement_for(&pull);
             ledger.place(placement).unwrap();
             let snapshot =
                 std::fs::read(directory.path().join("verification-ledger.json")).unwrap();
@@ -4645,14 +4724,7 @@ mod tests {
         let mut revoked = ready_pull();
         revoked.number = 8;
         revoked.author_id = 99;
-        let placement = Placement {
-            plan: crate::ci::lane::plan::tests::ready_placement(),
-            pull_number: revoked.number,
-            branch: revoked.head_branch.clone(),
-            source_tree: "d".repeat(40),
-            merge_commit: "e".repeat(40),
-            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
-        };
+        let placement = placement_for(&revoked);
         let reference = placement.reference(1);
         ledger.place(placement).unwrap();
         let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(42)]);
@@ -4681,16 +4753,8 @@ mod tests {
     fn closed_verified_placement_retires_its_checks_without_changing_main_verdict() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        let plan = crate::ci::lane::plan::tests::ready_placement();
-        let identity = plan.request.identity.clone();
-        let placement = Placement {
-            plan,
-            pull_number: 1,
-            branch: "topic".into(),
-            source_tree: "d".repeat(40),
-            merge_commit: "e".repeat(40),
-            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
-        };
+        let placement = placement_for(&ready_pull());
+        let identity = placement.plan.request.identity.clone();
         let entry = ledger.place(placement).unwrap();
         ledger
             .attach(&identity.head, &identity.base, entry.attempt, 11)
