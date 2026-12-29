@@ -348,8 +348,9 @@ impl Percussion {
         let limit = 4.0 * model.prediction_limit(training, self);
         let mut state = [0.0; ORDER];
         state.copy_from_slice(&signal[start..start + ORDER]);
+        let short = end - at < 3 * step;
         let mut dropout = matches!(self, Self::Kick);
-        let (mut bad, mut dipped, mut matched, mut best) = (0, false, 0_usize, at);
+        let (mut bad, mut gap, mut dipped, mut matched, mut best) = (0, false, false, 0_usize, at);
         let (mut err_sq, mut pred_sq, mut act_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
         for k in 1..=max_ext {
             let cur = start - k;
@@ -359,10 +360,10 @@ impl Percussion {
             }
             let actual = signal[cur];
             let err = (actual - pred).abs();
-            let next = if err <= limit && (dipped || actual != 0.0) {
-                if bad > 0 {
+            let next = if err <= limit && (actual != 0.0 || dipped && !gap) {
+                if gap {
                     dipped = true;
-                    bad = 0;
+                    gap = false;
                 }
                 matched += 1;
                 err_sq += err * err;
@@ -370,9 +371,10 @@ impl Percussion {
                 act_sq += actual * actual;
                 best = cur;
                 actual
-            } else if !dipped && bad < tail {
+            } else if (!dipped || short) && bad < tail {
                 dropout &= matched == 0 && 2.0 * actual.abs() < pred.abs();
                 bad += 1;
+                gap = true;
                 pred
             } else {
                 break;
@@ -383,7 +385,6 @@ impl Percussion {
         let ref_sq = pred_sq.max(act_sq);
         let before = &signal[best.saturating_sub(tail)..best];
         let isolated = dropout && dipped && before.iter().all(|&x| x.abs() <= limit);
-        let short = end - at < 3 * step;
         let ok = matched > 0
             && act_sq > 0.0
             && (short && (dipped || matched >= tail) || isolated && matched > 1)
@@ -1129,32 +1130,37 @@ mod regression {
 
     #[kithara::test(native)]
     fn real_music_phase_kick_dropout() {
-        for (pre, len, dip) in [
-            (0.0, 240, 119),
-            (0.0, 168, 30),
-            (0.0, 168, 137),
-            (0.0, 168, 10),
-            (0.0, 153, 10),
-            (0.0, 145, 2),
-            (0.0, 144, 1),
-            (1e-6, 168, 10),
-            (1e-6, 153, 10),
-            (1e-6, 145, 2),
-            (1e-6, 144, 1),
-            (0.05, 144, 1),
-        ] {
+        let cases: &[(f32, usize, &[usize])] = &[
+            (0.0, 240, &[119]),
+            (0.0, 168, &[30]),
+            (0.0, 168, &[137]),
+            (0.0, 168, &[10]),
+            (0.0, 153, &[10]),
+            (0.0, 145, &[2]),
+            (0.0, 144, &[1]),
+            (0.0, 144, &[1, 10]),
+            (1e-6, 168, &[10]),
+            (1e-6, 153, &[10]),
+            (1e-6, 145, &[2]),
+            (1e-6, 144, &[1]),
+            (1e-6, 144, &[1, 10]),
+            (0.05, 144, &[1]),
+        ];
+        for &(pre, len, dips) in cases {
             let [original, twin] = kick_pair(1, |pcm| {
                 for at in (48_000..pcm.len()).step_by(48_000) {
                     pcm[at - 6] = [pre; 2];
                     kick(&mut pcm[at..], 0);
-                    pcm[at + dip] = [0.0; 2];
+                    for &dip in dips {
+                        pcm[at + dip] = [0.0; 2];
+                    }
                     pcm[at + len..at + 1920].fill([0.0; 2]);
                 }
             });
             for (report, delay) in [(&original, 0), (&twin, 960)] {
                 let expected: Vec<i64> = (1..=15).map(|i| i * 24_000 + delay).collect();
                 let candidates = &report.windows[0].sides[1].candidates;
-                assert_eq!(candidates, &expected, "{pre}/{len}/{dip}");
+                assert_eq!(candidates, &expected, "{pre}/{len}/{dips:?}");
                 assert!(!report.complete);
             }
             assert!(!original.discriminates_20ms(&twin));
