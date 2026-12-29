@@ -38,8 +38,14 @@ impl LiveProducer for BroadcastFeed {
     type Formats = HeapProd<FormatChange>;
     type Pcm = RingProd<SampleBuffer>;
 
-    fn try_enter(&self) -> Option<impl Drop + '_> {
-        self.control.intake.try_enter_write()
+    fn try_begin_write(&self, frames: usize) -> Option<impl Drop + '_> {
+        self.control.intake.try_begin_write(frames)
+    }
+
+    fn try_begin_format(&self, current: AudioSpec, spec: AudioSpec) -> Option<impl Drop + '_> {
+        let intake = &self.control.intake;
+        intake.format_boundary(current, spec)?;
+        intake.try_enter_write()
     }
 
     fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
@@ -71,6 +77,7 @@ impl LiveProducer for BroadcastFeed {
 
     fn finish(&self) {
         self.control.intake.finish();
+        self.defer();
     }
 
     fn defer(&self) {

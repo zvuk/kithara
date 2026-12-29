@@ -333,7 +333,10 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
         },
         rates,
     };
+    let recording = RecordingConfig::builder().build();
+    let initial_rate = recording.encode().sample_rate;
     let config = LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools(), factory)
+        .recording(recording)
         .buffer_frames(NonZeroUsize::MIN)
         .tick_frames(NonZeroUsize::MIN)
         .generation_capacity(NonZeroUsize::MIN)
@@ -345,7 +348,10 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
     let error = wait_terminal(&handle).expect_err("intake overflow");
     let status = handle.status();
     assert_eq!((status.frames, status.parts), (1, 1));
-    assert_eq!(status.sample_rate, rates.first().copied().unwrap_or(48_000));
+    assert_eq!(
+        status.sample_rate,
+        rates.first().copied().unwrap_or(initial_rate)
+    );
     assert!(!status.is_recording);
     assert_eq!(
         status.overflowed,
@@ -354,7 +360,7 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
     assert!(handle.take_result().is_none());
     let parts = parts.take();
     assert_eq!(parts.len(), 1);
-    assert_eq!(wav_sample_rate(&parts[0]), 48_000);
+    assert_eq!(wav_sample_rate(&parts[0]), initial_rate);
     assert_eq!(wav_samples(&parts[0]), [0.5, -0.5]);
     error
 }

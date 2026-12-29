@@ -12,6 +12,8 @@ fn stereo(rate: u32) -> AudioSpec {
 
 #[derive(Default)]
 struct Feed {
+    accepted: Cell<usize>,
+    reject_format: Cell<bool>,
     closed: Cell<bool>,
     writing: Cell<bool>,
     wakes: Cell<usize>,
@@ -25,22 +27,31 @@ impl Drop for Guard<'_> {
     }
 }
 
-impl LiveProducer for Feed {
-    type Formats = VecDeque<(u64, AudioSpec)>;
-    type Pcm = VecDeque<[f32; 2]>;
-
-    fn try_enter(&self) -> Option<impl Drop + '_> {
+impl Feed {
+    fn enter(&self) -> Option<Guard<'_>> {
         if self.closed.get() {
             return None;
         }
         assert!(!self.writing.replace(true));
         Some(Guard(&self.writing))
     }
+}
+
+impl LiveProducer for Feed {
+    type Formats = VecDeque<(u64, AudioSpec)>;
+    type Pcm = VecDeque<[f32; 2]>;
+
+    fn try_begin_write(&self, _frames: usize) -> Option<impl Drop + '_> {
+        self.enter()
+    }
+
+    fn try_begin_format(&self, _current: AudioSpec, _spec: AudioSpec) -> Option<impl Drop + '_> {
+        self.enter()
+    }
 
     fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool {
         assert!(self.writing.get());
-        if formats.len() == formats.capacity() {
-            self.closed.set(true);
+        if self.reject_format.get() {
             return false;
         }
         formats.push_back((frame, spec));
@@ -57,16 +68,15 @@ impl LiveProducer for Feed {
     ) -> usize {
         assert!(self.writing.get());
         assert_eq!(frame, u64::try_from(pcm.len()).expect("frame"));
-        let count = frames
-            .min(left.len())
-            .min(right.len())
-            .min(pcm.capacity() - pcm.len());
+        let count = self.accepted.get();
+        assert!(count <= frames);
         pcm.extend(left.iter().zip(right).take(count).map(|(&l, &r)| [l, r]));
         count
     }
 
     fn finish(&self) {
         self.closed.set(true);
+        self.defer();
     }
 
     fn defer(&self) {
@@ -138,25 +148,21 @@ fn finish_drains_only_accepted_frames_and_trailing_formats() {
     let first = stereo(48_000);
     let second = stereo(44_100);
     let last = stereo(32_000);
-    let mut sender = LiveSender::new(
-        Feed::default(),
-        first,
-        VecDeque::with_capacity(3),
-        VecDeque::with_capacity(2),
-    );
-    sender.write_stereo(0, &[], &[]);
-    sender.reconfigure(first);
-    assert_eq!(sender.producer.wakes.get(), 0);
+    let mut sender = LiveSender::new(Feed::default(), first, VecDeque::new(), VecDeque::new());
+    sender.producer.accepted.set(1);
     sender.write_stereo(1, &[1.0], &[-1.0]);
     sender.reconfigure(second);
+    sender.producer.accepted.set(2);
     sender.write_stereo(3, &[2.0, 3.0, 4.0], &[-2.0, -3.0, -4.0]);
+    sender.producer.accepted.set(0);
     sender.write_stereo(1, &[5.0], &[-5.0]);
     sender.reconfigure(last);
     assert_eq!(sender.formats, VecDeque::from([(1, second), (3, last)]));
+    assert_eq!(sender.producer.wakes.get(), 5);
     sender.producer.finish();
     sender.reconfigure(first);
     sender.write_stereo(1, &[6.0], &[-6.0]);
-    assert_eq!(sender.producer.wakes.get(), 5);
+    assert_eq!(sender.producer.wakes.get(), 6);
 
     let mut sink = Sink {
         pcm: mem::take(&mut sender.pcm),
@@ -183,33 +189,16 @@ fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
     let mut sender = LiveSender::new(
         Feed::default(),
         stereo(48_000),
-        VecDeque::with_capacity(1),
-        VecDeque::with_capacity(2),
+        VecDeque::new(),
+        VecDeque::new(),
     );
     sender.reconfigure(stereo(44_100));
     sender.reconfigure(stereo(32_000));
+    sender.producer.reject_format.set(true);
     sender.reconfigure(stereo(48_000));
     assert_eq!(sender.spec, stereo(32_000));
     assert_eq!(sender.producer.wakes.get(), 3);
-    assert!(sender.producer.closed.get());
-}
-
-#[kithara::test]
-fn a_short_channel_places_the_boundary_after_the_last_complete_pair() {
-    let first = stereo(48_000);
-    let second = stereo(44_100);
-    let mut sender = LiveSender::new(
-        Feed::default(),
-        first,
-        VecDeque::with_capacity(3),
-        VecDeque::with_capacity(1),
-    );
-    sender.write_stereo(2, &[1.0, 2.0], &[-1.0]);
-    sender.reconfigure(second);
-    sender.write_stereo(1, &[3.0], &[-3.0]);
-    assert_eq!(sender.formats, VecDeque::from([(1, second)]));
-    assert_eq!(sender.pcm, VecDeque::from([[1.0, -1.0], [3.0, -3.0]]));
-    assert_eq!(sender.frames, 2);
+    assert_eq!(sender.formats.len(), 2);
 }
 
 #[kithara::test]

@@ -11,8 +11,11 @@ pub trait LiveProducer: Send + 'static {
     /// Preallocated format marker producer.
     type Formats: Send + 'static;
 
-    /// Exclude terminal drain until the returned guard drops.
-    fn try_enter(&self) -> Option<impl Drop + '_>;
+    /// Guard a nonempty PCM write against terminal drain while admission is open.
+    fn try_begin_write(&self, frames: usize) -> Option<impl Drop + '_>;
+
+    /// Guard a changed format against terminal drain while admission is open.
+    fn try_begin_format(&self, current: AudioSpec, spec: AudioSpec) -> Option<impl Drop + '_>;
 
     /// Return true only if the boundary entered the queue.
     fn queue(&self, formats: &mut Self::Formats, frame: u64, spec: AudioSpec) -> bool;
@@ -28,7 +31,7 @@ pub trait LiveProducer: Send + 'static {
         right: &[f32],
     ) -> usize;
 
-    /// Close admission and request a drain.
+    /// Close admission and defer a final worker pass.
     fn finish(&self);
 
     /// Request a worker pass without unparking the worker.
@@ -61,10 +64,7 @@ impl<P: LiveProducer> LiveSender<P> {
 
 impl<P: LiveProducer> LiveOutput for LiveSender<P> {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        if self.spec == spec {
-            return;
-        }
-        let Some(guard) = self.producer.try_enter() else {
+        let Some(guard) = self.producer.try_begin_format(self.spec, spec) else {
             return;
         };
         if self.producer.queue(&mut self.formats, self.frames, spec) {
@@ -75,10 +75,7 @@ impl<P: LiveProducer> LiveOutput for LiveSender<P> {
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        if frames == 0 {
-            return;
-        }
-        let Some(guard) = self.producer.try_enter() else {
+        let Some(guard) = self.producer.try_begin_write(frames) else {
             return;
         };
         let accepted = self
@@ -95,7 +92,6 @@ impl<P: LiveProducer> LiveOutput for LiveSender<P> {
 impl<P: LiveProducer> Drop for LiveSender<P> {
     fn drop(&mut self) {
         self.producer.finish();
-        self.producer.defer();
     }
 }
 

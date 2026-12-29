@@ -26,6 +26,7 @@ fn stereo(rate: u32) -> AudioSpec {
 fn task(frames: usize, generations: usize) -> (BroadcastOutput, BroadcastTask<TestPools>) {
     let capacity = NonZeroUsize::new(frames).expect("frames");
     let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
+        .sample_rate(48_000)
         .buffer_frames(capacity)
         .tick_frames(capacity)
         .generation_capacity(NonZeroUsize::new(generations).expect("generations"))
@@ -55,6 +56,30 @@ fn task(frames: usize, generations: usize) -> (BroadcastOutput, BroadcastTask<Te
     let task = BroadcastTask::new(config, pcm, changes, control, scratch, completed, origin)
         .expect("test broadcast task");
     (output, task)
+}
+
+#[kithara::test(native)]
+fn a_short_channel_places_the_boundary_after_the_last_complete_pair() {
+    let (mut output, mut task) = task(3, 1);
+    let stream = &mut task.stream;
+    let second = stereo(44_100);
+    output.write_stereo(0, &[], &[]);
+    output.write_stereo(2, &[1.0, 2.0], &[-1.0]);
+    output.reconfigure(second);
+    output.write_stereo(1, &[3.0], &[-3.0]);
+
+    let mut scratch = [0.0; 6];
+    assert_eq!(pop_stereo_scratch(&mut stream.pcm, &mut scratch), 4);
+    assert_eq!(&scratch[..4], &[1.0, -1.0, 3.0, -3.0]);
+    assert_eq!(stream.control.dropped(), 2);
+    assert_eq!(stream.formats.due_format(0), None);
+    assert_eq!(
+        stream.formats.due_format(1),
+        Some(FormatChange {
+            spec: second,
+            frame: 1,
+        })
+    );
 }
 
 #[kithara::test(native)]
