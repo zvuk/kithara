@@ -646,7 +646,7 @@ thirtyfour = { version = "0.38.3", default-features = false, features = ["bidi",
 thiserror = "2.0.21"
 thunderdome = { version = "0.6.1", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["parsing"] }
-tiny_http = "0.12.0"
+tiny_http = "0.12.2"
 tokio = { version = "1.54.2", default-features = false }
 tokio_with_wasm = { version = "0.9.2", features = ["full"] }
 toml = { version = "1.2", features = ["preserve_order"] }
