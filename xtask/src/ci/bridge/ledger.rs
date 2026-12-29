@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -131,6 +131,8 @@ struct LedgerData {
     retired: BTreeMap<String, LedgerEntry>,
     #[serde(default)]
     default_branch: BTreeMap<String, DefaultBranchStatus>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    default_contexts: BTreeSet<String>,
 }
 
 impl LedgerData {
@@ -167,12 +169,21 @@ impl Ledger {
         self.with_locked_data(|data| Ok(data.default_branch.clone()))
     }
 
+    pub(super) fn owns_default_context(&self, head: &str, current: &str) -> Result<bool> {
+        self.with_locked_data(|data| {
+            Ok(head == current
+                || data.default_contexts.contains(head)
+                || data.default_branch.contains_key(head))
+        })
+    }
+
     pub(super) fn record_default_branch(
         &self,
         sha: &str,
         status: DefaultBranchStatus,
     ) -> Result<()> {
         self.with_locked_data(|data| {
+            data.default_contexts.insert(sha.to_owned());
             data.default_branch.insert(sha.to_owned(), status);
             self.write(data)
         })
@@ -180,7 +191,9 @@ impl Ledger {
 
     pub(super) fn forget_default_branch(&self, sha: &str) -> Result<()> {
         self.with_locked_data(|data| {
-            data.default_branch.remove(sha);
+            if data.default_branch.remove(sha).is_some() {
+                data.default_contexts.insert(sha.to_owned());
+            }
             self.write(data)
         })
     }
@@ -1171,6 +1184,10 @@ mod tests {
         ledger.forget_default_branch("a").unwrap();
 
         let reopened = Ledger::new(directory.path()).unwrap();
+        assert!(reopened.owns_default_context("a", "c").unwrap());
+        assert!(reopened.owns_default_context("b", "c").unwrap());
+        assert!(reopened.owns_default_context("c", "c").unwrap());
+        assert!(!reopened.owns_default_context("unknown", "c").unwrap());
         assert_eq!(
             reopened.default_branch_statuses().unwrap(),
             BTreeMap::from([("b".into(), passed)])

@@ -19,7 +19,7 @@ const LINK: &str = "https://gitlab.example/project/-/jobs/42";
 #[test]
 fn retirement_keeps_known_logical_contexts_without_status_reads() {
     let placement = placement();
-    let statuses = retirement_statuses(&placement, &BTreeMap::new(), "target");
+    let statuses = retirement_statuses(&placement, &BTreeMap::new(), false);
     assert_eq!(statuses[0].context, "kithara/ci");
     for id in placement.plan.checks.keys() {
         assert!(
@@ -29,11 +29,7 @@ fn retirement_keeps_known_logical_contexts_without_status_reads() {
                     && status.state == "pending")
         );
     }
-    let main = retirement_statuses(
-        &placement,
-        &BTreeMap::new(),
-        &placement.plan.request.identity.head,
-    );
+    let main = retirement_statuses(&placement, &BTreeMap::new(), true);
     assert!(
         !main
             .iter()

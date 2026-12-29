@@ -30,7 +30,7 @@
 
 - Record the reviewed commit, controller commit, workflow artifacts and active and rollback binary hashes. Keep tokens out of evidence.
 - Before activating a binary reading `pr_review_line_limit`, confirm the target commit sets a positive limit.
-- A placement writes `execution` and `retired` ledger records. The rollback binary MUST read both fields and retain active and terminal receipts.
+- Placements and verdict owners extend the ledger schema. The rollback binary MUST read the complete schema and retain active and terminal receipts.
 - Before activation, qualify the rollback binary against a ledger copy with active and terminal placements. Record the native restoration and cancellation results.
 - Stop the bridge writer. With a compatible binary, run `ci bridge restore-native --config <config> --github-sha <head> --base-sha <base> --attempt <attempt>` for each current placement to restore.
 - This command retires placement statuses, replaces the exact current attempt with native admission, and preserves prior receipts. It does not start provider work.

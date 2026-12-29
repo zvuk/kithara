@@ -137,7 +137,7 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
-    fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()>;
+    fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn judge_placement(
         &self,
@@ -194,8 +194,8 @@ trait PullBridge {
 impl PullBridge for Bridge {
     type Source = checks::SourceCi;
 
-    fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()> {
-        checks::retire_plan(&self.github, placement, target)
+    fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()> {
+        checks::retire_plan(&self.github, placement, preserve_default)
     }
 
     fn config(&self) -> &BridgeConfig {
@@ -378,7 +378,10 @@ impl Bridge {
             {
                 bail!("only the current terminal placement can retry");
             }
-            checks::retire_plan(&self.github, &run.placement, &self.github.head()?)?;
+            self.retire_placement(
+                &run.placement,
+                ledger.owns_default_context(head, &self.github.head()?)?,
+            )?;
         }
         ledger.retry(head, base)
     }
@@ -586,7 +589,10 @@ fn verify_open_pulls_with<B: PullBridge>(
     let suspend = || match ledger.placements() {
         Ok(placements) => {
             for placement in placements {
-                if let Err(failure) = bridge.retire_placement(&placement, base_sha) {
+                let retired = ledger
+                    .owns_default_context(&placement.plan.request.identity.head, base_sha)
+                    .and_then(|owned| bridge.retire_placement(&placement, owned));
+                if let Err(failure) = retired {
                     warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
                 }
             }
@@ -669,8 +675,10 @@ fn judge_pull<B: PullBridge>(
     input: JudgeInput<'_>,
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
-    if pull.head_sha == input.base_sha {
-        bridge.report_review_size(pull, input.base_sha)?;
+    if ledger.owns_default_context(&pull.head_sha, input.base_sha)? {
+        if let Err(error) = bridge.report_review_size(pull, input.base_sha) {
+            warn!(pull_number = pull.number, %error, "default-head PR size is unavailable");
+        }
         return Ok(None);
     }
     if let Some(base) = &input.verified_base
@@ -812,6 +820,9 @@ fn base_for<B: PullBridge>(
     pull: &PullRequest,
     current: &str,
 ) -> Result<String> {
+    if ledger.owns_default_context(&pull.head_sha, current)? {
+        return Ok(current.to_owned());
+    }
     let latest = ledger.latest_base(&pull.head_sha)?;
     if let Some(prior) = &latest
         && ledger
@@ -4532,17 +4543,96 @@ mod tests {
                     assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
                 }
             }
+            ledger
+                .record_default_branch(
+                    &pull.head_sha,
+                    DefaultBranchStatus {
+                        pipeline_id: 23,
+                        state: "success".into(),
+                        description: "main terminal".into(),
+                    },
+                )
+                .unwrap();
+            ledger.forget_default_branch(&pull.head_sha).unwrap();
+            bridge
+                .report_status(&pull.head_sha, "success", "main terminal", None)
+                .unwrap();
+            if !error {
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+                assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+            }
+            bridge.list_error.set(true);
+            for _ in 0..2 {
+                assert!(verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err());
+                assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+            }
         }
+    }
+
+    #[test]
+    fn default_head_size_error_does_not_skip_other_revoked_placements() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let mut main = ready_pull();
+        main.head_sha = "f".repeat(40);
+        let base = "b".repeat(40);
+        let old = ledger.reserve(&main.head_sha, &base, Scope::Full).unwrap();
+        ledger
+            .attach(&main.head_sha, &base, old.attempt, 11)
+            .unwrap();
+        ledger
+            .finish(
+                &main.head_sha,
+                &base,
+                old.attempt,
+                11,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        let mut revoked = ready_pull();
+        revoked.number = 8;
+        revoked.author_id = 99;
+        let placement = Placement {
+            plan: crate::ci::lane::plan::tests::ready_placement(),
+            pull_number: revoked.number,
+            branch: revoked.head_branch.clone(),
+            source_tree: "d".repeat(40),
+            merge_commit: "e".repeat(40),
+            queue_seconds: std::num::NonZeroU64::new(30).unwrap(),
+        };
+        let reference = placement.reference(1);
+        ledger.place(placement).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(42)]);
+        bridge
+            .report_status(&main.head_sha, "success", "main accepted", None)
+            .unwrap();
+        bridge
+            .report_status(&revoked.head_sha, "success", "old placement", None)
+            .unwrap();
+        bridge.review_size_error.set(Some("size unavailable"));
+        *bridge.pulls.borrow_mut() = vec![main.clone(), revoked.clone()];
+        bridge.quarantine_refs.borrow_mut().push(reference.clone());
+        verify_open_pulls_with(&bridge, &ledger, &main.head_sha).unwrap();
+        assert_eq!(bridge.statuses.borrow()[&main.head_sha].0, "success");
+        assert_eq!(bridge.statuses.borrow()[&revoked.head_sha].0, "pending");
+        assert_eq!(
+            ledger.get(&main.head_sha, &base).unwrap().unwrap().state,
+            VerificationState::Verified
+        );
+        assert_eq!(bridge.sweep_list_calls.get(), 1);
+        assert!(bridge.cancelled_refs.borrow().contains(&reference));
+        assert!(bridge.dispatches.borrow().is_empty());
     }
 
     impl PullBridge for FakeBridge {
         type Source = ();
 
-        fn retire_placement(&self, placement: &Placement, target: &str) -> Result<()> {
+        fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()> {
             self.retired_checks
                 .borrow_mut()
                 .push(placement.plan.checks.keys().cloned().collect());
-            if placement.plan.request.identity.head == target {
+            if preserve_default {
                 return Ok(());
             }
             self.report_status(
