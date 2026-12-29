@@ -22,8 +22,11 @@ pub(crate) mod producer;
 mod progress;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod slots;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(feature = "analysis-beat", feature = "analysis-waveform")
+))]
 mod tests;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod worker;
