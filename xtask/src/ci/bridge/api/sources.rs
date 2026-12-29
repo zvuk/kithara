@@ -95,6 +95,10 @@ impl Gitlab {
         self.pipeline_entries(pipeline_id, "jobs?include_retried=false")
     }
 
+    pub(in crate::ci::bridge) fn placement_jobs(&self, pipeline_id: u64) -> Result<Vec<Value>> {
+        self.pipeline_entries(pipeline_id, "jobs?include_retried=true")
+    }
+
     pub(in crate::ci::bridge) fn pipeline_bridges(&self, pipeline_id: u64) -> Result<Vec<Value>> {
         self.pipeline_entries(pipeline_id, "bridges?")
     }

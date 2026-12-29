@@ -3,10 +3,10 @@ use std::{
     fs,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    process::Output,
+    process::{Command, Output},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use glob::Pattern;
 use kithara_devtools::common::{git::workspace_command, project::ProjectConfig};
 
@@ -14,10 +14,24 @@ use super::{
     api::{Github, Gitlab},
     command::BridgeConfig,
     intersection::{Member, Workspace},
+    model::PullRequest,
+    placement::{Placement, check_request},
 };
-use crate::{ci::process::path_text, consts};
+use crate::{
+    ci::{
+        lane::plan::{
+            PlanRequest, PlanningPolicy, Purpose,
+            bridge::{Routes, freeze},
+        },
+        process::path_text,
+    },
+    consts,
+};
+
+type GitCommand = fn() -> Result<Command>;
 
 pub(super) struct GitRepo {
+    git: GitCommand,
     root: PathBuf,
     config: BridgeConfig,
 }
@@ -29,12 +43,13 @@ pub(super) enum Judged {
 }
 
 impl GitRepo {
-    pub(super) fn new(state_dir: &Path, config: &BridgeConfig) -> Result<Self> {
+    pub(super) fn new(config: &BridgeConfig, git: GitCommand) -> Result<Self> {
+        let state_dir = &config.state_dir;
         let root = state_dir.join("repository.git");
         if !root.exists() {
             fs::create_dir_all(state_dir)
                 .with_context(|| format!("creating bridge state {}", state_dir.display()))?;
-            let output = workspace_command()?
+            let output = git()?
                 .current_dir(state_dir)
                 .args(["init", "--bare"])
                 .arg(&root)
@@ -43,6 +58,7 @@ impl GitRepo {
             checked(output, "git init --bare")?;
         }
         Ok(Self {
+            git,
             root,
             config: config.clone(),
         })
@@ -65,7 +81,7 @@ impl GitRepo {
         range: &[&str],
         pathspec: impl IntoIterator<Item = &'a str>,
     ) -> Result<Vec<String>> {
-        let output = workspace_command()?
+        let output = (self.git)()?
             .current_dir(&self.root)
             .args([
                 "diff",
@@ -209,7 +225,7 @@ impl GitRepo {
     }
 
     pub(super) fn is_ancestor(&self, older: &str, newer: &str) -> Result<bool> {
-        let output = workspace_command()?
+        let output = (self.git)()?
             .current_dir(&self.root)
             .args(["merge-base", "--is-ancestor", older, newer])
             .output()
@@ -225,15 +241,22 @@ impl GitRepo {
         }
     }
 
-    fn judge_in(tree: &Path, base: &str) -> Result<Judged> {
-        if !merge_base_into(tree, base)? {
+    fn judge_in(&self, tree: &Path, base: &str) -> Result<Judged> {
+        if !merge_base_into(self.git, tree, base)? {
             return Ok(Judged::Conflict);
         }
-        head_of(tree).map(Judged::Commit)
+        head_of(self.git, tree).map(Judged::Commit)
     }
 
     /// Merges `base` into `head` so stale branches run current CI config.
     pub(super) fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+        self.with_checkout(head, |tree| self.judge_in(tree, base))
+    }
+
+    fn with_checkout<T, F>(&self, commit: &str, read: F) -> Result<T>
+    where
+        F: FnOnce(&Path) -> Result<T>,
+    {
         let tree = self.root.join("quarantine-worktree");
         self.discard_worktree(&tree)?;
         self.run(
@@ -243,13 +266,109 @@ impl GitRepo {
                 "--detach",
                 "--force",
                 path_text(&tree)?,
-                head,
+                commit,
             ],
             None,
         )?;
-        let judged = Self::judge_in(&tree, base);
+        let result = read(&tree);
         self.discard_worktree(&tree)?;
-        judged
+        result
+    }
+
+    pub(super) fn placement(
+        &self,
+        pull: &PullRequest,
+        request: PlanRequest,
+        policy: &PlanningPolicy,
+        routes: &Routes,
+        queue_seconds: NonZeroU64,
+        github_control: bool,
+    ) -> Result<Placement> {
+        let base = request.identity.base.clone();
+        let head = &pull.head_sha;
+        let Judged::Commit(merge_commit) = self.judged_commit(&base, head)? else {
+            bail!("placement conflicts with the recorded base");
+        };
+        let source_tree = self.tree_of(head)?;
+        check_request(&request, pull, &source_tree, &self.tree_of(&merge_commit)?)?;
+        if let Some(paths) = &request.changed_paths {
+            let actual = self.pull_paths(&base, head)?;
+            ensure!(
+                paths.iter().collect::<BTreeSet<_>>() == actual.iter().collect(),
+                "placement paths differ from the pull request"
+            );
+        }
+        self.check_controls(
+            &base,
+            &merge_commit,
+            github_control.then_some(head.as_str()),
+        )?;
+        let plan = self.with_checkout(&base, |root| {
+            freeze(root, request, policy, routes, github_control)
+        })?;
+        Ok(Placement {
+            plan,
+            pull_number: pull.number,
+            branch: pull.head_branch.clone(),
+            source_tree,
+            merge_commit,
+            queue_seconds,
+        })
+    }
+
+    fn check_controls(&self, base: &str, merge: &str, hosted_head: Option<&str>) -> Result<()> {
+        let controls = [
+            ".ci-artifacts",
+            ".gitattributes",
+            ".gitmodules",
+            ":(glob)**/Cargo.toml",
+            "crates/kithara-devtools*",
+            "crates/kithara-test-args",
+            "rust-toolchain*",
+            "scripts",
+        ];
+        for object in [Some(merge), hosted_head].into_iter().flatten() {
+            let inputs = consts::WORKSPACE_INPUTS
+                .iter()
+                .chain(consts::GLOBAL_CI_INPUTS)
+                .map(|path| path.trim_end_matches('/'))
+                .chain(controls);
+            ensure!(
+                self.diff_names(&[base, object], inputs)?.is_empty(),
+                "review checkout changes trusted CI controls"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_objects(&self, placement: &Placement) -> Result<()> {
+        let identity = &placement.plan.request.identity;
+        let merge = &placement.merge_commit;
+        let expected = identity
+            .expected_trees
+            .get(&Purpose::Merge)
+            .context("placement has no judged tree")?;
+        self.check_relation(&identity.head, &identity.base, merge)?;
+        ensure!(
+            self.tree_of(&identity.head)? == placement.source_tree
+                && self.tree_of(merge)? == *expected,
+            "placement objects no longer match their recorded trees"
+        );
+        Ok(())
+    }
+
+    fn check_relation(&self, head: &str, base: &str, merge: &str) -> Result<()> {
+        let relation = if merge == head {
+            self.is_ancestor(base, merge)?
+        } else {
+            self.rev_parse(&format!("{merge}^1"))? == head
+                && self.rev_parse(&format!("{merge}^2"))? == base
+        };
+        ensure!(
+            relation,
+            "placement parents differ from the authorized head and base"
+        );
+        Ok(())
     }
 
     fn manifest_dirs(&self, commit: &str) -> Result<Vec<String>> {
@@ -354,7 +473,7 @@ impl GitRepo {
     }
 
     fn run(&self, args: &[&str], header: Option<String>) -> Result<Vec<u8>> {
-        let mut command = workspace_command()?;
+        let mut command = (self.git)()?;
         command.current_dir(&self.root).args(args);
         if let Some(header) = header {
             command
@@ -661,8 +780,17 @@ fn collect_dep_names(
     }
 }
 
-fn git_in(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = workspace_command()?
+pub(super) fn checkout_identity(root: &Path) -> Result<(String, String)> {
+    let args = ["rev-parse", "HEAD", "HEAD^{tree}"];
+    let output = String::from_utf8(git_in(workspace_command, root, &args)?)?;
+    let mut lines = output.lines();
+    let commit = lines.next().context("missing checkout commit")?;
+    let tree = lines.next().context("missing checkout tree")?;
+    Ok((commit.into(), tree.into()))
+}
+
+fn git_in(git: GitCommand, tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = git()?
         .current_dir(tree)
         .args(args)
         .output()
@@ -673,8 +801,8 @@ fn git_in(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {
     )
 }
 
-fn head_of(tree: &Path) -> Result<String> {
-    let sha = git_in(tree, &["rev-parse", "HEAD"])?;
+fn head_of(git: GitCommand, tree: &Path) -> Result<String> {
+    let sha = git_in(git, tree, &["rev-parse", "HEAD"])?;
     Ok(String::from_utf8(sha)
         .context("git rev-parse returned invalid UTF-8")?
         .trim()
@@ -682,12 +810,12 @@ fn head_of(tree: &Path) -> Result<String> {
 }
 
 /// Returns `false` only on exit code 1 (conflict); skips merge if `base` is ancestor.
-fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
-    if git_in(tree, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
+fn merge_base_into(git: GitCommand, tree: &Path, base: &str) -> Result<bool> {
+    if git_in(git, tree, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
         return Ok(true);
     }
     let message = format!("quarantine: merge {base} to verify against it");
-    let output = workspace_command()?
+    let output = git()?
         .current_dir(tree)
         .env("GIT_AUTHOR_DATE", consts::EPOCH)
         .env("GIT_COMMITTER_DATE", consts::EPOCH)
@@ -709,7 +837,7 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => {
-            let _ = git_in(tree, &["merge", "--abort"]);
+            let _ = git_in(git, tree, &["merge", "--abort"]);
             Ok(false)
         }
         code => bail!(
@@ -721,27 +849,22 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use kithara_devtools::common::{git::command, tools::ToolsConfig};
     use reqwest::Url;
     use tempfile::TempDir;
 
     use super::*;
 
-    fn git(dir: &Path, args: &[&str]) {
-        let output = workspace_command()
-            .expect("resolving git")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .expect("running git");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    fn fixture_git() -> Command {
+        command(Path::new("."), &ToolsConfig::default())
     }
 
-    fn config(state: &Path) -> BridgeConfig {
+    fn git(dir: &Path, args: &[&str]) {
+        git_in(|| Ok(fixture_git()), dir, args).unwrap();
+    }
+
+    pub(in crate::ci::bridge) fn config(state: &Path) -> BridgeConfig {
         BridgeConfig {
             github_repo: "owner/repo".into(),
             github_token_file: state.join("github.token"),
@@ -759,7 +882,7 @@ mod tests {
 
     fn repository() -> (TempDir, GitRepo, String, String, String, String) {
         let state = TempDir::new().unwrap();
-        let repo = GitRepo::new(state.path(), &config(state.path())).unwrap();
+        let repo = GitRepo::new(&config(state.path()), || Ok(fixture_git())).unwrap();
         let work = state.path().join("work");
         fs::create_dir_all(&work).unwrap();
         git(&work, &["init", "--quiet", "--initial-branch=main"]);
@@ -778,10 +901,7 @@ mod tests {
         fs::write(work.join("src.rs"), "base\n").unwrap();
         git(&work, &["add", "--all"]);
         git(&work, &["commit", "--quiet", "-m", "base"]);
-        let base = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
+        let base = head_of(repo.git, &work).unwrap();
 
         git(&work, &["checkout", "--quiet", "-b", "additive"]);
         fs::write(
@@ -794,28 +914,19 @@ mod tests {
             &work,
             &["commit", "--quiet", "-m", "a lane beside the others"],
         );
-        let additive = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
+        let additive = head_of(repo.git, &work).unwrap();
         git(&work, &["checkout", "--quiet", "main"]);
 
         fs::write(work.join("src.rs"), "product\n").unwrap();
         git(&work, &["add", "--all"]);
         git(&work, &["commit", "--quiet", "-m", "product"]);
-        let product = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
+        let product = head_of(repo.git, &work).unwrap();
 
         fs::write(work.join("xtask/src/main.rs"), "// from patch\n").unwrap();
         fs::write(work.join(".gitlab-ci.yml"), "from patch\n").unwrap();
         git(&work, &["add", "--all"]);
         git(&work, &["commit", "--quiet", "-m", "control"]);
-        let head = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
+        let head = head_of(repo.git, &work).unwrap();
         git(
             &work,
             &[
@@ -847,10 +958,20 @@ mod tests {
     fn commit_review(repo: &GitRepo, work: &Path) -> String {
         git(work, &["add", "--all"]);
         git(work, &["commit", "--quiet", "-m", "review fixture"]);
-        let head = head_of(work).unwrap();
+        let head = head_of(repo.git, work).unwrap();
         repo.run(&["fetch", "--no-tags", work.to_str().unwrap(), &head], None)
             .unwrap();
         head
+    }
+
+    #[test]
+    fn placement_refuses_candidate_dependency_policy() {
+        let (state, repo, base, product, head, _) = repository();
+        repo.check_controls(&base, &product, None).unwrap();
+        let work = state.path().join("work");
+        fs::write(work.join("deny.toml"), "[licenses]\n").unwrap();
+        let changed = commit_review(&repo, &work);
+        assert!(repo.check_controls(&head, &changed, None).is_err());
     }
 
     #[test]
@@ -1038,6 +1159,22 @@ mod tests {
     }
 
     #[test]
+    fn placement_checks_the_subject_controller_and_ordered_merge_parents() {
+        let (_state, repo, base, product, head, additive) = repository();
+        let merge = judged(&repo, &additive, &product);
+        repo.check_relation(&product, &base, &product).unwrap();
+        repo.check_relation(&product, &additive, &merge).unwrap();
+        assert!(repo.check_relation(&additive, &product, &merge).is_err());
+        assert!(repo.check_relation(&product, &additive, &product).is_err());
+        repo.check_controls(&additive, &merge, None).unwrap();
+        assert!(
+            repo.check_controls(&additive, &merge, Some(&product))
+                .is_err()
+        );
+        assert!(repo.check_controls(&base, &head, None).is_err());
+    }
+
+    #[test]
     fn judged_commit_is_deterministic_for_the_exact_key() {
         let (_state, repo, _base, _product, head, additive) = repository();
         assert_eq!(
@@ -1097,10 +1234,7 @@ mod tests {
         fs::write(work.join("src.rs"), "conflicting\n").unwrap();
         git(&work, &["add", "--all"]);
         git(&work, &["commit", "--quiet", "-m", "conflicting product"]);
-        let conflicting = String::from_utf8(git_in(&work, &["rev-parse", "HEAD"]).unwrap())
-            .unwrap()
-            .trim()
-            .to_owned();
+        let conflicting = head_of(repo.git, &work).unwrap();
         git(
             &work,
             &[
