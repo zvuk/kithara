@@ -1,6 +1,6 @@
 use kithara_audio::DecoderEvent;
 use kithara_command::{Batch, Port, Receipt};
-use kithara_play::{Bound, DeckEvent, DeckMixSettingsChange, Position, TrackCommand};
+use kithara_play::{Bound, DeckEvent, DeckMixSettingsChange, HostedDeck, Position, TrackCommand};
 use kithara_render::bridge::{DeckProtocol, PlaybackFault, Slot, SlotState};
 use kithara_worker::Worker;
 
