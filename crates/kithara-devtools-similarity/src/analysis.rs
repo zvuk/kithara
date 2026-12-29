@@ -506,7 +506,7 @@ impl Collector {
                 };
                 behaviors.push(Behavior {
                     name: method.sig.ident.to_string(),
-                    wrapper: wrapper_method(&owner, &method.block),
+                    wrapper: wrapper_method(&owner, method),
                     graph: BehaviorGraph::from_method(
                         &method.sig,
                         &method.block,
@@ -525,8 +525,8 @@ impl Collector {
     }
 }
 
-fn wrapper_method(owner: &str, body: &syn::Block) -> bool {
-    let [Stmt::Expr(expression, _)] = body.stmts.as_slice() else {
+fn wrapper_method(owner: &str, method: &syn::ImplItemFn) -> bool {
+    let [Stmt::Expr(expression, _)] = method.block.stmts.as_slice() else {
         return false;
     };
     let expression = match expression {
@@ -543,29 +543,32 @@ fn wrapper_method(owner: &str, body: &syn::Block) -> bool {
                 .is_none_or(|last| last.ident == "new" || last.ident == "from")
             && segments.next().is_none()
     };
-    match expression {
+    let value = match expression {
         Expr::Call(call)
             if call.args.len() == 1
                 && matches!(call.func.as_ref(), Expr::Path(path) if constructor(&path.path)) =>
         {
-            call.args.first().is_some_and(wrapper_value)
+            call.args.first()
         }
-        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => {
-            constructor(&value.path)
-                && value
-                    .fields
-                    .first()
-                    .is_some_and(|field| wrapper_value(&field.expr))
+        Expr::Struct(value)
+            if value.fields.len() == 1 && value.rest.is_none() && constructor(&value.path) =>
+        {
+            value.fields.first().map(|field| &field.expr)
         }
-        _ => wrapper_value(expression),
-    }
+        _ => Some(expression),
+    };
+    value.is_some_and(|expr| wrapper_value(expr, &method.sig))
 }
 
-fn wrapper_value(expression: &Expr) -> bool {
+fn wrapper_value(expression: &Expr, signature: &syn::Signature) -> bool {
+    let nested = |expr: &Expr| wrapper_value(expr, signature);
     match expression {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(field) => matches!(field.base.as_ref(), Expr::Path(_)),
-        Expr::Reference(reference) => wrapper_value(&reference.expr),
+        Expr::Reference(reference) => nested(&reference.expr),
+        Expr::Paren(paren) => nested(&paren.expr),
+        Expr::Group(group) => nested(&group.expr),
+        Expr::Cast(_) => cast_operand_type(expression, signature).is_some(),
         Expr::Call(call) if call.args.len() == 1 => {
             let Expr::Path(callee) = call.func.as_ref() else {
                 return false;
@@ -576,14 +579,63 @@ fn wrapper_value(expression: &Expr) -> bool {
                     .segments
                     .last()
                     .is_some_and(|last| last.ident == "from" || last.ident == "into")
-                && call.args.first().is_some_and(wrapper_value)
+                && call.args.first().is_some_and(nested)
         }
         Expr::MethodCall(call) if call.args.is_empty() => {
             (call.method == "get" || call.method == "into" || call.method == "clone")
-                && wrapper_value(&call.receiver)
+                && nested(&call.receiver)
         }
         _ => false,
     }
+}
+
+fn cast_operand_type<'a>(
+    expression: &'a Expr,
+    signature: &'a syn::Signature,
+) -> Option<&'a syn::Type> {
+    match expression {
+        Expr::Paren(paren) => cast_operand_type(&paren.expr, signature),
+        Expr::Group(group) => cast_operand_type(&group.expr, signature),
+        Expr::Path(path) => {
+            let name = path.path.get_ident()?;
+            signature.inputs.iter().find_map(|input| {
+                let syn::FnArg::Typed(arg) = input else {
+                    return None;
+                };
+                let syn::Pat::Ident(binding) = arg.pat.as_ref() else {
+                    return None;
+                };
+                (binding.ident == *name && binding.by_ref.is_none()).then_some(arg.ty.as_ref())
+            })
+        }
+        Expr::Cast(cast) => {
+            let source = cast_operand_type(&cast.expr, signature)?;
+            lossless_cast(source, &cast.ty).then_some(cast.ty.as_ref())
+        }
+        _ => None,
+    }
+}
+
+fn lossless_cast(source: &syn::Type, target: &syn::Type) -> bool {
+    let (syn::Type::Path(from), syn::Type::Path(to)) = (source, target) else {
+        return false;
+    };
+    let (Some(from), Some(to)) = (from.path.get_ident(), to.path.get_ident()) else {
+        return false;
+    };
+    matches!(
+        (from.to_string().as_str(), to.to_string().as_str()),
+        ("u8", "u16" | "u32" | "u64" | "u128")
+            | ("u16", "u32" | "u64" | "u128")
+            | ("u32", "u64" | "u128")
+            | ("u64", "u128")
+            | ("i8" | "u8", "i16" | "i32" | "i64" | "i128")
+            | ("i16" | "u16", "i32" | "i64" | "i128")
+            | ("i32" | "u32", "i64" | "i128")
+            | ("i64" | "u64", "i128")
+            | ("i8" | "u8" | "i16" | "u16", "f32" | "f64")
+            | ("i32" | "u32" | "f32", "f64")
+    )
 }
 
 fn attach_impls(abstractions: &mut [Abstraction], pending_impls: Vec<PendingImpl>) {
@@ -1075,6 +1127,12 @@ mod tests {
             ("Into::into(id)", Recommendation::ReviewStructuralOverlap),
             ("u64::from(id.saturating_add(1))", Recommendation::Merge),
             ("u64::from(normalize(id))", Recommendation::Merge),
+            ("id as u64", Recommendation::ReviewStructuralOverlap),
+            ("(id) as u64", Recommendation::ReviewStructuralOverlap),
+            ("id.saturating_add(1) as u64", Recommendation::Merge),
+            ("(id + 1) as u64", Recommendation::Merge),
+            ("id as u16 as u64", Recommendation::Merge),
+            ("id as i32 as u64", Recommendation::Merge),
         ] {
             let source = format!(
                 "fn normalize(id: u32) -> u64 {{ u64::from(id) + 1 }}
