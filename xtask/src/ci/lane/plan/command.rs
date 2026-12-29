@@ -81,8 +81,8 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
                 args.frontend.context("graph requires a frontend")?,
             ));
         }
-        match args.frontend {
-            Some(provider) => frontend::project(
+        if let Some(provider) = args.frontend {
+            let projection = frontend::project(
                 &catalog,
                 &ext.ci,
                 &plan,
@@ -90,20 +90,22 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
                 args.entrypoint.as_deref(),
                 args.role.as_deref(),
                 args.priority,
-            )?,
-            None => serde_json::to_value(plan)?,
+            )?;
+            if args.verify_gitlab_env {
+                ensure!(
+                    provider == Fleet::Gitlab,
+                    "--verify-gitlab-env requires --frontend gitlab"
+                );
+                frontend::verify_gitlab_env(&projection, &plan, &catalog)?;
+            }
+            projection
+        } else {
+            serde_json::to_value(plan)?
         }
     };
     if let Some(path) = &args.verify_projection {
         let supplied = serde_json::from_slice(&fs::read(path)?)?;
         frontend::verify_projection(&output, &supplied)?;
-    }
-    if args.verify_gitlab_env {
-        ensure!(
-            args.frontend == Some(Fleet::Gitlab),
-            "--verify-gitlab-env requires --frontend gitlab"
-        );
-        frontend::verify_gitlab_env(&output)?;
     }
     if let Some(path) = &args.write_graph {
         fs::write(path, graph.context("graph requires a resolved plan")?)?;

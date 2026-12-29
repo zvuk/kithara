@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
@@ -24,6 +25,37 @@ pub(crate) struct BridgeArgs {
 
 #[derive(Debug, Subcommand)]
 enum BridgeCommand {
+    /// Reserve a trusted placement for an open pull request.
+    Place {
+        #[arg(long, env = "KITHARA_BRIDGE_CONFIG")]
+        config: PathBuf,
+        /// Shared request with the exact source, recorded base and trees.
+        #[arg(long)]
+        request: PathBuf,
+        /// Operator-owned placement policy for the recorded base.
+        #[arg(long)]
+        policy: PathBuf,
+        /// Operator-qualified runner IDs by abstract pool, provider and platform.
+        #[arg(long)]
+        routes: PathBuf,
+        /// Maximum time from admission until assigned work starts.
+        #[arg(long)]
+        queue_seconds: NonZeroU64,
+        /// Explicitly omit hosted control when GitHub has no assignments.
+        #[arg(long)]
+        no_github_control: bool,
+    },
+    /// Restore native admission and retain the current placement receipt.
+    RestoreNative {
+        #[arg(long, env = "KITHARA_BRIDGE_CONFIG")]
+        config: PathBuf,
+        #[arg(long)]
+        github_sha: String,
+        #[arg(long)]
+        base_sha: String,
+        #[arg(long)]
+        attempt: u64,
+    },
     /// Validate configuration and secret file references without network access.
     Validate {
         /// Bridge configuration file.
@@ -264,6 +296,28 @@ pub(crate) fn secret_files(config: &Path) -> Result<[PathBuf; 2]> {
 
 pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
     match &args.command {
+        BridgeCommand::Place {
+            config,
+            request,
+            policy,
+            routes,
+            queue_seconds,
+            no_github_control,
+        } => Bridge::new(BridgeConfig::load(config)?)?.place(
+            serde_json::from_slice(&std::fs::read(request)?)?,
+            &serde_json::from_slice(&std::fs::read(policy)?)?,
+            &serde_json::from_slice(&std::fs::read(routes)?)?,
+            *queue_seconds,
+            !no_github_control,
+        ),
+        BridgeCommand::RestoreNative {
+            config,
+            github_sha,
+            base_sha,
+            attempt,
+        } => {
+            Bridge::new(BridgeConfig::load(config)?)?.restore_native(github_sha, base_sha, *attempt)
+        }
         BridgeCommand::Validate { config } => {
             BridgeConfig::load(config)?;
             Ok(())
