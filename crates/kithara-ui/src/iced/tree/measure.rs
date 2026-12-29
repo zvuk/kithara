@@ -542,11 +542,17 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        let press = matches!(iced_interact::input(event), Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
+        let input = iced_interact::input_at(event, cursor);
+        let press = matches!(input, Some(ControlInput::Pointer(pointer)) if pointer.phase == PointerPhase::Down);
+        if press && !layout.bounds().intersects(viewport) {
+            return;
+        }
         let mut deliver =
             |(child, tree, layout): (&mut Element<'_, Published>, &mut Tree, Layout<'_>)| {
+                let area =
+                    crate::iced::immediate::press_viewport(tree, layout.bounds(), *viewport, input);
                 child.as_widget_mut().update(
-                    tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+                    tree, event, layout, cursor, renderer, clipboard, shell, &area,
                 );
                 shell.is_event_captured()
             };

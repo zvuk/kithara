@@ -5756,16 +5756,11 @@ mod tests {
             let size = Size::new(100.0, 100.0);
             let (mut tree, mut node) = layout_tree(&mut root, &renderer, size);
             let position = Point::new(50.0, 50.0);
-            let mut trace = dispatch(
-                &mut root,
-                &mut tree,
-                &node,
-                &renderer,
-                size,
-                &touch(1, Down, position),
-                position,
-            )
-            .0;
+            let send =
+                |root: &mut Element<'_, Published>, tree: &mut Tree, node: &layout::Node, event| {
+                    dispatch(root, tree, node, &renderer, size, &event, position).0
+                };
+            let mut trace = send(&mut root, &mut tree, &node, touch(1, Down, position));
             if modal {
                 root = view(true);
                 tree.diff(root.as_widget());
@@ -5780,21 +5775,11 @@ mod tests {
                 } else {
                     key_event(Named::Escape, Code::Escape)
                 };
-                trace.extend(
-                    dispatch(
-                        &mut root, &mut tree, &node, &renderer, size, &event, position,
-                    )
-                    .0,
-                );
+                trace.extend(send(&mut root, &mut tree, &node, event));
             }
             for (id, phase) in [(2, Down), (2, Up), (1, Up)] {
                 let event = touch(id, phase, position);
-                trace.extend(
-                    dispatch(
-                        &mut root, &mut tree, &node, &renderer, size, &event, position,
-                    )
-                    .0,
-                );
+                trace.extend(send(&mut root, &mut tree, &node, event));
             }
             let keys = trace
                 .iter()
@@ -5846,13 +5831,8 @@ mod tests {
                 .snap(SnapMode::Page)
                 .keys(vec![1, 2])
                 .build();
-            let scroll = Viewport::new(
-                pad(&kinds),
-                Length::Fixed(100.0),
-                Length::Fixed(100.0),
-                skin,
-            )
-            .bind("pages", Some(&snap));
+            let edge = Length::Fixed(100.0);
+            let scroll = Viewport::new(pad(&kinds), edge, edge, skin).bind("pages", Some(&snap));
             let row = Row::new()
                 .push(Space::new().width(100))
                 .push(scroll)
@@ -5864,17 +5844,9 @@ mod tests {
             let size = Size::new(300.0, 100.0);
             let (mut tree, node) = layout_tree(&mut root, &renderer, size);
             for x in [150.0, 250.0, 50.0] {
-                let mut send = |event| {
-                    dispatch(
-                        &mut root,
-                        &mut tree,
-                        &node,
-                        &renderer,
-                        size,
-                        &event,
-                        Point::new(x, 50.0),
-                    )
-                };
+                let at = Point::new(x, 50.0);
+                let mut send =
+                    |event| dispatch(&mut root, &mut tree, &node, &renderer, size, &event, at);
                 send(Event::Mouse(mouse::Event::ButtonPressed(Button::Left)));
                 let released = send(Event::Mouse(mouse::Event::ButtonReleased(Button::Left)));
                 let space = send(key_event(Named::Space, Code::Space));

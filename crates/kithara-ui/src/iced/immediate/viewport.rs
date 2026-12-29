@@ -346,6 +346,12 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             return;
         };
         let shown = bounds.intersection(viewport);
+        let area = super::press_viewport(
+            &tree.children[0],
+            child.bounds(),
+            shown.unwrap_or_default(),
+            input,
+        );
         let mut deliver = |event: &Event, shell: &mut Shell<'_, Published>| {
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
@@ -355,7 +361,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 renderer,
                 clipboard,
                 shell,
-                &shown.unwrap_or_default(),
+                &area,
             );
         };
         if let Some(Input::Pointer(pointer)) = input

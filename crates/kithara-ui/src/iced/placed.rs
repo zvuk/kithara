@@ -57,7 +57,7 @@ impl Placed<'_> {
     }
 
     fn culled(layout: Layout<'_>, viewport: &Rectangle) -> bool {
-        layout.bounds().intersects(viewport) && !Self::child_bounds(layout).intersects(viewport)
+        !Self::child_bounds(layout).intersects(viewport)
     }
 
     /// Where a corner in the window lands in the stage that holds it.

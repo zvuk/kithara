@@ -36,7 +36,8 @@ where
                 view.slot(owns)
                     .or_else(|| next?.slots.keys().find(|path| owns(path)).cloned())
                     .is_some_and(|path| {
-                        view.slot_key(&path) != next.and_then(|snap| snap.slot_key(&path))
+                        view.slot_identity(&path).map(|(_, key)| key)
+                            != next.and_then(|snap| snap.slot_key(&path))
                     })
             })
         {

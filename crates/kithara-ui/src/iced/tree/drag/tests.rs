@@ -540,26 +540,38 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
 }
 
 #[kithara::test]
-fn a_culled_stage_child_leaves_the_press_to_the_visible_pad() {
+#[case::placed(false, -80.0, 70.0, 0.75)]
+#[case::direct_object(true, 80.0, 30.0, 0.25)]
+fn a_culled_stage_child_leaves_the_press_to_the_visible_pad(
+    #[case] direct: bool,
+    #[case] dx: f32,
+    #[case] x: f32,
+    #[case] value: f32,
+) {
     let kinds = pair_kinds();
-    let pose = Transform::translate(Pt { x: -80.0, y: 0.0 });
+    let pose = Transform::translate(Pt { x: dx, y: 0.0 });
     let front = Custom::new("pair", Some(&kinds), builtin::skin()).posed("front", "front", pose);
     let rear = container(pad(&kinds, "rear")).width(100).height(100);
-    let front = container(front).width(100).height(100);
-    let stage = Stack::from_vec(vec![
-        layer("rear", 0.0, rear.into()),
-        layer("front", 100.0, front.into()),
-    ])
-    .width(200)
-    .height(100);
-    let page = viewport(stage.into(), "pages", &snap(vec![1, 2]));
+    let front = container(front).width(100).height(100).into();
+    let rear = layer("rear", if direct { 100.0 } else { 0.0 }, rear.into());
+    let front = if direct {
+        front
+    } else {
+        layer("front", 100.0, front)
+    };
+    let stage = Stack::from_vec(vec![Space::new().into(), rear, front])
+        .width(200)
+        .height(100);
+    let mut pages = snap(vec![1, 2]);
+    pages.selected = direct.then_some(2);
+    let page = viewport(stage.into(), "pages", &pages);
     let mut rig = Rig::new(drag_root(page, builtin::skin()), 100.0);
     let pixels = rig.pixels(100);
     let pixel = |x: usize| &pixels[(47 * 100 + x) * 4..(47 * 100 + x + 1) * 4];
     assert_ne!(pixel(50), pixel(70));
     assert_eq!(pixel(70), pixel(30));
-    assert_eq!(rig.touch(1, Down, 70.0), [write_at("preview", 0.75)]);
-    assert_eq!(rig.touch(1, Up, 70.0), [write_at("commit", 0.75)]);
+    assert_eq!(rig.touch(1, Down, x), [write_at("preview", value)]);
+    assert_eq!(rig.touch(1, Up, x), [write_at("commit", value)]);
 }
 
 #[kithara::test]

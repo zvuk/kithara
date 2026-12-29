@@ -240,11 +240,11 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _style: &renderer::Style,
         layout: Layout<'_>,
         _cursor: Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<CustomState>();
-        if bounds.width < 1.0 || bounds.height < 1.0 {
+        if bounds.width < 1.0 || bounds.height < 1.0 || !bounds.intersects(viewport) {
             return;
         }
         let bounds = snapped(bounds);
@@ -400,6 +400,7 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
                 let admitted = pointer
                     .at
                     .is_some_and(|point| viewport.contains(point.into()))
+                    && layout.bounds().intersects(viewport)
                     && widget.hit_test(hit);
                 if pointer.presses_primary() {
                     state.focused = admitted;
@@ -528,17 +529,41 @@ pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {
     overflow
 }
 
+pub(crate) fn press_viewport(
+    tree: &Tree,
+    bounds: Rectangle,
+    viewport: Rectangle,
+    input: Option<Input<'_>>,
+) -> Rectangle {
+    if let Some(Input::Pointer(pointer)) = input
+        && pointer.phase == PointerPhase::Down
+        && pointer.at.is_some_and(|at| viewport.contains(at.into()))
+    {
+        return traversal(tree, bounds, &viewport, None).unwrap_or(viewport);
+    }
+    viewport
+}
+
 pub(crate) fn draw_viewport(
     tree: &Tree,
     bounds: Rectangle,
     viewport: &Rectangle,
+) -> Option<Rectangle> {
+    traversal(tree, bounds, viewport, Some(*viewport))
+}
+
+fn traversal(
+    tree: &Tree,
+    bounds: Rectangle,
+    viewport: &Rectangle,
+    clip: Option<Rectangle>,
 ) -> Option<Rectangle> {
     if viewport.width <= 0.0 || viewport.height <= 0.0 {
         None
     } else if bounds.intersects(viewport) {
         Some(*viewport)
     } else {
-        overflows(tree, Some(*viewport)).then(|| viewport.union(&bounds))
+        overflows(tree, clip).then(|| viewport.union(&bounds))
     }
 }
 
@@ -861,14 +886,14 @@ mod tests {
         let start = Point::new(270.0, 40.0);
         let mut pictures = Vec::new();
         let outside = Point::new(500.0, 200.0);
-        for event in [
-            touch(1, PointerPhase::Down, start),
-            touch(1, PointerPhase::Move, outside),
-            touch(1, PointerPhase::Up, outside),
-            key(Named::Space),
-            key(Named::ArrowUp),
-            touch(1, PointerPhase::Down, start),
-            key(Named::Escape),
+        for (event, values, second) in [
+            (touch(1, PointerPhase::Down, start), [0.5; 2], false),
+            (touch(1, PointerPhase::Move, outside), [1.0; 2], false),
+            (touch(1, PointerPhase::Up, outside), [1.0; 2], false),
+            (key(Named::Space), [1.0; 2], true),
+            (key(Named::ArrowUp), [1.0, 0.75], true),
+            (touch(1, PointerPhase::Down, start), [0.5; 2], true),
+            (key(Named::Escape), [1.0, 0.75], true),
         ] {
             for (custom, tree, node) in &mut mounted {
                 custom.update(
@@ -883,15 +908,6 @@ mod tests {
                 );
             }
             let (custom, tree, node) = &mut mounted[1];
-            let (values, second) = [
-                ([0.5, 0.5], false),
-                ([1.0, 1.0], false),
-                ([1.0, 1.0], false),
-                ([1.0, 1.0], true),
-                ([1.0, 0.75], true),
-                ([0.5, 0.5], true),
-                ([1.0, 0.75], true),
-            ][pictures.len()];
             let mut readings = Readings::default();
             custom.operate(tree, Layout::new(node), &renderer, &mut readings);
             assert_eq!(
@@ -922,25 +938,15 @@ mod tests {
             };
             let x = 25.0 + 90.0 * values[0];
             let y = 15.0 + 50.0 * values[1];
-            assert_eq!(
-                *rect,
-                Rect {
-                    x: x - 2.5,
-                    y: y - 2.5,
-                    w: 5.0,
-                    h: 5.0
-                }
-            );
+            let centered = |w, h| Rect {
+                x: x - w * 0.5,
+                y: y - h * 0.5,
+                w,
+                h,
+            };
+            assert_eq!(*rect, centered(5.0, 5.0));
             let (w, h) = if second { (1.0, 3.0) } else { (3.0, 1.0) };
-            assert_eq!(
-                *mark,
-                Rect {
-                    x: x - w * 0.5,
-                    y: y - h * 0.5,
-                    w,
-                    h
-                }
-            );
+            assert_eq!(*mark, centered(w, h));
             let now = IcedInstant::now();
             state.drawn.get_or_insert(now);
             state.redraw(now, &mut Shell::new(&mut messages));
