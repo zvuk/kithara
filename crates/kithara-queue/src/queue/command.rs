@@ -151,7 +151,7 @@ where
                 out,
             ),
             QueueCommand::ReplaceSource { id, source } => {
-                self.replace_current_source(id, source, output, out)
+                self.admit_source_replacement(id, source, output, out)
             }
             QueueCommand::Next { transition, at } => {
                 self.next_target(transition, AdvanceReason::UserNext, at, true, output, out)
@@ -260,7 +260,7 @@ where
                 self.insert_after(id, source, after, output, out)
             }
             QueueCommand::ReplaceAt { index, id, source } => {
-                self.replace_entry(index, id, source, output, out)
+                self.admit_entry_replacement(index, id, source, output, out)
             }
             QueueCommand::Remove(id) => self.remove_entry(id, output, out),
             QueueCommand::RemoveAll => self.clear_entries(out),
@@ -747,26 +747,22 @@ where
         to: Position,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        let changing = self
-            .current
-            .filter(|id| self.tracks.is_changing_source(*id));
-        if let Some(id) = changing {
-            if self.pending_handover.is_some() {
-                return Err(QueueError::NotReady(id));
-            }
-            if self
-                .target
-                .is_some_and(|target| self.seat_in_flight(target))
-            {
-                return Err(QueueError::NotReady(id));
-            }
+        if self.bind_material_seek(to, out)? {
+            return Ok(None);
         }
+        self.seek_sounding(to, out)
+    }
+
+    pub(super) fn seek_sounding(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
         let index = self.active_current_index().or_else(|| {
             self.target
                 .and_then(|target| self.incoming_index(target.to))
         });
         let Some(index) = index else {
-            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         };
@@ -774,18 +770,15 @@ where
         if !matches!(self.held_position, Some(SeekPosition::Pending { .. }))
             && Self::holds_position(&active.track, to)
         {
-            self.yield_staged_source(changing, out)?;
             self.held_position = None;
             return Ok(None);
         }
         if matches!(active.load, Some(LoadState::Opening(_))) {
-            self.yield_staged_source(changing, out)?;
             self.held_position = Some(SeekPosition::Held(to));
             return Ok(None);
         }
         let item = active.item;
         let sent = active.track.seek(to, out)?;
-        self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
         self.held_position = sent.map(|sent| SeekPosition::Pending {
             item,
@@ -794,20 +787,6 @@ where
             segment: None,
         });
         Ok(sent.map(SeekBatch::seq))
-    }
-
-    /// A staged source change gives way to a seek that reaches the sounding track.
-    /// A seek that sends nothing yields it at once.
-    /// A sent seek yields it only after acceptance, so refusal keeps the change staged.
-    fn yield_staged_source(
-        &mut self,
-        changing: Option<TrackId>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), QueueError> {
-        if changing.is_some() {
-            self.cancel_target(out)?;
-        }
-        Ok(())
     }
 }
 

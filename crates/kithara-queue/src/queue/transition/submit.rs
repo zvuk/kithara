@@ -10,8 +10,9 @@ use kithara_signal::SessionFrame;
 
 use super::super::{
     Queue,
-    types::{PendingHandover, Target},
+    types::{PendingHandover, Target, TargetBound},
 };
+use crate::consts;
 
 impl<S, F> Queue<S, F>
 where
@@ -42,7 +43,7 @@ where
             .get(incoming)
             .ok_or(PlayError::NoActiveSlot)?
             .item;
-        if !self.tracks.is_changing_source(source) {
+        if !self.continues_source(source) {
             return Ok(None);
         }
         let current = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
@@ -52,6 +53,25 @@ where
                 .ok_or(PlayError::NoActiveSlot)?
                 .slot,
         ))
+    }
+
+    fn cut_slot(&self) -> Option<Slot> {
+        self.target.filter(|target| {
+            target.has_entry()
+                && !target.auto
+                && target.settings.duration.is_zero()
+                && !matches!(target.bound, Some(TargetBound::At(_)))
+        })?;
+        self.active
+            .get(self.active_current_index()?)
+            .filter(|active| {
+                active.track.attached()
+                    && !matches!(
+                        active.track.snapshot().as_ref().status,
+                        PlayingStatus::Failed { .. } | PlayingStatus::Released
+                    )
+            })
+            .map(|active| active.slot)
     }
 
     fn fade_transition(
@@ -66,6 +86,12 @@ where
             When::At(frame) => frame,
             When::Next => self.earliest()?,
             When::Deferred => return Err(PlayError::Untimed),
+        };
+        let cut = self.cut_slot();
+        let settings = if cut.is_some() {
+            consts::MATERIAL_RAMP
+        } else {
+            settings
         };
         let envelope = settings
             .admit(start, out.pass().map(|pass| pass.planned_tempo))
@@ -83,6 +109,9 @@ where
         let replacement = self.active.is_replacement(incoming);
         let continuation = self.continuation_slot(incoming)?;
         let result = out.together_owned(at, |out| {
+            if let Some(from) = cut {
+                out.material_cut(from)?;
+            }
             if let Some(from) = continuation {
                 out.continue_source(from, slot)?;
             }
@@ -102,18 +131,20 @@ where
                 out,
             )?;
             if let Some(index) = outgoing {
+                let stop = if cut.is_some() {
+                    TrackCommand::Pause { at }
+                } else {
+                    TrackCommand::Fade {
+                        at,
+                        envelope,
+                        dir: FadeDir::Out,
+                    }
+                };
                 self.active
                     .get_mut(index)
                     .ok_or(PlayError::NoActiveSlot)?
                     .track
-                    .apply(
-                        TrackCommand::Fade {
-                            at,
-                            envelope,
-                            dir: FadeDir::Out,
-                        },
-                        out,
-                    )?;
+                    .apply(stop, out)?;
             }
             Ok(())
         });
@@ -163,7 +194,7 @@ where
             .get(incoming)
             .ok_or(PlayError::NoActiveSlot)?
             .item;
-        let anchor = if self.tracks.is_changing_source(id)
+        let anchor = if self.continues_source(id)
             && let Some(current) = self.current_track().filter(|track| track.follows_host())
         {
             let rate = NonZeroU32::new(self.deck.mixer.sample_rate).ok_or(PlayError::Untimed)?;

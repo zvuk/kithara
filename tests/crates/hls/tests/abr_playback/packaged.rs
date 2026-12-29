@@ -1,14 +1,16 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
-    abr::{AbrEvent, AbrReason},
+    abr::{AbrEvent, AbrHandle, AbrReason},
     assets::{AssetStore, StorageBackend},
     audio::{
-        AudioConfig, AudioControl, AudioEvent, AudioRead, AudioSession, NoResamplerBackend,
-        ReadOutcome,
+        AudioConfig, AudioControl, AudioDecoderConfig, AudioEvent, AudioRead, AudioSession,
+        DecoderChangeCause, DecoderEvent, NoResamplerBackend, ReadOutcome,
     },
+    decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    events::{EventBus, EventReceiver},
+    effects::{Ceiling, LimiterConfig},
+    events::{EventBus, EventReceiver, TryRecvError},
     hls::{AbrMode, Hls, HlsConfig},
     host::{HostConfig, HostSettings},
     net::NetOptions,
@@ -24,6 +26,7 @@ use kithara::{
         TrackSettingsChange,
     },
     queue::{QueueControl, QueueEvent, TrackSource},
+    signal::AudioSpec,
     stream::{AudioCodec, Stream},
     warp::{Pitch, WarpConfig, WarpControls},
 };
@@ -31,16 +34,24 @@ use kithara_integration_tests::{
     HlsFixtureBuilder, TestServerHelper, abr_fast, auto,
     bufpool_ext::{Pools, TestPools, pools},
     event::TestEvent,
-    fixture_protocol::{DelayRule, PcmPattern},
+    fixture_protocol::{
+        DelayRule, GaplessEncoding, PackagedAudioRequest, PackagedAudioSource,
+        PackagedAudioVariantOverride, PackagedSignal, PcmPattern,
+    },
     hls_fixture::create_test_downloader,
     mock::{LaneAudio, LaneLoader},
-    offline::{OfflinePlayer, OfflinePlayerOptions},
+    offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions},
     output_continuity::{
-        CONTINUITY_BLOCK_FRAMES, CONTINUITY_SAMPLE_RATE, PlaybackProgressProbe,
+        CONTINUITY_BLOCK_FRAMES, CONTINUITY_SAMPLE_RATE, OutputGapStats, PlaybackProgressProbe,
         render_offline_window, render_until_audible,
     },
+    waits::render_until_position,
 };
-use kithara_test_utils::{TestTempDir, pace};
+use kithara_test_fixtures::signal::rms;
+use kithara_test_utils::{
+    TestTempDir, pace,
+    pcm_oracle::{ContinuityOracle, OracleProfile},
+};
 use tracing::info;
 use url::Url;
 
@@ -943,4 +954,321 @@ pub(crate) async fn manual_cross_codec_switch_sustains_post_switch_playback(
          longest stall window was {} ms",
         stats.max_stall_ms
     );
+}
+
+const SEAM_VARIANTS: usize = 3;
+const SEAM_SEGMENTS: usize = 16;
+
+#[kithara::fixture]
+pub(crate) async fn create_sine_switch_fixture() -> (TestServerHelper, Url) {
+    let server = TestServerHelper::new().await;
+    let builder = HlsFixtureBuilder::new()
+        .variant_count(SEAM_VARIANTS)
+        .variant_bandwidths(vec![64_000, 256_000, 768_000])
+        .segments_per_variant(SEAM_SEGMENTS)
+        .segment_duration_secs(0.5)
+        .packaged_audio(PackagedAudioRequest {
+            codec: AudioCodec::AacLc,
+            gapless_encoding: GaplessEncoding::None,
+            bit_rate: Some(64_000),
+            encoder_delay: None,
+            start_frame: None,
+            timescale: Some(CONTINUITY_SAMPLE_RATE),
+            trailing_delay: None,
+            source: PackagedAudioSource::Signal(PackagedSignal::Sine { freq_hz: 441.0 }),
+            variant_overrides: vec![
+                PackagedAudioVariantOverride {
+                    bit_rate: Some(256_000),
+                    variant: 1,
+                    ..PackagedAudioVariantOverride::default()
+                },
+                PackagedAudioVariantOverride {
+                    bit_rate: Some(768_000),
+                    codec: Some(AudioCodec::Flac),
+                    variant: 2,
+                    ..PackagedAudioVariantOverride::default()
+                },
+            ],
+            channels: 2,
+            sample_rate: CONTINUITY_SAMPLE_RATE,
+        });
+    let created = server
+        .create_hls(builder)
+        .await
+        .unwrap_or_else(|error| panic!("create sine switch fixture: {error}"));
+    (server, created.master_url())
+}
+
+struct SeamCapture {
+    player: OfflinePlayer,
+    abr: AbrHandle,
+    events: EventReceiver<TestEvent>,
+    seen: Vec<TestEvent>,
+    spec: AudioSpec,
+    pcm: Vec<f32>,
+    start: u64,
+}
+
+fn drain_seam_events(events: &mut EventReceiver<TestEvent>, seen: &mut Vec<TestEvent>) {
+    loop {
+        match events.try_recv() {
+            Ok(envelope) => seen.push(envelope.event),
+            Err(TryRecvError::Empty) => break,
+            Err(error) => panic!("switch event stream lost events: {error}"),
+        }
+    }
+    assert_no_playback_failures(seen);
+}
+
+fn decoder_changes(events: &[TestEvent]) -> Vec<(DecoderChangeCause, Option<AudioCodec>, usize)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Decoder(DecoderEvent::DecoderChanged {
+                cause,
+                codec,
+                variant,
+                ..
+            }) => Some((
+                *cause,
+                *codec,
+                usize::try_from(variant.expect("HLS decoder names its variant"))
+                    .expect("variant fits usize"),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn heard_variant(player: &OfflinePlayer) -> Option<usize> {
+    player
+        .deck_snapshot()
+        .slots
+        .iter()
+        .filter(|slot| slot.mark.is_some_and(|mark| mark.lane.frame > 0))
+        .find_map(|slot| slot.source.and_then(|source| source.variant_index))
+}
+
+async fn open_seam_capture(
+    server: &TestServerHelper,
+    url: Url,
+    backend: DecoderBackend,
+) -> SeamCapture {
+    let mut player = OfflinePlayer::with_options(
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(true)
+            .build(),
+        HostConfig::offline(pools())
+            .settings(
+                HostSettings::builder()
+                    .sample_rate(
+                        NonZeroU32::new(CONTINUITY_SAMPLE_RATE).expect("sample rate is non-zero"),
+                    )
+                    .build(),
+            )
+            .limiter(LimiterConfig::builder().ceiling(Ceiling::MAX).build())
+            .build(),
+    )
+    .await;
+    player
+        .set_volume(0.9)
+        .await
+        .expect("the player takes the volume");
+    let bus = EventBus::new(4_096);
+    let mut events = bus.subscribe();
+    let store = AssetStore::builder(pools())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(
+            NonZeroUsize::new(SEAM_VARIANTS * (SEAM_SEGMENTS + 2)).expect("fixture resources"),
+        )
+        .build();
+    let config = ResourceConfig::for_src(ResourceSrc::Url(url))
+        .store(store)
+        .downloader(server.modeled_downloader())
+        .decoder(AudioDecoderConfig::builder().backend(backend).build())
+        .initial_abr_mode(AbrMode::manual(0))
+        .events(bus)
+        .build();
+    let id = player.load_config(config).await;
+    player
+        .render_until_current(
+            id,
+            CONTINUITY_BLOCK_FRAMES,
+            WallInstant::now() + LOCAL_LOAD_DEADLINE,
+        )
+        .await;
+    render_until_position(&mut player, 16, 0.25, CONTINUITY_BLOCK_FRAMES, 5_000).await;
+    let abr = player
+        .with_queue(QueueControl::current_abr_handle)
+        .await
+        .expect("HLS track must expose AbrHandle");
+    let mut seen = Vec::new();
+    drain_seam_events(&mut events, &mut seen);
+    assert_eq!(
+        decoder_changes(&seen),
+        [(DecoderChangeCause::Initial, Some(AudioCodec::AacLc), 0)],
+        "capture must start on the AAC decoder of variant 0"
+    );
+    assert_eq!(abr.current_variant_index(), Some(0));
+    assert_eq!(heard_variant(&player), Some(0));
+    let spec = player.host().spec().await;
+    let start = player.host().position();
+    SeamCapture {
+        player,
+        abr,
+        events,
+        seen: Vec::new(),
+        spec,
+        pcm: Vec::new(),
+        start,
+    }
+}
+
+impl SeamCapture {
+    async fn capture(&mut self, blocks: usize) {
+        let expected = CONTINUITY_BLOCK_FRAMES * usize::from(self.spec.channels());
+        for _ in 0..blocks {
+            let block = self.player.render(CONTINUITY_BLOCK_FRAMES).await;
+            assert_eq!(block.len(), expected, "render must return a full block");
+            self.pcm.extend_from_slice(&block);
+            drain_seam_events(&mut self.events, &mut self.seen);
+        }
+    }
+
+    async fn capture_until_heard(&mut self, target: usize) {
+        const SWITCH_BUDGET_BLOCKS: usize = 430;
+
+        let period = OutputGapStats::block_duration_for(
+            CONTINUITY_BLOCK_FRAMES,
+            self.spec.sample_rate.get(),
+        );
+        for _ in 0..SWITCH_BUDGET_BLOCKS {
+            self.capture(1).await;
+            let applied = has_variant_applied(&self.seen, target);
+            if applied && heard_variant(&self.player) == Some(target) {
+                return;
+            }
+            time::sleep(period).await;
+        }
+        panic!(
+            "variant {target} was not applied and heard in {SWITCH_BUDGET_BLOCKS} blocks: \
+             applied={:?}, heard={:?}",
+            self.abr.current_variant_index(),
+            heard_variant(&self.player)
+        );
+    }
+
+    fn assert_active_tail(&self, label: &str) {
+        const ACTIVE_RMS: f32 = 0.017_782_8;
+
+        let channels = usize::from(self.spec.channels());
+        let context = self
+            .spec
+            .frames_for(Duration::from_millis(30))
+            .expect("context window fits frames")
+            .get();
+        let tail = &self.pcm[self.pcm.len() - context * channels..];
+        for channel in 0..channels {
+            let samples: Vec<f32> = tail
+                .iter()
+                .skip(channel)
+                .step_by(channels)
+                .copied()
+                .collect();
+            let level = rms(&samples);
+            assert!(
+                level > ACTIVE_RMS,
+                "{label}: channel {channel} context RMS {level} is not above -35 dBFS"
+            );
+        }
+    }
+}
+
+pub(crate) async fn manual_switch_keeps_pcm_continuity(
+    (server, url): (TestServerHelper, Url),
+    backend: DecoderBackend,
+    target: usize,
+) {
+    const LEAD_BLOCKS: usize = 22;
+    const TAIL_BLOCKS: usize = 87;
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend).await;
+
+    let (label, codec) = match target {
+        1 => ("abr_switch", AudioCodec::AacLc),
+        2 => ("codec_switch", AudioCodec::Flac),
+        other => panic!("unsupported switch target {other}"),
+    };
+    let mut capture = open_seam_capture(&server, url, backend).await;
+    capture.capture(LEAD_BLOCKS).await;
+    capture.assert_active_tail("before switch");
+    assert!(
+        decoder_changes(&capture.seen).is_empty(),
+        "{label}: decoder changed before the switch request"
+    );
+    assert_eq!(heard_variant(&capture.player), Some(0));
+
+    capture
+        .abr
+        .set_mode(AbrMode::manual(target))
+        .unwrap_or_else(|error| panic!("{label}: request variant {target}: {error}"));
+    capture.capture_until_heard(target).await;
+    let heard_at = capture.player.position();
+    capture.capture(TAIL_BLOCKS).await;
+    capture.assert_active_tail("after switch");
+
+    let applied: Vec<_> = capture
+        .seen
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Abr(AbrEvent::VariantApplied { from, to, reason }) => {
+                Some((from.get(), to.get(), *reason))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        applied,
+        [(0, target, AbrReason::ManualOverride)],
+        "{label}: one manual VariantApplied inside the capture"
+    );
+    assert_eq!(
+        decoder_changes(&capture.seen),
+        [(DecoderChangeCause::VariantSwitch, Some(codec), target)],
+        "{label}: one decoder switch to the target codec inside the capture"
+    );
+    assert_eq!(capture.abr.current_variant_index(), Some(target));
+    assert_eq!(heard_variant(&capture.player), Some(target));
+    assert!(
+        capture.player.position() > heard_at,
+        "{label}: playback must advance after the switch"
+    );
+
+    let SeamCapture {
+        player,
+        abr,
+        events,
+        spec,
+        pcm,
+        start,
+        ..
+    } = capture;
+    let frames = pcm.len() / usize::from(spec.channels());
+    assert_eq!(
+        u64::try_from(frames).expect("frames fit u64"),
+        player.host().position() - start,
+        "{label}: capture must hold every rendered frame"
+    );
+    assert_eq!(player.host().spec().await, spec, "output format changed");
+    drop(abr);
+    drop(events);
+    player.close().await;
+    ContinuityOracle::check(
+        OracleProfile::StreamingRealworld,
+        &pcm,
+        spec.channels(),
+        spec.sample_rate.get(),
+    )
+    .assert_clean(label);
 }

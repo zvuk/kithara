@@ -13,6 +13,7 @@ use super::{
     command::{QueueMailbox, QueuePostbox},
     meter::MeterReaders,
     slots::{Role, Slots},
+    transition::MaterialBacklog,
     types::{PendingHandover, SeekPosition, Target},
     view::{DeckObservation, QueueView},
 };
@@ -53,6 +54,7 @@ where
     pub(super) held_position: Option<SeekPosition>,
     pub(super) target: Option<Target>,
     pub(super) pending_handover: Option<PendingHandover>,
+    pub(super) material: MaterialBacklog<S>,
     pub(super) active: Slots<F::Track>,
     pub(super) postbox: QueuePostbox<S>,
     pub(super) mailbox: QueueMailbox<S>,
@@ -121,6 +123,7 @@ where
             held_position: None,
             target: None,
             pending_handover: None,
+            material: MaterialBacklog::default(),
             postbox,
             mailbox,
             view,
@@ -367,7 +370,7 @@ pub(crate) mod tests {
 
     use super::{
         super::{QueueCommand, types::Placement},
-        *,
+        PendingHandover, PlayerEvent, Queue, QueueConfig, Role, RuntimeHandle,
     };
     use crate::{
         CrossfadeLength::Seconds,

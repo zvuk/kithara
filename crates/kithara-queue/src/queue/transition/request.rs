@@ -344,6 +344,7 @@ where
             continued: None,
             repeat: None,
             chained: false,
+            material: self.material.take_start(id),
         };
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
@@ -566,9 +567,9 @@ where
             return Ok(false);
         }
         if let Some(SeekPosition::Held(to)) = self.held_position {
-            self.seek_to(to, out).map_err(play_error)?;
+            self.seek_sounding(to, out).map_err(play_error)?;
         }
-        Ok(true)
+        self.prepare_material(index, out)
     }
 
     fn preparing_target(&self, index: usize) -> Option<&Active<F::Track>> {
@@ -720,11 +721,19 @@ where
             }
         };
         let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
-        if self.tracks.is_changing_source(active.item)
+        if self.continues_source(active.item)
             && let Bound::AtOrAfter(frame) = bound
         {
             return Ok(Some(frame.max(earliest)));
         }
+        let (bound, earliest) = if self.target.is_some_and(|target| target.has_entry())
+            && let Bound::AtOrAfter(frame) = bound
+        {
+            let floor = self.material_floor(earliest);
+            (Bound::AtOrAfter(frame.max(floor)), floor)
+        } else {
+            (bound, earliest)
+        };
         let Some(frame) = active.track.entry(bound) else {
             return Ok(None);
         };
@@ -785,11 +794,12 @@ where
     pub(in crate::queue) fn finish_load(&mut self, index: usize) -> Result<bool, PlayError> {
         let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
         active.load = None;
-        Ok(self
-            .tracks
-            .records()
-            .iter()
-            .any(|record| record.id == active.item && record.status != TrackStatus::Cancelled))
+        Ok(match self.tracks.status(active.item) {
+            Some(status) => *status != TrackStatus::Cancelled,
+            None => self
+                .target
+                .is_some_and(|target| target.to == active.item && target.material.is_some()),
+        })
     }
 
     pub(super) fn load_settled(

@@ -108,10 +108,12 @@ impl PlayerTrack {
             self.shut();
             let offset = usize::try_from(remaining).unwrap_or(usize::MAX);
             self.finish_underrun(range.start.saturating_add(offset), sink);
-            sink.report(DeckEvent::Faded {
-                slot: sink.slot,
-                at: sink.at(range.start.saturating_add(offset)),
-            });
+            if !self.fade.is_material_cut() {
+                sink.report(DeckEvent::Faded {
+                    slot: sink.slot,
+                    at: sink.at(range.start.saturating_add(offset)),
+                });
+            }
         }
         if let StopState::Pending { deadline, .. } = self.stop
             && deadline <= sink.at(range.end)
@@ -167,9 +169,9 @@ impl PlayerTrack {
     }
 
     pub(in crate::rt) fn material_cut(&mut self) {
-        self.fade.declick_out(
+        self.fade.material_out(
             CrossfadeSettings {
-                duration: Seconds(crate::consts::MATERIAL_CUT_SECONDS),
+                duration: Seconds(crate::bridge::protocol::MATERIAL_CUT_SECONDS),
                 curve: CrossfadeCurve::Linear,
                 depth: 0.0,
                 position: 0.5,

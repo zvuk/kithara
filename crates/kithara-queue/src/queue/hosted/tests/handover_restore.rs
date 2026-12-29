@@ -4,7 +4,13 @@ use kithara_play::{Bound, DeckEvent, DeckMixSettingsChange, Position, TrackComma
 use kithara_render::bridge::{DeckProtocol, PlaybackFault, Slot, SlotState};
 use kithara_worker::Worker;
 
-use super::*;
+use super::{
+    ActionAtItemEnd, AudioChunkInfo, DeckMixerConfig, DeckPart, DeckPass, Duration, FrameCount,
+    LaneFrame, Outbox, Outcome, PlayError, Player, PlayingStatus, Queue, QueueCommand, QueueError,
+    QueueEvent, QueueFixture, Rejection, Returned, Role, ScopedReceipt, Seq, SessionFrame,
+    SlotMark, TestPools, TrackId, TrackReceipt, TrackSource, TrackStatus, When, WorkerOwner,
+    empty_queue, kithara, mock, with_outbox, worker_owner,
+};
 use crate::{
     AdvanceReason,
     CrossfadeLength::Seconds,
@@ -46,10 +52,6 @@ async fn a_source_change_follows_its_native_receipt_after_selection_changes(
         .queue
         .pending_handover
         .expect("native source entry submitted");
-    assert!(matches!(
-        rig.apply(QueueCommand::Seek { to: Position::ZERO }),
-        Err(PlayError::NotReady)
-    ));
     let receipts = if applied_before_cancel {
         rig.deck.block(SessionFrame::new(128), 0.0).unwrap()
     } else {
@@ -4907,11 +4909,6 @@ async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
         request(&mut rig, played, repaused);
     }
 
-    let seek = rig.apply(QueueCommand::Seek { to: Position::ZERO });
-    assert!(
-        matches!(seek, Err(PlayError::NotReady)),
-        "a seek waits for the seated replacement: {seek:?}"
-    );
     assert!(rig.queue.target.is_some_and(|target| target.to == id));
     assert!(rig.queue.tracks.is_changing_source(id));
 

@@ -88,8 +88,8 @@ async fn material_cut_enters_once_after_a_linear_fade(
         BLOCK - OFFSET - FADE + 1,
     ));
     for (index, sample) in left[OFFSET..OFFSET + FADE].iter().enumerate() {
-        let progress = num_traits::cast::<usize, f32>(index).unwrap()
-            / num_traits::cast::<usize, f32>(FADE - 1).unwrap();
+        let progress = num_traits::cast::<usize, f32>(index + 1).unwrap()
+            / num_traits::cast::<usize, f32>(FADE).unwrap();
         assert!(
             (*sample - LEVEL * (1.0 - progress)).abs() < 1e-5,
             "{index}: {sample}"
@@ -97,6 +97,12 @@ async fn material_cut_enters_once_after_a_linear_fade(
     }
     assert!(left[OFFSET + FADE].abs() < 1e-6);
     assert!((left[OFFSET + 2 * FADE] - LEVEL).abs() < 1e-5);
+    assert!(
+        !ends
+            .events
+            .drain()
+            .any(|event| matches!(event, crate::bridge::DeckEvent::Faded { .. }))
+    );
     let replies = receipts(&mut ends);
     let (_, outcome, parts) = replies
         .iter()

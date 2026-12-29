@@ -226,6 +226,7 @@ where
     /// The logical track retains its identity, media position and known duration
     /// while the incoming source has yet to report its extent.
     /// The accepted source changes when the replacement enters the deck.
+    /// A replacement waits in order behind an earlier one that did not enter.
     /// # Errors
     /// Returns an unknown or non-current identity, an admission refusal or a closed mailbox.
     pub fn replace_source<T: Into<TrackSource<S>>>(
@@ -247,6 +248,7 @@ where
     }
 
     /// Seeks the sounding track in media seconds.
+    /// During a replacement, sets the entry of the latest replacement.
     /// # Errors
     /// Returns an invalid finite position, the track's refusal or a closed mailbox.
     pub fn seek(&self, seconds: f64) -> Result<(), QueueError> {

@@ -176,7 +176,7 @@ impl Deck {
             }
             due.commands_mut().remove(0);
             let frames = kithara_signal::FrameCount::for_seconds(
-                crate::consts::MATERIAL_CUT_SECONDS,
+                crate::bridge::protocol::MATERIAL_CUT_SECONDS,
                 self.sample_rate,
             );
             let playing = self

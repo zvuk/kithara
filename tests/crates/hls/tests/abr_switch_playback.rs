@@ -1,7 +1,9 @@
 use kithara::{decode::DecoderBackend, platform::time::Duration};
 use kithara_integration_tests::{TestServerHelper, mixed_encrypted, mixed_plain, served_mp3};
 use kithara_test_utils::{TestTempDir, temp_dir};
-use packaged::{create_manual_packaged_abr_fixture, create_packaged_abr_fixture};
+use packaged::{
+    create_manual_packaged_abr_fixture, create_packaged_abr_fixture, create_sine_switch_fixture,
+};
 use url::Url;
 
 use super::abr_playback::{packaged, seek};
@@ -59,6 +61,30 @@ async fn manual_cross_codec_switch_sustains_post_switch_playback(
     #[future(awt)] mixed_plain: (TestServerHelper, Url),
 ) {
     packaged::manual_cross_codec_switch_sustains_post_switch_playback(temp_dir, mixed_plain).await;
+}
+
+#[kithara::test(
+    tokio,
+    multi_thread,
+    native,
+    serial,
+    timeout(Long),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
+#[case::abr_switch_sw(platform = not(android), DecoderBackend::Symphonia, 1)]
+#[case::abr_switch_hw(platform = apple, DecoderBackend::Apple, 1)]
+#[case::abr_switch_android(platform = android, DecoderBackend::default(), 1)]
+#[case::codec_switch_sw(platform = not(android), DecoderBackend::Symphonia, 2)]
+#[case::codec_switch_hw(platform = apple, DecoderBackend::Apple, 2)]
+#[case::codec_switch_android(platform = android, DecoderBackend::default(), 2)]
+async fn manual_switch_keeps_pcm_continuity(
+    #[case] backend: DecoderBackend,
+    #[case] target: usize,
+    #[future(awt)] create_sine_switch_fixture: (TestServerHelper, Url),
+) {
+    packaged::manual_switch_keeps_pcm_continuity(create_sine_switch_fixture, backend, target).await;
 }
 
 #[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(5))]

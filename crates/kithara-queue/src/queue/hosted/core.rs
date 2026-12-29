@@ -82,6 +82,7 @@ where
                     },
                     out,
                 );
+                self.material.settle_late(active.item, &settled);
                 if let Some(super::super::types::SeekPosition::Pending {
                     item,
                     sent: SeekBatch::Deck(caller),
@@ -338,6 +339,7 @@ where
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
         let result = self.apply_command(command, output, out).map_err(play_error);
+        self.advance_material(output, out);
         self.pump_loads(output, out);
         self.publish();
         result
@@ -407,6 +409,7 @@ where
             warn!(%error, "loaded queue target could not enter");
         }
         self.reap_released();
+        self.advance_material(output, out);
         self.publish();
         result
     }
@@ -565,6 +568,7 @@ where
     fn wants_output(&self) -> bool {
         self.target.is_some()
             || self.pending_handover.is_some()
+            || self.material.is_waiting()
             || self.active.tracks().any(Track::wants_output)
             || self.initial_load_pending()
     }

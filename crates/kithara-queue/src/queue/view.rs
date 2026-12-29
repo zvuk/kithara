@@ -178,6 +178,9 @@ where
                 }
                 _ => {}
             }
+            if let Some(to) = self.material_position() {
+                track.position = to;
+            }
         }
         let slot = track
             .as_ref()

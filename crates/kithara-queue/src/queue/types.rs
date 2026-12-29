@@ -112,6 +112,40 @@ pub(super) enum TargetBound {
     At(SessionFrame),
 }
 
+/// The media entry of a material replacement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MaterialEntry {
+    /// No seek follows the replacement.
+    Unbound,
+    /// A seek that the incoming track did not get yet.
+    Held(Position),
+    /// A seek that the incoming track got.
+    Bound(Position),
+}
+
+impl MaterialEntry {
+    pub(super) const fn from_seek(seek: Option<Position>) -> Self {
+        match seek {
+            Some(to) => Self::Held(to),
+            None => Self::Unbound,
+        }
+    }
+
+    pub(super) const fn held(self) -> Option<Position> {
+        match self {
+            Self::Held(to) => Some(to),
+            Self::Unbound | Self::Bound(_) => None,
+        }
+    }
+
+    pub(super) const fn position(self) -> Option<Position> {
+        match self {
+            Self::Held(to) | Self::Bound(to) => Some(to),
+            Self::Unbound => None,
+        }
+    }
+}
+
 /// The transition the queue carries out, and why.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Target {
@@ -128,9 +162,15 @@ pub(super) struct Target {
     pub(super) continued: Option<Continuation>,
     pub(super) repeat: Option<Seq>,
     pub(super) chained: bool,
+    pub(super) material: Option<MaterialEntry>,
 }
 
 impl Target {
+    /// Whether the incoming track enters at an explicit media position.
+    pub(super) const fn has_entry(&self) -> bool {
+        matches!(self.material, Some(MaterialEntry::Bound(_)))
+    }
+
     /// Whether a replacement seat is in flight; its receipt alone applies
     /// the requested play state.
     pub(super) fn seated(&self) -> bool {
@@ -219,6 +259,7 @@ mod tests {
             continued: None,
             repeat: None,
             chained: false,
+            material: None,
         };
 
         assert_eq!(target.to, TrackId(5));
@@ -246,6 +287,7 @@ mod tests {
             continued: None,
             repeat: None,
             chained: false,
+            material: None,
         };
         assert_eq!(target.to, TrackId(5));
         assert_eq!(target.settings.duration, Seconds(0.0));

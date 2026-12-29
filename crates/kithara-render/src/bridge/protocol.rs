@@ -13,6 +13,9 @@ use super::{
 };
 use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver};
 
+/// Seconds of the linear material-cut fade.
+pub const MATERIAL_CUT_SECONDS: f32 = 0.004;
+
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
 pub enum DeckProtocol {}

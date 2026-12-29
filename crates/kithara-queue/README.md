@@ -66,8 +66,8 @@ queue.play();
 `replace_source(current_id, source)` prepares another source for the current
 track, retaining its identity, metadata, position and play/pause state. The
 accepted URL changes when the replacement enters the deck. Preparation failure
-keeps the accepted resource. A seek cancels preparation; during a submitted
-handover it returns `NotReady` until that handover settles.
+keeps the accepted resource. A seek during preparation sets the entry of the
+replacement. Later replacements wait in order until that entry settles.
 
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.

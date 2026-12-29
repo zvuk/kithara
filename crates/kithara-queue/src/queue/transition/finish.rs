@@ -202,6 +202,7 @@ where
             continued: None,
             repeat: Some(seq),
             chained: false,
+            material: None,
         });
         Ok(())
     }
