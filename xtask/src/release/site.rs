@@ -313,9 +313,170 @@ mod tests {
         assert!(!section.contains("gitlab.internal"));
     }
 
-    /// The section lands beside the player in its page. Every class it uses is
-    /// styled by the section or page. Every tab has a panel, and it paints
-    /// with the page palette.
+    fn archive(root: &Path, name: &str, files: &[(&str, &str)]) -> Result<(String, String)> {
+        let source = root.join(name).with_extension("source");
+        fs::create_dir_all(&source)?;
+        for (path, text) in files {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().context("fixture directory")?)?;
+            fs::write(file, text)?;
+        }
+        let output = root.join(name);
+        let status = Command::new(ToolsConfig::default().program("zip"))
+            .current_dir(source)
+            .args(["-qr"])
+            .arg(&output)
+            .arg(".")
+            .status()?;
+        anyhow::ensure!(status.success(), "zip {name} failed");
+        Ok((name.into(), crate::release::sha256(&output)?))
+    }
+
+    fn assert_downloads(html: &str, tag: &str, artifacts: &[(String, String)]) {
+        for (name, checksum) in artifacts {
+            let url = format!("/releases/download/{tag}/{name}\"");
+            let digest = format!(r#"<code title="SHA-256 {checksum}">{checksum}</code>"#);
+            assert!(
+                html.split("</li>")
+                    .any(|row| row.contains(&url) && row.contains(&digest)),
+                "missing download or checksum for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn pages_keep_the_player_studio_and_documentation_separate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let out = root.join("site");
+        let app = "kithara-app-wasm-pages.zip";
+        let mut cfg = serde_json::from_value::<ReleaseConfig>(serde_json::json!({
+            "github_repo": "example/player",
+            "gitlab_host": "gitlab.internal",
+            "wasm_asset": "player.zip",
+            "wasm_dist": "player/dist",
+            "wasm_app_asset": app,
+            "wasm_app_dist": "studio/dist",
+            "wasm_app_pages_path": "app"
+        }))?;
+        let mut artifacts = vec![
+            archive(
+                root,
+                &cfg.wasm_asset,
+                &[
+                    ("dist/index.html", "<head></head><main>player</main>"),
+                    ("dist/_headers", "player headers"),
+                    ("dist/coi-serviceworker.js", "player worker"),
+                ],
+            )?,
+            archive(
+                root,
+                app,
+                &[
+                    ("dist/index.html", "<main>studio</main>"),
+                    ("dist/_headers", "studio headers"),
+                    ("dist/coi-serviceworker.js", "studio worker"),
+                ],
+            )?,
+        ];
+        for platform in ["ios", "android", "web"] {
+            let asset = format!("{platform}.zip");
+            artifacts.push(archive(root, &asset, &[("api/index.html", platform)])?);
+            cfg.docs.insert(
+                platform.into(),
+                DocsChannel {
+                    asset,
+                    archive: "api".into(),
+                    label: platform.into(),
+                    pages_path: format!("docs/{platform}"),
+                    ..DocsChannel::default()
+                },
+            );
+        }
+        let latest = section(&cfg, "1.2.3", &["demo".into()], &artifacts);
+        assemble(&cfg, &ToolsConfig::default(), root, &latest, &out)?;
+
+        let page = fs::read_to_string(out.join("index.html"))?;
+        assert!(page.contains(&latest));
+        assert!(
+            page.split("</li>")
+                .any(|row| row.contains(app) && row.contains("Two-deck WebGPU studio bundle"))
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("app/index.html"))?,
+            "<main>studio</main>"
+        );
+        assert_downloads(&page, "v1.2.3", &artifacts);
+        for (route, bundle) in [("", "player"), ("app", "studio")] {
+            let path = out.join(route);
+            assert_eq!(
+                fs::read_to_string(path.join("_headers"))?,
+                format!("{bundle} headers")
+            );
+            assert_eq!(
+                fs::read_to_string(path.join("coi-serviceworker.js"))?,
+                format!("{bundle} worker")
+            );
+            let html = fs::read_to_string(path.join("index.html"))?;
+            assert!(html.contains(&format!("<main>{bundle}")));
+            for host in ["silvercomet.top", "gitlab.zvq.me", cfg.gitlab_host.as_str()] {
+                assert!(!html.contains(host), "{route}/index.html contains {host}");
+            }
+        }
+        for docs in cfg.docs.values() {
+            assert!(page.contains(&format!(r#"href="{}/""#, docs.pages_path)));
+            assert_eq!(
+                fs::read_to_string(out.join(&docs.pages_path).join("index.html"))?,
+                docs.label
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn assembly_refuses_to_replace_an_existing_page() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let out = root.join("site");
+        fs::create_dir(&out)?;
+        fs::write(out.join("index.html"), "existing")?;
+        let cfg = ReleaseConfig {
+            wasm_dist: "dist".into(),
+            ..config()
+        };
+        archive(root, &cfg.wasm_asset, &[("dist/index.html", "player")])?;
+        let error = assemble(&cfg, &ToolsConfig::default(), root, "", &out).unwrap_err();
+        assert!(error.to_string().contains("index.html is laid out twice"));
+        assert_eq!(fs::read_to_string(out.join("index.html"))?, "existing");
+        Ok(())
+    }
+
+    #[test]
+    fn nightly_links_docs_and_checked_downloads_without_a_crates_panel() {
+        let cfg = ReleaseConfig {
+            nightly_tag: "nightly".into(),
+            ..config()
+        };
+        let artifacts: Vec<_> = ["desktop.zip", "studio.zip"]
+            .into_iter()
+            .chain(cfg.docs_assets())
+            .map(|name| (name.to_owned(), crate::digest::sha256_hex(name.as_bytes())))
+            .collect();
+        let html = section(&cfg, &cfg.nightly_tag, &[], &artifacts);
+
+        assert!(html.contains(r#"id="release-docs""#));
+        assert!(html.contains(r#"href="docs/ios/documentation/""#));
+        assert!(html.contains(r#"id="release-downloads""#));
+        assert!(html.contains(r#"/releases/tag/nightly""#));
+        assert!(html.contains(r#"/tree/nightly""#));
+        assert_downloads(&html, "nightly", &artifacts);
+        for absent in ["release-crates", "crates.io/", "docs.rs/", "/vnightly"] {
+            assert!(!html.contains(absent), "unexpected {absent}");
+        }
+        assert_eq!(html.matches(r#"type="radio""#).count(), 2);
+        assert_eq!(html.matches(r#"class="tab-panel""#).count(), 2);
+    }
+
     #[test]
     fn the_release_section_joins_the_player_page() {
         let player = fs::read_to_string(
@@ -330,6 +491,10 @@ mod tests {
         );
 
         let page = with_latest(&player, &latest).unwrap();
+        assert!(page.contains(r#"href="./app/""#));
+        for marker in ["silvercomet.top", "gitlab.zvq.me", "drm/master.m3u8"] {
+            assert!(!page.contains(marker), "player contains {marker}");
+        }
         let style = page.find("<style>\n.release{").expect("section style");
         let at = page.find(r#"<section id="latest""#).expect("section");
         assert!(style < page.find("</head>").unwrap());
