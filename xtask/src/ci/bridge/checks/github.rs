@@ -368,7 +368,7 @@ fn latest_run<'a>(runs: &'a [Value], pull: &PullRequest) -> Result<Option<&'a Va
 }
 
 fn matches_pull(run: &Value, pull: &PullRequest) -> bool {
-    matches_source(run, pull) && run["path"].as_str() == Some(".github/workflows/ci.yml")
+    matches_source(run, pull) && run["path"].as_str() == Some(Github::CI_WORKFLOW_PATH)
 }
 
 fn matches_source(run: &Value, pull: &PullRequest) -> bool {
@@ -453,7 +453,7 @@ mod tests {
     }
 
     fn run(id: u64, status: &str, conclusion: &str) -> Value {
-        json!({ "id": id, "workflow_id": 10, "check_suite_id": id * 10, "name": "CI", "run_attempt": 2, "head_sha": "a".repeat(40), "head_branch": "feature", "head_repository": {"full_name":"fork/kithara"}, "path":".github/workflows/ci.yml", "event":"push", "status":status, "conclusion":conclusion, "html_url":"https://github.com/fork/kithara/actions/runs/2" })
+        json!({ "id": id, "workflow_id": 10, "check_suite_id": id * 10, "name": "CI", "run_attempt": 2, "head_sha": "a".repeat(40), "head_branch": "feature", "head_repository": {"full_name":"fork/kithara"}, "path":Github::CI_WORKFLOW_PATH, "event":"push", "status":status, "conclusion":conclusion, "html_url":"https://github.com/fork/kithara/actions/runs/2" })
     }
 
     fn job(name: &str, conclusion: &str) -> Value {

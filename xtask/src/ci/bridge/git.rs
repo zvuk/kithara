@@ -843,7 +843,7 @@ fn merge_base_into(tree: &Path, base: &str) -> Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use reqwest::Url;
     use tempfile::TempDir;
 
@@ -863,7 +863,7 @@ mod tests {
         );
     }
 
-    fn config(state: &Path) -> BridgeConfig {
+    pub(in crate::ci::bridge) fn config(state: &Path) -> BridgeConfig {
         BridgeConfig {
             github_repo: "owner/repo".into(),
             github_token_file: state.join("github.token"),

@@ -35,6 +35,8 @@ pub(in crate::ci::bridge) struct Github {
 }
 
 impl Github {
+    pub(in crate::ci::bridge) const CI_WORKFLOW_PATH: &'static str = ".github/workflows/ci.yml";
+
     pub(in crate::ci::bridge) fn new(config: &BridgeConfig) -> Result<Self> {
         let token = read_secret(&config.github_token_file, "GitHub token")?;
         Ok(Self {
@@ -1325,7 +1327,7 @@ fn check_placement_run(run: &Execution, workflow: &Value) -> Result<()> {
             && run.github_run.is_some()
             && workflow["run_attempt"] == 1
             && workflow["event"] == "workflow_dispatch"
-            && workflow["path"] == ".github/workflows/ci.yml"
+            && workflow["path"] == Github::CI_WORKFLOW_PATH
             && workflow["head_sha"] == identity.head
             && workflow["head_branch"] == run.placement.branch
             && workflow["head_repository"]["full_name"] == identity.repository,
@@ -1461,7 +1463,7 @@ mod tests {
         let workflow = json!({
             "id":5, "run_attempt":1, "event":"workflow_dispatch",
             "status":"completed",
-            "path":".github/workflows/ci.yml", "head_sha":run.placement.plan.request.identity.head,
+            "path":Github::CI_WORKFLOW_PATH, "head_sha":run.placement.plan.request.identity.head,
             "head_branch":"topic", "head_repository":{"full_name":run.placement.plan.request.identity.repository},
         });
         check_placement_run(&run, &workflow).unwrap();

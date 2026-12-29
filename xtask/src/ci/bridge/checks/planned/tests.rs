@@ -13,14 +13,14 @@ use crate::ci::{
     lane::plan::Purpose,
 };
 
-const CHECK: &str = "linux-lint@merge/linux/x86_64";
+const CHECK: &str = "probe@merge/linux/x86_64";
 const LINK: &str = "https://gitlab.example/project/-/jobs/42";
 const CI: &str = "kithara/ci";
 const HOSTED: &str = "kithara/github-ci";
 const VERDICT: &str = consts::STATUS_CONTEXT;
-const LOGICAL: &str = "kithara/check/linux-lint@merge/linux/x86_64";
+const LOGICAL: &str = "kithara/check/probe@merge/linux/x86_64";
 const PIPELINE: &str = "GitLab / pipeline";
-const JOB: &str = "linux:lint";
+const JOB: &str = "verify:probe";
 
 #[test]
 fn retirement_keeps_known_logical_contexts_without_status_reads() {
@@ -153,8 +153,8 @@ fn delegated(attempt: &Attempt<'_>, gitlab: Result<Snapshot>) -> Projection {
 
 fn proof(rule: &Assignment, job: &Value) -> Result<bool> {
     qualify(rule, job, job["runner"]["id"].as_u64(), |id, file| {
-        ensure!(id == 42 && file == "linux.xml", "missing report");
-        Ok(r#"<testsuite><testcase classname="linux" name="ok" time="1"/></testsuite>"#.into())
+        ensure!(id == 42 && file == "probe.xml", "missing report");
+        Ok(r#"<testsuite><testcase classname="probe" name="ok" time="1"/></testsuite>"#.into())
     })
 }
 
@@ -236,7 +236,7 @@ fn missing_reports_and_unsupported_baselines_keep_raw_failures() {
     let mut run = execution();
     let passed = job(JOB, "success");
     let rule = run.placement.plan.checks.get_mut(CHECK).unwrap();
-    rule.reports.insert("linux-junit".into());
+    rule.reports.insert("probe-junit".into());
     let missing = delegated(&attempt(&run), Ok(pipeline(&run, vec![passed.clone()])));
     assert_ne!(status(&missing, CI).state, "success");
     for (finished, expected) in [
@@ -403,19 +403,13 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         observed.withdraw_success();
         assert_eq!(status(&observed, "GitHub / external").state, "failure");
         assert_eq!(status(&observed, VERDICT).state, "pending");
-        assert_eq!(
-            status(&observed, CI).state,
-            if expected == "failure" {
-                "failure"
-            } else {
-                "pending"
-            }
-        );
-        let raw = observed
-            .statuses
-            .iter()
-            .position(|status| status.context.starts_with("GitHub /"))
-            .unwrap();
+        let withdrawn = if expected == "failure" {
+            "failure"
+        } else {
+            "pending"
+        };
+        assert_eq!(status(&observed, CI).state, withdrawn);
+        let raw = position(&observed, "GitHub / external");
         assert!(
             observed
                 .statuses
@@ -449,8 +443,8 @@ fn assigned_hosted_checks_follow_the_current_run_after_the_deadline() {
     plan.github = Some("{}".into());
     let mut hosted = plan.checks[CHECK].clone();
     hosted.provider = Fleet::Github;
-    hosted.jobs = BTreeSet::from(["Gate / lane / linux-lint".to_owned()]);
-    let id = "linux-lint@source-head/linux/x86_64";
+    hosted.jobs = BTreeSet::from(["Gate / lane / probe".to_owned()]);
+    let id = "probe@source-head/linux/x86_64";
     plan.checks.insert(id.into(), hosted);
     let current = Attempt {
         now: run.deadline,
@@ -470,7 +464,7 @@ fn assigned_hosted_checks_follow_the_current_run_after_the_deadline() {
             Evidence::Github {
                 run: json!({"id":run_id, "event":"workflow_dispatch", "run_attempt":number, "status":state, "conclusion":"success"}),
                 jobs: vec![json!({
-                    "id":100, "name":"Gate / lane / linux-lint",
+                    "id":100, "name":"Gate / lane / probe",
                     "status":"completed", "conclusion":"success", "app":{"id":15368},
                     "head_sha":"a".repeat(40), "started_at":"2030-01-02T03:04:05Z",
                     "html_url":"https://github.com/source/project/actions/runs/5/job/100"
@@ -544,13 +538,9 @@ fn an_explicit_base_switch_fences_writes_and_retry_on_the_previous_base() {
     let base = &"b".repeat(40);
     let prior = ledger.place(placement.clone()).unwrap();
     let next = "f".repeat(40);
-    placement.plan.request.identity.base.clone_from(&next);
-    placement
-        .plan
-        .request
-        .identity
-        .policy_revision
-        .clone_from(&next);
+    let identity = &mut placement.plan.request.identity;
+    identity.base.clone_from(&next);
+    identity.policy_revision.clone_from(&next);
     placement.plan.generation = "9".repeat(64);
     let current = ledger.place(placement).unwrap();
     assert_eq!(

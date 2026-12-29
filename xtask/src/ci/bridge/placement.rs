@@ -349,7 +349,7 @@ pub(super) mod tests {
             ("KITHARA_CACHE_TRUST", "trusted"),
             ("KITHARA_PIPELINE_KIND", "main"),
             ("KITHARA_REQUIRED_CHECKS", "other"),
-            ("KITHARA_ONLY", "linux-lint"),
+            ("KITHARA_ONLY", "probe"),
         ] {
             let mut changed = vars.clone();
             changed.insert(key.to_owned(), wrong.to_owned());

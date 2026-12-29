@@ -63,10 +63,21 @@ pub(in crate::ci) fn freeze(
     let ci = KitharaExt::load(root)?.ci;
     ci.validate()?;
     let catalog = Catalog::load(root, &ci)?;
+    freeze_catalog(&catalog, &ci, request, policy, routes, github_control)
+}
+
+pub(super) fn freeze_catalog(
+    catalog: &Catalog,
+    ci: &CiProjectConfig,
+    request: PlanRequest,
+    policy: &PlanningPolicy,
+    routes: &Routes,
+    github_control: bool,
+) -> Result<FrozenPlan> {
     let mut policy = policy.clone();
-    let mut plan = resolve(&catalog, &ci, request, &policy)?;
-    freeze_ready_narrow(&catalog, &ci, &mut policy, &mut plan)?;
-    let project = |provider| frontend::project(&catalog, &ci, &plan, provider, None, None, false);
+    let mut plan = resolve(catalog, ci, request, &policy)?;
+    freeze_ready_narrow(catalog, ci, &mut policy, &mut plan)?;
+    let project = |provider| frontend::project(catalog, ci, &plan, provider, None, None, false);
     let gitlab = project(Fleet::Gitlab)?;
     let github = project(Fleet::Github)?;
     let mut variables: BTreeMap<String, String> =
@@ -109,14 +120,14 @@ pub(in crate::ci) fn freeze(
                     for report in &check.reports {
                         verdict::report_artifact_file(definition, report)?;
                     }
-                    gitlab_jobs(&catalog, definition)
+                    gitlab_jobs(catalog, definition)
                 }
                 (Fleet::Github, Purpose::SourceHead) => {
                     ensure!(
                         check.reports.is_empty(),
                         "no GitHub report binding for {definition}"
                     );
-                    BTreeSet::from([github_job(&ci, &github, check)?])
+                    BTreeSet::from([github_job(ci, &github, check)?])
                 }
                 _ => anyhow::bail!("no isolated native checkout for {}", admission.check),
             };

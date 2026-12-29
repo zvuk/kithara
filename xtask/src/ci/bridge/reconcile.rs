@@ -2214,10 +2214,7 @@ mod tests {
     use crate::{ci::bridge::placement::tests::fixture, consts};
 
     fn status_config() -> BridgeConfig {
-        let mut config: BridgeConfig = toml::from_str(include_str!(
-            "../../../../.config/bridge/config.example.toml"
-        ))
-        .unwrap();
+        let mut config = super::super::git::tests::config(Path::new("state"));
         config.github_branch = "release".into();
         config.gitlab_branch = "stable".into();
         config.gitlab_url = "https://gitlab.example/".parse().unwrap();
@@ -4664,6 +4661,14 @@ mod tests {
         }
     }
 
+    fn default_status(pipeline_id: u64, state: &str, description: &str) -> DefaultBranchStatus {
+        DefaultBranchStatus {
+            pipeline_id,
+            state: state.into(),
+            description: description.into(),
+        }
+    }
+
     #[test]
     fn unreadable_trust_retires_placements_without_changing_receipts_or_refs() {
         for (list_error, variable, error) in [
@@ -4677,9 +4682,10 @@ mod tests {
             let ledger = Ledger::new(directory.path()).unwrap();
             let pull = ready_pull();
             let placement = placement_for(&pull);
+            let expected: BTreeSet<_> = placement.plan.checks.keys().cloned().collect();
             ledger.place(placement).unwrap();
-            let snapshot =
-                std::fs::read(directory.path().join("verification-ledger.json")).unwrap();
+            let path = directory.path().join("verification-ledger.json");
+            let snapshot = fs::read(&path).unwrap();
             let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
                 "$AUTHORS".into(),
             )]);
@@ -4695,18 +4701,9 @@ mod tests {
             );
             assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
             if error {
-                assert_eq!(
-                    std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
-                    snapshot
-                );
+                assert_eq!(fs::read(&path).unwrap(), snapshot);
             }
-            assert!(
-                bridge
-                    .retired_checks
-                    .borrow()
-                    .iter()
-                    .any(|ids| ids.contains("linux-lint@merge/linux/x86_64"))
-            );
+            assert!(bridge.retired_checks.borrow().contains(&expected));
             assert!(bridge.dispatches.borrow().is_empty());
             assert!(bridge.pushes.borrow().is_empty());
             assert!(bridge.cancelled_refs.borrow().is_empty());
@@ -4724,15 +4721,9 @@ mod tests {
                     assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
                 }
             }
+            let status = default_status(23, "success", "main terminal");
             ledger
-                .record_default_branch(
-                    &pull.head_sha,
-                    DefaultBranchStatus {
-                        pipeline_id: 23,
-                        state: "success".into(),
-                        description: "main terminal".into(),
-                    },
-                )
+                .record_default_branch(&pull.head_sha, status)
                 .unwrap();
             ledger.forget_default_branch(&pull.head_sha).unwrap();
             bridge
@@ -4757,19 +4748,12 @@ mod tests {
         let mut main = ready_pull();
         main.head_sha = "f".repeat(40);
         let base = "b".repeat(40);
-        let old = ledger.reserve(&main.head_sha, &base, Scope::Full).unwrap();
+        let head = &main.head_sha;
+        let attempt = ledger.reserve(head, &base, Scope::Full).unwrap().attempt;
+        ledger.attach(head, &base, attempt, 11).unwrap();
+        let verified = VerificationState::Verified;
         ledger
-            .attach(&main.head_sha, &base, old.attempt, 11)
-            .unwrap();
-        ledger
-            .finish(
-                &main.head_sha,
-                &base,
-                old.attempt,
-                11,
-                VerificationState::Verified,
-                None,
-            )
+            .finish(head, &base, attempt, 11, verified, None)
             .unwrap();
         let mut revoked = ready_pull();
         revoked.number = 8;
@@ -4790,10 +4774,7 @@ mod tests {
         verify_open_pulls_with(&bridge, &ledger, &main.head_sha).unwrap();
         assert_eq!(bridge.statuses.borrow()[&main.head_sha].0, "success");
         assert_eq!(bridge.statuses.borrow()[&revoked.head_sha].0, "pending");
-        assert_eq!(
-            ledger.get(&main.head_sha, &base).unwrap().unwrap().state,
-            VerificationState::Verified
-        );
+        assert_eq!(ledger.get(head, &base).unwrap().unwrap().state, verified);
         assert_eq!(bridge.sweep_list_calls.get(), 1);
         assert!(bridge.cancelled_refs.borrow().contains(&reference));
         assert!(bridge.dispatches.borrow().is_empty());
@@ -4804,51 +4785,32 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let placement = placement_for(&ready_pull());
-        let identity = placement.plan.request.identity.clone();
-        let entry = ledger.place(placement).unwrap();
+        let expected: BTreeSet<_> = placement.plan.checks.keys().cloned().collect();
+        let id = &placement.plan.request.identity;
+        let attempt = ledger.place(placement.clone()).unwrap().attempt;
+        ledger.attach(&id.head, &id.base, attempt, 11).unwrap();
+        let current = ledger.get(&id.head, &id.base).unwrap().unwrap();
+        let verified = VerificationState::Verified;
         ledger
-            .attach(&identity.head, &identity.base, entry.attempt, 11)
+            .finish_placement(&current, verified, false, "accepted".into())
             .unwrap();
-        let current = ledger.get(&identity.head, &identity.base).unwrap().unwrap();
-        ledger
-            .finish_placement(
-                &current,
-                VerificationState::Verified,
-                false,
-                "accepted".into(),
-            )
-            .unwrap();
-        ledger
-            .record_default_branch(
-                &identity.head,
-                DefaultBranchStatus {
-                    pipeline_id: 12,
-                    state: "failure".into(),
-                    description: "main failed".into(),
-                },
-            )
-            .unwrap();
-        let receipt = std::fs::read(directory.path().join("verification-ledger.json")).unwrap();
+        let status = default_status(12, "failure", "main failed");
+        ledger.record_default_branch(&id.head, status).unwrap();
+        let path = directory.path().join("verification-ledger.json");
+        let receipt = fs::read(&path).unwrap();
         let bridge = FakeBridge::new(Vec::new());
         bridge
-            .report_status(&identity.head, "failure", "main failed", None)
+            .report_status(&id.head, "failure", "main failed", None)
             .unwrap();
         for _ in 0..2 {
             verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
-            assert_eq!(bridge.statuses.borrow()[&identity.head].0, "failure");
+            assert_eq!(bridge.statuses.borrow()[&id.head].0, "failure");
         }
-        assert_eq!(bridge.retired_checks.borrow().len(), 2);
-        assert!(
-            bridge
-                .retired_checks
-                .borrow()
-                .iter()
-                .all(|checks| checks.contains("linux-lint@merge/linux/x86_64"))
-        );
         assert_eq!(
-            std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
-            receipt
+            *bridge.retired_checks.borrow(),
+            [expected.clone(), expected]
         );
+        assert_eq!(fs::read(path).unwrap(), receipt);
     }
 
     impl PullBridge for FakeBridge {
