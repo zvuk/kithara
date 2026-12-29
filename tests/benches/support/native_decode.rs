@@ -1,11 +1,14 @@
 use std::{
     ffi::{CStr, CString, OsStr, c_char, c_void},
     fs::{self, File},
-    io::{Cursor, Read as _},
+    io::{self, Cursor, Read as _},
     mem::MaybeUninit,
     os::{
         fd::AsRawFd as _,
-        unix::{ffi::OsStrExt as _, fs::MetadataExt as _},
+        unix::{
+            ffi::OsStrExt as _,
+            fs::{MetadataExt as _, PermissionsExt as _},
+        },
     },
     path::Path,
     ptr::NonNull,
@@ -34,6 +37,7 @@ use symphonia::core::{
     io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions},
     meta::MetadataOptions,
 };
+use tempfile::Builder;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Workload {
@@ -411,10 +415,22 @@ impl Drop for Session<'_> {
 }
 
 impl Yuby {
+    fn snapshot(path: &Path) -> Result<File> {
+        let mut source = File::open(path)?;
+        ensure!(source.metadata()?.is_file(), "expected a Yuby library");
+        let mut copy = Builder::new()
+            .permissions(fs::Permissions::from_mode(0o400))
+            .tempfile()?;
+        io::copy(&mut source, copy.as_file_mut())?;
+        let snapshot = File::open(copy.path())?;
+        copy.close()?;
+        ensure!(snapshot.metadata()?.nlink() == 0, "linked Yuby snapshot");
+        Ok(snapshot)
+    }
+
     pub(crate) fn load(path: &Path, expected: &str) -> Result<Self> {
-        let mut file = File::open(path)?;
-        ensure!(file.metadata()?.is_file(), "expected a Yuby library");
         ensure!(cfg!(target_endian = "little"), "Yuby requires s16le");
+        let mut file = Self::snapshot(path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let digest = hex::encode(Sha256::digest(&bytes));
