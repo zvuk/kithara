@@ -281,6 +281,7 @@ gain_matrix!(
     POISON16,
     |x| x
 );
+
 gain_matrix!(
     KERNEL_HALF_F32,
     "pcm_half_gain_f32",
@@ -292,6 +293,7 @@ gain_matrix!(
     POISON32,
     |x| f32::from(x) / 32_768.0
 );
+
 gain_matrix!(
     KERNEL_HALF_F64,
     "pcm_half_gain_f64",

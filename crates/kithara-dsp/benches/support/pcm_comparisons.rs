@@ -731,6 +731,7 @@ rotating_probes!(
     case_i32_rust_scalar_64mib,
     case_i32_bench_simd_64mib
 );
+
 rotating_probes!(
     KERNEL_LLC_DYADIC_I16,
     native_llc_dyadic_i16,
@@ -743,6 +744,7 @@ rotating_probes!(
     case_i16_dyadic_rust_scalar_64mib,
     case_i16_dyadic_bench_simd_64mib
 );
+
 rotating_probes!(
     KERNEL_LLC_DYADIC_I32,
     native_llc_dyadic_i32,
