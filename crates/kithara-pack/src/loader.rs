@@ -6,12 +6,9 @@ use std::{
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
 };
-use std::{marker::PhantomData, sync::atomic::AtomicU64};
+use std::{future::poll_fn, marker::PhantomData, sync::atomic::AtomicU64};
 
-use futures::{
-    FutureExt,
-    future::{BoxFuture, Shared, WeakShared},
-};
+use futures::{FutureExt, future::BoxFuture};
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, AssetsError, ReadSide,
     ResourceKey, WriterHandle,
@@ -23,8 +20,8 @@ use kithara_net::NetError;
 use kithara_platform::tokio::task::spawn_sync;
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, OnceLock},
-    tokio::{self, runtime::Handle, task::spawn_on},
+    sync::{Arc, Mutex, OnceLock, Weak},
+    tokio::{self, runtime::Handle, sync::OnceCell, task::spawn_on},
 };
 use kithara_storage::StorageError;
 use url::Url;
@@ -74,9 +71,31 @@ mod consts {
     pub(super) const SCAN_CHUNK_BYTES: usize = 16 * 1024;
 }
 
-type Completion = BoxFuture<'static, Result<Arc<Directory>, Arc<LoadError>>>;
+type TransferResult = Result<Arc<Directory>, Arc<LoadError>>;
 /// Waiters own the writer lease. The store context must not keep that lease alive.
-type Session = OnceLock<WeakShared<Completion>>;
+type Session = OnceLock<Weak<Transfer>>;
+
+/// One caller polls the transfer. If it leaves, the next caller resumes the same work.
+struct Transfer {
+    work: Mutex<BoxFuture<'static, TransferResult>>,
+    result: OnceCell<TransferResult>,
+}
+
+impl Transfer {
+    fn new(work: BoxFuture<'static, TransferResult>) -> Self {
+        Self {
+            work: Mutex::new(work),
+            result: OnceCell::default(),
+        }
+    }
+
+    async fn wait(&self) -> TransferResult {
+        self.result
+            .get_or_init(|| poll_fn(|cx| self.work.lock().poll_unpin(cx)))
+            .await
+            .clone()
+    }
+}
 
 /// A store and its application pool. Each open supplies its own cancellation child.
 #[non_exhaustive]
@@ -95,7 +114,7 @@ enum Source<S: HasPool<u8> + Send + Sync + 'static> {
 struct Waiter<S: HasPool<u8> + Send + Sync + 'static> {
     store: AssetStore<S>,
     runtime: Handle,
-    transfer: Option<Shared<Completion>>,
+    transfer: Option<Arc<Transfer>>,
     key: ResourceKey,
 }
 
@@ -122,6 +141,12 @@ enum Admission<S: HasPool<u8> + Send + Sync + 'static> {
     Pending(Waiter<S>),
 }
 
+/// On cancellation, drop the reader before the last waiter releases the writer.
+struct Attachment<S: HasPool<u8> + Send + Sync + 'static> {
+    reader: AssetReader<S>,
+    admission: Admission<S>,
+}
+
 impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
     /// Bind the application's store and byte pool.
     #[must_use]
@@ -136,7 +161,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         pin: PackPin,
         decoder: Decoder,
         cancel: &CancelToken,
-    ) -> Result<(AssetReader<S>, Admission<S>), LoadError> {
+    ) -> Result<Attachment<S>, LoadError> {
         let runtime = Handle::try_current().map_err(|_| LoadError::Runtime)?;
         #[cfg(not(target_arch = "wasm32"))]
         self.check_disk_hit(key)?;
@@ -152,7 +177,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
                 let stage = Stage::new(decoder, None);
                 let result = self.scan(reader.clone(), pin, cancel.clone(), stage).await;
                 return match result {
-                    Ok(directory) => Ok((reader, Admission::Cached(Arc::new(directory)))),
+                    Ok(directory) => Ok(Attachment {
+                        reader,
+                        admission: Admission::Cached(Arc::new(directory)),
+                    }),
                     Err(error) => {
                         drop(reader);
                         if matches!(
@@ -170,22 +198,22 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         };
         let (reader, lease, writer) = attachment.into();
         let transfer = if let Some(writer) = writer {
-            let transfer = async move {
+            let work = async move {
                 let result = Self::transfer(source, pin, decoder, &writer).await;
                 drop(writer);
                 drop(lease);
                 result
-            }
-            .boxed()
-            .shared();
-            let weak = transfer.downgrade().ok_or(LoadError::Unavailable)?;
-            context.set(weak).map_err(|_| LoadError::Unavailable)?;
+            };
+            let transfer = Arc::new(Transfer::new(work.boxed()));
+            context
+                .set(Arc::downgrade(&transfer))
+                .map_err(|_| LoadError::Unavailable)?;
             transfer
         } else {
             lease
                 .context()
                 .and_then(|slot| slot.downcast::<Session>().ok())
-                .and_then(|session| session.get().and_then(WeakShared::upgrade))
+                .and_then(|session| session.get().and_then(Weak::upgrade))
                 .ok_or(LoadError::Unavailable)?
         };
         let waiter = Waiter {
@@ -194,7 +222,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             transfer: Some(transfer),
             key: key.clone(),
         };
-        Ok((reader, Admission::Pending(waiter)))
+        Ok(Attachment {
+            reader,
+            admission: Admission::Pending(waiter),
+        })
     }
 
     /// A damaged file can lose its committed length when the store restarts.
@@ -265,18 +296,17 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let decoder = Decoder::new(pin, limits)?;
         let key = self.key(&identity, pin)?;
         let acquire = async {
-            let (reader, admission) = self
+            let attachment = self
                 .store
                 .with_resource_transaction(&key, || {
                     self.attach(&key, source, pin, decoder, &cancel)
                 })
                 .await?;
-            let directory = match admission {
-                Admission::Cached(directory) => directory,
+            let directory = match &attachment.admission {
+                Admission::Cached(directory) => Arc::clone(directory),
                 Admission::Pending(waiter) => {
-                    let transfer = waiter.transfer.clone().ok_or(LoadError::Unavailable)?;
-                    let directory = transfer.await.map_err(LoadError::Transfer)?;
-                    drop(waiter);
+                    let transfer = waiter.transfer.as_ref().ok_or(LoadError::Unavailable)?;
+                    let directory = transfer.wait().await.map_err(LoadError::Transfer)?;
                     if directory.pin() != pin {
                         return Err(Error::Integrity.into());
                     }
@@ -290,7 +320,10 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
             if cancel.is_cancelled() {
                 return Err(LoadError::Cancelled);
             }
-            Ok(ReadyPack { directory, reader })
+            Ok(ReadyPack {
+                directory,
+                reader: attachment.reader,
+            })
         };
         tokio::select! {
             biased;
@@ -399,7 +432,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         pin: PackPin,
         decoder: Decoder,
         writer: &WriterHandle<S>,
-    ) -> Result<Arc<Directory>, Arc<LoadError>> {
+    ) -> TransferResult {
         let epoch = writer.epoch();
         let stage = Stage::new(decoder, Some(writer.epoch()));
         let cancel = writer.writer_cancel();

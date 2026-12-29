@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::stream;
+use futures::{channel::oneshot, poll, stream};
 use http::{Request, Response};
 use kithara_assets::{AssetSource, AssetStore, ResourceKey, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
@@ -15,7 +15,7 @@ use kithara_test_utils::{
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::{Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer};
+use crate::{Decoder, Error, Limits, LoadError, PackLoader, PackPin, Writer, loader::Transfer};
 
 fn downloader_for(client: HttpClient) -> Downloader {
     let config = DownloaderConfig::for_client(client);
@@ -76,6 +76,24 @@ impl HttpTransport for StreamTransport {
             .map(move |start| Ok(bytes.slice(start..bytes.len().min(start + 257))));
         Ok(Response::new(Box::pin(stream::iter(chunks))))
     }
+}
+
+#[kithara::test(tokio, browser, flash(false))]
+async fn a_follower_resumes_the_same_transfer_after_the_first_waiter_leaves() {
+    let (release, gate) = oneshot::channel();
+    let transfer = Transfer::new(Box::pin(async move {
+        gate.await.expect("release transfer");
+        Err(Arc::new(LoadError::Cancelled))
+    }));
+    let mut first = Box::pin(transfer.wait());
+    let mut follower = Box::pin(transfer.wait());
+    assert!(poll!(&mut first).is_pending());
+    assert!(poll!(&mut follower).is_pending());
+    drop(first);
+    release.send(()).expect("transfer still alive");
+    let received = follower.await.expect_err("shared error");
+    let cached = transfer.wait().await.expect_err("terminal result");
+    assert!(Arc::ptr_eq(&received, &cached));
 }
 
 #[kithara::test(tokio, browser, flash(false))]

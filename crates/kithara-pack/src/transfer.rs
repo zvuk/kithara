@@ -131,6 +131,10 @@ fn shared_error(error: &NetError) -> NetError {
         | NetError::Cancelled
         | NetError::Timeout
         | NetError::NoTransport => error.clone(),
+        NetError::Refused(_) => NetError::Refused(String::new()),
+        NetError::Protocol(_) => NetError::Protocol(String::new()),
+        NetError::Decode(_) => NetError::Decode(String::new()),
+        NetError::InvalidContentType(_) => NetError::InvalidContentType(String::new()),
         _ => NetError::Network(RedactedNetError::new(error).to_string()),
     }
 }
@@ -153,5 +157,38 @@ impl Peer for PackPeer {
         }
         let command = self.command.lock().take();
         Poll::Ready(command.map(|cmd| vec![cmd]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::discriminant;
+
+    use kithara_net::NetError;
+    use kithara_test_utils::kithara;
+
+    use super::shared_error;
+
+    #[kithara::test]
+    fn shared_failures_keep_their_kind_without_private_details() {
+        for error in [
+            NetError::Refused("private".into()),
+            NetError::Protocol("private".into()),
+            NetError::Decode("private".into()),
+            NetError::InvalidContentType("private".into()),
+            NetError::Network("private".into()),
+        ] {
+            let shared = shared_error(&error);
+            assert_eq!(discriminant(&shared), discriminant(&error));
+            assert_eq!(shared.retryability(), error.retryability());
+            assert!(!format!("{shared:?}").contains("private"));
+            let exhausted = NetError::RetryExhausted {
+                max_retries: 1,
+                source: Box::new(error),
+            };
+            let nested = shared_error(&exhausted);
+            assert_eq!(discriminant(nested.cause()), discriminant(&shared));
+            assert!(!format!("{nested:?}").contains("private"));
+        }
     }
 }

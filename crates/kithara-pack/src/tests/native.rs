@@ -33,7 +33,7 @@ use tempfile::tempdir;
 
 use crate::{
     Decoder, Error, Limits, LoadError, PackLoader, PackPin, ReadyPack, Writer,
-    loader::{Completion, Waiter},
+    loader::{Transfer, Waiter},
     transfer::Stage,
 };
 
@@ -171,9 +171,11 @@ async fn failed_budget_does_not_publish_a_snapshot() {
 }
 
 #[kithara::test(tokio, flash(false), timeout(Long))]
-#[case::shared(true)]
-#[case::last(false)]
-async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
+#[case::shared(true, false)]
+#[case::last(false, false)]
+#[case::disk_shared(true, true)]
+#[case::disk_last(false, true)]
+async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool, #[case] disk: bool) {
     let (bytes, pin) = archive(b"shared");
     let calls = Arc::new(AtomicUsize::new(0));
     let started = Arc::new(Notify::default());
@@ -197,7 +199,14 @@ async fn cancellation_releases_only_the_callers_interest(#[case] shared: bool) {
     });
     let server = TestHttpServer::new(Router::new().route("/pack", route)).await;
     let url = server.url("/pack");
-    let loader = loader(StorageBackend::Memory);
+    let dir = tempdir().expect("store root");
+    let loader = loader(if disk {
+        StorageBackend::Disk {
+            root: dir.path().into(),
+        }
+    } else {
+        StorageBackend::Memory
+    });
     let downloader = downloader();
     let open = |cancel| loader.remote(&downloader, url.clone(), None, pin, LIMITS, cancel);
     let key = loader
@@ -347,9 +356,10 @@ async fn an_attachment_keeps_the_transfer_across_owner_release() {
     };
     let (_, pin) = archive(b"payload");
     let key = loader.key(&source, pin).expect("key");
-    let completion: Completion = async { Err(Arc::new(LoadError::Cancelled)) }.boxed();
-    let transfer = completion.shared();
-    let weak = transfer.downgrade().expect("active");
+    let transfer = Arc::new(Transfer::new(
+        async { Err(Arc::new(LoadError::Cancelled)) }.boxed(),
+    ));
+    let weak = Arc::downgrade(&transfer);
     let waiter = Waiter {
         store: loader.store.clone(),
         runtime: Handle::current(),
@@ -359,11 +369,15 @@ async fn an_attachment_keeps_the_transfer_across_owner_release() {
     let joined = loader
         .store
         .with_resource_transaction(&key, || async move {
-            assert!(transfer.await.is_err());
+            assert!(transfer.wait().await.is_err());
+            drop(transfer);
             kithara_platform::thread::spawn(move || drop(waiter))
                 .join()
                 .expect("release outside the runtime");
-            weak.upgrade().expect("attached before owner release").await
+            weak.upgrade()
+                .expect("attached before owner release")
+                .wait()
+                .await
         })
         .await;
     assert!(matches!(joined, Err(error) if matches!(*error, LoadError::Cancelled)));
