@@ -676,6 +676,14 @@ fn judge_pull<B: PullBridge>(
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
     if ledger.owns_default_context(&pull.head_sha, input.base_sha)? {
+        if let Some(placement) = ledger
+            .placements()?
+            .into_iter()
+            .find(|placement| placement.plan.request.identity.head == pull.head_sha)
+            && let Err(error) = bridge.retire_placement(&placement, true)
+        {
+            warn!(pull_number = pull.number, %error, "obsolete placement statuses could not be retired");
+        }
         if let Err(error) = bridge.report_review_size(pull, input.base_sha) {
             warn!(pull_number = pull.number, %error, "default-head PR size is unavailable");
         }
@@ -1610,6 +1618,7 @@ fn settle_default_branch_commit(
         description,
     };
     if posted != Some(&status) {
+        ledger.claim_default_context(sha)?;
         report(
             sha,
             &status.state,
@@ -2775,6 +2784,34 @@ mod tests {
             ledger.default_branch_statuses().unwrap().get("a"),
             Some(&pending)
         );
+    }
+
+    #[test]
+    fn a_lost_default_status_response_keeps_ownership_without_confirming_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let config = status_config();
+        let result = settle_default_branch_commit(
+            "head",
+            1,
+            &config,
+            &ledger,
+            None,
+            &mut |_| Ok(PipelineObservation::Succeeded),
+            &mut |_, _, _, _| {
+                assert!(ledger.owns_default_context("head", "new").unwrap());
+                bail!("accepted POST response lost")
+            },
+        );
+        assert!(result.is_err());
+        let reopened = Ledger::new(directory.path()).unwrap();
+        assert!(reopened.owns_default_context("head", "new").unwrap());
+        assert!(reopened.default_branch_statuses().unwrap().is_empty());
+        default_branch_actions("new", &config, &reopened, Some(2), |_| {
+            Ok(PipelineObservation::Succeeded)
+        })
+        .unwrap();
+        assert!(reopened.owns_default_context("head", "new").unwrap());
     }
 
     #[test]

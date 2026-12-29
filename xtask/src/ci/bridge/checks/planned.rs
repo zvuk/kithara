@@ -162,7 +162,15 @@ fn retirement_statuses(
             .to_vec(),
     );
     if preserve_default {
-        statuses.retain(|status| status.context != consts::STATUS_CONTEXT);
+        statuses.retain(|status| {
+            (status.context == "kithara/ci" || status.context.starts_with("kithara/check/"))
+                && latest
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(&status.context))
+                    .is_none_or(|(_, prior)| {
+                        !matches!(prior["state"].as_str(), Some("failure" | "error"))
+                    })
+        });
     }
     statuses
 }

@@ -177,6 +177,15 @@ impl Ledger {
         })
     }
 
+    pub(super) fn claim_default_context(&self, head: &str) -> Result<()> {
+        self.with_locked_data(|data| {
+            if data.default_contexts.insert(head.to_owned()) {
+                self.write(data)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn record_default_branch(
         &self,
         sha: &str,

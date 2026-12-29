@@ -35,6 +35,25 @@ fn retirement_keeps_known_logical_contexts_without_status_reads() {
             .iter()
             .any(|status| status.context == consts::STATUS_CONTEXT)
     );
+    let logical = format!("kithara/check/{CHECK}");
+    for state in ["failure", "error"] {
+        let latest = BTreeMap::from([
+            ("kithara/ci".into(), json!({"state":state})),
+            (logical.clone(), json!({"state":"success"})),
+        ]);
+        let retired = retirement_statuses(&placement, &latest, true);
+        assert!(!retired.iter().any(|status| status.context == "kithara/ci"));
+        assert!(
+            retired
+                .iter()
+                .any(|status| status.context == logical && status.state == "pending")
+        );
+        assert!(
+            retired
+                .iter()
+                .all(|status| status.context.starts_with("kithara/check/"))
+        );
+    }
 }
 
 fn placement() -> Placement {
