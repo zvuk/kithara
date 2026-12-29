@@ -1,15 +1,26 @@
 use kithara_test_utils::kithara;
 use kithara_ui::{
     app::Ui,
-    draw::Rect,
+    draw::{Pt, Rect},
     interact::{Input, Key, PointerButton, PointerId, PointerInput, PointerPhase, mouse},
     render::{
         UiEvent, WriteValue,
-        custom::{Axis, CustomKinds, PairAction, TwoAxis},
+        custom::{Axis, CustomKinds, Half, PairAction, Size2, Surface, TwoAxis},
     },
 };
 
-use super::pair_host::{MODULE, Panel, arc, area, frame, mount, point, send, switch, write};
+use super::pair_host::{MODULE, Panel, frame, mount, point, send, switch, write};
+
+fn area() -> Surface {
+    Surface::rectangle(Size2::new(140.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0)).expect("area")
+}
+
+pub(super) fn arc() -> TwoAxis {
+    let band = area()
+        .semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, Some(10.0))
+        .expect("band");
+    TwoAxis::new(7, ["Angle", "Radius"], [0.5; 2], 0.25, band).expect("arc")
+}
 
 fn rectangle() -> TwoAxis {
     TwoAxis::new(8, ["X", "Y"], [0.5; 2], 0.25, area()).expect("rectangle")

@@ -504,6 +504,15 @@ pub(crate) fn reconcile_captures(
     retired
 }
 
+pub(crate) fn blur_custom(tree: &mut Tree) {
+    if tree.tag == Tag::of::<CustomState>() {
+        let state = tree.state.downcast_mut::<CustomState>();
+        if state.holds.is_none() {
+            state.unfocus();
+        }
+    }
+}
+
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Option<Published>)>) {
     visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
 }

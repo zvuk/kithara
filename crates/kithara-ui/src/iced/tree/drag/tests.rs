@@ -431,11 +431,8 @@ fn a_scaled_polar_band_preserves_both_edges() {
             value: WriteValue::Trigger,
         },
     );
-    let pair = Custom::new("pair", Some(&kinds), builtin::skin()).posed(
-        "pair",
-        "pair",
-        Transform::scale(Pt { x: 2.0, y: 0.5 }),
-    );
+    let scale = Transform::scale(Pt { x: 2.0, y: 0.5 });
+    let pair = Custom::new("pair", Some(&kinds), builtin::skin()).posed("pair", "pair", scale);
     let mut rig = Rig::new(drag_root(pair.into(), builtin::skin()), 280.0);
     let pixels = rig.pixels(280);
     for (y, inside) in [(1_usize, false), (7, true), (23, true), (27, false)] {
@@ -461,6 +458,22 @@ fn shifted_pad<'a>(kinds: &'a CustomKinds, path: &'a str, by: Pt) -> Element<'a,
         .width(100)
         .height(100)
         .into()
+}
+
+#[kithara::test]
+fn a_row_without_root_focus_routing_commits_only_the_last_pressed_pad() {
+    let kinds = pair_kinds();
+    let pads = ["left", "right"]
+        .map(|path| cell(container(pad(&kinds, path)).width(100).height(100).into()));
+    let mut rig = Rig::new(Flex::row(pads).into(), 200.0);
+    for x in [50.0, 150.0] {
+        rig.edit(1, Down, x, "preview");
+        rig.edit(1, Up, x, "commit");
+    }
+    let commits = rig.event(key(Named::ArrowRight));
+    assert_eq!(commits, [write_at("commit", 0.75)]);
+    let axes = rig.readings();
+    assert_eq!((axes[0].value, axes[2].value), (0.5, 0.75));
 }
 
 #[kithara::test]

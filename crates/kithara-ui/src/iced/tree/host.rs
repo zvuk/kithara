@@ -25,7 +25,7 @@ use crate::{
     expand::ExpandedNode,
     iced::{
         controls::{blur_artwork, snapped, sync_tree_scroll},
-        immediate::{Pressed, blur_window, clipped},
+        immediate::{Pressed, blur_custom, blur_window, clipped},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
         table::sync_table_scroll,
@@ -87,6 +87,7 @@ fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     } else {
         blur_artwork(tree);
         if let Some(shell) = skipped.as_deref_mut() {
+            blur_custom(tree);
             blur_window(tree);
             blur_field(tree, shell);
         }

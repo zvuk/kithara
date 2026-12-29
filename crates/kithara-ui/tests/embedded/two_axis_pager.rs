@@ -15,7 +15,7 @@ use kithara_ui::{
     source::MemResolver,
 };
 
-use super::pair_host::{arc, point};
+use super::{mounted_pair::arc, pair_host::point};
 
 struct Pages {
     snap: ScrollSnap,
@@ -78,11 +78,9 @@ fn assert_edit(trace: &[PairAction], dy: f32, cancel: bool, previews: usize) {
     }
     let (end, edits) = trace.split_last().expect("terminal action");
     assert_eq!(edits.len(), previews);
-    assert!(
-        edits
-            .iter()
-            .all(|edit| matches!(edit, PairAction::Preview(7, _)))
-    );
+    for edit in edits {
+        assert!(matches!(edit, PairAction::Preview(7, _)));
+    }
     assert!(matches!(
         (cancel, end),
         (true, PairAction::Cancel(7, _)) | (false, PairAction::Commit(7, _))
@@ -142,10 +140,8 @@ fn the_page_moves_only_on_free_swipes() {
         }
         if dy == 30.0 {
             send(&mut ui, PointerPhase::Move, x, bounds.y + 70.0);
-            assert_eq!(
-                actions.borrow().last(),
-                Some(&PairAction::Preview(7, [0.5, 0.0]))
-            );
+            let preview = PairAction::Preview(7, [0.5, 0.0]);
+            assert_eq!(actions.borrow().last(), Some(&preview));
             assert_eq!(offset(&ui), 0.0);
         }
         for key in [Key::ArrowRight, Key::PageDown, Key::End] {
@@ -168,31 +164,19 @@ fn the_page_moves_only_on_free_swipes() {
     }
     send(&mut ui, PointerPhase::Down, x, bounds.y + 30.0);
     ui.input(super::key_press(Key::Escape));
-    assert!(matches!(
-        actions.take().as_slice(),
-        [PairAction::Preview(7, _), PairAction::Cancel(7, _)]
-    ));
+    assert_edit(&actions.take(), 30.0, true, 1);
     let free = point(bounds, 120.0, 90.0);
     let edit = point(bounds, 70.0, 30.0);
     finger(&mut ui, 1, PointerPhase::Down, edit);
     finger(&mut ui, 2, PointerPhase::Down, free);
-    let end = Pt {
-        x: free.x - 100.0,
-        ..free
-    };
+    let end = point(bounds, 20.0, 90.0);
     finger(&mut ui, 2, PointerPhase::Move, end);
     advance(&mut ui, Duration::from_millis(500));
     finger(&mut ui, 2, PointerPhase::Up, end);
     assert_eq!(offset(&ui), 0.0);
-    assert!(matches!(
-        actions.borrow().as_slice(),
-        [PairAction::Preview(7, _)]
-    ));
+    assert_eq!(*actions.borrow(), [PairAction::Preview(7, [0.5; 2])]);
     finger(&mut ui, 1, PointerPhase::Up, edit);
-    assert!(matches!(
-        actions.take().as_slice(),
-        [PairAction::Preview(7, _), PairAction::Commit(7, _)]
-    ));
+    assert_edit(&actions.take(), 30.0, false, 1);
     for (dy, cancel) in [(30.0, false), (30.0, true), (70.0, false)] {
         send(&mut ui, PointerPhase::Down, free.x, free.y);
         send(&mut ui, PointerPhase::Move, free.x - 20.0, free.y);
