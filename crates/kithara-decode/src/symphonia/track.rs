@@ -129,7 +129,7 @@ pub(crate) fn time_to_duration(time: Time) -> Option<Duration> {
 /// inside the corresponding well-known range so PCM/ADPCM tracks still
 /// surface a usable [`TrackInfo`]. The matching codec wiring uses
 /// [`SymphoniaDemuxer::native_params`] for the actual decoder build.
-const fn map_codec_id(id: AudioCodecId) -> AudioCodec {
+pub(super) const fn map_codec_id(id: AudioCodecId) -> AudioCodec {
     match id {
         CODEC_ID_AAC => AudioCodec::AacLc,
         CODEC_ID_FLAC => AudioCodec::Flac,

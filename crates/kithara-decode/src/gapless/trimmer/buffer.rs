@@ -8,34 +8,58 @@ use super::core::GaplessOutput;
 use crate::{DecodeError, DecodeResult};
 
 /// Buffered PCM and its frame count have one owner through trimming and release.
-#[derive(Debug, Default)]
-pub(super) struct BufferedChunks {
-    chunks: SmallVec<[AudioChunk; 4]>,
+#[derive(Debug)]
+pub(crate) struct BufferedChunks<C = AudioChunk> {
+    chunks: SmallVec<[C; 4]>,
     frames: u64,
 }
 
-impl BufferedChunks {
-    pub(super) fn clear(&mut self) {
+impl<C> Default for BufferedChunks<C> {
+    fn default() -> Self {
+        Self {
+            chunks: SmallVec::new(),
+            frames: 0,
+        }
+    }
+}
+
+pub(crate) trait Tail {
+    fn count(&self) -> u64;
+    fn trim_end(&mut self, frames: u64) -> DecodeResult<()>;
+}
+
+impl Tail for AudioChunk {
+    fn count(&self) -> u64 {
+        chunk_frames(self)
+    }
+
+    fn trim_end(&mut self, frames: u64) -> DecodeResult<()> {
+        trim_chunk_end(self, frames)
+    }
+}
+
+impl<C: Tail> BufferedChunks<C> {
+    pub(crate) fn clear(&mut self) {
         self.chunks.clear();
         self.frames = 0;
     }
 
-    pub(super) fn drain(&mut self) -> GaplessOutput {
+    pub(super) fn drain(&mut self) -> GaplessOutput<C> {
         let mut ready = GaplessOutput::new();
         ready.extend(self.take());
         ready
     }
 
-    pub(super) fn push(&mut self, chunk: AudioChunk) {
-        self.frames = self.frames.saturating_add(chunk_frames(&chunk));
+    pub(crate) fn push(&mut self, chunk: C) {
+        self.frames = self.frames.saturating_add(chunk.count());
         self.chunks.push(chunk);
     }
 
-    pub(super) fn release(&mut self, trailing_frames: u64) -> GaplessOutput {
+    pub(crate) fn release(&mut self, trailing_frames: u64) -> GaplessOutput<C> {
         let mut remaining_frames = self.frames;
         let mut release_count = 0;
         for chunk in &self.chunks {
-            let next_remaining = remaining_frames.saturating_sub(chunk_frames(chunk));
+            let next_remaining = remaining_frames.saturating_sub(chunk.count());
             if next_remaining < trailing_frames {
                 break;
             }
@@ -48,25 +72,25 @@ impl BufferedChunks {
         ready
     }
 
-    pub(super) fn take(&mut self) -> SmallVec<[AudioChunk; 4]> {
+    pub(super) fn take(&mut self) -> SmallVec<[C; 4]> {
         self.frames = 0;
         std::mem::take(&mut self.chunks)
     }
 
-    pub(super) fn trim(&mut self, trim_frames: u64) -> DecodeResult<()> {
+    pub(crate) fn trim(&mut self, trim_frames: u64) -> DecodeResult<()> {
         let mut drop_frames = trim_frames.min(self.frames);
         while drop_frames > 0 {
             let Some(back) = self.chunks.last_mut() else {
                 break;
             };
-            let back_frames = chunk_frames(back);
+            let back_frames = back.count();
             if back_frames <= drop_frames {
                 drop_frames -= back_frames;
                 self.frames = self.frames.saturating_sub(back_frames);
                 self.chunks.pop();
                 continue;
             }
-            trim_chunk_end(back, drop_frames)?;
+            back.trim_end(drop_frames)?;
             self.frames = self.frames.saturating_sub(drop_frames);
             drop_frames = 0;
         }

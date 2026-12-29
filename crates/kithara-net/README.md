@@ -59,6 +59,8 @@ The inactivity timeout bounds response headers and each body-chunk wait separate
 
 <tr><td><code>Headers</code></td><td><code>HashMap&lt;String, String&gt;</code> wrapper</td></tr>
 
+<tr><td><code>ContentRange</code></td><td>Inclusive byte interval and optional total from <code>Content-Range</code></td></tr>
+
 <tr><td><code>RangeSpec</code></td><td>HTTP byte range: <code>{ start: u64, end: Option&lt;u64&gt; }</code></td></tr>
 
 <tr><td><code>RetryPolicy</code></td><td>Retry configuration: base delay, max delay, max retries</td></tr>

@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use url::Url;
 
-use crate::{error::NetError, types::Headers};
+use crate::{ContentRange, error::NetError, types::Headers};
 
 pub(crate) fn status_error(
     url: Url,
@@ -21,20 +21,13 @@ pub(crate) fn status_error(
     }
 }
 
-/// A 206 to a probe states the representation total in content-range alone.
 pub(crate) fn normalize_head_headers(mut headers: Headers) -> Headers {
     if headers.get("content-length").is_none()
-        && let Some(total) = content_length_from_range(&headers)
+        && let Some(raw) = headers.get("content-range")
+        && let Ok(range) = raw.parse::<ContentRange>()
+        && let Some(total) = range.total()
     {
-        headers.insert("content-length", total);
+        headers.insert("content-length", total.to_string());
     }
     headers
-}
-
-fn content_length_from_range(headers: &Headers) -> Option<String> {
-    headers
-        .get("content-range")
-        .and_then(|header| header.split('/').nth(1))
-        .filter(|total| *total != "*")
-        .map(str::to_owned)
 }
