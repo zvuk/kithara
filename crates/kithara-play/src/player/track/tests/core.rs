@@ -374,7 +374,7 @@ pub(super) fn command_at_zero(
 
 #[kithara::test]
 fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
-    let mut prepared = super::gain::prepared_outputs();
+    let mut prepared = gain::prepared_outputs();
     let mut deck = prepared.mixer.ends.snapshot.read().clone();
     let epoch = deck.epoch.expect("mixer epoch");
     let track = &mut prepared.tracks[1];
