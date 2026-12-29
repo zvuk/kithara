@@ -1,57 +1,59 @@
 import XCTest
 
-/// Drives the demo through each tab so a CI/agent run can compare the
-/// iOS UI against the Android/Rust counterparts. Each test attaches a
-/// full-screen screenshot to its result, tagged with `keepAlways` so
-/// the .xcresult bundle preserves them on success too.
+@MainActor
 final class PlayerScreenshots: XCTestCase {
-    override func setUp() {
-        super.setUp()
-        continueAfterFailure = false
-    }
-
     func testCapturePlaylistTab() {
-        let app = XCUIApplication()
-        app.launch()
-        // The Playlist tab is selected by default - wait for the
-        // header to confirm the UI rendered, then capture.
-        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
+        let app = launchPlayer()
         let selector = app.descendants(matching: .any).matching(identifier: "playlistSelector").firstMatch
-        XCTAssertTrue(selector.waitForExistence(timeout: 5))
-        attachScreenshot(named: "ios-playlist")
+        #if os(iOS)
+        XCTAssertTrue(app.tabBars.buttons["Playlist"].isSelected)
+        #endif
+        capture("ios-playlist", showing: selector)
     }
 
     func testCaptureEqTab() {
-        let app = XCUIApplication()
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
-        let eqTab = app.buttons["Equalizer"]
-        XCTAssertTrue(eqTab.waitForExistence(timeout: 5))
-        eqTab.tap()
-        attachScreenshot(named: "ios-eq")
+        let app = openTab("Equalizer")
+        let band = app.sliders.matching(NSPredicate(format: "label BEGINSWITH %@", "Equalizer ")).firstMatch
+        capture("ios-eq", showing: band)
     }
 
     func testCaptureSettingsTab() {
-        let app = XCUIApplication()
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
-        let settingsTab = app.buttons["Settings"]
-        XCTAssertTrue(settingsTab.waitForExistence(timeout: 5))
-        settingsTab.tap()
-        attachScreenshot(named: "ios-settings")
+        let app = openTab("Settings")
+        let picker = app.descendants(matching: .any).matching(identifier: "backendPicker").firstMatch
+        capture("ios-settings", showing: picker)
     }
 
     func testCaptureCrossfadeTab() {
-        let app = XCUIApplication()
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Kithara"].waitForExistence(timeout: 5))
-        let crossfadeTab = app.buttons["Crossfade"]
-        XCTAssertTrue(crossfadeTab.waitForExistence(timeout: 5))
-        crossfadeTab.tap()
-        attachScreenshot(named: "ios-crossfade")
+        let app = openTab("Crossfade")
+        capture("ios-crossfade", showing: app.staticTexts["transitionParticipants"])
     }
 
-    private func attachScreenshot(named name: String) {
+    private func launchPlayer() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["currentTrackName"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func openTab(_ name: String) -> XCUIApplication {
+        let app = launchPlayer()
+        #if os(iOS)
+        let tab = app.tabBars.buttons[name]
+        #else
+        let tab = app.buttons[name]
+        #endif
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        tab.tap()
+        #if os(iOS)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == YES"), object: tab)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        #endif
+        return app
+    }
+
+    private func capture(_ name: String, showing content: XCUIElement) {
+        XCTAssertTrue(content.waitForExistence(timeout: 5))
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
