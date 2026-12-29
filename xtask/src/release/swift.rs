@@ -6,19 +6,24 @@ use serde::Deserialize;
 use crate::{apple::copy_dir_all, ci::process::Process, config::ReleaseConfig};
 
 pub(super) fn verify(root: &Path, cfg: &ReleaseConfig, swift: &str) -> Result<()> {
-    let staging = tempfile::tempdir().context("creating the Swift package directory")?;
-    let package = staging.path();
-    fs::copy(root.join(&cfg.manifest), package.join("Package.swift"))?;
+    let staging = stage_package(root, &cfg.manifest)?;
     fs::copy(
         root.join("Package.resolved"),
-        package.join("Package.resolved"),
+        staging.path().join("Package.resolved"),
     )?;
+    let process = Process::new(staging.path(), BTreeMap::new());
+    check_consumer(&process, swift)?;
+    dump(&process, swift, Some("1"))
+}
+
+fn stage_package(root: &Path, manifest: &str) -> Result<tempfile::TempDir> {
+    let staging = tempfile::tempdir().context("creating the Swift package directory")?;
+    let package = staging.path();
+    fs::copy(root.join(manifest), package.join("Package.swift"))?;
     for path in ["apple/Sources", "apple/Tests"] {
         copy_dir_all(&root.join(path), &package.join(path))?;
     }
-    let process = Process::new(package, BTreeMap::new());
-    check_consumer(&process, swift)?;
-    dump(&process, swift, Some("1"))
+    Ok(staging)
 }
 
 fn package_command(process: &Process, swift: &str) -> Command {
@@ -29,7 +34,7 @@ fn package_command(process: &Process, swift: &str) -> Command {
         .arg("--cache-path")
         .arg(process.root().join(".cache"))
         .args(["--manifest-cache", "none"])
-        .env("KITHARA_LOCAL_DEV", "0")
+        .env_remove("KITHARA_LOCAL_DEV")
         .env_remove("KITHARA_BINARY_BASE_URL")
         .env_remove("KITHARA_DOCS");
     command
@@ -129,7 +134,7 @@ mod tests {
         for (step, action) in steps.iter().zip(["dump-package", "resolve"]) {
             assert_eq!(step.args.last().map(String::as_str), Some(action));
             assert!(step.args.iter().any(|arg| arg == "--scratch-path"));
-            assert_eq!(step.env["KITHARA_LOCAL_DEV"], "0");
+            assert!(!step.env.contains_key("KITHARA_LOCAL_DEV"));
             assert!(!step.env.contains_key("KITHARA_DOCS"));
         }
         Ok(())
@@ -170,6 +175,69 @@ mod tests {
             {"sourceControl":[{"identity":"swift-docc-plugin"}]}
         ]}"#;
         check_dependencies(reply, true).expect("docs dependency");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn swiftpm_resolves_the_consumer_with_a_local_mirror() -> Result<()> {
+        use crate::release::git::{committer, git, output};
+
+        let root = crate::testing::workspace::root();
+        let package = stage_package(&root, "Package.swift")?;
+        let binary = package.path().join("apple/KitharaFFIInternal.xcframework");
+        fs::create_dir(&binary)?;
+        fs::write(
+            binary.join("Info.plist"),
+            r#"<plist version="1.0"><dict><key>AvailableLibraries</key><array/></dict></plist>"#,
+        )?;
+
+        let sources = tempfile::tempdir()?;
+        let mirror = sources.path().join("RxSwift");
+        fs::create_dir_all(mirror.join("Sources/RxSwift"))?;
+        let tools = include_str!("../../../Package.swift")
+            .lines()
+            .next()
+            .context("Swift tools version")?;
+        fs::write(
+            mirror.join("Package.swift"),
+            format!(
+                r#"{tools}
+import PackageDescription
+let package = Package(
+    name: "RxSwift",
+    products: [.library(name: "RxSwift", targets: ["RxSwift"])],
+    targets: [.target(name: "RxSwift")]
+)
+"#
+            ),
+        )?;
+        fs::write(
+            mirror.join("Sources/RxSwift/RxSwift.swift"),
+            "public struct Stream {}\n",
+        )?;
+        git(&mirror, &["init", "-q"])?;
+        git(&mirror, &["add", "Package.swift", "Sources"])?;
+        output(
+            committer(&mirror)?.args(["commit", "--no-gpg-sign", "-m", "RxSwift fixture"]),
+            None,
+        )?;
+        git(&mirror, &["tag", "6.6.0"])?;
+
+        let url = reqwest::Url::from_file_path(&mirror)
+            .map_err(|()| anyhow::anyhow!("invalid mirror path"))?;
+        let vars = BTreeMap::from([("GIT_ALLOW_PROTOCOL".into(), "file".into())]);
+        let process = Process::new(package.path(), vars);
+        let mut command = package_command(&process, "swift");
+        command.args([
+            "config",
+            "set-mirror",
+            "--original",
+            "https://github.com/ReactiveX/RxSwift.git",
+            "--mirror",
+            url.as_str(),
+        ]);
+        process.run_command(&mut command, "configure the RxSwift mirror")?;
+        check_consumer(&process, "swift")
     }
 
     #[cfg(target_os = "macos")]

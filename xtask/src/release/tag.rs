@@ -71,7 +71,9 @@ pub(super) fn ensure(
         found.push(tag_commit(&listing, &tag));
     }
 
-    let existing = match agreed(&tag, &remotes, &found)? {
+    let prepare =
+        |superseded: Option<&str>| stamp(cfg, tools, root, source, version, &stamped, superseded);
+    let commit = match agreed(&tag, &remotes, &found)? {
         Some(commit) => {
             for (remote, at) in remotes.iter().zip(&found) {
                 if at.is_some() && !present(root, &commit) {
@@ -95,19 +97,16 @@ pub(super) fn ensure(
                         read_source(root, &commit, path)
                     })?;
                     tracing::info!(tag, source, "reusing release tag");
-                    Some(commit)
+                    commit
                 }
                 Existing::Replace => {
+                    let replacement = prepare(Some(&tag))?;
                     retract(cfg, root, &remotes, &mut found, &tag)?;
-                    None
+                    replacement
                 }
             }
         }
-        None => None,
-    };
-    let commit = match existing {
-        Some(commit) => commit,
-        None => stamp(cfg, tools, root, source, version, &stamped)?,
+        None => prepare(None)?,
     };
 
     for (remote, at) in remotes.iter().zip(&found) {
@@ -188,8 +187,16 @@ fn stamp(
     source: &str,
     version: &str,
     manifest: &str,
+    superseded: Option<&str>,
 ) -> Result<String> {
-    let changelog = changelog::render(root, &cfg.changelog, tools, source, Some(version))?;
+    let changelog = changelog::render(
+        root,
+        &cfg.changelog,
+        tools,
+        source,
+        Some(version),
+        superseded,
+    )?;
     coherence::check_changelog(&changelog, version)?;
 
     let index = tempfile::tempdir().context("creating a scratch index directory")?;

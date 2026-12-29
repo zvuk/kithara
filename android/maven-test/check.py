@@ -70,7 +70,7 @@ def main():
             ("androidx.annotation", "annotation"): (VERSIONS["annotation"], "runtime", "jar"),
         })
         check_publication(Path(repo), "kithara-okhttp", {
-            ("com.kithara", "kithara"): (VERSION, "compile", "jar"),
+            ("com.kithara", "kithara"): (VERSION, "compile", "aar"),
             ("com.squareup.okhttp3", "okhttp"): (VERSIONS["okhttp"], "compile", "jar"),
         })
         consumer = ANDROID / "maven-test"
