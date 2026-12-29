@@ -73,15 +73,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
         shape(planes, &range, self.channels.get(), self.block.get())?;
         let capacity = self.capacity.get();
         let span = capacity.min(self.block.get());
-        let (whole, fraction) = delay_taps(delay, capacity, feedback)?;
-        let older_gain = T::coefficient(fraction)?;
-        let gains = [T::complement(older_gain), older_gain];
-        let has_feedback = feedback != 0.0;
-        let feedback = T::coefficient(feedback)?;
-        if T::coefficient_value(feedback).abs() >= 1.0 {
-            return Err(StatefulError::Parameters);
-        }
-        let unity = T::coefficient(1.0)?;
+        let kernel = DelayKernel::<T>::prepare(delay, capacity, feedback)?;
         for (((plane, ring), journal), output) in planes
             .iter()
             .zip(self.ring.chunks_exact(capacity))
@@ -98,25 +90,23 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
                         read(journal, position, lag)
                     }
                 };
-                let newer = tap(whole)?;
-                let y = if fraction == 0.0 {
-                    newer
-                } else {
-                    T::dot(&[newer, tap(whole.wrapping_add(1))?], &gains)?
-                };
-                let x = T::input(*sample)?;
-                let next = if has_feedback {
-                    T::dot(&[x, y], &[unity, feedback])?
-                } else {
-                    x
-                };
+                let (y, next) = kernel.step(*sample, tap)?;
                 *slot = T::output(y, store)?;
                 *journal.get_mut(position).ok_or(StatefulError::Shape)? = next;
             }
         }
+        self.commit(planes, range, span)
+    }
+
+    fn commit<B: DerefMut<Target = [Sample<T, P>]>>(
+        &mut self,
+        planes: &mut [B],
+        range: Range<usize>,
+        span: usize,
+    ) -> Result<(), StatefulError> {
         for (((plane, ring), journal), output) in planes
             .iter_mut()
-            .zip(self.ring.chunks_exact_mut(capacity))
+            .zip(self.ring.chunks_exact_mut(self.capacity.get()))
             .zip(self.journal.chunks_exact(span))
             .zip(self.output.chunks_exact(self.block.get()))
         {
@@ -141,6 +131,55 @@ impl<T: StatefulSample, P: SamplePolicy<T>> crate::PreparedStorage for TypedDela
         size_of_val(&*self.ring)
             .saturating_add(size_of_val(&*self.journal))
             .saturating_add(size_of_val(&*self.output))
+    }
+}
+
+struct DelayKernel<T: StatefulSample> {
+    whole: usize,
+    interpolation: Option<[T::History; 2]>,
+    feedback: Option<[T::History; 2]>,
+}
+
+impl<T: StatefulSample> DelayKernel<T> {
+    fn prepare(delay: f64, capacity: usize, feedback: f64) -> Result<Self, StatefulError> {
+        let (whole, fraction) = delay_taps(delay, capacity, feedback)?;
+        let older = T::coefficient(fraction)?;
+        let gains = [T::complement(older), older];
+        let gain = T::coefficient(feedback)?;
+        if T::coefficient_value(gain).abs() >= 1.0 {
+            return Err(StatefulError::Parameters);
+        }
+        let unity = T::coefficient(1.0)?;
+        Ok(Self {
+            whole,
+            interpolation: (fraction != 0.0).then_some(gains),
+            feedback: (feedback != 0.0).then_some([unity, gain]),
+        })
+    }
+
+    #[inline]
+    fn step<P, F>(
+        &self,
+        sample: Sample<T, P>,
+        tap: F,
+    ) -> Result<(T::History, T::History), StatefulError>
+    where
+        P: SamplePolicy<T>,
+        F: Fn(usize) -> Result<T::History, StatefulError>,
+    {
+        let newer = tap(self.whole)?;
+        let y = if let Some(gains) = &self.interpolation {
+            T::dot(&[newer, tap(self.whole.wrapping_add(1))?], gains)?
+        } else {
+            newer
+        };
+        let x = T::input(sample)?;
+        let next = if let Some(gains) = &self.feedback {
+            T::dot(&[x, y], gains)?
+        } else {
+            x
+        };
+        Ok((y, next))
     }
 }
 
