@@ -177,48 +177,6 @@ where
         Ok(bytes)
     }
 
-    /// Keep a trailing playback window with room for one more page of the latest size.
-    ///
-    /// # Errors
-    /// Returns the same errors as [`Self::pin`].
-    pub fn pin_recent(
-        &mut self,
-        key: &MaterializationKey,
-        mut pages: Range<usize>,
-    ) -> Result<MaterializedAudio<B>, CacheError> {
-        self.check_window(&pages, size_of::<B::Element>(), key.spec)?;
-        if let Some(index) = pages.clone().next_back()
-            && let Some(last) = self.pages.get(&(key.clone(), index))
-        {
-            let capacity = page_bytes(&last.page.samples);
-            let limit = self.admission_limit(capacity, CacheWritePolicy::Playback);
-            let pinned: usize = self
-                .pages
-                .values()
-                .filter(|e| Arc::strong_count(&e.page) > 1)
-                .map(|e| e.page.bytes())
-                .sum();
-            let mut room = limit
-                .saturating_sub(self.staging_bytes)
-                .saturating_sub(pinned)
-                .saturating_sub(last.page.bytes());
-            for idx in pages.clone().rev() {
-                let Some(entry) = self.pages.get(&(key.clone(), idx)) else {
-                    continue;
-                };
-                if Arc::strong_count(&entry.page) > 1 {
-                    continue;
-                }
-                let Some(rest) = room.checked_sub(entry.page.bytes()) else {
-                    pages.start = (idx + 1).min(index);
-                    break;
-                };
-                room = rest;
-            }
-        }
-        self.pin(key, pages)
-    }
-
     /// Pin an immutable page window off RT. Overlapping windows share allocations.
     ///
     /// # Errors

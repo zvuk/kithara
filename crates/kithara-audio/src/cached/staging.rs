@@ -6,7 +6,7 @@ use std::{
 
 use kithara_audio_cache::{
     AudioCache, AudioCacheWriter, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
-    MaterializedAudio, PacketTimeline, PageView, ScanReuse, SpillStatus, TrackScope, WriteStatus,
+    MaterializedAudio, PacketTimeline, PageView, ScanReuse, TrackScope, WriteStatus,
 };
 use kithara_decode::DecodeError;
 use kithara_platform::time::Duration;
@@ -191,6 +191,19 @@ where
     B: PlaneStorage + Send + Sync + 'static,
     B::Element: CacheElement,
 {
+    fn admit<T>(
+        &mut self,
+        mut reserve: impl FnMut(&mut Self) -> Result<T, CacheError>,
+    ) -> Result<T, CacheError> {
+        match reserve(self) {
+            Err(CacheError::Budget) if self.scope.policy() == CacheWritePolicy::Playback => {
+                self.pinned = self.pin(0..0)?;
+                reserve(self)
+            }
+            result => result,
+        }
+    }
+
     pub(super) fn chunk_buffer(&mut self, frames: usize) -> Result<B, CacheError> {
         self.clear_pending();
         self.staging = None;
@@ -225,7 +238,7 @@ where
             return Ok(Some(range.end));
         }
         if self.staging.is_none() {
-            match self.cache.allocate_staging(&self.key, self.scope.policy()) {
+            match self.admit(|w| w.cache.allocate_staging(&w.key, w.scope.policy())) {
                 Ok((page, slots)) => {
                     self.staging = Some(page);
                     self.slots = slots;
@@ -366,10 +379,7 @@ where
             if !playback {
                 return Ok(false);
             }
-            match self
-                .cache
-                .prefetch_replacing(&self.key, [index], Some(&mut self.pinned))
-            {
+            match self.admit(|w| w.cache.prefetch(&w.key, [index])) {
                 Ok(0) | Err(CacheError::Budget | CacheError::DiskPage) => return Ok(false),
                 Err(e) => return Err(cache_error(e)),
                 Ok(_) => {}
@@ -380,20 +390,9 @@ where
             .ok_or_else(|| cache_error(CacheError::Configuration))?;
         let slots = if playback { self.slots.max(1) } else { 1 };
         self.pinned = self
-            .cache
-            .pin_recent(&self.key, end.saturating_sub(slots)..end)
+            .pin(end.saturating_sub(slots)..end)
             .map_err(cache_error)?;
         Ok(self.page(index).is_some())
-    }
-
-    pub(super) fn packet_at(&self, cursor: usize) -> Option<AudioChunkInfo> {
-        self.cache.packet_at(cursor).map(|(packet, _)| packet)
-    }
-
-    pub(super) fn packet_frames(&self, cursor: usize, available: usize) -> usize {
-        self.cache
-            .packet_at(cursor)
-            .map_or(available, |(_, frames)| available.min(frames))
     }
 
     pub(super) fn pin(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
@@ -412,7 +411,7 @@ where
         else {
             return Ok(false);
         };
-        match self.cache.stage_packet(&self.writer, offset, info) {
+        match self.admit(|w| w.cache.stage_packet(&w.writer, offset, info)) {
             Ok(()) => Ok(true),
             Err(CacheError::Budget) => Ok(false),
             Err(error) => Err(cache_error(error)),
@@ -439,13 +438,8 @@ where
                 .write(&mut self.cache, index, frames, Some(span), &mut sample)
         };
         match result {
-            Ok(WriteStatus::Resident | WriteStatus::Disk(SpillStatus::Stored)) => {
-                if playback {
-                    self.pinned = self
-                        .cache
-                        .pin_recent(&self.key, start..end)
-                        .map_err(cache_error)?;
-                }
+            Ok(WriteStatus::Resident) if playback => {
+                self.pinned = self.pin(start..end).map_err(cache_error)?;
             }
             Ok(_) | Err(CacheError::Budget) => {}
             Err(e) => return Err(cache_error(e)),

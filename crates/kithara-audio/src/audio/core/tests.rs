@@ -756,3 +756,45 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report
     );
     assert_eq!(&output[..4], &[4., -4., 5., -5.]);
 }
+
+#[kithara::test]
+fn buffered_generation_change_publishes_the_first_verified_page() {
+    let ms = Duration::from_millis;
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("rate"));
+    let pools = pools();
+    let chunks = [(1, 0, 1.), (2, 64, 2.)].map(|(revision, start, value)| {
+        let mut chunk = timed_chunk(&pools, &[value; 128], spec, 64, ms(start), ms(start + 64));
+        chunk.meta.source_revision = revision;
+        chunk.meta.frame_offset = start;
+        chunk
+    });
+    let source = staged(spec, chunks.into(), Some(SourceDiscontinuity::new(1, spec)));
+    let scope = CancelScope::new(None);
+    let config = AudioCacheConfig::new(4_096, 64);
+    let cache = AudioCache::try_new::<f32>(config, pools, &scope.token()).expect("cache");
+    let mut reader = cache
+        .wrap_reader(source, TrackScope::new(1))
+        .expect("reader");
+    for value in [1., 2.] {
+        let mut output = [0.; 128];
+        reader.read(&mut output).expect("decode");
+        assert_eq!(output, [value; 128]);
+    }
+    assert!(reader.open_rt_reader().page(1).is_ok());
+    let mut tail = [0.; 2];
+    let n = reader
+        .read_reverse_planar(128, &mut [&mut tail])
+        .expect("reverse");
+    assert_eq!((n, tail), (2, [2.; 2]));
+    let mut events = reader.event_bus().subscribe::<crate::AudioEvent>();
+    crate::AudioControl::seek(&mut reader, ms(65)).expect("cached seek");
+    assert!(seek_completions(&mut events).is_empty());
+    let crate::ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("replay") else {
+        panic!("missing packet");
+    };
+    assert_eq!(
+        (chunk.meta.source_revision, chunk.meta.frame_offset),
+        (2, 65)
+    );
+    assert_eq!(seek_completions(&mut events), [ms(65)]);
+}

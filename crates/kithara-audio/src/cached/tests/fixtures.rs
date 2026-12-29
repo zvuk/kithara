@@ -20,7 +20,7 @@ use crate::{
 
 pub(super) const PAGE: usize = 64;
 pub(super) const BYTES: usize = PAGE * 2 * size_of::<f32>();
-type Cached = CachedAudioReader<Decoder, test_pools::TestPools>;
+type Cached<R = Decoder> = CachedAudioReader<R, test_pools::TestPools>;
 
 pub(super) struct Decoder {
     pub(super) bus: EventBus,
@@ -280,6 +280,19 @@ pub(super) struct Chunked {
     pub(super) variant: Option<usize>,
 }
 
+pub(super) fn identified(abr: Option<&CancelScope>, offset: f32) -> Chunked {
+    Chunked {
+        decoder: Decoder {
+            abr: abr.map(|scope| abr_handle(7, scope.token())),
+            offset,
+            ..Decoder::default()
+        },
+        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
+        variant: Some(7),
+        ..Chunked::default()
+    }
+}
+
 impl AudioSession for Chunked {
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
         self.reported
@@ -443,10 +456,19 @@ pub(super) fn cache(scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
         .expect("cache")
 }
 
+pub(super) fn wrap<R: crate::AudioReader>(
+    cache: AudioCache<test_pools::TestPools>,
+    source: R,
+) -> Cached<R> {
+    cache
+        .wrap_reader(source, TrackScope::new(1))
+        .expect("reader")
+}
+
 pub(super) fn setup() -> (CancelScope, Cached) {
     let scope = CancelScope::new(None);
-    let reader = cache(&scope).wrap_reader(Decoder::default(), TrackScope::new(1));
-    (scope, reader.expect("reader"))
+    let reader = wrap(cache(&scope), Decoder::default());
+    (scope, reader)
 }
 
 pub(super) fn drain(reader: &mut impl AudioRead, pages: usize) {

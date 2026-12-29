@@ -176,6 +176,15 @@ pub trait AudioControl {
         Ok(())
     }
 
+    /// Realign the decoder after cached playback without a second seek completion.
+    /// Readers that publish seek events must suppress completion for this operation.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::seek`].
+    fn resume(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.seek(position)
+    }
+
     /// Seek to the given position.
     ///
     /// [`SeekOutcome::Landed`] carries the actual landing; [`SeekOutcome::PastEof`]

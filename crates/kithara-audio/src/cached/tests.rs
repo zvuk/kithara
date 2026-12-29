@@ -7,9 +7,10 @@ use unimock::Unimock;
 
 use self::fixtures::{
     BYTES, Chunked, Decoder, PAGE, abr_handle, assert_failed, cache, deferred, drain, setup, time,
+    wrap,
 };
 use crate::{
-    AudioCacheExt, AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
+    AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
     FailureSource, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceSpan, TrackFailureKind,
 };
 
@@ -50,9 +51,7 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
     assert_eq!(&tail[..4], &[1024., -1024., 1025., -1025.]);
     assert!(matches!(r.read(&mut tail), Ok(ReadOutcome::Eof { .. })) && r.inner.seeks == 1);
     let (inner, cache): (_, AudioCache<_>) = r.into();
-    let mut r = cache
-        .wrap_reader(inner, TrackScope::new(1))
-        .expect("reopen");
+    let mut r = wrap(cache, inner);
     r.seek(time(r.spec(), 16 * PAGE + 1)).expect("tail seek");
     assert!(matches!(r.read(&mut tail), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4));
     assert_eq!(tail[0], 1025.);
@@ -99,9 +98,7 @@ fn cached_seek_resumes_at_the_nearest_frame_after_a_rate_change() {
 #[kithara::test]
 fn resident_time_seek_uses_the_nearest_frame_without_decoding() {
     let scope = CancelScope::new(None);
-    let mut reader = cache(&scope)
-        .wrap_reader(Chunked::default(), TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), Chunked::default());
     reader.set_host_sample_rate(NonZeroU32::new(44_100).expect("rate"));
     drain(&mut reader, 1);
     reader.inner.decoder.fail_reads = true;
@@ -128,9 +125,7 @@ fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
     for (report, back) in [(true, 0), (false, 0), (false, 1)] {
         let scope = CancelScope::new(None);
         let (source, abr) = deferred(&scope, report, back, 0);
-        let mut reader = cache(&scope)
-            .wrap_reader(source, TrackScope::new(1))
-            .expect("reader");
+        let mut reader = wrap(cache(&scope), source);
         drain(&mut reader, 1);
         reader.seek(time(reader.spec(), 1)).expect("resident seek");
         let rate = NonZeroU32::new(44_100).expect("rate");
@@ -155,15 +150,11 @@ fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
 fn disjoint_packet_pages_keep_their_own_replay_offsets() {
     let scope = CancelScope::new(None);
     for (first, last) in [(0, 2), (2, 0)] {
-        let mut prior = cache(&scope)
-            .wrap_reader(Chunked::default(), TrackScope::new(1))
-            .expect("prior session");
+        let mut prior = wrap(cache(&scope), Chunked::default());
         prior.seek(time(prior.spec(), PAGE)).expect("middle");
         drain(&mut prior, 1);
         let (_, cache): (_, AudioCache<_>) = prior.into();
-        let mut reader = cache
-            .wrap_reader(Chunked::default(), TrackScope::new(1))
-            .expect("reader");
+        let mut reader = wrap(cache, Chunked::default());
         for page in [first, last] {
             reader.seek(time(reader.spec(), page * PAGE)).expect("seek");
             drain(&mut reader, 1);
@@ -205,9 +196,7 @@ fn disjoint_packet_pages_keep_their_own_replay_offsets() {
 fn deferred_rate_change_repositions_at_the_replayed_frontier() {
     let scope = CancelScope::new(None);
     let (source, abr) = deferred(&scope, false, 0, 0);
-    let mut reader = cache(&scope)
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), source);
     drain(&mut reader, 1);
     reader.seek(Duration::ZERO).expect("resident seek");
     drain(&mut reader, 1);
@@ -229,30 +218,48 @@ fn deferred_rate_change_repositions_at_the_replayed_frontier() {
 fn resident_seek_supersedes_a_landed_seek_before_output() {
     let scope = CancelScope::new(None);
     let (source, abr) = deferred(&scope, true, 0, 0);
-    let mut reader = cache(&scope)
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), source);
     drain(&mut reader, 1);
     let target = time(reader.spec(), 2 * PAGE);
     assert!(
         matches!(reader.seek(target), Ok(SeekOutcome::Landed { landed_at, .. }) if landed_at == target)
     );
     assert!(abr.is_locked());
+    let mut events = reader.event_bus().subscribe::<AudioEvent>();
     reader.seek(Duration::ZERO).expect("resident seek");
     assert!(!abr.is_locked());
+    assert!(events.try_recv().is_err());
     let mut out = [0.; 4];
     reader.read(&mut out).expect("cached prefix");
     assert_eq!(out, [0., 0., 1., -1.]);
     assert_eq!(reader.inner.position(), target);
+    assert!(matches!(
+        events.try_recv().expect("commit").event,
+        AudioEvent::SeekLifecycle {
+            stage: crate::SeekLifecycleStage::OutputCommitted,
+            ..
+        }
+    ));
+    assert!(matches!(
+        events.try_recv().expect("completion").event,
+        AudioEvent::SeekComplete {
+            position: Duration::ZERO
+        }
+    ));
+    reader.read(&mut [0.; 2 * PAGE - 4]).expect("cached suffix");
+    reader.read(&mut out).expect("realign");
+    assert_eq!(out, [64., -64., 65., -65.]);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .all(|e| !matches!(e.event, AudioEvent::SeekComplete { .. }))
+    );
 }
 
 #[kithara::test]
 fn rejected_resume_releases_only_the_controlled_seek_lock() {
     let scope = CancelScope::new(None);
     let (source, abr) = deferred(&scope, true, 0, 1);
-    let mut reader = cache(&scope)
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), source);
     drain(&mut reader, 1);
     reader.seek(time(reader.spec(), 1)).expect("resident seek");
     reader.set_host_sample_rate(NonZeroU32::new(44_100).expect("rate"));
@@ -374,16 +381,8 @@ fn default_chunk_eof_preserves_ordinary_reads_and_partial_pages() {
 fn chunk_eof_publishes_the_final_partial_page() {
     for chunks in [false, true] {
         let scope = CancelScope::new(None);
-        let source = Chunked {
-            decoder: Decoder {
-                end: 3,
-                ..Decoder::default()
-            },
-            ..Chunked::default()
-        };
-        let mut reader = cache(&scope)
-            .wrap_reader(source, TrackScope::new(1))
-            .expect("reader");
+        let mut reader = wrap(cache(&scope), Chunked::default());
+        reader.inner.decoder.end = 3;
         assert!(reader.supports_chunks());
         if chunks {
             assert!(
@@ -783,9 +782,7 @@ fn event_only_variants_isolate_sessions_and_retain_canonical_precedence() {
                 abr: canonical.map(|value| abr_handle(value, scope.token())),
                 ..Decoder::default()
             };
-            let mut reader = cache
-                .wrap_reader(source, TrackScope::new(1))
-                .expect("reader");
+            let mut reader = wrap(cache, source);
             drain(&mut reader, 1);
             let key = reader.key().clone();
             let digest = key.params_hash();
@@ -840,9 +837,7 @@ fn resident_geometry_outlives_trailing_pins_and_the_reader() {
     for rewrap in [false, true] {
         if rewrap {
             let (inner, cache): (_, AudioCache<_>) = reader.into();
-            reader = cache
-                .wrap_reader(inner, TrackScope::new(1))
-                .expect("rewrap");
+            reader = wrap(cache, inner);
         }
         reader.seek(time(reader.spec(), 1)).expect("cached seek");
         let mut output = [0.; 6];
@@ -878,31 +873,27 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
 #[kithara::test]
 fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     let scope = CancelScope::new(None);
-    let mut seed = cache(&scope)
-        .wrap_reader(
-            Decoder {
-                revision: 1,
-                cursor: 9 * PAGE,
-                ..Decoder::default()
-            },
-            TrackScope::new(1),
-        )
-        .expect("seed");
+    let mut seed = wrap(
+        cache(&scope),
+        Decoder {
+            revision: 1,
+            cursor: 9 * PAGE,
+            ..Decoder::default()
+        },
+    );
     let spec = seed.spec();
     seed.apply_discontinuity(SourceDiscontinuity::new(1, spec))
         .expect("generation");
     drain(&mut seed, 1);
     let key = seed.key().clone();
     let (_, cache): (_, AudioCache<_>) = seed.into();
-    let mut reader = cache
-        .wrap_reader(
-            Decoder {
-                spec: kithara_signal::AudioSpec::mono(spec.sample_rate),
-                ..Decoder::default()
-            },
-            TrackScope::new(1),
-        )
-        .expect("mono reader");
+    let mut reader = wrap(
+        cache,
+        Decoder {
+            spec: kithara_signal::AudioSpec::mono(spec.sample_rate),
+            ..Decoder::default()
+        },
+    );
     assert!(
         matches!(reader.read(&mut [0.; PAGE]), Ok(ReadOutcome::Frames { count, .. }) if count.get() == PAGE)
     );

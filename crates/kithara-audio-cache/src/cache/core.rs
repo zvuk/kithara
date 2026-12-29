@@ -27,7 +27,7 @@ pub(crate) struct Page<B: PlaneStorage> {
 }
 
 impl<B: PlaneStorage> Page<B> {
-    pub(crate) fn bytes(&self) -> usize {
+    fn bytes(&self) -> usize {
         page_bytes(&self.samples) + self.packets.bytes()
     }
 }
@@ -57,7 +57,7 @@ where
     pub(crate) last_spill: SpillStatus,
     retired_derived: Vec<AnyPage>,
     allocate: PageAllocator<S, B>,
-    pub(crate) staging_bytes: usize,
+    staging_bytes: usize,
     pub(crate) packets: Option<crate::timeline::PacketSession>,
     pub(crate) sessions: RandomState,
 }
@@ -260,7 +260,7 @@ where
         })
     }
 
-    pub(crate) fn admission_limit(&self, bytes: usize, pol: CacheWritePolicy) -> usize {
+    fn admission_limit(&self, bytes: usize, pol: CacheWritePolicy) -> usize {
         const MIN_PAGES_WITH_SCAN: usize = 3;
         let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
         let scan_room = self.config.disk.is_some()

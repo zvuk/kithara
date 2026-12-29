@@ -100,6 +100,12 @@ impl<S, C: ReadChunk> AudioControl for Audio<S, C> {
         self.source.abort_seek();
     }
 
+    fn resume(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        let result = self.seek_controlled(position, false);
+        self.seek_pending = false;
+        result
+    }
+
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek_controlled(position, false)
     }

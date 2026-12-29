@@ -3,19 +3,17 @@ use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Chunked, Decoder, PAGE, abr_handle, cache, decoder_change, deferred, drain, setup, time,
+    Chunked, PAGE, cache, decoder_change, deferred, drain, identified, setup, time, wrap,
 };
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, ReadOutcome,
-    SeekOutcome, SourceDiscontinuity, SourceSpan,
+    SeekOutcome, SourceSpan,
 };
 
 #[kithara::test]
 fn ram_eviction_discards_only_the_missing_packet_interval() {
     let scope = CancelScope::new(None);
-    let mut reader = cache(&scope)
-        .wrap_reader(Chunked::default(), TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), Chunked::default());
     let held = {
         drain(&mut reader, 1);
         reader.pin_window(0..1).expect("hold first")
@@ -51,9 +49,7 @@ fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
 fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
     let scope = CancelScope::new(None);
     let (source, abr) = deferred(&scope, true, 1, 0);
-    let mut reader = cache(&scope)
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), source);
     drain(&mut reader, 1);
     let target = time(reader.spec(), PAGE);
     let landed_at = time(reader.spec(), PAGE - 1);
@@ -83,9 +79,7 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
 #[kithara::test]
 fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
     let scope = CancelScope::new(None);
-    let mut reader = cache(&scope)
-        .wrap_reader(Chunked::default(), TrackScope::new(1))
-        .expect("reader");
+    let mut reader = wrap(cache(&scope), Chunked::default());
     drain(&mut reader, 1);
     let page_two = time(reader.spec(), 2 * PAGE);
     reader.seek(page_two).expect("uncached seek");
@@ -129,19 +123,6 @@ fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
     assert_eq!((reader.inner.calls, reader.inner.seeks), (2, 1));
 }
 
-fn identified(scope: &CancelScope, offset: f32) -> Chunked {
-    Chunked {
-        decoder: Decoder {
-            abr: Some(abr_handle(7, scope.token())),
-            offset,
-            ..Decoder::default()
-        },
-        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
-        variant: Some(7),
-        ..Chunked::default()
-    }
-}
-
 #[kithara::test]
 fn scanning_another_track_preserves_resident_packets() {
     let scope = CancelScope::new(None);
@@ -149,16 +130,16 @@ fn scanning_another_track_preserves_resident_packets() {
     for (id, offset) in [(1, 100.), (2, 200.)] {
         let track = TrackScope::new(id).with_policy(CacheWritePolicy::BackgroundScan);
         let mut scan = store
-            .wrap_reader(identified(&scope, offset), track)
+            .wrap_reader(identified(Some(&scope), offset), track)
             .expect("scan");
         drain(&mut scan, 2);
         assert!(scan.cache().contains_page(scan.key(), 1));
         (_, store) = scan.into();
     }
-    let mut source = identified(&scope, 0.);
+    let mut source = identified(Some(&scope), 0.);
     source.decoder.fail_reads = true;
     source.decoder.fail_seeks = true;
-    let mut play = store.wrap_reader(source, TrackScope::new(1)).expect("play");
+    let mut play = wrap(store, source);
     for start in [0_u16, 64] {
         let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("warm") else {
             panic!("missing scanned page");
@@ -181,7 +162,7 @@ fn scanning_another_track_preserves_resident_packets() {
 fn a_scan_cannot_relabel_a_protected_playback_page(#[case] frames: usize) {
     let scope = CancelScope::new(None);
     let track = TrackScope::new(1);
-    let mut source = identified(&scope, 100.);
+    let mut source = identified(Some(&scope), 100.);
     source.decoder.end = frames;
     let count = u64::try_from(frames).expect("frames");
     source.decoder.mapping = SourceSpan::new(0, count, source.decoder.spec.sample_rate, count)
@@ -196,7 +177,7 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] frames: usize) {
     let (_, store): (_, AudioCache<_>) = seed.into();
     let mut scan = store
         .wrap_reader(
-            identified(&scope, 200.),
+            identified(Some(&scope), 200.),
             track.with_policy(CacheWritePolicy::BackgroundScan),
         )
         .expect("scan");
@@ -206,7 +187,7 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] frames: usize) {
     assert!(scan.cache().packet_at(0).is_none());
     let (_, store): (_, AudioCache<_>) = scan.into();
     let mut play = store
-        .wrap_reader(identified(&scope, 300.), track)
+        .wrap_reader(identified(Some(&scope), 300.), track)
         .expect("play");
     drain(&mut play, 1);
     assert_eq!(play.inner.decoder.calls, 1);

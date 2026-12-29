@@ -7,8 +7,8 @@ use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::{TestTempDir, kithara, temp_dir};
 
 use super::{
-    BYTES, Chunked, Decoder, PAGE, abr_handle, drain,
-    fixtures::{decoder_change, time},
+    BYTES, Chunked, Decoder, PAGE, drain,
+    fixtures::{decoder_change, identified, time, wrap},
 };
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, SourceDiscontinuity,
@@ -38,9 +38,7 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
     let root = temp_dir();
     let scope = CancelScope::new(None);
     let cache = disk_cache(&root, &scope);
-    let mut play = cache
-        .wrap_reader(Decoder::default(), TrackScope::new(1))
-        .expect("play");
+    let mut play = wrap(cache, Decoder::default());
     drain(&mut play, 12);
     let key = play.key().clone();
     assert!(play.cache().contains_page(&key, 11) && !play.cache().contains_page(&key, 0));
@@ -67,6 +65,7 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
 }
 
 #[kithara::test]
+#[case::known_variant(true, true, false)]
 #[case::packet_only(false, false, false)]
 #[case::scanner_abr(true, false, false)]
 #[case::playback_abr(false, true, false)]
@@ -80,15 +79,7 @@ fn playback_recovers_a_scan_across_variant_discovery(
     let scope = CancelScope::new(None);
     let cache = disk_cache(&root, &scope);
     let track = TrackScope::new(4);
-    let source = |abr: bool| Chunked {
-        decoder: Decoder {
-            abr: abr.then(|| abr_handle(7, scope.token())),
-            ..Decoder::default()
-        },
-        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
-        variant: Some(7),
-        ..Chunked::default()
-    };
+    let source = |abr: bool| identified(abr.then_some(&scope), 0.);
     let mut scan = cache
         .wrap_reader(
             source(scanner_abr),
@@ -97,8 +88,8 @@ fn playback_recovers_a_scan_across_variant_discovery(
         .expect("scan");
     drain(&mut scan, 12);
     let key = scan.key().clone();
-    let (_, cache): (_, AudioCache<_>) = scan.into();
-    let mut play = cache
+    drop(scan);
+    let mut play = disk_cache(&root, &scope)
         .wrap_reader(source(playback_abr), track)
         .expect("play");
     if initial {
@@ -107,12 +98,12 @@ fn playback_recovers_a_scan_across_variant_discovery(
             .bus
             .publish(decoder_change(play.spec(), DecoderChangeCause::Initial));
     }
-    let identified = playback_abr || initial;
-    play.inner.decoder.fail_reads = identified;
+    let known = playback_abr || initial;
+    play.inner.decoder.fail_reads = known;
+    play.inner.decoder.fail_seeks = true;
     drain(&mut play, 1);
     assert_eq!(play.key(), &key);
     play.inner.decoder.fail_reads = true;
-    play.inner.decoder.fail_seeks = true;
     let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("warmed packet") else {
         panic!("missing scanned page");
     };
@@ -123,14 +114,18 @@ fn playback_recovers_a_scan_across_variant_discovery(
     assert_eq!(&chunk.samples[..4], &[64., -64., 65., -65.]);
     assert_eq!(
         (play.inner.decoder.calls, play.inner.decoder.seeks),
-        (usize::from(!identified), 0)
+        (usize::from(!known), 0)
     );
 }
 
 #[kithara::test]
-#[case::spill(CacheWritePolicy::Playback)]
-#[case::scan(CacheWritePolicy::BackgroundScan)]
-fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: CacheWritePolicy) {
+#[case::spill(CacheWritePolicy::Playback, 16)]
+#[case::dense(CacheWritePolicy::Playback, 2)]
+#[case::scan(CacheWritePolicy::BackgroundScan, 16)]
+fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
+    #[case] policy: CacheWritePolicy,
+    #[case] frames: usize,
+) {
     let root = temp_dir();
     let scope = CancelScope::new(None);
     let track = TrackScope::new(5);
@@ -146,8 +141,9 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
     let mut reader = disk_cache(&root, &scope)
         .wrap_reader(source, track.with_policy(policy))
         .expect("reader");
-    let mut data = [0.; 2 * PAGE / 4];
-    for n in 0..512 {
+    let mut data = vec![0.; 2 * frames];
+    let reads = 8_192 / frames;
+    for n in 0..reads {
         reader.read(&mut data).expect("decode");
         let bytes = reader.cache().resident_bytes();
         assert!(bytes <= reader.cache().ram_bytes());
@@ -162,8 +158,16 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
     }
     reader.inner.decoder.fail_reads = true;
     reader.inner.decoder.fail_seeks = true;
+    let mut tail = [0.; 2];
+    let n = reader
+        .read_reverse_planar(8_192, &mut [&mut tail])
+        .expect("tail");
+    assert_eq!((n, tail), (2, [8191., 8190.]));
     reader.seek(Duration::ZERO).expect("reload");
-    for start in [0_u16, 16, 32, 48, 64, 8_160, 8_176] {
+    for start in (0_u16..=64)
+        .step_by(frames)
+        .chain((8_160..8_192).step_by(frames))
+    {
         if start == 8_160 {
             reader
                 .seek(time(reader.spec(), usize::from(start)))
@@ -172,20 +176,15 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
         let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
             panic!("missing packet");
         };
-        assert_eq!(
-            (
-                chunk.meta.frame_offset,
-                chunk.meta.lane_frame,
-                chunk.frames()
-            ),
-            (u64::from(start), 0, 16)
-        );
+        let meta = chunk.meta;
+        assert_eq!((meta.frame_offset, meta.lane_frame), (u64::from(start), 0));
+        assert_eq!(chunk.frames(), frames);
         assert_eq!(chunk.samples[0], f32::from(start));
         assert!(reader.cache().resident_bytes() <= reader.cache().ram_bytes());
     }
     assert_eq!(
         (reader.inner.decoder.calls, reader.inner.decoder.seeks),
-        (512, 0)
+        (reads, 0)
     );
 }
 
@@ -227,14 +226,8 @@ fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>
         );
         return;
     }
-    assert_eq!(
-        (
-            chunk.meta.frame_offset,
-            chunk.meta.lane_frame,
-            chunk.frames()
-        ),
-        (0, 0, PAGE)
-    );
+    assert_eq!((chunk.meta.frame_offset, chunk.meta.lane_frame), (0, 0));
+    assert_eq!(chunk.frames(), PAGE);
     assert_eq!(&chunk.samples[..4], &[0., 0., 1., -1.]);
     drain(&mut play, 1);
     assert_eq!(

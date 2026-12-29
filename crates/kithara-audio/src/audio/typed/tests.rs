@@ -14,6 +14,14 @@ use crate::{
     ReadBuffer, ReadOutcome, TrackFailureKind, TrackStep, WaitingReason, mock::scripted_chunks,
 };
 
+fn typed_cache(
+    scope: &CancelScope,
+    frames: usize,
+) -> AudioCache<TypedPools, PooledVec<Sample<i64>, 8>> {
+    let config = AudioCacheConfig::new(16_384, frames);
+    AudioCache::try_new::<Key<i64>>(config, pools(), &scope.token()).expect("cache")
+}
+
 const fn spec() -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(48_000).expect("rate"))
 }
@@ -88,9 +96,7 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
     #[case] pending: bool,
 ) {
     let scope = CancelScope::new(None);
-    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
-            .expect("cache");
+    let cache = typed_cache(&scope, 2);
     let track = TrackScope::new(7);
     let packet = |variant, sample: i64, wait: bool| {
         let info = AudioChunkInfo {
@@ -138,9 +144,7 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
 #[kithara::test]
 fn a_prior_session_cannot_supply_the_next_variant() {
     let scope = CancelScope::new(None);
-    let mut cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
-            .expect("cache");
+    let mut cache = typed_cache(&scope, 2);
     let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
     for (second, value) in [(0, 2_i64), (1, 9)] {
         let packets = [(0_u64, 0, 1), (2, second, value)].map(|(start, variant, sample)| {
@@ -189,9 +193,7 @@ fn a_prior_session_cannot_supply_the_next_variant() {
 #[kithara::test]
 fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
     let scope = CancelScope::new(None);
-    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 4), pools(), &scope.token())
-            .expect("cache");
+    let cache = typed_cache(&scope, 4);
     let span = SourceSpan::new(0, 256, spec().sample_rate, 256).expect("span");
     let packets = (0_u64..256).step_by(2).map(|start| {
         let sample = i64::try_from(start + 1).expect("sample");
@@ -246,9 +248,7 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
 #[kithara::test]
 fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
     let scope = CancelScope::new(None);
-    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
-            .expect("cache");
+    let cache = typed_cache(&scope, 2);
     let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
     let info = AudioChunkInfo {
         frame_offset: 100,
@@ -290,9 +290,7 @@ fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
 #[kithara::test]
 fn ordinary_reads_isolate_packet_variants_without_an_abr_handle() {
     let scope = CancelScope::new(None);
-    let mut cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
-            .expect("cache");
+    let mut cache = typed_cache(&scope, 2);
     let mut prior = None;
     for (variant, value) in [(None, 7_i64), (Some(1), 13), (Some(2), 19)] {
         let info = AudioChunkInfo {
@@ -330,9 +328,7 @@ fn cached_typed_reads_share_exact_samples_and_observe_source_cancellation() {
     let wide = 0x0123_4567_89ab_cdef_i64;
     let packet = chunk::<i64>(meta(spec(), 4), &[wide, -wide, 2, -2, 3, -3, 4, -4]);
     let audio = scripted_chunks(&source.token(), spec(), [produced(packet)]);
-    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
-        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &pool.token())
-            .expect("typed cache");
+    let cache = typed_cache(&pool, 2);
     let mut reader = cache
         .wrap_reader(audio, TrackScope::new(1))
         .expect("reader");

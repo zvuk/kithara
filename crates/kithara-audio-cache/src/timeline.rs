@@ -112,18 +112,19 @@ pub(crate) struct PacketSession {
     pub(crate) key: MaterializationKey,
     pub(crate) pending: PacketTimeline,
     owner: u64,
-    scan: Option<u64>,
+    reuse: ScanReuse,
 }
 
 impl PacketSession {
     pub(crate) fn accepts(&self, packets: &PacketTimeline) -> bool {
         !packets.runs.is_empty()
-            && (self.owner == packets.owner || self.scan == Some(packets.owner))
+            && (self.owner == packets.owner
+                || (self.reuse == ScanReuse::Verified && packets.owner == 0))
     }
 }
 
 impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
-    /// Start a private window. Verified scans share a cache-local owner.
+    /// Owner zero marks verified scans. Playback owners are private to each window.
     ///
     /// # Errors
     /// Returns an error for a cancelled or foreign writer.
@@ -134,15 +135,16 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
     ) -> Result<(), CacheError> {
         writer.check_owner(self)?;
         self.clock = self.clock.checked_add(1).ok_or(CacheError::Configuration)?;
-        let scan = (reuse == ScanReuse::Verified).then(|| self.sessions.hash_one(0_u64));
-        let owner = match (writer.policy, scan) {
-            (CacheWritePolicy::BackgroundScan, Some(id)) => id,
-            _ => self.sessions.hash_one(self.clock),
-        };
+        let owner =
+            if writer.policy == CacheWritePolicy::BackgroundScan && reuse == ScanReuse::Verified {
+                0
+            } else {
+                self.sessions.hash_one(self.clock).max(1)
+            };
         self.packets = Some(PacketSession {
             key: writer.key.clone(),
             owner,
-            scan,
+            reuse,
             pending: PacketTimeline::default(),
         });
         Ok(())

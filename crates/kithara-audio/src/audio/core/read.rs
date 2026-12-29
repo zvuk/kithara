@@ -2,6 +2,7 @@ use std::{num::NonZeroUsize, ops::ControlFlow};
 
 use kithara_audio_cache::PacketTimeline;
 use kithara_decode::DecodeError;
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunkInfo, SourceSpan};
 use kithara_test_utils::kithara;
 
@@ -17,6 +18,21 @@ use crate::{
     SeekLifecycleStage, SegmentLocation, SourceEnd, SourceRead, TrackFailureKind, TrackStep,
     map_decode_error_kind,
 };
+
+impl AudioEvent {
+    pub(crate) fn seek_committed(position: Duration, packet: Option<&AudioChunkInfo>) -> [Self; 2] {
+        let location = packet.map_or_else(SegmentLocation::default, |meta| {
+            SegmentLocation::new(meta.variant_index, meta.segment_index, None, None)
+        });
+        [
+            Self::SeekLifecycle {
+                stage: SeekLifecycleStage::OutputCommitted,
+                location,
+            },
+            Self::SeekComplete { position },
+        ]
+    }
+}
 
 impl<S, C: ReadChunk> Audio<S, C> {
     pub(super) fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
@@ -46,13 +62,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
     pub(super) fn commit_read(&mut self, meta: AudioChunkInfo) {
         self.release_seek_lock();
         if std::mem::take(&mut self.seek_pending) {
-            self.emit.enqueue(AudioEvent::SeekLifecycle {
-                stage: SeekLifecycleStage::OutputCommitted,
-                location: SegmentLocation::new(meta.variant_index, meta.segment_index, None, None),
-            });
-            self.emit.enqueue(AudioEvent::SeekComplete {
-                position: meta.timestamp,
-            });
+            for event in AudioEvent::seek_committed(meta.timestamp, Some(&meta)) {
+                self.emit.enqueue(event);
+            }
         }
     }
 
