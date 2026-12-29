@@ -16,7 +16,7 @@ env:
   RUST_BACKTRACE: 1
 
 concurrency:
-  group: ui-${{ github.ref }}
+  group: ${{ inputs.plan != '' && format('ui-placement-{0}', github.run_id) || format('ui-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:

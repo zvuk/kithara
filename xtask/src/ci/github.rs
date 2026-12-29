@@ -28,6 +28,22 @@ pub fn run(mode: &str) -> io::Result<()> {
             expected_sha: &input("EXPECTED_SHA")?,
             plan: &verified_plan()?,
         }),
+        "planned-kind" => {
+            let plan = native_plan(&verified_plan()?)?
+                .ok_or_else(|| io::Error::other("missing verified bridge plan"))?;
+            let selection = planned_kind(
+                &plan,
+                &input("REPOSITORY")?,
+                &input("GITHUB_SHA")?,
+                &input("SOURCE_TREE")?,
+            )?;
+            publish_selection(
+                selection,
+                false,
+                &input("BASE_REPOSITORY")?,
+                &input("GITHUB_OUTPUT")?,
+            )
+        }
         "kind" => publish_kind(
             &input("PULLS")?,
             &input("BASE_REPOSITORY")?,
@@ -40,7 +56,7 @@ pub fn run(mode: &str) -> io::Result<()> {
             &verified_plan()?,
         ),
         _ => Err(io::Error::other(
-            "expected GitHub gate authorize, kind or required",
+            "expected GitHub gate authorize, kind, planned-kind or required",
         )),
     }
 }
@@ -260,16 +276,64 @@ fn pull_base_sha(pull: &Value) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("open pull request has no base SHA"))
 }
 
+fn planned_kind(
+    projection: &Value,
+    repository: &str,
+    head: &str,
+    tree: &str,
+) -> io::Result<PullSelection> {
+    let plan = &projection["plan"];
+    let request = &plan["request"];
+    let identity = &request["identity"];
+    let base = identity["base"]
+        .as_str()
+        .filter(|sha| is_sha(sha))
+        .ok_or_else(|| io::Error::other("missing recorded base"))?;
+    if identity["repository"] != repository
+        || identity["head"] != head
+        || !is_sha(head)
+        || identity["policy_revision"] != base
+    {
+        return Err(io::Error::other(
+            "bridge plan does not match the authorized source",
+        ));
+    }
+    let source = &identity["expected_trees"]["source-head"];
+    let assigned = plan["providers"]["github"]
+        .as_array()
+        .is_some_and(|jobs| !jobs.is_empty());
+    if (assigned || !source.is_null()) && (!is_sha(tree) || source != tree) {
+        return Err(io::Error::other(
+            "bridge source tree does not match the checkout",
+        ));
+    }
+    let (kind, block) = match request["kind"].as_str() {
+        Some("branch") => ("branch", request["draft_tests"].as_str().map(str::to_owned)),
+        Some("merge-request") if request["draft_tests"].is_null() => ("merge-request", None),
+        _ => return Err(io::Error::other("invalid bridge review scope")),
+    };
+    Ok((kind, block, Some(base.to_owned())))
+}
+
 /// Writes the kind, priority, draft test block, and comparison base as step outputs.
 fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
     let pulls: Vec<Value> =
         serde_json::from_str(pulls).map_err(|error| io::Error::other(format!("PULLS: {error}")))?;
-    let (kind, block, base) = pull_kind(&pulls)?;
+    let selection = pull_kind(&pulls)?;
     let priority = pulls.iter().any(|pull| {
         pull["labels"]
             .as_array()
             .is_some_and(|labels| labels.iter().any(|label| label["name"] == "ci-priority"))
     });
+    publish_selection(selection, priority, upstream, output)
+}
+
+fn publish_selection(
+    (kind, block, base): PullSelection,
+    priority: bool,
+    upstream: &str,
+    output: &str,
+) -> io::Result<()> {
     let block = block.unwrap_or_default();
     let base_repository = base
         .as_ref()
@@ -277,6 +341,11 @@ fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
         .unwrap_or_default();
     let base = base.unwrap_or_default();
     let delimiter = format!("KITHARA_PR_TESTS_{}", block.len());
+    if block.lines().any(|line| line == delimiter) {
+        return Err(io::Error::other(
+            "draft block contains the output delimiter",
+        ));
+    }
     let mut file = OpenOptions::new().append(true).open(output)?;
     write!(
         file,
@@ -287,6 +356,39 @@ fn publish_kind(pulls: &str, upstream: &str, output: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_scope_uses_the_recorded_base_and_exact_source() {
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let tree = "c".repeat(40);
+        let mut projection = serde_json::json!({"plan":{
+            "providers":{"github":[]},
+            "request":{"identity":{"repository":"owner/repo","head":head,"base":base,
+                "policy_revision":base,"expected_trees":{"merge":"d".repeat(40)}},
+                "kind":"branch","draft_tests":"suite"}
+        }});
+        let select = |value: &Value| planned_kind(value, "owner/repo", &head, &tree);
+        assert_eq!(
+            select(&projection).unwrap(),
+            ("branch", Some("suite".into()), Some(base.clone()))
+        );
+        projection["plan"]["providers"]["github"] = serde_json::json!([{"check":"lint"}]);
+        assert!(select(&projection).is_err());
+        projection["plan"]["request"]["identity"]["expected_trees"]["source-head"] =
+            tree.clone().into();
+        assert!(select(&projection).is_ok());
+        assert!(planned_kind(&projection, "owner/repo", &base, &tree).is_err());
+        assert!(planned_kind(&projection, "owner/repo", &head, &base).is_err());
+        assert!(planned_kind(&projection, "other/repo", &head, &tree).is_err());
+        projection["plan"]["request"]["kind"] = "merge-request".into();
+        assert!(select(&projection).is_err());
+        projection["plan"]["request"]["draft_tests"] = Value::Null;
+        assert_eq!(
+            select(&projection).unwrap(),
+            ("merge-request", None, Some(base))
+        );
+    }
 
     #[test]
     fn delegated_execution_still_requires_successful_hosted_authorization() {

@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+use kithara_devtools::common::project::ProjectConfig;
 use serde_json::{Value, json};
 
 use super::{
-    catalog::{Catalog, canonical_digest},
+    catalog::{Catalog, CheckDefinition, canonical_digest},
     request::{
         PlacementMode, PlanRequest, PlanningPolicy, Platform, Pool, Purpose, VerificationIdentity,
     },
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::{
     ci::{lane::select::Fleet, run::PipelineKind},
-    config::KitharaExt,
+    config::{CiCheckKind, CiProjectConfig, KitharaExt},
     testing::workspace::root,
 };
 
@@ -97,6 +98,8 @@ fn policy(catalog: &Catalog, request: &PlanRequest) -> PlanningPolicy {
         catalog_digest: catalog.fingerprint().unwrap(),
         mode: PlacementMode::Hybrid,
         platforms,
+        portable: BTreeMap::new(),
+        ready_narrow: None,
         pools,
         assignments,
         qualification: BTreeSet::new(),
@@ -146,6 +149,107 @@ fn equivalent_review_events_resolve_one_normalized_contract() {
     let mut merge = source;
     merge.kind = PipelineKind::Quarantine;
     assert_eq!(a, value(&catalog, &ext, merge, &policy));
+}
+
+fn review_catalog(lane: &str) -> Catalog {
+    let mut catalog = Catalog {
+        root: PathBuf::new(),
+        project: ProjectConfig::default(),
+        checks: BTreeMap::new(),
+        bindings: BTreeMap::new(),
+        build_and_test: Value::Null,
+        pins: Value::Null,
+    };
+    let linux = BTreeSet::from(["linux".into()]);
+    let macos = BTreeSet::from(["macos".into()]);
+    for (name, platforms, reports) in [
+        ("audit", &linux | &macos, BTreeSet::new()),
+        (lane, linux, BTreeSet::new()),
+        ("sample", macos, BTreeSet::from(["sample-junit".into()])),
+    ] {
+        let check = CheckDefinition {
+            kind: CiCheckKind::Validation,
+            platforms,
+            kinds: BTreeSet::from([PipelineKind::MergeRequest.name().into()]),
+            capabilities: BTreeSet::new(),
+            reports,
+            needs: BTreeSet::new(),
+            parameters: BTreeSet::new(),
+            timeout_minutes: Some(5),
+            path_globs: Vec::new(),
+            contract: json!({"semantics":{"acceptance":"native-exit"}}),
+        };
+        catalog.checks.insert(name.into(), check);
+        let job = format!(".gitlab/fixture.yml::verify:{name}");
+        catalog.bindings.insert(job, BTreeSet::from([name.into()]));
+    }
+    catalog
+}
+
+pub(in crate::ci) fn ready_placement() -> super::bridge::FrozenPlan {
+    use super::bridge::{NativePool, Routes, freeze_catalog};
+
+    let catalog = review_catalog("probe");
+    let ci = CiProjectConfig::default();
+    let mut request = plan_request(&[]);
+    request.identity.repository = "fork/kithara".into();
+    request.identity.expected_trees = BTreeMap::from([(Purpose::Merge, "c".repeat(40))]);
+    request.identity.policy_revision = request.identity.base.clone();
+    let mut policy = policy(&catalog, &request);
+    policy.mode = PlacementMode::GitlabOnly;
+    let linux = policy.pools["pool-linux-x86-64"].platform.clone();
+    policy.portable.insert("audit".into(), linux);
+    let mut routes = Routes::new();
+    for (index, (id, pool)) in policy.pools.iter_mut().enumerate() {
+        pool.provider = Fleet::Gitlab;
+        let route = NativePool {
+            provider: pool.provider,
+            platform: pool.platform.clone(),
+            runners: BTreeSet::from([index as u64 + 1]),
+        };
+        routes.insert(id.clone(), route);
+    }
+    let plan = freeze_catalog(&catalog, &ci, request, &policy, &routes, false).unwrap();
+    let frozen_policy: PlanningPolicy = serde_json::from_str(&plan.policy).unwrap();
+    assert_eq!(frozen_policy.ready_narrow, Some(BTreeMap::new()));
+    assert_eq!(plan.gitlab["KITHARA_PLAN_GENERATION"], plan.generation);
+    assert_eq!(plan.gitlab["KITHARA_ADMIT_PROBE"], "1");
+    assert_eq!(plan.gitlab["KITHARA_REQUIRED_CHECKS"], "sample");
+    assert!(plan.github.is_none());
+    let assignment = &plan.checks["probe@merge/linux/x86_64"];
+    assert_eq!(assignment.jobs, BTreeSet::from(["verify:probe".to_owned()]));
+    assert_eq!(assignment.acceptance, "native-exit");
+    assert!(plan.checks.contains_key("audit@merge/linux/x86_64"));
+    assert!(!plan.checks.contains_key("audit@merge/macos/aarch64"));
+    assert!(plan.checks.contains_key("sample@merge/macos/aarch64"));
+    plan
+}
+
+#[test]
+fn frozen_ready_selection_preserves_full_and_filtered_coverage() {
+    let lane = *crate::consts::READY_CLOCK_LANES.first().unwrap();
+    let catalog = review_catalog(lane);
+    let ci = CiProjectConfig::default();
+    let mut request = plan_request(&[lane]);
+    request.changed_paths = Some(vec!["src/fixture.rs".into()]);
+    let bind = |policy: &PlanningPolicy| {
+        let mut plan = resolve(&catalog, &ci, request.clone(), policy).unwrap();
+        super::resolve::bind_ready_narrow(&catalog, &ci, policy, &mut plan).unwrap();
+        plan
+    };
+    let filtered = BTreeMap::from([(lane.to_owned(), "all()".to_owned())]);
+    for filters in [BTreeMap::new(), filtered] {
+        let mut policy = policy(&catalog, &request);
+        policy.ready_narrow = Some(filters.clone());
+        let plan = bind(&policy);
+        let encoded = serde_json::to_string(&policy).unwrap();
+        let worker = bind(&serde_json::from_str(&encoded).unwrap());
+        assert_eq!(plan.generation, worker.generation);
+        assert_eq!(plan.contract_digest, worker.contract_digest);
+        for check in worker.checks.values() {
+            assert_eq!(check.narrow.as_ref(), filters.get(&check.definition));
+        }
+    }
 }
 
 #[test]
