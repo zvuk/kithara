@@ -63,7 +63,7 @@ it resets PCM to indeterminate and clears the listening ID and clash count.
 
 Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
 `capture_sha256` from the measured pair. Each element of `windows` contains
-`start_bar`, `sample_rate`, and `oracle`. Store the serialized
+`sample_rate` and `oracle`. Store the serialized
 `kithara_integration_tests::cochlea::phase::Window` in `oracle` without changes.
 Keep its verdict, signed frame offsets, and annotation Host frames.
 
@@ -73,9 +73,11 @@ A backbeat window can contain eight attacks. Oracle failures remain failed,
 and oracle indeterminate verdicts remain indeterminate with their original reason.
 A nonzero analyzer exit remains a process failure even with complete JSON output.
 
-Count Host bars from zero. Start at the first bar boundary at or after the
-incoming start. Supply all complete non-overlapping four-bar windows up to
-the outgoing end, including sparse windows. Empty evidence is indeterminate.
+Run the oracle across the entire overlap, from the incoming start to the
+outgoing end. Supply every returned window in order, including overlapping
+four-bar windows and boundary windows. The scorer checks this coverage through
+the same oracle. A failure in any window keeps the pair failed, even with
+incomplete evidence elsewhere. Empty evidence is indeterminate.
 
 Use a separate `listening_id` and `vocal_clashes` count,
 both nullable. A missing listening receipt cannot attest zero clashes.

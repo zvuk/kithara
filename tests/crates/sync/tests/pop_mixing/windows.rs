@@ -1,3 +1,6 @@
+use std::ops::Range;
+
+use kithara_integration_tests::cochlea::phase::{Deck, Percussion, measure_phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -8,7 +11,6 @@ const MUTUAL_LIMIT_MS: f64 = 15.0;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Window {
-    pub(super) start_bar: u32,
     pub(super) sample_rate: u32,
     pub(super) oracle: Value,
 }
@@ -49,10 +51,40 @@ fn indeterminate(reason: &str) -> Value {
     })
 }
 
-fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, f64)>, &'static str> {
+fn frame_p95(offsets: &[i64]) -> u64 {
+    let mut ordered: Vec<_> = offsets.iter().map(|offset| offset.unsigned_abs()).collect();
+    ordered.sort_unstable();
+    ordered[(ordered.len() * 95).div_ceil(100) - 1]
+}
+
+fn milliseconds(frames: i64, rate: u32) -> f64 {
+    serde_json::Number::from(frames)
+        .as_f64()
+        .expect("finite integer frames")
+        * 1000.0
+        / f64::from(rate)
+}
+
+fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, i64)>, &'static str> {
+    if !matches!(side["profile"].as_str(), Some("Kick" | "Backbeat")) {
+        return Err("profile");
+    }
     let notes = side["annotations"].as_array().ok_or("annotations")?;
     let offsets = side["offsets"].as_array().ok_or("offsets")?;
-    if notes.len() != offsets.len() {
+    let candidates: Vec<_> = side["candidates"]
+        .as_array()
+        .ok_or("candidates")?
+        .iter()
+        .map(Value::as_i64)
+        .collect::<Option<_>>()
+        .ok_or("candidates")?;
+    if !side["inverted"].as_array().ok_or("inverted")?.is_empty() {
+        return Err("inverted");
+    }
+    if notes.len() != offsets.len()
+        || candidates.len() != notes.len()
+        || !candidates.windows(2).all(|pair| pair[0] < pair[1])
+    {
         return Err("unmatched_offsets");
     }
     if notes.len() < MIN_COMMON_ATTACKS {
@@ -62,19 +94,29 @@ fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, f64)>, &'stat
     let end = window.oracle["frames"]["end"].as_i64().ok_or("frames")?;
     let period = i64::from(window.sample_rate) / 2;
     let mut measured = Vec::with_capacity(notes.len());
+    let mut previous = None;
     for (note, offset) in notes.iter().zip(offsets) {
         let beat = note["host"].as_i64().ok_or("host_beat")?;
+        let source = note["source"].as_u64().ok_or("source")?;
+        let consumed = note["consumed"].as_i64().ok_or("consumed")?;
         if !(start..end).contains(&beat)
             || beat % period != 0
-            || measured
-                .last()
-                .is_some_and(|&(previous, _)| previous >= beat)
+            || previous
+                .is_some_and(|(host, raw, pcm)| host >= beat || raw >= source || pcm >= consumed)
         {
-            return Err("host_beat");
+            return Err("annotation_order");
         }
-        offset.as_i64().ok_or("offset")?;
-        let ms = offset.as_f64().ok_or("offset")? * 1000.0 / f64::from(window.sample_rate);
-        measured.push((beat, ms));
+        let offset = offset.as_i64().ok_or("offset")?;
+        let candidate = beat.checked_add(offset).ok_or("offset")?;
+        if !candidates.contains(&candidate) {
+            return Err("candidate_offset");
+        }
+        previous = Some((beat, source, consumed));
+        measured.push((beat, offset));
+    }
+    let offsets: Vec<_> = measured.iter().map(|&(_, offset)| offset).collect();
+    if side["p95"].as_u64() != Some(frame_p95(&offsets)) {
+        return Err("side_p95");
     }
     Ok(measured)
 }
@@ -83,11 +125,9 @@ fn measure_window(window: &Window) -> Result<Measurements, &'static str> {
     if !matches!(window.sample_rate, 44_100 | 48_000) {
         return Err("sample_rate");
     }
-    let start = u64::from(window.start_bar) * 2 * u64::from(window.sample_rate);
-    let end = start + BEATS_PER_WINDOW * u64::from(window.sample_rate) / 2;
-    if window.oracle["frames"]["start"].as_u64() != Some(start)
-        || window.oracle["frames"]["end"].as_u64() != Some(end)
-    {
+    let start = window.oracle["frames"]["start"].as_u64().ok_or("frames")?;
+    let end = window.oracle["frames"]["end"].as_u64().ok_or("frames")?;
+    if end.checked_sub(start) != Some(BEATS_PER_WINDOW * u64::from(window.sample_rate) / 2) {
         return Err("not_four_bars");
     }
     match &window.oracle["verdict"] {
@@ -109,23 +149,79 @@ fn measure_window(window: &Window) -> Result<Measurements, &'static str> {
     }
     let left = side_offsets(&sides[0], window)?;
     let right = side_offsets(&sides[1], window)?;
-    let mutual: Vec<_> = left
-        .iter()
-        .filter_map(|(beat, offset)| {
-            right
-                .iter()
-                .find(|(other, _)| other == beat)
-                .map(|(_, other)| offset - other)
-        })
-        .collect();
+    let mut mutual = Vec::new();
+    for (beat, offset) in &left {
+        if let Some((_, other)) = right.iter().find(|(host, _)| host == beat) {
+            mutual.push(other.checked_sub(*offset).ok_or("mutual_offset")?);
+        }
+    }
     if mutual.len() < MIN_COMMON_ATTACKS {
         return Err("insufficient_common_beats");
     }
+    let published: Vec<_> = window.oracle["mutual"]
+        .as_array()
+        .ok_or("mutual")?
+        .iter()
+        .map(Value::as_i64)
+        .collect::<Option<_>>()
+        .ok_or("mutual")?;
+    if mutual != published || window.oracle["mutual_p95"].as_u64() != Some(frame_p95(&mutual)) {
+        return Err("mutual_evidence");
+    }
+    for field in ["min_kick_correlation", "min_kick_host_correlation"] {
+        let correlation = window.oracle.get(field).ok_or("correlation")?;
+        if correlation.is_null() {
+            continue;
+        }
+        let value = correlation.as_f64().ok_or("correlation")?;
+        if !(-1.0..=1.0).contains(&value) || value < 0.0 && window.oracle["verdict"] == "Passed" {
+            return Err("correlation");
+        }
+    }
     Ok(Measurements {
-        left: left.into_iter().map(|(_, ms)| ms).collect(),
-        right: right.into_iter().map(|(_, ms)| ms).collect(),
-        mutual,
+        left: left
+            .into_iter()
+            .map(|(_, offset)| milliseconds(offset, window.sample_rate))
+            .collect(),
+        right: right
+            .into_iter()
+            .map(|(_, offset)| milliseconds(offset, window.sample_rate))
+            .collect(),
+        mutual: mutual
+            .into_iter()
+            .map(|offset| milliseconds(offset, window.sample_rate))
+            .collect(),
     })
+}
+
+pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) {
+    if windows.is_empty() {
+        return;
+    }
+    assert!(matches!(rate, 44_100 | 48_000));
+    assert!(frames.start >= 0 && frames.start < frames.end);
+    let period = i64::from(rate) / 2;
+    let beats: Vec<_> = (frames.start / period..=frames.end / period + 1)
+        .map(|beat| beat * period)
+        .collect();
+    let empty = Deck {
+        profile: Percussion::Backbeat,
+        pcm: &[],
+        attacks: &[],
+    };
+    let expected = measure_phase(rate, frames, &beats, &[empty; 2]);
+    assert_eq!(windows.len(), expected.windows.len(), "every oracle window");
+    for (actual, expected) in windows.iter().zip(expected.windows) {
+        assert_eq!(actual.sample_rate, rate);
+        assert_eq!(
+            actual.oracle["frames"]["start"].as_i64(),
+            Some(expected.frames.start)
+        );
+        assert_eq!(
+            actual.oracle["frames"]["end"].as_i64(),
+            Some(expected.frames.end)
+        );
+    }
 }
 
 pub(super) fn score(windows: &[Window]) -> Value {
@@ -139,6 +235,7 @@ pub(super) fn score(windows: &[Window]) -> Value {
     let mut failed = false;
     let mut scored = 0;
     for window in windows {
+        failed |= window.oracle["verdict"] == "Failed";
         let mut receipt = match measure_window(window) {
             Ok(measured) => {
                 let mut receipt = measured.report();
@@ -160,7 +257,6 @@ pub(super) fn score(windows: &[Window]) -> Value {
                 indeterminate(reason)
             }
         };
-        receipt["start_bar"] = json!(window.start_bar);
         receipt["sample_rate"] = json!(window.sample_rate);
         receipt["oracle"] = window.oracle.clone();
         receipts.push(receipt);
@@ -174,12 +270,13 @@ pub(super) fn score(windows: &[Window]) -> Value {
     } else {
         pooled.report()
     };
-    if !invalid.is_empty() {
-        aggregate["status"] = json!("indeterminate");
-        aggregate["reason"] = json!(invalid.join(", "));
-    } else if failed {
+    aggregate["incomplete_reasons"] = json!(invalid);
+    if failed {
         aggregate["status"] = json!("failed");
         aggregate["reason"] = json!("failed_window");
+    } else if !invalid.is_empty() {
+        aggregate["status"] = json!("indeterminate");
+        aggregate["reason"] = json!(invalid.join(", "));
     }
     aggregate["window_count"] = json!(windows.len());
     aggregate["scored_window_count"] = json!(scored);
@@ -197,32 +294,95 @@ pub(super) fn score(windows: &[Window]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::TAU;
+    use std::{f32::consts::TAU, ops::Range, panic::catch_unwind};
 
     use kithara_integration_tests::cochlea::phase::{
-        Attack, Deck, Percussion, Verdict, measure_with_twin,
+        Attack, Deck, Percussion, Side, Verdict, Window as OracleWindow, measure_with_twin,
     };
     use serde_json::{Value, from_value, json};
 
-    use super::{Window, score};
+    use super::{Window, check_coverage, frame_p95, score};
 
-    fn window(start_bar: u32, left: i32, right: i32) -> Window {
-        let start = u64::from(start_bar) * 96_000;
-        let notes: Vec<_> = (0..16)
-            .map(|beat| json!({"host":start + beat * 24_000}))
+    fn side(hosts: &[i64], offsets: Vec<i64>) -> Side {
+        let annotations = hosts
+            .iter()
+            .map(|&host| Attack {
+                source: u64::try_from(host).expect("nonnegative Host frame"),
+                consumed: Some(host),
+                host,
+            })
             .collect();
-        Window {
-            start_bar,
-            sample_rate: 48_000,
-            oracle: json!({"frames":{"start":start,"end":start+384000}, "verdict":"Passed",
-                "sides":[{"annotations":notes,"offsets":vec![left;16]},
-                    {"annotations":notes,"offsets":vec![right;16]}]}),
+        let candidates = hosts
+            .iter()
+            .zip(&offsets)
+            .map(|(host, offset)| host + offset)
+            .collect();
+        let p95 = (!offsets.is_empty()).then(|| frame_p95(&offsets));
+        Side {
+            profile: Percussion::Backbeat,
+            annotations,
+            offsets,
+            candidates,
+            inverted: Vec::new(),
+            p95,
         }
+    }
+
+    fn input(frames: Range<i64>, sides: [Side; 2], verdict: Verdict) -> Window {
+        let mutual: Vec<_> = sides[0]
+            .annotations
+            .iter()
+            .zip(&sides[0].offsets)
+            .filter_map(|(a, x)| {
+                sides[1]
+                    .annotations
+                    .iter()
+                    .zip(&sides[1].offsets)
+                    .find(|(b, _)| b.host == a.host)
+                    .map(|(_, y)| y - x)
+            })
+            .collect();
+        let mutual_p95 = (!mutual.is_empty()).then(|| frame_p95(&mutual));
+        let oracle = OracleWindow {
+            frames,
+            sides,
+            mutual,
+            mutual_p95,
+            min_kick_correlation: None,
+            min_kick_host_correlation: None,
+            verdict,
+        };
+        Window {
+            sample_rate: 48_000,
+            oracle: serde_json::to_value(oracle).expect("oracle window"),
+        }
+    }
+
+    fn window(first_beat: u32, left: i32, right: i32) -> Window {
+        let start = i64::from(first_beat) * 24_000;
+        let hosts: Vec<_> = (0..16)
+            .map(|beat| start + i64::from(beat) * 24_000)
+            .collect();
+        let failed = left.unsigned_abs() > 360
+            || right.unsigned_abs() > 360
+            || (i64::from(right) - i64::from(left)).unsigned_abs() > 720;
+        input(
+            start..start + 384_000,
+            [
+                side(&hosts, vec![i64::from(left); 16]),
+                side(&hosts, vec![i64::from(right); 16]),
+            ],
+            if failed {
+                Verdict::Failed
+            } else {
+                Verdict::Passed
+            },
+        )
     }
 
     #[kithara::test]
     fn signed_receipts_and_exact_limits_pass() {
-        let windows = [window(1, 360, -360), window(5, -96, 96)];
+        let windows = [window(4, 360, -360), window(20, -96, 96)];
         let receipt = score(&windows);
         assert_eq!(receipt["status"], "passed");
         assert_eq!(receipt["windows"][0]["left_abs_p95_ms"], 7.5);
@@ -238,17 +398,14 @@ mod tests {
 
     #[kithara::test]
     fn common_host_beats_are_matched_by_identity() {
-        let mut input = window(0, 0, 0);
-        for (side, first) in [0, 4].into_iter().enumerate() {
-            input.oracle["sides"][side]["annotations"] = json!(
-                (first..first + 8)
-                    .map(|beat| json!({"host":beat*24000}))
-                    .collect::<Vec<_>>()
-            );
-            input.oracle["sides"][side]["offsets"] =
-                json!((first..first + 8).map(|beat| beat * 12).collect::<Vec<_>>());
-        }
-        let receipt = score(&[input]);
+        let hosts = [0, 4].map(|first| {
+            (first..first + 8)
+                .map(|beat| i64::from(beat) * 24_000)
+                .collect::<Vec<_>>()
+        });
+        let sides =
+            [0, 1].map(|i| side(&hosts[i], hosts[i].iter().map(|host| host / 2000).collect()));
+        let receipt = score(&[input(0..384_000, sides, Verdict::Passed)]);
         assert_eq!(receipt["status"], "passed");
         assert_eq!(receipt["windows"][0]["common_beat_count"], 4);
         assert_eq!(receipt["windows"][0]["mutual_abs_p95_ms"], 0.0);
@@ -256,29 +413,15 @@ mod tests {
 
     #[kithara::test]
     fn four_common_attacks_suffice_but_disjoint_annotations_do_not() {
-        let mut input = window(0, 0, 0);
-        for side in 0..2 {
-            input.oracle["sides"][side]["annotations"] = json!(
-                (0..4)
-                    .map(|beat| json!({"host":beat*96000}))
-                    .collect::<Vec<_>>()
-            );
-            input.oracle["sides"][side]["offsets"] = json!([0; 4]);
-        }
+        let hosts: Vec<_> = (0..4).map(|beat| i64::from(beat) * 96_000).collect();
+        let sides = [side(&hosts, vec![0; 4]), side(&hosts, vec![0; 4])];
         assert_eq!(
-            score(&[Window {
-                start_bar: input.start_bar,
-                sample_rate: input.sample_rate,
-                oracle: input.oracle.clone(),
-            }])["status"],
+            score(&[input(0..384_000, sides, Verdict::Passed)])["status"],
             "passed"
         );
-        input.oracle["sides"][1]["annotations"] = json!(
-            (0..4)
-                .map(|beat| json!({"host":beat*96000+24000}))
-                .collect::<Vec<_>>()
-        );
-        let receipt = score(&[input]);
+        let shifted: Vec<_> = hosts.iter().map(|host| host + 24_000).collect();
+        let sides = [side(&hosts, vec![0; 4]), side(&shifted, vec![0; 4])];
+        let receipt = score(&[input(0..384_000, sides, Verdict::Passed)]);
         assert_eq!(receipt["status"], "indeterminate");
         assert_eq!(receipt["windows"][0]["reason"], "insufficient_common_beats");
     }
@@ -302,26 +445,71 @@ mod tests {
     }
 
     #[kithara::test]
-    fn incomplete_evidence_cannot_be_diluted_by_valid_windows() {
-        let mut sparse = window(4, 0, 0);
+    fn failed_windows_survive_incomplete_evidence() {
+        let mut sparse = window(16, 0, 0);
         sparse.oracle["sides"][0]["annotations"] = json!([]);
         sparse.oracle["sides"][0]["offsets"] = json!([]);
         let receipt = score(&[window(0, 960, 0), sparse]);
-        assert_eq!(receipt["status"], "indeterminate");
+        assert_eq!(receipt["status"], "failed");
         assert_eq!(receipt["windows"][0]["status"], "failed");
+        assert_eq!(receipt["windows"][1]["status"], "indeterminate");
         assert_eq!(receipt["aggregate"]["scored_window_count"], 1);
+        assert!(
+            !receipt["aggregate"]["incomplete_reasons"]
+                .as_array()
+                .expect("reasons")
+                .is_empty()
+        );
         assert_eq!(score(&[])["status"], "indeterminate");
     }
 
     #[kithara::test]
     fn a_failed_window_survives_a_passing_pooled_percentile() {
-        let mut windows = [window(0, 0, 0), window(4, 0, 0)];
-        windows[1].oracle["sides"][1]["offsets"][15] = json!(-768);
-        let receipt = score(&windows);
+        let hosts: Vec<_> = (16..32).map(|beat| i64::from(beat) * 24_000).collect();
+        let mut offsets = vec![0; 16];
+        offsets[15] = -768;
+        let failed = input(
+            384_000..768_000,
+            [side(&hosts, vec![0; 16]), side(&hosts, offsets)],
+            Verdict::Failed,
+        );
+        let receipt = score(&[window(0, 0, 0), failed]);
         assert_eq!(receipt["windows"][0]["status"], "passed");
         assert_eq!(receipt["windows"][1]["mutual_abs_p95_ms"], 16.0);
         assert_eq!(receipt["aggregate"]["mutual_abs_p95_ms"], 0.0);
         assert_eq!(receipt["aggregate"]["scored_window_count"], 2);
+        assert_eq!(receipt["status"], "failed");
+    }
+
+    #[kithara::test]
+    fn every_sliding_window_preserves_a_late_twenty_ms_failure() {
+        let windows: Vec<_> = (4..=8)
+            .map(|first| {
+                let start = i64::from(first) * 24_000;
+                let hosts: Vec<_> = (0..16)
+                    .map(|beat| start + i64::from(beat) * 24_000)
+                    .collect();
+                let offsets: Vec<_> = hosts
+                    .iter()
+                    .map(|&host| if host == 504_000 { 960 } else { 0 })
+                    .collect();
+                let failed = offsets.contains(&960);
+                input(
+                    start..start + 384_000,
+                    [side(&hosts, vec![0; 16]), side(&hosts, offsets)],
+                    if failed {
+                        Verdict::Failed
+                    } else {
+                        Verdict::Passed
+                    },
+                )
+            })
+            .collect();
+        check_coverage(&windows, 48_000, 96_000..576_000);
+        assert!(catch_unwind(|| check_coverage(&windows[..1], 48_000, 96_000..576_000)).is_err());
+        let receipt = score(&windows);
+        assert_eq!(receipt["windows"][0]["status"], "passed");
+        assert_eq!(receipt["windows"][4]["status"], "failed");
         assert_eq!(receipt["status"], "failed");
     }
 
@@ -338,7 +526,7 @@ mod tests {
                 host,
             })
             .collect();
-        let mut pcm = vec![[0.0_f32; 2]; 384000];
+        let mut pcm = vec![[0.0_f32; 2]; 384_000];
         for attack in &attacks {
             let start = usize::try_from(attack.host).expect("Host frame");
             for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
@@ -355,13 +543,12 @@ mod tests {
             pcm: &pcm,
             attacks: &attacks,
         };
-        let [aligned, shifted] = measure_with_twin(rate, 0..384000, &beats, [deck; 2]);
+        let [aligned, shifted] = measure_with_twin(rate, 0..384_000, &beats, [deck; 2]);
         assert!(aligned.complete, "{aligned:?}");
         assert_eq!(shifted.windows[0].verdict, Verdict::Failed);
         assert_eq!(shifted.windows[0].sides[1].offsets.len(), 8);
         for (report, expected) in [(&aligned, "passed"), (&shifted, "failed")] {
             let window = Window {
-                start_bar: 0,
                 sample_rate: rate,
                 oracle: serde_json::to_value(&report.windows[0]).expect("oracle window"),
             };
@@ -372,14 +559,44 @@ mod tests {
     }
 
     #[kithara::test]
-    fn malformed_identity_or_window_geometry_cannot_pass() {
+    fn incomplete_or_contradictory_native_receipts_cannot_pass() {
+        for path in [
+            "/sides/0/profile",
+            "/sides/0/candidates",
+            "/sides/0/inverted",
+            "/sides/0/p95",
+            "/sides/0/annotations/0/source",
+            "/sides/0/annotations/0/consumed",
+            "/mutual",
+            "/mutual_p95",
+            "/min_kick_correlation",
+            "/min_kick_host_correlation",
+        ] {
+            let mut input = window(0, 0, 0);
+            *input.oracle.pointer_mut(path).expect("fixture field") = Value::Null;
+            if path.starts_with("/min_kick_") {
+                input
+                    .oracle
+                    .as_object_mut()
+                    .expect("oracle")
+                    .remove(&path[1..]);
+            }
+            assert_eq!(score(&[input])["status"], "indeterminate", "{path}");
+        }
         for (path, replacement) in [
-            ("/frames/end", json!(383999)),
+            ("/frames/end", json!(383_999)),
             ("/verdict", json!("unknown")),
             ("/verdict", json!({"Unknown":"reason"})),
+            ("/sides/0/annotations/1/source", json!(0)),
             ("/sides/0/annotations/1/host", json!(0)),
-            ("/sides/1/annotations/1/host", json!(1)),
-            ("/sides/1/offsets/0", Value::Null),
+            ("/sides/0/annotations/1/consumed", json!(0)),
+            ("/sides/0/inverted", json!([24_000])),
+            ("/sides/0/p95", json!(1)),
+            ("/sides/0/candidates/0", json!(-1)),
+            ("/mutual/0", json!(1)),
+            ("/mutual_p95", json!(1)),
+            ("/min_kick_correlation", json!(-0.5)),
+            ("/min_kick_host_correlation", json!(-0.5)),
         ] {
             let mut input = window(0, 0, 0);
             *input.oracle.pointer_mut(path).expect("fixture field") = replacement;

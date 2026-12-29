@@ -611,22 +611,10 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
                 .is_none_or(|id| !id.trim().is_empty())
         );
         assert!(receipt.vocal_clashes.is_none() || receipt.listening_id.is_some());
-        if !receipt.windows.is_empty() {
-            let rate = host["sample_rate"].as_u64().expect("sample rate");
-            let first = host["start_frames"][1].as_u64().expect("incoming start");
-            let end = host["outgoing_end_frame"].as_u64().expect("outgoing end");
-            let first_bar = first.div_ceil(rate * 2);
-            let last_bar = end / (rate * 2);
-            let expected = last_bar.saturating_sub(first_bar) / 4;
-            assert_eq!(
-                u64::try_from(receipt.windows.len()).expect("window count"),
-                expected
-            );
-            for (window, bar) in receipt.windows.iter().zip((first_bar..last_bar).step_by(4)) {
-                assert_eq!(u64::from(window.start_bar), bar);
-                assert_eq!(u64::from(window.sample_rate), rate);
-            }
-        }
+        let rate = u32::try_from(host["sample_rate"].as_u64().expect("sample rate")).expect("rate");
+        let first = host["start_frames"][1].as_i64().expect("incoming start");
+        let end = host["outgoing_end_frame"].as_i64().expect("outgoing end");
+        windows::check_coverage(&receipt.windows, rate, first..end);
         pair["pcm"] = windows::score(&receipt.windows);
         pair["listening_id"] = json!(receipt.listening_id);
         pair["vocal_clashes"] = json!(receipt.vocal_clashes);
@@ -680,26 +668,35 @@ fn independent_evidence_binds_to_the_recorded_master() {
     }]});
     let key = capture_id(&baseline["pairs"][0]);
     baseline["pairs"][0]["capture_sha256"] = json!(key);
-    let receipt = || Receipt {
-        from: "a".into(),
-        to: "b".into(),
-        mode: "next".into(),
-        capture_sha256: key.clone(),
-        windows: vec![windows::Window {
-            start_bar: 1,
-            sample_rate: 48_000,
-            oracle: json!({
-                "frames":{"start":96000, "end":480000}, "verdict":"Failed",
-                "sides":[
-                    {"annotations":(4..20).map(|beat| json!({"host":beat*24000})).collect::<Vec<_>>(),
-                        "offsets":vec![384;16]},
-                    {"annotations":(4..20).map(|beat| json!({"host":beat*24000})).collect::<Vec<_>>(),
-                        "offsets":vec![384;16]}
-                ]
-            }),
-        }],
-        listening_id: Some("audit".into()),
-        vocal_clashes: Some(0),
+    let receipt = || {
+        let notes: Vec<_> = (4..20)
+            .map(|beat| {
+                json!({
+                    "host":beat*24000, "source":beat*24000, "consumed":beat*24000
+                })
+            })
+            .collect();
+        let side = json!({
+            "profile":"Backbeat", "annotations":notes, "offsets":vec![384;16],
+            "candidates":(4..20).map(|beat| beat*24000+384).collect::<Vec<_>>(),
+            "inverted":[], "p95":384
+        });
+        Receipt {
+            from: "a".into(),
+            to: "b".into(),
+            mode: "next".into(),
+            capture_sha256: key.clone(),
+            windows: vec![windows::Window {
+                sample_rate: 48_000,
+                oracle: json!({
+                    "frames":{"start":96000, "end":480000}, "verdict":"Failed",
+                    "sides":[side,side], "mutual":vec![0;16], "mutual_p95":0,
+                    "min_kick_correlation":null, "min_kick_host_correlation":null
+                }),
+            }],
+            listening_id: Some("audit".into()),
+            vocal_clashes: Some(0),
+        }
     };
     attach(&mut baseline, vec![receipt()], dir.path());
     let pair = &baseline["pairs"][0];
@@ -725,7 +722,7 @@ fn independent_evidence_binds_to_the_recorded_master() {
     rejects(changed, vec![receipt()]);
     rejects(baseline.clone(), vec![receipt(), receipt()]);
     let mut shifted = receipt();
-    shifted.windows[0].start_bar = 0;
+    shifted.windows[0].oracle["frames"]["start"] = json!(0);
     rejects(baseline.clone(), vec![shifted]);
     let mut missing_audit = receipt();
     missing_audit.listening_id = None;
