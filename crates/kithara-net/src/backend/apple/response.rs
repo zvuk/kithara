@@ -10,10 +10,9 @@ use crate::{
     types::{AcceptEncodingPolicy, Headers},
 };
 
-pub(in crate::backend::apple) mod consts {
+mod consts {
     use super::NSInteger;
 
-    pub(in crate::backend::apple) const HTTP_PARTIAL_CONTENT: u16 = 206;
     pub(super) const URL_ERROR_CANCELLED: NSInteger = -999;
     pub(super) const URL_ERROR_TIMED_OUT: NSInteger = -1001;
     pub(super) const URL_ERROR_CANNOT_DECODE_RAW_DATA: NSInteger = -1015;

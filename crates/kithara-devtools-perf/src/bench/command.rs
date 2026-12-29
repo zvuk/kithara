@@ -285,6 +285,22 @@ impl Preflight {
         }
         Ok(declaration)
     }
+
+    fn prepare_results(&self, ctx: &Ctx) -> Result<std::path::PathBuf> {
+        let parent = ctx.root.join("bench-results");
+        fs::create_dir_all(&parent)?;
+        let results = Builder::new()
+            .prefix("preflight-")
+            .tempdir_in(parent)?
+            .keep();
+        fs::create_dir(results.join(PREFLIGHT_BINARY_DIR))?;
+        for name in self.collections.keys() {
+            let directory = results.join(name);
+            fs::create_dir(&directory)
+                .with_context(|| format!("create preflight collection {}", directory.display()))?;
+        }
+        Ok(results)
+    }
 }
 
 fn validate_cases(name: &str, cases: &[Case], expected_ids: &[String]) -> Result<()> {
@@ -604,77 +620,21 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
         log.line(&format!("preflight declaration SHA-256 {digest}"))?;
     }
     let sources = Sources::prepare(ctx, request, preflight.is_some(), &mut log)?;
-    let cargo = ctx.config.tools.program("cargo");
-    let head = select(&metadata(&sources.head, cargo)?, &request.target)?;
-    ensure!(!head.is_empty(), "workspace contains no benchmark targets");
-    let base = sources
-        .base
-        .as_ref()
-        .map(|root| metadata(root, cargo).and_then(|metadata| select(&metadata, &request.target)))
-        .transpose()?;
-    if let Some(base) = &base {
-        ensure!(
-            base == &head,
-            "base/head benchmark targets or required features differ; {}",
-            selection_difference(
-                &base.iter().map(Target::id).collect(),
-                &head.iter().map(Target::id).collect()
-            )
-        );
-    }
+    let head = select_targets(ctx, &sources, &request.target)?;
     let preflight = preflight
         .map(|(declaration, digest)| -> Result<_> {
             ensure!(
-                head.len() == 1 && base.is_some(),
+                head.len() == 1 && sources.base.is_some(),
                 "preflight requires one target built for both arms"
             );
-            let parent = ctx.root.join("bench-results");
-            fs::create_dir_all(&parent)?;
-            let results = Builder::new()
-                .prefix("preflight-")
-                .tempdir_in(parent)?
-                .keep();
-            fs::create_dir(results.join(PREFLIGHT_BINARY_DIR))?;
-            for name in declaration.collections.keys() {
-                let directory = results.join(name);
-                fs::create_dir(&directory).with_context(|| {
-                    format!("create preflight collection {}", directory.display())
-                })?;
-            }
+            let results = declaration.prepare_results(ctx)?;
             Ok((declaration, digest, results))
         })
         .transpose()?;
-    let cargo_json = |arm: &str| {
-        preflight.as_ref().map(|(_, _, results)| {
-            results
-                .join(PREFLIGHT_BINARY_DIR)
-                .join(format!("{arm}.cargo.json"))
-        })
-    };
-    let mut binaries = Vec::new();
-    for target in &head {
-        let base = if let Some(root) = &sources.base {
-            Some(build(
-                root,
-                target,
-                &sources.scratch.path().join("base-build"),
-                ctx,
-                cargo_json("base").as_deref(),
-                &mut log,
-            )?)
-        } else {
-            None
-        };
-        let head = build(
-            &sources.head,
-            target,
-            &sources.scratch.path().join("head-build"),
-            ctx,
-            cargo_json("head").as_deref(),
-            &mut log,
-        )?;
-        binaries.push((base, head));
-    }
+    let binary_dir = preflight
+        .as_ref()
+        .map(|(_, _, results)| results.join(PREFLIGHT_BINARY_DIR));
+    let binaries = build_targets(ctx, &sources, &head, binary_dir.as_deref(), &mut log)?;
     if let Some((declaration, digest, results)) = preflight {
         let [(Some(base), head)] = binaries.as_slice() else {
             anyhow::bail!("preflight requires one target built for both arms");
@@ -686,6 +646,59 @@ fn execute(ctx: &Ctx, request: &Request, measure: bool, input: Option<&str>) -> 
             .line("==> benchmark execution skipped (set RUN_BENCHMARKS=1 in ci mode to execute)");
     }
     run_measurements(ctx, request, &host, &sources, &head, binaries, &mut log)
+}
+
+fn select_targets(ctx: &Ctx, sources: &Sources, selector: &str) -> Result<Vec<Target>> {
+    let cargo = ctx.config.tools.program("cargo");
+    let head = select(&metadata(&sources.head, cargo)?, selector)?;
+    ensure!(!head.is_empty(), "workspace contains no benchmark targets");
+    if let Some(root) = &sources.base {
+        let base = select(&metadata(root, cargo)?, selector)?;
+        ensure!(
+            base == head,
+            "base/head benchmark targets or required features differ; {}",
+            selection_difference(
+                &base.iter().map(Target::id).collect(),
+                &head.iter().map(Target::id).collect()
+            )
+        );
+    }
+    Ok(head)
+}
+
+fn build_targets(
+    ctx: &Ctx,
+    sources: &Sources,
+    targets: &[Target],
+    binary_dir: Option<&Path>,
+    log: &mut Log,
+) -> Result<Vec<(Option<Binary>, Binary)>> {
+    let cargo_json = |arm: &str| binary_dir.map(|dir| dir.join(format!("{arm}.cargo.json")));
+    let mut binaries = Vec::new();
+    for target in targets {
+        let base = if let Some(root) = &sources.base {
+            Some(build(
+                root,
+                target,
+                &sources.scratch.path().join("base-build"),
+                ctx,
+                cargo_json("base").as_deref(),
+                log,
+            )?)
+        } else {
+            None
+        };
+        let head = build(
+            &sources.head,
+            target,
+            &sources.scratch.path().join("head-build"),
+            ctx,
+            cargo_json("head").as_deref(),
+            log,
+        )?;
+        binaries.push((base, head));
+    }
+    Ok(binaries)
 }
 
 fn run_measurements(
