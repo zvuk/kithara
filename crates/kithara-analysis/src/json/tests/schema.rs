@@ -115,7 +115,7 @@ fn only_versioned_objects_with_known_non_null_fields_are_valid() {
         r#"{"v":1,"key":{"camelot":"8A","strength":1e80}}"#,
         r#"{"v":1,"dur":-1.0}"#,
         r#"{"v":1,"origin":-0.5}"#,
-        r#"{"v":1,"beat_confidence":0.5}"#,
+        r#"{"v":1,"beat_confidence":-0.1}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,5],[4,7]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"missing":[[3,11]]}"#,
         r#"{"v":1,"sr":1,"extent":10,"complete":true,"missing":[[3,5]]}"#,
@@ -213,10 +213,61 @@ fn selection_omits_provenance_and_unselected_artifacts() {
     assert_eq!(subset.source_sample_rate(), None);
     assert_eq!(subset.grid(), snapshot.grid());
     assert_eq!(subset.key(), snapshot.key());
-    assert_eq!(subset.grid_confidence(), snapshot.grid_confidence());
+    assert!(subset.grid_confidence().is_none());
     assert!(subset.energy().is_none());
     assert!(subset.waveform().is_none());
     assert!(subset.active_bounds().is_none());
     assert!(subset.loudness().is_none());
     assert!(subset.fingerprint().energy().is_none());
+}
+
+#[kithara::test]
+fn a_waveform_subset_preserves_the_original_coverage_horizon() {
+    let full = bundle();
+    let mut value = json!({
+        "v":1, "sr":100, "energy":full["energy"], "waveform":full["waveform"],
+        "missing":[[20, 40]]
+    });
+    value["waveform"]["span_frames"] = json!(201);
+    let source = round_trip(&value);
+    assert_eq!(source.source_frames(), 400);
+    let json = source
+        .to_json(crate::JsonFields::WAVEFORM)
+        .expect("waveform");
+    let subset = TrackAnalysis::from_json(&json).expect("preserved horizon");
+    assert_eq!(subset.source_frames(), source.source_frames());
+    assert_eq!(subset.coverage(), source.coverage());
+    assert_eq!(subset.waveform(), source.waveform());
+    assert!(subset.energy().is_none());
+    assert_eq!(subset.extent(), None);
+}
+
+#[kithara::test]
+fn escaped_plane_lengths_are_bounded_in_any_field_order() {
+    let valid = r#"{"v":1,"sr":1,"ene\u0072gy":{"d\u0061ta":"\/\/\/\/\/\/8\u003d","step_frames":1,"db_min":-72.0,"db_max":0.0,"co\u0075nt":1}}"#;
+    let snapshot = TrackAnalysis::from_json(valid).expect("escaped data");
+    assert_eq!(
+        snapshot.energy().expect("map").samples()[0],
+        [255, 255, 255, 255, 255, 0]
+    );
+    let oversized = r#"{"v":1,"sr":1,"waveform":{"data":"\u0041","span_frames":1,"count":524289}}"#;
+    assert!(matches!(
+        TrackAnalysis::from_json(oversized),
+        Err(AnalysisJsonError::TooLarge)
+    ));
+    let long = format!(
+        r#"{{"v":1,"sr":1,"energy":{{"count":1,"step_frames":1,"db_min":-72,"db_max":0,"data":"{}"}}}}"#,
+        r"\u0041".repeat(100_000)
+    );
+    assert!(matches!(
+        super::super::escaped::check(&long),
+        Err(AnalysisJsonError::Invalid("base64 length"))
+    ));
+}
+
+#[kithara::test]
+fn confidence_can_travel_without_a_grid() {
+    let snapshot = round_trip(&json!({"v":1, "beat_confidence":0.5}));
+    assert!(snapshot.grid().is_none());
+    assert_eq!(snapshot.grid_confidence(), Some(0.5));
 }

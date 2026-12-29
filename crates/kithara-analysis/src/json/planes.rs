@@ -29,20 +29,34 @@ fn pack<const N: usize>(rows: &[[u8; N]], planes: usize) -> Result<String, Analy
     Ok(encoder.into_inner())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Planes {
+    Energy,
+    Waveform,
+}
+
+impl Planes {
+    pub(super) fn size(self, count: usize) -> Result<(usize, usize, usize), AnalysisJsonError> {
+        let (width, limit) = match self {
+            Self::Energy => (consts::JSON_ENERGY_PLANES, consts::MAX_ENERGY_FRAMES),
+            Self::Waveform => (consts::JSON_WAVE_PLANES, MAX_BUCKETS),
+        };
+        if count > limit {
+            return Err(TooLarge);
+        }
+        let bytes = count.checked_mul(width).ok_or(TooLarge)?;
+        let padding = bytes.next_multiple_of(consts::BASE64_BLOCK) - bytes;
+        Ok((bytes, encoded_len(bytes, true).ok_or(TooLarge)?, padding))
+    }
+}
+
 fn unpack<const N: usize>(
     data: &str,
     count: usize,
-    planes: usize,
-    limit: usize,
+    kind: Planes,
 ) -> Result<Vec<[u8; N]>, AnalysisJsonError> {
-    if count > limit {
-        return Err(TooLarge);
-    }
-    let bytes = count.checked_mul(planes).ok_or(TooLarge)?;
-    let padding = bytes.next_multiple_of(consts::BASE64_BLOCK) - bytes;
-    if Some(data.len()) != encoded_len(bytes, true)
-        || data.len() - data.trim_end_matches('=').len() != padding
-    {
+    let (bytes, encoded, padding) = kind.size(count)?;
+    if data.len() != encoded || data.len() - data.trim_end_matches('=').len() != padding {
         return Err(Invalid("base64 length"));
     }
     let decoded = STANDARD.decode(data).map_err(|_| Invalid("base64 data"))?;
@@ -50,8 +64,8 @@ fn unpack<const N: usize>(
         return Err(Invalid("decoded length"));
     }
     let mut rows = vec![[0; N]; count];
-    for plane in 0..planes {
-        for (row, value) in rows.iter_mut().zip(&decoded[plane * count..]) {
+    for (plane, values) in decoded.chunks(count.max(1)).enumerate() {
+        for (row, value) in rows.iter_mut().zip(values) {
             row[plane] = *value;
         }
     }
@@ -88,12 +102,7 @@ impl JsonEnergy<'_> {
             consts::JSON_ENERGY_PLANES - 1,
             self.step_frames,
             self.db_min..self.db_max,
-            unpack(
-                &self.data,
-                self.count,
-                consts::JSON_ENERGY_PLANES,
-                consts::MAX_ENERGY_FRAMES,
-            )?,
+            unpack(&self.data, self.count, Planes::Energy)?,
             coverage,
         )?;
         Ok(map)
@@ -120,12 +129,8 @@ impl JsonEnergy<'_> {
 
 impl JsonWaveform<'_> {
     pub(super) fn decode(&self) -> Result<Waveform, AnalysisJsonError> {
-        let rows = unpack::<{ consts::JSON_WAVE_PLANES }>(
-            &self.data,
-            self.count,
-            consts::JSON_WAVE_PLANES,
-            MAX_BUCKETS,
-        )?;
+        let rows =
+            unpack::<{ consts::JSON_WAVE_PLANES }>(&self.data, self.count, Planes::Waveform)?;
         let buckets = rows.into_iter().map(Bucket::from).collect();
         Waveform::try_new(buckets, self.span_frames).map_err(|_| Invalid("waveform"))
     }

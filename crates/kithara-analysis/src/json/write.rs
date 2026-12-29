@@ -116,7 +116,7 @@ impl AnalysisDocument<'_> {
         if provenance && origin.map(timestamp).transpose()? != snapshot.media_origin() {
             return Err(Invalid("origin"));
         }
-        let document = Self {
+        let mut document = Self {
             v: consts::JSON_VERSION,
             id: (provenance && metadata.is_none_or(|m| m.has_id))
                 .then(|| snapshot.token().as_str().to_owned()),
@@ -132,7 +132,7 @@ impl AnalysisDocument<'_> {
                 .map(|grid| grid.as_raw().clone()),
             beat_confidence: snapshot
                 .grid_confidence()
-                .filter(|_| fields.contains(JsonFields::GRID)),
+                .filter(|_| fields.contains(JsonFields::BEAT_CONFIDENCE)),
             key: snapshot
                 .musical_key()
                 .filter(|_| fields.contains(JsonFields::KEY))
@@ -153,8 +153,10 @@ impl AnalysisDocument<'_> {
             waveform: waveform.map(JsonWaveform::encode).transpose()?,
             tags: JsonTags::select(snapshot, fields, energy, framed)?,
         };
+        if framed && document.horizon()? != horizon {
+            document.tags.get_or_insert_default().frontier = Some(horizon);
+        }
         document.validate()?;
-        document.horizon()?;
         Ok(document)
     }
 }

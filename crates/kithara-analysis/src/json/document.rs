@@ -19,6 +19,7 @@ bitflags::bitflags! {
         const WAVEFORM = 1 << 5;
         /// Include source identity, timing and analyzer tags.
         const PROVENANCE = 1 << 6;
+        const BEAT_CONFIDENCE = 1 << 7;
     }
 }
 
@@ -66,6 +67,7 @@ impl TrackAnalysis {
         if input.len() > consts::MAX_DECODED_ANALYSIS_BYTES {
             return Err(AnalysisJsonError::TooLarge);
         }
+        super::escaped::check(input)?;
         let mut reader = serde_json::Deserializer::from_str(input);
         let document: AnalysisDocument<'_> = schema::object(&mut reader)?;
         reader.end()?;

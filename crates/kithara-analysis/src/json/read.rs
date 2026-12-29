@@ -123,7 +123,7 @@ impl AnalysisDocument<'_> {
         }
         if self
             .beat_confidence
-            .is_some_and(|value| self.grid.is_none() || !(0.0..=1.0).contains(&value))
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
         {
             return Err(Invalid("beat_confidence"));
         }
