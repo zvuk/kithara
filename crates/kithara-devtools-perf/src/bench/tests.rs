@@ -1144,6 +1144,10 @@ fn bench_preflight_rejects_bad_inventory_before_callbacks() {
     }
 }
 
+fn event_executable(line: &str) -> &str {
+    line.splitn(3, ':').nth(2).unwrap()
+}
+
 #[test]
 fn bench_preflight_requires_successful_callbacks_without_criterion_files() {
     let cases = [
@@ -1231,10 +1235,9 @@ fn bench_preflight_requires_successful_callbacks_without_criterion_files() {
         assert!(lists[1].starts_with(&format!("--list:{paired_filter}:")));
         assert!(lists[2].starts_with(&format!("--list:{head_only_filter}:")));
         assert!(tests[0].starts_with(&format!("--test:{paired_filter}:")));
-        let executable = |line: &str| line.splitn(3, ':').nth(2).unwrap();
-        assert_ne!(executable(lists[0]), executable(lists[1]));
-        assert_eq!(executable(lists[0]), executable(tests[0]));
-        assert_eq!(executable(lists[1]), executable(lists[2]));
+        assert_ne!(event_executable(lists[0]), event_executable(lists[1]));
+        assert_eq!(event_executable(lists[0]), event_executable(tests[0]));
+        assert_eq!(event_executable(lists[1]), event_executable(lists[2]));
         let log = fs::read_to_string(&case_log_path).unwrap();
         assert!(!log.contains("Untimed benchmark preflight evidence:"));
         assert!(!results.join("provenance.txt").exists());
