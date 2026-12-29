@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU32, ops::Range};
 
-use kithara::{platform::time::Duration, signal::AudioSpec};
+use kithara::{
+    platform::time::Duration,
+    signal::{AudioSpec, rescale_frame_ceil},
+};
 use kithara_integration_tests::cochlea::phase::{Deck, Percussion, measure_phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -282,19 +285,22 @@ pub(super) fn check_sources(windows: &[Window], sources: [&Value; 2]) {
         let origin =
             Duration::try_from_secs_f64(source["media_origin_s"].as_f64().expect("media origin"))
                 .expect("finite nonnegative media origin");
+        let origin = spec.frame_at(origin).expect("decoded origin frame");
         let extent = source["extent_frames"].as_u64().expect("source extent");
-        let end = spec.duration_for(extent).expect("source endpoint");
-        assert!(origin < end, "source has a media interval");
+        let media_frames = extent
+            .checked_sub(origin)
+            .expect("origin within source extent");
+        assert!(media_frames > 0, "source has a media interval");
         for window in windows {
-            let clock = AudioSpec::mono(NonZeroU32::new(window.sample_rate).expect("oracle rate"));
+            let rate = NonZeroU32::new(window.sample_rate).expect("oracle rate");
+            let end = rescale_frame_ceil(media_frames, spec.sample_rate, rate)
+                .expect("exclusive oracle frame endpoint");
             for note in window.oracle["sides"][deck]["annotations"]
                 .as_array()
                 .expect("annotations")
             {
                 let frame = note["source"].as_u64().expect("annotated source frame");
-                let elapsed = clock.duration_for(frame).expect("media source position");
-                let position = origin.checked_add(elapsed).expect("raw source position");
-                assert!(position < end, "attack outside measured source extent");
+                assert!(frame < end, "attack outside measured source extent");
             }
         }
     }
@@ -786,6 +792,18 @@ mod tests {
         let mut at_end = window(4, 96, 96);
         at_end.oracle["sides"][0]["annotations"][15]["source"] = json!(1_440_000);
         assert!(catch_unwind(|| check_sources(&[at_end], [&native, &source])).is_err());
+    }
+
+    #[kithara::test]
+    fn fractional_nanosecond_origin_keeps_eof_exclusive() {
+        let source = json!({"sample_rate":48000, "media_origin_s":1105.0/48000.0,
+            "extent_frames":1440000});
+        let mut before_end = window(4, 96, 96);
+        before_end.oracle["sides"][0]["annotations"][15]["source"] = json!(1_438_894);
+        check_sources(&[before_end], [&source, &source]);
+        let mut at_end = window(4, 96, 96);
+        at_end.oracle["sides"][0]["annotations"][15]["source"] = json!(1_438_895);
+        assert!(catch_unwind(|| check_sources(&[at_end], [&source, &source])).is_err());
     }
 
     #[kithara::test]

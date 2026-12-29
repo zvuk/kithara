@@ -70,7 +70,8 @@ Each candidate needs one consumed owner within the oracle search radius.
 Shared annotations and offsets must agree across overlapping windows.
 
 Annotation `source` uses media frames at the receipt `sample_rate`.
-The scorer adds the decoder media origin and checks the recorded raw extent.
+The scorer subtracts the decoded origin frame from the recorded raw extent.
+It rescales this exclusive endpoint to the oracle rate with ceiling division.
 Both source rate and media origin come from the measured track record.
 
 The scorer joins offsets by common Host frame. Four bars span 16 Host beats.
