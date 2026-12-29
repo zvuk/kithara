@@ -645,6 +645,39 @@ fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {
 }
 
 #[kithara::test]
+fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
+    let low = 1.0_f32 / 128.0;
+    let mix = crate::bridge::DeckMixSettings::builder()
+        .muted(true)
+        .crossfader(crate::bridge::CrossfaderGain::checked(low).expect("crossfader"))
+        .build();
+    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+    let (mut mixer, mut ends) = mixer_with_config(config, 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    send(
+        &mut ends,
+        at(BLOCK),
+        vec![DeckPart::Mix(DeckMixSettingsChange::Muted(false))],
+    );
+    let first = render_frames(&mut mixer, BLOCK, 1)[0];
+    assert!(first > 0.0 && first < low);
+    assert_eq!(render_frames(&mut mixer, BLOCK + 1, 1), [low]);
+    let takeover = BLOCK + 2;
+    let parameter = DeckParameter::Crossfader;
+    let value = f64::from(low);
+    let cross = part(
+        &mut ends,
+        program(parameter, takeover, takeover + 32, value, value),
+    );
+    let seq = send(&mut ends, at(takeover), vec![cross]);
+    let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, low)]);
+    assert_eq!(render_frames(&mut mixer, takeover, 8), [low; 8]);
+    let replies = receipts(&mut ends);
+    assert_applied_at(outcome_of(&replies, seq), takeover);
+    assert_applied_at(outcome_of(&replies, owner), takeover);
+}
+
+#[kithara::test]
 fn unmuting_behind_a_closed_crossfader_preserves_the_volume_ramp() {
     let mix = crate::bridge::DeckMixSettings::builder()
         .muted(true)

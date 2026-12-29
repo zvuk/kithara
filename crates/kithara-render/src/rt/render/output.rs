@@ -11,8 +11,11 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(super) enum OutputFactor {
-    /// Retain the single-control gain if the other control leaves the combined ramp.
-    Combined(f32),
+    Combined {
+        gain: f32,
+        /// The unmuted amplitude, or none while the fader itself moves.
+        stable: Option<f32>,
+    },
     Program(Seq),
     Takeover(SmoothedParam),
     /// Keep a settled manual factor outside a moving output ramp.
@@ -20,8 +23,16 @@ pub(super) enum OutputFactor {
 }
 
 impl OutputFactor {
+    pub(super) fn combined(mix: DeckMixSettings, index: usize) -> Self {
+        let level = output_amplitude(mix, index);
+        Self::Combined {
+            gain: if mix.muted() { 0.0 } else { level },
+            stable: Some(level),
+        }
+    }
+
     pub(super) fn separate(&self) -> bool {
-        !matches!(self, Self::Combined(_))
+        !matches!(self, Self::Combined { .. })
     }
 
     pub(super) fn manual_factor(&self) -> bool {
@@ -54,7 +65,7 @@ impl RenderPass {
     }
 
     pub(super) fn release_output(&mut self, index: usize) {
-        self.output_factors[index] = OutputFactor::Combined(manual_amplitude(self.mix, index));
+        self.output_factors[index] = OutputFactor::combined(self.mix, index);
         let (volume, cross) = if index == DeckParameter::VOLUME {
             (f32::from(self.mix.volume()), 1.0)
         } else {
@@ -82,22 +93,17 @@ impl RenderPass {
     fn reset_combined(&mut self) {
         self.mute_gain = mute_amplitude(self.mix);
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+            let factor = &mut self.output_factors[index];
+            if factor.separate() {
                 continue;
-            };
-            *current = manual_amplitude(self.mix, index);
+            }
+            *factor = OutputFactor::combined(self.mix, index);
         }
     }
 
     pub(super) fn advance_combined(&mut self, frames: usize) {
         let mute_target = mute_amplitude(self.mix);
-        if self.mute_gain != mute_target && self.output.has_settled() {
-            if self.mix.muted() {
-                self.reset_combined();
-                return;
-            }
-            self.mute_gain = mute_target;
-        }
+        let mute_settled = self.mute_gain != mute_target && self.output.has_settled();
         let advance = |current: &mut f32, target: f32| {
             if *current == target {
                 return;
@@ -114,12 +120,26 @@ impl RenderPass {
                 }
             }
         };
-        advance(&mut self.mute_gain, mute_target);
+        if mute_settled {
+            self.mute_gain = mute_target;
+        } else {
+            advance(&mut self.mute_gain, mute_target);
+        }
         for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-            let OutputFactor::Combined(current) = &mut self.output_factors[index] else {
+            let OutputFactor::Combined { gain, stable } = &mut self.output_factors[index] else {
                 continue;
             };
-            advance(current, manual_amplitude(self.mix, index));
+            let level = output_amplitude(self.mix, index);
+            let target = if self.mix.muted() { 0.0 } else { level };
+            let unchanged = *stable == Some(level);
+            if mute_settled && (self.mix.muted() || unchanged) {
+                *gain = target;
+            } else {
+                advance(gain, target);
+            }
+            if !unchanged {
+                *stable = (*gain == target).then_some(level);
+            }
         }
     }
 
@@ -139,14 +159,6 @@ impl RenderPass {
 
 pub(super) fn mute_amplitude(mix: DeckMixSettings) -> f32 {
     if mix.muted() { 0.0 } else { 1.0 }
-}
-
-pub(super) fn manual_amplitude(mix: DeckMixSettings, index: usize) -> f32 {
-    if mix.muted() {
-        0.0
-    } else {
-        output_amplitude(mix, index)
-    }
 }
 
 pub(super) fn output_amplitude(mix: DeckMixSettings, index: usize) -> f32 {

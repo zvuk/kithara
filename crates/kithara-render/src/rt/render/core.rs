@@ -12,7 +12,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     fx::{FxBuffers, FxUnit},
-    output::{OutputFactor, manual_amplitude, mute_amplitude, output_amplitude, output_target},
+    output::{OutputFactor, mute_amplitude, output_amplitude, output_target},
 };
 use crate::{
     bridge::{CrossfaderGain, DeckMixSettings, DeckMixSettingsChange, DeckParameter},
@@ -77,9 +77,12 @@ impl RenderPass {
             output_current: mix.output_gain(),
             mute_gain: mute_amplitude(mix),
             output_factors: [
-                OutputFactor::Combined(1.0),
-                OutputFactor::Combined(manual_amplitude(mix, DeckParameter::VOLUME)),
-                OutputFactor::Combined(manual_amplitude(mix, DeckParameter::CROSSFADER)),
+                OutputFactor::Combined {
+                    gain: 1.0,
+                    stable: Some(1.0),
+                },
+                OutputFactor::combined(mix, DeckParameter::VOLUME),
+                OutputFactor::combined(mix, DeckParameter::CROSSFADER),
             ],
             eq,
             units: Box::default(),
@@ -161,7 +164,7 @@ impl RenderPass {
             if matches!(self.output_factors[index], OutputFactor::Program(_)) {
                 continue;
             }
-            self.output_factors[index] = OutputFactor::Combined(manual_amplitude(self.mix, index));
+            self.output_factors[index] = OutputFactor::combined(self.mix, index);
         }
         self.snap_output(output_target(self.mix, &self.output_factors));
     }
@@ -173,7 +176,7 @@ impl RenderPass {
         ] {
             let output = &mut self.control_buffers[index][..frames];
             match &mut self.output_factors[index] {
-                OutputFactor::Combined(_) => output.fill(1.0),
+                OutputFactor::Combined { .. } => output.fill(1.0),
                 OutputFactor::Fixed => output.fill(value),
                 OutputFactor::Takeover(glide) => write_takeover(glide, output),
                 OutputFactor::Program(_) => {
@@ -316,7 +319,7 @@ impl RenderPass {
         self.start_output_glide(index);
         if entering {
             let current = match self.output_factors[other] {
-                OutputFactor::Combined(gain) => gain,
+                OutputFactor::Combined { gain, .. } => gain,
                 _ => self.mute_gain,
             };
             self.snap_output(current);
@@ -333,7 +336,7 @@ impl RenderPass {
             match self.output_factors[index] {
                 OutputFactor::Program(_) => self.release_output(index),
                 OutputFactor::Fixed => self.start_output_glide(index),
-                OutputFactor::Combined(_) | OutputFactor::Takeover(_) => {}
+                OutputFactor::Combined { .. } | OutputFactor::Takeover(_) => {}
             }
         }
         self.mix.apply_change(change);
