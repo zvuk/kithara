@@ -85,30 +85,14 @@ fn gallery_repaints_each_pair_change_then_goes_idle() {
             let y = 10.0 + 80.0 * f64::from(value);
             let (w, h) = if second { (1.0, 3.0) } else { (3.0, 1.0) };
             let mut marker = Scene::new();
-            marker.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                Color::WHITE,
-                None,
-                &RoundedRect::new(x - 5.0, y - 5.0, x + 5.0, y + 5.0, 5.0),
-            );
-            marker.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                Color::BLACK,
-                None,
-                &Rect::new(x - w, y - h, x + w, y + h),
-            );
+            let knob = RoundedRect::new(x - 5.0, y - 5.0, x + 5.0, y + 5.0, 5.0);
+            let line = Rect::new(x - w, y - h, x + w, y + h);
+            marker.fill(Fill::NonZero, Affine::IDENTITY, Color::WHITE, None, &knob);
+            marker.fill(Fill::NonZero, Affine::IDENTITY, Color::BLACK, None, &line);
             let expected = &marker.encoding().path_data;
-            assert!(
-                scene
-                    .encoding()
-                    .path_data
-                    .windows(expected.len())
-                    .any(|part| part == expected),
-                "marker at {x},{y}, second={second}"
-            );
-            scene.encoding().path_data.clone()
+            let paths = &scene.encoding().path_data;
+            assert!(paths.windows(expected.len()).any(|part| part == expected));
+            paths.clone()
         };
         send(ui, rect, PointerPhase::Down, 10., 10.);
         let first = picture(ui, 0.0, false);

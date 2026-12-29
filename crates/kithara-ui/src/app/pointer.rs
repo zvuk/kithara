@@ -24,6 +24,7 @@ pub(super) struct Pointers {
     buttons: PointerButtons,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
+    touch: PhysicalPosition<f64>,
 }
 
 impl Pointers {
@@ -38,6 +39,9 @@ impl Pointers {
                 PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
             )
         {
+            return None;
+        }
+        if input.id != MOUSE && input.phase == PointerPhase::Down && input.at.is_none() {
             return None;
         }
         if !self.lead.routes(input) {
@@ -86,13 +90,15 @@ impl Pointers {
     }
 
     pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {
-        let at = input.at.map_or(self.mouse, |at| {
-            PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
-        });
-        if input.id == MOUSE {
-            self.mouse = at;
+        let last = if input.id == MOUSE {
+            &mut self.mouse
+        } else {
+            &mut self.touch
+        };
+        if let Some(at) = input.at {
+            *last = PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale);
         }
-        at
+        *last
     }
 
     pub(super) fn retire(&mut self) {

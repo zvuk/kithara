@@ -5,7 +5,7 @@ use kithara_test_utils::kithara;
 use kithara_ui::{
     app::Ui,
     draw::Pt,
-    interact::{Input, Key, PointerId, PointerInput, PointerPhase, ScrollAxis, mouse},
+    interact::{Input, Key, PointerPhase, mouse},
     render::{
         ScrollPhase, ScrollSnap, SnapMode, UiEvent, WriteValue,
         custom::{CustomKinds, PairAction},
@@ -17,27 +17,15 @@ use super::{
     mounted_pair::{arc, map, rectangle},
     pair_host::{point, write},
     skin,
+    snap::{advance, horizontal, selections, touch},
 };
 
 fn send(ui: &mut Ui<'_, Board>, phase: PointerPhase, x: f32, y: f32) {
     ui.input(Input::Pointer(mouse(phase, Some(Pt { x, y }))));
 }
 
-fn finger(ui: &mut Ui<'_, Board>, id: u64, phase: PointerPhase, at: Pt) {
-    let pointer = PointerInput::new(PointerId::finger(id), None, phase, Some(at), 1);
-    ui.input(Input::Pointer(pointer));
-}
-
-fn advance(ui: &mut Ui<'_, Board>, elapsed: Duration) {
-    ui.frame(elapsed);
-    ui.render().expect("layout");
-    ui.complete_frame();
-}
-
 fn offset(ui: &Ui<'_, Board>) -> f32 {
-    ui.scroll_position("demo/strip")
-        .expect("mounted page")
-        .offset
+    ui.scroll_position("demo/strip").expect("page").offset
 }
 
 fn assert_edit(trace: &[PairAction], dy: f32, cancel: bool, previews: usize) {
@@ -62,11 +50,7 @@ const STRIP: &str = r#"Scroll(id:"strip",size:(w:Fill,h:Fill),
         Spacer(id:"space",size:Some((w:Fixed(340.0),h:Fill)))]))"#;
 
 fn pages() -> ScrollSnap {
-    ScrollSnap::builder()
-        .axis(ScrollAxis::Horizontal)
-        .snap(SnapMode::Page)
-        .keys(vec![1, 2])
-        .build()
+    horizontal(SnapMode::Page, vec![1, 2])
 }
 
 #[kithara::test]
@@ -84,6 +68,15 @@ fn release_in_the_selection_frame(#[case] page: u64, #[case] end: &str) {
         ui.frame_with_input(Duration::ZERO, [up]);
         let trace = ["preview", end].map(|key| write(key, 0.5, 0.5));
         assert_eq!(ui.app().events, trace);
+        if page == 1 {
+            for (key, expected) in [(Key::End, 240.0), (Key::ArrowLeft, 0.0)] {
+                ui.input(super::key_press(key));
+                advance(ui, 0);
+                assert_eq!(offset(ui), expected);
+            }
+            let events = &ui.app().events[trace.len()..];
+            assert!(events.iter().all(|e| matches!(e, UiEvent::Scroll { .. })));
+        }
     });
 }
 
@@ -109,8 +102,7 @@ fn swipes(ui: &mut Ui<'_, Board>, actions: &RefCell<Vec<PairAction>>) {
         send(ui, PointerPhase::Down, x, y);
         if dy == 70.0 {
             assert_eq!(*actions.borrow(), [PairAction::Activate(7)]);
-        }
-        if dy == 30.0 {
+        } else {
             send(ui, PointerPhase::Move, x, bounds.y + 70.0);
             let preview = PairAction::Preview(7, [0.5, 0.0]);
             assert_eq!(actions.borrow().last(), Some(&preview));
@@ -137,29 +129,30 @@ fn swipes(ui: &mut Ui<'_, Board>, actions: &RefCell<Vec<PairAction>>) {
     assert_edit(&actions.take(), 30.0, true, 1);
     let free = point(bounds, 120.0, 90.0);
     let edit = point(bounds, 70.0, 30.0);
-    finger(ui, 1, PointerPhase::Down, edit);
-    finger(ui, 2, PointerPhase::Down, free);
+    touch(ui, 1, PointerPhase::Down, edit.x, edit.y);
+    touch(ui, 2, PointerPhase::Down, free.x, free.y);
     let end = point(bounds, 20.0, 90.0);
-    finger(ui, 2, PointerPhase::Move, end);
-    advance(ui, Duration::from_millis(500));
-    finger(ui, 2, PointerPhase::Up, end);
+    touch(ui, 2, PointerPhase::Move, end.x, end.y);
+    advance(ui, 500);
+    touch(ui, 2, PointerPhase::Up, end.x, end.y);
     assert_eq!(offset(ui), 0.0);
     assert_eq!(*actions.borrow(), [PairAction::Preview(7, [0.5; 2])]);
-    finger(ui, 1, PointerPhase::Up, edit);
+    touch(ui, 1, PointerPhase::Up, edit.x, edit.y);
     assert_edit(&actions.take(), 30.0, false, 1);
     for (dy, cancel) in [(30.0, false), (30.0, true), (70.0, false)] {
         send(ui, PointerPhase::Down, free.x, free.y);
         send(ui, PointerPhase::Move, free.x - 20.0, free.y);
         send(ui, PointerPhase::Up, free.x - 20.0, free.y);
-        advance(ui, Duration::ZERO);
+        advance(ui, 0);
         let frozen = offset(ui);
         assert!(frozen > 0.0 && frozen < 50.0);
         let rect = ui.rect_of("demo/pad").expect("coasting pad");
         let at = point(rect, 70.0, dy);
         send(ui, PointerPhase::Down, at.x, at.y);
         let start = ui.app().events.len();
+        let before = selections(ui).len();
         for _ in 0..2 {
-            advance(ui, Duration::from_millis(500));
+            advance(ui, 500);
             assert_eq!(offset(ui), frozen);
             assert_eq!(ui.rect_of("demo/pad"), Some(rect));
         }
@@ -171,26 +164,18 @@ fn swipes(ui: &mut Ui<'_, Board>, actions: &RefCell<Vec<PairAction>>) {
         send(ui, PointerPhase::Up, at.x, at.y);
         assert_edit(&actions.take(), dy, cancel, 1);
         for _ in 0..2 {
-            advance(ui, Duration::from_millis(500));
+            advance(ui, 500);
         }
         assert_eq!(offset(ui), 0.0);
-        let rests = ui.app().events[start..]
-            .iter()
-            .filter_map(|event| match event {
-                UiEvent::Scroll {
-                    phase: ScrollPhase::Rest { changed },
-                    ..
-                } => Some(*changed),
-                _ => None,
-            });
-        assert!(rests.eq([false]));
+        let events = selections(ui);
+        let rests = events[before..].iter().map(|(_, _, phase)| *phase);
+        assert!(rests.eq([ScrollPhase::Rest { changed: false }]));
     }
     send(ui, PointerPhase::Down, free.x, free.y);
     send(ui, PointerPhase::Move, free.x - 200.0, free.y);
     assert_eq!(offset(ui), 200.0);
     send(ui, PointerPhase::Up, free.x - 200.0, free.y);
-    ui.frame(Duration::from_millis(500));
-    ui.render().expect("settled");
+    advance(ui, 500);
     assert_eq!(offset(ui), 240.0);
     assert!(actions.borrow().is_empty());
 }

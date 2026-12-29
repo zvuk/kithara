@@ -169,15 +169,9 @@ where
         })
     }
 
-    /// Draws the current document, in the physical pixels the caller sized it
-    /// with. The caller prepares [`crate::masonry::shader::ShaderPass`]. It
-    /// binds every [`Frame::external_images`] declaration to its producer's
-    /// texture, rasterises the Vello scene, and sends native declarations
-    /// through [`crate::masonry::vis::VisPass`] on the same target.
-    ///
-    /// The caller runs [`crate::masonry::shader::ShaderPass`], binds
-    /// [`Frame::external_images`], rasterizes the scene, and runs
-    /// [`crate::masonry::vis::VisPass`] on the target.
+    /// Draws the document in physical pixels. Prepare [`crate::masonry::shader::ShaderPass`],
+    /// bind [`Frame::external_images`], run the shaders, rasterize the Vello scene,
+    /// then run [`crate::masonry::vis::VisPass`] on the same target.
     ///
     /// # Errors
     /// Returns [`RunError`] when the paint pass fails.

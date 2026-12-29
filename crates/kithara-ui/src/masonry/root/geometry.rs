@@ -193,6 +193,8 @@ where
         }) {
             self.cancel_for_layout();
         }
+        let focused = self.root.focused_widget();
+        let mut pair = None;
         let mut visibility = false;
         let mut changed = false;
         for stood in &self.boxes {
@@ -213,6 +215,15 @@ where
             let area = map.transform_rect_bbox(local);
             visibility |=
                 (stood.area.replace(area) == MasonryRect::ZERO) != (area == MasonryRect::ZERO);
+            if focused == Some(stood.node)
+                && let Some(node) = widget.downcast::<Node>()
+                && node.axes().is_some()
+            {
+                pair = Some(stood);
+            }
+        }
+        if pair.is_some_and(|pad| pad.shown().is_zero_area()) {
+            self.root.focus_on(None);
         }
         if visibility {
             self.stand_engines();

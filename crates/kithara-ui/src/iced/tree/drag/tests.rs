@@ -146,6 +146,8 @@ enum Mount {
     Framed,
     Adaptive,
     Stage,
+    Translated,
+    Object,
     Nested,
 }
 
@@ -161,25 +163,31 @@ fn viewport<'a>(
 }
 
 fn pager<'a>(kinds: &'a CustomKinds, pages: &ScrollSnap, mount: Mount) -> Element<'a, Published> {
-    let route = if matches!(mount, Mount::Adaptive) {
-        "pair//1"
-    } else {
-        "pair"
+    let (route, pose) = match mount {
+        Mount::Adaptive => ("pair//1", Transform::IDENTITY),
+        Mount::Translated | Mount::Object => ("pair", Transform::translate(Pt { x: 40.0, y: 0.0 })),
+        _ => ("pair", Transform::IDENTITY),
     };
-    let pair =
-        Custom::new("pair", Some(kinds), builtin::skin()).posed(route, "pair", Transform::IDENTITY);
+    let pair = Custom::new("pair", Some(kinds), builtin::skin()).posed(route, "pair", pose);
     let pair: Element<'_, Published> = container(pair).width(100).height(100).into();
-    let pair = match mount {
-        Mount::Direct | Mount::Framed => pair,
-        Mount::Nested => viewport(pair, "inner", &snap(vec![7])),
-        Mount::Stage => Stack::from_vec(vec![Space::new().into(), layer("pair", 0.0, pair)])
-            .width(100)
-            .height(100)
-            .into(),
-        Mount::Adaptive => width_switch([pad(kinds, "pair"), pair], 0.0, Length::Fixed(100.0)),
+    let row = |pad| row![pad, Space::new().width(100).height(100)].into();
+    let child = match mount {
+        Mount::Direct | Mount::Framed => row(pair),
+        Mount::Nested => row(viewport(pair, "inner", &snap(vec![7]))),
+        Mount::Stage | Mount::Translated | Mount::Object => {
+            let item = match mount {
+                Mount::Object => pair,
+                _ => layer("pair", 0.0, pair),
+            };
+            let stage = Stack::from_vec(vec![Space::new().into(), item]);
+            stage.width(200).height(100).into()
+        }
+        Mount::Adaptive => {
+            let branches = [pad(kinds, "pair"), pair];
+            row(width_switch(branches, 0.0, Length::Fixed(100.0)))
+        }
     };
-    let child = row![pair, Space::new().width(100).height(100)];
-    let viewport = viewport(child.into(), "pages", pages);
+    let viewport = viewport(child, "pages", pages);
     let page = if matches!(mount, Mount::Framed) {
         layer("frame", 0.0, viewport)
     } else {
@@ -243,14 +251,16 @@ fn capture_requires_the_same_path_and_transform(
 }
 
 #[kithara::test]
-#[case::direct(Mount::Direct)]
-#[case::adaptive(Mount::Adaptive)]
-#[case::placed(Mount::Stage)]
-fn an_independently_admitted_pair_keeps_its_release_and_blocks_page_keys(#[case] mount: Mount) {
+#[case::direct(Mount::Direct, 50.0)]
+#[case::adaptive(Mount::Adaptive, 50.0)]
+#[case::placed(Mount::Stage, 50.0)]
+#[case::translated(Mount::Translated, 90.0)]
+#[case::object(Mount::Object, 90.0)]
+fn a_pair_blocks_page_keys_until_release(#[case] mount: Mount, #[case] x: f32) {
     let kinds = pair_kinds();
     let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), mount), 300.0);
     assert!(rig.touch(1, Down, 250.0).is_empty());
-    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(2, Down, x), [write("preview")]);
     rig.replace(pager(&kinds, &snap(vec![1, 2]), mount));
     let readings = rig.readings();
     assert_eq!(readings.len(), 2);
@@ -258,7 +268,7 @@ fn an_independently_admitted_pair_keeps_its_release_and_blocks_page_keys(#[case]
     for named in [Named::ArrowRight, Named::PageDown, Named::End] {
         assert!(rig.event(key(named)).is_empty());
     }
-    assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
+    assert_eq!(rig.touch(2, Up, x), [write("commit")]);
     for (named, offset) in [(Named::End, 100.0), (Named::ArrowLeft, 0.0)] {
         let messages = rig.event(key(named));
         assert!(messages.iter().any(|message| matches!(message, Published::Host(UiEvent::Scroll { position, .. }) if position.offset == offset)));

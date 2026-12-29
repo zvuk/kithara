@@ -16,6 +16,7 @@ use iced::{
 use crate::{
     draw::Pt,
     hosts::event::control_event,
+    iced::tree::blur_skipped,
     interact::{Input, PointerPhase, Propagation, iced as iced_interact, recognizers::Carry},
     render::{ControlAction, Published, Snap},
 };
@@ -209,10 +210,15 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
         viewport: &Rectangle,
     ) {
         let input = iced_interact::input(event);
-        if matches!(input, Some(Input::Pointer(p)) if p.phase == PointerPhase::Down)
-            && Self::culled(layout, viewport)
-        {
-            return;
+        if Self::culled(layout, viewport) {
+            match input {
+                Some(Input::Pointer(p)) if p.phase == PointerPhase::Down => return,
+                Some(Input::KeyPressed { .. } | Input::KeyReleased { .. }) => {
+                    blur_skipped(&mut tree.children[0], shell);
+                    return;
+                }
+                _ => {}
+            }
         }
         if let Some(child) = layout.children().next() {
             self.child.as_widget_mut().update(

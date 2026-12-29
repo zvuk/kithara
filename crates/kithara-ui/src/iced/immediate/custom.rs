@@ -425,8 +425,11 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
                 if !state.focused {
                     return;
                 }
-                let bounds = self.posed_bounds(snapped(layout.bounds()));
-                if state.holds.is_none() && !bounds.intersects(viewport) {
+                let bounds = layout.bounds();
+                if state.holds.is_none()
+                    && (!bounds.intersects(viewport)
+                        || !self.posed_bounds(snapped(bounds)).intersects(viewport))
+                {
                     state.focused = false;
                     return;
                 }
