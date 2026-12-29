@@ -38,14 +38,18 @@ impl From<String> for AnalysisToken {
 /// One publication of an analysis pass is self-contained. A consumer holding
 /// only this can render the waveform and place source-timeline markers. It
 /// can also tell how much of the track the publication covers.
+/// Analyzer and binary snapshots have a known rate. JSON snapshots use
+/// `Option<NonZeroU32>` because musical metadata can omit the source clock.
 #[derive(Builder, Clone, Debug)]
 #[builder(state_mod(vis = "pub"), finish_fn(name = build_snapshot, vis = "pub(crate)"))]
 #[non_exhaustive]
-pub struct TrackAnalysis {
+pub struct TrackAnalysis<Rate = NonZeroU32> {
     #[builder(default)]
     fingerprint: AnalysisFingerprint,
     token: AnalysisToken,
-    source_sample_rate: NonZeroU32,
+    source_sample_rate: Rate,
+    #[builder(skip)]
+    pub(crate) document: Option<Box<crate::json::Metadata>>,
     /// Raw source position of canonical track-media zero, absent when unmapped.
     media_origin: Option<Duration>,
     /// The synchronization geometry stated by this immutable publication.
@@ -67,7 +71,7 @@ pub struct TrackAnalysis {
     revision: u64,
 }
 
-impl TrackAnalysis {
+impl<Rate: Copy> TrackAnalysis<Rate> {
     #[must_use]
     pub const fn active_bounds(&self) -> Option<ActiveBounds> {
         self.active_bounds
@@ -116,6 +120,9 @@ impl TrackAnalysis {
     /// Whether the whole known extent sits in one covered run.
     #[must_use]
     pub fn is_complete(&self) -> bool {
+        if let Some(complete) = self.document.as_ref().and_then(|doc| doc.complete) {
+            return complete;
+        }
         self.extent.is_some_and(|extent| {
             self.coverage.covers(&(0..extent))
                 && self
@@ -134,8 +141,8 @@ impl TrackAnalysis {
         self.settled
     }
 
-    /// The key over the covered frames, final once the snapshot is settled;
-    /// `None` while they carry no tonal energy or no key was asked for.
+    /// The measured key and correlation, final once the snapshot is settled.
+    /// Use [`Self::musical_key`] for delivered keys without a score.
     #[must_use]
     pub const fn key(&self) -> Option<KeyEstimate> {
         self.key
@@ -163,9 +170,7 @@ impl TrackAnalysis {
     /// frontier until then, as [`source_frames`](Self::source_frames) uses.
     #[must_use]
     pub fn missing(&self) -> Vec<Range<u64>> {
-        self.coverage
-            .gaps(&(0..self.extent.unwrap_or_else(|| self.coverage.frontier())))
-            .collect()
+        self.coverage.gaps(&(0..self.source_frames())).collect()
     }
 
     #[must_use]
@@ -180,11 +185,13 @@ impl TrackAnalysis {
     /// spread over the source rather than grown from its start.
     #[must_use]
     pub fn source_frames(&self) -> u64 {
-        self.extent.unwrap_or_else(|| self.coverage.frontier())
+        self.extent
+            .or_else(|| self.document.as_ref().map(|doc| doc.horizon))
+            .unwrap_or_else(|| self.coverage.frontier())
     }
 
     #[must_use]
-    pub const fn source_sample_rate(&self) -> NonZeroU32 {
+    pub const fn source_sample_rate(&self) -> Rate {
         self.source_sample_rate
     }
 
@@ -205,7 +212,7 @@ impl TrackAnalysis {
     }
 }
 
-impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<State> {
+impl<State: track_analysis_builder::IsComplete> TrackAnalysisBuilder<NonZeroU32, State> {
     /// Publish the supplied grid, or derive it once from the pass's markers.
     #[must_use]
     pub fn build(self) -> TrackAnalysis {

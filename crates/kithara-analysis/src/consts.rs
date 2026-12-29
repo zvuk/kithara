@@ -41,6 +41,12 @@ pub(crate) const ACTIVE_THRESHOLD_DBFS: f32 = -48.0;
 /// Broadband plus the most bands an energy layout measures.
 pub(crate) const ENERGY_CHANNELS: usize = 6;
 
+pub(crate) const JSON_VERSION: u32 = 1;
+pub(crate) const MAX_ENERGY_FRAMES: usize = 1 << 19;
+pub(crate) const JSON_ENERGY_PLANES: usize = 5;
+pub(crate) const JSON_WAVE_PLANES: usize = 8;
+pub(crate) const BASE64_BLOCK: usize = 3;
+
 /// Hard ceiling checked before allocating any inflated analysis body.
 pub(crate) const MAX_DECODED_ANALYSIS_BYTES: usize = 16 * 1024 * 1024;
 

@@ -4818,6 +4818,7 @@ name = "kithara-analysis"
 version = "0.0.1-alpha5"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "bitflags 2.13.2",
  "bon",
  "bytes",

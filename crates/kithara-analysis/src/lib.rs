@@ -15,6 +15,7 @@ mod blob;
 mod config;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod error;
+mod json;
 mod model;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) mod producer;
@@ -22,11 +23,8 @@ pub(crate) mod producer;
 mod progress;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod slots;
-#[cfg(all(
-    test,
-    not(target_arch = "wasm32"),
-    any(feature = "analysis-beat", feature = "analysis-waveform")
-))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod tests;
 #[cfg(any(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod worker;
@@ -38,6 +36,7 @@ pub use artifact::{
     PercussionObservations, PeriodWitness, TrackAnalysis, WeightedLoudness, WeightedPower,
     WeightedPreparation,
 };
+pub use json::{AnalysisJsonError, JsonFields};
 pub use kithara_blob::BlobError;
 /// The key result, re-exported from its owner so a consumer can name what
 /// [`TrackAnalysis::key`] hands it.

@@ -82,6 +82,7 @@ kithara-test-utils = { workspace = true }
 kithara-waveform = { workspace = true }
 kithara-worker = { workspace = true, optional = true }
 
+base64.workspace = true
 bitflags = { workspace = true }
 bon = { workspace = true }
 
