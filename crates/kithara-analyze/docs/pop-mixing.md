@@ -1,4 +1,4 @@
-# Pop mixing baseline
+# Pop mixing matrix
 
 The native `pop_mixing_matrix` test target runs public WAV controls. It prints
 `not run` for the private matrix when `KITHARA_POP_ROOT` is absent. A green
@@ -10,14 +10,27 @@ Run the registered analyzer target with the pinned model and decoder.
 just test run --flash=off --net-backend=none --no-default-features --features beat-nn-full,symphonia --narrow='binary_id(=kithara-analyze::pop_mixing_matrix)' --success-output immediate
 ```
 
-For private runs, add `--profile stress -E 'test(=private_baseline)'`.
-For the scoring pass, use `--profile stress -E 'test(=independent_receipts)'`.
+For each private step, append one filter to this command.
 
-Keep the private directory outside Git. Store each delivered rendition as
-`<id>.mp3`. Freeze `corpus.json` as an ordered array of entries with these fields.
+| Step | Filter |
+| --- | --- |
+| Reconcile the corpus | `--profile stress -E 'test(=private_audit)'` |
+| Measure one split | `--profile stress -E 'test(=private_baseline)'` |
+| Score one split | `--profile stress -E 'test(=independent_receipts)'` |
+| Compare two runs | `--profile stress -E 'test(=private_comparison)'` |
+| Stage local manifests | `--profile stress -E 'test(=private_catalog)'` |
 
-- `id` is the decimal Zvuk ID as a string. `sha256` is the lowercase digest
-  of the delivered MP3. Both must be unique.
+## Private audit
+
+Set `KITHARA_POP_ROOT` to a private directory outside Git.
+Keep credentials, audio, reports, annotations and catalogs outside Git.
+Only the authorized operator can select recordings and approve their distribution.
+
+Store each delivered rendition as `<id>.mp3`.
+Freeze `corpus.json` as an ordered array of entries with these fields.
+
+- `id` is a positive decimal Zvuk ID string without leading zeros.
+  `sha256` is the lowercase digest of the delivered MP3. Both must be unique.
 - `split` is `dev` or `heldout`. The 48 original IDs use the listening-audited
   `class` value `techno` or `pop`. New recordings use `dance`, `backbeat`,
   `halftime`, `kickless` or `syncopated`. Each new class needs at least four
@@ -28,11 +41,39 @@ Keep the private directory outside Git. Store each delivered rendition as
 - `sections` contains `body_start_s`, `outro_start_s`, nullable
   `first_mix_in_bar` and `last_mix_out_bar`, and `ambiguous_s` as an array
   of half-open time pairs. Times before the body mark the intro.
+- `audit` contains `title`, a unique `recording_id`, a human `listening_id`
+  and a `reference_id` for the independent annotations. Use nonempty strings.
+  Give alternate encodings of one performance the same recording ID.
+- For the original 48 tracks, omit `audit.enrichment`. For each addition,
+  include `artist`, release `year`, and the arrays `vocals` and `drums` in
+  `audit.enrichment`. Cover both `female` and `male` vocals and both `live`
+  and `programmed` drums across the additions. Include different artists and years.
+  Backbeat and halftime tracks need backbeat annotations.
+
+Listen to all 48 original entries. Check positions 1, 5, 7, 11, 12, 13, 19,
+27, 29, 34, 35 and 42 before signing the partition.
+`private_audit` writes `<corpus_sha256>.audit.json` with the original positions,
+final class counts, annotations and additions. It checks the supplied records.
+Only the curator can attest to the listening and annotation work.
+
+## Pinned baseline
 
 Select one split with `KITHARA_POP_SPLIT` and a new alphanumeric or hyphenated
 run name with `KITHARA_POP_REPORT`. The runner creates
 `<run>-<split>.json` once. Freeze settings before the held-out run.
 Compare runs only with identical corpus digests and splits.
+
+Use the same analyzer binary for both splits of a run.
+Each invocation processes one file with `--jobs 1 --artifacts waveform,beat,key --format json`.
+This keeps the process exit code with its own track.
+The report records the analyzer digest, version, backend, features,
+`beat_this_full_v1` tag and artifact fingerprints.
+
+For each eligible track, the runner stores only the compact nested `grid`
+in `<grid_sha256>.grid.json`. The analyzer must return a complete record,
+full source coverage, no missing frames and a final v1 grid for this ID.
+The grid duration in frames must equal the raw extent minus the origin frame.
+The `candidate` flag indicates local eligibility. Keep all other rows in the report.
 
 Include missing files, incomplete records, and unknown meters in track counts.
 The false confirmation rate counts only confirmed meters. Count a false
@@ -55,8 +96,11 @@ Both `skipped_intro_s` and `skipped_outro_s` are null.
 Captured Master PCM uses 48 kHz stereo interleaved little-endian floats in
 `<pcm_sha256>.f32le` beside the report. Keep these files private.
 
+## Independent scoring
+
 Run `independent_receipts` with `KITHARA_POP_BASELINE` set to the baseline
 path and `KITHARA_POP_RECEIPTS` set to the path of a private JSON array.
+Use `<run>-<split>.receipts.json` for each array.
 This writes a separate `.scored.json` report without a second render.
 Each scoring pass uses only the supplied receipts. For each omitted pair,
 it resets PCM to indeterminate and clears the listening ID and clash count.
@@ -93,3 +137,50 @@ Internal window boundaries do not limit early attacks.
 Use a separate `listening_id` and `vocal_clashes` count,
 both nullable. A missing listening receipt cannot attest zero clashes.
 No baseline result authorizes publication or proves a post-fix improvement.
+
+## Post-fix comparison
+
+After the analysis and transition changes land, repeat both splits under
+a new run name. Keep the corpus bytes and delivered MP3s unchanged.
+Set `KITHARA_POP_BEFORE` and `KITHARA_POP_AFTER` to the two run names.
+Supply all four raw reports and all four receipt arrays in the private directory.
+Use `[]` to record absent receipts for a split.
+
+`private_comparison` checks the corpus, pins, ordered tracks, pair identities,
+capture digests and denominators. It scores the original receipts again.
+It writes `<before>.<after>.comparison.json` once. Each split keeps the
+input digests, counts, track metrics, Host outcomes, oracle verdicts,
+listening IDs and clash counts. Deltas subtract the old value from the new one.
+Missing measurements produce null deltas. Phase deltas need complete window
+evidence on both sides. A lower p95 cannot override a failed window.
+
+`new_final` marks a change to a complete final grid. `new_candidate` marks
+new local eligibility. Both fields are null if either analysis did not run
+or the process failed. Review each change and get listening sign-off.
+
+## Private catalog staging
+
+Set `KITHARA_POP_REPORT` to the chosen run name.
+Use a new Silvercomet prefix for each catalog.
+Use `https://media.silvercomet.top/kithara/demo/<version>/<catalog>`,
+where `version` is `v2` or later and `catalog` is `techno` or `pop`.
+Keep every earlier edition for rollback. The private publisher handles
+rights, asset transfer, HTTP checks and full MP3 decoding.
+
+Set `KITHARA_POP_DELIVERY` to the publisher's JSON receipt file.
+It contains `version` and a `tracks` array of selected entries.
+Include at least one entry per catalog. Each entry contains these fields.
+
+- `id`, `audio_url` and `grid_url` identify the asset pair under the prefix.
+  Use `audio/<id>.mp3` and `grids/<id>.json`.
+- `audio_status` and `grid_status` must both equal 200.
+  `audio_sha256` and `grid_sha256` must match the measured files.
+- `full_decode` must be true. `decoded_source` contains the delivered
+  `sample_rate`, `media_origin_s` and `extent_frames`.
+  Use the raw Symphonia clock with gapless trimming disabled.
+
+`private_catalog` checks the receipts and local files. It writes the two
+v1 manifests to `<version>/<catalog>/playlist.json` under the private root.
+It cannot attest to remote delivery. The publisher must publish the manifests
+last and check the iOS build with `KITHARA_DEMO_PLAYLIST_URLS`.
+Load Techno, Pop and Underground Techno & Electro.

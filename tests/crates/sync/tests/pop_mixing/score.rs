@@ -1,7 +1,32 @@
-use kithara::analysis::BeatGridModel;
+use std::num::NonZeroU32;
+
+use kithara::{analysis::BeatGridModel, platform::time::Duration, signal::AudioSpec};
 use serde_json::{Number, Value, json};
 
 use super::Reference;
+
+pub(super) fn media_axis(source: &Value) -> Option<(AudioSpec, u64)> {
+    let rate = u32::try_from(source["sample_rate"].as_u64()?).ok()?;
+    let spec = AudioSpec::mono(NonZeroU32::new(rate)?);
+    let origin = Duration::try_from_secs_f64(source["media_origin_s"].as_f64()?).ok()?;
+    let frames = source["extent_frames"]
+        .as_u64()?
+        .checked_sub(spec.frame_at(origin).ok()?)?;
+    (frames > 0).then_some((spec, frames))
+}
+
+pub(super) fn confirmations(tracks: &[Value]) -> (u32, Option<f64>) {
+    let mut confirmed = 0_u32;
+    let mut wrong = 0_u32;
+    for row in tracks {
+        if let Some(error) = row["metrics"]["false_confirmation"].as_bool() {
+            confirmed += 1;
+            wrong += u32::from(error);
+        }
+    }
+    let rate = (confirmed > 0).then(|| f64::from(wrong) / f64::from(confirmed));
+    (confirmed, rate)
+}
 
 fn phase(reference: &[f64], detected: &[f64]) -> Value {
     if reference.is_empty() || detected.is_empty() {
@@ -87,6 +112,7 @@ pub(super) fn track(reference: &Reference, record: &Value) -> Value {
         "grid_state": record["grid"]["state"],
         "grid_unavailable": record["grid_unavailable"],
         "source": record["source"],
+        "coverage": record["coverage"],
         "missing": record["missing"],
         "clean_fraction": coverage(record),
         "phase_drift_seconds": record["grid_support"]["phase_drift_seconds"],

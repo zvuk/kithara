@@ -1,9 +1,6 @@
 use std::{collections::BTreeMap, num::NonZeroU32, ops::Range};
 
-use kithara::{
-    platform::time::Duration,
-    signal::{AudioSpec, rescale_frame_ceil},
-};
+use kithara::signal::rescale_frame_ceil;
 use kithara_integration_tests::cochlea::phase::{Deck, Percussion, measure_phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -279,18 +276,7 @@ pub(super) fn check_sources(windows: &[Window], sources: [&Value; 2]) {
         return;
     }
     for (deck, source) in sources.into_iter().enumerate() {
-        let rate = u32::try_from(source["sample_rate"].as_u64().expect("source sample rate"))
-            .expect("source rate fits u32");
-        let spec = AudioSpec::mono(NonZeroU32::new(rate).expect("nonzero source rate"));
-        let origin =
-            Duration::try_from_secs_f64(source["media_origin_s"].as_f64().expect("media origin"))
-                .expect("finite nonnegative media origin");
-        let origin = spec.frame_at(origin).expect("decoded origin frame");
-        let extent = source["extent_frames"].as_u64().expect("source extent");
-        let media_frames = extent
-            .checked_sub(origin)
-            .expect("origin within source extent");
-        assert!(media_frames > 0, "source has a media interval");
+        let (spec, media_frames) = super::score::media_axis(source).expect("source media interval");
         for window in windows {
             let rate = NonZeroU32::new(window.sample_rate).expect("oracle rate");
             let end = rescale_frame_ceil(media_frames, spec.sample_rate, rate)

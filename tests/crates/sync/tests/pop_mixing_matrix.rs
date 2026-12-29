@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeSet, HashSet},
     env, fs,
-    io::{ErrorKind, Write},
+    io::{self, BufRead, BufReader, ErrorKind},
     panic::catch_unwind,
     path::{Path, PathBuf},
     process::Command,
@@ -15,10 +15,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+#[path = "pop_mixing/audit.rs"]
+mod audit;
 #[path = "pop_mixing/capture.rs"]
 mod capture;
+#[path = "pop_mixing/catalog.rs"]
+mod catalog;
+#[path = "pop_mixing/compare.rs"]
+mod compare;
 #[path = "pop_mixing/controls.rs"]
 mod controls;
+#[path = "pop_mixing/run.rs"]
+mod run;
 #[path = "pop_mixing/score.rs"]
 mod score;
 #[path = "pop_mixing/windows.rs"]
@@ -29,7 +37,7 @@ const LEGACY: &str =
     include_str!("../../../../apple/Examples/KitharaDemo/Resources/MixPlaylist/playlist.json");
 const MODEL: &str = "beat_this_full_v1";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Reference {
     bpm: f64,
     beats_per_bar: Option<u16>,
@@ -38,7 +46,7 @@ struct Reference {
     backbeats_s: Vec<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Track {
     id: String,
     sha256: String,
@@ -46,6 +54,7 @@ struct Track {
     split: String,
     reference: Reference,
     sections: Sections,
+    audit: audit::Entry,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,7 +66,7 @@ struct Sections {
     ambiguous_s: Vec<[f64; 2]>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Receipt {
     from: String,
     to: String,
@@ -72,29 +81,38 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-fn validate(tracks: &[Track]) {
+fn file_digest(path: &Path) -> io::Result<String> {
+    let mut input = BufReader::new(fs::File::open(path)?);
+    let mut hash = Sha256::new();
+    loop {
+        let chunk = input.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(hex::encode(hash.finalize()));
+        }
+        hash.update(chunk);
+        let size = chunk.len();
+        input.consume(size);
+    }
+}
+
+fn validate(tracks: &[Track]) -> Value {
     let playlist: Value = serde_json::from_str(LEGACY).expect("legacy demo");
-    let mut legacy: HashSet<_> = playlist["tracks"]
-        .as_array()
-        .expect("tracks")
+    let legacy = playlist["tracks"].as_array().expect("tracks");
+    assert_eq!(legacy.len(), 48);
+    let mut original: HashSet<_> = legacy
         .iter()
         .map(|row| row["id"].as_str().expect("legacy id"))
         .collect();
-    assert_eq!(legacy.len(), 48);
+    assert_eq!(original.len(), legacy.len());
     let mut ids = HashSet::new();
     let mut hashes = HashSet::new();
     let mut low = 150.0_f64;
     let mut high = 80.0_f64;
     for track in tracks {
-        assert!(!track.id.is_empty() && track.id.bytes().all(|c| c.is_ascii_digit()));
+        let id = track.id.parse::<i64>().expect("numeric track ID");
+        assert!(id > 0 && id.to_string() == track.id);
         assert!(ids.insert(&track.id) && hashes.insert(&track.sha256));
-        assert_eq!(track.sha256.len(), 64);
-        assert!(
-            track
-                .sha256
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
+        run::check_hash(&track.sha256);
         assert!(matches!(track.split.as_str(), "dev" | "heldout"));
         let reference = &track.reference;
         assert!(reference.bpm.is_finite() && reference.bpm > 0.0 && !reference.beats_s.is_empty());
@@ -114,7 +132,7 @@ fn validate(tracks: &[Track]) {
         let sections = &track.sections;
         assert!(sections.body_start_s >= 0.0 && sections.outro_start_s > sections.body_start_s);
         assert!(sections.ambiguous_s.iter().all(|[a, b]| *a >= 0.0 && a < b));
-        if legacy.remove(track.id.as_str()) {
+        if original.remove(track.id.as_str()) {
             assert!(matches!(track.class.as_str(), "techno" | "pop"));
         } else {
             assert!(CLASSES.contains(&track.class.as_str()));
@@ -123,7 +141,7 @@ fn validate(tracks: &[Track]) {
             high = high.max(reference.bpm);
         }
     }
-    assert!(legacy.is_empty());
+    assert!(original.is_empty());
     assert!(low <= 80.0 && high >= 150.0);
     for class in CLASSES {
         let rows: Vec<_> = tracks.iter().filter(|row| row.class == class).collect();
@@ -132,6 +150,7 @@ fn validate(tracks: &[Track]) {
             assert!(rows.iter().any(|row| row.split == split));
         }
     }
+    audit::reconcile(legacy, tracks)
 }
 
 fn analyze(path: &Path) -> Value {
@@ -167,22 +186,19 @@ fn analysis_record(path: &Path, stdout: &[u8], exit: Option<i32>) -> Value {
 struct Row<'track> {
     track: &'track Track,
     path: PathBuf,
-    model: Option<BeatGridModel>,
+    grid: Option<catalog::Grid>,
     metrics: Value,
 }
 
 fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
     let path = root.join(format!("{}.mp3", track.id));
-    let record = match fs::read(&path) {
-        Ok(bytes) => {
-            assert_eq!(digest(&bytes), track.sha256, "rendition changed");
+    let record = match file_digest(&path) {
+        Ok(hash) => {
+            assert_eq!(hash, track.sha256, "rendition changed");
             let record = analyze(&path);
             if matches!(record["status"].as_str(), Some("complete" | "incomplete")) {
-                assert_eq!(record["decoder_backend"], "symphonia");
-                let fingerprint = record["fingerprint"]["beat"]
-                    .as_str()
-                    .expect("beat fingerprint");
-                assert_eq!(fingerprint.split(':').next(), Some(MODEL));
+                assert_eq!(record["id"], track.id);
+                run::check_analysis(&record, env!("CARGO_PKG_VERSION"));
             }
             record
         }
@@ -192,36 +208,26 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
         Err(error) => panic!("cannot read private audio: {}", error.kind()),
     };
     let metrics = score::track(&track.reference, &record);
-    let model = if record["status"] == "complete" && record["grid"]["state"] == "final" {
-        serde_json::from_value(record["grid"].clone()).expect("validated final grid")
-    } else {
-        None
-    };
+    let grid = catalog::extract(root, &track.id, &record);
     Row {
         track,
         path,
         metrics,
-        model,
+        grid,
     }
 }
 
-fn pairs(rows: &[Row<'_>]) -> BTreeSet<(usize, usize)> {
+fn pairs(tracks: &[&Track]) -> BTreeSet<(usize, usize)> {
     let mut pairs = BTreeSet::new();
     for techno in [false, true] {
-        let mut indices: Vec<_> = rows
+        let mut indices: Vec<_> = tracks
             .iter()
             .enumerate()
-            .filter(|(_, row)| (row.track.class == "techno") == techno)
+            .filter(|(_, track)| (track.class == "techno") == techno)
             .map(|(index, _)| index)
             .collect();
         pairs.extend(indices.windows(2).map(|p| (p[0], p[1])));
-        indices.sort_by(|&a, &b| {
-            rows[a]
-                .track
-                .reference
-                .bpm
-                .total_cmp(&rows[b].track.reference.bpm)
-        });
+        indices.sort_by(|&a, &b| tracks[a].reference.bpm.total_cmp(&tracks[b].reference.bpm));
         if indices.len() > 1 {
             let first = indices[0];
             let last = indices[indices.len() - 1];
@@ -233,20 +239,18 @@ fn pairs(rows: &[Row<'_>]) -> BTreeSet<(usize, usize)> {
 
 async fn report(rows: &[Row<'_>], root: &Path) -> Value {
     let mut tracks = Vec::new();
-    let mut confirmed = 0_u32;
-    let mut false_confirmations = 0_u32;
     for row in rows {
-        if let Some(wrong) = row.metrics["false_confirmation"].as_bool() {
-            confirmed += 1;
-            false_confirmations += u32::from(wrong);
-        }
         tracks.push(json!({
             "id":row.track.id, "sha256":row.track.sha256, "class":row.track.class,
-            "split":row.track.split, "sections":row.track.sections, "metrics":row.metrics
+            "split":row.track.split, "sections":row.track.sections, "metrics":row.metrics,
+            "grid_sha256":grid_digest(row),
+            "candidate":row.grid.as_ref().is_some_and(|grid| grid.candidate)
         }));
     }
+    let (confirmed, rate) = score::confirmations(&tracks);
     let mut transitions = Vec::new();
-    for (a, b) in pairs(rows) {
+    let members: Vec<_> = rows.iter().map(|row| row.track).collect();
+    for (a, b) in pairs(&members) {
         for manual in [true, false] {
             transitions.push(transition(&rows[a], &rows[b], manual, root).await);
         }
@@ -254,14 +258,66 @@ async fn report(rows: &[Row<'_>], root: &Path) -> Value {
     json!({
         "tracks": tracks, "pairs": transitions,
         "meter_confirmations": confirmed,
-        "false_confirmation_rate": (confirmed > 0).then(|| f64::from(false_confirmations) / f64::from(confirmed)),
+        "false_confirmation_rate": rate,
     })
+}
+
+fn private_root() -> Option<PathBuf> {
+    let Some(directory) = env::var_os("KITHARA_POP_ROOT") else {
+        eprintln!(r#"{{"private":"not run","reason":"KITHARA_POP_ROOT absent"}}"#);
+        return None;
+    };
+    let root = PathBuf::from(directory)
+        .canonicalize()
+        .expect("private root");
+    check_private(&root);
+    Some(root)
+}
+
+fn check_private(root: &Path) {
+    for ancestor in root.ancestors() {
+        assert!(
+            !ancestor.join(".git").try_exists().expect("Git directory"),
+            "keep private input and output outside Git"
+        );
+    }
+}
+
+#[kithara::test(native)]
+fn private_audit() {
+    let Some(root) = private_root() else {
+        return;
+    };
+    let corpus = run::Corpus::read(&root);
+    let path = root.join(format!("{}.audit.json", corpus.hash));
+    run::write(&path, &corpus.audit);
+}
+
+#[kithara::test(native, flash(false), timeout(Network))]
+fn private_catalog() {
+    let Some(path) = env::var_os("KITHARA_POP_DELIVERY") else {
+        eprintln!(r#"{{"private_catalog":"not run"}}"#);
+        return;
+    };
+    let root = private_root().expect("private delivery root");
+    catalog::stage(&root, Path::new(&path));
+}
+
+#[kithara::test(native, flash(false), timeout(Network))]
+fn private_comparison() {
+    let Some(root) = private_root() else {
+        return;
+    };
+    let before = run::name("KITHARA_POP_BEFORE");
+    let after = run::name("KITHARA_POP_AFTER");
+    let result = compare::compare(&root, &before, &after);
+    let path = root.join(format!("{before}.{after}.comparison.json"));
+    run::write(&path, &result);
 }
 
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Network))]
 async fn private_baseline() {
-    let Some(directory) = env::var_os("KITHARA_POP_ROOT") else {
-        eprintln!(r#"{{"private":"not run","reason":"KITHARA_POP_ROOT absent"}}"#);
+    let Some(root) = private_root() else {
         return;
     };
     assert!(cfg!(all(
@@ -276,34 +332,34 @@ async fn private_baseline() {
             feature = "client-wreq"
         ))
     )));
-    let root = PathBuf::from(directory)
-        .canonicalize()
-        .expect("private root");
     let split = env::var("KITHARA_POP_SPLIT").expect("explicit split");
     assert!(matches!(split.as_str(), "dev" | "heldout"));
-    let name = env::var("KITHARA_POP_REPORT").expect("new report name");
-    assert!(!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+    let name = run::name("KITHARA_POP_REPORT");
     let output = root.join(format!("{name}-{split}.json"));
     assert!(!output.exists(), "immutable report");
-    let bytes = fs::read(root.join("corpus.json")).expect("private manifest");
-    let tracks: Vec<Track> = serde_json::from_slice(&bytes).expect("annotations");
-    validate(&tracks);
-    let rows: Vec<_> = tracks
+    let corpus = run::Corpus::read(&root);
+    let analyzer = Path::new(env!("CARGO_BIN_EXE_kithara-analyze"));
+    let binary = file_digest(analyzer).expect("analyzer binary");
+    let rows: Vec<_> = corpus
+        .tracks
         .iter()
         .filter(|t| t.split == split)
         .map(|t| measure(&root, t))
         .collect();
     let mut result = report(&rows, &root).await;
-    result["corpus_sha256"] = json!(digest(&bytes));
+    for row in &rows {
+        if row.metrics["status"] != "not run" {
+            assert_eq!(
+                file_digest(&row.path).expect("analyzed MP3"),
+                row.track.sha256
+            );
+        }
+    }
+    assert_eq!(file_digest(analyzer).expect("analyzer binary"), binary);
+    result["corpus_sha256"] = json!(corpus.hash);
     result["split"] = json!(split);
-    result["pin"] = json!({
-        "model":MODEL, "features":["beat-nn-full","symphonia"], "backend":"BeatThis",
-        "decoder_backend":"symphonia",
-        "tool_version":env!("CARGO_PKG_VERSION"), "artifacts":["waveform","beat","key"]
-    });
-    let mut file = fs::File::create_new(output).expect("immutable report");
-    file.write_all(&serde_json::to_vec_pretty(&result).expect("report"))
-        .expect("private output");
+    result["pin"] = run::pin(env!("CARGO_PKG_VERSION"), &binary);
+    run::write(&output, &result);
 }
 
 #[kithara::test(native, flash(false), timeout(Heavy))]
@@ -469,8 +525,7 @@ async fn unity_capture_keeps_sampled_positions_out_of_skip_metrics() {
     );
 }
 
-#[kithara::test]
-fn legacy_and_enrichment_form_a_disjoint_partition() {
+fn control_corpus() -> Vec<Track> {
     let source: Value = serde_json::from_str(LEGACY).expect("legacy");
     let mut tracks = Vec::new();
     for (index, row) in source["tracks"]
@@ -493,17 +548,34 @@ fn legacy_and_enrichment_form_a_disjoint_partition() {
     }
     for (index, class) in CLASSES.iter().enumerate() {
         for (slot, bpm) in [80.0, 100.0, 120.0, 150.0].into_iter().enumerate() {
-            let id = (index * 4 + slot).to_string();
+            let id = (index * 4 + slot + 1).to_string();
             let split = if slot == 3 { "heldout" } else { "dev" };
             tracks.push(control_track(&id, class, split, bpm));
         }
     }
-    validate(&tracks);
+    tracks
+}
+
+#[kithara::test]
+fn legacy_and_enrichment_form_a_disjoint_partition() {
+    let mut tracks = control_corpus();
+    let audit = validate(&tracks);
+    assert_eq!(audit["legacy"].as_array().expect("reconciled").len(), 48);
+    assert_eq!(audit["legacy"][0]["position"], 1);
+    assert_eq!(audit["legacy"][47]["position"], 48);
+    assert_eq!(audit["legacy"][0]["id"], tracks[0].id);
+    assert_eq!(audit["legacy"][0]["class"], "pop");
+    assert_eq!(audit["legacy"][1]["class"], "techno");
+    assert_eq!(audit["additions"].as_array().expect("Pop").len(), 20);
     assert_eq!(
         tracks.iter().filter(|row| row.class == "techno").count(),
         13
     );
     assert_eq!(tracks.iter().filter(|row| row.class == "pop").count(), 35);
+    tracks[0].class = "techno".into();
+    tracks.reverse();
+    assert_eq!(validate(&tracks)["legacy"][0]["class"], "techno");
+    tracks.reverse();
     assert!(catch_unwind(|| validate(&tracks[1..])).is_err());
     tracks[51].split = "dev".into();
     assert!(catch_unwind(|| validate(&tracks)).is_err());
@@ -514,6 +586,7 @@ fn legacy_and_enrichment_form_a_disjoint_partition() {
 
 fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
     Track {
+        audit: audit::control(id, class, split),
         id: id.into(),
         sha256: digest(id.as_bytes()),
         class: class.into(),
@@ -523,7 +596,7 @@ fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
             beats_per_bar: Some(4),
             beats_s: vec![0.0],
             downbeats_s: vec![0.0],
-            backbeats_s: Vec::new(),
+            backbeats_s: vec![0.5],
         },
         sections: Sections {
             body_start_s: 4.0,
@@ -535,18 +608,24 @@ fn control_track(id: &str, class: &str, split: &str, bpm: f64) -> Track {
     }
 }
 
+fn grid_digest<'a>(row: &'a Row<'_>) -> Option<&'a str> {
+    row.grid.as_ref().map(|grid| grid.hash.as_str())
+}
+
 async fn transition(a: &Row<'_>, b: &Row<'_>, manual: bool, root: &Path) -> Value {
     let mode = if manual { "next" } else { "natural" };
-    let observed = if let (Some(left), Some(right)) = (&a.model, &b.model) {
-        capture::capture([&a.path, &b.path], [left, right], manual, root).await
+    let observed = if let (Some(left), Some(right)) = (&a.grid, &b.grid) {
+        capture::capture(
+            [&a.path, &b.path],
+            [&left.model, &right.model],
+            manual,
+            root,
+        )
+        .await
     } else {
         json!({"status":"not run","reason":"missing audio or complete final grid"})
     };
-    let grid_hashes = [a, b].map(|row| {
-        row.model
-            .as_ref()
-            .map(|model| digest(&serde_json::to_vec(model).expect("grid")))
-    });
+    let grid_hashes = [a, b].map(grid_digest);
     let mut pair = json!({
         "from": a.track.id, "to": b.track.id, "mode": mode,
         "audio_sha256": [a.track.sha256, b.track.sha256],
@@ -584,10 +663,13 @@ fn verify_master(host: &Value, root: &Path) {
     assert!(outgoing < incoming && incoming < end && end <= frames);
     let hash = host["pcm_sha256"].as_str().expect("PCM digest");
     assert!(hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()));
-    let pcm = fs::read(root.join(format!("{hash}.f32le"))).expect("original capture");
+    let pcm = root.join(format!("{hash}.f32le"));
     let expected = frames.checked_mul(8).expect("stereo float byte count");
-    assert_eq!(u64::try_from(pcm.len()).expect("PCM byte count"), expected);
-    assert_eq!(digest(&pcm), hash);
+    assert_eq!(
+        fs::metadata(&pcm).expect("original capture").len(),
+        expected
+    );
+    assert_eq!(file_digest(&pcm).expect("original capture"), hash);
 }
 
 fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
@@ -642,24 +724,30 @@ fn independent_receipts() {
         eprintln!(r#"{{"independent_receipts":"not run"}}"#);
         return;
     };
-    let source = PathBuf::from(env::var_os("KITHARA_POP_BASELINE").expect("baseline path"));
+    let source = PathBuf::from(env::var_os("KITHARA_POP_BASELINE").expect("baseline path"))
+        .canonicalize()
+        .expect("private baseline");
     let root = source.parent().expect("baseline directory");
+    check_private(root);
     let bytes = fs::read(&source).expect("immutable baseline");
     let mut baseline: Value = serde_json::from_slice(&bytes).expect("baseline");
     assert_eq!(
         baseline["corpus_sha256"],
         digest(&fs::read(root.join("corpus.json")).expect("corpus"))
     );
-    let receipts: Vec<Receipt> =
-        serde_json::from_slice(&fs::read(path).expect("receipts")).expect("receipt array");
-    assert!(!receipts.is_empty());
-    attach(&mut baseline, receipts, root);
+    assert!(score_file(&mut baseline, root, Path::new(&path)) > 0);
     baseline["baseline_sha256"] = json!(digest(&bytes));
-    let mut output =
-        fs::File::create_new(source.with_extension("scored.json")).expect("new scored report");
-    output
-        .write_all(&serde_json::to_vec_pretty(&baseline).expect("scored report"))
-        .expect("private output");
+    run::write(&source.with_extension("scored.json"), &baseline);
+}
+
+fn score_file(baseline: &mut Value, root: &Path, path: &Path) -> usize {
+    let bytes = fs::read(path).expect("private receipts");
+    let receipts: Vec<Receipt> = serde_json::from_slice(&bytes).expect("receipt array");
+    let count = receipts.len();
+    attach(baseline, receipts, root);
+    baseline["receipts_sha256"] = json!(digest(&bytes));
+    baseline["receipt_count"] = json!(count);
+    count
 }
 
 #[kithara::test(native, flash(false), timeout(Long))]
@@ -716,7 +804,14 @@ fn independent_evidence_binds_to_the_recorded_master() {
             vocal_clashes: Some(0),
         }
     };
-    attach(&mut baseline, vec![receipt()], dir.path());
+    let evidence = dir.path().join("control.receipts.json");
+    run::write(&evidence, &json!([receipt()]));
+    assert_eq!(score_file(&mut baseline, dir.path(), &evidence), 1);
+    assert_eq!(baseline["receipt_count"], 1);
+    assert_eq!(
+        baseline["receipts_sha256"],
+        file_digest(&evidence).expect("receipts")
+    );
     let pair = &baseline["pairs"][0];
     assert_eq!(pair["pcm"]["status"], "failed");
     assert_eq!(pair["pcm"]["aggregate"]["mutual_abs_p95_ms"], 0.0);
