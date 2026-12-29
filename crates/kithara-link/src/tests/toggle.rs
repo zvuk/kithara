@@ -33,14 +33,21 @@ fn linked_queue() -> Queue<TestPools, LinkedFactory<PlayerFactory>> {
 }
 
 #[kithara::test]
-fn two_toggles_before_the_first_queue_publication_restore_the_default() {
+#[case::initially_on(true)]
+#[case::initially_off(false)]
+fn two_toggles_without_a_snapshot_restore_the_owner_intent(#[case] initial: bool) {
     let (mut host, _) = host();
     let queue = linked_queue();
     let control = queue.control();
     let id = DeckId::allocate().expect("queue identity");
     host.register(id, Box::new(LinkedHostDeck::Linked(Box::new(queue))))
         .expect("linked queue");
-    for expected in [true, false] {
+    host.apply(LinkedHostCommand::Sync {
+        deck: id,
+        on: initial,
+    })
+    .expect("initial intent");
+    for expected in [!initial, initial] {
         host.apply(LinkedHostCommand::ToggleSync { deck: id })
             .expect("toggle");
         assert_eq!(control.snapshot().sync_default, Some(false));
@@ -54,7 +61,7 @@ fn two_toggles_before_the_first_queue_publication_restore_the_default() {
     }
     host.with_deck(id, &mut |deck, out, pass| deck.tick(pass, out))
         .expect("publish");
-    assert_eq!(control.snapshot().sync_default, Some(false));
+    assert_eq!(control.snapshot().sync_default, Some(initial));
 }
 
 #[kithara::test]
@@ -92,44 +99,7 @@ fn a_new_track_inherits_intent_without_consumed_progress() {
 }
 
 fn requested(probe: &Probe) -> bool {
-    probe.read(|observation| {
-        observation
-            .snapshot
-            .as_ref()
-            .sync
-            .expect("linked observation")
-            .requested
-    })
-}
-
-#[kithara::test]
-#[case::initially_on(true)]
-#[case::initially_off(false)]
-fn two_toggles_without_a_snapshot_restore_the_owner_intent(#[case] initial: bool) {
-    let (mut host, _) = host();
-    let (deck, control, _, _) = sounding();
-    let (id, probe) = register(&mut host, deck, &control);
-    if !initial {
-        host.apply(LinkedHostCommand::Sync {
-            deck: id,
-            on: false,
-        })
-        .expect("explicit off");
-    }
-    assert_eq!(requested(&probe), initial);
-    probe.read(|observation| observation.frozen = true);
-    for expected in [!initial, initial] {
-        host.apply(LinkedHostCommand::ToggleSync { deck: id })
-            .expect("toggle");
-        host.with_deck(id, &mut |member, _, _| {
-            let LinkedHostDeck::Linked(deck) = member else {
-                panic!("linked member");
-            };
-            assert_eq!(deck.sync_requested(), expected);
-        })
-        .expect("registered member");
-        assert_eq!(requested(&probe), initial);
-    }
+    probe.read(|view| view.snapshot.track.sync.expect("linked").requested)
 }
 
 #[kithara::test]
@@ -137,19 +107,16 @@ fn explicit_sync_still_sets_the_owner_intent() {
     let (mut host, _) = host();
     let (deck, control, _, _) = sounding();
     let (id, probe) = register(&mut host, deck, &control);
-    host.apply(LinkedHostCommand::Sync {
-        deck: id,
-        on: false,
-    })
-    .expect("explicit off");
-    assert!(!requested(&probe));
-    probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::Off));
-    host.apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("explicit on");
-    assert!(requested(&probe));
-    host.apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("repeated explicit on");
-    assert!(requested(&probe));
+    for on in [false, true, true] {
+        host.apply(LinkedHostCommand::Sync { deck: id, on })
+            .expect("explicit sync");
+        assert_eq!(requested(&probe), on);
+    }
+    for expected in [false, true] {
+        host.apply(LinkedHostCommand::ToggleSync { deck: id })
+            .expect("toggle playing track");
+        assert_eq!(requested(&probe), expected);
+    }
 }
 
 #[kithara::test]
@@ -166,17 +133,8 @@ fn a_toggle_after_a_grid_refusal_clears_the_held_intent() {
         },
     })
     .expect("the provisional grid reaches its owner");
-    probe.read(|observation| {
-        assert_eq!(observation.snapshot.sync, SyncStatus::Unsyncable);
-        assert!(
-            observation
-                .snapshot
-                .as_ref()
-                .sync
-                .expect("linked observation")
-                .requested
-        );
-    });
+    probe.read(|view| assert_eq!(view.snapshot.sync, SyncStatus::Unsyncable));
+    assert!(requested(&probe));
     host.apply(LinkedHostCommand::ToggleSync { deck: id })
         .expect("toggle held intent");
     assert!(!requested(&probe));

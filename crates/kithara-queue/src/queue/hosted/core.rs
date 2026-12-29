@@ -601,6 +601,7 @@ where
             && let Err(error) = self.set_host_rate(rate, out)
         {
             self.deck.mixer.output_meter = None;
+            self.deck.mixer.epoch = None;
             warn!(%error, "queue tracks could not adopt the output rate");
             return output;
         }

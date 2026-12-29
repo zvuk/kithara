@@ -258,9 +258,10 @@ fn arming_an_absent_member_is_rejected() {
 }
 
 #[kithara::test]
-#[case::abort(false)]
-#[case::admit(true)]
-fn a_group_replaces_the_scheduled_start_only_on_admission(#[case] admit: bool) {
+#[case::direct(None)]
+#[case::abort(Some(false))]
+#[case::admit(Some(true))]
+fn a_replacement_hides_the_old_start_only_on_admission(#[case] group: Option<bool>) {
     let (mut deck, control, mut rig, _) = silent();
     let first = SessionFrame::new(96_000);
     let later = SessionFrame::new(192_000);
@@ -270,43 +271,34 @@ fn a_group_replaces_the_scheduled_start_only_on_admission(#[case] admit: bool) {
         .expect("play")
         .expect("start");
     let at = When::At(later);
-    rig.run(|out| out.together(at, |out| deck.apply(TrackCommand::Play { at }, out)))
-        .expect("group");
-    assert_scheduled(&deck, first);
-    if admit {
+    let next = if let Some(admit) = group {
+        rig.run(|out| out.together(at, |out| deck.apply(TrackCommand::Play { at }, out)))
+            .expect("group");
+        assert_scheduled(&deck, first);
+        if !admit {
+            deck.finish_group(Err(&mut Vec::new()));
+            assert_scheduled(&deck, first);
+            rig.apply(&mut deck, old, 96_000);
+            assert_scheduled(&deck, first);
+            return;
+        }
         let next = control.commands()[1].0;
         deck.finish_group(Ok(next));
-        assert_scheduled(&deck, later);
-        rig.settle(&mut deck, old, &Outcome::Rejected(Rejection::Stale));
-        assert_scheduled(&deck, later);
+        next
     } else {
-        deck.finish_group(Err(&mut Vec::new()));
-        assert_scheduled(&deck, first);
-        rig.apply(&mut deck, old, 96_000);
-        assert_scheduled(&deck, first);
-    }
-}
-
-#[kithara::test]
-fn a_replacement_hides_the_old_start_before_its_stale_receipt() {
-    let (mut deck, _, mut rig, _) = silent();
-    let mut play = |frame| {
-        let at = When::At(SessionFrame::new(frame));
         rig.run(|out| deck.apply(TrackCommand::Play { at }, out))
-            .expect("admitted play")
+            .expect("replacement")
             .expect("scheduled start")
     };
-    let old = play(96_000);
-    let next = play(192_000);
     assert_ne!(old, next);
-    assert_scheduled(&deck, SessionFrame::new(192_000));
+    assert_scheduled(&deck, later);
     assert!(matches!(
         rig.settle(&mut deck, old, &Outcome::Rejected(Rejection::Stale)),
         Settled::Rejected { seq, .. } if seq == old
     ));
-    assert_scheduled(&deck, SessionFrame::new(192_000));
+    assert_scheduled(&deck, later);
     rig.apply(&mut deck, next, 192_000);
-    assert_scheduled(&deck, SessionFrame::new(192_000));
+    assert_scheduled(&deck, later);
 }
 
 #[kithara::test]

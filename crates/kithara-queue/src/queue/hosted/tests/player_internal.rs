@@ -43,7 +43,7 @@ fn drain(rx: &mut EventReceiver<QueueEvent>) -> Vec<QueueEvent> {
 }
 
 #[kithara::test(tokio)]
-async fn rate_events_follow_applied_playback_without_duplicates(
+async fn transport_receipts_without_pcm_do_not_publish_rate_changes(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
     let (mut queue, _, _, mut rig, dir) = pending_selection(&worker_owner.0);
@@ -62,15 +62,18 @@ async fn rate_events_follow_applied_playback_without_duplicates(
     answer_load(&mut queue, &mut rig, FixtureSource::Decoded).await;
     assert!(rates(&mut events).is_empty());
     finish(&mut queue, &mut rig);
-    assert_eq!(control.rate(), 1.0);
-    assert_eq!(rates(&mut events), [1.0]);
+    assert!(control.is_playing());
+    assert_eq!(control.rate(), 0.0);
+    assert!(rates(&mut events).is_empty());
 
     apply(&mut queue, &mut rig, QueueCommand::Pause { at: When::Next }).expect("pause accepted");
-    assert_eq!(control.rate(), 1.0);
+    assert!(control.is_playing());
+    assert_eq!(control.rate(), 0.0);
     assert!(rates(&mut events).is_empty());
     crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384));
+    assert!(!control.is_playing());
     assert_eq!(control.rate(), 0.0);
-    assert_eq!(rates(&mut events), [0.0]);
+    assert!(rates(&mut events).is_empty());
     tick_fixture(&mut queue, &mut rig);
     assert!(rates(&mut events).is_empty());
 
@@ -95,12 +98,12 @@ async fn rate_events_follow_applied_playback_without_duplicates(
         crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(frame));
         frame += 128;
         tick_fixture(&mut queue, &mut rig);
-        control.rate() == 2.0
+        control.is_playing() && control.default_rate() == 2.0
     })
     .await
     .expect("the resumed segment becomes ready and its Start receipt applies");
-    assert_eq!(control.rate(), 2.0);
-    assert_eq!(rates(&mut events), [2.0]);
+    assert_eq!(control.rate(), 0.0);
+    assert!(rates(&mut events).is_empty());
     tick_fixture(&mut queue, &mut rig);
     assert!(rates(&mut events).is_empty());
     drop((queue, rig));
@@ -115,7 +118,7 @@ async fn projected_rate_reflects_accepted_speed_while_default_rate_waits_for_rt(
     let control = queue.control();
     answer_load(&mut queue, &mut rig, FixtureSource::Decoded).await;
     finish(&mut queue, &mut rig);
-    assert_eq!(control.rate(), 1.0);
+    assert_eq!(control.rate(), 0.0);
     assert_eq!(control.default_rate(), 1.0);
     assert_eq!(control.projected_rate(), 1.0);
 
@@ -136,17 +139,13 @@ async fn projected_rate_reflects_accepted_speed_while_default_rate_waits_for_rt(
         1.0,
         "confirmed default_rate stays at 1.0 before 1.5x settles"
     );
-    assert_eq!(
-        control.rate(),
-        1.0,
-        "effective rate stays at 1.0 before 1.5x settles"
-    );
+    assert_eq!(control.rate(), 0.0);
 
     kithara_test_utils::wait_until(Duration::from_secs(1), "settled 1.5x rate", || {
         tick_fixture(&mut queue, &mut rig);
         crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(384));
         tick_fixture(&mut queue, &mut rig);
-        control.rate() == 1.5
+        control.default_rate() == 1.5
     })
     .await
     .expect("RT receipt settles rate to 1.5x");
@@ -162,7 +161,7 @@ async fn projected_rate_reflects_accepted_speed_while_default_rate_waits_for_rt(
     queue.publish();
     assert_eq!(control.projected_rate(), 0.75);
     assert_eq!(control.default_rate(), 1.5);
-    assert_eq!(control.rate(), 1.5);
+    assert_eq!(control.rate(), 0.0);
 
     let refused = apply(
         &mut queue,
@@ -178,12 +177,13 @@ async fn projected_rate_reflects_accepted_speed_while_default_rate_waits_for_rt(
         tick_fixture(&mut queue, &mut rig);
         crate::mock::settle(&mut queue, &mut rig, SessionFrame::new(512));
         tick_fixture(&mut queue, &mut rig);
-        control.rate() == 0.75
+        control.default_rate() == 0.75
     })
     .await
     .expect("RT receipt settles rate to 0.75x");
     assert_eq!(control.projected_rate(), 0.75);
     assert_eq!(control.default_rate(), 0.75);
+    assert_eq!(control.rate(), 0.0);
     drop((queue, rig));
     dir.finish().await;
 }

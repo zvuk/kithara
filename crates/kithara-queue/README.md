@@ -75,7 +75,8 @@ An accepted manual target remains the cursor for later `next` calls.
 `QueueControl::snapshot()` reads the shown track and the session frame together.
 The track retains its source position, consumed mark and SYNC observation.
 `requested_position` holds the seek preview used by `position_seconds()`.
-Use `SeekTrack` with the displayed item and segment to reject a stale seek.
+`seek_command()` binds the seek to the shown item, receiver and segment.
+`rate()` returns zero until the mixer confirms playback on the current segment.
 `sync_default` sets the intent for later tracks. Each track starts without
 confirmed synchronization. With SYNC off, manual speed controls remain active.
 

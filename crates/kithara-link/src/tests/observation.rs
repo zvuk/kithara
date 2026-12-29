@@ -5,7 +5,7 @@ use kithara_test_utils::kithara;
 
 use super::fixtures::{
     Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, deck, grid, load, position,
-    sound, sounding, synced, trajectory,
+    sound, sounding, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -34,7 +34,10 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
     assert!(matches!(waiting.status, SyncStatus::WaitingForGrid { .. }));
     answer(&mut deck, &mut rig, grid(24_000, 0, Some((4, 0)), 960_000));
     rig.apply(&mut deck, control.commands()[0].0, 0);
-    assert_eq!(observation(&deck).status, SyncStatus::Preparing);
+    let ready = observation(&deck);
+    assert!(ready.requested);
+    assert_eq!(ready.status, SyncStatus::Preparing);
+    assert_eq!(ready.accepted, None);
     let mut roots = Sequence::new();
     let epoch = SessionEpoch::new(1);
     let later = (epoch, roots.next());
@@ -201,17 +204,4 @@ fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision(#[case] next: boo
     tick(&mut deck, &mut rig);
     assert_eq!(observation(&deck).accepted, Some(revision));
     assert_eq!(observation(&deck).status, SyncStatus::On);
-}
-
-#[kithara::test]
-fn a_silent_track_has_no_actual_program() {
-    let (deck, _, _, _) = synced(grid(24_000, 0, None, 960_000));
-    assert_eq!(
-        observation(&deck),
-        SyncObservation {
-            requested: true,
-            status: SyncStatus::Preparing,
-            accepted: None,
-        }
-    );
 }

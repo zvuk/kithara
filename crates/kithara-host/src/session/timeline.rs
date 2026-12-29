@@ -118,7 +118,7 @@ pub(crate) struct Placement {
 
 #[derive(Clone, Copy)]
 struct TempoRevision {
-    caller: Seq,
+    caller: Option<Seq>,
     key: (SessionEpoch, Seq),
 }
 
@@ -154,13 +154,20 @@ impl SessionTimeline {
         epoch: SessionEpoch,
         root: Seq,
     ) -> (SessionEpoch, Seq) {
-        self.latest_tempo
-            .filter(|held| held.caller > caller)
+        self.newer_tempo(caller)
             .map_or((epoch, root), |held| held.key)
+    }
+
+    fn newer_tempo(&self, caller: Seq) -> Option<TempoRevision> {
+        self.latest_tempo
+            .filter(|held| held.caller.is_some_and(|last| last > caller))
     }
 
     pub(crate) fn abandon(&mut self) -> impl Iterator<Item = HostSettled> + use<> {
         self.trajectory = self.applied.clone();
+        if let Some(tempo) = &mut self.latest_tempo {
+            tempo.caller = None;
+        }
         mem::take(&mut self.entries)
             .into_iter()
             .map(|entry| entry.settled(Err(Rejection::Unanswered)))
@@ -201,11 +208,11 @@ impl SessionTimeline {
             shared: placement.shared,
         });
         if matches!(change, HostSettingsChange::Tempo(_))
-            && self.latest_tempo.is_none_or(|held| named >= held.caller)
+            && self.newer_tempo(named).is_none()
             && let Some(epoch) = epoch.or(self.axis)
         {
             self.latest_tempo = Some(TempoRevision {
-                caller: named,
+                caller: Some(named),
                 key: (epoch, batch),
             });
         }

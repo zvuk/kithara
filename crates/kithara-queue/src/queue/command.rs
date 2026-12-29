@@ -69,9 +69,10 @@ where
     Seek {
         to: Position,
     },
-    /// Rejects the seek if the shown track or its source segment has changed.
+    /// Rejects the seek if the shown track, receiver or segment changed.
     SeekTrack {
         item: TrackId,
+        signal_origin: u64,
         segment: SegmentId,
         to: Position,
     },
@@ -182,10 +183,17 @@ where
             QueueCommand::Play { at } => self.play_at(at, output, out),
             QueueCommand::Pause { at } => self.pause_at(at, out),
             QueueCommand::Seek { to } => self.seek_to(to, out),
-            QueueCommand::SeekTrack { item, segment, to } => {
+            QueueCommand::SeekTrack {
+                item,
+                signal_origin,
+                segment,
+                to,
+            } => {
                 let shown = self.shown_index().and_then(|index| self.active.get(index));
                 if !shown.is_some_and(|active| {
-                    active.item == item && active.track.snapshot().as_ref().segment == segment
+                    active.item == item
+                        && active.signal_origin == signal_origin
+                        && active.track.snapshot().as_ref().segment == segment
                 }) {
                     return Err(QueueError::NotReady(item));
                 }

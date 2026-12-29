@@ -142,7 +142,7 @@ pub struct TrackSnapshot {
     pub status: TrackStatus,
     /// Unconfirmed transport intent; `None` leaves the applied status authoritative.
     pub pending_playing: Option<bool>,
-    /// The speed at the last consumed frame.
+    /// Speed at the consumed frame, or the configured speed without a usable mark.
     pub speed: f32,
     /// Renderer controls confirmed by the lane's receipts.
     pub controls: kithara_warp::WarpControls,
@@ -161,6 +161,29 @@ pub struct TrackSnapshot {
     pub pending_lane: bool,
     pub attached: bool,
     pub declick: FrameCount,
+}
+
+impl TrackSnapshot {
+    /// A mixer pass can precede this track's next tick.
+    /// Keep confirmed progress only for the current epoch and segment.
+    pub fn retain_epoch(&mut self, epoch: Option<SessionEpoch>) {
+        if self.consumed_epoch.is_some()
+            && self.consumed_epoch == epoch
+            && self
+                .mark
+                .is_some_and(|mark| mark.lane.segment == self.segment)
+        {
+            return;
+        }
+        self.mark = None;
+        self.consumed_epoch = None;
+        if let Some(sync) = &mut self.sync {
+            sync.accepted = None;
+            if matches!(sync.status, SyncStatus::On | SyncStatus::Correcting { .. }) {
+                sync.status = SyncStatus::Preparing;
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for TrackSnapshot {

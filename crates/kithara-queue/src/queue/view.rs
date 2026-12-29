@@ -44,7 +44,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub current: Option<TrackId>,
-    signal_origin: Option<u64>,
+    receiver: Option<(Role, u64)>,
     crossfade_active: bool,
     /// Sum of known track durations, maintained by the track store.
     pub total_duration: Duration,
@@ -80,7 +80,7 @@ where
 {
     /// Binds the seek to the voice shown in this snapshot.
     /// # Errors
-    /// Returns an error if the media time is out of range.
+    /// Returns an error if the media time is out of range or the receiver is absent.
     pub fn seek_command(&self, seconds: f64) -> Result<QueueCommand<S>, PlayError> {
         let seconds = if seconds.is_finite() {
             seconds
@@ -103,6 +103,7 @@ where
         Ok(match &self.track {
             Some(track) => QueueCommand::SeekTrack {
                 item: track.item,
+                signal_origin: self.receiver.ok_or(PlayError::NotReady)?.1,
                 segment: track.segment,
                 to,
             },
@@ -122,7 +123,10 @@ where
         }
         self.track
             .as_ref()
-            .filter(|track| matches!(track.status, PlayingStatus::Playing { .. }))
+            .filter(|track| {
+                track.consumed_epoch.is_some()
+                    && matches!(track.status, PlayingStatus::Playing { .. })
+            })
             .map_or(0.0, |track| track.speed)
     }
 }
@@ -144,7 +148,7 @@ where
     ) -> Self {
         Self(Arc::new(ArcSwap::from_pointee(QueueSnapshot {
             current: None,
-            signal_origin: None,
+            receiver: None,
             crossfade_active: false,
             total_duration: tracks.total_duration(),
             max_duration: tracks.max_duration(),
@@ -212,20 +216,15 @@ where
         let follows_host = shown.map(Track::follows_host);
         let projected_rate = shown.map_or(self.config.track, Track::projected).speed();
         let mut track = shown.map(|track| track.snapshot().as_ref().clone());
-        if let Some(track) = &mut track
-            && self.current == Some(track.item)
-        {
-            track.duration = self.tracks.known_duration(track.item, track.duration);
-        }
-        let requested_position = match self.held_position {
-            Some(SeekPosition::Held(to)) => Some(to),
-            Some(SeekPosition::Pending { item, to, .. })
-                if receiver.is_some_and(|active| active.item == item) =>
-            {
-                Some(to)
+        if let Some(track) = &mut track {
+            track.retain_epoch(self.deck.mixer.epoch);
+            if self.current == Some(track.item) {
+                track.duration = self.tracks.known_duration(track.item, track.duration);
             }
-            _ => None,
-        };
+        }
+        let requested_position = self.held_position.map(|position| match position {
+            SeekPosition::Held(to) | SeekPosition::Pending { to, .. } => to,
+        });
         let slot = track
             .as_ref()
             .and_then(|track| track.slot)
@@ -238,9 +237,7 @@ where
         };
         QueueSnapshot {
             current: self.current,
-            signal_origin: receiver
-                .filter(|active| active.role == Role::Current && self.current == Some(active.item))
-                .map(|active| active.signal_origin),
+            receiver: receiver.map(|active| (active.role, active.signal_origin)),
             crossfade_active: self.active.iter().any(|active| {
                 active.role == Role::Outgoing
                     && self
@@ -387,7 +384,11 @@ where
     #[must_use]
     pub fn current_signal_origin(&self) -> Option<(TrackId, u64)> {
         let snapshot = self.view.read();
-        snapshot.current.zip(snapshot.signal_origin)
+        let (Role::Current, origin) = snapshot.receiver? else {
+            return None;
+        };
+        let item = snapshot.track.as_ref()?.item;
+        (snapshot.current == Some(item)).then_some((item, origin))
     }
 
     #[must_use]
@@ -395,8 +396,7 @@ where
         self.current_abr_handle()?.current_variant()
     }
 
-    /// Confirmed playback speed for the shown track, or the initial
-    /// configured speed before a track opens.
+    /// The shown speed or its configured default before consumption.
     #[must_use]
     pub fn default_rate(&self) -> f32 {
         let snapshot = self.view.read();
@@ -568,6 +568,7 @@ where
 
     delegate::delegate! {
         to self.view.read() {
+            /// Consumed speed during playback, or zero without a current mark.
             #[must_use]
             #[call(applied_rate)]
             pub fn rate(&self) -> f32;

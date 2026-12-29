@@ -690,6 +690,9 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
         position: track.position,
     });
     queue.publish();
+    assert_eq!(queue.control().position_seconds(), Some(2.0));
+    queue.deck.mixer.epoch = Some(epoch);
+    queue.publish();
     let expected = Some(if released { 2.25 } else { 2.0 });
     assert_eq!(queue.control().position_seconds(), expected);
     assert_eq!(queue.control().playback_view().position, expected);
@@ -704,12 +707,26 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     assert_eq!(shown.position, Duration::from_millis(2_250));
     assert_eq!(shown.position, shown.mark.expect("consumed mark").position);
     assert_eq!(shown.consumed_epoch, Some(epoch));
+    assert_eq!(queue.control().rate(), 1.0);
+    queue.deck.mixer.epoch = Some(SessionEpoch::new(2));
+    queue.publish();
+    let stale = queue.control().snapshot();
+    let track = stale.track.as_ref().expect("same voice");
+    assert_eq!(track.mark, None);
+    assert_eq!(track.consumed_epoch, None);
+    let waiting = track.sync.expect("linked");
+    assert!(waiting.requested);
+    assert_eq!(waiting.status, SyncStatus::Preparing);
+    assert_eq!(waiting.accepted, None);
+    assert_eq!(queue.control().rate(), 0.0);
+    assert_eq!(shown.sync, Some(sync));
 }
 
 #[kithara::test]
-#[case::handover(true)]
-#[case::new_segment(false)]
-fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool) {
+#[case::handover(true, false)]
+#[case::new_segment(false, false)]
+#[case::same_item_new_source(false, true)]
+fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool, #[case] replace: bool) {
     let (mut queue, other, current) = selected_second();
     let control = queue.control();
     let index = queue.active_current_index().expect("initial track");
@@ -734,9 +751,13 @@ fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool) {
         }
         queue.current = Some(other);
     } else {
-        let track = &mut queue.active.get_mut(index).expect("current").track.0;
-        track.segment = track.segment.next();
-        track.sync = None;
+        let active = queue.active.get_mut(index).expect("current");
+        if replace {
+            active.signal_origin = active.signal_origin.wrapping_add(1);
+        } else {
+            active.track.0.segment = active.track.0.segment.next();
+        }
+        active.track.0.sync = None;
     }
     let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());

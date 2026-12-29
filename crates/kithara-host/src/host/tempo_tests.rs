@@ -914,14 +914,33 @@ fn dropping_the_owner_aborts_an_unaccepted_exact_publication() {
 }
 
 #[kithara::test]
-fn a_pass_has_no_tempo_revision_before_the_first_accepted_tempo() {
+fn a_new_channel_restarts_caller_order_and_keeps_the_last_revision_until_acceptance() {
     let (mut state, _lanes) = pair();
-    assert_eq!(pass_revision(&mut state), None);
+    let timeline = &mut state.owner.session.timeline;
+    let (posts, _inbox) = kithara_command::mailbox::<(), ()>();
+    let first = posts.post(()).expect("first caller").seq();
+    let later = posts.post(()).expect("later caller").seq();
+    let old = SessionEpoch::new(1);
+    let new = SessionEpoch::new(2);
+    let change = crate::HostSettingsChange::Tempo(Tempo::new(150.0).expect("tempo"));
+    let placement = timeline
+        .plan(None, change, When::Next, true, Some(old), None)
+        .expect("tempo plan")
+        .expect("new tempo");
+    timeline.accept(None, later, change, true, Some(old), &placement);
+    assert!(timeline.settle(later, true).is_some());
+    assert_eq!(timeline.proposed_revision(first, new, first), (old, later));
+    assert_eq!(timeline.abandon().count(), 0);
+    assert_eq!(timeline.tempo_revision(), Some((old, later)));
+    assert_eq!(timeline.proposed_revision(first, new, first), (new, first));
+    timeline.accept(None, first, change, true, Some(new), &placement);
+    assert_eq!(timeline.tempo_revision(), Some((new, first)));
 }
 
 #[kithara::test]
 fn folding_an_applied_tempo_keeps_the_newer_pass_revision() {
     let (mut state, mut lanes) = pair();
+    assert_eq!(pass_revision(&mut state), None);
     let epoch = state.owner.transport().expect("axis").session_epoch();
     let first = SessionFrame::new(16_384);
     let second = SessionFrame::new(65_536);

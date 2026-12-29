@@ -269,12 +269,10 @@ where
                 || match sent {
                     SeekBatch::Lane(seq) => active.track.seek_applied(seq).is_some(),
                     SeekBatch::Deck(_) => segment.is_some_and(|segment| {
-                        active
-                            .track
-                            .snapshot()
-                            .as_ref()
-                            .mark
-                            .is_some_and(|mark| mark.lane.segment >= segment)
+                        let snapshot = active.track.snapshot();
+                        let track = snapshot.as_ref();
+                        track.consumed_epoch == self.deck.mixer.epoch
+                            && track.mark.is_some_and(|mark| mark.lane.segment >= segment)
                     }),
                 }
         }) {

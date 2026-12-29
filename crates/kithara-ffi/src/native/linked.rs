@@ -93,14 +93,16 @@ impl PreparedQueue {
         }
     }
 
-    fn publish(&self) {
+    fn publish(&self, out: &Outbox<'_>) {
+        let epoch = out.pass().and_then(|pass| pass.deck.epoch);
         let control = self.queue.control();
         let tracks = self
             .queue
             .tracks_active()
-            .map(|track| {
-                let snapshot = track.snapshot();
-                let status = match snapshot.sync {
+            .filter_map(|track| {
+                let mut snapshot = track.snapshot().track;
+                snapshot.retain_epoch(epoch);
+                let status = match snapshot.sync?.status {
                     SyncStatus::Off => FfiSyncStatus::Off,
                     SyncStatus::On => FfiSyncStatus::On,
                     SyncStatus::WaitingForGrid { .. } => FfiSyncStatus::WaitingForGrid,
@@ -112,11 +114,11 @@ impl PreparedQueue {
                 let refusal = self
                     .items
                     .lock()
-                    .get(&snapshot.track.item)
+                    .get(&snapshot.item)
                     .and_then(|item| item.beat_grid().err());
                 let reason = match refusal {
                     Some(error) => Some(error.to_string()),
-                    None => control.track(snapshot.track.item).and_then(|entry| {
+                    None => control.track(snapshot.item).and_then(|entry| {
                         entry
                             .beat_grid()
                             .as_ref()
@@ -124,11 +126,11 @@ impl PreparedQueue {
                             .cloned()
                     }),
                 };
-                FfiTrackSync {
-                    item: snapshot.track.item,
+                Some(FfiTrackSync {
+                    item: snapshot.item,
                     status,
                     reason,
-                }
+                })
             })
             .collect();
         let snapshot = FfiSyncSnapshot {
@@ -160,19 +162,19 @@ impl HostedDeck<FfiPools> for PreparedQueue {
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::drain(&mut self.queue, pass, out);
         self.deliver(out);
-        self.publish();
+        self.publish(out);
     }
 
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::settle(&mut self.queue, receipt, pass, out);
         self.deliver(out);
-        self.publish();
+        self.publish(out);
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         HostedDeck::tick(&mut self.queue, pass, out);
         self.deliver(out);
-        self.publish();
+        self.publish(out);
     }
 
     delegate::delegate! {
@@ -226,7 +228,7 @@ impl LinkedDeck<FfiPools> for PreparedQueue {
         if result.is_ok() {
             self.delivered.clear();
             self.deliver(out);
-            self.publish();
+            self.publish(out);
         }
         result
     }
