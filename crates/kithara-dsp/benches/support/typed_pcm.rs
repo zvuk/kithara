@@ -57,7 +57,7 @@ where
             }
             assert!(input[..start].iter().all(|code| *code == poison));
             let mut joined = vec![poison; size + SUFFIX];
-            for (frame, pair) in joined[..size].chunks_exact_mut(2).enumerate() {
+            for (frame, pair) in joined[..size].as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 pair.copy_from_slice(&[planes[0][frame], planes[1][frame]]);
             }
             assert_eq!(&joined[..size], &input[start..]);
@@ -75,7 +75,7 @@ where
 fn gain_pair<T: pcm::Kernel, F: Fn(Sample<T>) -> Sample<T>>(
     c: &mut Criterion,
     name: &str,
-    input: Vec<Sample<T>>,
+    input: &[Sample<T>],
     gain: T::Gain,
     scale: F,
 ) where
@@ -87,14 +87,14 @@ fn gain_pair<T: pcm::Kernel, F: Fn(Sample<T>) -> Sample<T>>(
             *sample = scale(*sample);
         }
     };
-    let mut expected = input.clone();
+    let mut expected = input.to_vec();
     scalar(&mut expected);
     throughput(&mut group, input.len());
     group.bench_function("independent_scalar", |b| {
-        b.iter_batched_ref(|| input.clone(), |buf| scalar(buf), BatchSize::SmallInput);
+        b.iter_batched_ref(|| input.to_vec(), |buf| scalar(buf), BatchSize::SmallInput);
     });
     for route in [Route::Scalar, Route::Simd, Route::Default] {
-        let mut actual = input.clone();
+        let mut actual = input.to_vec();
         let result = routes::scale_in_place(&mut actual, gain, Store::Checked, route);
         if matches!(result, Err(PcmError::SimdUnavailable)) {
             assert_eq!(route, Route::Simd);
@@ -105,7 +105,7 @@ fn gain_pair<T: pcm::Kernel, F: Fn(Sample<T>) -> Sample<T>>(
         let id = format!("{route:?}_{:?}_{}", meta.working, meta.target);
         group.bench_function(id, |b| {
             b.iter_batched_ref(
-                || input.clone(),
+                || input.to_vec(),
                 |buf| {
                     routes::scale_in_place(buf, gain, Store::Checked, route).expect("gain");
                 },
@@ -313,15 +313,16 @@ fn typed_pcm_comparisons(c: &mut Criterion) {
     bench_half_f32(c);
     bench_half_f64(c);
     for size in TYPED_SIZES {
-        gain_pair(c, "i16", typed_codes::<i16>(&even_i16(size)), half, |x| {
+        let input = typed_codes::<i16>(&even_i16(size));
+        gain_pair(c, "i16", &input, half, |x| {
             Sample::new(x.get() / 2).expect("even half")
         });
         let input = typed_codes::<f32>(&dyadic_f32(size));
-        gain_pair(c, "f32", input, GAIN32, |x| {
+        gain_pair(c, "f32", &input, GAIN32, |x| {
             x.checked_scale(GAIN32).expect("finite gain")
         });
         let input = typed_codes::<f64>(&dyadic_f64(size));
-        gain_pair(c, "f64", input, GAIN64, |x| {
+        gain_pair(c, "f64", &input, GAIN64, |x| {
             x.checked_scale(GAIN64).expect("finite gain")
         });
     }

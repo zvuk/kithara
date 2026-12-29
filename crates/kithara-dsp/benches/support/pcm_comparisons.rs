@@ -676,16 +676,30 @@ macro_rules! rotating_probes {
             RotatingIngress::prepare(form, $fill, $scale, $convert)
         }
 
+        #[cfg(any(
+            target_feature = "neon",
+            target_feature = "sse2",
+            target_feature = "simd128"
+        ))]
+        rotating_probes! {
+            @register $id, $native, $criterion, $prepare, $ty, $convert;
+            $scalar => Scalar, $simd => Simd
+        }
+
+        #[cfg(not(any(
+            target_feature = "neon",
+            target_feature = "sse2",
+            target_feature = "simd128"
+        )))]
+        rotating_probes! {
+            @register $id, $native, $criterion, $prepare, $ty, $convert;
+            $scalar => Scalar
+        }
+    };
+    (@register $id:ident, $native:ident, $criterion:ident, $prepare:ident, $ty:ty, $convert:ident;
+     $($case:ident => $form:ident),+) => {
         #[metabench::benchmark($id, "pcm_llc", "case", gungraun_setup = $prepare)]
-        #[bench::$scalar(Form::Scalar)]
-        #[cfg_attr(
-            any(
-                target_feature = "neon",
-                target_feature = "sse2",
-                target_feature = "simd128"
-            ),
-            bench::$simd(Form::Simd)
-        )]
+        $(#[bench::$case(Form::$form)])+
         fn $native(mut work: RotatingIngress<$ty>) -> RotatingIngress<$ty> {
             work.run($convert);
             work
@@ -693,20 +707,14 @@ macro_rules! rotating_probes {
 
         fn $criterion(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
             throughput(group, RotatingIngress::<$ty>::LEN);
-            for (name, form) in [
-                (stringify!($scalar), Form::Scalar),
-                #[cfg(any(
-                    target_feature = "neon",
-                    target_feature = "sse2",
-                    target_feature = "simd128"
-                ))]
-                (stringify!($simd), Form::Simd),
-            ] {
-                let mut work = $prepare(form);
-                group.bench_function(BenchmarkId::new("case", name), |b| {
-                    b.iter(|| work.run($convert));
-                });
-            }
+            $(
+                {
+                    let mut work = $prepare(Form::$form);
+                    group.bench_function(BenchmarkId::new("case", stringify!($case)), |b| {
+                        b.iter(|| work.run($convert));
+                    });
+                }
+            )+
         }
     };
 }

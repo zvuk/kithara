@@ -23,11 +23,11 @@ fn encode_original(sample: f32) -> i16 {
     num_traits::cast(scaled).unwrap_or(0)
 }
 
-fn fallback_decode(bytes: &[u8], output: &mut [f32]) -> usize {
+fn portable_decode(bytes: &[u8], output: &mut [f32]) -> usize {
     dispatch!(Level::fallback(), simd => conversion::decode_kernel(simd, bytes, output))
 }
 
-fn fallback_encode(input: &[f32], output: &mut [i16]) -> usize {
+fn portable_encode(input: &[f32], output: &mut [i16]) -> usize {
     dispatch!(Level::fallback(), simd => conversion::encode_kernel(simd, input, output))
 }
 
@@ -40,7 +40,7 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
         storage.extend_from_slice(&bytes);
         storage.push(0x7f);
         for (name, decode) in table::pcm16le_to_f32::routes()
-            .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+            .chain([("fallback", portable_decode as table::pcm16le_to_f32::Kernel)])
         {
             let mut output = vec![7.0; expected.len().saturating_add(3)];
             assert_eq!(
@@ -72,12 +72,12 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
 fn decode_every_code_with_a_truncated_destination_and_an_odd_wire_tail() {
     let codes: Vec<_> = (i16::MIN..=i16::MAX).collect();
     for (name, decode) in table::pcm16le_to_f32::routes()
-        .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+        .chain([("fallback", portable_decode as table::pcm16le_to_f32::Kernel)])
     {
         for block in codes.chunks(17) {
             let mut wire = [0x5a; 38];
             let (_, bytes) = wire.split_first_mut().expect("alignment prefix");
-            for (pair, code) in bytes.chunks_exact_mut(2).zip(block) {
+            for (pair, code) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(block) {
                 pair.copy_from_slice(&code.to_le_bytes());
             }
             let mut guarded = [7.0_f32; 19];
@@ -106,7 +106,7 @@ fn decode_short_shapes_keep_suffix_and_ignore_incomplete_pair() {
         let expected = decode_original(input);
         for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
             for (name, decode) in table::pcm16le_to_f32::routes()
-                .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+                .chain([("fallback", portable_decode as table::pcm16le_to_f32::Kernel)])
             {
                 let mut output = vec![7.0; output_len];
                 let count = expected.len().min(output_len);
@@ -158,7 +158,7 @@ fn encode_matches_original_rounding_and_saturation_on_all_routes() {
     let input = encoding_cases();
     let expected: Vec<_> = input.iter().copied().map(encode_original).collect();
     for (name, encode) in table::f32_to_pcm16::routes()
-        .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+        .chain([("fallback", portable_encode as table::f32_to_pcm16::Kernel)])
     {
         let mut output = vec![123; input.len().saturating_add(5)];
         assert_eq!(encode(&input, &mut output), input.len(), "{name}");
@@ -204,7 +204,7 @@ fn encode_half_steps_and_rails_at_each_block_remainder() {
         (f32::NEG_INFINITY, i16::MIN),
     ];
     for (name, encode) in table::f32_to_pcm16::routes()
-        .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+        .chain([("fallback", portable_encode as table::f32_to_pcm16::Kernel)])
     {
         for (input, expected) in cases {
             let samples = [input; 65];
@@ -233,7 +233,7 @@ fn encode_short_shapes_keep_suffix() {
             .expect("fixture contains input prefix");
         for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
             for (name, encode) in table::f32_to_pcm16::routes()
-                .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+                .chain([("fallback", portable_encode as table::f32_to_pcm16::Kernel)])
             {
                 let mut output = vec![123; output_len];
                 let count = input_len.min(output_len);
