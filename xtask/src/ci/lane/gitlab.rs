@@ -76,7 +76,6 @@ enum RuleMode {
     Protected,
     Automatic,
     Required,
-    Optional,
     Manual,
 }
 
@@ -90,7 +89,6 @@ fn rule(output: &mut String, condition: &str, mode: RuleMode) -> Result<()> {
     match mode {
         RuleMode::Manual => write!(output, ", when: manual, allow_failure: true")?,
         RuleMode::Required => write!(output, ", allow_failure: false")?,
-        RuleMode::Optional => write!(output, ", allow_failure: true")?,
         RuleMode::Automatic | RuleMode::Protected => {}
     }
     writeln!(output, "}}")?;
@@ -284,12 +282,7 @@ fn render_lane(
     }
     manual_admission(name, lane, config, output)?;
     write_draft_reuse_skip(lane, producer, output)?;
-    let review_offer = if gitlab_artifact_producer {
-        RuleMode::Optional
-    } else {
-        RuleMode::Manual
-    };
-    render_membership(name, lane, review_offer, output)
+    render_membership(name, lane, output)
 }
 
 /// Whether declared Draft and Ready steps permit reuse with job evidence.
@@ -410,12 +403,7 @@ fn scheduled_reference(name: &str, config: &CiProjectConfig, output: &mut String
     Ok(())
 }
 
-fn render_membership(
-    name: &str,
-    lane: &CiLaneConfig,
-    review_offer: RuleMode,
-    output: &mut String,
-) -> Result<()> {
+fn render_membership(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
     let offer_before_platform = native.platform.is_some() && native.offer_review;
     let (changes, remaining) = lane.kinds_gitlab.iter().partition::<Vec<_>, _>(|kind| {
@@ -430,7 +418,7 @@ fn render_membership(
         rule(
             output,
             "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
-            review_offer,
+            RuleMode::Manual,
         )?;
     }
     if let Some(platform) = &native.platform {
@@ -458,7 +446,7 @@ fn render_membership(
         rule(
             output,
             "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
-            review_offer,
+            RuleMode::Manual,
         )?;
     }
     Ok(())
@@ -1028,6 +1016,53 @@ mod schedule_tests {
     }
 
     #[test]
+    fn main_defers_apple_msrv_and_flash_off_to_weekly() {
+        let config = KitharaExt::load(&root()).unwrap();
+        let catalog: Value =
+            serde_yaml_ng::from_str(&render(&config.ci, &root()).unwrap()).unwrap();
+        for job in [
+            ".catalog-apple-msrv",
+            ".catalog-apple-test-flash-off",
+            ".catalog-apple-test-flash-off-build",
+        ] {
+            let entries = rules(&catalog[job]);
+            assert!(
+                !entries.iter().any(|rule| {
+                    rule["if"]
+                        .as_str()
+                        .is_some_and(|expr| expr.contains("\"main\""))
+                }),
+                "{job}"
+            );
+            for kind in ["platforms", "weekly"] {
+                let expected = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+                assert!(
+                    entries
+                        .iter()
+                        .any(|rule| rule["if"].as_str() == Some(expected.as_str())),
+                    "{job} missing {kind}"
+                );
+            }
+            assert!(
+                entries.iter().any(|rule| {
+                    rule["if"]
+                        .as_str()
+                        .is_some_and(|expr| expr.contains("$KITHARA_ONLY =~"))
+                }),
+                "{job}"
+            );
+        }
+        for job in [".catalog-apple-test", ".catalog-apple-test-build"] {
+            assert!(
+                rules(&catalog[job])
+                    .iter()
+                    .any(|rule| rule["if"].as_str() == Some(r#"$KITHARA_PIPELINE_KIND == "main""#)),
+                "{job}"
+            );
+        }
+    }
+
+    #[test]
     fn github_dispatch_runs_weekly_qualification_and_monthly_stress() {
         let dispatch = workflow(".github/workflows/dispatch.yml");
         let triggers = &dispatch["on"];
@@ -1168,6 +1203,64 @@ mod tests {
         for path in ["android/**/*", "crates/kithara-ffi/**/*"] {
             assert_eq!(automatic.matches(path).count(), 2);
         }
+    }
+
+    #[test]
+    fn safari_builder_and_consumer_share_review_admission() {
+        let config = KitharaExt::load(&root()).unwrap();
+        let lane = &config.ci.lanes["apple-safari"];
+        let mut consumer = String::new();
+        let mut producer = String::new();
+        render_lane(
+            "apple-safari",
+            "apple-safari",
+            lane,
+            &config.ci,
+            false,
+            &mut consumer,
+        )
+        .unwrap();
+        render_lane(
+            "apple-safari-build",
+            "apple-safari",
+            lane,
+            &config.ci,
+            true,
+            &mut producer,
+        )
+        .unwrap();
+        assert!(consumer.starts_with("\n.catalog-apple-safari:\n  rules:\n"));
+        assert!(producer.starts_with("\n.catalog-apple-safari-build:\n  rules:\n"));
+        let repeat = "    - !reference [.repeated-jobs, rules]";
+        let consumer_rules: Vec<_> = consumer
+            .lines()
+            .skip(3)
+            .filter(|line| *line != repeat)
+            .collect();
+        let producer_rules: Vec<_> = producer.lines().skip(3).collect();
+        assert_eq!(consumer_rules, producer_rules);
+        assert!(!producer.contains(repeat));
+        assert_eq!(consumer.matches(repeat).count(), 1);
+        assert_eq!(producer.matches("compare_to:").count(), 2);
+        assert!(producer.contains("$KITHARA_ADMIT_APPLE_SAFARI == \"1\""));
+        assert!(
+            producer.contains(
+                "    - {if: '$KITHARA_PIPELINE_KIND == \"weekly\"', interruptible: true}"
+            )
+        );
+        assert_eq!(
+            producer.lines().last(),
+            Some(
+                "    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}"
+            )
+        );
+        let jobs = gitlab_definitions(&root()).unwrap();
+        let needs = jobs["apple:safari"]["needs"].as_sequence().unwrap();
+        assert!(needs.iter().any(|need| {
+            need["job"] == "apple:safari-build"
+                && need["artifacts"] == true
+                && need["optional"].is_null()
+        }));
     }
 
     #[test]
