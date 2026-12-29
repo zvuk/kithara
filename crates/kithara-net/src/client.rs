@@ -34,12 +34,29 @@ use crate::{
 pub(crate) struct FreshSession;
 
 async fn error_body(resp: Response<HttpBody>, inactivity: Duration) -> String {
-    let body = timeout(inactivity, body_bytes(resp, inactivity))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    truncate_error_body(String::from_utf8_lossy(&body).into_owned(), "\u{2026}")
+    const SAMPLE_BYTES: usize = 1024;
+    timeout(inactivity, async move {
+        let mut stream = resp.into_body().take(SAMPLE_BYTES);
+        let mut sample = BytesMut::with_capacity(SAMPLE_BYTES);
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return String::new();
+            };
+            let remaining = SAMPLE_BYTES - sample.len();
+            sample.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+            if sample.len() == SAMPLE_BYTES {
+                break;
+            }
+        }
+        let suffix = if sample.len() == SAMPLE_BYTES {
+            "\u{2026} (sample only) "
+        } else {
+            "\u{2026}"
+        };
+        truncate_error_body(String::from_utf8_lossy(&sample).into_owned(), suffix)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 async fn body_bytes(resp: Response<HttpBody>, inactivity: Duration) -> Result<Bytes, NetError> {
@@ -439,5 +456,37 @@ impl RawNet for RawHttp {
             .raw_body(url.clone(), None, headers.clone(), fresh_session, observer)
             .await?;
         Ok(self.wrap_resumable(first, url, headers, observer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use bytes::Bytes;
+    use futures::stream;
+    use http::Response;
+    use kithara_platform::time::Duration;
+    use kithara_test_utils::kithara;
+
+    use super::error_body;
+    use crate::HttpBody;
+
+    #[kithara::test(tokio)]
+    async fn status_diagnostics_stop_before_the_next_body_poll() {
+        let mut chunks = [
+            Bytes::from_static(b"\xc3"),
+            Bytes::from_static(b"\xa9"),
+            Bytes::from(vec![b'x'; 64 * 1024]),
+        ]
+        .into_iter();
+        let body: HttpBody = Box::pin(stream::poll_fn(move |_| {
+            let chunk = chunks.next().expect("read past diagnostic sample");
+            Poll::Ready(Some(Ok(chunk)))
+        }));
+        let text = error_body(Response::new(body), Duration::from_secs(1)).await;
+        assert!(text.starts_with(&format!("é{}", "x".repeat(199))));
+        assert!(text.contains("sample only"));
+        assert!(text.len() < 300);
     }
 }

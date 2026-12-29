@@ -61,7 +61,8 @@ impl HttpTransport for Chunks {
 }
 
 struct StreamTransport {
-    bytes: Bytes,
+    chunks: Vec<Bytes>,
+    declared: Option<u64>,
     calls: Arc<AtomicUsize>,
 }
 
@@ -70,11 +71,12 @@ struct StreamTransport {
 impl HttpTransport for StreamTransport {
     async fn open(&self, _: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let bytes = self.bytes.clone();
-        let chunks = (0..bytes.len())
-            .step_by(257)
-            .map(move |start| Ok(bytes.slice(start..bytes.len().min(start + 257))));
-        Ok(Response::new(Box::pin(stream::iter(chunks))))
+        let body: HttpBody = Box::pin(stream::iter(self.chunks.clone().into_iter().map(Ok)));
+        let mut response = Response::builder();
+        if let Some(length) = self.declared {
+            response = response.header("content-length", length);
+        }
+        Ok(response.body(body).expect("fixture response"))
     }
 }
 
@@ -214,7 +216,13 @@ async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
     corrupt_vec[512] ^= 1;
     let corrupt = Bytes::from(corrupt_vec);
     let url = Url::parse("https://fixture.invalid/invalid.tar").expect("fixture URL");
-    for body in [oversized, corrupt] {
+    let declared = Some(pin.byte_length);
+    for (chunks, length) in [
+        (vec![oversized.clone()], None),
+        (vec![oversized], declared),
+        (vec![bytes, Bytes::from_static(&[1; 512])], declared),
+        (vec![corrupt], None),
+    ] {
         let region = pools();
         let store = AssetStore::builder(region.clone())
             .backend(StorageBackend::Memory)
@@ -231,7 +239,8 @@ async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
             .expect("pack key");
         let calls = Arc::new(AtomicUsize::new(0));
         let transport = StreamTransport {
-            bytes: body,
+            chunks,
+            declared: length,
             calls: calls.clone(),
         };
         let options = NetOptions::builder()
@@ -242,7 +251,19 @@ async fn rejects_oversized_and_corrupt_streamed_packs_without_publishing() {
         let result = loader
             .remote(&downloader, url.clone(), None, pin, limits, cancel_token())
             .await;
-        assert!(result.is_err());
+        if length.is_some() {
+            assert!(matches!(
+                result,
+                Err(LoadError::Transfer(ref error))
+                    if matches!(
+                        error.as_ref(),
+                        LoadError::Network(NetError::TooLarge { bytes, limit })
+                            if *bytes == pin.byte_length + 512 && *limit == pin.byte_length
+                    )
+            ));
+        } else {
+            assert!(result.is_err());
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(store.final_len(&key), None);
     }
