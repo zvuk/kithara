@@ -68,7 +68,7 @@ pub(super) fn capacity_frames(max_rate: NonZeroU32) -> Result<NonZeroUsize, Chor
     ((f64::from(BaseDelay::MAX) + f64::from(Depth::MAX)) * f64::from(max_rate.get()))
         .ceil()
         .to_usize()
-        .and_then(|frames| frames.checked_add(2))
+        .and_then(|frames| frames.checked_add(consts::CHORUS_TAP_MARGIN))
         .and_then(NonZeroUsize::new)
         .ok_or(ChorusError::Geometry(max_rate))
 }
@@ -182,12 +182,12 @@ fn read_voice_pair(
     Ok(())
 }
 
-fn stereo_turn_offset(stereo_phase: StereoPhase) -> f64 {
+pub(super) fn stereo_turn_offset(stereo_phase: StereoPhase) -> f64 {
     let turns = f64::from(stereo_phase);
     if turns == 1.0 { 0.0 } else { turns }
 }
 
-fn fill_channel_delays(
+pub(super) fn fill_channel_delays(
     phases: &[f64],
     offset: f64,
     (base_frames, depth_frames): (f64, f64),
@@ -211,7 +211,7 @@ fn fill_channel_delays(
 }
 
 pub(super) fn apply_tail_bound(
-    line: &mut DelayLine,
+    line: &mut impl super::effect::History,
     bound: u64,
     tail_age: &mut u64,
     was_exhausted: bool,
@@ -225,7 +225,7 @@ pub(super) fn apply_tail_bound(
 }
 
 pub(super) fn record_tail(
-    line: &mut DelayLine,
+    line: &mut impl super::effect::History,
     last: Option<usize>,
     count: usize,
     (bound, tail_age): (u64, &mut u64),

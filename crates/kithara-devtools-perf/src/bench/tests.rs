@@ -54,44 +54,56 @@ fn main() {
     }
     let list = args.iter().any(|arg| arg == "--list");
     let test = args.iter().any(|arg| arg == "--test");
-    if matches!(filter.as_str(), "paired" | "head-only") && (list || test) {
-        let invoked = env::args_os().next().unwrap();
-        assert_eq!(
-            fs::canonicalize(&invoked).unwrap(),
-            fs::canonicalize(env::current_exe().unwrap()).unwrap()
-        );
-        let mode = if test { "--test" } else { "--list" };
-        let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
-        writeln!(events, "{mode}:{filter}:{}", invoked.to_str().unwrap()).unwrap();
-        let mut selected: Vec<_> = ids.lines()
-            .filter(|id| filter != "paired" || !id.starts_with("forms/"))
-            .collect();
-        if test && selected.contains(&"group/reverse") {
-            selected.reverse();
-        }
-        for id in selected {
-            match mode {
-                "--list" => println!("{id}: benchmark"),
-                "--test" => {
-                    println!("Testing {id}");
-                    match id {
-                        "group/exit" => std::process::exit(2),
-                        "group/no-success" => return,
-                        "group/duplicate" => println!("Success\nTesting {id}"),
-                        "group/artifact" => {
-                            let home = env::var("CRITERION_HOME").unwrap();
-                            fs::write(std::path::Path::new(&home).join("sample.json"), "{}").unwrap();
-                        }
-                        _ => {}
-                    }
-                    println!("Success");
-                }
-                _ => unreachable!(),
+    let preflight_filter = if filter == "paired" {
+        Some((true, None))
+    } else if filter == "head-only" {
+        Some((false, None))
+    } else if let Some(case_id) = filter.strip_prefix("paired/") {
+        Some((true, Some(case_id)))
+    } else if let Some(case_id) = filter.strip_prefix("head-only/") {
+        Some((false, Some(case_id)))
+    } else {
+        None
+    };
+    if let Some((paired, case_id)) = preflight_filter {
+        if list || test {
+            let invoked = env::args_os().next().unwrap();
+            assert_eq!(
+                fs::canonicalize(&invoked).unwrap(),
+                fs::canonicalize(env::current_exe().unwrap()).unwrap()
+            );
+            let mode = if test { "--test" } else { "--list" };
+            let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
+            writeln!(events, "{mode}:{filter}:{}", invoked.to_str().unwrap()).unwrap();
+            let mut selected: Vec<_> = ids.lines()
+                .filter(|id| !paired || !id.starts_with("forms/"))
+                .filter(|id| case_id.is_none_or(|wanted| *id == wanted || id.starts_with("forms/")))
+                .collect();
+            if test && selected.contains(&"group/reverse") {
+                selected.reverse();
             }
+            for id in selected {
+                match mode {
+                    "--list" => println!("{id}: benchmark"),
+                    "--test" => {
+                        println!("Testing {id}");
+                        match id {
+                            "group/exit" => std::process::exit(2),
+                            "group/no-success" => return,
+                            "group/duplicate" => println!("Success\nTesting {id}"),
+                            "group/artifact" => {
+                                let home = env::var("CRITERION_HOME").unwrap();
+                                fs::write(std::path::Path::new(&home).join("sample.json"), "{}").unwrap();
+                            }
+                            _ => {}
+                        }
+                        println!("Success");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            return;
         }
-        return;
-    }
-    if matches!(filter.as_str(), "paired" | "head-only") {
         let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
         writeln!(events, "timing").unwrap();
         std::process::exit(4);
@@ -813,6 +825,16 @@ fn case(id: &str) -> Value {
 }
 
 fn preflight_request(ctx: &Ctx, base: &str, id: &str) -> (Request, Value) {
+    preflight_request_with_filters(ctx, base, id, "paired", "head-only")
+}
+
+fn preflight_request_with_filters(
+    ctx: &Ctx,
+    base: &str,
+    id: &str,
+    paired_filter: &str,
+    head_only_filter: &str,
+) -> (Request, Value) {
     let mut request = request(base);
     request.head = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
     let declaration = json!({
@@ -820,14 +842,14 @@ fn preflight_request(ctx: &Ctx, base: &str, id: &str) -> (Request, Value) {
         "baseline": "irrelevant-to-controller",
         "collections": {
             "z-paired": {
-                "filter": "paired",
+                "filter": paired_filter,
                 "expected_base_ids": [id],
                 "expected_head_ids": [id],
                 "base_cases": [case(id)],
                 "cases": [case(id)],
             },
             "a-forms": {
-                "filter": "head-only",
+                "filter": head_only_filter,
                 "expected_head_ids": [id, "forms/b"],
                 "cases": [case(id), case("forms/b")],
             },
@@ -1122,35 +1144,103 @@ fn bench_preflight_rejects_bad_inventory_before_callbacks() {
     }
 }
 
+fn event_executable(line: &str) -> &str {
+    line.splitn(3, ':').nth(2).unwrap()
+}
+
 #[test]
 fn bench_preflight_requires_successful_callbacks_without_criterion_files() {
-    for (id, error) in [
+    let cases = [
         ("group/exit", "benchmark command"),
         ("group/no-success", "did not report Success"),
         ("group/duplicate", "duplicate Criterion callback"),
         ("group/artifact", "unexpected Criterion output"),
-    ] {
-        let (temp, ctx, base) = fixture(id, &format!("{id}\nforms/b"));
-        let (request, declaration) = preflight_request(&ctx, &base, id);
-        let actual = execute(&ctx, &request, false, Some(&declaration.to_string())).unwrap_err();
+    ];
+    let base_ids = cases
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let head_ids = format!("{base_ids}\nforms/b");
+    let (temp, ctx, base) = fixture(&base_ids, &head_ids);
+    let mut build_request = request(&base);
+    build_request.head = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
+    let build_log_path = ctx.root.join("bench-results.txt");
+    let mut build_log = Log::create(&build_log_path).unwrap();
+    let sources = Sources::prepare(&ctx, &build_request, true, &mut build_log).unwrap();
+    let targets = select_targets(&ctx, &sources, &build_request.target).unwrap();
+    let shared_binary_dir = temp.path().join("shared-preflight-binaries");
+    fs::create_dir(&shared_binary_dir).unwrap();
+    let binaries = build_targets(
+        &ctx,
+        &sources,
+        &targets,
+        Some(&shared_binary_dir),
+        &mut build_log,
+    )
+    .unwrap();
+    let [(Some(base_binary), head_binary)] = binaries.as_slice() else {
+        panic!("expected one paired preflight target");
+    };
+    let build_output = fs::read_to_string(&build_log_path).unwrap();
+    let builds: Vec<_> = build_output
+        .lines()
+        .filter(|line| line.contains("\"--no-run\""))
+        .collect();
+    assert_eq!(builds.len(), 2);
+    assert_ne!(builds[0], builds[1]);
+    for build_line in builds {
+        assert!(build_line.contains("CARGO_PROFILE_BENCH_STRIP=\"none\""));
+        assert!(build_line.contains("\"-v\""));
+    }
+
+    let events_path = temp.path().join("events");
+    for (index, &(id, error)) in cases.iter().enumerate() {
+        if events_path.exists() {
+            fs::remove_file(&events_path).unwrap();
+        }
+        let paired_filter = format!("paired/{id}");
+        let head_only_filter = format!("head-only/{id}");
+        let (case_request, declaration) =
+            preflight_request_with_filters(&ctx, &base, id, &paired_filter, &head_only_filter);
+        let raw = declaration.to_string();
+        let digest = sha256(raw.as_bytes());
+        let preflight = Preflight::parse(&case_request, &raw, false).unwrap();
+        let results = preflight.prepare_results(&ctx).unwrap();
+        let case_log_path = temp.path().join(format!("bench-results-{index}.txt"));
+        let mut case_log = Log::create(&case_log_path).unwrap();
+        let actual = preflight
+            .collect(
+                &ctx,
+                &sources,
+                [base_binary, head_binary],
+                &digest,
+                &results,
+                &mut case_log,
+            )
+            .unwrap_err();
         assert!(format!("{actual:#}").contains(error), "{actual:#}");
-        let events = fs::read_to_string(temp.path().join("events")).unwrap();
-        assert_eq!(
-            events
-                .lines()
-                .filter(|line| line.starts_with("--list:"))
-                .count(),
-            3
-        );
-        assert_eq!(
-            events
-                .lines()
-                .filter(|line| line.starts_with("--test:"))
-                .count(),
-            1
-        );
-        let log = fs::read_to_string(ctx.root.join("bench-results.txt")).unwrap();
+        let events = fs::read_to_string(&events_path).unwrap();
+        let lists: Vec<_> = events
+            .lines()
+            .filter(|line| line.starts_with("--list:"))
+            .collect();
+        let tests: Vec<_> = events
+            .lines()
+            .filter(|line| line.starts_with("--test:"))
+            .collect();
+        assert_eq!(lists.len(), 3, "{events}");
+        assert_eq!(tests.len(), 1, "{events}");
+        assert!(lists[0].starts_with(&format!("--list:{paired_filter}:")));
+        assert!(lists[1].starts_with(&format!("--list:{paired_filter}:")));
+        assert!(lists[2].starts_with(&format!("--list:{head_only_filter}:")));
+        assert!(tests[0].starts_with(&format!("--test:{paired_filter}:")));
+        assert_ne!(event_executable(lists[0]), event_executable(lists[1]));
+        assert_eq!(event_executable(lists[0]), event_executable(tests[0]));
+        assert_eq!(event_executable(lists[1]), event_executable(lists[2]));
+        let log = fs::read_to_string(&case_log_path).unwrap();
         assert!(!log.contains("Untimed benchmark preflight evidence:"));
+        assert!(!results.join("provenance.txt").exists());
     }
 }
 

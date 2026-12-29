@@ -92,7 +92,7 @@ fn amplify(preamp: &mut Glide, [left, right]: [&mut [f32]; 2]) {
     }
 }
 
-fn bands() -> [EqBandConfig; consts::GRAPHIC_EQ_BANDS] {
+pub(super) fn bands() -> [EqBandConfig; consts::GRAPHIC_EQ_BANDS] {
     let peak = |frequency| {
         let band = EqBandConfig::builder().frequency(frequency);
         band.q_factor(consts::GRAPHIC_EQ_PEAK_Q).build()
