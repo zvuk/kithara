@@ -499,58 +499,35 @@ impl Ledger {
     pub(super) fn record_cancellation(
         &self,
         reference: &str,
-        report: &StopReport,
+        report: Option<&StopReport>,
         github: Option<Cancellation>,
     ) -> Result<bool> {
         self.with_locked_data(|data| {
             let entry = data.placement_for_ref(reference)?;
             let run = entry.execution.as_mut().context("missing placement")?;
-            let state = match report {
-                StopReport::Requested => Cancellation::Requested,
-                StopReport::Terminal(ids) => {
+            let prior = (run.cancellation, run.github_cancellation);
+            match report {
+                Some(StopReport::Terminal(ids)) => {
                     ensure!(
                         !run.gitlab_requested
                             || entry.pipeline_id.is_some_and(|id| ids.contains(&id)),
                         "missing parent termination evidence"
                     );
-                    Cancellation::Observed
+                    run.cancellation = Some(Cancellation::Observed);
                 }
-            };
-            let stopped = state == Cancellation::Observed
-                && (!run.github_requested || github == Some(Cancellation::Observed));
-            let changed =
-                run.cancellation != Some(state) && run.cancellation != Some(Cancellation::Observed);
-            if changed {
-                run.cancellation = Some(state);
+                Some(StopReport::Requested) => run.cancellation = Some(Cancellation::Requested),
+                None => {}
             }
+            run.github_cancellation = github.or(run.github_cancellation);
+            let stopped = run.stopped();
             let settle = stopped && entry.state == VerificationState::Testing;
             if settle {
                 entry.state = VerificationState::Cancelled;
             }
-            if changed || settle || run.github_cancellation != github {
-                run.github_cancellation = github;
+            if settle || prior != (run.cancellation, run.github_cancellation) {
                 self.write(data)?;
             }
             Ok(stopped)
-        })
-    }
-
-    pub(super) fn record_hosted_stop(
-        &self,
-        reference: &str,
-        state: Option<Cancellation>,
-    ) -> Result<()> {
-        self.with_locked_data(|data| {
-            let run = data
-                .placement_for_ref(reference)?
-                .execution
-                .as_mut()
-                .context("missing execution")?;
-            if run.github_cancellation != state {
-                run.github_cancellation = state;
-                self.write(data)?;
-            }
-            Ok(())
         })
     }
 

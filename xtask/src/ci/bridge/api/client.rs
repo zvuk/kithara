@@ -436,6 +436,27 @@ impl Gitlab {
         Ok(())
     }
 
+    pub(in crate::ci::bridge) fn recover_placement(
+        &self,
+        placement: &Placement,
+        attempt: u64,
+        recorded: Option<u64>,
+    ) -> Result<u64> {
+        let reference = placement.reference(attempt);
+        let identity = &placement.plan.request.identity;
+        let candidates = if recorded.is_none() {
+            self.verification_pipelines(&reference, &identity.head, &identity.base)?
+        } else {
+            Vec::new()
+        };
+        let parent = placement_parent(recorded, &candidates)?;
+        ensure!(
+            self.check_placement(placement, attempt, parent)?,
+            "unowned placement parent"
+        );
+        Ok(parent)
+    }
+
     pub(in crate::ci::bridge) fn cancel_placement<F>(
         &self,
         entry: &LedgerEntry,
@@ -450,17 +471,7 @@ impl Gitlab {
         }
         let placement = &run.placement;
         let reference = placement.reference(entry.attempt);
-        let identity = &placement.plan.request.identity;
-        let candidates = if entry.pipeline_id.is_none() {
-            self.verification_pipelines(&reference, &identity.head, &identity.base)?
-        } else {
-            Vec::new()
-        };
-        let parent = placement_parent(entry.pipeline_id, &candidates)?;
-        ensure!(
-            self.check_placement(placement, entry.attempt, parent)?,
-            "unowned placement parent"
-        );
+        let parent = self.recover_placement(placement, entry.attempt, entry.pipeline_id)?;
         let bridges = self.pipeline_bridges(parent)?;
         ensure!(bridges.len() <= 1, "ambiguous placement downstream");
         let parent_receipt = self.pipeline(parent)?;

@@ -618,13 +618,13 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
     let reference = placement.reference(3);
     assert!(
         !ledger
-            .record_cancellation(&reference, &StopReport::Requested, None)
+            .record_cancellation(&reference, Some(&StopReport::Requested), None)
             .unwrap()
     );
     for ids in [vec![], vec![11]] {
         assert!(
             ledger
-                .record_cancellation(&reference, &StopReport::Terminal(ids), None)
+                .record_cancellation(&reference, Some(&StopReport::Terminal(ids)), None)
                 .is_err()
         );
     }
@@ -646,13 +646,17 @@ fn atomic_placement_and_rollback_preserve_attempts_and_fence_late_writes() {
         "requested"
     );
     let stopped = StopReport::Terminal(vec![12]);
-    let hosted = |state| {
-        ledger
-            .record_cancellation(&reference, &stopped, Some(state))
+    let requested = Some(Cancellation::Requested);
+    assert!(
+        !ledger
+            .record_cancellation(&reference, Some(&stopped), requested)
             .unwrap()
-    };
-    assert!(!hosted(Cancellation::Requested));
-    assert!(hosted(Cancellation::Observed));
+    );
+    assert!(
+        reopened
+            .record_cancellation(&reference, None, Some(Cancellation::Observed))
+            .unwrap()
+    );
     let data = snapshot();
     assert_eq!(
         data["retired"][format!("{head}:{base}:3")]["state"],

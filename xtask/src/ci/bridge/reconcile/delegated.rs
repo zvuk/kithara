@@ -6,7 +6,7 @@ use tracing::{info, warn};
 
 use super::{
     Bridge, JudgeInput, Ledger, LedgerEntry, PullBridge, ReconcileLock, VerificationState, checks,
-    is_trusted_pull, require_sha, resolve_pipeline,
+    is_trusted_pull, require_sha,
 };
 use crate::ci::{
     bridge::{api::dispatch_rejection, placement::Execution},
@@ -227,25 +227,15 @@ impl Bridge {
         let attempt = entry.attempt;
         let reference = placement.reference(attempt);
         if entry.pipeline_id.is_none() {
-            self.repo.check_objects(placement)?;
-            ensure!(
-                run.gitlab_requested || unix_time_secs()? < run.deadline,
-                "admission expired"
-            );
-            if !run.gitlab_requested {
-                self.push_gitlab(&placement.merge_commit, &reference)?;
-            }
-            self.gitlab
-                .check_review_ref(&reference, &placement.merge_commit)?;
-            let previous = self.verification_pipelines(&reference, head, base)?;
             let id = if run.gitlab_requested {
-                let id = resolve_pipeline(&previous)?.context("waiting for GitLab receipt")?;
-                ensure!(
-                    self.gitlab.check_placement(placement, attempt, id)?,
-                    "wrong receipt"
-                );
-                id
+                self.gitlab.recover_placement(placement, attempt, None)?
             } else {
+                self.repo.check_objects(placement)?;
+                ensure!(unix_time_secs()? < run.deadline, "admission expired");
+                self.push_gitlab(&placement.merge_commit, &reference)?;
+                self.gitlab
+                    .check_review_ref(&reference, &placement.merge_commit)?;
+                let previous = self.verification_pipelines(&reference, head, base)?;
                 ensure!(previous.is_empty(), "unexpected pipeline before dispatch");
                 ensure!(unix_time_secs()? < run.deadline, "admission expired");
                 ledger.update_execution(head, base, attempt, |run| run.gitlab_requested = true)?;

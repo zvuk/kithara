@@ -249,7 +249,7 @@ impl PullBridge for Bridge {
                 ledger.record_pipeline(reference, id, child, true)
             });
             let hosted = self.github.stop_placement(run);
-            record_provider_stops(&ledger, reference, report, hosted, run.github_cancellation)?;
+            record_provider_stops(&ledger, reference, report, hosted)?;
         } else {
             self.gitlab.cancel_pipelines(reference)?;
         }
@@ -328,11 +328,10 @@ fn record_provider_stops(
     reference: &str,
     report: Result<StopReport>,
     hosted: Result<Option<Cancellation>>,
-    prior: Option<Cancellation>,
 ) -> Result<()> {
-    let observed = hosted.as_ref().copied().unwrap_or(prior);
-    ledger.record_hosted_stop(reference, observed)?;
-    let stopped = ledger.record_cancellation(reference, &report?, observed)?;
+    let observed = hosted.as_ref().copied().unwrap_or_default();
+    let stopped = ledger.record_cancellation(reference, report.as_ref().ok(), observed)?;
+    report?;
     hosted?;
     if !stopped {
         bail!("waiting for termination of {reference}");
@@ -2249,14 +2248,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn cancellation_intent_and_provider_progress_survive_lost_responses() {
-        let directory = tempfile::tempdir().unwrap();
-        let ledger = Ledger::new(directory.path()).unwrap();
-        let placement = placement_for(&ready_pull());
+    fn active_placement(ledger: &Ledger, placement: &Placement) -> u64 {
         let id = &placement.plan.request.identity;
         let entry = ledger.place(placement.clone()).unwrap();
-        let reference = placement.reference(entry.attempt);
         ledger
             .update_execution(&id.head, &id.base, entry.attempt, |run| {
                 run.gitlab_requested = true;
@@ -2264,6 +2258,17 @@ mod tests {
                 run.github_run = Some(5);
             })
             .unwrap();
+        entry.attempt
+    }
+
+    #[test]
+    fn cancellation_intent_and_provider_progress_survive_lost_responses() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = placement_for(&ready_pull());
+        let id = &placement.plan.request.identity;
+        let attempt = active_placement(&ledger, &placement);
+        let reference = placement.reference(attempt);
         assert!(
             ledger
                 .request_cancellation("quarantine/gh/plan-unknown")
@@ -2271,22 +2276,18 @@ mod tests {
         );
         assert!(
             ledger
-                .record_cancellation(&reference, &StopReport::Terminal(vec![99]), None)
+                .record_cancellation(&reference, Some(&StopReport::Terminal(vec![99])), None)
                 .is_err()
         );
         assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
-        ledger
-            .attach(&id.head, &id.base, entry.attempt, 99)
-            .unwrap();
+        ledger.attach(&id.head, &id.base, attempt, 99).unwrap();
         ledger
             .record_pipeline(&reference, 99, Some(12), false)
             .unwrap();
         let seen = ledger.entry_for_ref(&reference).unwrap().execution.unwrap();
         assert_eq!(seen.gitlab_child, Some(12));
         assert!(seen.cancellation.is_none());
-        ledger
-            .restore_native(&id.head, &id.base, entry.attempt)
-            .unwrap();
+        ledger.restore_native(&id.head, &id.base, attempt).unwrap();
         let bridge = FakeBridge::new(Vec::new());
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         assert_eq!(*bridge.cancelled_refs.borrow(), [reference.as_str()]);
@@ -2309,19 +2310,38 @@ mod tests {
         }
         let observed = Some(Cancellation::Observed);
         let failure = Err(anyhow::anyhow!("GitLab response lost"));
-        assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed), None).is_err());
+        assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed)).is_err());
         let receipt = || reopened.entry_for_ref(&reference).unwrap();
         let progress = receipt().execution.unwrap();
         assert_eq!(progress.cancellation, Some(Cancellation::Requested));
         assert_eq!(progress.github_cancellation, observed);
         assert_eq!(progress.gitlab_child, Some(12));
         let stopped = Ok(StopReport::Terminal(vec![99]));
-        record_provider_stops(&reopened, &reference, stopped, Ok(observed), observed).unwrap();
+        record_provider_stops(&reopened, &reference, stopped, Ok(observed)).unwrap();
         let terminal = receipt();
         assert_eq!(terminal.state, VerificationState::Cancelled);
         assert_eq!(terminal.pipeline_id, Some(99));
         assert!(LiveRef::placement(terminal).is_none());
         assert!(reopened.pending_refs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hosted_confirmation_permits_retry_when_gitlab_becomes_unreadable() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = fixture();
+        let id = &placement.plan.request.identity;
+        let attempt = active_placement(&ledger, &placement);
+        let reference = placement.reference(attempt);
+        ledger.record_pipeline(&reference, 99, None, true).unwrap();
+        let terminal = Ok(StopReport::Terminal(vec![99]));
+        let waiting = Ok(Some(Cancellation::Requested));
+        assert!(record_provider_stops(&ledger, &reference, terminal, waiting).is_err());
+        assert!(ledger.retry(&id.head, &id.base).is_err());
+        let lost = Err(anyhow::anyhow!("GitLab unavailable"));
+        let hosted = Ok(Some(Cancellation::Observed));
+        assert!(record_provider_stops(&ledger, &reference, lost, hosted).is_err());
+        assert_eq!(ledger.retry(&id.head, &id.base).unwrap().attempt, 2);
     }
 
     #[test]
