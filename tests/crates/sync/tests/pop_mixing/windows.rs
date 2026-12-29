@@ -1,164 +1,232 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const BEATS_PER_WINDOW: usize = 16;
+const BEATS_PER_WINDOW: u64 = 16;
+const MIN_COMMON_ATTACKS: usize = 4;
 const SIDE_LIMIT_MS: f64 = 7.5;
 const MUTUAL_LIMIT_MS: f64 = 15.0;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Window {
     pub(super) start_bar: u32,
-    pub(super) left_ms: Vec<f64>,
-    pub(super) right_ms: Vec<f64>,
+    pub(super) sample_rate: u32,
+    pub(super) oracle: Value,
 }
 
-#[derive(Clone, Copy)]
-struct Scores {
-    left: f64,
-    right: f64,
-    mutual: f64,
+struct Measurements {
+    left: Vec<f64>,
+    right: Vec<f64>,
+    mutual: Vec<f64>,
 }
 
-impl Scores {
-    fn failed(self) -> bool {
-        self.left > SIDE_LIMIT_MS || self.right > SIDE_LIMIT_MS || self.mutual > MUTUAL_LIMIT_MS
-    }
-}
-
-fn p95<I: Iterator<Item = f64>>(errors: I) -> f64 {
-    let mut errors: Vec<f64> = errors.map(f64::abs).collect();
+fn p95(errors: &[f64]) -> f64 {
+    let mut errors: Vec<f64> = errors.iter().copied().map(f64::abs).collect();
     errors.sort_by(f64::total_cmp);
     let rank = (errors.len() * 95).div_ceil(100);
     errors[rank - 1]
 }
 
-fn measure(left: &[f64], right: &[f64]) -> Scores {
-    Scores {
-        left: p95(left.iter().copied()),
-        right: p95(right.iter().copied()),
-        mutual: p95(left.iter().zip(right).map(|(left, right)| left - right)),
+impl Measurements {
+    fn report(&self) -> Value {
+        let left = p95(&self.left);
+        let right = p95(&self.right);
+        let mutual = p95(&self.mutual);
+        let failed = left > SIDE_LIMIT_MS || right > SIDE_LIMIT_MS || mutual > MUTUAL_LIMIT_MS;
+        json!({
+            "status": if failed { "failed" } else { "passed" },
+            "reason": if failed { Some("above_limit") } else { None },
+            "left_abs_p95_ms": left, "right_abs_p95_ms":right, "mutual_abs_p95_ms":mutual,
+            "left_attack_count":self.left.len(), "right_attack_count":self.right.len(),
+            "common_beat_count":self.mutual.len(),
+        })
     }
 }
 
-fn measure_window(window: &Window) -> Result<Scores, &'static str> {
-    if window.left_ms.is_empty() || window.right_ms.is_empty() {
-        return Err("empty");
+fn indeterminate(reason: &str) -> Value {
+    json!({
+        "status":"indeterminate", "reason":reason,
+        "left_abs_p95_ms":null, "right_abs_p95_ms":null, "mutual_abs_p95_ms":null,
+    })
+}
+
+fn side_offsets(side: &Value, window: &Window) -> Result<Vec<(i64, f64)>, &'static str> {
+    let notes = side["annotations"].as_array().ok_or("annotations")?;
+    let offsets = side["offsets"].as_array().ok_or("offsets")?;
+    if notes.len() != offsets.len() {
+        return Err("unmatched_offsets");
     }
-    if window.left_ms.len() < BEATS_PER_WINDOW || window.right_ms.len() < BEATS_PER_WINDOW {
+    if notes.len() < MIN_COMMON_ATTACKS {
         return Err("sparse");
     }
-    if window.left_ms.len() != BEATS_PER_WINDOW || window.right_ms.len() != BEATS_PER_WINDOW {
-        return Err("not_four_bars");
+    let start = window.oracle["frames"]["start"].as_i64().ok_or("frames")?;
+    let end = window.oracle["frames"]["end"].as_i64().ok_or("frames")?;
+    let period = i64::from(window.sample_rate) / 2;
+    let mut measured = Vec::with_capacity(notes.len());
+    for (note, offset) in notes.iter().zip(offsets) {
+        let beat = note["host"].as_i64().ok_or("host_beat")?;
+        if !(start..end).contains(&beat)
+            || beat % period != 0
+            || measured
+                .last()
+                .is_some_and(|&(previous, _)| previous >= beat)
+        {
+            return Err("host_beat");
+        }
+        offset.as_i64().ok_or("offset")?;
+        let ms = offset.as_f64().ok_or("offset")? * 1000.0 / f64::from(window.sample_rate);
+        measured.push((beat, ms));
     }
-    if window
-        .left_ms
-        .iter()
-        .chain(&window.right_ms)
-        .any(|v| !v.is_finite())
-    {
-        return Err("nonfinite");
-    }
-    Ok(measure(&window.left_ms, &window.right_ms))
+    Ok(measured)
 }
 
-fn report(result: Result<Scores, &'static str>) -> Value {
-    let (scores, status, reason) = match result {
-        Ok(scores) if scores.failed() => (Some(scores), "failed", Some("above_limit")),
-        Ok(scores) => (Some(scores), "passed", None),
-        Err(reason) => (None, "indeterminate", Some(reason)),
-    };
-    json!({
-        "status": status,
-        "reason": reason,
-        "left_abs_p95_ms": scores.map(|s| s.left),
-        "right_abs_p95_ms": scores.map(|s| s.right),
-        "mutual_abs_p95_ms": scores.map(|s| s.mutual),
+fn measure_window(window: &Window) -> Result<Measurements, &'static str> {
+    if !matches!(window.sample_rate, 44_100 | 48_000) {
+        return Err("sample_rate");
+    }
+    let start = u64::from(window.start_bar) * 2 * u64::from(window.sample_rate);
+    let end = start + BEATS_PER_WINDOW * u64::from(window.sample_rate) / 2;
+    if window.oracle["frames"]["start"].as_u64() != Some(start)
+        || window.oracle["frames"]["end"].as_u64() != Some(end)
+    {
+        return Err("not_four_bars");
+    }
+    match &window.oracle["verdict"] {
+        Value::String(verdict) if matches!(verdict.as_str(), "Passed" | "Failed") => {}
+        Value::Object(verdict)
+            if verdict.len() == 1
+                && verdict
+                    .get("Indeterminate")
+                    .and_then(Value::as_str)
+                    .is_some_and(|reason| !reason.is_empty()) =>
+        {
+            return Err("oracle_indeterminate");
+        }
+        _ => return Err("oracle_verdict"),
+    }
+    let sides = window.oracle["sides"].as_array().ok_or("sides")?;
+    if sides.len() != 2 {
+        return Err("sides");
+    }
+    let left = side_offsets(&sides[0], window)?;
+    let right = side_offsets(&sides[1], window)?;
+    let mutual: Vec<_> = left
+        .iter()
+        .filter_map(|(beat, offset)| {
+            right
+                .iter()
+                .find(|(other, _)| other == beat)
+                .map(|(_, other)| offset - other)
+        })
+        .collect();
+    if mutual.len() < MIN_COMMON_ATTACKS {
+        return Err("insufficient_common_beats");
+    }
+    Ok(Measurements {
+        left: left.into_iter().map(|(_, ms)| ms).collect(),
+        right: right.into_iter().map(|(_, ms)| ms).collect(),
+        mutual,
     })
 }
 
 pub(super) fn score(windows: &[Window]) -> Value {
     let mut receipts = Vec::with_capacity(windows.len());
-    let mut left = Vec::new();
-    let mut right = Vec::new();
+    let mut pooled = Measurements {
+        left: Vec::new(),
+        right: Vec::new(),
+        mutual: Vec::new(),
+    };
     let mut invalid = Vec::new();
     let mut failed = false;
+    let mut scored = 0;
     for window in windows {
-        let result = measure_window(window);
-        match result {
-            Ok(scores) => {
-                failed |= scores.failed();
-                left.extend_from_slice(&window.left_ms);
-                right.extend_from_slice(&window.right_ms);
+        let mut receipt = match measure_window(window) {
+            Ok(measured) => {
+                let mut receipt = measured.report();
+                if window.oracle["verdict"] == "Failed" {
+                    receipt["status"] = json!("failed");
+                    receipt["reason"] = json!("oracle_failed");
+                }
+                failed |= receipt["status"] == "failed";
+                scored += 1;
+                pooled.left.extend(measured.left);
+                pooled.right.extend(measured.right);
+                pooled.mutual.extend(measured.mutual);
+                receipt
             }
-            Err(reason) if !invalid.contains(&reason) => invalid.push(reason),
-            Err(_) => {}
-        }
-        let mut receipt = report(result);
+            Err(reason) => {
+                if !invalid.contains(&reason) {
+                    invalid.push(reason);
+                }
+                indeterminate(reason)
+            }
+        };
         receipt["start_bar"] = json!(window.start_bar);
-        receipt["left_beat_count"] = json!(window.left_ms.len());
-        receipt["right_beat_count"] = json!(window.right_ms.len());
+        receipt["sample_rate"] = json!(window.sample_rate);
+        receipt["oracle"] = window.oracle.clone();
         receipts.push(receipt);
     }
-    let pooled = if left.is_empty() {
-        Err(if windows.is_empty() {
+    let mut aggregate = if pooled.left.is_empty() {
+        indeterminate(if windows.is_empty() {
             "empty"
         } else {
             "invalid_windows"
         })
     } else {
-        Ok(measure(&left, &right))
+        pooled.report()
     };
-    let mut aggregate = report(pooled);
     if !invalid.is_empty() {
         aggregate["status"] = json!("indeterminate");
         aggregate["reason"] = json!(invalid.join(", "));
     } else if failed {
         aggregate["status"] = json!("failed");
-        aggregate["reason"] = json!("above_limit");
+        aggregate["reason"] = json!("failed_window");
     }
     aggregate["window_count"] = json!(windows.len());
-    aggregate["scored_window_count"] = json!(left.len() / BEATS_PER_WINDOW);
-    aggregate["beat_count"] = json!(left.len());
+    aggregate["scored_window_count"] = json!(scored);
     json!({
-        "status": aggregate["status"],
-        "criteria": {
-            "bars": 4,
-            "beats_per_bar": 4,
-            "beats_per_window": BEATS_PER_WINDOW,
-            "side_abs_p95_ms_max": SIDE_LIMIT_MS,
-            "mutual_abs_p95_ms_max": MUTUAL_LIMIT_MS,
-            "mutual_definition": "abs(left_ms - right_ms)",
-            "percentile": 95,
-            "p95_method": "nearest_rank",
-        },
-        "windows": receipts,
-        "aggregate": aggregate,
+        "status":aggregate["status"], "windows":receipts, "aggregate":aggregate,
+        "criteria":{
+            "bars":4, "beats_per_bar":4, "beats_per_window":BEATS_PER_WINDOW,
+            "minimum_common_attacks":MIN_COMMON_ATTACKS,
+            "side_abs_p95_ms_max":SIDE_LIMIT_MS, "mutual_abs_p95_ms_max":MUTUAL_LIMIT_MS,
+            "mutual_definition":"signed offsets at the same Host beat",
+            "percentile":95, "p95_method":"nearest_rank",
+        }
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, from_value};
+    use std::f32::consts::TAU;
+
+    use kithara_integration_tests::cochlea::phase::{
+        Attack, Deck, Percussion, Verdict, measure_with_twin,
+    };
+    use serde_json::{Value, from_value, json};
 
     use super::{Window, score};
 
-    fn window(start_bar: u32, left: f64, right: f64) -> Window {
+    fn window(start_bar: u32, left: i32, right: i32) -> Window {
+        let start = u64::from(start_bar) * 96_000;
+        let notes: Vec<_> = (0..16)
+            .map(|beat| json!({"host":start + beat * 24_000}))
+            .collect();
         Window {
             start_bar,
-            left_ms: vec![left; 16],
-            right_ms: vec![right; 16],
+            sample_rate: 48_000,
+            oracle: json!({"frames":{"start":start,"end":start+384000}, "verdict":"Passed",
+                "sides":[{"annotations":notes,"offsets":vec![left;16]},
+                    {"annotations":notes,"offsets":vec![right;16]}]}),
         }
     }
 
     #[kithara::test]
     fn signed_receipts_and_exact_limits_pass() {
-        let windows = [window(1, 7.5, -7.5), window(5, -2.0, 2.0)];
+        let windows = [window(1, 360, -360), window(5, -96, 96)];
         let receipt = score(&windows);
         assert_eq!(receipt["status"], "passed");
-        assert_eq!(receipt["windows"][0]["start_bar"], 1);
         assert_eq!(receipt["windows"][0]["left_abs_p95_ms"], 7.5);
         assert_eq!(receipt["windows"][0]["right_abs_p95_ms"], 7.5);
-        assert_eq!(receipt["windows"][0]["mutual_abs_p95_ms"], 15.0);
         assert_eq!(receipt["aggregate"]["mutual_abs_p95_ms"], 15.0);
         let serialized = serde_json::to_value(&windows[0]).expect("Window serializes");
         let decoded: Window = from_value(serialized.clone()).expect("Window deserializes");
@@ -169,65 +237,153 @@ mod tests {
     }
 
     #[kithara::test]
-    fn excess_is_failed_per_window_and_aggregate() {
-        let receipt = score(&[window(1, 0.0, 0.0), window(5, -7.6, 7.6)]);
-        assert_eq!(receipt["status"], "failed");
-        assert_eq!(receipt["windows"][0]["status"], "passed");
-        assert_eq!(receipt["windows"][1]["status"], "failed");
-        assert_eq!(receipt["windows"][1]["left_abs_p95_ms"], 7.6);
-        assert_eq!(receipt["windows"][1]["mutual_abs_p95_ms"], 15.2);
-        assert_eq!(receipt["aggregate"]["status"], "failed");
-        assert_eq!(receipt["aggregate"]["reason"], "above_limit");
+    fn common_host_beats_are_matched_by_identity() {
+        let mut input = window(0, 0, 0);
+        for (side, first) in [0, 4].into_iter().enumerate() {
+            input.oracle["sides"][side]["annotations"] = json!(
+                (first..first + 8)
+                    .map(|beat| json!({"host":beat*24000}))
+                    .collect::<Vec<_>>()
+            );
+            input.oracle["sides"][side]["offsets"] =
+                json!((first..first + 8).map(|beat| beat * 12).collect::<Vec<_>>());
+        }
+        let receipt = score(&[input]);
+        assert_eq!(receipt["status"], "passed");
+        assert_eq!(receipt["windows"][0]["common_beat_count"], 4);
+        assert_eq!(receipt["windows"][0]["mutual_abs_p95_ms"], 0.0);
     }
 
     #[kithara::test]
-    fn missing_sparse_or_nonfinite_evidence_is_indeterminate() {
-        let empty = score(&[]);
-        assert_eq!(empty["status"], "indeterminate");
-        assert_eq!(empty["aggregate"]["reason"], "empty");
-        let empty_window = Window {
-            start_bar: 1,
-            left_ms: vec![],
-            right_ms: vec![],
-        };
-        assert_eq!(score(&[empty_window])["windows"][0]["reason"], "empty");
-        let mut sparse = window(1, 0.0, 0.0);
-        sparse.left_ms.truncate(15);
-        let mut surplus = window(5, 0.0, 0.0);
-        surplus.right_ms.push(0.0);
-        let nonfinite = window(9, f64::NAN, f64::INFINITY);
-        let receipt = score(&[sparse, surplus, nonfinite]);
+    fn four_common_attacks_suffice_but_disjoint_annotations_do_not() {
+        let mut input = window(0, 0, 0);
+        for side in 0..2 {
+            input.oracle["sides"][side]["annotations"] = json!(
+                (0..4)
+                    .map(|beat| json!({"host":beat*96000}))
+                    .collect::<Vec<_>>()
+            );
+            input.oracle["sides"][side]["offsets"] = json!([0; 4]);
+        }
+        assert_eq!(
+            score(&[Window {
+                start_bar: input.start_bar,
+                sample_rate: input.sample_rate,
+                oracle: input.oracle.clone(),
+            }])["status"],
+            "passed"
+        );
+        input.oracle["sides"][1]["annotations"] = json!(
+            (0..4)
+                .map(|beat| json!({"host":beat*96000+24000}))
+                .collect::<Vec<_>>()
+        );
+        let receipt = score(&[input]);
+        assert_eq!(receipt["status"], "indeterminate");
+        assert_eq!(receipt["windows"][0]["reason"], "insufficient_common_beats");
+    }
+
+    #[kithara::test]
+    fn oracle_failure_and_indeterminate_verdicts_are_preserved() {
+        let mut failed = window(0, 0, 0);
+        failed.oracle["verdict"] = json!("Failed");
+        let receipt = score(&[failed]);
+        assert_eq!(receipt["status"], "failed");
+        assert_eq!(receipt["windows"][0]["oracle"]["verdict"], "Failed");
+        let mut unknown = window(0, 0, 0);
+        unknown.oracle["verdict"] =
+            json!({"Indeterminate":"kick cancellation on the Host timeline"});
+        let receipt = score(&[unknown]);
         assert_eq!(receipt["status"], "indeterminate");
         assert_eq!(
-            receipt["aggregate"]["reason"],
-            "sparse, not_four_bars, nonfinite"
+            receipt["windows"][0]["oracle"]["verdict"]["Indeterminate"],
+            "kick cancellation on the Host timeline"
         );
-        for (index, reason) in ["sparse", "not_four_bars", "nonfinite"].iter().enumerate() {
-            assert_eq!(receipt["windows"][index]["reason"], *reason);
-            assert_eq!(receipt["windows"][index]["left_abs_p95_ms"], Value::Null);
-        }
     }
 
     #[kithara::test]
     fn incomplete_evidence_cannot_be_diluted_by_valid_windows() {
-        let mut sparse = window(5, 0.0, 0.0);
-        sparse.left_ms.pop();
-        let receipt = score(&[window(1, 20.0, 0.0), sparse]);
+        let mut sparse = window(4, 0, 0);
+        sparse.oracle["sides"][0]["annotations"] = json!([]);
+        sparse.oracle["sides"][0]["offsets"] = json!([]);
+        let receipt = score(&[window(0, 960, 0), sparse]);
         assert_eq!(receipt["status"], "indeterminate");
         assert_eq!(receipt["windows"][0]["status"], "failed");
         assert_eq!(receipt["aggregate"]["scored_window_count"], 1);
-        assert_eq!(receipt["aggregate"]["beat_count"], 16);
+        assert_eq!(score(&[])["status"], "indeterminate");
     }
 
     #[kithara::test]
     fn a_failed_window_survives_a_passing_pooled_percentile() {
-        let mut windows = [window(0, 0.0, 0.0), window(4, 0.0, 0.0)];
-        windows[1].right_ms[15] = -16.0;
+        let mut windows = [window(0, 0, 0), window(4, 0, 0)];
+        windows[1].oracle["sides"][1]["offsets"][15] = json!(-768);
         let receipt = score(&windows);
         assert_eq!(receipt["windows"][0]["status"], "passed");
         assert_eq!(receipt["windows"][1]["mutual_abs_p95_ms"], 16.0);
         assert_eq!(receipt["aggregate"]["mutual_abs_p95_ms"], 0.0);
         assert_eq!(receipt["aggregate"]["scored_window_count"], 2);
         assert_eq!(receipt["status"], "failed");
+    }
+
+    #[kithara::test]
+    fn oracle_backbeat_twenty_ms_failure_has_eight_attacks() {
+        let rate = 48_000_u32;
+        let beats: Vec<_> = (0..=16).map(|beat| i64::from(beat) * 24_000).collect();
+        let attacks: Vec<_> = beats[1..16]
+            .iter()
+            .step_by(2)
+            .map(|&host| Attack {
+                source: u64::try_from(host).expect("nonnegative Host frame"),
+                consumed: Some(host),
+                host,
+            })
+            .collect();
+        let mut pcm = vec![[0.0_f32; 2]; 384000];
+        for attack in &attacks {
+            let start = usize::try_from(attack.host).expect("Host frame");
+            for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
+                let time = f32::from(u16::try_from(i).expect("short pulse")) / 48_000.0;
+                let sample = [780.0_f32, 1510.0, 2190.0, 3010.0]
+                    .into_iter()
+                    .map(|hz| (time * hz * TAU).cos() * (-90.0 * time).exp() * 0.12)
+                    .sum();
+                *frame = [sample; 2];
+            }
+        }
+        let deck = Deck {
+            profile: Percussion::Backbeat,
+            pcm: &pcm,
+            attacks: &attacks,
+        };
+        let [aligned, shifted] = measure_with_twin(rate, 0..384000, &beats, [deck; 2]);
+        assert!(aligned.complete, "{aligned:?}");
+        assert_eq!(shifted.windows[0].verdict, Verdict::Failed);
+        assert_eq!(shifted.windows[0].sides[1].offsets.len(), 8);
+        for (report, expected) in [(&aligned, "passed"), (&shifted, "failed")] {
+            let window = Window {
+                start_bar: 0,
+                sample_rate: rate,
+                oracle: serde_json::to_value(&report.windows[0]).expect("oracle window"),
+            };
+            let receipt = score(&[window]);
+            assert_eq!(receipt["status"], expected, "{receipt}");
+            assert_eq!(receipt["windows"][0]["common_beat_count"], 8);
+        }
+    }
+
+    #[kithara::test]
+    fn malformed_identity_or_window_geometry_cannot_pass() {
+        for (path, replacement) in [
+            ("/frames/end", json!(383999)),
+            ("/verdict", json!("unknown")),
+            ("/verdict", json!({"Unknown":"reason"})),
+            ("/sides/0/annotations/1/host", json!(0)),
+            ("/sides/1/annotations/1/host", json!(1)),
+            ("/sides/1/offsets/0", Value::Null),
+        ] {
+            let mut input = window(0, 0, 0);
+            *input.oracle.pointer_mut(path).expect("fixture field") = replacement;
+            assert_eq!(score(&[input])["status"], "indeterminate", "{path}");
+        }
     }
 }

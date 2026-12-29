@@ -80,6 +80,7 @@ pub(super) fn track(reference: &Reference, record: &Value) -> Value {
     });
     json!({
         "status": record["status"],
+        "exit": record["exit"],
         "tool_version": record["tool_version"],
         "decoder_backend": record["decoder_backend"],
         "fingerprint": record["fingerprint"],

@@ -147,15 +147,20 @@ fn analyze(path: &Path) -> Value {
         .arg(path)
         .output()
         .expect("launch analyzer");
-    if output.stdout.is_empty() && !output.status.success() {
-        return json!({"status":"process failure","exit":output.status.code()});
+    analysis_record(path, &output.stdout, output.status.code())
+}
+
+fn analysis_record(path: &Path, stdout: &[u8], exit: Option<i32>) -> Value {
+    if exit != Some(0) {
+        return json!({"status":"process failure","exit":exit});
     }
-    let mut record: Value = serde_json::from_slice(&output.stdout).expect("one analysis record");
+    let mut record: Value = serde_json::from_slice(stdout).expect("one analysis record");
     assert_eq!(record["src"], path.to_str().expect("UTF-8 path"));
     let fields = record.as_object_mut().expect("CLI record");
     fields.remove("waveform");
     fields.remove("src");
     fields.remove("error");
+    record["exit"] = json!(exit);
     record
 }
 
@@ -344,6 +349,30 @@ fn public_controls() {
         );
         eprintln!("{class} {row}");
     }
+}
+
+#[kithara::test(native)]
+fn nonzero_exit_discards_even_a_complete_record() {
+    let path = Path::new("control.wav");
+    let bytes = serde_json::to_vec(&json!({
+        "src":"control.wav", "status":"complete", "grid":control_grid(120)
+    }))
+    .expect("complete record");
+    let reference = control_track("1", "dance", "dev", 120.0).reference;
+    for exit in [Some(1), Some(2), None] {
+        let record = analysis_record(path, &bytes, exit);
+        assert_eq!(record["status"], "process failure");
+        assert_eq!(record["exit"], json!(exit));
+        assert!(record.get("grid").is_none());
+        let metrics = score::track(&reference, &record);
+        assert_eq!(metrics["exit"], json!(exit));
+        assert!(metrics["bpm"].is_null());
+        assert!(metrics["false_confirmation"].is_null());
+    }
+    let record = analysis_record(path, &bytes, Some(0));
+    assert_eq!(record["status"], "complete");
+    assert_eq!(record["exit"], 0);
+    assert!(record["grid"].is_object());
 }
 
 #[kithara::test(native, tokio)]
@@ -595,6 +624,7 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
             );
             for (window, bar) in receipt.windows.iter().zip((first_bar..last_bar).step_by(4)) {
                 assert_eq!(u64::from(window.start_bar), bar);
+                assert_eq!(u64::from(window.sample_rate), rate);
             }
         }
         pair["pcm"] = windows::score(&receipt.windows);
@@ -657,8 +687,16 @@ fn independent_evidence_binds_to_the_recorded_master() {
         capture_sha256: key.clone(),
         windows: vec![windows::Window {
             start_bar: 1,
-            left_ms: vec![8.0; 16],
-            right_ms: vec![8.0; 16],
+            sample_rate: 48_000,
+            oracle: json!({
+                "frames":{"start":96000, "end":480000}, "verdict":"Failed",
+                "sides":[
+                    {"annotations":(4..20).map(|beat| json!({"host":beat*24000})).collect::<Vec<_>>(),
+                        "offsets":vec![384;16]},
+                    {"annotations":(4..20).map(|beat| json!({"host":beat*24000})).collect::<Vec<_>>(),
+                        "offsets":vec![384;16]}
+                ]
+            }),
         }],
         listening_id: Some("audit".into()),
         vocal_clashes: Some(0),
