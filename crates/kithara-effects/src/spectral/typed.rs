@@ -247,12 +247,13 @@ impl Channel64 {
 
     fn tick(&mut self, work: &mut SharedWork, hops: usize, sample: f64, fb: f64) -> f64 {
         let len = work.frame.len();
-        let mut out = self.output.get(self.cursor);
-        self.output.set(self.cursor, 0.0);
-        if self.warmup != 0 {
-            out = 0.0;
+        let out = if self.warmup != 0 {
             self.warmup -= 1;
-        }
+            0.0
+        } else {
+            self.output.get(self.cursor)
+        };
+        self.output.set(self.cursor, 0.0);
         self.input.set(self.cursor, sample);
         self.cursor = (self.cursor + 1) % len;
         self.until_hop -= 1;

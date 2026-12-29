@@ -420,8 +420,12 @@ fn phaser_eq_sub_mono_saturator_and_spectral() {
         for i in len..len * 2 {
             assert!((out[i + len] - input[i]).abs() < 1e-10, "len={len} i={i}");
         }
+        let _ = render(fx.as_mut(), &input[..len / 4 + 3]);
         fx.reset();
         assert!(fx.tail_exhausted());
+        let mut fresh = prep::<f64, _>(cfg, rate, rate);
+        let (after, clean) = (render(fx.as_mut(), &input), render(fresh.as_mut(), &input));
+        assert_eq!(bits(&after), bits(&clean));
     }
     let refused =
         typed::<i64, _>(SpectralDelayConfig::default()).prepare(RATE, RATE, &pools_with_budget(64));
@@ -462,6 +466,12 @@ fn typed_limiter_and_stereo_eq() {
     assert_eq!(lim.latency(), 48);
     let err = TypedLimiter::<i64>::try_new(RATE, FAST, stereo, cfg, &pools_with_budget(16));
     assert!(matches!(err, Err(kithara_effects::LimiterError::Pool(_))));
+    let mut mono =
+        TypedLimiter::<f64>::try_new(RATE, FAST, NonZeroUsize::MIN, cfg, &pools()).unwrap();
+    let ([mut ml, mut mr], mut imp28) = ([[1.0; 28]; 2], [0.0; 28]);
+    imp28[0] = 1.0;
+    mono.process([&[0.0; 28], &imp28], [&mut ml, &mut mr]);
+    assert!(ml == [0.0; 28] && mr == [0.0; 28] && mono.tail_exhausted());
     let run_split = |c, data: &[f64], cuts: &[usize]| {
         let mut fx = f64_new(c);
         let (mut l, mut r) = (data.to_vec(), data.to_vec());

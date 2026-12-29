@@ -351,7 +351,7 @@ where
     }
 
     fn process(&mut self, input: [&[T::History]; 2], wet: [&mut [T::History]; 2]) {
-        if stereo_frame_count(input, &wet).is_none() {
+        if self.channels != STEREO.get() || stereo_frame_count(input, &wet).is_none() {
             for p in wet {
                 p.fill(T::ZERO);
             }
