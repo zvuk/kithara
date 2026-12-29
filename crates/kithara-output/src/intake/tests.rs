@@ -1,4 +1,4 @@
-use std::{cell::Cell, collections::VecDeque, mem, num::NonZeroU32};
+use std::{cell::Cell, collections::VecDeque, num::NonZeroU32};
 
 use kithara_signal::AudioSpec;
 use kithara_test_utils::kithara;
@@ -85,12 +85,16 @@ impl LiveProducer for Feed {
     }
 }
 
+enum Step {
+    Span(usize),
+    Format(AudioSpec),
+}
+
 #[derive(Default)]
 struct Sink {
-    pcm: VecDeque<[f32; 2]>,
-    formats: VecDeque<(u64, AudioSpec)>,
+    reads: VecDeque<Vec<f32>>,
+    steps: VecDeque<Step>,
     blocks: Vec<(AudioSpec, Vec<f32>)>,
-    frames: u64,
     closed: bool,
     overflow_on_finish: bool,
 }
@@ -106,45 +110,39 @@ impl LiveConsumer for Sink {
     }
 
     fn pop(&mut self, scratch: &mut [f32]) -> usize {
-        let count = self.pcm.len().min(scratch.len() / 2);
-        for (frame, samples) in self.pcm.drain(..count).zip(scratch.chunks_exact_mut(2)) {
-            samples.copy_from_slice(&frame);
-        }
-        count * 2
+        let samples = self.reads.pop_front().unwrap_or_default();
+        scratch[..samples.len()].copy_from_slice(&samples);
+        samples.len()
     }
 
     fn is_finished(&self) -> bool {
-        self.closed && self.pcm.is_empty()
+        self.closed && self.reads.is_empty()
     }
 
     fn apply_boundary(&mut self) -> Result<bool, Self::Error> {
-        let Some(&(frame, spec)) = self.formats.front() else {
+        let Some(&Step::Format(spec)) = self.steps.front() else {
             return Ok(false);
         };
-        if frame > self.frames {
-            return Ok(false);
-        }
-        self.formats.pop_front();
+        self.steps.pop_front();
         self.blocks.push((spec, Vec::new()));
         Ok(true)
     }
 
     fn next_span<'a>(&mut self, samples: &'a [f32]) -> &'a [f32] {
-        let count = self.formats.front().map_or(samples.len(), |&(frame, _)| {
-            usize::try_from(frame - self.frames).expect("distance") * 2
-        });
-        &samples[..count.min(samples.len())]
+        let Some(Step::Span(count)) = self.steps.pop_front() else {
+            panic!("expected a scripted span");
+        };
+        &samples[..count]
     }
 
     fn push(&mut self, samples: &[f32]) -> Result<(), Self::Error> {
-        self.frames += u64::try_from(samples.len() / 2).expect("frames");
         self.blocks.last_mut().expect("format").1.extend(samples);
         Ok(())
     }
 }
 
 #[kithara::test]
-fn finish_drains_only_accepted_frames_and_trailing_formats() {
+fn sender_places_formats_after_accepted_frames_and_stops_on_close() {
     let first = stereo(48_000);
     let second = stereo(44_100);
     let last = stereo(32_000);
@@ -164,15 +162,36 @@ fn finish_drains_only_accepted_frames_and_trailing_formats() {
     sender.write_stereo(1, &[6.0], &[-6.0]);
     assert_eq!(sender.producer.wakes.get(), 6);
 
+    assert_eq!(
+        sender.pcm,
+        VecDeque::from([[1.0, -1.0], [2.0, -2.0], [3.0, -3.0]])
+    );
+}
+
+#[kithara::test]
+fn drain_applies_formats_between_spans_and_after_the_last_read() {
+    let first = stereo(48_000);
+    let second = stereo(44_100);
+    let last = stereo(32_000);
     let mut sink = Sink {
-        pcm: mem::take(&mut sender.pcm),
-        formats: mem::take(&mut sender.formats),
+        reads: VecDeque::from([vec![1.0, -1.0, 2.0, -2.0], vec![3.0, -3.0]]),
+        steps: VecDeque::from([
+            Step::Span(2),
+            Step::Format(second),
+            Step::Span(2),
+            Step::Span(2),
+            Step::Format(last),
+        ]),
         blocks: vec![(first, Vec::new())],
-        closed: sender.producer.closed.get(),
+        closed: true,
         ..Sink::default()
     };
     let mut scratch = [0.0; 4];
     assert_eq!(sink.drain(&mut scratch), Ok(Drain::Progress));
+    assert_eq!(
+        sink.blocks,
+        [(first, vec![1.0, -1.0]), (second, vec![2.0, -2.0])]
+    );
     assert_eq!(sink.drain(&mut scratch), Ok(Drain::Finished));
     assert_eq!(
         sink.blocks,
@@ -204,15 +223,18 @@ fn rejected_format_keeps_the_last_queued_spec_and_defers_the_failure() {
 #[kithara::test]
 fn the_last_write_failure_precedes_successful_finish() {
     let mut sink = Sink {
-        pcm: VecDeque::from([[0.5, -0.5]]),
-        formats: VecDeque::from([(1, stereo(44_100)), (1, stereo(32_000))]),
+        reads: VecDeque::from([vec![0.5, -0.5]]),
+        steps: VecDeque::from([
+            Step::Span(2),
+            Step::Format(stereo(44_100)),
+            Step::Format(stereo(32_000)),
+        ]),
         blocks: vec![(stereo(48_000), Vec::new())],
         closed: true,
         overflow_on_finish: true,
-        ..Sink::default()
     };
     assert_eq!(sink.drain(&mut [0.0; 2]), Err("overflow"));
-    assert_eq!(sink.frames, 1);
+    assert!(sink.steps.is_empty());
     assert_eq!(
         sink.blocks,
         [
@@ -226,7 +248,7 @@ fn the_last_write_failure_precedes_successful_finish() {
 #[kithara::test]
 fn an_open_empty_ring_yields_between_format_changes() {
     let mut sink = Sink {
-        formats: VecDeque::from([(0, stereo(44_100)), (0, stereo(32_000))]),
+        steps: VecDeque::from([Step::Format(stereo(44_100)), Step::Format(stereo(32_000))]),
         ..Sink::default()
     };
     let mut scratch = [0.0; 2];

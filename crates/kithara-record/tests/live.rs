@@ -121,6 +121,17 @@ enum LiveStep {
     Reconfigure(u32),
 }
 
+fn stereo_recording(sample_rate: u32) -> RecordingConfig {
+    RecordingConfig::builder()
+        .encode(
+            EncodeConfig::builder()
+                .sample_rate(sample_rate)
+                .channels(2)
+                .build(),
+        )
+        .build()
+}
+
 fn wait_result(handle: &LiveRecordingHandle) -> Result<LiveRecordingReport, LiveRecordingError> {
     handle.finish().unwrap_or_else(|| wait_terminal(handle))
 }
@@ -177,7 +188,7 @@ fn manual_cut_and_rotation_publish_exact_independent_parts(record_labels: Vec<f3
                 parts: parts.clone(),
             },
         )
-        .recording(RecordingConfig::builder().build())
+        .recording(stereo_recording(48_000))
         .buffer_frames(NonZeroUsize::new(32).expect("test buffer frames"))
         .tick_frames(NonZeroUsize::new(8).expect("test tick frames"))
         .maybe_rotation_frames(rotation_frames)
@@ -333,7 +344,7 @@ fn overflow_during_open(rotation: Option<NonZeroU64>, rates: &'static [u32]) -> 
         },
         rates,
     };
-    let recording = RecordingConfig::builder().build();
+    let recording = stereo_recording(96_000);
     let initial_rate = recording.encode().sample_rate;
     let config = LiveRecordingConfig::builder(Worker::new(WorkerConfig::new()), pools(), factory)
         .recording(recording)
@@ -469,6 +480,7 @@ fn dropping_the_output_drains_a_cut_and_format_at_the_rotation_boundary(record_l
             parts: parts.clone(),
         },
     )
+    .recording(stereo_recording(96_000))
     .rotation_frames(NonZeroU64::new(3).expect("rotation"))
     .tick_frames(NonZeroUsize::new(2).expect("tick"))
     .buffer_frames(NonZeroUsize::new(6).expect("buffer"))
@@ -485,7 +497,7 @@ fn dropping_the_output_drains_a_cut_and_format_at_the_rotation_boundary(record_l
     assert!(handle.take_result().is_none());
     let parts = parts.take();
     assert_eq!(parts.len(), 2);
-    assert_eq!(wav_sample_rate(&parts[0]), 48_000);
+    assert_eq!(wav_sample_rate(&parts[0]), 96_000);
     assert_eq!(wav_sample_rate(&parts[1]), 44_100);
     assert_eq!(wav_samples(&parts[0]), &record_labels[..6]);
     assert_eq!(wav_samples(&parts[1]), &record_labels[6..12]);
