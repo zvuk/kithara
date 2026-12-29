@@ -58,6 +58,7 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
     }
 
     /// Process a block with linear interpolation and `|feedback| < 1`.
+    /// With zero feedback, whole-frame taps copy samples without arithmetic.
     /// # Errors
     /// Rejects invalid shape, delay outside `1..=capacity`, invalid feedback,
     /// arithmetic failure or output outside `store`. Refusal changes nothing.
@@ -72,8 +73,9 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
         shape(planes, &range, self.channels.get(), self.block.get())?;
         let capacity = self.capacity.get();
         let (whole, fraction) = delay_taps(delay, capacity, feedback)?;
-        let newer_gain = T::coefficient(1.0 - fraction)?;
         let older_gain = T::coefficient(fraction)?;
+        let gains = [T::complement(older_gain), older_gain];
+        let has_feedback = feedback != 0.0;
         let feedback = T::coefficient(feedback)?;
         if T::coefficient_value(feedback).abs() >= 1.0 {
             return Err(StatefulError::Parameters);
@@ -88,13 +90,18 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedDelay<T, P> {
                 let input = plane.get(range.clone()).ok_or(StatefulError::Shape)?;
                 for (frame, (sample, slot)) in input.iter().zip(output).enumerate() {
                     let newer = read(ring, journal, self.cursor, frame, whole)?;
-                    let older = if fraction == 0.0 {
+                    let y = if fraction == 0.0 {
                         newer
                     } else {
-                        read(ring, journal, self.cursor, frame, whole.saturating_add(1))?
+                        let older = read(ring, journal, self.cursor, frame, whole.wrapping_add(1))?;
+                        T::dot(&[newer, older], &gains)?
                     };
-                    let y = T::dot(&[newer, older], &[newer_gain, older_gain])?;
-                    let next = T::dot(&[T::input(*sample)?, y], &[unity, feedback])?;
+                    let x = T::input(*sample)?;
+                    let next = if has_feedback {
+                        T::dot(&[x, y], &[unity, feedback])?
+                    } else {
+                        x
+                    };
                     *slot = T::output(y, store)?;
                     *journal.get_mut(frame).ok_or(StatefulError::Shape)? = next;
                 }

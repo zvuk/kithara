@@ -748,3 +748,30 @@ fn typed_filter_and_delay_commit_retry_and_reset_never_allocate() {
         delay.reset();
     });
 }
+
+#[kithara::test(native)]
+fn typed_first_order_and_wrapped_fractional_retry_use_prepared_storage() {
+    let block = NonZeroUsize::new(33).unwrap();
+    let mut low = TypedFilter::<f64>::one_pole(TWO, block, 0.875).unwrap();
+    let mut all = TypedFilter::<f64>::all_pass(TWO, block, -0.5).unwrap();
+    let mut working = [vec![0.25; 33], vec![-0.5; 33]];
+    let mut line = TypedDelay::<i64>::new(TWO, SIX, block).unwrap();
+    let zero = Sample::<i64>::silence().unwrap();
+    let peak = Sample::<i64>::new(i64::MAX).unwrap();
+    let mut planes = [vec![zero; 33], vec![zero; 33]];
+    planes[1][30..32].fill(peak);
+    assert_no_alloc(|| {
+        low.settle_working(&[0.25, -0.5]).unwrap();
+        low.process_working(&mut working, 0..33).unwrap();
+        all.process_working(&mut working, 0..33).unwrap();
+        assert!(
+            line.process(&mut planes, 0..33, 1.5, 0.5, Store::Checked)
+                .is_err()
+        );
+        planes[1][31] = zero;
+        line.process(&mut planes, 0..33, 1.5, 0.5, Store::Checked)
+            .unwrap();
+        line.process(&mut planes, 0..33, 6.0, 0.0, Store::Checked)
+            .unwrap();
+    });
+}

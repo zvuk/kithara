@@ -1,5 +1,6 @@
 use std::{
     alloc::Layout,
+    mem::swap,
     num::NonZeroUsize,
     ops::{DerefMut, Range},
 };
@@ -127,17 +128,17 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
 
     /// Filter unpacked planes without a PCM store between compatible stages.
     /// # Errors
-    /// Rejects invalid shapes or working arithmetic overflow.
+    /// Rejects invalid shapes, out-of-range history or working arithmetic overflow.
     pub fn process_working<B: DerefMut<Target = [T::History]>>(
         &mut self,
         planes: &mut [B],
         range: Range<usize>,
     ) -> Result<(), StatefulError> {
         shape(planes, &range, self.history.len(), self.block.get())?;
-        self.candidate.copy_from_slice(&self.history);
-        for (plane, history) in planes.iter().zip(&mut self.candidate) {
+        for (plane, &initial) in planes.iter().zip(&self.history) {
+            let mut history = initial;
             for &x in plane.get(range.clone()).ok_or(StatefulError::Shape)? {
-                step::<T>(history, &self.coefficients, x)?;
+                step::<T>(&mut history, &self.coefficients, T::checked_history(x)?)?;
             }
         }
         for (plane, history) in planes.iter_mut().zip(&mut self.history) {
@@ -163,14 +164,15 @@ impl<T: StatefulSample, P: SamplePolicy<T>> TypedFilter<T, P> {
 
     /// Set unity-DC section history to constant unpacked input levels.
     /// # Errors
-    /// Rejects different channel counts before mutation.
+    /// Rejects different channel counts or invalid working levels before commit.
     pub fn settle_working(&mut self, levels: &[T::History]) -> Result<(), StatefulError> {
         if self.history.len() != levels.len() {
             return Err(StatefulError::Shape);
         }
-        for (history, &level) in self.history.iter_mut().zip(levels) {
-            *history = [level; 4];
+        for (history, &level) in self.candidate.iter_mut().zip(levels) {
+            history.fill(T::checked_history(level)?);
         }
+        swap(&mut self.history, &mut self.candidate);
         Ok(())
     }
 }

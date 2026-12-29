@@ -5,6 +5,7 @@ use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use crate::{
+    backend::route::table::biquad_cascade,
     consts::{COEFFICIENT_BITS, STATE_LIMIT},
     delay::TypedDelay,
     filter::{Biquad, Coefficients, Hertz, Type, TypedFilter},
@@ -419,4 +420,85 @@ fn stateful_quadratic_ignores_zero_weight_extreme_tap() {
     let taps = [f64::MAX, f64::MAX, f64::MAX, -f64::MAX];
     let v = interpolate_working::<f64>(Interpolation::Quadratic, taps, 0.5).expect("finite");
     assert_eq!(v, f64::MAX);
+}
+
+#[kithara::test]
+fn float_poles_preserve_the_margin_below_one_ulp() {
+    for sign in [-1.0, 1.0] {
+        let margin = 2.0_f64.powi(-56);
+        let stable = coeff(1.0, sign, margin);
+        let mut filter = TypedFilter::<f64>::new(n(1), n(4), stable).unwrap();
+        for a2 in [0.0, -margin] {
+            assert_eq!(
+                filter.retune(coeff(1.0, sign, a2)),
+                Err(StatefulError::Parameters)
+            );
+        }
+        let mut impulse = [vec![s::<f64>(1.0), s(0.0), s(0.0), s(0.0)]];
+        filter.process(&mut impulse, 0..4, Checked).unwrap();
+        assert_eq!(impulse[0], [1.0, -sign, 1.0, -sign].map(s::<f64>));
+    }
+}
+
+#[kithara::test]
+fn rejected_working_levels_preserve_every_channel() {
+    let mut filter = TypedFilter::<f64>::one_pole(n(2), n(1), 0.5).unwrap();
+    filter.settle_working(&[0.5, -0.5]).unwrap();
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            filter.settle_working(&[1.0, invalid]),
+            Err(StatefulError::Sample(SampleError::ArithmeticOverflow))
+        );
+    }
+    let mut silence = [vec![0.0], vec![0.0]];
+    filter.process_working(&mut silence, 0..1).unwrap();
+    assert_eq!(silence, [vec![0.25], vec![-0.25]]);
+}
+
+#[kithara::test]
+fn working_input_cannot_hide_out_of_range_history_behind_a_small_gain() {
+    let build = || TypedFilter::<i64>::one_pole(n(2), n(3), 0.75).unwrap();
+    let (mut filter, mut reference) = (build(), build());
+    for section in [&mut filter, &mut reference] {
+        section.settle_working(&[256, -256]).unwrap();
+    }
+    let invalid = STATE_LIMIT.saturating_add(1);
+    let error = Err(StatefulError::Sample(SampleError::ArithmeticOverflow));
+    assert_eq!(filter.settle_working(&[0, invalid.saturating_neg()]), error);
+    let mut bad = [vec![1, 2, 3], vec![4, 5, invalid]];
+    let saved = bad.clone();
+    assert_eq!(filter.process_working(&mut bad, 0..3), error);
+    assert_eq!(bad, saved);
+    for mut actual in [[vec![1, 2, 3], vec![4, 5, 6]], [vec![0; 3], vec![0; 3]]] {
+        let mut expected = actual.clone();
+        filter.process_working(&mut actual, 0..3).unwrap();
+        reference.process_working(&mut expected, 0..3).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[kithara::test]
+fn typed_biquad_matches_each_available_cascade_across_blocks() {
+    let c = coeff(0.375, -0.75, 0.125);
+    let input = [0.5_f32, -0.25].map(|x| std::iter::once(x).chain([0.0; 128]).collect::<Vec<_>>());
+    let mut typed = input
+        .each_ref()
+        .map(|p| p.iter().copied().map(s::<f32>).collect::<Vec<_>>());
+    let mut filter = TypedFilter::<f32>::new(n(2), n(129), c).unwrap();
+    filter.process(&mut typed, 0..129, Checked).unwrap();
+    for (name, run) in biquad_cascade::routes() {
+        let mut runner = biquad_cascade::Runner::new(n(2), n(1), c).unwrap();
+        let mut raw = input.clone();
+        for range in [0..1, 1..13, 13..32, 32..129] {
+            run(
+                &mut runner,
+                &mut raw.each_mut().map(Vec::as_mut_slice),
+                range,
+            )
+            .unwrap();
+        }
+        for (sample, reference) in typed.iter().flatten().zip(raw.iter().flatten()) {
+            assert!((sample.get() - reference).abs() <= 1e-7, "{name}");
+        }
+    }
 }
