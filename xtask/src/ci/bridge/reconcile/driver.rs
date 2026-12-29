@@ -1,3 +1,6 @@
+#[path = "delegated.rs"]
+mod delegated;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
@@ -6,14 +9,15 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use kithara_devtools::{
+    common::git::workspace_command,
     io::remove_file_if_exists,
     lock::{FileLock, Wait},
 };
 use tracing::{info, warn};
 
-use super::{
+use super::super::{
     api::{BoundDraftTests, Github, Gitlab, RecoveredScope, Run, recovered_scope_matches},
-    checks::{self, GitlabTarget},
+    checks::{self, GitlabTarget, PullTarget},
     command::{BridgeConfig, TrustedAuthors},
     git::{GitRepo, Judged},
     intersection::{self, Workspace},
@@ -22,10 +26,11 @@ use super::{
         Branches, Direction, PipelineObservation, PullRequest, Scope, VerificationState,
         direction_for, simple_repository, validate_sha,
     },
+    placement::{Cancellation, Placement, StopReport},
 };
 use crate::ci::{log_rotation, run::PipelineKind};
 
-pub(super) struct Bridge {
+pub(in crate::ci::bridge) struct Bridge {
     config: BridgeConfig,
     github: Github,
     gitlab: Gitlab,
@@ -73,15 +78,22 @@ impl LiveVerification {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum LiveRef {
     Exact(LiveVerification),
+    Placement(String),
     /// Kept when trust resolution hit a JSON `404` on a GitLab variable so a
     /// temporary missing variable blocks new runs without cancelling live refs.
     PreservedHead(String),
 }
 
 impl LiveRef {
+    fn placement(entry: LedgerEntry) -> Option<Self> {
+        let run = entry.execution?;
+        (!run.stopped()).then(|| Self::Placement(run.placement.reference(entry.attempt)))
+    }
+
     fn names(&self, reference: &str) -> bool {
         match self {
             Self::Exact(verification) => verification.names(reference),
+            Self::Placement(current) => current == reference,
             Self::PreservedHead(head_sha) => reference.contains(abbreviate(head_sha)),
         }
     }
@@ -92,7 +104,24 @@ struct JudgeInput<'a> {
     verified_base: Option<String>,
     base_sha: &'a str,
     trusted: &'a TrustedAuthors,
-    trusted_shas: &'a BTreeSet<&'a str>,
+    owners: Option<&'a BTreeSet<u64>>,
+    uncertain: bool,
+}
+
+impl JudgeInput<'_> {
+    fn accepts_base(&self, scope: Scope, state: VerificationState) -> bool {
+        scope != Scope::Full
+            || state == VerificationState::Testing
+            || self.verified_base.as_deref() == Some(self.base_sha)
+    }
+
+    fn owns(&self, number: u64) -> bool {
+        !self.uncertain
+            && self.pull.number == number
+            && self
+                .owners
+                .is_some_and(|ids| ids.len() == 1 && ids.contains(&number))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -115,7 +144,14 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
+    fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()>;
     fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        input: &JudgeInput<'_>,
+        entry: &LedgerEntry,
+    ) -> Result<()>;
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
 
@@ -123,9 +159,7 @@ trait PullBridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: GitlabTarget,
-        scope: Scope,
-        repeat: Option<&Repeat>,
+        target: &PullTarget<'_>,
     ) -> Result<()>;
 
     fn workspace(&self, commit: &str) -> Result<Workspace>;
@@ -167,6 +201,10 @@ trait PullBridge {
 impl PullBridge for Bridge {
     type Source = checks::SourceCi;
 
+    fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()> {
+        checks::retire_plan(&self.github, placement, preserve_default)
+    }
+
     fn config(&self) -> &BridgeConfig {
         &self.config
     }
@@ -201,8 +239,32 @@ impl PullBridge for Bridge {
             fn bound_draft_tests(&self, pipeline_id: u64) -> Result<BoundDraftTests>;
             fn recovered_scope(&self, pipeline_id: u64) -> Result<RecoveredScope>;
             fn proven_draft_jobs(&self, run: Run<'_>) -> Vec<String>;
-            fn cancel_pipelines(&self, reference: &str) -> Result<()>;
         }
+    }
+
+    fn cancel_pipelines(&self, reference: &str) -> Result<()> {
+        if reference.starts_with("quarantine/gh/plan-") {
+            let ledger = Ledger::new(&self.config.state_dir)?;
+            let entry = ledger.request_cancellation(reference)?;
+            let run = entry.execution.as_ref().context("missing execution")?;
+            let report = self.gitlab.cancel_placement(&entry, |id, child| {
+                ledger.record_pipeline(reference, id, child, true)
+            });
+            let hosted = self.github.stop_placement(run);
+            record_provider_stops(&ledger, reference, report, hosted)?;
+        } else {
+            self.gitlab.cancel_pipelines(reference)?;
+        }
+        Ok(())
+    }
+
+    fn judge_placement(
+        &self,
+        ledger: &Ledger,
+        input: &JudgeInput<'_>,
+        entry: &LedgerEntry,
+    ) -> Result<()> {
+        self.reconcile_placement(ledger, input, entry)
     }
 
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors> {
@@ -230,19 +292,9 @@ impl PullBridge for Bridge {
         &self,
         pull: &PullRequest,
         source: Self::Source,
-        target: GitlabTarget,
-        scope: Scope,
-        repeat: Option<&Repeat>,
+        target: &PullTarget<'_>,
     ) -> Result<()> {
-        checks::report_pull(
-            &self.github,
-            &self.gitlab,
-            pull,
-            source,
-            target,
-            scope,
-            repeat,
-        )
+        checks::report_pull(&self.github, &self.gitlab, pull, source, target)
     }
 
     fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()> {
@@ -271,6 +323,22 @@ impl PullBridge for Bridge {
     fn delete_gitlab(&self, refs: &[&str]) -> Result<()> {
         self.repo.delete_gitlab(&self.gitlab, refs)
     }
+}
+
+fn record_provider_stops(
+    ledger: &Ledger,
+    reference: &str,
+    report: Result<StopReport>,
+    hosted: Result<Option<Cancellation>>,
+) -> Result<()> {
+    let observed = hosted.as_ref().copied().unwrap_or_default();
+    let stopped = ledger.record_cancellation(reference, report.as_ref().ok(), observed)?;
+    report?;
+    hosted?;
+    if !stopped {
+        bail!("waiting for termination of {reference}");
+    }
+    Ok(())
 }
 
 struct ReconcileLock {
@@ -320,29 +388,45 @@ fn open_reconcile_lock(state_dir: &Path) -> Result<File> {
 }
 
 impl Bridge {
-    pub(super) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
+    pub(in crate::ci::bridge) fn retry(&self, head: &str, base: &str) -> Result<LedgerEntry> {
         let _lock = ReconcileLock::acquire(&self.config.state_dir)?;
-        Ledger::new(&self.config.state_dir)?.retry(head, base)
+        let ledger = Ledger::new(&self.config.state_dir)?;
+        if let Some(entry) = ledger.get(head, base)?
+            && let Some(run) = &entry.execution
+        {
+            if entry.state == VerificationState::Testing
+                || ledger
+                    .latest_base(head)?
+                    .is_none_or(|latest| latest.base != base)
+            {
+                bail!("only the current terminal placement can retry");
+            }
+            self.retire_placement(
+                &run.placement,
+                ledger.owns_default_context(head, &self.github.head()?)?,
+            )?;
+        }
+        ledger.retry(head, base)
     }
 
-    pub(super) fn readmit(&self, head: &str, expected_base: &str) -> Result<LedgerEntry> {
-        readmit_on_current_base(&self.config.state_dir, head, expected_base, || {
+    pub(in crate::ci::bridge) fn readmit(&self, head: &str, base: &str) -> Result<LedgerEntry> {
+        readmit_on_current_base(&self.config.state_dir, head, base, || {
             Ok((self.github.head()?, self.gitlab.head()?))
         })
     }
 
-    pub(super) fn new(config: BridgeConfig) -> Result<Self> {
+    pub(in crate::ci::bridge) fn new(config: BridgeConfig) -> Result<Self> {
         fs::create_dir_all(&config.state_dir)
             .with_context(|| format!("creating bridge state {}", config.state_dir.display()))?;
         Ok(Self {
             github: Github::new(&config)?,
             gitlab: Gitlab::new(&config)?,
-            repo: GitRepo::new(&config.state_dir, &config)?,
+            repo: GitRepo::new(&config, workspace_command)?,
             config,
         })
     }
 
-    pub(super) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
+    pub(in crate::ci::bridge) fn reconcile_once(&self, log: Option<(&Path, u64)>) -> Result<()> {
         run_with_log_rotation(&self.config.state_dir, log, || {
             reconcile_main_first(
                 || self.reconcile_main(),
@@ -485,6 +569,12 @@ fn run_with_log_rotation(
     Ok(())
 }
 
+fn shared_head(pulls: &[PullRequest], pull: &PullRequest) -> bool {
+    pulls
+        .iter()
+        .any(|other| other.number != pull.number && other.head_sha == pull.head_sha)
+}
+
 fn is_trusted_pull(pull: &PullRequest, trusted: &TrustedAuthors, target_repo: &str) -> bool {
     trusted.contains(pull.author_id) && is_trusted_head_repository(pull, target_repo)
 }
@@ -519,18 +609,46 @@ fn verify_open_pulls_with<B: PullBridge>(
     ledger: &Ledger,
     base_sha: &str,
 ) -> Result<()> {
-    let pulls = bridge.open_pull_requests()?;
+    let placements = ledger.placements(base_sha)?;
+    let suspend = || {
+        for (placement, owned) in &placements {
+            if let Err(failure) = bridge.retire_placement(placement, *owned) {
+                warn!(head = %placement.plan.request.identity.head, %failure, "placement authorization unavailable");
+            }
+        }
+    };
+    let pulls = bridge.open_pull_requests().inspect_err(|_| suspend())?;
+    let open_heads = pulls
+        .iter()
+        .map(|pull| pull.head_sha.as_str())
+        .collect::<BTreeSet<_>>();
+    for (placement, owned) in &placements {
+        let head = &placement.plan.request.identity.head;
+        if !open_heads.contains(head.as_str())
+            && *owned
+            && let Err(error) = bridge.retire_placement(placement, true)
+        {
+            warn!(%head, %error, "closed default-owned placement could not be retired");
+        }
+    }
     let trusted = if pulls.is_empty() {
         TrustedAuthors::default()
     } else {
-        bridge.resolve_trusted_authors()?
+        bridge
+            .resolve_trusted_authors()
+            .inspect_err(|_| suspend())?
     };
     let target_repo = &bridge.config().github_repo;
-    let trusted_shas: BTreeSet<&str> = pulls
-        .iter()
-        .filter(|pull| is_trusted_pull(pull, &trusted, target_repo))
-        .map(|pull| pull.head_sha.as_str())
-        .collect();
+    ledger.retire_orphans(&pulls)?;
+    let mut owners = BTreeMap::<&str, BTreeSet<u64>>::new();
+    for pull in &pulls {
+        if is_trusted_pull(pull, &trusted, target_repo) {
+            owners
+                .entry(&pull.head_sha)
+                .or_default()
+                .insert(pull.number);
+        }
+    }
     let mut workspace = None;
     let live = judge_each(
         &pulls,
@@ -550,7 +668,8 @@ fn verify_open_pulls_with<B: PullBridge>(
                     verified_base,
                     base_sha,
                     trusted: &trusted,
-                    trusted_shas: &trusted_shas,
+                    owners: owners.get(pull.head_sha.as_str()),
+                    uncertain: trusted.is_incomplete() && shared_head(&pulls, pull),
                 },
             )
         },
@@ -568,6 +687,7 @@ fn verify_open_pulls_with<B: PullBridge>(
     };
     if let Err(error) = sweep_quarantine_refs(
         &live,
+        &ledger.pending_refs()?,
         || bridge.gitlab_quarantine_refs(),
         |reference| bridge.cancel_pipelines(reference),
         |refs| bridge.delete_gitlab(refs),
@@ -587,17 +707,58 @@ fn judge_pull<B: PullBridge>(
     input: JudgeInput<'_>,
 ) -> Result<Option<LiveRef>> {
     let pull = input.pull;
+    if ledger.owns_default_context(&pull.head_sha, input.base_sha)? {
+        if let Some(placement) = ledger.placement(&pull.head_sha, input.base_sha)?
+            && let Err(error) = bridge.retire_placement(&placement, true)
+        {
+            warn!(pull_number = pull.number, %error, "obsolete placement statuses could not be retired");
+        }
+        if let Err(error) = bridge.report_review_size(pull, input.base_sha) {
+            warn!(pull_number = pull.number, %error, "default-head PR size is unavailable");
+        }
+        return Ok(None);
+    }
+    if let Some(base) = &input.verified_base
+        && let Some(entry) = ledger.get(&pull.head_sha, base)?
+        && let Some(run) = &entry.execution
+    {
+        let owner = run.placement.pull_number;
+        if owner != pull.number && input.owners.is_some_and(|ids| ids.contains(&owner)) {
+            return Ok(None);
+        }
+        if let Err(error) = bridge.judge_placement(ledger, &input, &entry) {
+            warn!(pull_number = pull.number, %error, "placement reconciliation failed");
+        }
+        let reference = run.placement.reference(entry.attempt);
+        let current = ledger.entry_for_ref(&reference)?;
+        return Ok(LiveRef::placement(current));
+    }
+    judge_native(bridge, ledger, input)
+}
+
+fn judge_native<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    input: JudgeInput<'_>,
+) -> Result<Option<LiveRef>> {
+    let pull = input.pull;
     let Some(verified_base) = input.verified_base else {
         let live_ref = input
             .trusted
             .is_incomplete()
             .then(|| LiveRef::PreservedHead(pull.head_sha.clone()));
-        if input.trusted_shas.contains(pull.head_sha.as_str()) {
+        if input.owners.is_some() {
             return Ok(live_ref);
         }
         let (_, source) = bridge.observe_source(pull);
         let reason = untrusted_reason(pull, input.trusted);
-        if let Err(error) = report_untrusted_pull(bridge, pull, &reason, input.base_sha) {
+        let placement = ledger.placement(&pull.head_sha, input.base_sha)?;
+        let reported = if placement.is_some() {
+            bridge.report_review_size(pull, input.base_sha)
+        } else {
+            report_untrusted_pull(bridge, pull, &reason, input.base_sha)
+        };
+        if let Err(error) = reported {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -607,9 +768,13 @@ fn judge_pull<B: PullBridge>(
                 "GitLab untrusted-author status tick failed"
             );
         }
-        if let Err(error) =
-            bridge.report_pull_checks(pull, source, GitlabTarget::Untrusted, pull.scope, None)
-        {
+        let target = PullTarget {
+            gitlab: GitlabTarget::Untrusted,
+            scope: pull.scope,
+            repeat: None,
+            placement: placement.as_ref(),
+        };
+        if let Err(error) = bridge.report_pull_checks(pull, source, &target) {
             warn!(
                 pull_number = pull.number,
                 head_sha = %pull.head_sha,
@@ -645,7 +810,7 @@ fn judge_pull<B: PullBridge>(
     let same_scope = answering
         .as_ref()
         .is_some_and(|source| source.scope == scope);
-    let target = if same_scope {
+    let gitlab = if same_scope {
         answering
             .as_ref()
             .and_then(|source| source.pipeline_id)
@@ -660,7 +825,13 @@ fn judge_pull<B: PullBridge>(
     } else {
         None
     };
-    if let Err(error) = bridge.report_pull_checks(pull, source, target, scope, repeat) {
+    let target = PullTarget {
+        gitlab,
+        scope,
+        repeat,
+        placement: None,
+    };
+    if let Err(error) = bridge.report_pull_checks(pull, source, &target) {
         warn!(
             pull_number = pull.number,
             head_sha = %pull.head_sha,
@@ -686,7 +857,18 @@ fn base_for<B: PullBridge>(
     pull: &PullRequest,
     current: &str,
 ) -> Result<String> {
-    match verification_base(pull.scope, ledger.latest_base(&pull.head_sha)?, current) {
+    if ledger.owns_default_context(&pull.head_sha, current)? {
+        return Ok(current.to_owned());
+    }
+    let latest = ledger.latest_base(&pull.head_sha)?;
+    if let Some(prior) = &latest
+        && ledger
+            .get(&pull.head_sha, &prior.base)?
+            .is_some_and(|entry| entry.execution.is_some())
+    {
+        return Ok(prior.base.clone());
+    }
+    match verification_base(pull.scope, latest, current) {
         BaseChoice::On(base) => Ok(base),
         BaseChoice::Moved(latest) => {
             moved_base_for(bridge, ledger, workspace, pull, latest, current)
@@ -1465,6 +1647,7 @@ fn settle_default_branch_commit(
         description,
     };
     if posted != Some(&status) {
+        ledger.claim_default_context(sha)?;
         report(
             sha,
             &status.state,
@@ -1527,7 +1710,12 @@ fn pending_description(github_branch: &str, base_sha: &str, last_pass: Option<&s
 /// `KITHARA_QUARANTINE_HEAD_SHA` and `KITHARA_QUARANTINE_BASE_SHA` hold full
 /// shas, and `verification_pipelines` rejects mismatches. The branch rule
 /// matches the `quarantine/` prefix alone.
-fn quarantine_ref(head_sha: &str, base_sha: &str, attempt: u64, scope: Scope) -> String {
+pub(in crate::ci::bridge) fn quarantine_ref(
+    head_sha: &str,
+    base_sha: &str,
+    attempt: u64,
+    scope: Scope,
+) -> String {
     format!(
         "quarantine/gh/{}-{}/{}-{attempt}",
         abbreviate(head_sha),
@@ -1695,24 +1883,41 @@ fn superseded_quarantine_refs<'a>(refs: &'a [String], live: &[LiveRef]) -> Vec<&
 /// exhaust; 197 piled up on `GitLab`. Branch deletion does not stop queued
 /// pipelines, so cancellation needs its own call.
 ///
-/// A failed cancel stops before delete, keeping the ref for the next tick.
+/// Keep unconfirmed placement refs for the next tick.
 fn sweep_quarantine_refs(
     live: &[LiveRef],
+    pending: &[String],
     list: impl FnOnce() -> Result<Vec<String>>,
     cancel: impl Fn(&str) -> Result<()>,
     delete: impl FnOnce(&[&str]) -> Result<()>,
 ) -> Result<()> {
-    let listed = list()?;
-    let superseded = superseded_quarantine_refs(&listed, live);
-    if superseded.is_empty() {
+    let listed = list();
+    let remote = listed.as_deref().unwrap_or_default();
+    let present = remote.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    for reference in superseded_quarantine_refs(pending, live) {
+        if !present.contains(reference)
+            && let Err(error) = cancel(reference)
+        {
+            warn!(reference, %error, "placement cancellation pending without a branch");
+        }
+    }
+    let listed = listed?;
+    let mut stopped = Vec::new();
+    for reference in superseded_quarantine_refs(&listed, live) {
+        match cancel(reference) {
+            Ok(()) => stopped.push(reference),
+            Err(error) if reference.starts_with("quarantine/gh/plan-") => {
+                warn!(reference, %error, "retaining placement ref");
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if stopped.is_empty() {
         return Ok(());
     }
-    for reference in &superseded {
-        cancel(reference)?;
-    }
-    delete(&superseded)?;
+    delete(&stopped)?;
     info!(
-        dropped = superseded.len(),
+        dropped = stopped.len(),
         "verification branches nothing will name again cancelled and removed"
     );
     Ok(())
@@ -2002,17 +2207,16 @@ mod tests {
         rc::Rc,
     };
 
+    use anyhow::ensure;
+
     use super::{
         super::ledger::{DefaultBranchStatus, Repeat},
         *,
     };
-    use crate::consts;
+    use crate::{ci::bridge::placement::tests::fixture, consts};
 
     fn status_config() -> BridgeConfig {
-        let mut config: BridgeConfig = toml::from_str(include_str!(
-            "../../../../.config/bridge/config.example.toml"
-        ))
-        .unwrap();
+        let mut config = super::super::git::tests::config(Path::new("state"));
         config.github_branch = "release".into();
         config.gitlab_branch = "stable".into();
         config.gitlab_url = "https://gitlab.example/".parse().unwrap();
@@ -2032,6 +2236,132 @@ mod tests {
             author_id: 42,
             author: "fork".into(),
             tests: Ok(None),
+        }
+    }
+
+    fn placement_for(pull: &PullRequest) -> Placement {
+        let mut placement = fixture();
+        placement.pull_number = pull.number;
+        placement.branch.clone_from(&pull.head_branch);
+        assert!(placement.matches(pull));
+        placement
+    }
+
+    fn active_placement(ledger: &Ledger, placement: &Placement) -> u64 {
+        let id = &placement.plan.request.identity;
+        let entry = ledger.place(placement.clone()).unwrap();
+        ledger
+            .update_execution(&id.head, &id.base, entry.attempt, |run| {
+                run.gitlab_requested = true;
+                run.github_requested = true;
+                run.github_run = Some(5);
+            })
+            .unwrap();
+        entry.attempt
+    }
+
+    #[test]
+    fn cancellation_intent_and_provider_progress_survive_lost_responses() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = placement_for(&ready_pull());
+        let id = &placement.plan.request.identity;
+        let attempt = active_placement(&ledger, &placement);
+        let reference = placement.reference(attempt);
+        let unknown = "quarantine/gh/plan-unknown";
+        assert!(ledger.request_cancellation(unknown).is_err());
+        let unbound = StopReport::Terminal(vec![99]);
+        let result = ledger.record_cancellation(&reference, Some(&unbound), None);
+        assert!(result.is_err());
+        assert_eq!(ledger.entry_for_ref(&reference).unwrap().pipeline_id, None);
+        ledger.attach(&id.head, &id.base, attempt, 99).unwrap();
+        ledger
+            .record_pipeline(&reference, 99, Some(12), false)
+            .unwrap();
+        let seen = ledger.entry_for_ref(&reference).unwrap().execution.unwrap();
+        assert_eq!(seen.gitlab_child, Some(12));
+        assert!(seen.cancellation.is_none());
+        ledger.restore_native(&id.head, &id.base, attempt).unwrap();
+        let bridge = FakeBridge::new(Vec::new());
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(*bridge.cancelled_refs.borrow(), [reference.as_str()]);
+        assert!(bridge.deleted_refs.borrow().is_empty());
+        ledger.request_cancellation(&reference).unwrap();
+        ledger
+            .record_pipeline(&reference, 99, Some(12), true)
+            .unwrap();
+        let reopened = Ledger::new(directory.path()).unwrap();
+        let receipt = || reopened.entry_for_ref(&reference).unwrap();
+        assert_eq!(receipt().pipeline_id, Some(99));
+        for (parent, child) in [(100, Some(12)), (99, Some(13))] {
+            assert!(
+                reopened
+                    .record_pipeline(&reference, parent, child, true)
+                    .is_err()
+            );
+        }
+        let observed = Some(Cancellation::Observed);
+        let failure = Err(anyhow::anyhow!("GitLab response lost"));
+        assert!(record_provider_stops(&reopened, &reference, failure, Ok(observed)).is_err());
+        let progress = receipt().execution.unwrap();
+        assert_eq!(progress.cancellation, Some(Cancellation::Requested));
+        assert_eq!(progress.github_cancellation, observed);
+        assert_eq!(progress.gitlab_child, Some(12));
+        let stopped = Ok(StopReport::Terminal(vec![99]));
+        record_provider_stops(&reopened, &reference, stopped, Ok(observed)).unwrap();
+        let terminal = receipt();
+        assert_eq!(terminal.state, VerificationState::Cancelled);
+        assert_eq!(terminal.pipeline_id, Some(99));
+        assert!(LiveRef::placement(terminal).is_none());
+        assert!(reopened.pending_refs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hosted_confirmation_permits_retry_when_gitlab_becomes_unreadable() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = fixture();
+        let id = &placement.plan.request.identity;
+        let attempt = active_placement(&ledger, &placement);
+        let reference = placement.reference(attempt);
+        ledger.record_pipeline(&reference, 99, None, true).unwrap();
+        let terminal = Ok(StopReport::Terminal(vec![99]));
+        let waiting = Ok(Some(Cancellation::Requested));
+        assert!(record_provider_stops(&ledger, &reference, terminal, waiting).is_err());
+        assert!(ledger.retry(&id.head, &id.base).is_err());
+        let lost = Err(anyhow::anyhow!("GitLab unavailable"));
+        let hosted = Ok(Some(Cancellation::Observed));
+        assert!(record_provider_stops(&ledger, &reference, lost, hosted).is_err());
+        assert_eq!(ledger.retry(&id.head, &id.base).unwrap().attempt, 2);
+    }
+
+    #[test]
+    fn placement_admission_requires_the_recorded_singleton_owner() {
+        let pull = ready_pull();
+        let trusted = TrustedAuthors::default();
+        for ids in [vec![], vec![7], vec![8], vec![7, 8]] {
+            let owners = ids.into_iter().collect();
+            let mut input = JudgeInput {
+                pull: &pull,
+                verified_base: Some("b".repeat(40)),
+                base_sha: "base",
+                trusted: &trusted,
+                owners: Some(&owners),
+                uncertain: false,
+            };
+            assert_eq!(input.owns(7), owners == BTreeSet::from([7]));
+            assert!(!input.owns(8));
+            input.uncertain = true;
+            assert!(!input.owns(7));
+            input.uncertain = false;
+            input.owners = None;
+            assert!(!input.owns(7));
+            assert!(!input.accepts_base(Scope::Full, VerificationState::Verified));
+            assert!(!input.accepts_base(Scope::Full, VerificationState::Rejected));
+            assert!(input.accepts_base(Scope::Full, VerificationState::Testing));
+            assert!(input.accepts_base(Scope::Draft, VerificationState::Verified));
+            input.verified_base = Some(input.base_sha.into());
+            assert!(input.accepts_base(Scope::Full, VerificationState::Verified));
         }
     }
 
@@ -2592,6 +2922,34 @@ mod tests {
             ledger.default_branch_statuses().unwrap().get("a"),
             Some(&pending)
         );
+    }
+
+    #[test]
+    fn a_lost_default_status_response_keeps_ownership_without_confirming_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let config = status_config();
+        let result = settle_default_branch_commit(
+            "head",
+            1,
+            &config,
+            &ledger,
+            None,
+            &mut |_| Ok(PipelineObservation::Succeeded),
+            &mut |_, _, _, _| {
+                assert!(ledger.owns_default_context("head", "new").unwrap());
+                bail!("accepted POST response lost")
+            },
+        );
+        assert!(result.is_err());
+        let reopened = Ledger::new(directory.path()).unwrap();
+        assert!(reopened.owns_default_context("head", "new").unwrap());
+        assert!(reopened.default_branch_statuses().unwrap().is_empty());
+        default_branch_actions("new", &config, &reopened, Some(2), |_| {
+            Ok(PipelineObservation::Succeeded)
+        })
+        .unwrap();
+        assert!(reopened.owns_default_context("head", "new").unwrap());
     }
 
     #[test]
@@ -4059,6 +4417,7 @@ mod tests {
         let cancelled = RefCell::new(Vec::new());
         sweep_quarantine_refs(
             &[current, other],
+            &[],
             || Ok(listed),
             |reference| {
                 cancelled.borrow_mut().push(reference.to_owned());
@@ -4103,6 +4462,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || Ok(listed),
             |_| Ok(()),
             |refs| {
@@ -4123,6 +4483,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || {
                 Ok(vec![quarantine_ref(
                     consts::PULL_HEAD,
@@ -4188,6 +4549,7 @@ mod tests {
 
         sweep_quarantine_refs(
             &open_pulls(),
+            &[],
             || Ok(listed),
             |reference| {
                 cancelled.borrow_mut().push(reference.to_owned());
@@ -4213,6 +4575,8 @@ mod tests {
     struct FakeBridge {
         config: BridgeConfig,
         pulls: RefCell<Vec<PullRequest>>,
+        list_error: Cell<bool>,
+        retired_checks: RefCell<Vec<BTreeSet<String>>>,
         variable: RefCell<FakeVariable>,
         source_failed: Cell<bool>,
         review_size_error: Cell<Option<&'static str>>,
@@ -4254,6 +4618,8 @@ mod tests {
             Self {
                 config,
                 pulls: RefCell::new(Vec::new()),
+                list_error: Cell::new(false),
+                retired_checks: RefCell::new(Vec::new()),
                 variable: RefCell::new(FakeVariable::Value(None)),
                 source_failed: Cell::new(false),
                 review_size_error: Cell::new(None),
@@ -4289,14 +4655,184 @@ mod tests {
         }
     }
 
+    fn default_status(pipeline_id: u64, state: &str, description: &str) -> DefaultBranchStatus {
+        DefaultBranchStatus {
+            pipeline_id,
+            state: state.into(),
+            description: description.into(),
+        }
+    }
+
+    #[test]
+    fn unreadable_trust_retires_placements_without_changing_receipts_or_refs() {
+        for (list_error, variable, error) in [
+            (false, FakeVariable::Error("HTTP 502"), true),
+            (false, FakeVariable::Value(Some("invalid".into())), true),
+            (true, FakeVariable::Value(Some("42".into())), true),
+            (false, FakeVariable::Value(Some(String::new())), false),
+            (false, FakeVariable::Value(None), false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let pull = ready_pull();
+            let placement = placement_for(&pull);
+            let expected: BTreeSet<_> = placement.plan.checks.keys().cloned().collect();
+            ledger.place(placement).unwrap();
+            let path = directory.path().join("verification-ledger.json");
+            let snapshot = fs::read(&path).unwrap();
+            let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Text(
+                "$AUTHORS".into(),
+            )]);
+            bridge
+                .report_status(&pull.head_sha, "success", "accepted", None)
+                .unwrap();
+            *bridge.variable.borrow_mut() = variable;
+            bridge.list_error.set(list_error);
+            *bridge.pulls.borrow_mut() = vec![pull.clone()];
+            assert_eq!(
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err(),
+                error
+            );
+            assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
+            assert_eq!(fs::read(&path).unwrap(), snapshot);
+            assert!(bridge.retired_checks.borrow().contains(&expected));
+            assert!(bridge.dispatches.borrow().is_empty());
+            assert!(bridge.pushes.borrow().is_empty());
+            assert!(bridge.cancelled_refs.borrow().is_empty());
+            assert!(bridge.deleted_refs.borrow().is_empty());
+            assert_eq!(bridge.sweep_list_calls.get(), usize::from(!error));
+            if !error {
+                let posted = bridge.status_log.borrow().len();
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+                assert_eq!(bridge.status_log.borrow().len(), posted);
+                bridge
+                    .report_status(&pull.head_sha, "success", "default branch accepted", None)
+                    .unwrap();
+                for _ in 0..2 {
+                    verify_open_pulls_with(&bridge, &ledger, &pull.head_sha).unwrap();
+                    assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+                }
+            }
+            let status = default_status(23, "success", "main terminal");
+            ledger
+                .record_default_branch(&pull.head_sha, status)
+                .unwrap();
+            ledger.forget_default_branch(&pull.head_sha).unwrap();
+            bridge
+                .report_status(&pull.head_sha, "success", "main terminal", None)
+                .unwrap();
+            if !error {
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+                assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+            }
+            bridge.list_error.set(true);
+            for _ in 0..2 {
+                assert!(verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err());
+                assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "success");
+            }
+        }
+    }
+
+    #[test]
+    fn default_head_size_error_does_not_skip_other_revoked_placements() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let mut main = ready_pull();
+        main.head_sha = "f".repeat(40);
+        let base = "b".repeat(40);
+        let head = &main.head_sha;
+        let attempt = ledger.reserve(head, &base, Scope::Full).unwrap().attempt;
+        ledger.attach(head, &base, attempt, 11).unwrap();
+        let verified = VerificationState::Verified;
+        ledger
+            .finish(head, &base, attempt, 11, verified, None)
+            .unwrap();
+        let mut revoked = ready_pull();
+        revoked.number = 8;
+        revoked.author_id = 99;
+        let placement = placement_for(&revoked);
+        let reference = placement.reference(1);
+        ledger.place(placement).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(42)]);
+        bridge
+            .report_status(&main.head_sha, "success", "main accepted", None)
+            .unwrap();
+        bridge
+            .report_status(&revoked.head_sha, "success", "old placement", None)
+            .unwrap();
+        bridge.review_size_error.set(Some("size unavailable"));
+        *bridge.pulls.borrow_mut() = vec![main.clone(), revoked.clone()];
+        bridge.quarantine_refs.borrow_mut().push(reference.clone());
+        verify_open_pulls_with(&bridge, &ledger, &main.head_sha).unwrap();
+        assert_eq!(bridge.statuses.borrow()[&main.head_sha].0, "success");
+        assert_eq!(bridge.statuses.borrow()[&revoked.head_sha].0, "pending");
+        assert_eq!(ledger.get(head, &base).unwrap().unwrap().state, verified);
+        assert_eq!(bridge.sweep_list_calls.get(), 1);
+        assert!(bridge.cancelled_refs.borrow().contains(&reference));
+        assert!(bridge.dispatches.borrow().is_empty());
+    }
+
+    #[test]
+    fn closed_verified_placement_retires_its_checks_without_changing_main_verdict() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let placement = placement_for(&ready_pull());
+        let expected: BTreeSet<_> = placement.plan.checks.keys().cloned().collect();
+        let id = &placement.plan.request.identity;
+        let attempt = ledger.place(placement.clone()).unwrap().attempt;
+        ledger.attach(&id.head, &id.base, attempt, 11).unwrap();
+        let current = ledger.get(&id.head, &id.base).unwrap().unwrap();
+        let verified = VerificationState::Verified;
+        ledger
+            .finish_placement(&current, verified, false, "accepted".into())
+            .unwrap();
+        let status = default_status(12, "failure", "main failed");
+        ledger.record_default_branch(&id.head, status).unwrap();
+        let path = directory.path().join("verification-ledger.json");
+        let receipt = fs::read(&path).unwrap();
+        let bridge = FakeBridge::new(Vec::new());
+        bridge
+            .report_status(&id.head, "failure", "main failed", None)
+            .unwrap();
+        for _ in 0..2 {
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[&id.head].0, "failure");
+        }
+        assert_eq!(
+            *bridge.retired_checks.borrow(),
+            [expected.clone(), expected]
+        );
+        assert_eq!(fs::read(path).unwrap(), receipt);
+    }
+
     impl PullBridge for FakeBridge {
         type Source = ();
+
+        fn retire_placement(&self, placement: &Placement, preserve_default: bool) -> Result<()> {
+            self.retired_checks
+                .borrow_mut()
+                .push(placement.plan.checks.keys().cloned().collect());
+            if preserve_default {
+                return Ok(());
+            }
+            self.report_status(
+                &placement.plan.request.identity.head,
+                "pending",
+                "Placement authorization unavailable",
+                None,
+            )
+        }
+
+        fn judge_placement(&self, _: &Ledger, _: &JudgeInput<'_>, _: &LedgerEntry) -> Result<()> {
+            bail!("native fixture cannot dispatch a placement")
+        }
 
         fn config(&self) -> &BridgeConfig {
             &self.config
         }
 
         fn open_pull_requests(&self) -> Result<Vec<PullRequest>> {
+            ensure!(!self.list_error.get(), "cannot read current pulls");
             Ok(self.pulls.borrow().clone())
         }
 
@@ -4348,15 +4884,19 @@ mod tests {
             &self,
             pull: &PullRequest,
             _source: Self::Source,
-            target: GitlabTarget,
-            scope: Scope,
-            repeat: Option<&Repeat>,
+            target: &PullTarget<'_>,
         ) -> Result<()> {
+            if let Some(placement) = target.placement {
+                self.retired_checks
+                    .borrow_mut()
+                    .push(placement.plan.checks.keys().cloned().collect());
+                self.report_status(&pull.head_sha, "pending", "No trusted owner", None)?;
+            }
             self.pull_checks.borrow_mut().push((
                 pull.head_sha.clone(),
-                target,
-                scope,
-                repeat.cloned(),
+                target.gitlab,
+                target.scope,
+                target.repeat.cloned(),
             ));
             Ok(())
         }
