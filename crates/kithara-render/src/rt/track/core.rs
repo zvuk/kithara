@@ -13,7 +13,7 @@ use crate::{
     CrossfadeCurve, CrossfadeEnvelope,
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock},
+    bridge::{DeckEvent, Fade, FadeDir, SlotMark, SlotState, TrackClock, protocol::MATERIAL_CUT},
     consts::DEFAULT_DECLICK,
     envelope::MusicalDeadline,
 };
@@ -169,28 +169,14 @@ impl PlayerTrack {
     }
 
     pub(in crate::rt) fn material_cut(&mut self) {
-        self.fade.material_out(
-            CrossfadeSettings {
-                duration: Seconds(crate::bridge::protocol::MATERIAL_CUT_SECONDS),
-                curve: CrossfadeCurve::Linear,
-                depth: 0.0,
-                position: 0.5,
-            },
-            self.sample_rate,
-        );
+        self.fade.material_out(MATERIAL_CUT, self.sample_rate);
     }
 
     pub(in crate::rt) fn recover_material(&mut self) {
         if self.fade.is_material_cut()
             && matches!(self.state, SlotState::Playing | SlotState::Stopped)
         {
-            let settings = CrossfadeSettings {
-                duration: Seconds(crate::bridge::protocol::MATERIAL_CUT_SECONDS),
-                curve: CrossfadeCurve::Linear,
-                depth: 0.0,
-                position: 0.5,
-            };
-            self.start(Fade::Crossfade(CrossfadeEnvelope::physical(settings)));
+            self.start(Fade::Crossfade(CrossfadeEnvelope::physical(MATERIAL_CUT)));
         }
     }
 

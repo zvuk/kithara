@@ -203,11 +203,10 @@ impl Deck {
                 if playing && let Some(track) = self.tracks.at_mut(from) {
                     track.material_cut();
                 }
-                let deadline = entry;
                 self.armed[from.index()] = Some(Armed {
                     seq: due.defer(),
                     action: EndAction::MaterialCut {
-                        deadline,
+                        deadline: entry,
                         epoch: self.epoch,
                     },
                 });

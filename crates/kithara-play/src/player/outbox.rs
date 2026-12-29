@@ -76,6 +76,7 @@ pub struct Outbox<'a> {
 
 struct Group {
     at: When<SessionFrame>,
+    dispatch: When<SessionFrame>,
     basis: Vec<(Slot, Option<Seq>)>,
     parts: Vec<DeckPart>,
 }
@@ -310,6 +311,13 @@ impl<'a> Outbox<'a> {
         let When::At(entry) = at else {
             return Err(PlayError::Untimed);
         };
+        let pass = self.pass().ok_or(PlayError::Untimed)?;
+        let rate = NonZeroU32::new(pass.output.sample_rate.output()).ok_or(PlayError::Untimed)?;
+        let frames =
+            FrameCount::for_seconds(kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS, rate);
+        let dispatch = When::At(entry - frames);
+        self.check_when(dispatch)?;
+        self.group.as_mut().ok_or(PlayError::Untimed)?.dispatch = dispatch;
         self.deck(at, vec![DeckPart::MaterialCut { from, entry }])?;
         Ok(())
     }
@@ -554,6 +562,7 @@ impl<'a> Outbox<'a> {
         }
         self.group = Some(Group {
             at,
+            dispatch: at,
             basis: Vec::new(),
             parts: Vec::new(),
         });
@@ -563,42 +572,24 @@ impl<'a> Outbox<'a> {
             Ok(value) => value,
             Err(error) => return Err((error, group.map_or_else(Vec::new, |group| group.parts))),
         };
-        let Some(Group { at, basis, parts }) =
-            group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
+        let Some(Group {
+            at,
+            dispatch,
+            basis,
+            parts,
+        }) = group.filter(|group| !group.parts.is_empty() || !group.basis.is_empty())
         else {
             return Ok((value, None));
         };
-        let staged = if matches!(parts.first(), Some(DeckPart::MaterialCut { .. })) {
-            let prepared = (|| {
-                let When::At(entry) = at else {
-                    return Err(PlayError::Untimed);
-                };
-                let pass = self.pass().ok_or(PlayError::Untimed)?;
-                let rate =
-                    NonZeroU32::new(pass.output.sample_rate.output()).ok_or(PlayError::Untimed)?;
-                let ramp = FrameCount::for_seconds(
-                    kithara_render::bridge::protocol::MATERIAL_CUT_SECONDS,
-                    rate,
-                );
-                let start = When::At(entry - ramp);
-                self.check_when(start)?;
-                if basis
-                    .iter()
-                    .any(|&(slot, expected)| self.deck.basis(slot, start) != expected)
-                {
-                    return Err(PlayError::NotReady);
-                }
-                Ok(start)
-            })();
-            match prepared {
-                Ok(start) => start,
-                Err(error) => return Err((error, parts)),
-            }
-        } else {
-            at
-        };
+        if dispatch != at
+            && basis
+                .iter()
+                .any(|&(slot, expected)| self.deck.basis(slot, dispatch) != expected)
+        {
+            return Err((PlayError::NotReady, parts));
+        }
         let seq = deck_sent_owned(self.deck.send(
-            staged,
+            dispatch,
             Batch {
                 basis,
                 commands: parts,

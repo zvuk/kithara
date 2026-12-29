@@ -12,7 +12,7 @@ use super::super::{
     Queue, Transition,
     command::play_error,
     slots::{Active, LoadState, Role},
-    types::{Continuation, SeekPosition, Target, TargetBound},
+    types::{Continuation, MaterialEntry, SeekPosition, Target, TargetBound},
 };
 use crate::{
     AdvanceReason,
@@ -344,7 +344,9 @@ where
             continued: None,
             repeat: None,
             chained: false,
-            material: self.material.take_start(id),
+            material: self.material.take_start(id).or_else(|| {
+                (reason == AdvanceReason::RemovedCurrent).then_some(MaterialEntry::Origin)
+            }),
         };
         if matches!(bound, Some(TargetBound::At(_))) {
             return self.enter_exact(target, auto, output, out);
@@ -523,6 +525,25 @@ where
         target: Target,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        if let Some(to) = target.material.and_then(MaterialEntry::held) {
+            match self.seek_sounding(to, out) {
+                Ok(seq) => {
+                    self.target.as_mut().ok_or(PlayError::NotReady)?.material =
+                        Some(MaterialEntry::Bound(to));
+                    return Ok(seq);
+                }
+                Err(QueueError::Play(PlayError::NotReady | PlayError::Full(_))) => return Ok(None),
+                Err(error) => {
+                    self.target = None;
+                    return Err(play_error(error));
+                }
+            }
+        }
+        if target.material.is_some()
+            && matches!(self.held_position, Some(SeekPosition::Pending { .. }))
+        {
+            return Ok(None);
+        }
         let command = if target.playing {
             let at = match target.bound {
                 Some(bound @ TargetBound::At(_)) => self

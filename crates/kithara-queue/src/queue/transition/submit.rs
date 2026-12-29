@@ -57,7 +57,7 @@ where
 
     pub(super) fn material_cut_slot(&self) -> Option<Slot> {
         self.target.filter(|target| {
-            target.has_entry()
+            target.needs_cut()
                 && !target.auto
                 && target.settings.duration.is_zero()
                 && !matches!(target.bound, Some(TargetBound::At(_)))

@@ -296,6 +296,7 @@ fn push<R: Protocol, M: Protocol, P: Protocol>(
         batch,
         seq,
         when,
+        projection: projected,
         publication: None,
     }));
     book.spend(projected, seq, &basis, None);

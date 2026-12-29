@@ -41,6 +41,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             inbox: self,
             at,
             offset,
+            projection: sent.projection,
             seq: sent.seq,
             basis: sent.batch.basis,
             commands: sent.batch.commands,
@@ -60,7 +61,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     }
 
     pub fn next_due(&mut self, start: P::Clock, frames: usize) -> Option<Due<'_, P>> {
-        self.reborrow().take_due(start, frames)
+        self.reborrow().take_due(start, frames, false)
+    }
+
+    /// Takes immediate work without consuming timed commands.
+    pub fn next_immediate(&mut self, at: P::Clock) -> Option<Due<'_, P>> {
+        self.reborrow().take_due(at, 1, true)
     }
 
     pub fn parked_batches(&self) -> impl Iterator<Item = &[P::Command]> {
@@ -150,6 +156,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         Some(Deferred {
             inbox: self,
             seq: sent.seq,
+            projection: sent.projection,
             basis: sent.batch.basis,
             commands: sent.batch.commands,
             outcome: Some(Outcome::Rejected(Rejection::Unanswered)),
@@ -164,7 +171,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             .chain(self.docket.arrived.iter())
             .filter(|later| replaces_batch(later, earlier))
             .max_by_key(|later| later.seq)
-            .map(|later| (later.seq, later.when))
+            .map(|later| (later.seq, later.projection))
     }
 
     fn retarget(
@@ -187,7 +194,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
 
     fn retire_replaced(&mut self, later: &Sent<P>) {
         while let Some(earlier) = self.take_replaced(later) {
-            self.retarget(earlier.seq, &earlier.batch.basis, later.seq, later.when);
+            self.retarget(
+                earlier.seq,
+                &earlier.batch.basis,
+                later.seq,
+                later.projection,
+            );
             self.reject(earlier, Rejection::Stale);
         }
     }
@@ -226,11 +238,15 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         mut self,
         start: P::Clock,
         frames: usize,
+        immediate: bool,
     ) -> Option<Due<'inbox, P>> {
         if frames == 0 {
             return None;
         }
         loop {
+            if immediate && self.docket.schedule.peek()? != When::Next {
+                return None;
+            }
             let (at, offset) = match self.docket.schedule.peek()? {
                 When::Next => (start, Some(Ok(0))),
                 When::At(at) => (at, P::frames_since(at, start).map(usize::try_from)),
@@ -333,7 +349,7 @@ fn retarget_batch<P: Protocol>(
         if *expected != Some(earlier_seq) {
             continue;
         }
-        *expected = if (sent.when, sent.seq) < (later_when, later_seq) {
+        *expected = if (sent.projection, sent.seq) < (later_when, later_seq) {
             earlier_basis
                 .iter()
                 .find(|(named, _)| named.index() == target.index())

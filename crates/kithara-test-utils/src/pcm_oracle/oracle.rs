@@ -37,7 +37,7 @@ pub enum OracleProfile {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct OracleConfig {
-    /// Length of each flank for the DC mean, in milliseconds.
+    /// Length of each flank for the envelope, prediction and DC mean, in milliseconds.
     pub dc_window_ms: u8,
     /// Minimum step as a fraction of the louder flank's RMS.
     pub envelope_ratio: f64,
@@ -65,7 +65,6 @@ pub struct ContinuityOracle {
     dc_window: usize,
     min_gap: usize,
     sample_rate: u32,
-    step_window: usize,
 }
 
 impl ContinuityOracle {
@@ -128,7 +127,6 @@ impl ContinuityOracle {
             dc_window: frames(u32::from(config.dc_window_ms) * consts::MICROS_PER_MS),
             min_gap,
             sample_rate,
-            step_window: frames(consts::MICROS_PER_MS),
         }
     }
 
@@ -144,8 +142,8 @@ impl ContinuityOracle {
         for frame in 1..pcm.len() {
             let end = frame - 1;
             let start = (frame + consts::MAX_CLICK_FRAMES + 1).min(pcm.len());
-            before.slide(pcm, end.saturating_sub(self.step_window)..end);
-            after.slide(pcm, start..(start + self.step_window).min(pcm.len()));
+            before.slide(pcm, end.saturating_sub(self.dc_window)..end);
+            after.slide(pcm, start..(start + self.dc_window).min(pcm.len()));
 
             let delta = pcm[frame] - pcm[frame - 1];
             let first = delta.abs();

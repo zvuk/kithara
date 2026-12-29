@@ -4,14 +4,14 @@ use kithara_signal::SegmentId;
 use kithara_test_utils::kithara;
 
 use super::core::{
-    A, B, BLOCK, LEVEL, assert_applied_at, at, constant_half, frame_at, mixer_without_declick, pcm,
-    receipts, render, render_frames, send, send_on,
+    A, B, BLOCK, LEVEL, assert_applied_at, at, constant_half, frame_at, mixer_without_declick,
+    outcome_of, pcm, receipts, render, render_frames, send, send_on,
 };
 use crate::{
     CrossfadeCurve,
     CrossfadeLength::Seconds,
     CrossfadeSettings,
-    bridge::{DeckPart, Fade, Returned, SlotState},
+    bridge::{DeckPart, Fade, Returned, SlotState, TrackClock},
 };
 
 fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::mock::TestEnds) {
@@ -40,10 +40,7 @@ fn playing_old(old: Box<crate::PcmReceiver>) -> (crate::mock::TestMixer, crate::
 #[kithara::test(tokio)]
 #[case::same_slot(true)]
 #[case::free_slot(false)]
-async fn material_cut_enters_once_after_a_linear_fade(
-    constant_half: &'static [u8],
-    #[case] same_slot: bool,
-) {
+async fn cut_enters_after_fade(constant_half: &'static [u8], #[case] same_slot: bool) {
     const FADE: usize = 176;
     const OFFSET: usize = 100;
     let old = pcm(constant_half, 60.0);
@@ -88,6 +85,16 @@ async fn material_cut_enters_once_after_a_linear_fade(
             },
         ],
     );
+    let boundary = BLOCK + OFFSET + FADE;
+    let following = send_on(
+        &mut ends,
+        at(boundary),
+        &[(incoming, Some(cut))],
+        vec![DeckPart::Clock {
+            slot: incoming,
+            clock: TrackClock::Media,
+        }],
+    );
     let mut left = render_frames(&mut mixer, BLOCK, OFFSET + FADE - 1);
     assert!(receipts(&mut ends).is_empty());
     left.extend(render_frames(
@@ -116,7 +123,8 @@ async fn material_cut_enters_once_after_a_linear_fade(
         .iter()
         .find(|(seq, ..)| *seq == cut)
         .expect("cut receipt");
-    assert_applied_at(outcome, BLOCK + OFFSET + FADE);
+    assert_applied_at(outcome, boundary);
+    assert_applied_at(outcome_of(&replies, following), boundary);
     if same_slot {
         assert!(parts.iter().any(|part| matches!(part, DeckPart::Returned(Returned::Pcm { pcm, .. }) if std::ptr::eq(pcm.as_ref(), old_ptr))));
     } else {
@@ -156,23 +164,22 @@ async fn refused_material_batch_leaves_the_sounding_slot_unchanged(constant_half
     assert!(left.iter().all(|sample| (*sample - LEVEL).abs() < 1e-6));
     let replies = receipts(&mut ends);
     assert!(matches!(
-        super::core::outcome_of(&replies, cut),
+        outcome_of(&replies, cut),
         kithara_command::Outcome::Rejected(_)
     ));
     assert_eq!(mixer.track(A).unwrap().state(), SlotState::Playing);
 }
 
 #[kithara::test(tokio)]
-#[case::epoch(true)]
-#[case::superseded(false)]
-async fn cancelled_material_cut_restores_the_original_audio(
-    constant_half: &'static [u8],
-    #[case] epoch_changed: bool,
-) {
+#[case::epoch(0)]
+#[case::superseded(1)]
+#[case::boundary_stop(2)]
+async fn cancelled_cut_recovers(constant_half: &'static [u8], #[case] mode: u8) {
     let (mut mixer, mut ends) = playing_old(pcm(constant_half, 60.0));
-    let cut = send(
+    let cut = send_on(
         &mut ends,
         When::Next,
+        &[(A, None)],
         vec![
             DeckPart::MaterialCut {
                 from: A,
@@ -190,39 +197,48 @@ async fn cancelled_material_cut_restores_the_original_audio(
             },
         ],
     );
-    render_frames(&mut mixer, BLOCK, 1);
+    let elapsed = if mode == 2 { 176 } else { 1 };
+    render_frames(&mut mixer, BLOCK, elapsed);
     assert!(receipts(&mut ends).is_empty());
-    if !epoch_changed {
-        send(
-            &mut ends,
-            When::Next,
-            vec![DeckPart::Start {
-                slot: A,
-                fade: Fade::Declick,
-            }],
-        );
+    if mode > 0 {
+        let slot = A;
+        let fade = Fade::Declick;
+        let part = if mode == 2 {
+            DeckPart::Stop { slot, fade }
+        } else {
+            DeckPart::Start { slot, fade }
+        };
+        send_on(&mut ends, When::Next, &[(A, None)], vec![part]);
     }
-    let epoch = kithara_signal::SessionEpoch::new(u64::from(epoch_changed));
-    super::core::render_frames_in(&mut mixer, epoch, BLOCK + 1, 1);
+    let epoch = kithara_signal::SessionEpoch::new(u64::from(mode == 0));
+    super::core::render_frames_in(&mut mixer, epoch, BLOCK + elapsed, 1);
     let replies = receipts(&mut ends);
+    assert_eq!(replies.len(), 1 + usize::from(mode > 0));
     assert!(matches!(
-        super::core::outcome_of(&replies, cut),
+        outcome_of(&replies, cut),
         kithara_command::Outcome::Rejected(_)
     ));
-    if epoch_changed {
+    if mode == 0 {
         assert!(matches!(
-            super::core::outcome_of(&replies, cut),
+            outcome_of(&replies, cut),
             kithara_command::Outcome::Rejected(kithara_command::Rejection::Refused(
                 crate::bridge::DeckRefusal::AxisRestarted
             ))
         ));
     }
-    let recovered = super::core::render_frames_in(&mut mixer, epoch, BLOCK + 2, BLOCK);
+    let recovered = super::core::render_frames_in(&mut mixer, epoch, BLOCK + elapsed + 1, BLOCK);
     assert!(
         recovered[BLOCK / 2..]
             .iter()
-            .all(|sample| (*sample - LEVEL).abs() < 1e-6)
+            .all(|sample| (*sample - if mode == 2 { 0.0 } else { LEVEL }).abs() < 1e-6)
     );
-    assert_eq!(mixer.track(A).unwrap().state(), SlotState::Playing);
+    assert_eq!(
+        mixer.track(A).unwrap().state(),
+        if mode == 2 {
+            SlotState::Stopped
+        } else {
+            SlotState::Playing
+        }
+    );
     assert!(receipts(&mut ends).is_empty());
 }

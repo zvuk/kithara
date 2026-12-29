@@ -1169,12 +1169,7 @@ impl SeamCapture {
             .get();
         let tail = &self.pcm[self.pcm.len() - context * channels..];
         for channel in 0..channels {
-            let samples: Vec<f32> = tail
-                .iter()
-                .skip(channel)
-                .step_by(channels)
-                .copied()
-                .collect();
+            let samples: Vec<_> = tail[channel..].iter().step_by(channels).copied().collect();
             let level = rms(&samples);
             assert!(
                 level > ACTIVE_RMS,

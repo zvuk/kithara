@@ -16,6 +16,14 @@ use crate::{CrossfadeEnvelope, PcmPacket, PcmReceiver};
 /// Seconds of the linear material-cut fade.
 pub const MATERIAL_CUT_SECONDS: f32 = 0.004;
 
+/// Linear envelope used for material cuts.
+pub const MATERIAL_CUT: crate::CrossfadeSettings = crate::CrossfadeSettings {
+    duration: crate::CrossfadeLength::Seconds(MATERIAL_CUT_SECONDS),
+    curve: crate::CrossfadeCurve::Linear,
+    depth: 0.0,
+    position: 0.5,
+};
+
 /// One scoped deck's commands, clock and verdicts.
 #[derive(Debug)]
 pub enum DeckProtocol {}

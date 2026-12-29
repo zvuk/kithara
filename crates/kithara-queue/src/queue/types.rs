@@ -112,36 +112,27 @@ pub(super) enum TargetBound {
     At(SessionFrame),
 }
 
-/// The media entry of a material replacement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MaterialEntry {
-    /// No seek follows the replacement.
     Unbound,
-    /// A seek that the incoming track did not get yet.
+    /// Distinct material keeps its prepared media position.
+    Origin,
     Held(Position),
-    /// A seek that the incoming track got.
     Bound(Position),
 }
 
 impl MaterialEntry {
-    pub(super) const fn from_seek(seek: Option<Position>) -> Self {
-        match seek {
-            Some(to) => Self::Held(to),
-            None => Self::Unbound,
-        }
-    }
-
     pub(super) const fn held(self) -> Option<Position> {
         match self {
             Self::Held(to) => Some(to),
-            Self::Unbound | Self::Bound(_) => None,
+            Self::Unbound | Self::Origin | Self::Bound(_) => None,
         }
     }
 
     pub(super) const fn position(self) -> Option<Position> {
         match self {
             Self::Held(to) | Self::Bound(to) => Some(to),
-            Self::Unbound => None,
+            Self::Unbound | Self::Origin => None,
         }
     }
 }
@@ -166,9 +157,11 @@ pub(super) struct Target {
 }
 
 impl Target {
-    /// Whether the incoming track enters at an explicit media position.
-    pub(super) const fn has_entry(&self) -> bool {
-        matches!(self.material, Some(MaterialEntry::Bound(_)))
+    pub(super) const fn needs_cut(&self) -> bool {
+        matches!(
+            self.material,
+            Some(MaterialEntry::Bound(_) | MaterialEntry::Origin)
+        )
     }
 
     /// Whether a replacement seat is in flight; its receipt alone applies

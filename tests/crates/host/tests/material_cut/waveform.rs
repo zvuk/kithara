@@ -122,11 +122,6 @@ impl Law {
         let mut cuts = Vec::new();
         for step in 0..entries.len().max(1) {
             let fade = self.fade_start(frames, marker, entry, origin.max(entry + 1));
-            if step > 0
-                && let Some(&frame) = frames.get(fade)
-            {
-                require(pure(frame, marker), Fault::Residue)?;
-            }
             let end = fade + self.ramp;
             require(end < frames.len(), Fault::Short)?;
             require(
@@ -180,7 +175,11 @@ impl Law {
 
         let mut instant = frames.to_vec();
         instant[first.fade..first.fade + self.ramp].fill(OLD);
-        assert_eq!(verdict(&instant, &ENTRIES), Some(Fault::Ramp));
+        assert_eq!(verdict(&instant, &ENTRIES), Some(Fault::Residue));
+        let mut bent = frames.to_vec();
+        let at = first.fade + self.ramp / 2;
+        bent[at] = bent[at].map(|sample| sample * 0.5);
+        assert_eq!(verdict(&bent, &ENTRIES), Some(Fault::Ramp));
         let samples = instant.as_flattened();
         let report = ContinuityOracle::check(OracleProfile::StrictUnit, samples, 2, self.rate);
         assert!(!report.artifacts.is_empty(), "the oracle misses a hard cut");

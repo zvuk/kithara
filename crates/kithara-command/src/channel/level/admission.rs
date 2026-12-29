@@ -55,7 +55,7 @@ impl<P: Protocol> LevelInbox<'_, P> {
                     Some(Rejection::Late)
                 } else if !self.docket.preparation_is_current(
                     &sent.batch.basis,
-                    (sent.when, sent.seq),
+                    (sent.projection, sent.seq),
                     start,
                 ) {
                     Some(Rejection::Stale)

@@ -1,4 +1,6 @@
-use kithara_command::{Inbox, Receipt};
+use std::num::NonZeroUsize;
+
+use kithara_command::{ChannelConfig, Inbox, Receipt, channel};
 use kithara_play::Position;
 use kithara_render::{
     LaneApplied, LaneCommand, LaneProtocol, LoadRefusal,
@@ -137,7 +139,7 @@ async fn navigation_cancels_an_uncommitted_source_change(#[by_ref] worker_owner:
     assert_eq!(queue.control().tracks()[0].url, before.url);
     assert!(!queue.tracks.is_changing_source(first));
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
-    crate::mock::finish(&mut queue, &mut rig);
+    finish(&mut queue, &mut rig);
     assert_eq!(queue.control().current().unwrap().id, second);
     drop((queue, rig));
     dir.finish().await;
@@ -201,6 +203,9 @@ impl Opened {
 impl Material {
     async fn playing(worker: &Worker, slots: usize) -> Self {
         let (mut queue, mut deck, dir) = empty_queue(worker);
+        let capacity = NonZeroUsize::new(3).unwrap();
+        (deck.dispatcher, deck.opens) =
+            channel(ChannelConfig::builder().capacity(capacity).build());
         queue.active = Slots::new(slots);
         queue.config.action_at_item_end = ActionAtItemEnd::None;
         let first = TrackId::allocate();
@@ -495,29 +500,50 @@ impl Material {
 }
 
 #[kithara::test(tokio)]
-#[case::free_slot(4)]
-#[case::same_slot(1)]
-async fn a_seek_during_preparation_sets_the_replacement_entry(
+#[case::free_slot(4, false)]
+#[case::same_slot(1, false)]
+#[case::submitted(4, true)]
+#[case::submitted_same_slot(1, true)]
+async fn a_seek_reprepares_the_material_entry(
     #[by_ref] worker_owner: &WorkerOwner,
     #[case] slots: usize,
+    #[case] submitted: bool,
 ) {
     let mut rig = Material::playing(&worker_owner.0, slots).await;
     let to = Position::from_millis(10);
     rig.replace("b.wav").unwrap();
-    rig.seek(10);
-    assert!(rig.queue.tracks.is_changing_source(rig.first));
-    assert_eq!(rig.entry(), Some(MaterialEntry::Held(to)));
-    assert_eq!(rig.queue.control().position_seconds(), Some(0.01));
-
+    if !submitted {
+        rig.seek(10);
+        assert!(rig.queue.tracks.is_changing_source(rig.first));
+        assert_eq!(rig.entry(), Some(MaterialEntry::Held(to)));
+        assert_eq!(rig.queue.control().position_seconds(), Some(0.01));
+    }
     let mut opened = rig.open();
     rig.attach();
-    assert_eq!(rig.entry(), Some(MaterialEntry::Bound(to)));
-    assert!(rig.queue.pending_handover.is_none());
-    tick_fixture(&mut rig.queue, &mut rig.deck);
-    assert!(rig.queue.pending_handover.is_none());
-
+    if submitted {
+        let seq = rig.queue.pending_handover.unwrap().seq;
+        rig.seek(10);
+        assert!(matches!(
+            rig.apply(QueueCommand::Seek {
+                to: Position::from_millis(20)
+            }),
+            Err(PlayError::Full("material entry"))
+        ));
+        let replies = rig.run(0);
+        assert!(
+            replies
+                .iter()
+                .any(|r| r.seq() == seq && matches!(r.outcome(), Outcome::Rejected(_)))
+        );
+        rig.settle(replies);
+    } else {
+        assert_eq!(rig.entry(), Some(MaterialEntry::Bound(to)));
+        assert!(rig.queue.pending_handover.is_none());
+        tick_fixture(&mut rig.queue, &mut rig.deck);
+        assert!(rig.queue.pending_handover.is_none());
+    }
     opened.answer_seek(to);
-    tick_fixture(&mut rig.queue, &mut rig.deck);
+    rig.attach();
     opened.assert_idle();
     rig.enter_cut();
     assert_eq!(rig.url(), Some(rig.uri("b.wav")));
@@ -597,35 +623,6 @@ async fn a_failed_replacement_drops_its_seek(#[by_ref] worker_owner: &WorkerOwne
     rig.enter_continued();
     assert_eq!(rig.url(), Some(rig.uri("c.wav")));
     assert_eq!(rig.position(), Position::ZERO);
-    rig.close().await;
-}
-
-#[kithara::test(tokio)]
-async fn a_seek_after_submission_reaches_the_entered_replacement(
-    #[by_ref] worker_owner: &WorkerOwner,
-) {
-    let mut rig = Material::playing(&worker_owner.0, 4).await;
-    let to = Position::from_millis(10);
-    rig.replace("b.wav").unwrap();
-    let mut opened = rig.open();
-    rig.attach();
-    let submitted = rig.queue.pending_handover.unwrap().seq;
-    rig.seek(10);
-    assert_eq!(rig.replace("c.wav"), None);
-    assert_eq!(rig.queue.pending_handover.unwrap().seq, submitted);
-    opened.assert_idle();
-
-    rig.enter_continued();
-    assert_eq!(rig.url(), Some(rig.uri("b.wav")));
-    assert!(rig.queue.target.is_none());
-    assert!(matches!(
-        rig.queue.held_position,
-        Some(SeekPosition::Pending { to: held, .. }) if held == to
-    ));
-    opened.answer_seek(to);
-    rig.attach();
-    let next = rig.open();
-    assert_eq!(next.position, to);
     rig.close().await;
 }
 
@@ -713,10 +710,7 @@ async fn a_queued_entry_replacement_follows_a_failed_one(#[by_ref] worker_owner:
 #[case::callback_512(512)]
 #[case::callback_1024(1_024)]
 #[case::threaded_delivery(4_851)]
-async fn bounded_backlog_preserves_replacement_admission_at_all_deliveries(
-    #[by_ref] worker_owner: &WorkerOwner,
-    #[case] delivery: usize,
-) {
+async fn backlog_stays_bounded(#[by_ref] worker_owner: &WorkerOwner, #[case] delivery: usize) {
     let mut rig = Material::playing(&worker_owner.0, 4).await;
     rig.deliver_in(delivery);
     rig.replace("b.wav").unwrap();
@@ -769,7 +763,12 @@ async fn transport_and_navigation_drop_queued_replacements(
         assert_eq!(rig.replace("c.wav"), None);
     }
     rig.seek(10);
-    let listed = rig.queue.track_ids();
+    let listed: Vec<_> = rig
+        .queue
+        .track_ids()
+        .into_iter()
+        .filter(|id| command != 4 || *id != rig.first)
+        .collect();
     let transition = Transition::None;
     rig.apply(match command {
         0 => QueueCommand::Pause { at: When::Next },
@@ -781,13 +780,14 @@ async fn transport_and_navigation_drop_queued_replacements(
             transition,
             at: When::Next,
         },
-        _ => QueueCommand::Previous(transition),
+        3 => QueueCommand::Previous(transition),
+        _ => QueueCommand::Remove(rig.first),
     })
     .unwrap();
     assert!(!rig.queue.material.is_waiting());
     assert!(!rig.queue.tracks.is_changing_source(rig.first));
     assert_eq!(rig.queue.track_ids(), listed);
-    if !entries {
+    if !entries && command != 4 {
         assert_eq!(rig.url(), Some(rig.uri("entry.wav")));
     }
     if command == 0 && entries {

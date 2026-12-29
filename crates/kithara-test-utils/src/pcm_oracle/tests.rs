@@ -77,12 +77,12 @@ fn sub_full_scale_click_marks_only_the_damaged_channel_at_the_seam() {
 #[case::descending_twelve_khz(12_000.0, -1.0)]
 #[case::rising_bass(40.0, 1.0)]
 #[case::descending_bass(40.0, -1.0)]
-fn carrier_cannot_hide_or_shift_an_impulse_or_dc_edge(#[case] hz: f64, #[case] direction: f64) {
+fn carrier_preserves_fault_onsets(#[case] hz: f64, #[case] direction: f64) {
     let amplitude = direction * 10_f64.powf(-6.0 / 20.0);
     let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (amplitude * tone(frame, hz, RATE)).as_())
         .collect();
-    check_carrier(&pcm);
+    check_carrier(&pcm, SEAM);
 }
 
 #[kithara::test]
@@ -95,8 +95,8 @@ fn two_tones_cannot_mask_an_impulse_or_dc_edge() {
     let bass: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (-0.5 * tone(frame, 40.0, RATE) + 0.01 * tone(frame, 12_000.0, RATE)).as_())
         .collect();
-    check_carrier(&treble);
-    check_carrier(&bass);
+    check_carrier(&treble, SEAM);
+    check_carrier(&bass, SEAM);
 }
 
 #[kithara::test]
@@ -104,7 +104,7 @@ fn whole_cycles_preserve_the_measured_dc_shift() {
     let pcm: Vec<f32> = (0..2 * SEAM)
         .map(|frame| (0.375 * tone(frame, 100.0, RATE) + 0.1875 * tone(frame, 200.0, RATE)).as_())
         .collect();
-    check_carrier(&pcm);
+    check_carrier(&pcm, SEAM);
 }
 
 #[kithara::test]
@@ -114,7 +114,7 @@ fn repeated_three_tone_carrier_preserves_both_defects() {
         .cycle()
         .take(2 * SEAM)
         .collect();
-    check_carrier(&pcm);
+    check_carrier(&pcm, SEAM);
 }
 
 #[kithara::test]
@@ -139,33 +139,30 @@ fn full_dc_windows_resolve_a_cycle_longer_than_half_the_step_window() {
     }
 }
 
-fn check_carrier(pcm: &[f32]) {
+fn check_carrier(pcm: &[f32], seam: usize) {
     ContinuityOracle::check(STRICT, pcm, 1, RATE).assert_clean("carrier");
     for sign in [-1.0, 1.0] {
         let mut impulse = pcm.to_vec();
-        impulse[SEAM] += sign * 0.5;
+        impulse[seam] += sign * 0.5;
         let clicks = ContinuityOracle::check(STRICT, &impulse, 1, RATE);
-        matching(&clicks, ContinuityArtifactKind::StepClick, SEAM, 0);
+        matching(&clicks, ContinuityArtifactKind::StepClick, seam, 0);
         assert_eq!(clicks.artifacts.len(), 1, "{clicks:?}");
 
         let mut shifted = pcm.to_vec();
-        for sample in &mut shifted[SEAM..] {
+        for sample in &mut shifted[seam..] {
             *sample += sign * 0.25;
         }
         let jumps = ContinuityOracle::check(STRICT, &shifted, 1, RATE);
-        let jump = matching(&jumps, ContinuityArtifactKind::DcJump, SEAM, 0);
+        let jump = matching(&jumps, ContinuityArtifactKind::DcJump, seam, 0);
         assert!((jump.magnitude - 0.25).abs() < 0.01, "{jumps:?}");
-        assert!(jumps.artifacts.iter().all(|hit| hit.frame == SEAM));
+        assert!(jumps.artifacts.iter().all(|hit| hit.frame == seam));
     }
 }
 
 #[kithara::test]
 #[case::minus_six_dbfs(10_f32.powf(-6.0 / 20.0), 2)]
 #[case::below_full_scale(0.49, 5)]
-fn short_steps_on_a_quarter_rate_tone_keep_their_onset(
-    #[case] amplitude: f32,
-    #[case] max_width: usize,
-) {
+fn short_steps_keep_their_onset(#[case] amplitude: f32, #[case] max_width: usize) {
     let pcm: Vec<_> = [0.0, -amplitude, 0.0, amplitude]
         .into_iter()
         .cycle()
@@ -519,4 +516,16 @@ fn nonfinite_sample_identifies_its_frame_and_channel() {
 fn failure_identifies_the_capture_and_first_defect() {
     let pcm = audio_with_gap(RATE, 96);
     ContinuityOracle::check(STRICT, &pcm, 1, RATE).assert_clean("loop wrap");
+}
+
+#[kithara::test]
+fn a_period_not_aligned_to_the_dc_window_keeps_impulse_and_offset_edges() {
+    let cycle: Vec<_> = [-0.5; 6]
+        .into_iter()
+        .chain([0.5; 6])
+        .chain([-0.5; 7])
+        .chain([0.5; 7])
+        .collect();
+    let pcm: Vec<f32> = (0..960).map(|i| cycle[(i + 2) % cycle.len()]).collect();
+    check_carrier(&pcm, 480);
 }

@@ -79,7 +79,6 @@ where
         let crossfading = outgoing
             .and_then(|current| self.active.get(current))
             .is_some_and(|active| active.slot != incoming_slot);
-        self.commit_material(target);
         if let Some(current) = outgoing {
             self.retire_outgoing(current, at, target)?;
         }

@@ -168,34 +168,31 @@ async fn cold_hls() -> (TestServerHelper, Url) {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod continuity {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroU32;
 
     use kithara::{
-        assets::{AssetStore, StorageBackend},
-        audio::AudioEvent,
-        decode::DecoderBackend,
         effects::{Ceiling, LimiterConfig},
         events::{EventReceiver, TryRecvError},
-        host::{HostConfig, HostSettings},
-        platform::time::{self, Duration, WallInstant},
-        play::{ResourceConfig, ResourceSrc},
+        host::HostSettings,
+        platform::time::WallInstant,
         signal::{AudioSpec, SegmentId},
     };
     use kithara_integration_tests::{
-        HlsFixtureBuilder, SegmentGateHandle, TestServerHelper,
-        fixture_protocol::DelayRule,
-        kithara,
+        SegmentGateHandle,
         offline::{LOCAL_LOAD_DEADLINE, OfflinePlayer, OfflinePlayerOptions},
         output_continuity::CONTINUITY_BLOCK_FRAMES,
         phase_continuity::{CHANNELS, FREQ_HZ, SAMPLE_RATE},
         waits::render_until_position,
     };
     use kithara_test_fixtures::signal::rms;
-    use kithara_test_utils::{
-        bufpool::pools,
-        pcm_oracle::{ContinuityOracle, OracleProfile},
-    };
+    use kithara_test_utils::pcm_oracle::{ContinuityOracle, OracleProfile};
     use url::Url;
+
+    use super::{
+        AssetStore, AudioEvent, DecoderBackend, DelayRule, Duration, HlsFixtureBuilder, HostConfig,
+        NonZeroUsize, ResourceConfig, ResourceSrc, StorageBackend, TestServerHelper, Url, kithara,
+        pools, time,
+    };
 
     const SINE_SEGMENT_COUNT: usize = 30;
     const COLD_SEEK_SEGMENT: usize = 22;
@@ -265,12 +262,7 @@ mod continuity {
 
         let channels = usize::from(spec.channels());
         for channel in 0..channels {
-            let samples: Vec<f32> = pcm
-                .iter()
-                .skip(channel)
-                .step_by(channels)
-                .copied()
-                .collect();
+            let samples: Vec<_> = pcm[channel..].iter().step_by(channels).copied().collect();
             let level = rms(&samples);
             assert!(
                 level > ACTIVE_RMS,
@@ -395,17 +387,10 @@ mod continuity {
             }
         }
         let parked = waiter.await.expect("withheld seek-target waiter");
-        if requested_before_seek == 0 {
-            assert!(
-                parked > 0,
-                "seek requested withheld segment {COLD_SEEK_SEGMENT}"
-            );
-        } else {
-            assert!(
-                parked >= requested_before_seek,
-                "pre-seek withheld request must remain visible: {requested_before_seek} -> {parked}"
-            );
-        }
+        assert!(
+            parked > 0 && parked >= requested_before_seek,
+            "gate requests {requested_before_seek} -> {parked}"
+        );
         let completed = completed.expect("SeekComplete inside the capture");
         let (segment, played, position) =
             landed.expect("consumed post-seek PCM inside the capture");

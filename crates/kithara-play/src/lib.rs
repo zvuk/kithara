@@ -56,7 +56,8 @@ pub use kithara_render::{
         FxSlotSnapshot, FxTarget, LayoutRevision, MixTapWriter, OutputMeterReport,
         ParameterCurveError, ParameterKnot, ParameterSnapshot, PlaybackFault, Returned, RouteKnob,
         RtMetricsSnapshot, Slot, SlotGainProgram, SlotOutputSnapshot, SlotSnapshot, TrackClock,
-        Trim, protocol::MATERIAL_CUT_SECONDS,
+        Trim,
+        protocol::{MATERIAL_CUT, MATERIAL_CUT_SECONDS},
     },
     dispatch,
     rt::{

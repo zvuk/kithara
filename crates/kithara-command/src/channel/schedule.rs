@@ -16,13 +16,6 @@ impl<P: Protocol> Schedule<P> {
         }
     }
 
-    pub(super) fn before(&self, key: (When<P::Clock>, Seq)) -> impl Iterator<Item = &Sent<P>> {
-        self.items
-            .iter()
-            .rev()
-            .take_while(move |sent| sent.key() < key)
-    }
-
     pub(super) fn insert(&mut self, sent: Sent<P>) {
         debug_assert!(
             self.items.len() < self.items.capacity(),
@@ -31,6 +24,10 @@ impl<P: Protocol> Schedule<P> {
         let key = sent.key();
         let index = self.items.partition_point(|item| item.key() > key);
         self.items.insert(index, sent);
+    }
+
+    pub(super) fn as_slice(&self) -> &[Sent<P>] {
+        &self.items
     }
 
     pub(super) fn take_if(&mut self, mut take: impl FnMut(&Sent<P>) -> bool) -> Option<Sent<P>> {

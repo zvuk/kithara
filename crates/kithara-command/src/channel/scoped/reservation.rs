@@ -32,8 +32,9 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
             return Err(SendError::Closed(reserved.batch));
         }
         self.root.cancel(reserved.seq);
+        let projection = R::projection_when(When::At(at), &reserved.batch.commands);
         self.root.spend(
-            R::projection_when(When::At(at), &reserved.batch.commands),
+            projection,
             reserved.seq,
             &reserved.batch.basis,
             Some(Arc::clone(participant.decision())),
@@ -43,6 +44,7 @@ impl<R: Protocol, M: Protocol> ScopedSender<R, M> {
             seq: reserved.seq,
             batch: reserved.batch,
             when: When::At(at),
+            projection,
             publication: Some(participant),
         }));
         Ok(seq)

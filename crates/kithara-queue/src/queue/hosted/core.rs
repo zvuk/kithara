@@ -82,7 +82,6 @@ where
                     },
                     out,
                 );
-                self.material.settle_late(active.item, &settled);
                 if let Some(super::super::types::SeekPosition::Pending {
                     item,
                     sent: SeekBatch::Deck(caller),

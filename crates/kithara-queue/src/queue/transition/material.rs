@@ -4,8 +4,8 @@ use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
 use kithara_events::TrackId;
 use kithara_play::{
-    Bound, Outbox, OutputSnapshot, PlayError, Player, Position, SeekBatch, Settled, Track,
-    TrackFactory, TrackStatus as PlayingStatus,
+    Bound, Outbox, OutputSnapshot, PlayError, Player, Position, Track, TrackCommand, TrackFactory,
+    TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -27,27 +27,16 @@ where
 {
     source: TrackSource<S>,
     entry: Option<Position>,
-    /// The entry that `id` replaces; `None` changes the source of `id`.
     replaces: Option<TrackId>,
     id: TrackId,
 }
 
-/// A seek that arrived after its replacement was submitted.
-#[derive(Clone, Copy)]
-struct LateSeek {
-    to: Position,
-    sent: Option<SeekBatch>,
-    item: TrackId,
-}
-
-/// Admitted material replacements in arrival order behind the active target.
 #[derive_where::derive_where(Default)]
 pub(in crate::queue) struct MaterialBacklog<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pending: VecDeque<PendingMaterial<S>>,
-    late: Option<LateSeek>,
     starting: Option<(TrackId, MaterialEntry)>,
 }
 
@@ -57,21 +46,10 @@ where
 {
     pub(in crate::queue) fn clear(&mut self) {
         self.pending.clear();
-        self.late = None;
     }
 
     pub(in crate::queue) fn is_waiting(&self) -> bool {
-        !self.pending.is_empty() || self.late.is_some()
-    }
-
-    pub(in crate::queue) fn settle_late(&mut self, item: TrackId, settled: &Settled) {
-        if let Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } = settled
-            && self
-                .late
-                .is_some_and(|late| late.item == item && late.sent == Some(SeekBatch::Deck(*seq)))
-        {
-            self.late = None;
-        }
+        !self.pending.is_empty()
     }
 
     pub(super) fn take_start(&mut self, id: TrackId) -> Option<MaterialEntry> {
@@ -89,10 +67,11 @@ where
     fn active_material(&self) -> Option<Target> {
         self.target.filter(|target| {
             target.material.is_some()
-                && self
-                    .active
-                    .iter()
-                    .any(|active| active.item == target.to && active.role == Role::Incoming)
+                && (self.current == Some(target.to)
+                    || self
+                        .active
+                        .iter()
+                        .any(|active| active.item == target.to && active.role == Role::Incoming))
         })
     }
 
@@ -100,7 +79,15 @@ where
         self.material.pending.iter().any(|pending| pending.id == id)
     }
 
-    /// The listed entry that holds the place of the material replacements.
+    pub(in crate::queue) fn depends_on_material(&self, id: TrackId) -> bool {
+        self.active_material().is_some_and(|target| target.to == id)
+            || self
+                .material
+                .pending
+                .iter()
+                .any(|pending| pending.id == id || pending.replaces == Some(id))
+    }
+
     fn listed_material(&self) -> Option<TrackId> {
         self.material
             .pending
@@ -114,18 +101,15 @@ where
             .pending
             .back()
             .map(|pending| pending.id)
-            .or_else(|| self.material.late.map(|late| late.item))
             .or_else(|| self.active_material().map(|target| target.to))
     }
 
-    /// The entry that the latest admitted replacement shows before it enters.
     pub(in crate::queue) fn material_position(&self) -> Option<Position> {
         self.material
             .pending
             .iter()
             .rev()
             .find_map(|pending| pending.entry)
-            .or_else(|| self.material.late.map(|late| late.to))
             .or_else(|| self.active_material()?.material?.position())
     }
 
@@ -147,8 +131,6 @@ where
         Ok(None)
     }
 
-    /// Runs a transport or navigation command. The queued replacements end
-    /// when the command is accepted or displaces the target.
     pub(in crate::queue) fn supersede_material<G>(
         &mut self,
         run: G,
@@ -182,7 +164,7 @@ where
         if old.is_some() && old == self.listed_material() {
             return self.queue_material(id, source, self.material_owner());
         }
-        self.start_material((id, MaterialEntry::Held(Position::ZERO)), |queue| {
+        self.start_material((id, MaterialEntry::Origin), |queue| {
             queue.replace_entry(index, id, source, output, out)
         })
     }
@@ -203,8 +185,6 @@ where
         })
     }
 
-    /// Binds a seek to the latest admitted replacement. `false` leaves the
-    /// seek to the sounding track.
     pub(in crate::queue) fn bind_material_seek(
         &mut self,
         to: Position,
@@ -213,12 +193,31 @@ where
         if self.material_owner().is_none() {
             return Ok(false);
         }
+        let occupied = self.material.pending.back().map_or_else(
+            || {
+                self.target
+                    .and_then(|target| target.material?.position())
+                    .is_some()
+            },
+            |pending| pending.entry.is_some(),
+        );
+        if occupied {
+            return Err(PlayError::Full("material entry").into());
+        }
         self.refuse_material_custody()?;
+        if self.pending_handover.is_some() && self.material.pending.is_empty() {
+            let target = self.target.ok_or(PlayError::NotReady)?;
+            let index = self.incoming_index(target.to).ok_or(PlayError::NotReady)?;
+            self.active
+                .get_mut(index)
+                .ok_or(PlayError::NoActiveSlot)?
+                .track
+                .apply(TrackCommand::Supersede, out)?;
+            self.target.as_mut().ok_or(PlayError::NotReady)?.stale =
+                self.pending_handover.map(|pending| pending.seq);
+        }
         if let Some(pending) = self.material.pending.back_mut() {
             pending.entry = Some(to);
-        } else if let Some(late) = &mut self.material.late {
-            late.to = to;
-            late.sent = None;
         } else if let Some(target) = &mut self.target {
             target.material = Some(MaterialEntry::Held(to));
             if let Err(error) = self.enter_armed(out) {
@@ -290,11 +289,12 @@ where
             replaces,
             id,
         } = pending;
-        let start = (
-            id,
-            MaterialEntry::from_seek(entry.or(replaces.map(|_| Position::ZERO))),
-        );
-        let result = self.start_material(start, |queue| match replaces {
+        let entry = match (entry, replaces) {
+            (Some(to), _) => MaterialEntry::Held(to),
+            (None, Some(_)) => MaterialEntry::Origin,
+            (None, None) => MaterialEntry::Unbound,
+        };
+        let result = self.start_material((id, entry), |queue| match replaces {
             None => queue.replace_current_source(id, source, output, out),
             Some(old) => queue.enter_queued_material((old, id), source, output, out),
         });
@@ -311,7 +311,6 @@ where
         }
     }
 
-    /// Starts queued replacements in order after the active one settles.
     pub(in crate::queue) fn advance_material(
         &mut self,
         output: Option<&OutputSnapshot>,
@@ -320,13 +319,19 @@ where
         if !self.material.is_waiting() || self.shutdown.is_cancelled() {
             return;
         }
-        self.advance_late_seek(out);
         for _ in 0..self.material.pending.len() {
             if output.is_none()
                 || out.deck_available() == 0
-                || out.dispatcher_available() <= consts::SELECT_DISPATCH_RESERVE
+                || out.dispatcher_available() == 0
                 || self.material_busy()
             {
+                return;
+            }
+            if let Err(error) = self.cancel_auto(out) {
+                tracing::debug!(%error, "material preparation waits for dispatcher room");
+                return;
+            }
+            if out.dispatcher_available() == 0 || out.deck_available() == 0 {
                 return;
             }
             if let Some(pending) = self.material.pending.pop_front() {
@@ -335,66 +340,12 @@ where
         }
     }
 
-    fn advance_late_seek(&mut self, out: &mut Outbox<'_>) {
-        let Some(late) = self.material.late else {
-            return;
-        };
-        let current = self
-            .active_current_index()
-            .and_then(|index| self.active.get_mut(index))
-            .filter(|active| {
-                active.item == late.item
-                    && !matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Failed { .. } | PlayingStatus::Released
-                    )
-            });
-        let Some(active) = current else {
-            self.material.late = None;
-            return;
-        };
-        match late.sent {
-            Some(SeekBatch::Deck(_)) if !active.track.follows_host() => {}
-            Some(SeekBatch::Deck(seq) | SeekBatch::Lane(seq)) => {
-                if active.track.seek_applied(seq).is_some() {
-                    self.material.late = None;
-                }
-            }
-            None => match self.seek_sounding(late.to, out) {
-                Err(QueueError::Play(PlayError::Full(_) | PlayError::NotReady)) => {}
-                Ok(Some(_)) => {
-                    let sent = match self.held_position {
-                        Some(SeekPosition::Pending { sent, .. }) => Some(sent),
-                        _ => None,
-                    };
-                    self.material.late = sent.map(|_| LateSeek { sent, ..late });
-                }
-                Ok(None) => self.material.late = None,
-                Err(error) => {
-                    warn!(%error, "replacement refused its late seek");
-                    self.material.late = None;
-                }
-            },
-        }
-    }
-
-    /// Keeps what a committed replacement still owes after its target ends.
-    pub(super) fn commit_material(&mut self, target: Target) {
-        if let Some(to) = target.material.and_then(MaterialEntry::held) {
-            self.material.late = Some(LateSeek {
-                to,
-                sent: None,
-                item: target.to,
-            });
-        }
-    }
-
     fn material_busy(&self) -> bool {
-        self.material.late.is_some()
-            || self.pending_handover.is_some()
-            || self
-                .target
-                .is_some_and(|target| !target.auto && self.incoming_index(target.to).is_some())
+        self.pending_handover.is_some()
+            || self.target.is_some_and(|target| {
+                !target.auto
+                    && (target.material.is_some() || self.incoming_index(target.to).is_some())
+            })
     }
 }
 
@@ -403,9 +354,8 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Whether `id` continues the timeline of the sounding source.
     pub(super) fn continues_source(&self, id: TrackId) -> bool {
-        self.tracks.is_changing_source(id) && self.target.is_none_or(|target| !target.has_entry())
+        self.tracks.is_changing_source(id) && self.target.is_none_or(|target| !target.needs_cut())
     }
 
     fn enter_queued_material(
@@ -447,7 +397,6 @@ where
         )
     }
 
-    /// The first frame of a cut, after the sounding track played a short interval.
     pub(super) fn material_floor(&self, earliest: SessionFrame) -> SessionFrame {
         let since = self
             .active_current_index()
@@ -461,7 +410,6 @@ where
         })
     }
 
-    /// Gives a held entry to the incoming track once and waits for readiness.
     pub(super) fn prepare_material(
         &mut self,
         index: usize,
@@ -490,7 +438,7 @@ where
             if let Some(target) = &mut self.target {
                 target.material = Some(MaterialEntry::Bound(to));
             }
-        } else if !target.has_entry() {
+        } else if !target.needs_cut() {
             return Ok(true);
         }
         let track = &self.active.get(index).ok_or(PlayError::NoActiveSlot)?.track;

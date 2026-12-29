@@ -1,7 +1,10 @@
 use kithara_test_utils::kithara;
 
 use super::Slot;
-use crate::{Batch, ChannelConfig, Outcome, Protocol, Rejection, When, channel};
+use crate::{
+    Batch, ChannelConfig, Outcome, Protocol, Publication, PublicationState, Rejection, Seq, When,
+    channel,
+};
 
 #[derive(Debug)]
 struct Held;
@@ -13,6 +16,9 @@ impl Protocol for Held {
     type Refusal = ();
     type Target = Slot;
 
+    fn conflicts(_: (Seq, When<u64>, &Batch<Self>), _: (Seq, When<u64>, &Batch<Self>)) -> bool {
+        false
+    }
     fn frames_since(at: u64, start: u64) -> Option<u64> {
         at.checked_sub(start)
     }
@@ -22,9 +28,10 @@ impl Protocol for Held {
 }
 
 #[kithara::test]
-#[case::enters(false)]
-#[case::intervening_command(true)]
-fn held_batch_projects_at_entry_and_arbitrates_intervening_commands(#[case] intervene: bool) {
+#[case::enters(false, true)]
+#[case::parked(true, true)]
+#[case::scheduled(true, false)]
+fn held_entry_orders_dependencies(#[case] intervene: bool, #[case] parked: bool) {
     let (mut sender, mut inbox) = channel::<Held>(ChannelConfig::builder().targets(1).build());
     let make = |entry| Batch {
         basis: vec![(Slot(0), None)],
@@ -34,11 +41,31 @@ fn held_batch_projects_at_entry_and_arbitrates_intervening_commands(#[case] inte
     assert_eq!(sender.basis(Slot(0), When::At(7)), None);
     assert_eq!(sender.basis(Slot(0), When::At(10)), Some(held));
     inbox.drain();
-    assert_eq!(inbox.next_due(5, 1).unwrap().defer(), held);
+    if parked {
+        let mut due = inbox.next_due(5, 1).unwrap();
+        due.commands_mut().clear();
+        assert_eq!(due.defer(), held);
+    }
     let other = if intervene {
         let seq = sender.send(When::At(7), make(7)).unwrap();
         assert_eq!(sender.basis(Slot(0), When::At(10)), Some(seq));
+        let (proposal, mut votes) = Publication::new(std::num::NonZeroUsize::MIN);
+        sender
+            .propose(
+                12,
+                Batch {
+                    basis: vec![(Slot(0), Some(seq))],
+                    commands: vec![12],
+                },
+                votes.pop().unwrap(),
+            )
+            .unwrap();
         inbox.drain();
+        inbox.prepare_timed(if parked { 5 } else { 0 }, |_| Ok(()));
+        assert_eq!(proposal.state(), PublicationState::Ready);
+        if !parked {
+            assert_eq!(inbox.next_due(5, 1).unwrap().defer(), held);
+        }
         inbox.next_due(7, 1).unwrap().apply(());
         assert!(inbox.resume(held, 10, 10).is_none());
         Some(seq)

@@ -149,7 +149,7 @@ struct Rig {
 }
 
 impl Rig {
-    async fn open(rate: u32, slots: usize) -> Self {
+    async fn open(rate: u32, slots: usize, neighbor: bool) -> Self {
         let spec = AudioSpec::stereo(NonZeroU32::new(rate).expect("nonzero rate"));
         let options = OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
@@ -167,6 +167,7 @@ impl Rig {
             .build();
         let queue = Queue::new(
             QueueConfig::builder()
+                .action_at_item_end(kithara::queue::ActionAtItemEnd::None)
                 .prep(harness.resource_prep().clone())
                 .store(memory_asset_store())
                 .mixer(mixer)
@@ -193,6 +194,10 @@ impl Rig {
             witnesses: Vec::new(),
             published: Vec::new(),
         };
+        if neighbor {
+            let (source, _) = rig.incoming(0);
+            let _next = append_source_loaded(&rig.harness, &rig.queue, source).await;
+        }
         let transition = Transition::None;
         rig.admit(vec![QueueCommand::Select { id, transition }])
             .await;
@@ -303,7 +308,7 @@ impl Rig {
         (source, Duration::from_millis(SEEKS_MS[index]))
     }
 
-    async fn replace(&mut self, count: usize) -> Vec<Cut> {
+    async fn replace(&mut self, count: usize, separate: bool) -> Vec<Cut> {
         let id = self.id;
         let before = self.queue.current_signal_origin();
         let mut commands = Vec::new();
@@ -314,7 +319,13 @@ impl Rig {
             commands.push(QueueCommand::ReplaceSource { id, source });
             commands.push(QueueCommand::Seek { to });
         }
-        self.admit(commands).await;
+        if separate {
+            for command in commands {
+                self.admit(vec![command]).await;
+            }
+        } else {
+            self.admit(commands).await;
+        }
         assert_eq!(self.queue.current_signal_origin(), before);
         self.observe();
         assert_eq!((self.witnesses.len(), self.published.len()), (1, 1));
@@ -353,37 +364,40 @@ impl Rig {
 }
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
-#[case::cd_one_slot(44_100, 1)]
-#[case::cd_two_slots(44_100, 2)]
-#[case::studio_one_slot(48_000, 1)]
-#[case::studio_two_slots(48_000, 2)]
-async fn replacement_with_trailing_seek_enters_at_the_seek(
-    #[case] rate: u32,
-    #[case] slots: usize,
-) {
-    let mut rig = Rig::open(rate, slots).await;
-    rig.replace(1).await;
+#[case::cd_one_slot(44_100, 1, false)]
+#[case::cd_two_slots(44_100, 2, false)]
+#[case::studio_one_slot(48_000, 1, false)]
+#[case::studio_two_slots(48_000, 2, false)]
+#[case::studio_late_seek(48_000, 1, true)]
+async fn material_seek_enters(#[case] rate: u32, #[case] slots: usize, #[case] separate: bool) {
+    let mut rig = Rig::open(rate, slots, false).await;
+    rig.replace(1, separate).await;
     rig.close().await;
 }
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
 #[case::cd_one_slot(44_100, 1)]
 #[case::studio_four_slots(48_000, 4)]
-async fn burst_of_replacements_enters_each_source_in_order(
-    #[case] rate: u32,
-    #[case] slots: usize,
-) {
-    let mut rig = Rig::open(rate, slots).await;
-    let cuts = rig.replace(ENTRIES.len()).await;
+async fn replacement_burst_preserves_order(#[case] rate: u32, #[case] slots: usize) {
+    let mut rig = Rig::open(rate, slots, false).await;
+    let cuts = rig.replace(ENTRIES.len(), false).await;
     rig.law.reject_mutations(&rig.pcm, &cuts);
     rig.close().await;
 }
 
 #[kithara::test(tokio, platform = all, timeout(Long))]
-#[case::remove_one_slot(44_100, 1, false)]
-#[case::clear_two_slots(48_000, 2, true)]
-async fn unloading_fades_out(#[case] rate: u32, #[case] slots: usize, #[case] clear: bool) {
-    let mut rig = Rig::open(rate, slots).await;
+#[case::remove_one_slot(44_100, 1, false, false)]
+#[case::clear_two_slots(48_000, 2, true, false)]
+#[case::neighbor_one_slot(44_100, 1, false, true)]
+#[case::neighbor_two_slots(48_000, 2, false, true)]
+async fn unloading_fades_out(
+    #[case] rate: u32,
+    #[case] slots: usize,
+    #[case] clear: bool,
+    #[case] neighbor: bool,
+) {
+    let mut rig = Rig::open(rate, slots, neighbor).await;
+    let expected = rig.queue.tracks().get(1).map(|row| row.id);
     let unload = if clear {
         QueueCommand::RemoveAll
     } else {
@@ -391,10 +405,17 @@ async fn unloading_fades_out(#[case] rate: u32, #[case] slots: usize, #[case] cl
     };
     rig.admit(vec![unload]).await;
     rig.advance(1).await;
-    rig.law.accept(&rig.pcm, &[]);
-    assert!(rig.queue.current().is_none());
-    assert_eq!(rig.witnesses.len(), 1);
+    rig.law
+        .accept(&rig.pcm, if neighbor { &HEADS[..1] } else { &[] });
+    assert_eq!(rig.queue.current().map(|row| row.id), expected);
+    assert_eq!(rig.witnesses.len(), 1 + usize::from(neighbor));
     let slots = rig.seen.lock().deck.slots.clone();
-    assert!(slots.iter().all(|slot| slot.state != SlotState::Playing));
+    assert_eq!(
+        slots
+            .iter()
+            .filter(|slot| slot.state == SlotState::Playing)
+            .count(),
+        usize::from(neighbor)
+    );
     rig.close().await;
 }

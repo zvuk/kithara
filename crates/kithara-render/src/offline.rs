@@ -144,6 +144,12 @@ pub(crate) fn prepare_mixer<E: SessionInbox>(
     }
     mixer.deck.recycle.fill(usize::MAX);
     mixer.deck.arrivals(&mut level);
+    while let Some(due) = level.next_immediate(start) {
+        mixer
+            .deck
+            .take_due(due, crate::rt::RenderClock::Prepared, read_pcm);
+        mixer.deck.resolve_armed(&mut level, start, start);
+    }
     mixer.deck.fire_material_cuts(
         &mut level,
         start,

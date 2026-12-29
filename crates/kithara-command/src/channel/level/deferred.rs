@@ -7,6 +7,7 @@ use crate::{Batch, Outcome, Protocol, Receipt, Rejection, Seq, When};
 #[must_use = "park or refuse the deferred batch"]
 pub struct Deferred<'inbox, P: Protocol> {
     pub(in crate::channel) inbox: LevelInbox<'inbox, P>,
+    pub(in crate::channel) projection: When<P::Clock>,
     pub(in crate::channel) seq: Seq,
     pub(in crate::channel) basis: Vec<(P::Target, Option<Seq>)>,
     pub(in crate::channel) commands: Vec<P::Command>,
@@ -25,6 +26,7 @@ impl<P: Protocol> Deferred<'_, P> {
             publication: None,
             seq: self.seq,
             when: When::Deferred,
+            projection: self.projection,
             batch: Batch {
                 basis: mem::take(&mut self.basis),
                 commands: mem::take(&mut self.commands),
