@@ -12,7 +12,9 @@ mod producer;
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 mod traits;
 
-pub use audio::{Audio, ReadChunk, event::map_decode_error_kind, source_lattice_position};
+pub use audio::{
+    Audio, ReadBuffer, ReadChunk, event::map_decode_error_kind, source_lattice_position,
+};
 pub use cached::{AudioCacheExt, CachedAudioReader, CachedChunk};
 pub use event::{
     AudioEvent, DecodeErrorClass, DecodeErrorKind, DecoderBackend, DecoderChangeCause,
@@ -42,6 +44,7 @@ pub use traits::{
     AudioControl, AudioObserveError, AudioObserver, AudioObserverRelay, AudioObserverSlot,
     AudioRead, AudioReadError, AudioReader, AudioSession, AudioSource, ChunkOutcome, DecodeError,
     DecodeResult, FailureSource, PendingReason, ReadOutcome, SeekOutcome, SourceDiscontinuity,
+    SourceRead,
 };
 mod consts;
 

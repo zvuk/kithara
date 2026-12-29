@@ -3,16 +3,19 @@ use std::num::NonZeroU32;
 use kithara_decode::TrackMetadata;
 use kithara_events::EventBus;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 
 use super::{
     AudioReadError, ChunkOutcome, FailureSource, ReadOutcome, SeekOutcome, SourceDiscontinuity,
 };
-use crate::ReadChunk;
+use crate::{ReadBuffer, ReadChunk};
 
 mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
+
+/// Buffer read with its first packet and the number of skipped packet frames.
+pub type SourceRead = (ReadOutcome, Option<(AudioChunkInfo, u64)>);
 
 pub trait AudioRead<C: ReadChunk = AudioChunk> {
     /// Cached span: the timestamp up to which the source's bytes are on disk
@@ -28,11 +31,6 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
     /// or chunk-less readers can report `0`.
     fn decoded_frontier(&self) -> Duration {
         Duration::from_secs(0)
-    }
-
-    /// Source revision and variant of the last PCM returned to the caller.
-    fn decoded_source(&self) -> Option<(u64, Option<usize>)> {
-        None
     }
 
     /// Read a decoded chunk with metadata, yielding the unread tail of a partial [`AudioRead::read`].
@@ -75,6 +73,22 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
         &mut self,
         output: &'a mut [&'a mut [C::Element]],
     ) -> Result<ReadOutcome, AudioReadError>;
+
+    /// Read one continuous track and lane interval. Chunk readers must report
+    /// the first packet to enable chunk replay from buffered PCM.
+    ///
+    /// # Errors
+    /// Returns the same failures as [`Self::read`] and [`Self::read_planar`].
+    fn read_with_source<'a>(
+        &mut self,
+        output: ReadBuffer<'a, 'a, C::Element>,
+    ) -> Result<SourceRead, AudioReadError> {
+        let read = match output {
+            ReadBuffer::Interleaved(samples) => self.read(samples)?,
+            ReadBuffer::Planar(planes) => self.read_planar(planes)?,
+        };
+        Ok((read, None))
+    }
 
     fn spec(&self) -> AudioSpec;
 
@@ -144,6 +158,9 @@ pub trait AudioSession {
 
 #[kithara::mock(api = AudioControlMock)]
 pub trait AudioControl {
+    /// Release a seek that the consumer rejected before the first output.
+    fn abort_seek(&mut self) {}
+
     /// Prepare initial input on the chain's owning thread.
     /// Pending input and natural EOF do not constitute setup failures.
     ///

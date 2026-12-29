@@ -113,7 +113,9 @@ impl ChunkCursor {
     }
 }
 
-pub(crate) enum ReadBuffer<'buffer, 'plane, E = f32> {
+/// Destination for decoded interleaved samples or equal-length planes.
+#[non_exhaustive]
+pub enum ReadBuffer<'buffer, 'plane, E = f32> {
     Interleaved(&'buffer mut [E]),
     Planar(&'buffer mut [&'plane mut [E]]),
 }

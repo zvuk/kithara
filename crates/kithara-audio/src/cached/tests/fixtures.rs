@@ -9,12 +9,12 @@ use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::EventBus;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::Duration};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
-use kithara_stream::{NotReadyCause, PendingReason as StreamPending};
+use kithara_stream::{NotReadyCause, PendingReason as StreamPending, PlayheadState, PlayheadWrite};
 
 use crate::{
-    AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession,
-    CachedAudioReader, ChunkOutcome, PendingReason, ReadOutcome, SeekOutcome, SourceDiscontinuity,
-    SourceSpan, test_pools,
+    Audio, AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession,
+    AudioSource, CachedAudioReader, ChunkOutcome, Fetch, PendingReason, ReadBuffer, ReadOutcome,
+    SeekOutcome, SourceDiscontinuity, SourceRead, SourceSpan, TrackStep, test_pools,
 };
 
 pub(super) const PAGE: usize = 64;
@@ -245,6 +245,7 @@ impl AudioControl for Decoder {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Chunked {
     pub(super) decoder: Decoder,
     pub(super) reported: Option<SourceDiscontinuity>,
@@ -277,33 +278,47 @@ impl AudioControl for Chunked {
 
 impl AudioRead for Chunked {
     fn next_chunk(&mut self) -> Result<ChunkOutcome, AudioReadError> {
-        let (spec, timestamp) = (self.spec(), self.position());
-        let frame_offset = u64::try_from(self.decoder.cursor).expect("frame");
         let mut data = [0.; 6];
-        Ok(match self.read(&mut data)? {
-            ReadOutcome::Frames {
-                count,
-                position,
-                source_span,
-            } => {
-                let meta = AudioChunkInfo {
-                    frame_offset,
-                    spec,
-                    source_span,
-                    timestamp,
-                    end_timestamp: position,
-                    frames: u32::try_from(count.get() / 2).expect("frames"),
-                    lane_frame: frame_offset,
-                    source_revision: self.decoder.revision,
-                    variant_index: self.variant,
-                    ..AudioChunkInfo::default()
-                };
+        let (read, packet) = self.read_with_source(ReadBuffer::Interleaved(&mut data))?;
+        Ok(match read {
+            ReadOutcome::Frames { count, .. } => {
+                let (meta, _) = packet.expect("packet");
                 let samples = test_pools::sample_buffer(&test_pools::pools(), &data[..count.get()]);
                 ChunkOutcome::Chunk(Box::new(AudioChunk::new(meta, samples)))
             }
             ReadOutcome::Eof { position } => ChunkOutcome::Eof { position },
             ReadOutcome::Pending { position, reason } => ChunkOutcome::Pending { position, reason },
         })
+    }
+
+    fn read_with_source<'a>(
+        &mut self,
+        output: ReadBuffer<'a, 'a>,
+    ) -> Result<SourceRead, AudioReadError> {
+        let timestamp = self.position();
+        let frame_offset = u64::try_from(self.decoder.cursor).expect("frame");
+        let (result, _) = self.decoder.read_with_source(output)?;
+        let ReadOutcome::Frames {
+            count,
+            position,
+            source_span,
+        } = result
+        else {
+            return Ok((result, None));
+        };
+        let info = AudioChunkInfo {
+            frame_offset,
+            spec: self.spec(),
+            source_span,
+            timestamp,
+            end_timestamp: position,
+            frames: u32::try_from(count.get() / 2).expect("frames"),
+            lane_frame: frame_offset,
+            source_revision: self.decoder.revision,
+            variant_index: self.variant,
+            ..AudioChunkInfo::default()
+        };
+        Ok((result, Some((info, 0))))
     }
 
     fn supports_chunks(&self) -> bool {
@@ -318,6 +333,70 @@ impl AudioRead for Chunked {
             fn spec(&self) -> AudioSpec;
         }
     }
+}
+
+struct Deferred {
+    inner: Chunked,
+    playhead: Arc<PlayheadState>,
+    report: bool,
+}
+
+impl AudioSource for Deferred {
+    type Chunk = AudioChunk;
+
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        self.report
+            .then(|| SourceDiscontinuity::new(0, self.inner.spec()))
+    }
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.inner.spec().sample_rate)
+    }
+
+    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
+        let outcome = self.inner.seek(target)?;
+        self.playhead.set_position(self.inner.position());
+        Ok(outcome)
+    }
+
+    fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
+        self.inner.set_host_sample_rate(rate);
+    }
+
+    fn step_track(&mut self) -> TrackStep<AudioChunk> {
+        let ChunkOutcome::Chunk(chunk) = self.inner.next_chunk().expect("chunk") else {
+            panic!("expected data");
+        };
+        TrackStep::Produced(Fetch::data(*chunk))
+    }
+}
+
+pub(super) fn deferred(
+    scope: &CancelScope,
+    report: bool,
+    back: usize,
+    overshoot: usize,
+) -> (Audio<()>, AbrHandle) {
+    let playhead = Arc::new(PlayheadState::new());
+    let abr = abr_handle(1, scope.token());
+    let inner = Chunked {
+        decoder: Decoder {
+            coarse_back: back,
+            overshoot,
+            ..Decoder::default()
+        },
+        ..Chunked::default()
+    };
+    let spec = inner.spec();
+    let source = Deferred {
+        inner,
+        playhead: playhead.clone(),
+        report,
+    };
+    (
+        Audio::with_source(source, spec, playhead, Some(abr.clone()), &scope.token()),
+        abr,
+    )
 }
 
 pub(super) fn cache(scope: &CancelScope) -> AudioCache<test_pools::TestPools> {

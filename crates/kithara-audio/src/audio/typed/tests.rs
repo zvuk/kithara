@@ -11,7 +11,7 @@ use kithara_test_utils::kithara;
 
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, AudioReader, AudioSession, ChunkOutcome, Fetch,
-    ReadOutcome, TrackFailureKind, TrackStep, mock::scripted_chunks,
+    ReadBuffer, ReadOutcome, TrackFailureKind, TrackStep, mock::scripted_chunks,
 };
 
 const fn spec() -> AudioSpec {
@@ -65,10 +65,164 @@ fn adjacent_variants_end_the_current_read_before_the_new_packet() {
     let mut audio = scripted_chunks(&scope.token(), spec(), packets);
     let mut out = fill::<i64>(8);
     for variant in [0, 2] {
-        let read = audio.read(&mut out).expect("variant");
+        let (read, packet) = audio
+            .read_with_source(ReadBuffer::Interleaved(&mut out))
+            .expect("variant");
         assert!(matches!(read, ReadOutcome::Frames { count, .. } if count.get() == 4));
-        assert_eq!(audio.decoded_source(), Some((0, Some(variant))));
+        let (packet, skip) = packet.expect("packet");
+        assert_eq!(
+            (packet.source_revision, packet.variant_index, skip),
+            (0, Some(variant), 0)
+        );
     }
+}
+
+#[kithara::test]
+fn a_prior_session_cannot_supply_the_next_variant() {
+    let scope = CancelScope::new(None);
+    let mut cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
+        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
+            .expect("cache");
+    let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
+    for (second, value) in [(0, 2_i64), (1, 9)] {
+        let packets = [(0_u64, 0, 1), (2, second, value)].map(|(start, variant, sample)| {
+            let info = AudioChunkInfo {
+                frame_offset: start,
+                lane_frame: start,
+                variant_index: Some(variant),
+                timestamp: span.position_at(start).expect("start"),
+                end_timestamp: span.position_at(start + 2).expect("end"),
+                source_span: span.for_output_range(start..start + 2),
+                ..meta(spec(), 2)
+            };
+            produced(chunk::<i64>(info, &[sample, -sample, sample, -sample]))
+        });
+        let audio = scripted_chunks(&scope.token(), spec(), packets);
+        let mut reader = cache
+            .wrap_reader(audio, TrackScope::new(7))
+            .expect("reader");
+        let mut out = fill::<i64>(8);
+        let n = if second == 0 { 4 } else { 8 };
+        assert!(
+            matches!(reader.read(&mut out[..n]), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
+        );
+        let key = reader.key().clone();
+        if second == 1 {
+            assert!(reader.cache().contains_page(&key, 1));
+            assert!(reader.pin_window(0..2).expect("pin").view(1).is_none());
+            assert_eq!(
+                reader
+                    .read_reverse_planar(4, &mut [&mut out])
+                    .expect("reverse"),
+                0
+            );
+            assert!(reader.open_rt_reader().page(1).is_err());
+        }
+        assert!(
+            matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
+        );
+        assert_eq!(out[0].get(), value);
+        assert_eq!(reader.key() == &key, second == 0);
+        assert!(reader.open_rt_reader().page(1).is_ok());
+        (_, cache) = reader.into();
+    }
+}
+
+#[kithara::test]
+fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
+    let scope = CancelScope::new(None);
+    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
+        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 4), pools(), &scope.token())
+            .expect("cache");
+    let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
+    let packets = [(0_u64, 100, 1_i64), (2, 102, 3)].map(|(start, frame_offset, sample)| {
+        let info = AudioChunkInfo {
+            frame_offset,
+            timestamp: span.position_at(start).expect("start"),
+            end_timestamp: span.position_at(start + 2).expect("end"),
+            source_span: span.for_output_range(start..start + 2),
+            ..meta(spec(), 2)
+        };
+        produced(chunk::<i64>(
+            info,
+            &[sample, -sample, sample + 1, -sample - 1],
+        ))
+    });
+    let audio = scripted_chunks(&scope.token(), spec(), packets);
+    let mut reader = cache
+        .wrap_reader(audio, TrackScope::new(7))
+        .expect("reader");
+    let mut out = fill::<i64>(8);
+    for sample in [1, 3] {
+        assert!(
+            matches!(reader.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
+        );
+        assert_eq!(out[0].get(), sample);
+    }
+    assert_eq!(
+        reader
+            .open_rt_reader()
+            .page(0)
+            .expect("page")
+            .valid_frames(),
+        4
+    );
+    reader.seek(Duration::ZERO).expect("resident seek");
+    for (offset, sample) in [(100, 1), (102, 3)] {
+        let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
+            panic!("missing packet");
+        };
+        let meta = chunk.meta();
+        assert_eq!(
+            (meta.frame_offset, meta.lane_frame, meta.frames),
+            (offset, 0, 2)
+        );
+        assert_eq!(chunk.samples().expect("samples")[0].get(), sample);
+    }
+}
+
+#[kithara::test]
+fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
+    let scope = CancelScope::new(None);
+    let cache: AudioCache<_, PooledVec<Sample<i64>, 8>> =
+        AudioCache::try_new::<Key<i64>>(AudioCacheConfig::new(16_384, 2), pools(), &scope.token())
+            .expect("cache");
+    let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
+    let info = AudioChunkInfo {
+        frame_offset: 100,
+        lane_frame: 500,
+        segment_index: Some(7),
+        source_span: Some(span),
+        ..meta(spec(), 4)
+    };
+    let packet = chunk::<i64>(info, &[1, -1, 2, -2, 3, -3, 4, -4]);
+    let audio = scripted_chunks(&scope.token(), spec(), [produced(packet)]);
+    let mut reader = cache
+        .wrap_reader(audio, TrackScope::new(1))
+        .expect("reader");
+    for _ in 0..2 {
+        assert!(
+            matches!(reader.read(&mut fill::<i64>(2)), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2)
+        );
+    }
+    reader
+        .seek(spec().duration_for(1).expect("target"))
+        .expect("seek");
+    for (start, end, sample) in [(1, 2, 2_i64), (2, 4, 3)] {
+        let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
+            panic!("missing packet");
+        };
+        let meta = chunk.meta();
+        assert_eq!(
+            (meta.frame_offset, meta.lane_frame),
+            (100 + start, 500 + start)
+        );
+        assert_eq!(meta.segment_index, Some(7));
+        assert_eq!(meta.source_span, span.for_output_range(start..end));
+        assert_eq!(chunk.samples().expect("samples")[0].get(), sample);
+    }
+    assert_eq!(reader.position(), info.end_timestamp);
+    assert_eq!(reader.source_discontinuity().expect("source").revision(), 0);
 }
 
 #[kithara::test]

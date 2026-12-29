@@ -12,8 +12,8 @@ use super::{
 };
 use crate::{
     AudioControl, AudioRead, AudioReadError, AudioSession, AudioSource, ChunkOutcome,
-    FailureSource, Fetch, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceEnd,
-    TrackFailureKind, TrackStep, map_decode_error_kind,
+    FailureSource, Fetch, ReadBuffer, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceEnd,
+    SourceRead, TrackFailureKind, TrackStep, map_decode_error_kind,
 };
 
 impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
@@ -32,8 +32,11 @@ impl<S, C: ReadChunk> AudioRead<C> for Audio<S, C> {
             .map_or_else(|| self.position(), |chunk| chunk.info().end_timestamp)
     }
 
-    fn decoded_source(&self) -> Option<(u64, Option<usize>)> {
-        self.decoded_source
+    fn read_with_source<'a>(
+        &mut self,
+        output: ReadBuffer<'a, 'a, C::Element>,
+    ) -> Result<SourceRead, AudioReadError> {
+        self.read_into(output, true)
     }
 
     fn terminal_failure(&mut self) -> Option<FailureSource> {
@@ -87,6 +90,12 @@ impl<S, C: ReadChunk> AudioSession for Audio<S, C> {
 }
 
 impl<S, C: ReadChunk> AudioControl for Audio<S, C> {
+    fn abort_seek(&mut self) {
+        self.seek_pending = false;
+        self.release_seek_lock();
+        self.source.abort_seek();
+    }
+
     fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek_controlled(position, false)
     }
@@ -101,6 +110,10 @@ impl<S, C: ReadChunk> AudioControl for Audio<S, C> {
 
 impl<S: 'static, C: ReadChunk> AudioSource for Audio<S, C> {
     type Chunk = C;
+
+    fn abort_seek(&mut self) {
+        AudioControl::abort_seek(self);
+    }
 
     fn cancel_source(&mut self) {
         self.cancel.cancel();

@@ -199,6 +199,10 @@ impl<T: StreamType> StreamAudioSource<T> {
 impl<T: StreamType> AudioSource for StreamAudioSource<T> {
     type Chunk = AudioChunk;
 
+    fn abort_seek(&mut self) {
+        self.release_seek_abr();
+    }
+
     fn cancel_source(&mut self) {
         self.fail(TrackFailureKind::SourceCancelled, None);
     }

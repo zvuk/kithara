@@ -6,11 +6,11 @@ use kithara_test_utils::kithara;
 use unimock::Unimock;
 
 use self::fixtures::{
-    BYTES, Chunked, Decoder, PAGE, abr_handle, assert_failed, cache, drain, setup, time,
+    BYTES, Chunked, Decoder, PAGE, abr_handle, assert_failed, cache, deferred, drain, setup, time,
 };
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
-    FailureSource, ReadOutcome, SourceDiscontinuity, SourceSpan, TrackFailureKind,
+    FailureSource, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceSpan, TrackFailureKind,
 };
 
 mod fixtures;
@@ -91,6 +91,84 @@ fn cached_seek_resumes_at_the_nearest_frame_after_a_rate_change() {
     );
     assert_eq!(samples, [1., -1., 2., -2.]);
     assert_eq!((reader.inner.calls, reader.inner.seeks), (2, 1));
+}
+
+#[kithara::test]
+fn resident_time_seek_uses_the_nearest_frame_without_decoding() {
+    let scope = CancelScope::new(None);
+    let mut reader = cache(&scope)
+        .wrap_reader(Chunked::default(), TrackScope::new(1))
+        .expect("reader");
+    reader.set_host_sample_rate(NonZeroU32::new(44_100).expect("rate"));
+    drain(&mut reader, 1);
+    reader.inner.decoder.fail_reads = true;
+    reader.inner.decoder.fail_seeks = true;
+    let target = Duration::from_millis(1);
+    let landed_at = time(reader.spec(), 44);
+    assert_eq!(
+        reader.seek(target).expect("resident seek"),
+        SeekOutcome::Landed { target, landed_at }
+    );
+    let ChunkOutcome::Chunk(tail) = reader.next_chunk().expect("replay") else {
+        panic!("missing tail");
+    };
+    assert_eq!((tail.meta.frame_offset, tail.meta.frames), (44, 20));
+    assert_eq!(&tail.samples[..4], &[44., -44., 45., -45.]);
+    assert_eq!(
+        (reader.inner.decoder.calls, reader.inner.decoder.seeks),
+        (1, 0)
+    );
+}
+
+#[kithara::test]
+fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
+    for (report, back) in [(true, 0), (false, 0), (false, 1)] {
+        let scope = CancelScope::new(None);
+        let (source, abr) = deferred(&scope, report, back, 0);
+        let mut reader = cache(&scope)
+            .wrap_reader(source, TrackScope::new(1))
+            .expect("reader");
+        drain(&mut reader, 1);
+        reader.seek(time(reader.spec(), 1)).expect("resident seek");
+        let rate = NonZeroU32::new(44_100).expect("rate");
+        reader.set_host_sample_rate(rate);
+        assert_ne!(reader.inner.spec().sample_rate, rate);
+        if report {
+            assert_eq!(reader.spec().sample_rate, rate);
+        }
+        let mut out = [0.; 4];
+        let read = reader.read(&mut out).expect("resume");
+        assert!(
+            matches!(read, ReadOutcome::Frames { count, source_span: Some(span), .. }
+            if count.get() == (2 - back) * 2 && span.start() == 1 && span.sample_rate() == rate)
+        );
+        assert_eq!(&out[..2], &[1., -1.]);
+        assert_eq!(reader.position(), time(reader.spec(), 3 - back));
+        assert!(!abr.is_locked());
+    }
+}
+
+#[kithara::test]
+fn rejected_resume_releases_only_the_controlled_seek_lock() {
+    let scope = CancelScope::new(None);
+    let (source, abr) = deferred(&scope, true, 0, 1);
+    let mut reader = cache(&scope)
+        .wrap_reader(source, TrackScope::new(1))
+        .expect("reader");
+    drain(&mut reader, 1);
+    reader.seek(time(reader.spec(), 1)).expect("resident seek");
+    reader.set_host_sample_rate(NonZeroU32::new(44_100).expect("rate"));
+    abr.lock();
+    assert!(matches!(
+        reader.next_chunk(),
+        Err(AudioReadError::Decode(
+            crate::DecodeError::SeekFailed { .. }
+        ))
+    ));
+    assert!(abr.is_locked());
+    abr.unlock();
+    assert!(!abr.is_locked());
+    assert!(reader.read(&mut [0.; 2]).is_err());
 }
 
 #[kithara::test]
@@ -203,8 +281,7 @@ fn chunk_eof_publishes_the_final_partial_page() {
                 end: 3,
                 ..Decoder::default()
             },
-            reported: None,
-            variant: None,
+            ..Chunked::default()
         };
         let mut reader = cache(&scope)
             .wrap_reader(source, TrackScope::new(1))
@@ -306,8 +383,8 @@ fn chunk_metadata_owns_generation_when_session_has_no_accessor() {
                 offset: 1_000.,
                 ..Decoder::default()
             },
-            reported: None,
             variant: variants.then_some(1),
+            ..Chunked::default()
         };
         let mut reader = cache(&scope)
             .wrap_reader(source, TrackScope::new(1).with_revision(99))
@@ -389,8 +466,8 @@ fn chunk_only_generations_survive_identical_host_rate_changes() {
                     offset,
                     ..Decoder::default()
                 },
-                reported: None,
                 variant: variants.then_some(usize::from(revision)),
+                ..Chunked::default()
             };
             let mut reader = cache
                 .wrap_reader(source, TrackScope::new(1).with_revision(99))
