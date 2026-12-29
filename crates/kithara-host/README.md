@@ -80,26 +80,24 @@ See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-host) for det
 
 ### Resident sampler
 
-Prepare a stereo-capable `Sampler` with resident slots at the output rate.
-Call `Host::insert_sampler` before minting voices and with no outstanding work.
-The owner checks the negotiated rate after opening the stream.
-`SamplerError::Geometry` gives the required rate for a new stereo bank.
-Host holds the graph node and returns the only `HostedSampler` producer.
-The node feeds the same master chain for offline and device output.
+Prepare a stereo `Sampler` with resident slots at the output rate.
+Call `Host::insert_sampler` before minting voices and with no pending work.
+`SamplerError::Geometry` reports the required rate for a new stereo bank.
+Host owns the graph node and returns one `HostedSampler` producer.
+`Host::insert_sampler_with_outputs` binds a `SamplerOutputs` map of per-bus
+`OutputGroup` consumers; `SamplerOutputs::attach` rejects duplicate buses.
+Every bus feeds the same master chain on offline and device output.
 
-On the browser main thread, use `post_sampler` and await the registration
-ticket before use. Send interruption notices with
+On the browser main thread, use `post_sampler` or `post_sampler_with_outputs`
+and await the ticket. Send interruption notices with
 `Host::send(HostCommand::SamplerInterruption(kind).into())`.
-Synchronous registration and notices require a worker on browser output.
-The main thread checks the live audio context on submission. Workers receive
-readiness through context state events and owner observations. Suspension
-closes sampler admission and preserves elapsed beats on the session timeline.
+Synchronous calls require a worker on browser output. Suspension closes
+admission and keeps elapsed beats on the session timeline.
 
 Read `snapshot()` after the first processed block. The applied `OutputContext`
-keeps the original frame range, rate, and epoch. Use `trajectory()` and
-`revision()` for the latest accepted tempo. `projection_revision()` changes
-on acceptance and withdrawal. The trajectory can change before the processor
-reaches the change frame.
+gives the frame range, rate, and epoch. `trajectory()` and `revision()` expose
+the latest accepted tempo, and `projection_revision()` changes on acceptance
+or withdrawal before render reaches the change frame.
 
 Use `batch()` to prepare voice commands. `submit_next()` targets the next
 block. `submit_at(&snapshot, frame)` rechecks the registration, epoch, tempo

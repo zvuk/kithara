@@ -4,6 +4,7 @@ use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_render::rt::MixerInputs;
 use kithara_warp::MapAxis;
+use smallvec::SmallVec;
 use tracing::{debug, warn};
 
 use super::{
@@ -17,6 +18,7 @@ use super::{
 };
 use crate::{
     DeckId, SamplerRegistration,
+    consts::STEREO_PORTS,
     rt::{PlayerNode, TapNode},
     sampler::SamplerPort,
     session::context::SessionGraph,
@@ -54,10 +56,11 @@ where
     let prepared = PlayerNode::<S, TransportState>::prepare_at(ctx, node, shape)
         .map_err(|error| SessionError::Graph(error.to_string()));
     let deck = DeckNode {
+        sampler: None,
         id,
         node,
         bus,
-        sampler: None,
+        bus_taps: Vec::new(),
         #[cfg(feature = "offline")]
         offline,
     };
@@ -67,28 +70,38 @@ where
 pub(crate) fn install_sampler<T, S>(
     state: &mut SessionState<T, S>,
     registration: SamplerRegistration,
-) -> Result<(), SessionError> {
+) -> Result<(), SessionError>
+where
+    S: HasPool<f32>,
+{
     let id = registration.id;
+    let buses = registration.bus_count;
+    let shape = state
+        .ctx
+        .as_ref()
+        .ok_or(SessionError::NoContext)?
+        .negotiated_shape()
+        .ok_or(SessionError::NoContext)?;
+    let (sampler, port, bus_outputs) = registration.attach(shape, &state.output.pools)?;
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
-    let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
-    let (sampler, port) = registration.attach(shape.sample_rate)?;
     let node = add_graph_node(ctx, sampler)?;
     let deck = DeckNode {
+        sampler: None,
         id,
         node,
         bus: None,
-        sampler: None,
+        bus_taps: Vec::new(),
         #[cfg(feature = "offline")]
         offline: None,
     };
-    connect_deck(state, deck, Ok(()), Some(port))
+    connect_deck(state, deck, Ok(()), Some((port, buses, bus_outputs)))
 }
 
 fn connect_deck<T, S>(
     state: &mut SessionState<T, S>,
     mut deck: DeckNode,
     prepared: Result<(), SessionError>,
-    sampler: Option<SamplerPort>,
+    mut sampler: Option<(SamplerPort, usize, Box<[(usize, OutputGroup)]>)>,
 ) -> Result<(), SessionError> {
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     let node = deck.node;
@@ -96,15 +109,24 @@ fn connect_deck<T, S>(
         let master = state
             .session_output_node_id
             .ok_or(SessionError::NoContext)?;
-        connect_stereo(ctx, node, master, "connect deck mixer to master")?;
-        if sampler.is_none() {
+        if let Some((_, buses, bus_outputs)) = sampler.as_mut() {
+            connect_sampler_buses(
+                ctx,
+                node,
+                master,
+                *buses,
+                std::mem::take(bus_outputs),
+                &mut deck.bus_taps,
+            )?;
+        } else {
+            connect_stereo(ctx, node, master, "connect deck mixer to master")?;
             connect_sends(ctx, node, &state.session_send_node_ids)?;
         }
         ctx.cycle_detected()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
         ctx.update()
             .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
-        if let Some(port) = sampler {
+        if let Some((port, _, _)) = sampler {
             let channel = state.channel.as_mut().ok_or(SessionError::NoContext)?;
             let scope = channel
                 .open(0)
@@ -114,12 +136,56 @@ fn connect_deck<T, S>(
         Ok(())
     });
     if let Err(error) = installed {
-        let staged = ctx.remove_node(node).is_ok();
+        let staged = retire_deck_nodes(ctx, &mut deck);
         state.retired_decks.push(RetiredDeck { deck, staged });
         return Err(error);
     }
     state.deck_nodes.push(deck);
     Ok(())
+}
+
+fn connect_sampler_buses(
+    ctx: &mut SessionGraph,
+    node: NodeID,
+    master: NodeID,
+    buses: usize,
+    bus_outputs: Box<[(usize, OutputGroup)]>,
+    taps: &mut Vec<NodeID>,
+) -> Result<(), SessionError> {
+    let ports: SmallVec<[(u32, u32); 64]> = (0..buses)
+        .flat_map(|bus| {
+            let index = u32::try_from(bus).unwrap_or(u32::MAX);
+            let base = index.saturating_mul(STEREO_PORTS);
+            [(base, 0), (base.saturating_add(1), 1)]
+        })
+        .collect();
+    ctx.connect(node, master, &ports, false).map_err(|err| {
+        SessionError::Graph(format!("connect sampler buses to master failed: {err}"))
+    })?;
+    for (bus_index, output_group) in bus_outputs {
+        let tap_id = add_graph_node(ctx, TapNode::new(output_group))?;
+        taps.push(tap_id);
+        let index = u32::try_from(bus_index).unwrap_or(u32::MAX);
+        let base = index.saturating_mul(STEREO_PORTS);
+        ctx.connect(node, tap_id, &[(base, 0), (base.saturating_add(1), 1)], false)
+            .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
+    }
+    Ok(())
+}
+
+fn retire_deck_nodes(ctx: &mut SessionGraph, deck: &mut DeckNode) -> bool {
+    let mut staged = true;
+    deck.bus_taps.retain(|tap| match ctx.remove_node(*tap) {
+        Ok(_) => false,
+        Err(_) => {
+            staged = false;
+            true
+        }
+    });
+    if ctx.remove_node(deck.node).is_err() {
+        staged = false;
+    }
+    staged
 }
 
 /// Removes a deck node after its command scope reports Closed.
@@ -154,6 +220,22 @@ pub(crate) fn flush_retired<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     for retired in &mut state.retired_decks {
         if retired.staged {
             continue;
+        }
+        let mut full = false;
+        while let Some(&tap) = retired.deck.bus_taps.last() {
+            match ctx.remove_node(tap) {
+                Ok(_) => {
+                    retired.deck.bus_taps.pop();
+                }
+                Err(GraphError::Full) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => return Err(SessionError::Graph(error.to_string())),
+            }
+        }
+        if full {
+            break;
         }
         match ctx.remove_node(retired.deck.node) {
             Ok(_) => retired.staged = true,

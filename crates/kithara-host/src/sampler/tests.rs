@@ -8,24 +8,32 @@ use std::{
 use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
 use kithara_config::Configure;
 use kithara_effects::{LimiterConfig, LookaheadMs};
-use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
+use kithara_output::{
+    LiveOutput, OfflineRenderRequest, OfflineRenderer, OutputGroup, RenderSink, RenderSinkError,
+};
 use kithara_platform::{
     CancelScope,
     sync::Arc,
     time::{Duration, Instant},
 };
 use kithara_sampler::{
-    Clip, Command, Refusal, Sampler, SamplerConfig, SlotId, Start, SubmitError, VoiceId,
+    Clip, Command, Refusal, Sampler, SamplerConfig, SlotConfig, SlotId, Start, SubmitError, VoiceId,
 };
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SessionFrame};
 use kithara_test_utils::{
-    bufpool::{TestPools, pools},
+    bufpool::{TestPools, pools, pools_with_budget},
     kithara,
+};
+use ringbuf::{
+    HeapCons, HeapProd, HeapRb,
+    traits::{Consumer, Split},
 };
 
 use super::{
     control::{HostedSampler, SamplerTarget},
-    registration::{SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState},
+    registration::{
+        SamplerError, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+    },
 };
 use crate::{
     DeckId, Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
@@ -611,7 +619,8 @@ fn device_graph(block: u32, requested: NonZeroU32) -> (GraphSession<RingBackend>
 
 fn device_bank(id: DeckId, hz: NonZeroU32) -> (SamplerRegistration, HostedSampler) {
     let deck = DeckId::allocate().expect("deck");
-    SamplerRegistration::prepare(id, deck, bank(hz, &[0.25; 64], 448)).expect("prepared")
+    SamplerRegistration::prepare(id, deck, bank(hz, &[0.25; 64], 448), SamplerOutputs::new())
+        .expect("prepared")
 }
 
 fn device_block(graph: &mut GraphSession<RingBackend>, frame: u64) {
@@ -795,4 +804,344 @@ fn a_producer_dropped_during_registration_retires_at_the_next_pass() {
         host.is_empty()
     })
     .expect("retired");
+}
+
+fn clip_value(value: f32) -> SlotConfig {
+    let mut buffer =
+        PlanarBuffer::new(&pools(), AudioSpec::mono(rate()), FrameCount::new(512)).expect("bank");
+    buffer.channel_mut(0).expect("mono").fill(value);
+    SlotConfig::from(Clip::try_new(Arc::new(buffer)).expect("resident clip"))
+}
+
+fn bus_bank(buses: usize, values: &[f32]) -> Sampler {
+    Sampler::new(
+        SamplerConfig::builder()
+            .buses(NonZeroUsize::new(buses).expect("buses"))
+            .slots(NonZeroUsize::new(values.len()).expect("slots"))
+            .voices(NonZeroUsize::new(values.len().max(1)).expect("voices"))
+            .initial_slots(values.iter().copied().map(clip_value).map(Some).collect())
+            .horizon(NonZeroUsize::new(448).expect("horizon"))
+            .build(),
+    )
+    .expect("sampler")
+}
+
+struct BusSink(HeapProd<f32>);
+
+impl LiveOutput for BusSink {
+    fn reconfigure(&mut self, _spec: AudioSpec) {}
+    fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
+        for (left, right) in left.iter().zip(right).take(frames) {
+            let _ = self.0.try_push(*left);
+            let _ = self.0.try_push(*right);
+        }
+    }
+}
+
+fn bus_capture() -> (OutputGroup, HeapCons<f32>) {
+    let (prod, cons) = HeapRb::<f32>::new(4_096).split();
+    let mut group = OutputGroup::new();
+    group.push(BusSink(prod));
+    (group, cons)
+}
+
+fn drain_bus(cons: &mut HeapCons<f32>, frames: usize) -> Vec<f32> {
+    let mut samples = vec![0.0; frames.saturating_mul(2)];
+    let read = cons.pop_slice(&mut samples);
+    samples.truncate(read);
+    samples
+}
+
+fn attach_all(sampler: &Sampler) -> (SamplerOutputs, Vec<HeapCons<f32>>) {
+    let mut outputs = SamplerOutputs::new();
+    let mut readers = Vec::new();
+    for bus in sampler.buses() {
+        let (group, cons) = bus_capture();
+        outputs.attach(*bus, group).expect("attach");
+        readers.push(cons);
+    }
+    (outputs, readers)
+}
+
+fn start_buses(control: &mut HostedSampler) {
+    let ids: Vec<_> = control.buses().to_vec();
+    let mut batch = control.batch();
+    for (slot, bus) in ids.into_iter().enumerate() {
+        batch
+            .start(Start::new(SlotId(slot)).with_bus(bus))
+            .expect("start");
+    }
+    batch.submit_next().expect("submit");
+}
+
+fn assert_bus_pcm(readers: &mut [HeapCons<f32>], frames: usize, values: &[f32]) {
+    for (reader, value) in readers.iter_mut().zip(values) {
+        let pcm = drain_bus(reader, frames);
+        assert_eq!(pcm.len(), frames.saturating_mul(2));
+        assert!(pcm.iter().all(|sample| *sample == *value));
+    }
+}
+
+fn assert_master_sum(pcm: &[f32], sum: f32) {
+    assert!(pcm.iter().all(|sample| *sample == sum));
+}
+
+fn live_frames(graph: &mut GraphSession<RingBackend>, clock: u64, frames: u32) {
+    graph.tick().expect("owner pass");
+    graph.publish_root();
+    graph
+        .stream_mut()
+        .expect("ring")
+        .render_frames(clock, frames)
+        .expect("callback");
+    observe_commits(graph);
+    graph.tick().expect("observed");
+    graph.publish_root();
+}
+
+#[kithara::test(native)]
+fn multi_bus_outputs_isolate_pcm_sum_on_master_and_count_callbacks() {
+    for (buses, values) in [
+        (5, &[0.25, 0.125, 0.5, 0.0625, 0.03125][..]),
+        (3, &[0.25, 0.125, 0.5][..]),
+    ] {
+        let sum: f32 = values.iter().sum();
+        let sampler = bus_bank(buses, values);
+        let (outputs, mut readers) = attach_all(&sampler);
+        let mut host = offline(64, 0.0);
+        let mut control = host
+            .insert_sampler_with_outputs(sampler, outputs)
+            .expect("attach");
+        assert_eq!(render(&mut host, 0..64), [0.0; 128]);
+        assert_eq!(control.snapshot().expect("clock").processed_blocks(), 1);
+        start_buses(&mut control);
+        let pcm = render(&mut host, 64..128);
+        assert_bus_pcm(&mut readers, 64, values);
+        assert_master_sum(&pcm, sum);
+        assert_eq!(control.snapshot().expect("clock").processed_blocks(), 2);
+        let mut uneven = Vec::new();
+        for span in [128..144, 144..177, 177..192] {
+            let frames = usize::try_from(span.end - span.start).expect("frames");
+            let before = control.snapshot().expect("clock").processed_blocks();
+            uneven.extend(render(&mut host, span));
+            assert_bus_pcm(&mut readers, frames, values);
+            assert_eq!(
+                control.snapshot().expect("clock").processed_blocks(),
+                before + 1
+            );
+        }
+        assert_master_sum(&uneven, sum);
+        remove(&mut host, &control);
+
+        let (mut graph, mut reader) = device_graph(64, rate());
+        let sampler = bus_bank(buses, values);
+        let (outputs, mut readers) = attach_all(&sampler);
+        let (registration, mut control) = SamplerRegistration::prepare(
+            graph.root.id(),
+            DeckId::allocate().expect("deck"),
+            sampler,
+            outputs,
+        )
+        .expect("prepared");
+        install_sampler(&mut graph, registration).expect("install");
+        live_frames(&mut graph, 0, 64);
+        let _ = reader.drain(64);
+        for cons in &mut readers {
+            let _ = drain_bus(cons, 64);
+        }
+        assert_eq!(control.snapshot().expect("clock").processed_blocks(), 1);
+        start_buses(&mut control);
+        live_frames(&mut graph, 64, 64);
+        assert_bus_pcm(&mut readers, 64, values);
+        assert_master_sum(&reader.drain(64), sum);
+        assert_eq!(control.snapshot().expect("clock").processed_blocks(), 2);
+        let mut clock = 128;
+        for frames in [16_u32, 20, 28] {
+            let before = control.snapshot().expect("clock").processed_blocks();
+            live_frames(&mut graph, clock, frames);
+            let frames_usize = usize::try_from(frames).expect("frames");
+            assert_bus_pcm(&mut readers, frames_usize, values);
+            assert_master_sum(&reader.drain(frames_usize), sum);
+            assert_eq!(
+                control.snapshot().expect("clock").processed_blocks(),
+                before + 1
+            );
+            clock += u64::from(frames);
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
+    let measure = pools();
+    let mut probe = Host::new(
+        HostConfig::offline(measure.clone())
+            .max_block_frames(NonZeroU32::new(64).expect("block"))
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .limiter(
+                LimiterConfig::builder()
+                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+                    .build(),
+            )
+            .build(),
+    )
+    .expect("offline");
+    let warm = probe
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("warm");
+    render(&mut probe, 0..64);
+    let live_one = measure.stats().allocated_bytes;
+    remove(&mut probe, &warm);
+    drop(probe);
+    let pools = pools_with_budget(live_one);
+    let mut host = Host::new(
+        HostConfig::offline(pools.clone())
+            .max_block_frames(NonZeroU32::new(64).expect("block"))
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .limiter(
+                LimiterConfig::builder()
+                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+                    .build(),
+            )
+            .build(),
+    )
+    .expect("offline");
+    let warm = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("session");
+    render(&mut host, 0..64);
+    remove(&mut host, &warm);
+    let before = pools.stats().allocated_bytes;
+    let sampler = bus_bank(2, &[0.25, 0.125]);
+    let (outputs, _) = attach_all(&sampler);
+    assert!(matches!(
+        host.insert_sampler_with_outputs(sampler, outputs),
+        Err(SamplerError::Pool)
+    ));
+    assert!(host.is_empty());
+    let after = pools.stats().allocated_bytes;
+    assert!(after <= before);
+    let sampler = bus_bank(2, &[0.25, 0.125]);
+    let (outputs, _) = attach_all(&sampler);
+    assert!(matches!(
+        host.insert_sampler_with_outputs(sampler, outputs),
+        Err(SamplerError::Pool)
+    ));
+    assert_eq!(pools.stats().allocated_bytes, after);
+}
+
+#[kithara::test(native)]
+fn bus_registration_refuses_overflow_foreign_and_duplicate_ids() {
+    let mut host = offline(64, 0.0);
+    let wide = Sampler::new(
+        SamplerConfig::builder()
+            .buses(NonZeroUsize::new(33).expect("buses"))
+            .build(),
+    )
+    .expect("wide");
+    assert_eq!(wide.buses().len(), 33);
+    assert!(matches!(
+        host.insert_sampler(wide),
+        Err(SamplerError::Buses {
+            requested: 33,
+            max: 32
+        })
+    ));
+    assert!(host.is_empty());
+    let foreign = bus_bank(1, &[0.25]).bus(0).expect("foreign");
+    let sampler = bus_bank(2, &[0.25, 0.125]);
+    let mut outputs = SamplerOutputs::new();
+    outputs
+        .attach(foreign, OutputGroup::new())
+        .expect("foreign attach");
+    assert!(matches!(
+        host.insert_sampler_with_outputs(sampler, outputs),
+        Err(SamplerError::Bus(bus)) if bus == foreign
+    ));
+    let sampler = bus_bank(2, &[0.25, 0.125]);
+    let bus = sampler.bus(0).expect("bus");
+    let mut outputs = SamplerOutputs::new();
+    outputs.attach(bus, OutputGroup::new()).expect("first");
+    assert!(matches!(
+        outputs.attach(bus, OutputGroup::new()),
+        Err(SamplerError::Bus(id)) if id == bus
+    ));
+}
+
+#[kithara::test(native)]
+fn remove_sampler_reclaims_bus_pool_bytes_after_pending_work() {
+    let pools = pools();
+    let mut host = Host::new(
+        HostConfig::offline(pools.clone())
+            .max_block_frames(NonZeroU32::new(64).expect("block"))
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .limiter(
+                LimiterConfig::builder()
+                    .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
+                    .build(),
+            )
+            .build(),
+    )
+    .expect("offline");
+    let values = [0.05, 0.10, 0.15];
+    let sampler = bus_bank(3, &values);
+    let (outputs, _) = attach_all(&sampler);
+    let mut control = host
+        .insert_sampler_with_outputs(sampler, outputs)
+        .expect("attach");
+    render(&mut host, 0..64);
+    start_buses(&mut control);
+    let plan = control.snapshot().expect("clock");
+    start(&mut control, &plan, 256).expect("pending");
+    render(&mut host, 64..80);
+    let live = pools.stats().allocated_bytes;
+    remove(&mut host, &control);
+    assert!(host.is_empty());
+    assert!(pools.stats().allocated_bytes <= live);
+    let sampler = bus_bank(3, &values);
+    let (outputs, _) = attach_all(&sampler);
+    let again = host
+        .insert_sampler_with_outputs(sampler, outputs)
+        .expect("reuse");
+    assert!(pools.stats().allocated_bytes <= live);
+    remove(&mut host, &again);
+}
+
+#[kithara::test(native)]
+fn replacement_refuses_a_retired_bus_id_without_emitting_pcm() {
+    let mut host = offline(64, 0.0);
+    let first = bus_bank(2, &[0.25, 0.125]);
+    let stale = first.bus(1).expect("stale");
+    let mut old = host.insert_sampler(first).expect("first");
+    render(&mut host, 0..64);
+    remove(&mut host, &old);
+    let mut fresh = host
+        .insert_sampler(bus_bank(2, &[0.05, 0.10]))
+        .expect("fresh");
+    render(&mut host, 64..128);
+    let live = fresh.bus(0).expect("live");
+    let mut batch = fresh.batch();
+    batch
+        .start(Start::new(SlotId(0)).with_bus(live))
+        .expect("valid");
+    batch
+        .start(Start::new(SlotId(1)).with_bus(stale))
+        .expect("stale id still minted");
+    batch.submit_next().expect("submit");
+    assert_eq!(render(&mut host, 128..132), [0.0; 8]);
+    assert!(matches!(
+        fresh.receipts().next().expect("refused").outcome(),
+        Outcome::Rejected(Rejection::Refused(Refusal::Bus(_)))
+    ));
+    host.invalidate_audio_route("restart").expect("restart");
+    assert_eq!(render(&mut host, 132..196), [0.0; 128]);
+    fresh.resume().expect("resume");
+    render(&mut host, 196..260);
+    let current = fresh.bus(0).expect("current");
+    let mut batch = fresh.batch();
+    batch
+        .start(Start::new(SlotId(0)).with_bus(current))
+        .expect("current");
+    batch.submit_next().expect("live bus");
+    assert_eq!(render(&mut host, 260..324), [0.05; 128]);
 }

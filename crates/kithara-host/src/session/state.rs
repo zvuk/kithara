@@ -268,6 +268,7 @@ pub(crate) struct DeckNode {
     pub(crate) id: DeckId,
     pub(crate) node: NodeID,
     pub(crate) bus: Option<EventBus>,
+    pub(crate) bus_taps: Vec<NodeID>,
     #[cfg(feature = "offline")]
     pub(crate) offline: Option<kithara_render::OfflineDeck<super::transport::TransportState>>,
 }

@@ -44,11 +44,19 @@ impl RingWriter {
             block_frames, self.block_frames,
             "invariant: master ring accepts only its configured block size"
         );
-        if self.producer.vacant_len() < self.block_samples {
+        self.reserve_frames(block_frames as usize)
+    }
+
+    pub(crate) fn reserve_frames(&mut self, frames: usize) -> Option<ReservedBlock<'_>> {
+        let samples = frames.checked_mul(consts::STEREO_CHANNELS)?;
+        if frames == 0 || samples > self.staging.len() || self.producer.vacant_len() < samples {
             return None;
         }
-        self.staging.fill(0.0);
-        Some(ReservedBlock { writer: self })
+        self.staging[..samples].fill(0.0);
+        Some(ReservedBlock {
+            writer: self,
+            samples,
+        })
     }
 
     delegate::delegate! {
@@ -59,21 +67,21 @@ impl RingWriter {
     }
 }
 
-pub(crate) struct ReservedBlock<'a> {
-    writer: &'a mut RingWriter,
+pub(crate) struct ReservedBlock<'writer> {
+    writer: &'writer mut RingWriter,
+    samples: usize,
 }
 
 impl ReservedBlock<'_> {
     pub(crate) fn as_mut_slice(&mut self) -> &mut [f32] {
-        &mut self.writer.staging
+        &mut self.writer.staging[..self.samples]
     }
 
     pub(crate) fn commit(self) {
-        let Self { writer } = self;
-        let written = writer.producer.push_slice(&writer.staging);
+        let Self { writer, samples } = self;
+        let written = writer.producer.push_slice(&writer.staging[..samples]);
         assert_eq!(
-            written,
-            writer.staging.len(),
+            written, samples,
             "invariant: a reserved master-ring block commits in full"
         );
     }

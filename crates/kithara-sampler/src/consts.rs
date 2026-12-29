@@ -14,6 +14,7 @@ pub(crate) const DEFAULT_CUTOFF_HZ: f64 = 1_000.0;
 pub(crate) const TRIANGLE_SLOPE: f64 = 4.0;
 pub(crate) const SAW_SLOPE: f64 = 2.0;
 pub(crate) const HALF_CYCLE: f64 = 0.5;
+pub(crate) const BUSES: NonZeroUsize = NonZeroUsize::MIN;
 pub(crate) const VOICES: NonZeroUsize = NonZeroUsize::new(32).expect("invariant: 32 is non-zero");
 pub(crate) const SLOTS: NonZeroUsize = NonZeroUsize::new(64).expect("invariant: 64 is non-zero");
 pub(crate) const COMMANDS: NonZeroUsize = NonZeroUsize::new(64).expect("invariant: 64 is non-zero");

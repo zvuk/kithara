@@ -7,6 +7,7 @@ use firewheel::{
         NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcessStatus,
     },
 };
+use kithara_bufpool::SampleBuffer;
 use kithara_platform::sync::Mutex;
 use kithara_render::{bridge::SessionInbox, rt::read_render_context};
 use kithara_sampler::{Refusal, SamplerRender};
@@ -15,16 +16,18 @@ use kithara_test_utils::kithara;
 use triple_buffer::{Input, Output};
 
 use super::registration::{Applied, Binding, Request, SamplerState};
-use crate::session::transport::TransportState;
+use crate::{consts::STEREO_CHANNELS, session::transport::TransportState};
 
 pub(crate) struct SamplerNode {
     processor: Mutex<Option<Processor>>,
+    buses: usize,
 }
 
 impl SamplerNode {
-    pub(super) fn new(processor: Processor) -> Self {
+    pub(super) fn new(buses: usize, processor: Processor) -> Self {
         Self {
             processor: Mutex::new(Some(processor)),
+            buses,
         }
     }
 }
@@ -44,11 +47,15 @@ impl AudioNode for SamplerNode {
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
+        let channels = u32::try_from(self.buses.saturating_mul(STEREO_CHANNELS))
+            .ok()
+            .and_then(ChannelCount::new)
+            .ok_or_else(|| NodeError("sampler output channels exceed graph limit".into()))?;
         Ok(AudioNodeInfo::new()
             .debug_name("ResidentSampler")
             .channel_config(ChannelConfig {
                 num_inputs: ChannelCount::ZERO,
-                num_outputs: ChannelCount::STEREO,
+                num_outputs: channels,
             }))
     }
 }
@@ -85,7 +92,9 @@ impl AudioNodeProcessor for Processor {
 
 pub(super) struct Processor {
     rate: NonZeroU32,
+    max_block_frames: usize,
     render: SamplerRender,
+    bus_planes: Box<[SampleBuffer]>,
     publish: Input<Option<Applied>>,
     requests: Output<Option<Request>>,
     bindings: Output<Option<Binding>>,
@@ -94,19 +103,24 @@ pub(super) struct Processor {
     state: SamplerState,
     serial: u64,
     changed_at: SessionFrame,
+    processed_blocks: u64,
 }
 
 impl Processor {
     pub(super) fn new(
         rate: NonZeroU32,
+        max_block_frames: usize,
         render: SamplerRender,
+        bus_planes: Box<[SampleBuffer]>,
         publish: Input<Option<Applied>>,
         requests: Output<Option<Request>>,
         bindings: Output<Option<Binding>>,
     ) -> Self {
         Self {
             rate,
+            max_block_frames,
             render,
+            bus_planes,
             publish,
             requests,
             bindings,
@@ -115,6 +129,7 @@ impl Processor {
             state: SamplerState::Running,
             serial: 0,
             changed_at: SessionFrame::default(),
+            processed_blocks: 0,
         }
     }
 
@@ -153,17 +168,50 @@ impl Processor {
     fn render_block(
         &mut self,
         output: &OutputContext,
-        planes: &mut [&mut [f32]],
+        outputs: &mut [&mut [f32]],
         binding: Binding,
     ) -> ProcessStatus {
+        self.processed_blocks = self.processed_blocks.saturating_add(1);
+        let Some(frames) = output.frame_count() else {
+            self.publish.write(None);
+            return ProcessStatus::ClearAllOutputs;
+        };
+        let buses = self.render.bus_count();
+        let required_channels = buses.saturating_mul(STEREO_CHANNELS);
         let epoch = output.session_epoch();
         let start = output.output_frames().start;
         let previous = self.epoch.replace(epoch);
         let restart = previous.is_some_and(|old| old != epoch);
         let interrupted = binding.version != self.version;
         self.version = binding.version;
+<<<<<<< HEAD
         let request = self.take_request();
         let state = self.applied_state(output, epoch, binding, request, restart, interrupted);
+=======
+        let request = self
+            .requests
+            .update()
+            .then(|| *self.requests.output_buffer())
+            .flatten();
+        if let Some(request) = request {
+            self.serial = request.serial;
+        }
+        let state = if output.sample_rate() != self.rate
+            || frames > self.max_block_frames
+            || outputs.len() < required_channels
+            || self.bus_planes.len() != buses
+        {
+            SamplerState::Incompatible
+        } else if restart || interrupted || binding.interrupted {
+            SamplerState::Interrupted
+        } else if let Some(request) =
+            request.filter(|request| request.epoch == epoch && request.version == binding.version)
+        {
+            request.state
+        } else {
+            self.state
+        };
+>>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
         if previous.is_none() || restart || interrupted || request.is_some() || self.state != state
         {
             self.changed_at = start;
@@ -172,8 +220,19 @@ impl Processor {
             self.fence(start, restart, state);
         }
         self.state = state;
+<<<<<<< HEAD
         let Some(status) = self.render_state(output, planes, state) else {
             return ProcessStatus::ClearAllOutputs;
+=======
+        let status = if state == SamplerState::Running {
+            if !self.render_buses(output, outputs, frames, required_channels) {
+                self.publish.write(None);
+                return ProcessStatus::ClearAllOutputs;
+            }
+            ProcessStatus::OutputsModified
+        } else {
+            ProcessStatus::ClearAllOutputs
+>>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
         };
         self.publish.write(Some(Applied {
             output: output.clone(),
@@ -181,10 +240,12 @@ impl Processor {
             state,
             changed_at: self.changed_at,
             serial: self.serial,
+            processed_blocks: self.processed_blocks,
         }));
         status
     }
 
+<<<<<<< HEAD
     fn render_state(
         &mut self,
         output: &OutputContext,
@@ -211,5 +272,39 @@ impl Processor {
             self.serial = request.serial;
         }
         request
+=======
+    fn render_buses(
+        &mut self,
+        output: &OutputContext,
+        outputs: &mut [&mut [f32]],
+        frames: usize,
+        required_channels: usize,
+    ) -> bool {
+        let max_block_frames = self.max_block_frames;
+        let Processor {
+            render, bus_planes, ..
+        } = self;
+        let mut planes: [&mut [f32]; firewheel::channel_config::MAX_CHANNELS] =
+            std::array::from_fn(|_| &mut [][..]);
+        for (bus, storage) in bus_planes.iter_mut().enumerate() {
+            let (left, right) =
+                storage[..max_block_frames * STEREO_CHANNELS].split_at_mut(max_block_frames);
+            planes[bus * STEREO_CHANNELS] = &mut left[..frames];
+            planes[bus * STEREO_CHANNELS + 1] = &mut right[..frames];
+        }
+        if render
+            .render_buses(output, &mut planes[..required_channels])
+            .is_err()
+        {
+            return false;
+        }
+        for (dst, src) in outputs[..required_channels]
+            .iter_mut()
+            .zip(&planes[..required_channels])
+        {
+            dst[..frames].copy_from_slice(&src[..frames]);
+        }
+        true
+>>>>>>> 3a9ed62bac (feat(sampler,host): route shared voice pool across stereo output buses)
     }
 }

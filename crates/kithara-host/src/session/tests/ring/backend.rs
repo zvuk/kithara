@@ -114,7 +114,6 @@ pub(crate) struct RingBackend {
     armed: bool,
     block_frames: u32,
     committed_frames: u64,
-    block_frames_usize: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -154,12 +153,24 @@ impl RingBackend {
     }
 
     pub(crate) fn render_block(&mut self, clock_samples: u64) -> Result<(), RingRenderError> {
+        self.render_frames(clock_samples, self.block_frames)
+    }
+
+    pub(crate) fn render_frames(
+        &mut self,
+        clock_samples: u64,
+        frames: u32,
+    ) -> Result<(), RingRenderError> {
         if !self.armed {
             return Err(RingRenderError::NotArmed);
         }
+        if frames == 0 || frames > self.block_frames {
+            return Err(RingRenderError::BlockShape);
+        }
+        let frames_usize = usize::try_from(frames).map_err(|_| RingRenderError::BlockShape)?;
         let next_committed = self
             .committed_frames
-            .checked_add(u64::from(self.block_frames))
+            .checked_add(u64::from(frames))
             .ok_or(RingRenderError::FrameLedgerOverflow)?;
         let channels = self.layout.channels();
         let duration_since_stream_start =
@@ -167,7 +178,7 @@ impl RingBackend {
                 .duration_for(clock_samples)
                 .map_err(|_| RingRenderError::FrameLedgerOverflow)?;
         let process_info = BackendProcessInfo {
-            frames: self.block_frames_usize,
+            frames: frames_usize,
             // Firewheel stamps a block with its own clock type, so the
             // platform clock cannot be handed over here.
             process_timestamp: Some(bevy_platform::time::Instant::now()),
@@ -180,14 +191,14 @@ impl RingBackend {
         {
             let (processor, writer) = (&mut self.processor, &mut self.writer);
             let mut block = writer
-                .reserve(self.block_frames)
+                .reserve_frames(frames_usize)
                 .ok_or(RingRenderError::Full)?;
             let input = InterleavedSlice::new(&[] as &[f32], 0, 0)
                 .map_err(|_| RingRenderError::BlockShape)?;
             let mut output = InterleavedSlice::new_mut(
                 block.as_mut_slice(),
                 usize::from(channels),
-                self.block_frames_usize,
+                frames_usize,
             )
             .map_err(|_| RingRenderError::BlockShape)?;
             processor.process(&input, &mut output, process_info);
@@ -206,8 +217,7 @@ impl RingBackend {
     ) -> Result<Self, RingStartError> {
         let max_block_frames =
             NonZeroU32::new(config.block_frames).ok_or(RingStartError::ZeroBlockFrames)?;
-        let block_frames_usize = usize::try_from(config.block_frames)
-            .map_err(|_| RingStartError::BlockFramesOutOfRange)?;
+        usize::try_from(config.block_frames).map_err(|_| RingStartError::BlockFramesOutOfRange)?;
         let writer = config.writer.take().ok_or(RingStartError::MissingWriter)?;
         let channels = config.layout.channels();
         let processor = cx
@@ -221,14 +231,13 @@ impl RingBackend {
             .map_err(|_| RingStartError::Activation)?;
         config.probe.record_start();
         Ok(Self {
-            block_frames_usize,
             processor,
+            session_rate: config.session_rate,
+            layout: config.layout,
             writer,
             armed: false,
             block_frames: config.block_frames,
             committed_frames: 0,
-            layout: config.layout,
-            session_rate: config.session_rate,
         })
     }
 }

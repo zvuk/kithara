@@ -35,8 +35,8 @@ pub use rt::{
     production_master_fx,
 };
 pub use sampler::{
-    HostedSampler, SamplerBatch, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState,
-    SamplerTarget,
+    HostedSampler, SamplerBatch, SamplerError, SamplerOutputs, SamplerRegistration,
+    SamplerSnapshot, SamplerState, SamplerTarget,
 };
 pub use session::TransportEvent;
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};
