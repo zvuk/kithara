@@ -1,11 +1,11 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context, Result};
 use kithara_devtools_context::{Ctx, io::relative_display_path as relative};
 use kithara_devtools_ratchet::source_identity::SourceStamp;
 
 use super::{
-    AssessArgs, AssessmentProfile,
+    AssessArgs, AssessmentDepth, AssessmentProfile,
     model::{CoverageStatus, Finding, Signal, StageEvidence, StageStatus},
 };
 
@@ -113,7 +113,8 @@ struct ArtifactDecision {
 fn evaluate_manifest(input: EvalInput<'_>, spec: ManifestSpec<'_>) -> Result<ArtifactDecision> {
     let manifest = spec.directory.join("manifest.json");
     let compatible = (spec.validator)(input.ctx, input.source, input.args, &manifest)?;
-    let current = current_artifact(input.stages, spec.stage_name, &input.ctx.root, &manifest);
+    let current = !input.args.reuse_existing
+        && current_artifact(input.stages, spec.stage_name, &input.ctx.root, &manifest);
     let artifacts = existing_artifact(&input.ctx.root, &manifest);
     let status = if current && compatible {
         CoverageStatus::Executed
@@ -163,7 +164,10 @@ fn architecture_coverage(
     push_coverage_tools(
         coverage,
         &["cargo-depgraph", "cargo-modules-structure"],
-        decision.alias_status,
+        match decision.status {
+            CoverageStatus::Reused => CoverageStatus::CoveredBy,
+            status => status,
+        },
         CoverageNote {
             artifacts: &decision.artifacts,
             note: "the architecture graph owns the equivalent topology evidence",
@@ -253,29 +257,64 @@ fn architecture_manifest_compatible(
     {
         return Ok(false);
     }
+    if manifest["view"] != "overview"
+        || manifest
+            .get("revision")
+            .is_some_and(|revision| revision.as_str() != Some(source.directory()))
+        || !path.with_file_name("metrics.json").is_file()
+    {
+        return Ok(false);
+    }
+    let status = manifest["status"].as_str();
+    if args.depth == AssessmentDepth::Deep {
+        if status != Some("complete") || !runtime_matches(ctx, &manifest) {
+            return Ok(false);
+        }
+    } else if !matches!(
+        status,
+        Some("static-only" | "runtime-enriched" | "complete")
+    ) {
+        return Ok(false);
+    }
     let (expected_package, expected_module) = selected_scope(args);
     if manifest["package"].as_str() != expected_package
         || manifest["module"].as_str() != expected_module
     {
         return Ok(false);
     }
-    let include_default_excluded = args.profile == AssessmentProfile::Complete
-        || args.krate.is_some()
-        || args.module.is_some();
-    let expected_crates = if include_default_excluded {
-        Vec::new()
-    } else {
-        ctx.config.architecture.filters.exclude_crates.clone()
+    let filters = &ctx.config.architecture.filters;
+    let include_all = super::orchestrator::include_default_excluded(args);
+    let matches = |key: &str, configured: &[String]| {
+        let expected = if include_all { &[] } else { configured };
+        let expected: BTreeSet<_> = expected.iter().map(String::as_str).collect();
+        manifest["filters"][key]
+            .as_array()
+            .and_then(|values| {
+                values
+                    .iter()
+                    .map(serde_json::Value::as_str)
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .is_some_and(|actual| actual == expected)
     };
-    let expected_modules = if include_default_excluded {
-        Vec::new()
-    } else {
-        ctx.config.architecture.filters.exclude_modules.clone()
-    };
-    Ok(
-        string_array(&manifest["filters"]["exclude_crates"]) == expected_crates
-            && string_array(&manifest["filters"]["exclude_modules"]) == expected_modules,
-    )
+    Ok(matches("exclude_crates", &filters.exclude_crates)
+        && matches("exclude_modules", &filters.exclude_modules))
+}
+
+fn runtime_matches(ctx: &Ctx, manifest: &serde_json::Value) -> bool {
+    let scenarios = manifest["runtime"]["scenarios"].as_array();
+    ctx.config
+        .architecture
+        .runtime
+        .scenarios
+        .iter()
+        .all(|expected| {
+            scenarios.is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry["name"] == expected.name() && entry["state"] == "complete")
+            })
+        })
 }
 
 fn similarity_manifest_compatible(
@@ -292,9 +331,7 @@ fn similarity_manifest_compatible(
     } else {
         "advisory"
     };
-    let expected_include = args.profile == AssessmentProfile::Complete
-        || args.krate.is_some()
-        || args.module.is_some();
+    let expected_include = super::orchestrator::include_default_excluded(args);
     if !manifest_matches_source(&manifest, source)
         || manifest["schema_version"].as_u64().unwrap_or(0) < 2
         || manifest["profile"].as_str() != Some(expected_profile)
@@ -365,6 +402,7 @@ fn architecture_signals(
     for (name, unit) in [
         ("architecture_complexity_index", "score"),
         ("normalized_propagation", "ratio"),
+        ("propagation_cost", "ratio"),
         ("cyclic_nodes", "nodes"),
         ("normalized_depth", "ratio"),
         ("external_coupling_ratio", "ratio"),
@@ -734,17 +772,21 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::assessment::AssessmentDepth;
 
     #[test]
-    fn architecture_manifest_compatibility_uses_schema_not_overlay_state() {
+    fn standard_overview_accepts_static_evidence_only_with_matching_filters() {
         let temp = tempdir().expect("tempdir");
         let path = temp.path().join("manifest.json");
-        let ctx = Ctx::new(temp.path().to_path_buf(), ProjectConfig::default());
+        fs::write(temp.path().join("metrics.json"), "{}").expect("metrics");
+        let mut config = ProjectConfig::default();
+        config.architecture.filters.exclude_crates =
+            vec!["z*".to_owned(), "a*".to_owned(), "z*".to_owned()];
+        config.architecture.filters.exclude_modules = vec!["*::mock".to_owned()];
+        let ctx = Ctx::new(temp.path().to_path_buf(), config);
         let scope = Scope::default();
         let source = source_identity::capture(&CaptureRequest::new(temp.path(), &scope, &[]))
             .expect("capture unversioned");
-        let args = AssessArgs {
+        let mut args = AssessArgs {
             depth: AssessmentDepth::Standard,
             profile: AssessmentProfile::Product,
             baseline: None,
@@ -752,15 +794,15 @@ mod tests {
             module: None,
             reuse_existing: false,
         };
-        let mut manifest = serde_json::json!({
+        let manifest = serde_json::json!({
             "schema_version": 5,
-            "status": "static-only",
+            "status": "static-only", "view": "overview",
             "source_identity": serde_json::to_value(&source).expect("serialize stamp"),
             "package": null,
             "module": null,
             "filters": {
-                "exclude_crates": [],
-                "exclude_modules": []
+                "exclude_crates": ["a*", "z*"],
+                "exclude_modules": ["*::mock"]
             },
             "semantic": {
                 "state": "timed_out",
@@ -778,30 +820,31 @@ mod tests {
                 .expect("schema 5 compatibility")
         );
 
-        manifest["status"] = serde_json::json!("incomplete");
-        fs::write(
-            &path,
-            serde_json::to_vec(&manifest).expect("serialize manifest"),
-        )
-        .expect("write manifest");
-
+        args.depth = AssessmentDepth::Deep;
         assert!(
             !architecture_manifest_compatible(&ctx, &source, &args, &path)
-                .expect("incomplete manifest rejected")
+                .expect("static evidence at deep depth")
         );
-
-        manifest["status"] = serde_json::json!("static-only");
-        manifest["schema_version"] = serde_json::json!(4);
-        fs::write(
-            &path,
-            serde_json::to_vec(&manifest).expect("serialize manifest"),
-        )
-        .expect("write manifest");
-
-        assert!(
-            !architecture_manifest_compatible(&ctx, &source, &args, &path)
-                .expect("schema 4 compatibility")
-        );
+        args.depth = AssessmentDepth::Standard;
+        for patch in [
+            serde_json::json!({"status": "incomplete"}),
+            serde_json::json!({"view": "ownership"}),
+            serde_json::json!({"revision": "stale"}),
+            serde_json::json!({"schema_version": 4}),
+            serde_json::json!({"filters": {"exclude_crates": ["a*", "z*"], "exclude_modules": []}}),
+        ] {
+            let mut invalid = manifest.clone();
+            invalid
+                .as_object_mut()
+                .expect("manifest")
+                .extend(patch.as_object().expect("patch").clone());
+            fs::write(&path, invalid.to_string()).expect("write manifest");
+            assert!(
+                !architecture_manifest_compatible(&ctx, &source, &args, &path)
+                    .expect("incompatible manifest"),
+                "{patch}"
+            );
+        }
     }
 
     fn init_dirty_adapter_fixture() -> tempfile::TempDir {
@@ -887,7 +930,7 @@ mod tests {
 
         let arch_manifest = serde_json::json!({
             "schema_version": 5,
-            "status": "complete",
+            "status": "complete", "view": "overview",
             "revision": dirty_one.directory(),
             "source_identity": &dirty_one,
             "package": null,
@@ -1216,7 +1259,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let architecture = serde_json::json!({
-            "schema_version": 5, "status": "complete", "source_identity": &source,
+            "schema_version": 5, "status": "static-only", "view": "overview",
+            "source_identity": &source,
             "package": null, "module": null,
             "filters": { "exclude_crates": [], "exclude_modules": [] }
         });
@@ -1280,7 +1324,13 @@ mod tests {
             } else {
                 CoverageStatus::EvidenceGap
             };
-            for tool in ["architecture", "similarity-native", "similarity-rs"] {
+            for tool in [
+                "architecture",
+                "cargo-depgraph",
+                "cargo-modules-structure",
+                "similarity-native",
+                "similarity-rs",
+            ] {
                 let coverage = output
                     .coverage
                     .iter()

@@ -1029,6 +1029,83 @@ reason = "not actionable for this workspace"
     }
 
     #[test]
+    fn fresh_static_overview_reports_confirmed_crate_contours_without_gaps() {
+        let (temp, ctx) = test_workspace(
+            r#"[architecture.filters]
+exclude_crates = ["z*", "a*"]
+exclude_modules = ["*::z", "*::a"]
+"#,
+        );
+        let root = temp.path();
+        let source = capture_source(&ctx).expect("source");
+        let directory = root.join("target/architecture").join(source.directory());
+        fs::create_dir_all(&directory).expect("architecture directory");
+        let manifest = directory.join("manifest.json");
+        let overview = serde_json::json!({
+            "schema_version": 5, "status": "static-only", "view": "overview",
+            "source_identity": &source,
+            "filters": {"exclude_crates": ["a*", "z*"], "exclude_modules": ["*::a", "*::z"]}
+        });
+        fs::write(&manifest, overview.to_string()).expect("manifest");
+        let mut metrics = serde_json::json!({
+            "architecture_complexity_index": 95,
+            "contours": {"crates/demo/module": {"architecture_complexity_index": 99}}
+        });
+        const CRATE_COUNT: usize = 11;
+        for index in 1..=CRATE_COUNT {
+            metrics["contours"][format!("crates/example-{index}")] = serde_json::json!({
+                "architecture_complexity_index": index,
+                "confirmed": {
+                    "cyclic_nodes": 3, "multi_owner_resources": 4,
+                    "normalized_propagation": 0.1, "propagation_cost": 0.25
+                },
+                "including_candidates": {"cyclic_nodes": 8}
+            });
+        }
+        fs::write(directory.join("metrics.json"), metrics.to_string()).expect("metrics");
+        let stage = StageEvidence {
+            name: "architecture".to_owned(),
+            status: StageStatus::Clean,
+            evidence_artifacts: vec![relative(root, &manifest)],
+            tools: vec!["architecture".to_owned()],
+            command: Vec::new(),
+            exit_code: Some(0),
+            log: String::new(),
+            note: String::new(),
+            hard_invariant: false,
+        };
+        let mut args = assess_args(AssessmentDepth::Standard, AssessmentProfile::Product);
+        args.reuse_existing = false;
+        let assessment = collect(&args, &ctx, &source, &[stage]).expect("assessment");
+        assert_eq!(assessment.status, AnalysisStatus::Complete);
+        for tool in ["architecture", "cargo-depgraph", "cargo-modules-structure"] {
+            assert_eq!(
+                coverage_status(&assessment.tool_coverage, tool),
+                CoverageStatus::Executed
+            );
+        }
+        super::super::artifact::write_payloads(&assessment, root, &ctx.config.quality.render)
+            .expect("reports");
+        let markdown = fs::read_to_string(assessment.output_directory.join("assessment.md"))
+            .expect("markdown");
+        let table = markdown
+            .split_once("## Top Architecture Contours\n\n")
+            .expect("contours")
+            .1
+            .split_once("\n\n")
+            .expect("table")
+            .0;
+        let rows: Vec<_> = table
+            .lines()
+            .filter(|line| line.starts_with("| example-"))
+            .collect();
+        assert_eq!(rows.len(), 10);
+        assert!(!table.contains("module"));
+        assert_eq!(rows[0], "| example-11 | 11.0000 | 3 | 4 | 0.25 |");
+        assert_eq!(rows[9], "| example-2 | 2.0000 | 3 | 4 | 0.25 |");
+    }
+
+    #[test]
     fn reused_compatible_evidence_upgrades_gap_to_reused_and_covered_by() {
         let (temp, ctx) = test_workspace("");
         let root = temp.path();
@@ -1048,6 +1125,7 @@ reason = "not actionable for this workspace"
             serde_json::to_vec(&serde_json::json!({
                 "schema_version": 5,
                 "status": "complete",
+                "view": "overview",
                 "source_identity": &source,
                 "package": null,
                 "module": null,

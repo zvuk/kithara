@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
 use kithara_devtools_ratchet::parse;
 use serde::Serialize;
-use syn::{Fields, GenericParam, Generics, ImplItem, Item};
+use syn::{Expr, Fields, GenericParam, Generics, ImplItem, Item, Stmt};
 
 use super::{
     SimilarityConfig,
@@ -254,7 +254,7 @@ pub(super) fn analyze_sources(
                 left,
                 right,
                 &substitutions,
-                behavior_similarity,
+                behavior.as_ref(),
                 state_similarity,
                 &matching,
             ),
@@ -362,6 +362,7 @@ struct Field {
 #[derive(Debug)]
 struct Behavior {
     graph: BehaviorGraph,
+    wrapper: bool,
     name: String,
 }
 
@@ -464,6 +465,7 @@ impl Collector {
                     behaviors: vec![Behavior {
                         name: item.sig.ident.to_string(),
                         graph: BehaviorGraph::from_function(&item.sig, &item.block),
+                        wrapper: false,
                     }],
                 }),
                 Item::Mod(item_module) => {
@@ -504,6 +506,7 @@ impl Collector {
                 };
                 behaviors.push(Behavior {
                     name: method.sig.ident.to_string(),
+                    wrapper: wrapper_method(&owner, &method.block),
                     graph: BehaviorGraph::from_method(
                         &method.sig,
                         &method.block,
@@ -519,6 +522,53 @@ impl Collector {
             });
         }
         Ok(())
+    }
+}
+
+fn wrapper_method(owner: &str, body: &syn::Block) -> bool {
+    let [Stmt::Expr(expression, _)] = body.stmts.as_slice() else {
+        return false;
+    };
+    let expression = match expression {
+        Expr::Return(value) => value.expr.as_deref().unwrap_or(expression),
+        _ => expression,
+    };
+    let constructor = |path: &syn::Path| {
+        let mut segments = path.segments.iter();
+        segments
+            .next()
+            .is_some_and(|first| first.ident == "Self" || first.ident == owner)
+            && segments
+                .next()
+                .is_none_or(|last| last.ident == "new" || last.ident == "from")
+            && segments.next().is_none()
+    };
+    match expression {
+        Expr::Call(call) if call.args.len() == 1 => {
+            matches!(call.func.as_ref(), Expr::Path(path) if constructor(&path.path))
+                && call.args.first().is_some_and(wrapper_value)
+        }
+        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => {
+            constructor(&value.path)
+                && value
+                    .fields
+                    .first()
+                    .is_some_and(|field| wrapper_value(&field.expr))
+        }
+        _ => wrapper_value(expression),
+    }
+}
+
+fn wrapper_value(expression: &Expr) -> bool {
+    match expression {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(field) => matches!(field.base.as_ref(), Expr::Path(_)),
+        Expr::Reference(reference) => wrapper_value(&reference.expr),
+        Expr::MethodCall(call) if call.args.is_empty() => {
+            (call.method == "get" || call.method == "into" || call.method == "clone")
+                && wrapper_value(&call.receiver)
+        }
+        _ => false,
     }
 }
 
@@ -622,10 +672,11 @@ fn recommendation(
     left: &Abstraction,
     right: &Abstraction,
     substitutions: &[TypeSubstitution],
-    behavior_similarity: Option<f64>,
+    behavior: Option<&BehaviorMatching>,
     state_similarity: f64,
     matching: &FieldMatching,
 ) -> Recommendation {
+    let behavior_similarity = behavior.map(|matching| matching.score);
     if left.fields.len() != right.fields.len() {
         if behavior_similarity.is_some_and(|score| score >= 0.78) {
             Recommendation::ExtractComponent
@@ -637,7 +688,10 @@ fn recommendation(
         && semantically_aligned(matching, behavior_similarity)
     {
         Recommendation::GenericParameter
-    } else if state_similarity >= 0.85 && semantically_aligned(matching, behavior_similarity) {
+    } else if state_similarity >= 0.85
+        && semantically_aligned(matching, behavior_similarity)
+        && (left.fields.len() > 1 || behavior.is_some_and(|matched| matched.shared_logic))
+    {
         Recommendation::Merge
     } else {
         Recommendation::ReviewStructuralOverlap
@@ -653,6 +707,7 @@ fn semantically_aligned(matching: &FieldMatching, behavior_similarity: Option<f6
 }
 
 struct BehaviorMatching {
+    shared_logic: bool,
     shared_labels: Vec<String>,
     score: f64,
 }
@@ -679,7 +734,11 @@ fn compare_behaviors(left: &[Behavior], right: &[Behavior]) -> Option<BehaviorMa
                     left_index,
                     right_index,
                     score,
-                    (score, comparison.shared_labels),
+                    (
+                        score,
+                        comparison.shared_labels,
+                        !left_behavior.wrapper && !right_behavior.wrapper,
+                    ),
                 ));
             }
         }
@@ -691,13 +750,16 @@ fn compare_behaviors(left: &[Behavior], right: &[Behavior]) -> Option<BehaviorMa
     let matched_len = matched.len();
     let mut sum = 0.0;
     let mut shared_labels = Vec::new();
-    for (score, labels) in matched {
+    let mut shared_logic = false;
+    for (score, labels, logic) in matched {
+        shared_logic |= logic;
         sum += score;
         shared_labels.extend(labels);
     }
     shared_labels.sort();
     shared_labels.dedup();
     Some(BehaviorMatching {
+        shared_logic,
         shared_labels,
         score: coverage_weighted(sum, matched_len, left.len().max(right.len())),
     })
@@ -807,6 +869,7 @@ fn select_best_pairs<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts;
 
     fn twins(sources: &[(&str, &str)]) -> AnalysisReport {
         let sources = sources
@@ -815,11 +878,6 @@ mod tests {
             .collect::<Vec<_>>();
         analyze_sources(&sources, &[], &SimilarityConfig::default(), false).expect("analysis")
     }
-
-    const NEWTYPE: &str = r#"
-        struct Count(u64);
-        impl Count { fn next(&self) -> u64 { self.0 + 1 } }
-    "#;
 
     #[test]
     fn cfg_alternatives_are_not_twins_but_overlapping_modules_are() {
@@ -833,9 +891,9 @@ mod tests {
         "#;
         let report = twins(&[
             ("crates/sample/src/lib.rs", roots),
-            ("crates/sample/src/enabled/lock.rs", NEWTYPE),
-            ("crates/sample/src/backend.rs", NEWTYPE),
-            ("crates/sample/src/system.rs", NEWTYPE),
+            ("crates/sample/src/enabled/lock.rs", consts::NEWTYPE),
+            ("crates/sample/src/backend.rs", consts::NEWTYPE),
+            ("crates/sample/src/system.rs", consts::NEWTYPE),
         ]);
         assert_eq!(report.candidates.len(), 1);
         assert_eq!(report.candidates[0].recommendation, Recommendation::Merge);
@@ -864,8 +922,8 @@ mod tests {
                 "#[cfg(unix)] mod nested; #[cfg(not(unix))] mod other;",
             ),
             ("src/nested.rs", "mod main;"),
-            ("src/nested/main.rs", NEWTYPE),
-            ("src/other.rs", NEWTYPE),
+            ("src/nested/main.rs", consts::NEWTYPE),
+            ("src/other.rs", consts::NEWTYPE),
         ]);
         assert!(report.candidates.is_empty());
     }
@@ -879,8 +937,8 @@ mod tests {
             "tests/count.rs",
         ] {
             let report = twins(&[
-                ("crates/sample/src/lib.rs", NEWTYPE),
-                (&format!("crates/sample/src/{path}"), NEWTYPE),
+                ("crates/sample/src/lib.rs", consts::NEWTYPE),
+                (&format!("crates/sample/src/{path}"), consts::NEWTYPE),
             ]);
             assert!(report.candidates.is_empty(), "test path: {path}");
         }
@@ -889,9 +947,9 @@ mod tests {
                 "crates/sample/src/lib.rs",
                 "mod live; #[cfg(test)] mod fixtures;",
             ),
-            ("crates/sample/src/live.rs", NEWTYPE),
+            ("crates/sample/src/live.rs", consts::NEWTYPE),
             ("crates/sample/src/fixtures.rs", "mod nested;"),
-            ("crates/sample/src/fixtures/nested.rs", NEWTYPE),
+            ("crates/sample/src/fixtures/nested.rs", consts::NEWTYPE),
         ]);
         assert_eq!(report.abstractions, 1);
         assert!(report.candidates.is_empty());
@@ -900,11 +958,10 @@ mod tests {
     #[test]
     fn primitive_fields_are_dropped_only_across_unrelated_crates() {
         for scalar in ["u64", "i32", "f32", "bool", "char", "std::num::NonZeroU64"] {
-            let source = r#"
-                struct Count { first: u64, second: u64 }
-                impl Count { fn text(&self) -> String { self.first.to_string() } }
-            "#
-            .replace("u64", scalar);
+            let source = format!(
+                "struct Count {{ first: {scalar}, second: {scalar} }}
+                 impl Count {{ fn text(&self) -> String {{ self.first.to_string() }} }}"
+            );
             let report = twins(&[
                 ("crates/first/src/lib.rs", &source),
                 ("crates/second/src/lib.rs", &source),
@@ -962,6 +1019,52 @@ mod tests {
             ),
         ]);
         assert_eq!(report.candidates.len(), 1);
+    }
+
+    #[test]
+    fn domain_wrappers_keep_structural_evidence_without_merge_advice() {
+        for source in [
+            "struct TrackId(u64); struct LaneId(u64);",
+            r#"
+            #[derive(Clone, Copy, Eq, PartialEq, Hash)]
+            struct TrackId(u64);
+            impl TrackId { fn new(id: u64) -> Self { Self(id) } }
+            impl From<u64> for TrackId { fn from(id: u64) -> Self { Self::new(id) } }
+            struct LaneId(u64);
+            impl LaneId { fn new(id: u64) -> Self { Self(id) } }
+            impl From<u64> for LaneId { fn from(id: u64) -> Self { Self::new(id) } }
+            "#,
+            r#"
+            struct TrackId { id: u64 }
+            impl TrackId { fn new(id: u64) -> Self { Self { id } } }
+            struct LaneId { id: u64 }
+            impl LaneId { fn new(id: u64) -> Self { Self { id } } }
+            "#,
+        ] {
+            let report = twins(&[("src/lib.rs", source)]);
+            assert_eq!(report.candidates.len(), 1);
+            let pair = &report.candidates[0];
+            assert_eq!(pair.left.name, "TrackId");
+            assert_eq!(pair.right.name, "LaneId");
+            assert_eq!(pair.recommendation, Recommendation::ReviewStructuralOverlap);
+        }
+    }
+
+    #[test]
+    fn matching_constructor_logic_and_multi_field_state_still_merge() {
+        for source in [
+            r#"
+            struct Frames(u64);
+            impl Frames { fn new(n: u64) -> Self { Self(n.saturating_mul(2)) } }
+            struct Samples(u64);
+            impl Samples { fn new(n: u64) -> Self { Self(n.saturating_mul(2)) } }
+            "#,
+            "struct Frames(u64, u64); struct Samples(u64, u64);",
+        ] {
+            let report = twins(&[("src/lib.rs", source)]);
+            assert_eq!(report.candidates.len(), 1);
+            assert_eq!(report.candidates[0].recommendation, Recommendation::Merge);
+        }
     }
 
     #[test]

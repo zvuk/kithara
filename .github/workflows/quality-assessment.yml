@@ -1,0 +1,189 @@
+name: Quality assessment
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: quality-assessment-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  assess:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: >-
+      ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+           || vars.KITHARA_RUNNER_LABELS == '') && 'ubuntu-24.04' || fromJSON(vars.KITHARA_RUNNER_LABELS) }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Find the latest successful main assessment
+        id: main
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, urllib.error, urllib.request
+          repo = os.environ["GITHUB_REPOSITORY"]
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{repo}/actions/workflows/quality-assessment.yml/runs"
+          request = urllib.request.Request(
+              url + "?branch=main&status=success&per_page=100",
+              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]},
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  runs = json.load(response)["workflow_runs"]
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              runs = []
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for run in runs:
+                  if (run["event"] in ("push", "schedule", "workflow_dispatch")
+                          and run["head_branch"] == "main" and run["head_repository"]["full_name"] == repo):
+                      print(f"run={run['id']}", file=output)
+                      print(f"sha={run['head_sha']}", file=output)
+                      print(f"attempt={run['run_attempt']}", file=output)
+                      break
+          PY
+
+      - name: Download the main baseline
+        if: steps.main.outputs.run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.main.outputs.run }}
+          name: quality-assessment-${{ steps.main.outputs.run }}-${{ steps.main.outputs.attempt }}
+          path: ${{ runner.temp }}/baseline
+
+      - name: Install pinned tools on GitHub-hosted runners
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libavcodec-dev libavformat-dev \
+            libavfilter-dev libavdevice-dev libavutil-dev libswresample-dev libswscale-dev \
+            libpostproc-dev libclang-dev mold pulseaudio libasound2-plugins
+          python3 -I - <<'PY'
+          import os, subprocess, tomllib
+          with open(".config/ci-pins.toml", "rb") as source:
+              pins = tomllib.load(source)
+          stable, nightly = pins["stable_toolchain"], pins["nightly_toolchain"]
+          for channel in (stable, nightly):
+              subprocess.run(["rustup", "toolchain", "install", channel, "--profile", "minimal",
+                              "--component", "rustfmt,clippy,rust-src", "--target", "wasm32-unknown-unknown"], check=True)
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print(f"RUSTUP_TOOLCHAIN={stable}", file=env)
+              print(f"KITHARA_NIGHTLY_TOOLCHAIN={nightly}", file=env)
+          tools = ("just", "ast-grep", "cargo-modules", "cargo-nextest", "cargo-sort",
+                   "md-formatter", "similarity-rs", "taplo-cli", "tidy-json", "typos-cli")
+          subprocess.run(["cargo", "+" + stable, "install", "--locked",
+                          *(f"{name}@{pins['cargo_tools'][name]}" for name in tools)], check=True)
+          PY
+
+      - name: Assess workspace
+        id: assess
+        env:
+          BASE_RUN: ${{ steps.main.outputs.run }}
+        shell: bash
+        run: |
+          args=()
+          if [[ -n "$BASE_RUN" ]]; then
+            args+=(--baseline "$RUNNER_TEMP/baseline/assessment.json")
+          fi
+          if [[ "${{ runner.environment }}" == self-hosted ]]; then
+            just ci cache-exec quality-assess just quality assess "${args[@]}"
+          else
+            just quality assess "${args[@]}"
+          fi
+
+      - name: Collect reports for the checked-out revision
+        if: always() && (steps.assess.outcome == 'success' || steps.assess.outcome == 'failure')
+        shell: bash
+        run: |
+          revision="${GITHUB_SHA:0:12}"
+          mkdir "$RUNNER_TEMP/reports"
+          cp "target/quality-assessment/$revision/product-standard/"assessment.{json,md} "$RUNNER_TEMP/reports/"
+          cp "target/architecture/$revision/"{architecture.md,architecture.mmd,metrics.json} "$RUNNER_TEMP/reports/"
+
+      - name: Publish assessment and architecture
+        if: always() && (steps.assess.outcome == 'success' || steps.assess.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quality-assessment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reports/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Check evidence and reject regressions
+        env:
+          BASE_SHA: ${{ steps.main.outputs.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+
+          def read(directory, sha):
+              report = json.loads((root / directory / "assessment.json").read_text())
+              identity = report["source_identity"]
+              if (identity["provenance"] != "git_clean" or identity["git_head"] != sha
+                      or report["status"] != "complete" or report["scope"]["kind"] != "workspace"
+                      or report["profile"] != "product" or report["depth"] != "standard"):
+                  raise SystemExit(f"Invalid {directory} assessment for {sha}")
+              coverage = {item["tool"]: item["status"] for item in report["tool_coverage"]}
+              for tool in ("architecture", "cargo-depgraph", "cargo-modules-structure"):
+                  if coverage.get(tool) != "executed":
+                      raise SystemExit(f"Missing {directory} evidence for {tool}")
+              return report
+
+          def metrics(report):
+              values = {s["category"]: s["value"] for s in report["signals"]
+                        if s["tool"] == "architecture" and s["scope"] == report["scope"]["name"]}
+              return {
+                  "Debt": report["summary"]["debt_units"],
+                  "ACI": values["architecture_complexity_index"],
+                  "Cyclic nodes": values["cyclic_nodes"],
+                  "Multi-owner resources": values["multi_owner_resources"],
+                  "Types with LCOM4 > 1": sum(t["lcom4"] > 1 for t in report["lcom4"]["types"]),
+              }
+
+          def violations(report):
+              return {f["id"] for f in report["findings"] if f["category"] == "hard-invariant"}
+
+          current = read("reports", os.environ["GITHUB_SHA"])
+          after = metrics(current)
+          if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+              raise SystemExit(0)
+          if not os.environ["BASE_SHA"]:
+              raise SystemExit("::error::No successful main assessment is available for comparison")
+          base = read("baseline", os.environ["BASE_SHA"])
+          before = metrics(base)
+          delta = current["comparison"]["debt_delta"]
+          if delta != after["Debt"] - before["Debt"]:
+              raise SystemExit("::error::Inconsistent debt comparison")
+          added = sorted(violations(current) - violations(base))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"## Quality delta against main `{base['revision']}`\n", file=summary)
+              print("| Metric | Main | PR | Delta |\n| --- | ---: | ---: | ---: |", file=summary)
+              for name, value in after.items():
+                  print(f"| {name} | {before[name]} | {value} | {value - before[name]:+.5f} |", file=summary)
+          if delta > 0:
+              print(f"::error::Debt delta {delta:+d}")
+          if added:
+              print("::error::New hard invariant failures: " + ", ".join(added))
+          if delta > 0 or added:
+              raise SystemExit(1)
+          PY
