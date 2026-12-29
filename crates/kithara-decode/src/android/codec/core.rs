@@ -524,8 +524,8 @@ impl AndroidPcm16Decoder {
     ) -> DecodeResult<u32> {
         let frame = Frame {
             data,
-            packet_desc: &[],
             pts,
+            packet_desc: &[],
             duration: Duration::ZERO,
         };
         let packet = self

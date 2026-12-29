@@ -55,8 +55,8 @@ where
         }
         Ok(Packet {
             meta,
-            samples: self,
             skip,
+            samples: self,
         })
     }
 }
@@ -90,10 +90,10 @@ where
         };
         let inner = ComposedDecoder::new(demuxer, decoder, runtime);
         Self {
-            tail: BufferedChunks::default(),
             inner,
-            ready: GaplessOutput::new(),
             control,
+            tail: BufferedChunks::default(),
+            ready: GaplessOutput::new(),
         }
     }
 

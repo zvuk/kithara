@@ -160,23 +160,11 @@ where
 {
     type Chunk = Chunk<T>;
 
-    fn cancel_source(&mut self) {
-        self.control.cancel();
-    }
-
     fn discontinuity(&self) -> Option<SourceDiscontinuity> {
         Some(SourceDiscontinuity::new(
             self.stream.revision(),
             self.stream.spec(),
         ))
-    }
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        Some(self.stream.spec().sample_rate)
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.control.is_cancelled()
     }
 
     fn media_end(&self) -> Option<Duration> {
@@ -189,10 +177,6 @@ where
             self.media_origin(),
             None,
         )
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        self.stream.media_origin()
     }
 
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
@@ -256,5 +240,19 @@ where
 
     fn visible_origin(&self) -> Option<Duration> {
         gapless::visible_origin(self.stream.raw_origin(), self.stream.profile(), MediaOnly)
+    }
+
+    delegate::delegate! {
+        to self.control {
+            #[call(cancel)]
+            fn cancel_source(&mut self);
+            fn is_cancelled(&self) -> bool;
+        }
+        to self.stream {
+            #[expr(Some($.sample_rate))]
+            #[call(spec)]
+            fn host_sample_rate(&self) -> Option<NonZeroU32>;
+            fn media_origin(&self) -> Option<Duration>;
+        }
     }
 }

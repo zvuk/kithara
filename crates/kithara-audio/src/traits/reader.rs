@@ -77,10 +77,12 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
 pub trait FloatRead {
     fn position(&self) -> Duration;
     fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError>;
+
     fn read_planar<'a>(
         &mut self,
         output: &'a mut [&'a mut [f32]],
     ) -> Result<ReadOutcome, AudioReadError>;
+
     fn spec(&self) -> AudioSpec;
 }
 

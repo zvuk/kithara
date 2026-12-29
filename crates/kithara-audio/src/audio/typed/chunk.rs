@@ -91,18 +91,6 @@ where
 {
     type Element = Sample<T, P>;
 
-    fn geometry(&mut self) -> DecodeResult<SourceSpan> {
-        normalize_geometry(&mut self.meta())
-    }
-
-    fn info(&self) -> AudioChunkInfo {
-        self.meta()
-    }
-
-    fn interleaved(&self) -> DecodeResult<impl Deref<Target = [Self::Element]> + '_> {
-        Ok(self.samples()?)
-    }
-
     fn planar(
         &self,
         frames: Range<usize>,
@@ -132,6 +120,19 @@ where
             _ => Err(TrackFailureKind::Decode {
                 kind: DecodeErrorKind::InvalidData,
             }),
+        }
+    }
+
+    delegate::delegate! {
+        to self {
+            #[expr(normalize_geometry(&mut $))]
+            #[call(meta)]
+            fn geometry(&mut self) -> DecodeResult<SourceSpan>;
+            #[call(meta)]
+            fn info(&self) -> AudioChunkInfo;
+            #[expr(Ok($?))]
+            #[call(samples)]
+            fn interleaved(&self) -> DecodeResult<impl Deref<Target = [Self::Element]> + '_>;
         }
     }
 }
