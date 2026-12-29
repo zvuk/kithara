@@ -123,7 +123,7 @@ impl Bridge {
         let run = entry.execution.as_ref().context("missing execution")?;
         let placement = &run.placement;
         let size = self.report_review_size(pull, input.base_sha);
-        if input.uncertain || !input.accepts_base(entry.scope, entry.state) {
+        if input.uncertain {
             checks::retire_plan(&self.github, placement)?;
             return size;
         }
@@ -162,7 +162,7 @@ impl Bridge {
             Ok(statuses) => (statuses, None),
             Err(error) => (BTreeMap::new(), Some(error)),
         };
-        let projection = checks::project_plan(
+        let mut projection = checks::project_plan(
             &self.github,
             &self.gitlab,
             pull,
@@ -187,8 +187,10 @@ impl Bridge {
                 summary.description.clone(),
             )?;
         }
-        if !input.accepts_base(entry.scope, projection.state) {
-            return checks::retire_plan(&self.github, placement);
+        if !input.accepts_base(entry.scope, entry.state)
+            || !input.accepts_base(entry.scope, projection.state)
+        {
+            projection.withdraw_success();
         }
         let published = self
             .github

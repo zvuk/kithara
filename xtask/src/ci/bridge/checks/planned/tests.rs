@@ -411,7 +411,7 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         if conclusion == "changing" {
             source.evidence = Some(Evidence::Changing);
         }
-        let observed = evaluate(&current, Ok(source), jobs, &BTreeMap::new(), true, proof);
+        let mut observed = evaluate(&current, Ok(source), jobs, &BTreeMap::new(), true, proof);
         assert_eq!(status(&observed, "GitHub / external").state, "failure");
         if id == 5 && conclusion == "success" {
             assert!(
@@ -424,6 +424,30 @@ fn an_unassigned_host_still_needs_the_declared_control_run() {
         assert_eq!(
             observed.state == VerificationState::Rejected,
             expected == "failure"
+        );
+        observed.withdraw_success();
+        assert_eq!(status(&observed, "GitHub / external").state, "failure");
+        assert_eq!(status(&observed, consts::STATUS_CONTEXT).state, "pending");
+        assert_eq!(
+            status(&observed, "kithara/ci").state,
+            if expected == "failure" {
+                "failure"
+            } else {
+                "pending"
+            }
+        );
+        let raw = observed
+            .statuses
+            .iter()
+            .position(|status| status.context.starts_with("GitHub /"))
+            .unwrap();
+        assert!(
+            observed
+                .statuses
+                .iter()
+                .enumerate()
+                .filter(|(_, status)| status.context.starts_with("kithara/"))
+                .all(|(index, status)| index < raw && status.state != "success")
         );
     }
     run.github_run = None;

@@ -30,6 +30,21 @@ pub(in crate::ci::bridge) struct Projection {
     pub(in crate::ci::bridge) queue_blocked: bool,
 }
 
+impl Projection {
+    pub(in crate::ci::bridge) fn withdraw_success(&mut self) {
+        for status in &mut self.statuses {
+            if status.context.starts_with("kithara/") && status.state == "success" {
+                status.state = "pending";
+                status.description = "Target base advanced, explicit placement required".into();
+            }
+        }
+        if self.state == VerificationState::Verified {
+            self.state = VerificationState::Testing;
+        }
+        order_statuses(&mut self.statuses, self.state);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::ci::bridge) struct Attempt<'a> {
     pub(in crate::ci::bridge) run: &'a Execution,
@@ -330,6 +345,15 @@ fn complete_projection(
     statuses.push(verification);
     statuses.push(aggregate);
     retire_missing(&mut statuses, latest);
+    order_statuses(&mut statuses, state);
+    Projection {
+        statuses,
+        state,
+        queue_blocked,
+    }
+}
+
+fn order_statuses(statuses: &mut [CheckStatus], state: VerificationState) {
     statuses.sort_by_key(|status| {
         if state == VerificationState::Verified {
             usize::from(status.context == "kithara/ci")
@@ -341,11 +365,6 @@ fn complete_projection(
             2
         }
     });
-    Projection {
-        statuses,
-        state,
-        queue_blocked,
-    }
 }
 
 impl Attempt<'_> {

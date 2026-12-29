@@ -104,7 +104,7 @@ struct JudgeInput<'a> {
 impl JudgeInput<'_> {
     fn accepts_base(&self, scope: Scope, state: VerificationState) -> bool {
         scope != Scope::Full
-            || state != VerificationState::Verified
+            || state == VerificationState::Testing
             || self.verified_base.as_deref() == Some(self.base_sha)
     }
 
@@ -622,6 +622,14 @@ fn verify_open_pulls_with<B: PullBridge>(
                 .entry(&pull.head_sha)
                 .or_default()
                 .insert(pull.number);
+        }
+    }
+    for placement in ledger.placements()? {
+        let head = &placement.plan.request.identity.head;
+        if !owners.contains_key(head.as_str())
+            && let Err(failure) = bridge.retire_placement(&placement)
+        {
+            warn!(%head, %failure, "placement has no resolved trusted owner");
         }
     }
     let mut workspace = None;
@@ -2182,6 +2190,7 @@ mod tests {
             input.owners = None;
             assert!(!input.owns(7));
             assert!(!input.accepts_base(Scope::Full, VerificationState::Verified));
+            assert!(!input.accepts_base(Scope::Full, VerificationState::Rejected));
             assert!(input.accepts_base(Scope::Full, VerificationState::Testing));
             assert!(input.accepts_base(Scope::Draft, VerificationState::Verified));
             input.verified_base = Some(input.base_sha.into());
@@ -4368,6 +4377,7 @@ mod tests {
         config: BridgeConfig,
         pulls: RefCell<Vec<PullRequest>>,
         list_error: Cell<bool>,
+        retired_checks: RefCell<Vec<BTreeSet<String>>>,
         variable: RefCell<FakeVariable>,
         source_failed: Cell<bool>,
         review_size_error: Cell<Option<&'static str>>,
@@ -4410,6 +4420,7 @@ mod tests {
                 config,
                 pulls: RefCell::new(Vec::new()),
                 list_error: Cell::new(false),
+                retired_checks: RefCell::new(Vec::new()),
                 variable: RefCell::new(FakeVariable::Value(None)),
                 source_failed: Cell::new(false),
                 review_size_error: Cell::new(None),
@@ -4447,10 +4458,12 @@ mod tests {
 
     #[test]
     fn unreadable_trust_retires_placements_without_changing_receipts_or_refs() {
-        for (list_error, variable) in [
-            (false, FakeVariable::Error("HTTP 502")),
-            (false, FakeVariable::Value(Some("invalid".into()))),
-            (true, FakeVariable::Value(Some("42".into()))),
+        for (list_error, variable, error) in [
+            (false, FakeVariable::Error("HTTP 502"), true),
+            (false, FakeVariable::Value(Some("invalid".into())), true),
+            (true, FakeVariable::Value(Some("42".into())), true),
+            (false, FakeVariable::Value(Some(String::new())), false),
+            (false, FakeVariable::Value(None), false),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let ledger = Ledger::new(directory.path()).unwrap();
@@ -4475,17 +4488,29 @@ mod tests {
             *bridge.variable.borrow_mut() = variable;
             bridge.list_error.set(list_error);
             *bridge.pulls.borrow_mut() = vec![pull.clone()];
-            assert!(verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err());
-            assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
             assert_eq!(
-                std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
-                snapshot
+                verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).is_err(),
+                error
+            );
+            assert_eq!(bridge.statuses.borrow()[&pull.head_sha].0, "pending");
+            if error {
+                assert_eq!(
+                    std::fs::read(directory.path().join("verification-ledger.json")).unwrap(),
+                    snapshot
+                );
+            }
+            assert!(
+                bridge
+                    .retired_checks
+                    .borrow()
+                    .iter()
+                    .any(|ids| ids.contains("linux-lint@merge/linux/x86_64"))
             );
             assert!(bridge.dispatches.borrow().is_empty());
             assert!(bridge.pushes.borrow().is_empty());
             assert!(bridge.cancelled_refs.borrow().is_empty());
             assert!(bridge.deleted_refs.borrow().is_empty());
-            assert_eq!(bridge.sweep_list_calls.get(), 0);
+            assert_eq!(bridge.sweep_list_calls.get(), usize::from(!error));
         }
     }
 
@@ -4493,6 +4518,9 @@ mod tests {
         type Source = ();
 
         fn retire_placement(&self, placement: &Placement) -> Result<()> {
+            self.retired_checks
+                .borrow_mut()
+                .push(placement.plan.checks.keys().cloned().collect());
             self.report_status(
                 &placement.plan.request.identity.head,
                 "pending",

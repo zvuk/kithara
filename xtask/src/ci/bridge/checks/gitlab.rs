@@ -7,7 +7,10 @@ use super::projection::{Evidence, GitlabTarget, Snapshot, check, check_context, 
 use crate::ci::bridge::{
     api::Gitlab,
     ledger::Repeat,
-    model::{CheckStatus, PipelineObservation, Scope, dispatcher, pipeline_observation},
+    model::{
+        CheckStatus, PipelineObservation, Scope, dispatcher, pipeline_finished,
+        pipeline_observation,
+    },
 };
 
 struct Pipeline {
@@ -258,19 +261,17 @@ fn observe_current_pipeline(
                     .first()
                     .is_some_and(|entry| Some(&entry["id"]) != child))
         {
-            return Ok(Snapshot {
-                statuses: vec![check(
-                    "GitLab / pipeline",
-                    "failure",
-                    "Ambiguous placement pipeline graph",
-                    current.parent["web_url"].as_str(),
-                )],
-                complete: true,
-                evidence: None,
-                target_url: None,
-            });
+            return reject_graph(&current, statuses, "Ambiguous placement pipeline graph");
         }
         if graph.parents.is_empty() || graph.children.is_empty() != child.is_none() {
+            let parent = current.parent["status"].as_str().unwrap_or_default();
+            if pipeline_finished(parent) && parent != "success" {
+                return reject_graph(
+                    &current,
+                    statuses,
+                    "GitLab parent failed before graph completion",
+                );
+            }
             let mut snapshot = pending(
                 current.parent["web_url"].as_str(),
                 "Waiting for placement pipeline graph",
@@ -296,6 +297,22 @@ fn observe_current_pipeline(
         jobs,
     });
     Ok(snapshot)
+}
+
+fn reject_graph(
+    current: &Pipeline,
+    mut statuses: Vec<CheckStatus>,
+    reason: &str,
+) -> Result<Snapshot> {
+    statuses.extend(job_checks("GitLab", &current.bridges)?);
+    let url = current.parent["web_url"].as_str();
+    statuses.insert(0, check("GitLab / pipeline", "failure", reason, url));
+    Ok(Snapshot {
+        statuses,
+        complete: false,
+        evidence: None,
+        target_url: url.map(str::to_owned),
+    })
 }
 
 fn same_pipeline(previous: &Pipeline, current: &Pipeline) -> bool {
@@ -424,7 +441,10 @@ fn job_checks(host: &str, jobs: &[Value]) -> Result<Vec<CheckStatus>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeSet};
+    use std::{
+        cell::RefCell,
+        collections::{BTreeMap, BTreeSet},
+    };
 
     use serde_json::json;
 
@@ -490,6 +510,47 @@ mod tests {
         .unwrap();
         assert_eq!(observed.statuses[0].state, "pending");
         assert!(matches!(observed.evidence, Some(Evidence::Changing)));
+    }
+
+    #[test]
+    fn invalid_graph_preserves_raw_failures_and_terminal_parent_results() {
+        for terminal in [false, true] {
+            let observed = observe_current_pipeline(
+                Scope::Full,
+                || {
+                    let mut current = placement_pipeline(&[1, 2], &[12]);
+                    if terminal {
+                        current.parent["status"] = json!("failed");
+                        current.child = None;
+                        current.bridges[0]["downstream_pipeline"] = Value::Null;
+                        current.placement.as_mut().unwrap().parents.pop();
+                    }
+                    Ok(current)
+                },
+                |_| Ok(vec![json!({"name":"native-failure","status":"failed"})]),
+            )
+            .unwrap();
+            assert_eq!(observed.statuses[0].state, "failure");
+            assert!(!observed.complete);
+            assert!(observed.evidence.is_none());
+            let latest = BTreeMap::from([("GitLab / prior".into(), json!({"state":"failure"}))]);
+            let statuses = super::super::projection::project_source(
+                "GitLab / ",
+                "GitLab / pipeline",
+                Ok(observed),
+                &latest,
+            );
+            assert!(
+                statuses
+                    .iter()
+                    .any(|status| status.state == "failure" && status.description == "failed")
+            );
+            assert!(
+                statuses
+                    .iter()
+                    .any(|status| status.context == "GitLab / prior" && status.state == "pending")
+            );
+        }
     }
 
     fn unit_job(name: &str, state: &'static str, description: &str) -> CheckStatus {
