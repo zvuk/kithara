@@ -1,5 +1,7 @@
 #![cfg(not(target_os = "android"))]
 
+mod phase_controls;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -36,7 +38,7 @@ use kithara_test_utils::tracing;
 
 use super::{
     cases::ZVUK_176114086_PHRASE,
-    consumed::{Capture, SourceIdentity},
+    consumed::{Capture, Interval as ConsumedInterval, SourceIdentity},
     control::{CONTROL_GAIN, DecodedRecorder},
     imports::*,
     providers::Provider,
@@ -1077,12 +1079,11 @@ fn phase_notes() -> BTreeMap<String, PhaseNotes> {
 
 fn mapped_attacks(
     notes: &PhaseNotes,
-    spans: &Capture,
+    slices: &BTreeMap<i64, ConsumedInterval>,
     grid: &BeatGridSnapshot,
-    range: Range<i64>,
+    range: &Range<i64>,
 ) -> Vec<Attack> {
     assert!(!notes.provenance.trim().is_empty());
-    let slices = spans.covered(range.clone()).expect("consumed overlap");
     notes
         .attacks
         .iter()
@@ -1123,20 +1124,10 @@ fn mapped_attacks(
         .collect()
 }
 
-fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value {
-    let beats: Vec<_> = (first..=first + 16)
-        .map(|beat| beat_frame(grid, beat.as_()))
-        .collect();
-    let range = beats[0]..beats[16];
+fn kick_pcm(range: &Range<i64>, hits: impl Iterator<Item = i64>) -> Vec<[f32; 2]> {
     let mut pcm = vec![[0.0; 2]; usize::try_from(range.end - range.start).expect("four bars")];
-    let mut attacks = Vec::new();
-    for &host in beats[1..16].iter().step_by(2) {
+    for host in hits {
         let start = usize::try_from(host - range.start).expect("beat offset");
-        attacks.push(Attack {
-            source: start as u64,
-            consumed: Some(host),
-            host,
-        });
         for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
             let sample: f32 = i.as_();
             let rate: f32 = RATE.as_();
@@ -1144,6 +1135,24 @@ fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value
             *frame = [(time * 75.0 * std::f32::consts::TAU).cos() * (-90.0 * time).exp(); 2];
         }
     }
+    pcm
+}
+
+fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value {
+    let beats: Vec<_> = (first..=first + 16)
+        .map(|beat| beat_frame(grid, beat.as_()))
+        .collect();
+    let range = beats[0]..beats[16];
+    let attacks: Vec<_> = beats[1..16]
+        .iter()
+        .step_by(2)
+        .map(|&host| Attack {
+            source: u64::try_from(host - range.start).expect("beat offset"),
+            consumed: Some(host),
+            host,
+        })
+        .collect();
+    let pcm = kick_pcm(&range, attacks.iter().map(|attack| attack.host));
     let deck = Deck {
         profile: Percussion::Kick,
         pcm: &pcm,
@@ -1191,14 +1200,16 @@ fn queue_phase(
         );
         let sources = [0, 1].map(|i| pair[i].asset.entry().name);
         let inputs = sources.map(|name| notes.get(name));
+        let slices = [0, 1].map(|i| {
+            consumed[&pair[i].item]
+                .covered(range.clone())
+                .expect("physical overlap")
+        });
         let mapped = [0, 1].map(|i| {
-            inputs[i].map_or_else(Vec::new, |n| {
-                mapped_attacks(n, &consumed[&pair[i].item], grid, range.clone())
-            })
+            inputs[i].map_or_else(Vec::new, |n| mapped_attacks(n, &slices[i], grid, &range))
         });
         let coordinates = [0,1].map(|i| {
-            let slices = consumed[&pair[i].item].covered(range.clone()).expect("physical overlap");
-            let (&at, slice) = slices.first_key_value().expect("first overlap slice");
+            let (&at, slice) = slices[i].first_key_value().expect("first overlap slice");
             let offset = u64::try_from(range.start - at).expect("slice offset");
             serde_json::json!({
                 "fixture": sources[i], "item": u64::from(pair[i].item),
