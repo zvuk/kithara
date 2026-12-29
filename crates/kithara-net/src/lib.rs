@@ -34,6 +34,7 @@ pub use crate::{
     client::HttpClient,
     error::{NetError, NetResult, Retryability},
     observe::{NetObserver, Observer},
+    range_response::ContentRange,
     traits::{ByteStream, HttpBody, Net},
     transport::HttpTransport,
     types::{

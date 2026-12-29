@@ -1,7 +1,3 @@
-//! Shared pilot inputs for feedback-delay benchmark artifacts. Keeps one
-//! prepared delay, case setup, and step so timing, guard, and heap artifacts
-//! share identical case boundaries.
-
 use std::{
     fs::OpenOptions,
     io::Write,
@@ -33,17 +29,21 @@ pub(crate) struct Prepared {
     wet: [Vec<f32>; 2],
 }
 
-/// Build one delay at `frames` and its impulse/scratch buffers outside the
-/// measured work. The delay owns its pooled history, so the region can drop.
-pub(crate) fn prepare(frames: f64) -> Prepared {
-    let region = pools();
-    let config = FeedbackDelayConfig::builder()
+pub(crate) fn delay_config(frames: f64) -> FeedbackDelayConfig {
+    FeedbackDelayConfig::builder()
         .capacity(NonZeroUsize::new(192_000).expect("capacity"))
         .time(DelayTime::checked(frames).expect("delay"))
         .feedback(Feedback::checked(0.5).expect("gain"))
         .high_pass(FeedbackHighPass::checked(1000.0).expect("cutoff"))
         .build()
-        .expect("initial delay fits its capacity");
+        .expect("initial delay fits its capacity")
+}
+
+/// Build one delay at `frames` and its impulse/scratch buffers outside the
+/// measured work. The delay owns its pooled history, so the region can drop.
+pub(crate) fn prepare(frames: f64) -> Prepared {
+    let region = pools();
+    let config = delay_config(frames);
     let delay = FeedbackDelay::new(NonZeroU32::new(48_000).expect("rate"), config, &region)
         .expect("delay fits");
     let mut input = [vec![0.0_f32; 256], vec![0.0; 256]];

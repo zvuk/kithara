@@ -171,7 +171,14 @@ fn thread_budget_audio_worker_is_one_thread() {
     native.finish(1);
 }
 
-#[kithara::test(native, serial, flash(false), timeout(Long), hang_timeout_secs(3))]
+#[kithara::test(
+    native,
+    serial,
+    flash(false),
+    timeout(Long),
+    hang_timeout_secs(3),
+    platform = [default, android],
+)]
 fn thread_budget_single_hls_pipeline(temp_dir: TestTempDir) {
     run_with_bounded_runtime(single_hls_pipeline(&temp_dir));
 }
@@ -237,7 +244,14 @@ async fn single_hls_pipeline(temp_dir: &TestTempDir) {
         .expect("native pipeline thread budget");
 }
 
-#[kithara::test(native, serial, flash(false), timeout(Long), hang_timeout_secs(3))]
+#[kithara::test(
+    native,
+    serial,
+    flash(false),
+    timeout(Long),
+    hang_timeout_secs(3),
+    platform = [default, android],
+)]
 fn thread_budget_three_tracks_shared_worker(temp_dir: TestTempDir) {
     run_with_bounded_runtime(three_tracks_shared_worker(&temp_dir));
 }

@@ -156,6 +156,16 @@ where
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
+            self.fail_current_epoch(
+                epoch,
+                FileIoError::from(format!(
+                    "ranged response did not identify the requested interval at offset {}",
+                    completion.resume_from
+                )),
+            );
+            return;
+        }
         let known_total = self.declared_total_bytes();
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if completion.error.is_some_and(is_unsatisfiable)
@@ -168,16 +178,6 @@ where
                     "HTTP 416 did not confirm a contiguous prefix".into(),
                 );
             }
-            return;
-        }
-        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
-            self.fail_current_epoch(
-                epoch,
-                FileIoError::from(format!(
-                    "ranged response did not identify the requested interval at offset {}",
-                    completion.resume_from
-                )),
-            );
             return;
         }
         if completion.error.is_none()

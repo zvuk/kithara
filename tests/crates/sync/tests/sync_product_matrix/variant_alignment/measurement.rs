@@ -47,27 +47,51 @@ pub(super) fn offset(left: &[f32], right: &[f32]) -> Result<Offset, String> {
     }
     let dots = stereo_dots(left, right, radius);
     let bound = SEARCH_FRAMES.min(frames / 4);
-    let mut runner_up = f64::NEG_INFINITY;
+    let mut correlations = vec![f64::NEG_INFINITY; dots.len()];
     let mut best = Offset {
         frames: 0,
         correlation: f64::NEG_INFINITY,
     };
+    let mut best_index = None;
     for (index, dot) in dots.into_iter().enumerate() {
         let power = (energy_a[index] * energy_b[2 * radius - index]).sqrt();
         if power <= f64::EPSILON {
             continue;
         }
         let correlation = dot / power;
+        correlations[index] = correlation;
         if correlation > best.correlation {
-            runner_up = best.correlation;
             best = Offset {
                 frames: index.cast_signed() - radius.cast_signed(),
                 correlation,
             };
-        } else {
-            runner_up = runner_up.max(correlation);
+            best_index = Some(index);
         }
     }
+    let merged_neighbor = best_index
+        .filter(|_| best.frames.unsigned_abs() <= ALIGNMENT_FRAMES)
+        .and_then(|index| {
+            [
+                index.checked_sub(1),
+                index
+                    .checked_add(1)
+                    .filter(|&next| next < correlations.len()),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|&neighbor| {
+                (neighbor.cast_signed() - radius.cast_signed()).unsigned_abs() <= ALIGNMENT_FRAMES
+            })
+            .max_by(|&left_idx, &right_idx| {
+                correlations[left_idx].total_cmp(&correlations[right_idx])
+            })
+        });
+    let runner_up = correlations
+        .into_iter()
+        .enumerate()
+        .filter(|&(index, _)| Some(index) != best_index && Some(index) != merged_neighbor)
+        .map(|(_, correlation)| correlation)
+        .fold(f64::NEG_INFINITY, f64::max);
     if best.correlation < MIN_CORRELATION
         || best.frames.unsigned_abs() >= bound
         || best.correlation - runner_up < MIN_PEAK_GAP
@@ -220,4 +244,36 @@ fn stereo_lag_crosses_the_fft_block_boundary_in_both_directions() {
     let late = delayed(&source, 7, 0.5);
     assert_eq!(offset(&source, &late).expect("late click").frames, 7);
     assert_eq!(offset(&late, &source).expect("early click").frames, -7);
+}
+
+#[kithara::test(native)]
+fn correlation_handles_half_sample_ties_only_inside_alignment_tolerance() {
+    let truth = click_track(4_096);
+    let delayed_one = delayed(&truth, 1, 1.0);
+    let delayed_two = delayed(&truth, 2, 1.0);
+    let blend = |first: &[f32], second: &[f32]| -> Vec<f32> {
+        first
+            .iter()
+            .zip(second)
+            .map(|(a, b)| 0.5 * (a + b))
+            .collect()
+    };
+
+    let half_late = blend(&truth, &delayed_one);
+    let measured = offset(&truth, &half_late).expect("half-sample lag inside tolerance");
+    assert!(measured.frames.unsigned_abs() <= ALIGNMENT_FRAMES);
+    let mirrored = offset(&half_late, &truth).expect("negative half-sample lag inside tolerance");
+    assert!(mirrored.frames.unsigned_abs() <= ALIGNMENT_FRAMES);
+
+    let boundary_late = blend(&delayed_one, &delayed_two);
+    assert!(offset(&truth, &boundary_late).is_err());
+    assert!(offset(&boundary_late, &truth).is_err());
+
+    let three_point: Vec<f32> = truth
+        .iter()
+        .zip(&delayed_one)
+        .zip(&delayed_two)
+        .map(|((a, b), c)| (a + b + c) / 3.0)
+        .collect();
+    assert!(offset(&delayed_one, &three_point).is_err());
 }
