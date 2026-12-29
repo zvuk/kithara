@@ -45,7 +45,11 @@ struct Held {
 }
 
 pub(crate) fn viewport_window(tree: &Tree) -> Option<&Window> {
-    (tree.tag == Tag::of::<Held>()).then(|| &tree.state.downcast_ref::<Held>().window)
+    window(tree.tag, &tree.state)
+}
+
+pub(super) fn window(tag: Tag, state: &State) -> Option<&Window> {
+    (tag == Tag::of::<Held>()).then(|| &state.downcast_ref::<Held>().window)
 }
 
 /// A window over a child taller than itself.
@@ -314,21 +318,20 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     ) {
         let bounds = layout.bounds();
         let bar = Bar::new(self.skin);
-        let mut captured = super::Captured::default();
-        if let Some(child) = layout.children().next() {
-            self.child.as_widget_mut().operate(
-                &mut tree.children[0],
-                child,
-                renderer,
-                &mut captured,
-            );
-        }
+        let captured = super::custom::captured(&tree.children[0]);
         let held = tree.state.downcast_mut::<Held>();
-        held.observe(event, bar, captured.0, shell);
+        held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
         let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
             return;
         };
+        if held.window.snapping()
+            && (held.window.dragging() || captured)
+            && matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary())
+        {
+            shell.capture_event();
+            return;
+        }
         let hit = iced_interact::hit(bounds, cursor);
         let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
         let within =
@@ -366,19 +369,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         } else {
             deliver(event, shell);
         }
-        let mut captured = super::Captured::default();
-        self.child
-            .as_widget_mut()
-            .operate(&mut tree.children[0], child, renderer, &mut captured);
-        if captured.0 && matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary())
-        {
+        let captured = super::custom::captured(&tree.children[0]);
+        if captured && matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
             held.window.arrest_coast();
             held.last_frame = None;
         }
         if let Some(input) = input
             && shown.is_some()
             && !shell.is_event_captured()
-            && !captured.0
+            && !captured
         {
             held.after_child(input, &hit, bar, bounds, shell);
         }
@@ -595,7 +594,9 @@ impl Held {
             self.frame(now, true, shell);
         }
         if outcome.is_captured() {
-            shell.capture_event();
+            if !matches!(input, Input::Pointer(p) if p.phase == PointerPhase::Cancel) {
+                shell.capture_event();
+            }
             shell.request_redraw();
         }
         if before != self.window.position() {

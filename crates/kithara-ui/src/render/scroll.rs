@@ -50,6 +50,16 @@ pub struct ScrollSnap {
     pub max_coast: Duration,
 }
 
+#[cfg(any(feature = "iced", feature = "masonry"))]
+impl ScrollSnap {
+    pub(crate) fn slot_key(&self, path: &str) -> Option<u64> {
+        self.slots
+            .get(path)
+            .copied()
+            .filter(|key| self.keys.contains(key))
+    }
+}
+
 /// A position before the caller applies object poses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

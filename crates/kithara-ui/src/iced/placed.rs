@@ -7,7 +7,7 @@ use iced::{
         mouse::Interaction,
         overlay, renderer,
         widget::{
-            Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -135,6 +135,24 @@ impl IcedWidget<Published, Theme, Renderer> for Placed<'_> {
             viewport,
             renderer,
         )
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.child.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.child(0),
+                renderer,
+                operation,
+            );
+        });
     }
 
     fn overlay<'a>(

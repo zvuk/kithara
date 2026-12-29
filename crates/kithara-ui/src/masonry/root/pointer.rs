@@ -46,10 +46,19 @@ where
 
     pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
         self.scroll_pointer(PointerInput::cancel_every())?;
+        self.cancel_owner()
+    }
+
+    pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
         if let Some(Contact { info, .. }) = self.contact.take() {
             self.cancelled = Some(info);
             self.reset_pointers = true;
-            self.dispatch_pointer(PointerEvent::Cancel(info))?;
+            let event = PointerEvent::Cancel(info);
+            if self.root.pointer_capture_target().is_some() {
+                self.route_root_pointer(event)?;
+            } else {
+                self.route_pointer(event, None)?;
+            }
         }
         Ok(())
     }
@@ -92,7 +101,7 @@ where
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
-        if Node::rejects_pointer(&self.root, &event) || self.scroll_event(&event, self.scale)? {
+        if self.scroll_event(&event, self.scale)? || Node::rejects_pointer(&self.root, &event) {
             return Ok(Handled::Yes);
         }
         let (window_first, picked) = self.prepare_pointer(&event);

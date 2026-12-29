@@ -1,10 +1,8 @@
-use std::f32::consts::PI;
-
 use kithara_platform::time::Duration;
 
 use super::{CustomWidget, Repaint, Size2, SizeLimits, Surface, TextMeasurer, surface::Contact};
 use crate::{
-    draw::{DrawListBuilder, Rect, Rgba},
+    draw::{DrawListBuilder, FillRule, Pt, Rect, Rgba, Verb},
     interact::{Hit, Input, Key, Outcome, PointerInput, PointerOwnership, PointerPhase},
     render::CustomSkin,
 };
@@ -111,16 +109,40 @@ impl TwoAxis {
         let track = skin.color("ground").unwrap_or(TRACK);
         let ink = skin.color("ink").unwrap_or(INK);
         if let Some(arc) = area.band {
-            let start = if arc.half.sign() < 0.0 { -PI } else { 0.0 };
-            let width = arc.outer - arc.inner;
-            list.stroke_arc(
-                arc.pole,
-                arc.inner + width * 0.5,
-                start,
-                start + PI,
-                track,
-                width,
+            let point = |x, y| Pt {
+                x: arc.pole.x + x,
+                y: arc.pole.y + arc.half.sign() * y,
+            };
+            let edge = |x: f32, r: f32| {
+                const TANGENT: f32 = 0.552_284_8;
+                [
+                    Verb::CurveTo {
+                        first: point(x, r * TANGENT),
+                        second: point(x * TANGENT, r),
+                        to: point(0.0, r),
+                    },
+                    Verb::CurveTo {
+                        first: point(-x * TANGENT, r),
+                        second: point(-x, r * TANGENT),
+                        to: point(-x, 0.0),
+                    },
+                ]
+            };
+            let [left, right] = edge(-arc.outer, arc.outer);
+            let [back, end] = edge(arc.inner, arc.inner);
+            let band = list.path(
+                FillRule::NonZero,
+                [
+                    Verb::MoveTo(point(-arc.outer, 0.0)),
+                    left,
+                    right,
+                    Verb::LineTo(point(arc.inner, 0.0)),
+                    back,
+                    end,
+                    Verb::Close,
+                ],
             );
+            list.fill_path(band, track);
             if let Some(radius) = arc.center {
                 list.fill_circle(arc.pole, radius, skin.color("center").unwrap_or(ink));
             }

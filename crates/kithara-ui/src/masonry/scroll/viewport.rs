@@ -25,6 +25,23 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     pub(in crate::masonry) fn refresh_scrolls(&mut self, ctx: Ctx<'_, '_>) {
+        if let Some(owner) = self.contact_owner()
+            && self.aligned.iter().any(|item| {
+                if !self.captured_in(item.target.node) {
+                    return false;
+                }
+                let view = item.view.borrow();
+                let next = ctx.scroll(&item.path);
+                let owns = |path: &str| item.state.widget_ids(path).contains(&owner);
+                view.slot(owns)
+                    .or_else(|| next?.slots.keys().find(|path| owns(path)).cloned())
+                    .is_some_and(|path| {
+                        view.slot_key(&path) != next.and_then(|snap| snap.slot_key(&path))
+                    })
+            })
+        {
+            self.cancel_for_layout();
+        }
         for item in &self.aligned {
             let (changed, retired) = item
                 .view

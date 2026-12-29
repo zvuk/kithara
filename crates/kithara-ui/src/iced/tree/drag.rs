@@ -23,7 +23,11 @@ use crate::{
         drag::{Carried, DragSession},
         window::DragGhost,
     },
-    iced::{immediate::Admission, layer::draw_host_layer, table::carried},
+    iced::{
+        immediate::{Admission, cancel_captures, reconcile_captures},
+        layer::draw_host_layer,
+        table::carried,
+    },
     interact::{Input, LeadPointer, PointerId, PointerInput, PointerPhase, iced as iced_interact},
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
@@ -298,16 +302,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     fn diff(&self, tree: &mut Tree) {
         let root = tree.state.downcast_mut::<Root>();
         root.ghost = DragGhost::new(root.session.label(), self.skin);
-        let mut captured = Vec::new();
-        crate::iced::immediate::take_captures(&mut tree.children[0], &mut captured);
-        tree.diff_children(std::slice::from_ref(&self.child));
-        crate::iced::immediate::restore_captures(&mut tree.children[0], &mut captured);
-        let root = tree.state.downcast_mut::<Root>();
-        let mut retired = Vec::new();
-        for mut captured in captured {
-            crate::iced::immediate::cancel_captures(&mut captured, &mut retired);
-        }
-        root.retire(retired);
+        root.retire(reconcile_captures(&mut tree.children[0], &self.child));
     }
 
     fn draw(
@@ -476,8 +471,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         } = tree;
         let root = state.downcast_mut::<Root>();
         root.flush(shell);
-        let (independent, preserve_focus) = if let Event::Touch(_) = event
-            && let Some(Input::Pointer(pointer)) = iced_interact::input(event)
+        let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
+            iced_interact::input(event)
+            && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
         {
             let mut admission = Admission {
                 shell,
@@ -491,7 +487,10 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             if admission.shell.is_event_captured() {
                 return;
             }
-            (admission.claimed, admission.preserve_focus)
+            (
+                matches!(event, Event::Touch(_)) && admission.claimed,
+                admission.preserve_focus,
+            )
         } else {
             (false, None)
         };
@@ -534,7 +533,13 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
-        if let Some(id) = preserve_focus {
+        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+            let mut lost = Vec::new();
+            let (_, tree) = &mut *child.borrow_mut();
+            cancel_captures(tree, &mut lost);
+            root.retire(lost);
+            root.flush(shell);
+        } else if let Some(id) = preserve_focus {
             let (child, tree) = &mut *child.borrow_mut();
             child
                 .as_widget_mut()

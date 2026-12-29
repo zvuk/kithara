@@ -1,9 +1,9 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size as IcedSize, Theme,
     advanced::{
-        Clipboard, Shell, Widget as IcedWidget,
+        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node},
         renderer,
         widget::{
@@ -19,6 +19,7 @@ use iced::{
 
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
+    hosts::scroll::Window,
     iced::controls::{PaintState, Probe, paint_region, snapped},
     interact::{
         Hit, Input, PointerId, PointerInput, PointerOwnership, PointerPhase, iced as iced_interact,
@@ -95,6 +96,7 @@ struct CustomState {
     holds: Option<PointerInput>,
     key_release: Option<PointerId>,
     overflows: bool,
+    clip: Cell<Option<Rectangle>>,
     focused: bool,
     drawn: Option<IcedInstant>,
     paint: PaintState<()>,
@@ -118,6 +120,7 @@ impl CustomState {
             holds: None,
             key_release: None,
             overflows: false,
+            clip: Cell::new(None),
             focused: false,
             kind: kind.to_owned(),
             widget: RefCell::new(None),
@@ -148,6 +151,21 @@ impl CustomState {
             .borrow()
             .as_deref()
             .map_or(Repaint::None, CustomWidget::repaint)
+    }
+
+    fn cancel(&mut self, retired: &mut Vec<(PointerId, Option<Published>)>) {
+        if let Some(press) = self.holds.take() {
+            self.focused = false;
+            let action = self.widget.get_mut().as_mut().and_then(|widget| {
+                widget
+                    .input(
+                        Input::Pointer(PointerInput::cancel_every()),
+                        Hit::new(None, Rectangle::default().into()),
+                    )
+                    .value()
+            });
+            retired.push((press.id, action));
+        }
     }
 }
 
@@ -228,18 +246,29 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         state.paint.mark(Redrawn, || {
             self.list(state, Rectangle::with_size(bounds.size()).into())
         });
-        state.paint.replay(
-            renderer,
-            bounds,
-            |list| paint_region(self.transform, bounds.size(), list),
-            self.skin.text_resources.as_ref(),
-        );
+        let replay = |renderer: &mut Renderer| {
+            state.paint.replay(
+                renderer,
+                bounds,
+                |list| paint_region(self.transform, bounds.size(), list),
+                self.skin.text_resources.as_ref(),
+            );
+        };
+        if let Some(clip) = state.clip.take() {
+            renderer.with_layer(clip, replay);
+        } else {
+            replay(renderer);
+        }
     }
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) -> Node {
         let resources = self.skin.text_resources.as_ref();
         let state = self.state_for(tree);
+        if state.widget.get_mut().is_none() {
+            *state = CustomState::new(self.path, self.kind, self.kinds);
+        }
         state.overflows = !self.transform.is_identity();
+        state.clip.set(None);
         let asked = SizeLimits::new(
             Size2::new(limits.min().width, limits.min().height),
             Size2::new(limits.max().width, limits.max().height),
@@ -267,32 +296,18 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        let bounds = layout.bounds();
-        let points = [
-            Pt { x: 0.0, y: 0.0 },
-            Pt {
-                x: bounds.width,
-                y: 0.0,
-            },
-            Pt {
-                x: 0.0,
-                y: bounds.height,
-            },
-            Pt {
-                x: bounds.width,
-                y: bounds.height,
-            },
-        ]
-        .map(|point| self.transform.apply(point));
-        let left = points.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-        let top = points.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-        let right = points.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
-        let bottom = points.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+        let bounds = snapped(layout.bounds());
+        let span = |a: f32, b: f32| {
+            let (x, y) = (a * bounds.width, b * bounds.height);
+            (x.min(0.0) + y.min(0.0), x.abs() + y.abs())
+        };
+        let (left, width) = span(self.transform.xx, self.transform.xy);
+        let (top, height) = span(self.transform.yx, self.transform.yy);
         let posed = Rectangle {
-            x: bounds.x + left,
-            y: bounds.y + top,
-            width: right - left,
-            height: bottom - top,
+            x: bounds.x + self.transform.dx + left,
+            y: bounds.y + self.transform.dy + top,
+            width,
+            height,
         };
         let state = self.state_for(tree);
         if state.key_release.is_some() {
@@ -413,7 +428,9 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
         }
         if captured {
             shell.request_redraw();
-            shell.capture_event();
+            if !matches!(input, Input::Pointer(p) if p.phase == PointerPhase::Cancel) {
+                shell.capture_event();
+            }
         }
         if state.repaint() != Repaint::None {
             shell.request_redraw();
@@ -421,67 +438,73 @@ impl IcedWidget<Published, Theme, Renderer> for Custom<'_> {
     }
 }
 
-pub(crate) fn take_captures(tree: &mut Tree, captured: &mut Vec<Tree>) {
-    if tree.tag == Tag::of::<CustomState>()
-        && tree.state.downcast_ref::<CustomState>().holds.is_some()
-    {
-        let state = tree.state.downcast_ref::<CustomState>();
-        let placeholder = State::new(CustomState::vacant(&state.path, &state.kind));
-        captured.push(Tree {
-            tag: tree.tag,
-            state: std::mem::replace(&mut tree.state, placeholder),
-            children: Vec::new(),
-        });
+fn visit(
+    tree: &mut Tree,
+    parent: Option<&Window>,
+    apply: &mut impl FnMut(&mut CustomState, Option<&Window>),
+) {
+    if tree.tag == Tag::of::<CustomState>() {
+        apply(tree.state.downcast_mut(), parent);
         return;
     }
-    for child in &mut tree.children {
-        take_captures(child, captured);
+    let window = super::viewport::window(tree.tag, &tree.state)
+        .filter(|window| window.snapping())
+        .or(parent);
+    for child in crate::iced::tree::visible_children(tree.tag, &tree.state, &mut tree.children) {
+        visit(child, window, apply);
     }
 }
 
-pub(crate) fn restore_captures(tree: &mut Tree, captured: &mut Vec<Tree>) {
-    if tree.tag == Tag::of::<CustomState>() {
-        let state = tree.state.downcast_ref::<CustomState>();
-        if let Some(index) = captured.iter().position(|old| {
-            let old = old.state.downcast_ref::<CustomState>();
-            old.kind == state.kind && old.path == state.path
-        }) {
-            *tree = captured.swap_remove(index);
+pub(crate) fn reconcile_captures(
+    tree: &mut Tree,
+    child: &Element<'_, Published>,
+) -> Vec<(PointerId, Option<Published>)> {
+    let mut active: Vec<(Option<u64>, CustomState)> = Vec::new();
+    visit(tree, None, &mut |state, window| {
+        if state.holds.is_some() {
+            let key = window.and_then(|window| window.slot_key(&state.path));
+            let vacant = CustomState::vacant(&state.path, &state.kind);
+            active.push((key, std::mem::replace(state, vacant)));
         }
-        return;
+    });
+    tree.diff(child.as_widget());
+    let mut retired = Vec::new();
+    if !active.is_empty() {
+        visit(tree, None, &mut |state, window| {
+            if let Some(index) = active.iter().position(|(key, old)| {
+                old.kind == state.kind
+                    && old.path == state.path
+                    && (window.is_some_and(Window::empty)
+                        || *key == window.and_then(|window| window.slot_key(&state.path)))
+            }) {
+                *state = active.swap_remove(index).1;
+            }
+        });
+        for (_, mut lost) in active {
+            lost.cancel(&mut retired);
+        }
     }
-    for child in &mut tree.children {
-        restore_captures(child, captured);
-    }
+    retired
 }
 
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Vec<(PointerId, Option<Published>)>) {
-    if tree.tag == Tag::of::<CustomState>() {
-        let state = tree.state.downcast_mut::<CustomState>();
-        if let Some(press) = state.holds.take() {
-            state.focused = false;
-            let action = state.widget.get_mut().as_mut().and_then(|widget| {
-                widget
-                    .input(
-                        Input::Pointer(PointerInput::cancel_every()),
-                        Hit::new(None, Rectangle::default().into()),
-                    )
-                    .value()
-            });
-            retired.push((press.id, action));
-        }
-    }
-    for child in &mut tree.children {
-        cancel_captures(child, retired);
-    }
+    visit(tree, None, &mut |state, _| state.cancel(retired));
 }
 
-fn overflows(tree: &Tree) -> bool {
+fn overflows(tree: &Tree, clip: Rectangle) -> bool {
     if super::viewport_window(tree).is_some() {
         return false;
     }
-    (tree.tag == Tag::of::<CustomState>() && tree.state.downcast_ref::<CustomState>().overflows)
-        || tree.children.iter().any(overflows)
+    if tree.tag == Tag::of::<CustomState>() {
+        let state = tree.state.downcast_ref::<CustomState>();
+        state.clip.set(state.clip.get().or(Some(clip)));
+        return state.overflows;
+    }
+    let mut overflow = false;
+    for child in &tree.children {
+        overflow |= overflows(child, clip);
+    }
+    overflow
 }
 
 pub(crate) fn draw_viewport(
@@ -494,23 +517,14 @@ pub(crate) fn draw_viewport(
     } else if bounds.intersects(viewport) {
         Some(*viewport)
     } else {
-        overflows(tree).then(|| viewport.union(&bounds))
+        overflows(tree, *viewport).then(|| viewport.union(&bounds))
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Captured(pub(crate) bool);
-
-impl Operation for Captured {
-    fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn std::any::Any) {
-        if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
-            self.0 |= holds.is_some();
-        }
-    }
-
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
+pub(super) fn captured(tree: &Tree) -> bool {
+    (tree.tag == Tag::of::<CustomState>()
+        && tree.state.downcast_ref::<CustomState>().holds.is_some())
+        || tree.children.iter().any(captured)
 }
 
 impl<'a> From<Custom<'a>> for Element<'a, Published> {
@@ -521,8 +535,6 @@ impl<'a> From<Custom<'a>> for Element<'a, Published> {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
-
     use iced::{
         Pixels, Point, Size,
         advanced::{
@@ -530,10 +542,7 @@ mod tests {
             layout::{Layout, Limits},
             widget::Tree,
         },
-        keyboard::{
-            self, Key as IcedKey, Location, Modifiers,
-            key::{Code, Named, Physical},
-        },
+        keyboard::key::Named,
         mouse::Button,
         touch::{Event as Touch, Finger},
     };
@@ -546,12 +555,15 @@ mod tests {
     use crate::{
         builtin,
         draw::{DrawCmd, Geom, Rgba},
-        iced::fonts::SANS,
+        iced::{
+            fonts::SANS,
+            testing::{Readings, key},
+        },
         ids::SourceUri,
         interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
         render::{
             CustomSkin, UiEvent, WindowCommand,
-            custom::{Axis, AxisValue, CustomWidget, PairAction, Surface, TwoAxis},
+            custom::{Axis, CustomWidget, PairAction, Surface, TwoAxis},
         },
         skin::parse_skin_over,
     };
@@ -779,33 +791,6 @@ mod tests {
             after_a_frame(&kinds(Repaint::None)),
             window::RedrawRequest::NextFrame,
         );
-    }
-
-    #[derive(Default)]
-    struct Readings(Vec<AxisValue>);
-
-    impl Operation for Readings {
-        fn custom(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Any) {
-            if let Some(axis) = state.downcast_ref::<AxisValue>() {
-                self.0.push(*axis);
-            }
-        }
-
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-    }
-
-    fn key(named: Named) -> Event {
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key: IcedKey::Named(named),
-            modified_key: IcedKey::Named(named),
-            physical_key: Physical::Code(Code::ArrowRight),
-            location: Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: None,
-            repeat: false,
-        })
     }
 
     #[kithara::test]

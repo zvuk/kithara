@@ -312,7 +312,7 @@ where
             }
         }
         if self.root.take_pointer_reset() {
-            self.pointers = Pointers::default();
+            self.pointers.retire();
         }
         self.app.turned(&self.view);
     }

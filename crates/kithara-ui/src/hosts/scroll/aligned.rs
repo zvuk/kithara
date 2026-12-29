@@ -373,6 +373,16 @@ impl Alignment {
 }
 
 impl Window {
+    pub(crate) fn dragging(&self) -> bool {
+        self.snap
+            .as_ref()
+            .is_some_and(|snap| matches!(snap.motion, Motion::Contact(_)))
+    }
+
+    pub(crate) fn slot_key(&self, path: &str) -> Option<u64> {
+        self.snap.as_ref()?.binding.slot_key(path)
+    }
+
     pub(crate) fn coasting(&self) -> bool {
         self.snap
             .as_ref()
@@ -522,9 +532,11 @@ impl Window {
 
     pub(crate) fn slot(&self, mut hits: impl FnMut(&str) -> bool) -> Option<String> {
         let binding = &self.snap.as_ref()?.binding;
-        binding.slots.iter().find_map(|(path, key)| {
-            (hits(path) && binding.keys.contains(key)).then(|| path.clone())
-        })
+        binding
+            .slots
+            .keys()
+            .find(|path| hits(path) && binding.slot_key(path).is_some())
+            .cloned()
     }
 
     pub(crate) fn snap_input(

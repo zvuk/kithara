@@ -5,7 +5,7 @@ use masonry::{
     core::{CursorIcon, Handled, PointerEvent, TextEvent, WindowEvent},
 };
 
-use super::{super::pointer::Pointers, App, Ctx, Ui, UiEvent, mount::logical_viewport};
+use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
 use crate::{
     interact::{Input, PointerInput, masonry::masonry_text_event},
     render::{OsFileEvent, ScrollPosition},
@@ -85,7 +85,7 @@ where
             return Handled::No;
         }
         if self.root.take_pointer_reset() {
-            self.pointers = Pointers::default();
+            self.pointers.retire();
         }
         let handled = match input {
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
@@ -149,15 +149,10 @@ where
     }
 
     fn text(&mut self, event: TextEvent) -> Handled {
-        let held = self.root.root().pointer_capture_target().is_some();
-        let handled = self.root.handle_text_event(event).unwrap_or_else(|error| {
+        self.root.handle_text_event(event).unwrap_or_else(|error| {
             tracing::error!(%error, "masonry text");
             Handled::Yes
-        });
-        if held && self.root.root().pointer_capture_target().is_none() {
-            self.pointers.retire();
-        }
-        handled
+        })
     }
 
     delegate::delegate! {

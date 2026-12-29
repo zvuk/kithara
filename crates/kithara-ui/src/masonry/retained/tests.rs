@@ -57,7 +57,7 @@ use crate::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
         ScalarRange, ScrollSnap, Skin, SnapMode, StereoLevels, TableCell, TableRow, TreeRow,
         UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand, WindowEdge,
-        custom::CustomKinds,
+        custom::{CustomKinds, PairAction, Surface, TwoAxis},
         document::{self, Clock, Ctx},
     },
     shaping::{FontPolicy, TextContext},
@@ -5282,6 +5282,84 @@ impl Reads for SnapReads {
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         Some(&self.0)
     }
+}
+
+#[kithara::test]
+fn page_contacts_and_retired_edits_stay_in_their_column() {
+    let ui = fixture_ui(
+        "columns",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Scroll(id: "left", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "pair", size: (w: Fixed(100.0), h: Fill))),
+            Scroll(id: "right", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "blank", size: (w: Fixed(200.0), h: Fill))),
+        ])"#,
+        &fixture_registry(),
+    );
+    let mut reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Horizontal)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .slots([("demo/pair".into(), 1)].into())
+            .build(),
+    );
+    let area = Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
+        .expect("area");
+    let pair = TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair");
+    let cx = ctx(&ui, &reads);
+    let host = MasonryHost::map_actions(cx, builtin::skin(), |_| None).with_custom(
+        "demo/pair",
+        pair,
+        Some,
+    );
+    let mut root = masonry_root(document::render(&ui.root, cx, host), 200, 100);
+    root.redraw().expect("layout");
+    let finger = |event| match event {
+        PointerEvent::Down(mut button) => {
+            button.pointer.pointer_id = PointerId::new(2);
+            PointerEvent::Down(button)
+        }
+        PointerEvent::Move(mut update) => {
+            update.pointer.pointer_id = PointerId::new(2);
+            PointerEvent::Move(update)
+        }
+        _ => panic!("finger event"),
+    };
+    hand(&mut root, pointer_down(95.0, 50.0));
+    hand(&mut root, finger(pointer_down(50.0, 50.0)));
+    assert!(root.take_actions().is_empty());
+    hand(&mut root, pointer_move(75.0, 50.0));
+    assert_eq!(
+        root.scroll_position("demo/left").expect("left").offset,
+        20.0
+    );
+    hand(&mut root, PointerEvent::Cancel(pointer_info()));
+    assert_eq!(root.take_actions(), [None]);
+    hand(&mut root, pointer_down(50.0, 50.0));
+    assert_eq!(
+        root.take_actions(),
+        [Some(PairAction::Preview(7, [0.5; 2]))]
+    );
+    hand(&mut root, finger(pointer_down(180.0, 50.0)));
+    reads.0.slots.insert("demo/pair".into(), 2);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.take_actions(), [Some(PairAction::Cancel(7, [0.5; 2]))]);
+    assert!(root.take_pointer_reset());
+    hand(&mut root, finger(pointer_move(150.0, 50.0)));
+    assert_eq!(
+        root.scroll_position("demo/right").expect("right").offset,
+        30.0
+    );
+    reads.0.slots.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_down(50.0, 50.0));
+    assert!(root.root().pointer_capture_target().is_some());
+    reads.0.keys.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_move(60.0, 50.0));
+    assert!(root.take_pointer_reset());
+    assert!(root.root().pointer_capture_target().is_none());
 }
 
 #[kithara::test]

@@ -1,7 +1,7 @@
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
-        Clipboard, Renderer as _, Shell, Widget as IcedWidget,
+        Clipboard, Shell, Widget as IcedWidget,
         layout::{self, Layout, Node as LayoutNode},
         mouse,
         mouse::Interaction,
@@ -280,19 +280,27 @@ fn fitted_padding(padding: Padding, room: Size) -> Padding {
     }
 }
 
-pub(super) fn opened(tree: &mut Tree) -> bool {
-    if tree.tag == Tag::of::<Drawn>() {
-        return tree
-            .children
-            .get_mut(tree.state.downcast_ref::<Drawn>().drawn)
-            .is_some_and(opened);
-    }
-    let mut changed = crate::iced::immediate::opened(tree);
-    let shown = (tree.tag == Tag::of::<State>())
-        .then(|| stood(&tree.state, tree.children.len()))
+pub(in crate::iced) fn visible_children<'a>(
+    tag: Tag,
+    state: &'a widget::tree::State,
+    children: &'a mut [Tree],
+) -> impl Iterator<Item = &'a mut Tree> {
+    let drawn = (tag == Tag::of::<Drawn>()).then(|| state.downcast_ref::<Drawn>().drawn);
+    let shown = (tag == Tag::of::<State>())
+        .then(|| stood(state, children.len()))
         .flatten();
-    for (index, child) in tree.children.iter_mut().enumerate() {
-        changed |= standing(shown, index) && opened(child);
+    children
+        .iter_mut()
+        .enumerate()
+        .filter_map(move |(index, child)| {
+            (drawn.is_none_or(|active| active == index) && standing(shown, index)).then_some(child)
+        })
+}
+
+pub(super) fn opened(tree: &mut Tree) -> bool {
+    let mut changed = crate::iced::immediate::opened(tree);
+    for child in visible_children(tree.tag, &tree.state, &mut tree.children) {
+        changed |= opened(child);
     }
     changed
 }
@@ -346,17 +354,15 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
         else {
             return;
         };
-        renderer.with_layer(*viewport, |renderer| {
-            for (child, tree, layout) in self.shown(tree, layout) {
-                if let Some(viewport) =
-                    crate::iced::immediate::draw_viewport(tree, layout.bounds(), &traversal)
-                {
-                    child
-                        .as_widget()
-                        .draw(tree, renderer, theme, style, layout, cursor, &viewport);
-                }
+        for (child, tree, layout) in self.shown(tree, layout) {
+            if let Some(viewport) =
+                crate::iced::immediate::draw_viewport(tree, layout.bounds(), &traversal)
+            {
+                child
+                    .as_widget()
+                    .draw(tree, renderer, theme, style, layout, cursor, &viewport);
             }
-        });
+        }
     }
 
     fn layout(

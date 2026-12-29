@@ -5,16 +5,13 @@ use iced::{
         clipboard::Null,
         layout::{self, Layout, Limits},
         renderer::{Headless, Style},
-        widget::{Operation, Tree},
+        widget::Tree,
     },
-    keyboard::{
-        self, Key, Location, Modifiers,
-        key::{Code, Named, Physical},
-    },
-    mouse::Cursor,
+    keyboard::key::Named,
+    mouse::{self, Cursor},
     time::Instant,
     touch::{Event as Touch, Finger},
-    widget::{Space, container, row},
+    widget::{Space, Stack, container, row},
     window,
 };
 use kithara_platform::time::Duration;
@@ -26,42 +23,22 @@ use crate::{
     draw::{Pt, Transform},
     iced::{
         immediate::{Custom, Viewport, viewport_window},
-        testing::headless_renderer,
+        placed::placed,
+        testing::{Readings, headless_renderer, key, pair_kinds},
         tree::measure::{Flex, Measured},
     },
-    interact::{PointerPhase, ScrollAxis},
+    interact::{
+        PointerPhase::{self, Cancel, Down, Move, Up},
+        ScrollAxis,
+    },
     module::MeasureAxis,
     render::{
         Published, ScrollPhase, ScrollPosition, ScrollSnap, SnapMode, UiEvent, WriteValue,
-        custom::{AxisValue, CustomKinds, PairAction, Size2, Surface, TwoAxis},
+        custom::{AxisValue, CustomKinds, Half, Size2, Surface, TwoAxis},
         document::{Band, GroupMount, Measured as Plan},
     },
     size::SizeSpec,
 };
-
-fn kinds() -> CustomKinds {
-    CustomKinds::default().with(
-        "pair",
-        || {
-            let surface =
-                Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
-                    .expect("surface");
-            TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, surface).expect("pair")
-        },
-        |action| {
-            let (key, [x, y]) = match action {
-                PairAction::Preview(_, pair) => ("preview", pair),
-                PairAction::Commit(_, pair) => ("commit", pair),
-                PairAction::Cancel(_, pair) => ("cancel", pair),
-                _ => panic!("edit action"),
-            };
-            UiEvent::Write {
-                key: key.into(),
-                value: WriteValue::Point(Pt { x, y }),
-            }
-        },
-    )
-}
 
 fn pad<'a>(kinds: &'a CustomKinds, path: &'a str) -> Element<'a, Published> {
     Custom::new("pair", Some(kinds), builtin::skin())
@@ -69,62 +46,98 @@ fn pad<'a>(kinds: &'a CustomKinds, path: &'a str) -> Element<'a, Published> {
         .into()
 }
 
-fn layout(
-    element: &mut Element<'_, Published>,
-    tree: &mut Tree,
-    renderer: &Renderer,
-    width: f32,
-) -> layout::Node {
-    element.as_widget_mut().layout(
-        tree,
-        renderer,
-        &Limits::new(Size::ZERO, Size::new(width, 100.0)),
-    )
-}
-
 fn touch(id: u64, phase: PointerPhase, x: f32) -> Event {
     let id = Finger(id);
     let position = Point::new(x, 50.0);
     Event::Touch(match phase {
-        PointerPhase::Down => Touch::FingerPressed { id, position },
-        PointerPhase::Up => Touch::FingerLifted { id, position },
-        PointerPhase::Move => Touch::FingerMoved { id, position },
-        PointerPhase::Cancel => Touch::FingerLost { id, position },
+        Down => Touch::FingerPressed { id, position },
+        Up => Touch::FingerLifted { id, position },
+        Move => Touch::FingerMoved { id, position },
+        Cancel => Touch::FingerLost { id, position },
         _ => panic!("pointer phase"),
     })
 }
 
-fn key(named: Named) -> Event {
-    Event::Keyboard(keyboard::Event::KeyPressed {
-        key: Key::Named(named),
-        modified_key: Key::Named(named),
-        physical_key: Physical::Code(Code::ArrowRight),
-        location: Location::Standard,
-        modifiers: Modifiers::default(),
-        text: None,
-        repeat: false,
-    })
+struct Rig<'view> {
+    element: Element<'view, Published>,
+    node: layout::Node,
+    renderer: Renderer,
+    tree: Tree,
 }
 
-fn send(
-    element: &mut Element<'_, Published>,
-    tree: &mut Tree,
-    node: &layout::Node,
-    renderer: &Renderer,
-    event: &Event,
-) -> Vec<Published> {
-    let mut messages = Vec::new();
-    element.as_widget_mut().update(
-        tree,
-        event,
-        Layout::new(node),
-        Cursor::Unavailable,
-        renderer,
-        &mut Null,
-        &mut Shell::new(&mut messages),
-        &node.bounds(),
-    );
-    messages
+impl<'a> Rig<'a> {
+    fn new(element: Element<'a, Published>, width: f32) -> Self {
+        let mut rig = Self {
+            tree: Tree::new(&element),
+            element,
+            renderer: headless_renderer(),
+            node: layout::Node::default(),
+        };
+        rig.layout(width);
+        rig
+    }
+
+    fn layout(&mut self, width: f32) {
+        self.node = self.element.as_widget_mut().layout(
+            &mut self.tree,
+            &self.renderer,
+            &Limits::new(Size::ZERO, Size::new(width, 100.0)),
+        );
+    }
+
+    fn replace(&mut self, element: Element<'a, Published>) {
+        self.element = element;
+        self.tree.diff(self.element.as_widget());
+        self.layout(self.node.size().width);
+    }
+
+    fn send(&mut self, event: Event, cursor: Cursor) -> Vec<Published> {
+        let mut messages = Vec::new();
+        self.element.as_widget_mut().update(
+            &mut self.tree,
+            &event,
+            Layout::new(&self.node),
+            cursor,
+            &self.renderer,
+            &mut Null,
+            &mut Shell::new(&mut messages),
+            &self.node.bounds(),
+        );
+        messages
+    }
+
+    fn event(&mut self, event: Event) -> Vec<Published> {
+        self.send(event, Cursor::Unavailable)
+    }
+
+    fn touch(&mut self, id: u64, phase: PointerPhase, x: f32) -> Vec<Published> {
+        self.event(touch(id, phase, x))
+    }
+
+    fn readings(&mut self) -> Vec<AxisValue> {
+        let mut readings = Readings::default();
+        self.element.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&self.node),
+            &self.renderer,
+            &mut readings,
+        );
+        readings.0
+    }
+
+    fn pixels(&mut self, width: u32) -> Vec<u8> {
+        self.element.as_widget().draw(
+            &self.tree,
+            &mut self.renderer,
+            &Theme::Dark,
+            &Style::default(),
+            Layout::new(&self.node),
+            Cursor::Unavailable,
+            &self.node.bounds(),
+        );
+        self.renderer
+            .screenshot(Size::new(width, 100), 1.0, Color::WHITE)
+    }
 }
 
 fn write(key: &str) -> Published {
@@ -134,11 +147,27 @@ fn write(key: &str) -> Published {
     })
 }
 
-fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, adaptive: bool) -> Element<'a, Published> {
+fn layer<'a>(path: &str, x: f32, child: Element<'a, Published>) -> Element<'a, Published> {
+    placed(path.into(), Pt { x, y: 0.0 }, false, None, child)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Mount {
+    Direct,
+    Adaptive,
+    Stage,
+}
+
+fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, mount: Mount) -> Element<'a, Published> {
     let pair: Element<'_, Published> = container(pad(kinds, "pair")).width(100).height(100).into();
-    let pair = if adaptive {
-        Measured::new(
-            vec![Space::new().into(), pair],
+    let pair = match mount {
+        Mount::Direct => pair,
+        Mount::Stage => Stack::from_vec(vec![Space::new().into(), layer("pair", 0.0, pair)])
+            .width(100)
+            .height(100)
+            .into(),
+        Mount::Adaptive => Measured::new(
+            vec![pad(kinds, "pair"), pair],
             Plan {
                 axis: MeasureAxis::Width,
                 size: SizeSpec::FILL,
@@ -146,9 +175,7 @@ fn pager<'a>(kinds: &'a CustomKinds, snap: &ScrollSnap, adaptive: bool) -> Eleme
             },
             Size::new(Length::Fixed(100.0), Length::Fixed(100.0)),
         )
-        .into()
-    } else {
-        pair
+        .into(),
     };
     let child = row![pair, Space::new().width(100).height(100)];
     let viewport = Viewport::new(
@@ -178,32 +205,11 @@ fn page(tree: &Tree) -> Option<ScrollPosition> {
         .or_else(|| tree.children.iter().find_map(page))
 }
 
-#[derive(Default)]
-struct Readings(Vec<AxisValue>);
-
-impl Operation for Readings {
-    fn custom(
-        &mut self,
-        _: Option<&iced::advanced::widget::Id>,
-        _: iced::Rectangle,
-        state: &mut dyn std::any::Any,
-    ) {
-        if let Some(axis) = state.downcast_ref::<AxisValue>() {
-            self.0.push(*axis);
-        }
-    }
-
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-}
-
 #[kithara::test]
 #[case::band(false)]
 #[case::adaptive(true)]
 fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
-    let kinds = kinds();
-    let renderer = headless_renderer();
+    let kinds = pair_kinds();
     let child: Element<'_, Published> = if adaptive {
         Measured::new(
             vec![Space::new().into(), pad(&kinds, "pair")],
@@ -229,374 +235,219 @@ fn hiding_a_pair_queues_one_cancel_before_discard(#[case] adaptive: bool) {
         .height(Length::Fill)
         .into()
     };
-    let mut element = drag_root(child, builtin::skin());
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 200.0);
-    let messages = send(
-        &mut element,
-        &mut tree,
-        &node,
-        &renderer,
-        &touch(1, PointerPhase::Down, 100.0),
-    );
+    let mut rig = Rig::new(drag_root(child, builtin::skin()), 200.0);
+    let messages = rig.touch(1, Down, 100.0);
     assert!(
         matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "preview")
     );
-    let node = layout(&mut element, &mut tree, &renderer, 100.0);
-    assert_eq!(tree.state.downcast_ref::<Root>().pending, [write("cancel")]);
+    rig.layout(100.0);
     assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Up, 100.0)
-        ),
+        rig.tree.state.downcast_ref::<Root>().pending,
         [write("cancel")]
     );
-    assert!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Up, 100.0)
-        )
-        .is_empty()
-    );
+    assert_eq!(rig.touch(1, Up, 100.0), [write("cancel")]);
+    assert!(rig.touch(1, Up, 100.0).is_empty());
 }
 
 #[kithara::test]
 #[case::same_path("first", "commit")]
 #[case::new_path("second", "cancel")]
 fn a_reconciled_capture_follows_only_its_original_path(#[case] path: &str, #[case] terminal: &str) {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = drag_root(pad(&kinds, "first"), builtin::skin());
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 100.0);
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    let mut replacement = drag_root(pad(&kinds, path), builtin::skin());
-    replacement.as_widget().diff(&mut tree);
-    let node = layout(&mut replacement, &mut tree, &renderer, 100.0);
-    assert_eq!(
-        send(
-            &mut replacement,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Up, 50.0)
-        ),
-        [write(terminal)]
-    );
-    assert_eq!(
-        send(
-            &mut replacement,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    assert_eq!(
-        send(
-            &mut replacement,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Up, 50.0)
-        ),
-        [write("commit")]
-    );
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(drag_root(pad(&kinds, "first"), builtin::skin()), 100.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    rig.replace(drag_root(pad(&kinds, path), builtin::skin()));
+    assert_eq!(rig.touch(1, Up, 50.0), [write(terminal)]);
+    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
 }
 
 #[kithara::test]
-#[case::direct(false)]
-#[case::adaptive(true)]
-fn an_independently_admitted_pair_keeps_its_release_and_blocks_page_keys(#[case] adaptive: bool) {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = pager(&kinds, &snap(vec![1, 2]), adaptive);
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 300.0);
-    assert!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Down, 250.0)
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    let mut readings = Readings::default();
-    element
-        .as_widget_mut()
-        .operate(&mut tree, Layout::new(&node), &renderer, &mut readings);
-    assert_eq!(readings.0.len(), 2);
-    assert_eq!(readings.0.iter().filter(|axis| axis.focused).count(), 1);
+#[case::direct(Mount::Direct)]
+#[case::adaptive(Mount::Adaptive)]
+#[case::placed(Mount::Stage)]
+fn an_independently_admitted_pair_keeps_its_release_and_blocks_page_keys(#[case] mount: Mount) {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), mount), 300.0);
+    assert!(rig.touch(1, Down, 250.0).is_empty());
+    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
+    rig.replace(pager(&kinds, &snap(vec![1, 2]), mount));
+    let readings = rig.readings();
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings.iter().filter(|axis| axis.focused).count(), 1);
     for named in [Named::ArrowRight, Named::PageDown, Named::End] {
-        assert!(send(&mut element, &mut tree, &node, &renderer, &key(named)).is_empty());
+        assert!(rig.event(key(named)).is_empty());
     }
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Up, 50.0)
-        ),
-        [write("commit")]
-    );
-    let messages = send(&mut element, &mut tree, &node, &renderer, &key(Named::End));
+    assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
+    let messages = rig.event(key(Named::End));
     assert!(messages.iter().any(|message| matches!(message, Published::Host(UiEvent::Scroll { position, .. }) if position.offset == 100.0)));
 }
 
 #[kithara::test]
-#[case::up(PointerPhase::Up, "commit")]
-#[case::lost(PointerPhase::Cancel, "cancel")]
+#[case::up(Up, "commit")]
+#[case::lost(Cancel, "cancel")]
 fn an_ordinary_pair_releases_its_lead_for_the_next_finger(
     #[case] phase: PointerPhase,
     #[case] terminal: &str,
 ) {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = drag_root(pad(&kinds, "pair"), builtin::skin());
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 100.0);
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(drag_root(pad(&kinds, "pair"), builtin::skin()), 100.0);
     for id in [1, 2] {
-        assert_eq!(
-            send(
-                &mut element,
-                &mut tree,
-                &node,
-                &renderer,
-                &touch(id, PointerPhase::Down, 50.0)
-            ),
-            [write("preview")]
-        );
-        assert_eq!(
-            send(
-                &mut element,
-                &mut tree,
-                &node,
-                &renderer,
-                &touch(id, phase, 50.0)
-            ),
-            [write(terminal)]
-        );
+        assert_eq!(rig.touch(id, Down, 50.0), [write("preview")]);
+        assert_eq!(rig.touch(id, phase, 50.0), [write(terminal)]);
     }
 }
 
 #[kithara::test]
 fn an_empty_pager_cancels_once_and_keeps_accepted_values() {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = pager(&kinds, &snap(vec![1, 2]), false);
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 300.0);
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    let accepted = Published::Host(UiEvent::Write {
-        key: "commit".into(),
-        value: WriteValue::Point(Pt { x: 1.0, y: 0.5 }),
-    });
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Up, 90.0)
-        ),
-        [accepted]
-    );
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    let mut empty = pager(&kinds, &snap(Vec::new()), false);
-    empty.as_widget().diff(&mut tree);
-    let node = layout(&mut empty, &mut tree, &renderer, 300.0);
-    assert_eq!(
-        send(
-            &mut empty,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Up, 50.0)
-        ),
-        [Published::Host(UiEvent::Write {
-            key: "cancel".into(),
-            value: WriteValue::Point(Pt { x: 1.0, y: 0.5 })
-        })]
-    );
+    let kinds = pair_kinds();
+    let pages = |keys| pager(&kinds, &snap(keys), Mount::Direct);
+    let mut rig = Rig::new(pages(vec![1, 2]), 300.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    let accepted = |key: &str| {
+        Published::Host(UiEvent::Write {
+            key: key.into(),
+            value: WriteValue::Point(Pt { x: 1.0, y: 0.5 }),
+        })
+    };
+    assert_eq!(rig.touch(1, Up, 90.0), [accepted("commit")]);
+    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
+    rig.replace(pages(Vec::new()));
+    assert_eq!(rig.touch(2, Up, 50.0), [accepted("cancel")]);
     assert!(
-        send(
-            &mut empty,
-            &mut tree,
-            &node,
-            &renderer,
-            &Event::Window(window::Event::Unfocused)
-        )
-        .is_empty()
+        rig.event(Event::Window(window::Event::Unfocused))
+            .is_empty()
     );
-    let mut restored = pager(&kinds, &snap(vec![1, 2]), false);
-    restored.as_widget().diff(&mut tree);
-    let node = layout(&mut restored, &mut tree, &renderer, 300.0);
-    let mut readings = Readings::default();
-    restored
-        .as_widget_mut()
-        .operate(&mut tree, Layout::new(&node), &renderer, &mut readings);
+    rig.replace(pages(vec![1, 2]));
     assert_eq!(
-        readings.0.iter().map(|axis| axis.value).collect::<Vec<_>>(),
+        rig.readings()
+            .iter()
+            .map(|axis| axis.value)
+            .collect::<Vec<_>>(),
         [1.0, 0.5]
     );
-    assert_eq!(
-        send(
-            &mut restored,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(3, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    assert_eq!(
-        send(
-            &mut restored,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(3, PointerPhase::Up, 50.0)
-        ),
-        [write("commit")]
-    );
+    assert_eq!(rig.touch(3, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(3, Up, 50.0), [write("commit")]);
 }
 
 #[kithara::test]
 fn a_foreign_press_preserves_escape_focus_and_an_unrelated_lead() {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = pager(&kinds, &snap(vec![1, 2]), true);
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 300.0);
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Adaptive), 300.0);
+    assert!(rig.touch(1, Down, 250.0).is_empty());
+    assert_eq!(rig.touch(2, Down, 50.0), [write("preview")]);
+    assert!(rig.touch(3, Down, 95.0).is_empty());
+    assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
     assert!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Down, 250.0)
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
-    );
-    assert!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(3, PointerPhase::Down, 95.0)
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &key(Named::Escape)
-        ),
-        [write("cancel")]
-    );
-    assert!(
-        tree.state
+        rig.tree
+            .state
             .downcast_mut::<Root>()
-            .dispatch(
-                &touch(4, PointerPhase::Down, 260.0),
-                Cursor::Unavailable,
-                false
-            )
+            .dispatch(&touch(4, Down, 260.0), Cursor::Unavailable, false)
             .is_none()
     );
     for id in [2, 3, 1] {
-        assert!(
-            send(
-                &mut element,
-                &mut tree,
-                &node,
-                &renderer,
-                &touch(id, PointerPhase::Up, 50.0)
-            )
-            .is_empty()
-        );
+        assert!(rig.touch(id, Up, 50.0).is_empty());
     }
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(5, PointerPhase::Down, 50.0)
-        ),
-        [write("preview")]
+    assert_eq!(rig.touch(5, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(5, Up, 50.0), [write("commit")]);
+}
+
+#[kithara::test]
+fn an_active_page_rejects_a_second_edit_before_preview() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Stage), 300.0);
+    assert!(rig.touch(1, Down, 95.0).is_empty());
+    assert!(rig.touch(2, Down, 50.0).is_empty());
+    rig.touch(1, Move, 75.0);
+    assert_eq!(page(&rig.tree).expect("moving page").offset, 20.0);
+    assert!(rig.touch(2, Up, 50.0).is_empty());
+    rig.touch(1, Cancel, 75.0);
+    assert_eq!(rig.touch(3, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(3, Up, 50.0), [write("commit")]);
+}
+
+#[kithara::test]
+fn a_mouse_press_cannot_take_escape_from_a_touch_edit() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Stage), 300.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    let mouse = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(
+        rig.send(mouse, Cursor::Available(Point::new(95.0, 50.0)))
+            .is_empty()
     );
+    assert_eq!(rig.event(key(Named::Escape)), [write("cancel")]);
+    assert!(rig.touch(1, Up, 50.0).is_empty());
+}
+
+#[kithara::test]
+fn focus_loss_cancels_both_stage_layers() {
+    let kinds = pair_kinds();
+    let mut layers = vec![Space::new().into()];
+    for (path, x) in [("first", 0.0), ("second", 100.0)] {
+        let size = Length::Fixed(100.0);
+        let page = Viewport::new(pad(&kinds, path), size, size, builtin::skin())
+            .bind(path, Some(&snap(vec![1])));
+        layers.push(layer(path, x, page.into()));
+    }
+    let stage = Stack::from_vec(layers).width(200).height(100);
+    let mut rig = Rig::new(drag_root(stage.into(), builtin::skin()), 200.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    assert_eq!(rig.touch(2, Down, 150.0), [write("preview")]);
     assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(5, PointerPhase::Up, 50.0)
-        ),
-        [write("commit")]
+        rig.event(Event::Window(window::Event::Unfocused)),
+        [write("cancel"), write("cancel")]
     );
+    assert!(rig.touch(1, Up, 50.0).is_empty());
+    assert!(rig.touch(2, Up, 150.0).is_empty());
+}
+
+#[kithara::test]
+fn a_reused_slot_retires_only_the_previous_edit() {
+    let kinds = pair_kinds();
+    let pages = |key| {
+        let mut pages = snap(vec![key, 2]);
+        pages.slots.insert("pair".into(), key);
+        pager(&kinds, &pages, Mount::Direct)
+    };
+    let mut rig = Rig::new(pages(1), 300.0);
+    assert_eq!(rig.touch(1, Down, 50.0), [write("preview")]);
+    rig.replace(pages(3));
+    assert_eq!(
+        rig.touch(2, Down, 50.0),
+        [write("cancel"), write("preview")]
+    );
+    assert!(rig.touch(1, Up, 50.0).is_empty());
+    rig.replace(pages(3));
+    assert_eq!(rig.touch(2, Up, 50.0), [write("commit")]);
+}
+
+#[kithara::test]
+fn a_scaled_polar_band_preserves_both_edges() {
+    let kinds = CustomKinds::default().with(
+        "pair",
+        || {
+            let size = Size2::new(140.0, 100.0);
+            let area = Surface::rectangle(size, [5.0; 4], Size2::new(10.0, 10.0))
+                .and_then(|area| {
+                    area.semicircle(Half::Upper, Pt { x: 70.0, y: 70.0 }, 20.0, 60.0, None)
+                })
+                .expect("upper band");
+            TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair")
+        },
+        |_| UiEvent::Write {
+            key: "edit".into(),
+            value: WriteValue::Trigger,
+        },
+    );
+    let pair = Custom::new("pair", Some(&kinds), builtin::skin())
+        .posed("pair", Transform::scale(Pt { x: 2.0, y: 0.5 }));
+    let mut rig = Rig::new(drag_root(pair.into(), builtin::skin()), 280.0);
+    let pixels = rig.pixels(280);
+    for (y, inside) in [(1_usize, false), (7, true), (23, true), (27, false)] {
+        let start = (y * 280 + 140) * 4;
+        assert_eq!(pixels[start..start + 4] != [255; 4], inside);
+    }
 }
 
 fn cell(output: Element<'_, Published>) -> GroupMount<Element<'_, Published>> {
@@ -611,11 +462,14 @@ fn cell(output: Element<'_, Published>) -> GroupMount<Element<'_, Published>> {
 }
 
 #[kithara::test]
-#[case::overflow(false)]
-#[case::overlap(true)]
-fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(#[case] overlap: bool) {
-    let kinds = kinds();
-    let mut renderer = headless_renderer();
+#[case::overflow(false, false)]
+#[case::stage(false, true)]
+#[case::overlap(true, false)]
+fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(
+    #[case] overlap: bool,
+    #[case] stage: bool,
+) {
+    let kinds = pair_kinds();
     let rear = if overlap {
         pad(&kinds, "rear")
     } else {
@@ -623,9 +477,23 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(#[case] o
     };
     let front = Custom::new("pair", Some(&kinds), builtin::skin())
         .posed("front", Transform::translate(Pt { x: -80.0, y: 0.0 }));
+    let front = container(front).width(100).height(100).into();
+    let front = if overlap {
+        front
+    } else if stage {
+        Stack::from_vec(vec![Space::new().into(), layer("front", 0.0, front)])
+            .width(100)
+            .height(100)
+            .into()
+    } else {
+        Flex::column([cell(front)])
+            .width(Length::Fixed(100.0))
+            .height(Length::Fixed(100.0))
+            .into()
+    };
     let row = Flex::row([
         cell(container(rear).width(100).height(100).into()),
-        cell(container(front).width(100).height(100).into()),
+        cell(front),
     ])
     .width(Length::Fixed(200.0))
     .height(Length::Fixed(100.0));
@@ -636,55 +504,20 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(#[case] o
         builtin::skin(),
     )
     .bind("pages", Some(&snap(vec![1, 2])));
-    let mut element = drag_root(
+    let element = drag_root(
         container(viewport).width(200).height(100).into(),
         builtin::skin(),
     );
-    let mut tree = Tree::new(&element);
-    let node = layout(&mut element, &mut tree, &renderer, 200.0);
-    element.as_widget().draw(
-        &tree,
-        &mut renderer,
-        &Theme::Dark,
-        &Style::default(),
-        Layout::new(&node),
-        Cursor::Unavailable,
-        &node.bounds(),
-    );
-    let pixels = renderer.screenshot(Size::new(200, 100), 1.0, Color::WHITE);
+    let mut rig = Rig::new(element, 200.0);
+    let pixels = rig.pixels(200);
     let pixel = |x: usize| &pixels[(50 * 200 + x) * 4..(50 * 200 + x + 1) * 4];
     assert_ne!(pixel(70), &[255; 4]);
     assert_eq!(pixel(105), &[255; 4]);
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Down, 70.0)
-        ),
-        [write("preview")]
-    );
-    assert_eq!(
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, PointerPhase::Up, 70.0)
-        ),
-        [write("commit")]
-    );
+    assert_eq!(rig.touch(1, Down, 70.0), [write("preview")]);
+    assert_eq!(rig.touch(1, Up, 70.0), [write("commit")]);
     if overlap {
-        let messages = send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(2, PointerPhase::Down, 25.0),
-        );
         assert_eq!(
-            messages,
+            rig.touch(2, Down, 25.0),
             [Published::Host(UiEvent::Write {
                 key: "preview".into(),
                 value: WriteValue::Point(Pt { x: 0.1875, y: 0.5 })
@@ -695,70 +528,39 @@ fn posed_ink_survives_ancestor_culling_and_only_the_front_pad_captures(#[case] o
 
 #[kithara::test]
 fn a_child_edit_suspends_coast_until_its_terminal_action() {
-    let kinds = kinds();
-    let renderer = headless_renderer();
-    let mut element = pager(&kinds, &snap(vec![1, 2]), false);
-    let mut tree = Tree::new(&element);
-    let mut node = layout(&mut element, &mut tree, &renderer, 300.0);
-    for (phase, x) in [
-        (PointerPhase::Down, 95.0),
-        (PointerPhase::Move, 75.0),
-        (PointerPhase::Up, 75.0),
-    ] {
-        send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &touch(1, phase, x),
-        );
-        node = layout(&mut element, &mut tree, &renderer, 300.0);
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    for (phase, x) in [(Down, 95.0), (Move, 75.0), (Up, 75.0)] {
+        rig.touch(1, phase, x);
+        rig.layout(300.0);
     }
-    let offset = page(&tree).expect("pager").offset;
+    let offset = page(&rig.tree).expect("pager").offset;
     assert!(offset > 0.0 && offset < 50.0);
-    let messages = send(
-        &mut element,
-        &mut tree,
-        &node,
-        &renderer,
-        &touch(2, PointerPhase::Down, 50.0),
-    );
+    let messages = rig.touch(2, Down, 50.0);
     assert!(
         matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "preview")
     );
     let now = Instant::now();
-    for millis in [500, 1000] {
-        let event = Event::Window(window::Event::RedrawRequested(
+    let frame = |millis| {
+        Event::Window(window::Event::RedrawRequested(
             now + Duration::from_millis(millis),
-        ));
-        assert!(send(&mut element, &mut tree, &node, &renderer, &event).is_empty());
-        node = layout(&mut element, &mut tree, &renderer, 300.0);
-        assert_eq!(page(&tree).expect("frozen pager").offset, offset);
+        ))
+    };
+    for millis in [500, 1000] {
+        assert!(rig.event(frame(millis)).is_empty());
+        rig.layout(300.0);
+        assert_eq!(page(&rig.tree).expect("frozen pager").offset, offset);
     }
-    let messages = send(
-        &mut element,
-        &mut tree,
-        &node,
-        &renderer,
-        &touch(2, PointerPhase::Up, 50.0),
-    );
+    let messages = rig.touch(2, Up, 50.0);
     assert!(
         matches!(messages.as_slice(), [Published::Host(UiEvent::Write { key, .. })] if key == "commit")
     );
     let mut resumed = Vec::new();
     for millis in [1000, 1500, 2000] {
-        resumed.extend(send(
-            &mut element,
-            &mut tree,
-            &node,
-            &renderer,
-            &Event::Window(window::Event::RedrawRequested(
-                now + Duration::from_millis(millis),
-            )),
-        ));
-        node = layout(&mut element, &mut tree, &renderer, 300.0);
+        resumed.extend(rig.event(frame(millis)));
+        rig.layout(300.0);
     }
-    assert_eq!(page(&tree).expect("settled pager").offset, 0.0);
+    assert_eq!(page(&rig.tree).expect("settled pager").offset, 0.0);
     assert_eq!(resumed.len(), 1);
     assert!(matches!(
         &resumed[0],

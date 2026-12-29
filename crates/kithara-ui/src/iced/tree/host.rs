@@ -5725,43 +5725,14 @@ mod tests {
         use crate::{
             iced::{
                 immediate::{Custom, Modal, Viewport},
+                testing::pair_kinds,
                 tree::drag::drag_root,
             },
-            render::{
-                ScrollSnap, SnapMode, UiEvent, WriteValue,
-                custom::{CustomKinds, PairAction, Size2, Surface, TwoAxis},
-            },
+            render::{ScrollSnap, SnapMode, UiEvent, WriteValue, custom::CustomKinds},
         };
 
-        fn pads() -> CustomKinds {
-            CustomKinds::default().with(
-                "pad",
-                || {
-                    let area = Surface::rectangle(
-                        Size2::new(100.0, 100.0),
-                        [5.0; 4],
-                        Size2::new(10.0, 10.0),
-                    )
-                    .expect("area");
-                    TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair")
-                },
-                |action| {
-                    let (key, [x, y]) = match action {
-                        PairAction::Preview(_, pair) => ("preview", pair),
-                        PairAction::Commit(_, pair) => ("commit", pair),
-                        PairAction::Cancel(_, pair) => ("cancel", pair),
-                        _ => panic!("unexpected action"),
-                    };
-                    UiEvent::Write {
-                        key: key.into(),
-                        value: WriteValue::Point(Pt { x, y }),
-                    }
-                },
-            )
-        }
-
         fn pad(kinds: &CustomKinds) -> Element<'_, Published> {
-            container(Custom::new("pad", Some(kinds), builtin::skin()))
+            container(Custom::new("pair", Some(kinds), builtin::skin()))
                 .width(100)
                 .height(100)
                 .into()
@@ -5772,7 +5743,7 @@ mod tests {
         #[case::blur(true, false)]
         #[case::modal(false, true)]
         fn cancellation_releases_the_lead_once(#[case] blur: bool, #[case] modal: bool) {
-            let kinds = pads();
+            let kinds = pair_kinds();
             let skin = builtin::skin();
             let view = |open| {
                 let close = Published::Host(UiEvent::Write {
@@ -5850,7 +5821,7 @@ mod tests {
 
         #[kithara::test]
         fn clipped_touch_cannot_start_but_can_finish_a_drag() {
-            let kinds = pads();
+            let kinds = pair_kinds();
             let skin = builtin::skin();
             let scroll =
                 Viewport::new(pad(&kinds), Length::Fixed(100.0), Length::Fixed(60.0), skin);
@@ -5925,7 +5896,7 @@ mod tests {
 
         #[kithara::test]
         fn only_the_pressed_pad_keeps_keys_until_a_button_takes_focus() {
-            let kinds = pads();
+            let kinds = pair_kinds();
             let skin = builtin::skin();
             let snap = ScrollSnap::builder()
                 .axis(ScrollAxis::Horizontal)

@@ -181,6 +181,7 @@ where
     pub(super) fn sync_boxes(&mut self) {
         if self.contact.is_some() && !self.has_contact() {
             self.contact = None;
+            self.reset_pointers = true;
         }
         if self.contact.as_ref().is_some_and(|contact| {
             self.root.get_widget(contact.owner).is_none_or(|widget| {

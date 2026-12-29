@@ -27,7 +27,7 @@ where
     Action: std::fmt::Debug + Send + 'static,
 {
     pub(in crate::masonry) fn cancel_for_layout(&mut self) {
-        if let Err(error) = self.cancel_contact() {
+        if let Err(error) = self.cancel_owner() {
             tracing::error!(%error, "contact cancellation");
         }
     }
