@@ -1,5 +1,4 @@
 use std::{
-    collections::VecDeque,
     io::Error as IoError,
     num::{NonZeroU32, NonZeroU128},
     ops::Range,
@@ -7,16 +6,14 @@ use std::{
 
 use kithara_audio_cache::{
     AudioCache, AudioCacheWriter, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
-    MaterializedAudio, PageView, TrackScope, WriteStatus,
+    MaterializedAudio, PacketTimeline, PageView, SpillStatus, TrackScope, WriteStatus,
 };
 use kithara_decode::DecodeError;
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunkInfo, AudioSpec, FrameCount, PlaneStorage};
 
 pub(super) use crate::audio::ReadBuffer as Output;
-use crate::{
-    AudioRead, AudioReadError, ReadChunk, SourceRead, SourceSpan, audio::same_packet_timeline,
-};
+use crate::{AudioRead, AudioReadError, ReadChunk, SourceRead, SourceSpan};
 
 pub(super) fn cache_error(error: CacheError) -> AudioReadError {
     DecodeError::Io {
@@ -175,73 +172,13 @@ impl<E: Copy> Input<'_, E> {
     }
 }
 
-// A packet can switch variants without a session event. Only replay pages
-// verified on this reader's current track and lane timelines.
-#[derive(Default)]
-struct PacketRun {
-    pages: Range<usize>,
-    origins: VecDeque<(usize, AudioChunkInfo)>,
-}
-
-impl PacketRun {
-    fn shifted(mut packet: AudioChunkInfo, skip: u64) -> Option<AudioChunkInfo> {
-        packet.frame_offset = packet.frame_offset.checked_add(skip)?;
-        packet.lane_frame = packet.lane_frame.checked_add(skip)?;
-        Some(packet)
-    }
-
-    fn observe(&mut self, start: usize, packet: AudioChunkInfo, pf: usize, limit: usize) -> bool {
-        if let Some((origin, basis)) = self.origins.back_mut()
-            && let Some(delta) = start
-                .checked_sub(*origin)
-                .and_then(|n| u64::try_from(n).ok())
-            && same_packet_timeline(basis, delta, &packet)
-        {
-            basis.end_timestamp = packet.end_timestamp;
-            return false;
-        }
-        let previous = self.pages.clone();
-        if start / pf < self.pages.end {
-            self.pages.end = start / pf;
-            self.pages.start = self.pages.start.min(self.pages.end);
-        }
-        while self.origins.back().is_some_and(|(at, _)| *at >= start) {
-            self.origins.pop_back();
-        }
-        if self.origins.len() == limit {
-            self.origins.pop_front();
-        }
-        self.origins.push_back((start, packet));
-        if let Some((first, _)) = self.origins.front() {
-            self.pages.start = self.pages.start.max(first.div_ceil(pf)).min(self.pages.end);
-        }
-        self.pages != previous
-    }
-
-    fn publish(&mut self, index: usize, end: usize, pf: usize) {
-        if self
-            .origins
-            .front()
-            .is_none_or(|(first, _)| *first > index * pf)
-        {
-            return;
-        }
-        if self.pages.end == index {
-            self.pages.end = end;
-        } else if self.pages.start == end {
-            self.pages.start = index;
-        } else if !self.pages.contains(&index) {
-            self.pages = index..end;
-        }
-    }
-}
-
 pub(super) struct Window<S: Send + Sync + 'static, B: PlaneStorage> {
     pub(super) cache: AudioCache<S, B>,
     pub(super) writer: AudioCacheWriter,
     pub(super) key: MaterializationKey,
     pub(super) pinned: MaterializedAudio<B>,
-    packets: Option<PacketRun>,
+    packets: Option<PacketTimeline>,
+    pending: Vec<(usize, AudioChunkInfo)>,
     span: Option<SourceSpan>,
     staging: Option<B>,
     scope: TrackScope,
@@ -299,15 +236,10 @@ where
             }
         }
         let pf = self.cache.page_frames();
-        if let Some(run) = &mut self.packets {
-            let Some(info) = packet.and_then(|(meta, skip)| PacketRun::shifted(meta, skip)) else {
-                self.clear_pending();
-                return Ok(Some(range.end));
-            };
-            let limit = (self.cache.ram_bytes() / size_of::<(usize, AudioChunkInfo)>()).max(1);
-            if run.observe(start, info, pf, limit) {
-                self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
-            }
+        let packet = packet.and_then(|(meta, skip)| PacketTimeline::shifted(meta, skip));
+        if self.packets.is_some() && packet.is_none() {
+            self.clear_pending();
+            return Ok(Some(range.end));
         }
         let mut copied = 0;
         while copied < frames {
@@ -324,6 +256,16 @@ where
                     self.span.zip(sub).and_then(|(a, b)| a.followed_by(b))
                 };
                 if let Some(span) = joined {
+                    if offset == 0 {
+                        self.pending.clear();
+                    }
+                    if self.packets.is_some()
+                        && let Some(packet) = packet
+                        && !self.stage_packet(pos, packet, copied)
+                    {
+                        self.clear_pending();
+                        return Ok(Some(range.end));
+                    }
                     self.span = Some(span);
                     if let Some(page) = &mut self.staging {
                         input.stage(page, pf, offset, copied..end);
@@ -344,6 +286,7 @@ where
     pub(super) fn clear_pending(&mut self) {
         self.end = 0;
         self.span = None;
+        self.pending.clear();
     }
 
     pub(super) fn finish(&mut self, frame: usize) -> Result<(), AudioReadError> {
@@ -390,7 +333,10 @@ where
         scope.with_params_hash(hash)
     }
 
-    pub(super) fn into_cache(mut self) -> AudioCache<S, B> {
+    pub(super) fn into_cache(mut self, stable: bool) -> AudioCache<S, B> {
+        if stable && let Some(packets) = self.packets {
+            self.cache.finish_scan(&self.writer, packets);
+        }
         self.staging = None;
         let _ = self.cache.reserve_staging(0, self.scope.policy());
         self.cache
@@ -415,11 +361,12 @@ where
     }
 
     pub(super) fn lookup(&mut self, index: usize) -> Result<bool, AudioReadError> {
-        if self
-            .packets
-            .as_ref()
-            .is_some_and(|run| !run.pages.contains(&index))
-        {
+        if self.packets.as_ref().is_some_and(|packets| {
+            index
+                .checked_mul(self.cache.page_frames())
+                .and_then(|frame| packets.at(frame))
+                .is_none()
+        }) {
             return Ok(false);
         }
         if self.page(index).is_some() {
@@ -450,34 +397,42 @@ where
     }
 
     pub(super) fn packet_at(&self, cursor: usize) -> Option<AudioChunkInfo> {
-        let origins = &self.packets.as_ref()?.origins;
-        let next = origins.partition_point(|(at, _)| *at <= cursor);
-        let (origin, info) = *origins.get(next.checked_sub(1)?)?;
-        PacketRun::shifted(info, u64::try_from(cursor.checked_sub(origin)?).ok()?)
+        self.packets.as_ref()?.at(cursor).map(|(packet, _)| packet)
     }
 
     pub(super) fn packet_frames(&self, cursor: usize, available: usize) -> usize {
-        let Some(run) = &self.packets else {
-            return available;
-        };
-        let next = run.origins.partition_point(|(at, _)| *at <= cursor);
-        run.origins
-            .get(next)
-            .map_or(available, |(at, _)| available.min(*at - cursor))
+        self.packets
+            .as_ref()
+            .and_then(|packets| packets.at(cursor))
+            .map_or(available, |(_, frames)| available.min(frames))
     }
 
-    pub(super) fn pin(
-        &mut self,
-        mut pages: Range<usize>,
-    ) -> Result<MaterializedAudio<B>, CacheError> {
-        if let Some(run) = &self.packets {
-            pages.start = pages.start.max(run.pages.start);
-            pages.end = pages.end.min(run.pages.end);
-            if pages.is_empty() {
-                pages = 0..0;
-            }
+    pub(super) fn pin(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
+        self.cache
+            .pin_with_timeline(&self.key, pages, self.packets.as_ref())
+    }
+
+    fn stage_packet(&mut self, pos: usize, packet: AudioChunkInfo, copied: usize) -> bool {
+        let Some(info) = u64::try_from(copied)
+            .ok()
+            .and_then(|n| PacketTimeline::shifted(packet, n))
+        else {
+            return false;
+        };
+        if let Some((origin, previous)) = self.pending.last_mut()
+            && let Some(delta) = pos.checked_sub(*origin).and_then(|n| u64::try_from(n).ok())
+            && PacketTimeline::is_continuation(previous, delta, &info)
+        {
+            previous.end_timestamp = info.end_timestamp;
+            return true;
         }
-        self.cache.pin(&self.key, pages)
+        if self.pending.len()
+            >= (self.cache.ram_bytes() / size_of::<(usize, AudioChunkInfo)>()).max(1)
+        {
+            return false;
+        }
+        self.pending.push((pos, info));
+        true
     }
 
     fn publish(&mut self, index: usize, frames: usize) -> Result<(), AudioReadError> {
@@ -496,9 +451,13 @@ where
             .writer
             .write(&mut self.cache, index, frames, Some(span), &mut sample)
         {
-            Ok(WriteStatus::Resident) => {
-                if let Some(run) = &mut self.packets {
-                    run.publish(index, end, pf);
+            Ok(WriteStatus::Resident | WriteStatus::Disk(SpillStatus::Stored)) => {
+                if let Some(packets) = &mut self.packets {
+                    let mut origins = self.pending.drain(..).peekable();
+                    while let Some((start, packet)) = origins.next() {
+                        let stop = origins.peek().map_or(self.end, |(at, _)| *at);
+                        packets.publish(start..stop, packet, self.cache.ram_bytes());
+                    }
                 }
                 if playback {
                     self.pinned = self.pin(start..end).map_err(cache_error)?;
@@ -522,7 +481,7 @@ where
         self.pinned = self.cache.pin(&key, 0..0)?;
         self.key = key;
         if let Some(run) = &mut self.packets {
-            *run = PacketRun::default();
+            *run = PacketTimeline::default();
         }
         self.clear_pending();
         self.staging = None;
@@ -570,17 +529,25 @@ where
         mut cache: AudioCache<S, B>,
         scope: TrackScope,
         spec: AudioSpec,
-        source: u64,
+        source: Option<u64>,
         variant: Option<usize>,
         chunks: bool,
     ) -> Result<Self, CacheError> {
-        let key = cache.key(Self::identity(scope, source, variant), spec)?;
+        let key = cache.key(Self::identity(scope, source.unwrap_or(0), variant), spec)?;
         let writer = cache.writer(&key, scope.policy())?;
         let pinned = cache.pin(&key, 0..0)?;
+        let packets = chunks.then(|| {
+            if source.is_some() && scope.policy() == CacheWritePolicy::Playback {
+                cache.take_scan_timeline(&key).unwrap_or_default()
+            } else {
+                PacketTimeline::default()
+            }
+        });
         Ok(Self {
             cache,
             key,
-            packets: chunks.then(PacketRun::default),
+            packets,
+            pending: Vec::new(),
             pinned,
             scope,
             writer,

@@ -7,23 +7,6 @@ use kithara_stream::ChunkPosition;
 
 use crate::consts;
 
-pub(crate) fn same_packet_timeline(
-    first: &AudioChunkInfo,
-    distance: u64,
-    next: &AudioChunkInfo,
-) -> bool {
-    first.frame_offset.checked_add(distance) == Some(next.frame_offset)
-        && first.lane_frame.checked_add(distance) == Some(next.lane_frame)
-        && first.segment == next.segment
-        && first.segment_index == next.segment_index
-        && first.variant_index == next.variant_index
-        && first.source_revision == next.source_revision
-        && first.media_origin == next.media_origin
-        && first.media_end == next.media_end
-        && first.end_of_track == next.end_of_track
-        && first.visible_origin == next.visible_origin
-}
-
 /// Quantizes a raw position on the packet's stable physical PCM lattice.
 ///
 /// The inherited source clock is scaled to the actual PCM rate before rounding.

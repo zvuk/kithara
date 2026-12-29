@@ -43,12 +43,9 @@ impl AudioCacheWriter {
             || (page.frames == frames && page.span == span)
     }
 
-    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
+    pub(crate) fn check_owner<S: Send + Sync + 'static, B: PlaneStorage>(
         &self,
         cache: &AudioCache<S, B>,
-        index: usize,
-        frames: usize,
-        span: Option<SourceSpan>,
     ) -> Result<(), CacheError> {
         if self.cancel.is_cancelled() {
             return Err(CacheError::Cancelled);
@@ -60,6 +57,17 @@ impl AudioCacheWriter {
         if current.is_none_or(|token| !Arc::ptr_eq(&token, &self.cancel)) {
             return Err(CacheError::Configuration);
         }
+        Ok(())
+    }
+
+    fn check_write<S: Send + Sync + 'static, B: PlaneStorage>(
+        &self,
+        cache: &AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+    ) -> Result<(), CacheError> {
+        self.check_owner(cache)?;
         let pf = cache.config.page_frames;
         if span.is_some_and(|span| usize::try_from(span.output_frames()) != Ok(frames))
             || frames > pf

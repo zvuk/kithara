@@ -10,7 +10,7 @@ use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SourceSpan};
 use super::{AnyPage, DerivedId};
 use crate::{
     AudioCacheConfig, AudioCacheWriter, CacheElement, CacheError, CacheWritePolicy,
-    MaterializationKey, MaterializedAudio, PageKey, SpillStatus, TrackScope, disk,
+    MaterializationKey, MaterializedAudio, PacketTimeline, PageKey, SpillStatus, TrackScope, disk,
 };
 
 pub(crate) fn page_bytes<B: PlaneStorage>(page: &B) -> usize {
@@ -51,6 +51,7 @@ where
     retired_derived: Vec<AnyPage>,
     allocate: PageAllocator<S, B>,
     staging_bytes: usize,
+    pub(crate) scan: Option<(MaterializationKey, PacketTimeline)>,
 }
 
 impl<S, B> AudioCache<S, B>
@@ -189,6 +190,13 @@ where
 
     /// Remove unpinned pages and defer active disk deletion until window retirement.
     pub fn evict_source(&mut self, source_id: u64) {
+        if self
+            .scan
+            .as_ref()
+            .is_some_and(|(key, _)| key.source_id == source_id)
+        {
+            self.scan = None;
+        }
         if let Some((_, w)) = self.writers.remove(&source_id)
             && let Some(t) = w.upgrade()
         {
@@ -429,6 +437,7 @@ where
             retired: Retired::default(),
             retired_derived: Vec::new(),
             staging_bytes: 0,
+            scan: None,
             writers: HashMap::new(),
         })
     }

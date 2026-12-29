@@ -9,6 +9,7 @@ mod cache;
 mod contract;
 mod disk;
 mod reader;
+mod timeline;
 mod writer;
 
 pub use cache::{
@@ -20,4 +21,5 @@ pub use contract::{
 };
 pub use disk::{AudioDisk, DiskCodec, DiskRetentionPolicy, SpillStatus, WirePolicy, WireRepr};
 pub use reader::{AudioCacheReader, MaterializedAudio, PageMiss, PageView, ReadOutcome};
+pub use timeline::PacketTimeline;
 pub use writer::{AudioCacheWriter, WriteStatus};

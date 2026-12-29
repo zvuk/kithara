@@ -29,6 +29,7 @@ use crate::{
 enum Decoder {
     Aligned,
     Detached,
+    Reposition,
     Seeking,
     Resuming,
     Bypass,
@@ -70,8 +71,9 @@ where
     }
 
     fn align(&mut self) -> Result<(), AudioReadError> {
-        if matches!(self.decoder, Decoder::Detached) {
-            if self.inner.supports_chunks()
+        if matches!(self.decoder, Decoder::Detached | Decoder::Reposition) {
+            if matches!(self.decoder, Decoder::Detached)
+                && self.inner.supports_chunks()
                 && self.inner.spec() == self.spec()
                 && self.inner.position() == self.position()
             {
@@ -252,7 +254,7 @@ where
     /// # Errors
     /// Returns an error for an invalid window or generation.
     pub fn pin_window(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
-        self.sync_generation()?;
+        self.sync_generation(None)?;
         if self.failure.is_some() {
             return Err(CacheError::Cancelled);
         }
@@ -355,7 +357,9 @@ where
             let (result, packet) = output
                 .decode::<C>(&mut self.inner, limit)
                 .inspect_err(|e| self.fail(e))?;
-            let changed = self.sync_generation().map_err(cache_error)?;
+            let changed = self
+                .sync_generation(packet.map(|(info, _)| info.spec))
+                .map_err(cache_error)?;
             match result {
                 ReadOutcome::Frames {
                     count,
@@ -493,8 +497,7 @@ where
         let current = self.inner.source_discontinuity();
         let session_variant = self.abr_variant();
         let variant = session_variant.or(packet_variant).or(self.variant);
-        if current.is_some_and(|source| source.revision() != revision)
-            || (current.is_some() && spec != self.spec())
+        if current.is_some_and(|source| source.revision() != revision || *source.spec() != spec)
             || session_variant
                 .zip(packet_variant)
                 .is_some_and(|(current, packet)| current != packet)
@@ -520,8 +523,11 @@ where
         spec: AudioSpec,
         variant: Option<usize>,
     ) -> Result<(), CacheError> {
+        if matches!(self.decoder, Decoder::Detached) {
+            self.decoder = Decoder::Reposition;
+        }
         if self.spec().sample_rate != spec.sample_rate
-            && matches!(self.decoder, Decoder::Detached | Decoder::Resuming)
+            && matches!(self.decoder, Decoder::Reposition | Decoder::Resuming)
         {
             let at = spec
                 .frame_at(self.position())
@@ -587,12 +593,12 @@ where
     }
 
     fn sync(&mut self) -> Result<bool, AudioReadError> {
-        let changed = self.sync_generation().map_err(cache_error)?;
+        let changed = self.sync_generation(None).map_err(cache_error)?;
         self.check_failure()?;
         Ok(changed)
     }
 
-    fn sync_generation(&mut self) -> Result<bool, CacheError> {
+    fn sync_generation(&mut self, delivered: Option<AudioSpec>) -> Result<bool, CacheError> {
         if let Some(failure) = self.terminal_failure() {
             self.failure = Some(failure);
             self.inner.abort_seek();
@@ -602,7 +608,9 @@ where
         let session_variant = self.abr_variant();
         let mut variant = session_variant.or(self.variant);
         let current = self.inner.source_discontinuity();
-        let spec = current.map_or_else(|| self.inner.spec(), |source| *source.spec());
+        // Read-ahead can announce the next format before this prefix returns.
+        let spec = delivered
+            .unwrap_or_else(|| current.map_or_else(|| self.inner.spec(), |source| *source.spec()));
         let mut changed = spec != self.spec()
             || variant.is_some_and(|variant| Some(variant) != self.variant)
             || current.is_some_and(|source| Some(source) != self.observed);
@@ -708,7 +716,7 @@ where
         self.align()?;
         loop {
             let result = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
-            self.sync_generation().map_err(cache_error)?;
+            self.sync_generation(None).map_err(cache_error)?;
             match result {
                 ChunkOutcome::Chunk(chunk) => {
                     let meta = chunk.info();
@@ -826,9 +834,7 @@ where
             && self.eof.is_none_or(|end| target < end)
             && self.lookup(cursor)?.is_some()
         {
-            if matches!(self.decoder, Decoder::Resuming) {
-                self.inner.abort_seek();
-            }
+            self.inner.abort_seek();
             self.cursor = self.cache_point(cursor)?;
             self.decoder = Decoder::Detached;
             return Ok(SeekOutcome::Landed {
@@ -866,7 +872,9 @@ where
     C: CachedChunk<B>,
 {
     fn from(reader: CachedAudioReader<R, S, B, C>) -> Self {
-        (reader.inner, reader.window.into_cache())
+        let current = reader.inner.source_discontinuity();
+        let stable = reader.failure.is_none() && current.is_some() && current == reader.observed;
+        (reader.inner, reader.window.into_cache(stable))
     }
 }
 
@@ -893,7 +901,7 @@ where
         track_scope: TrackScope,
     ) -> Result<CachedAudioReader<R, S, B, C>, CacheError> {
         let observed = reader.source_discontinuity();
-        let revision = observed.map_or(0, |source| source.revision());
+        let revision = observed.map(|source| source.revision());
         let variant = reader.abr_handle().and_then(|h| h.current_variant_index());
         let spec = observed.map_or_else(|| reader.spec(), |source| *source.spec());
         let cursor = time_point(reader.position());

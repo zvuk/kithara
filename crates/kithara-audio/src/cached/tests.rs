@@ -13,6 +13,8 @@ use crate::{
     FailureSource, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceSpan, TrackFailureKind,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod disk;
 mod fixtures;
 
 #[kithara::test]
@@ -146,6 +148,101 @@ fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
         assert_eq!(reader.position(), time(reader.spec(), 3 - back));
         assert!(!abr.is_locked());
     }
+}
+
+#[kithara::test]
+fn disjoint_packet_pages_keep_their_own_replay_offsets() {
+    let scope = CancelScope::new(None);
+    for (first, last) in [(0, 2), (2, 0)] {
+        let mut prior = cache(&scope)
+            .wrap_reader(Chunked::default(), TrackScope::new(1))
+            .expect("prior session");
+        prior.seek(time(prior.spec(), PAGE)).expect("middle");
+        drain(&mut prior, 1);
+        let (_, cache): (_, AudioCache<_>) = prior.into();
+        let mut reader = cache
+            .wrap_reader(Chunked::default(), TrackScope::new(1))
+            .expect("reader");
+        for page in [first, last] {
+            reader.seek(time(reader.spec(), page * PAGE)).expect("seek");
+            drain(&mut reader, 1);
+        }
+        reader.inner.decoder.fail_seeks = true;
+        reader.inner.decoder.fail_reads = true;
+        assert!(reader.cache().contains_page(reader.key(), 1));
+        assert!(reader.open_rt_reader().page(1).is_err());
+        let pinned = reader.pin_window(0..3).expect("pin");
+        assert!(pinned.view(0).is_some() && pinned.view(2).is_some());
+        assert!(pinned.view(1).is_none());
+        let mut out = [0.; 3];
+        let count = reader
+            .read_reverse_planar(PAGE, &mut [&mut out])
+            .expect("reverse");
+        assert_eq!((count, out), (3, [63., 62., 61.]));
+        for page in [first, last] {
+            reader
+                .seek(time(reader.spec(), page * PAGE))
+                .expect("cached seek");
+            let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("replay") else {
+                panic!("missing page");
+            };
+            let frame = u64::try_from(page * PAGE).expect("frame");
+            assert_eq!(
+                (chunk.meta.frame_offset, chunk.meta.lane_frame),
+                (frame, frame)
+            );
+            assert_eq!(chunk.frames(), PAGE);
+        }
+        assert_eq!(
+            (reader.inner.decoder.calls, reader.inner.decoder.seeks),
+            (2, 2)
+        );
+    }
+}
+
+#[kithara::test]
+fn deferred_rate_change_repositions_at_the_replayed_frontier() {
+    let scope = CancelScope::new(None);
+    let (source, abr) = deferred(&scope, false, 0, 0);
+    let mut reader = cache(&scope)
+        .wrap_reader(source, TrackScope::new(1))
+        .expect("reader");
+    drain(&mut reader, 1);
+    reader.seek(Duration::ZERO).expect("resident seek");
+    drain(&mut reader, 1);
+    assert_eq!(reader.position(), reader.inner.position());
+    assert!(reader.inner.decoded_frontier() > reader.position());
+    let rate = NonZeroU32::new(44_100).expect("rate");
+    reader.set_host_sample_rate(rate);
+    let mut out = [0.; 4];
+    let read = reader.read(&mut out).expect("resume");
+    assert!(
+        matches!(read, ReadOutcome::Frames { source_span: Some(span), .. }
+        if span.start() == 59 && span.sample_rate() == rate)
+    );
+    assert_eq!(out, [59., -59., 60., -60.]);
+    assert!(!abr.is_locked());
+}
+
+#[kithara::test]
+fn resident_seek_supersedes_a_landed_seek_before_output() {
+    let scope = CancelScope::new(None);
+    let (source, abr) = deferred(&scope, true, 0, 0);
+    let mut reader = cache(&scope)
+        .wrap_reader(source, TrackScope::new(1))
+        .expect("reader");
+    drain(&mut reader, 1);
+    let target = time(reader.spec(), 2 * PAGE);
+    assert!(
+        matches!(reader.seek(target), Ok(SeekOutcome::Landed { landed_at, .. }) if landed_at == target)
+    );
+    assert!(abr.is_locked());
+    reader.seek(Duration::ZERO).expect("resident seek");
+    assert!(!abr.is_locked());
+    let mut out = [0.; 4];
+    reader.read(&mut out).expect("cached prefix");
+    assert_eq!(out, [0., 0., 1., -1.]);
+    assert_eq!(reader.inner.position(), target);
 }
 
 #[kithara::test]
@@ -546,67 +643,6 @@ fn terminal_decoder_and_seek_failures_persist_over_cached_pages() {
     r2.inner.fail_seeks = true;
     assert!(r2.seek(time(r2.spec(), 8 * PAGE)).is_err());
     assert_failed(&mut r2);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-mod disk {
-    use kithara_assets::{AssetStore, StorageBackend};
-    use kithara_audio_cache::{
-        AudioCache, AudioCacheConfig, AudioDisk, CacheWritePolicy, DiskCodec, DiskRetentionPolicy,
-        TrackScope,
-    };
-    use kithara_platform::{CancelScope, time::Duration};
-    use kithara_test_utils::{kithara, temp_dir};
-
-    use super::{BYTES, Decoder, PAGE, drain};
-    use crate::{AudioCacheExt, AudioControl, test_pools};
-
-    #[kithara::test]
-    fn background_scan_keeps_playback_resident_and_warms_disk() {
-        let root = temp_dir();
-        let scope = CancelScope::new(None);
-        let pools = test_pools::pools();
-        let backend = StorageBackend::Disk {
-            root: root.path().into(),
-        };
-        let cfg = AssetStore::builder(pools.clone())
-            .backend(backend)
-            .max_bytes(1_048_576)
-            .max_assets(64)
-            .cancel(scope.token())
-            .into_config();
-        let disk = AudioDisk::open(cfg, DiskRetentionPolicy::QuotaLru).expect("disk");
-        let cfg = AudioCacheConfig::new(8 * BYTES, PAGE)
-            .with_codec(DiskCodec::graph_f32())
-            .with_disk(disk);
-        let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("cache");
-        let mut play = cache
-            .wrap_reader(Decoder::default(), TrackScope::new(1))
-            .expect("play");
-        drain(&mut play, 12);
-        let key = play.key().clone();
-        assert!(play.cache().contains_page(&key, 11) && !play.cache().contains_page(&key, 0));
-        play.inner.fail_seeks = true;
-        play.inner.fail_reads = true;
-        play.seek(Duration::ZERO).expect("seek0");
-        drain(&mut play, 1);
-        let mut rev = [0.; 4];
-        let n = play
-            .read_reverse_planar(PAGE, &mut [&mut rev])
-            .expect("rev");
-        assert!(n == 4 && rev[0] == 63.0 && (play.inner.calls, play.inner.seeks) == (12, 0));
-        let (_, cache): (_, AudioCache<_>) = play.into();
-        let track = TrackScope::new(2);
-        let scan = track.with_policy(CacheWritePolicy::BackgroundScan);
-        let mut scan = cache.wrap_reader(Decoder::default(), scan).expect("scan");
-        drain(&mut scan, 12);
-        assert!(scan.cache().contains_page(&key, 11));
-        let (reader, cache): (_, AudioCache<_>) = scan.into();
-        let mut playback = cache.wrap_reader(reader, track).expect("reopen");
-        playback.seek(Duration::ZERO).expect("seek");
-        drain(&mut playback, 1);
-        assert_eq!((playback.inner.calls, playback.inner.seeks), (12, 0));
-    }
 }
 
 #[kithara::test]

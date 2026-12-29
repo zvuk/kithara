@@ -9,7 +9,7 @@ use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SignalError, SourceSpa
 
 use crate::{
     AudioCache, CacheElement, CacheError, CacheWritePolicy, ConversionPolicy, ConversionProvenance,
-    MaterializationKey, PageKey, SamplePrepare,
+    MaterializationKey, PacketTimeline, PageKey, SamplePrepare,
     cache::{AnyPage, Page, page_bytes},
 };
 
@@ -186,16 +186,32 @@ where
         key: &MaterializationKey,
         pages: Range<usize>,
     ) -> Result<MaterializedAudio<B>, CacheError> {
+        self.pin_with_timeline(key, pages, None)
+    }
+
+    /// Pin only verified pages. Excluded slots remain misses in the RT table.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::pin`].
+    pub fn pin_with_timeline(
+        &mut self,
+        key: &MaterializationKey,
+        pages: Range<usize>,
+        timeline: Option<&PacketTimeline>,
+    ) -> Result<MaterializedAudio<B>, CacheError> {
         self.validate_key(key)?;
         self.check_window(&pages, size_of::<B::Element>(), key.spec)?;
         let first_page = pages.start;
         let table = pages
             .map(|idx| {
-                self.pages.get_mut(&(key.clone(), idx)).map(|e| {
-                    self.clock = self.clock.saturating_add(1);
-                    e.touched = self.clock;
-                    Arc::clone(&e.page)
-                })
+                let entry = self.pages.get_mut(&(key.clone(), idx))?;
+                let start = idx * self.config.page_frames;
+                if timeline.is_some_and(|t| !t.covers(start..start + entry.page.frames)) {
+                    return None;
+                }
+                self.clock = self.clock.saturating_add(1);
+                entry.touched = self.clock;
+                Some(Arc::clone(&entry.page))
             })
             .collect();
         let _lease = self.activate_disk(key);

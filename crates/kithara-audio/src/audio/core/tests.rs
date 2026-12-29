@@ -17,13 +17,14 @@ use kithara_test_utils::kithara;
 use super::{audio::Audio, context::AudioContext, read::source_end};
 use crate::{
     AudioCacheExt, AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome,
-    SourceSpan, TrackStep, WaitingReason,
+    SourceDiscontinuity, SourceSpan, TrackStep, WaitingReason,
     test_pools::{Pools, pools, sample_buffer},
 };
 
 struct StagedSource {
     chunks: VecDeque<AudioChunk>,
     spec: AudioSpec,
+    reported: Option<SourceDiscontinuity>,
     failure: Option<crate::TrackFailureKind>,
     pending_seek: bool,
     preparations: Option<Arc<AtomicU64>>,
@@ -31,6 +32,10 @@ struct StagedSource {
 
 impl AudioSource for StagedSource {
     type Chunk = AudioChunk;
+
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        self.reported
+    }
 
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(self.spec.sample_rate)
@@ -67,19 +72,33 @@ impl AudioSource for StagedSource {
         if let Some(failure) = self.failure.take() {
             return TrackStep::Failed(failure);
         }
-        self.chunks
-            .pop_front()
-            .map_or(TrackStep::Blocked(WaitingReason::Waiting), |chunk| {
-                TrackStep::Produced(Fetch::data(chunk))
-            })
+        let Some(chunk) = self.chunks.pop_front() else {
+            return TrackStep::Blocked(WaitingReason::Waiting);
+        };
+        if self.reported.is_some() {
+            self.reported = Some(SourceDiscontinuity::new(
+                chunk.meta.source_revision,
+                chunk.meta.spec,
+            ));
+        }
+        TrackStep::Produced(Fetch::data(chunk))
     }
 }
 
 fn fixture(spec: AudioSpec, chunks: Vec<AudioChunk>) -> Audio<()> {
+    staged(spec, chunks, None)
+}
+
+fn staged(
+    spec: AudioSpec,
+    chunks: Vec<AudioChunk>,
+    reported: Option<SourceDiscontinuity>,
+) -> Audio<()> {
     Audio::new(
         Box::new(StagedSource {
             chunks: chunks.into(),
             spec,
+            reported,
             failure: None,
             pending_seek: false,
             preparations: None,
@@ -288,6 +307,7 @@ fn seek_owns_one_abr_lock_until_post_seek_consumption(
             Box::new(StagedSource {
                 chunks: VecDeque::new(),
                 spec,
+                reported: None,
                 failure: (completion == 5).then_some(crate::TrackFailureKind::SourceCancelled),
                 pending_seek,
                 preparations: Some(preparations.clone()),
@@ -630,6 +650,7 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
         Box::new(StagedSource {
             chunks: VecDeque::new(),
             spec,
+            reported: None,
             failure: None,
             pending_seek: false,
             preparations: None,
@@ -677,7 +698,9 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
 }
 
 #[kithara::test]
-fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
+#[case::packet_only(false)]
+#[case::read_ahead(true)]
+fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report: bool) {
     let pools = pools();
     let rate = NonZeroU32::new(1_000).expect("rate");
     let mono = AudioSpec::mono(rate);
@@ -705,8 +728,13 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
     let scope = CancelScope::new(None);
     let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(1_024, 64), pools, &scope.token())
         .expect("cache");
+    let source = staged(
+        mono,
+        vec![first, second],
+        report.then(|| SourceDiscontinuity::new(1, mono)),
+    );
     let mut reader = cache
-        .wrap_reader(fixture(mono, vec![first, second]), TrackScope::new(1))
+        .wrap_reader(source, TrackScope::new(1))
         .expect("reader");
     let mut output = [0.; 8];
     let read = reader.read(&mut output).expect("mono prefix");
@@ -715,6 +743,12 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation() {
     );
     assert_eq!(&output[..3], &[1., 2., 3.]);
     assert_eq!(reader.spec(), mono);
+    if report {
+        assert_eq!(
+            reader.source_discontinuity(),
+            Some(SourceDiscontinuity::new(2, stereo))
+        );
+    }
     let read = reader.read(&mut output).expect("stereo continuation");
     assert_eq!(reader.spec(), stereo);
     assert!(

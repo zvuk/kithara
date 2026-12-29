@@ -1,5 +1,6 @@
 use std::{num::NonZeroUsize, ops::ControlFlow};
 
+use kithara_audio_cache::PacketTimeline;
 use kithara_decode::DecodeError;
 use kithara_signal::{AudioChunkInfo, SourceSpan};
 use kithara_test_utils::kithara;
@@ -8,7 +9,6 @@ use super::{
     super::{
         ReadChunk, chunk_position,
         cursor::{ReadBuffer, source_spans_coalesce},
-        same_packet_timeline,
     },
     Audio,
 };
@@ -287,7 +287,11 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 && (!read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
                     || (preserve_timeline
                         && source_meta.is_some_and(|previous| {
-                            !same_packet_timeline(&previous, u64::from(previous.frames), &meta)
+                            !PacketTimeline::is_continuation(
+                                &previous,
+                                u64::from(previous.frames),
+                                &meta,
+                            )
                         })))
             {
                 break;
