@@ -131,6 +131,7 @@ async fn disk_snapshot_survives_reopen_without_the_source() {
             .local(&path, pin, LIMITS, cancel_token())
             .await
             .expect("cold");
+        assert!(loader.store.close().changed().await.is_err());
     }
     std::fs::remove_file(&path).expect("remove source");
     let ready = loader(disk())
@@ -601,8 +602,8 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
     assert_eq!(second_pack.reader.path(), Some(first_path.as_path()));
     assert_entry_bytes(&first_pack, b"ver1");
     assert_entry_bytes(&second_pack, b"ver1");
-    let warm = first_loader
-        .remote(
+    let open = || {
+        first_loader.remote(
             &downloader,
             server.url("/pack?sig=warm"),
             None,
@@ -610,13 +611,24 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
             LIMITS,
             cancel_token(),
         )
-        .await
-        .expect("warm open");
+    };
+    let mut idle = Box::pin(open());
+    let early = idle.as_mut().now_or_never();
+    let warm = open().await.expect("independent warm open");
+    let original = match early {
+        Some(result) => result,
+        None => idle.as_mut().await,
+    }
+    .expect("retained warm open");
+    drop(idle);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_entry_bytes(&warm, b"ver1");
+    assert_entry_bytes(&original, b"ver1");
+    drop(original);
     drop(warm);
     drop(second_pack);
-    first_loader.store.checkpoint().expect("checkpoint");
+    drop(first_pack);
+    assert!(first_loader.store.close().changed().await.is_err());
     let reopened = loader(disk());
     let reopened_v1 = reopened
         .remote(
@@ -645,7 +657,7 @@ async fn http_cold_warm_concurrent_and_independent_versions() {
         .expect("v2 open");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_entry_bytes(&v2, b"ver2");
-    assert_entry_bytes(&first_pack, b"ver1");
+    assert_entry_bytes(&reopened_v1, b"ver1");
     let cached_v1 = reopened
         .remote(
             &downloader,

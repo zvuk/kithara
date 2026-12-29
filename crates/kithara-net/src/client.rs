@@ -185,10 +185,17 @@ impl RawHttp {
     }
 
     fn response_to_stream(
-        resp: Response<HttpBody>,
+        mut resp: Response<HttpBody>,
         range: Option<RangeSpec>,
         url: &Url,
     ) -> Result<ByteStream, NetError> {
+        // CORS can expose the encoded length and hide the coding of a decoded Fetch body.
+        if !consts::ENCODING_HEADER_TRACKS_BODY
+            && resp.status() == StatusCode::OK
+            && !resp.headers().contains_key("content-encoding")
+        {
+            resp.headers_mut().remove("content-length");
+        }
         let headers = extract_headers(&resp);
         let response = ResponseRange::describe(resp.status(), range, &headers, url)?;
         Ok(ByteStream {

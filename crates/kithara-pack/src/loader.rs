@@ -12,7 +12,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use futures::{FutureExt, future::BoxFuture};
+use futures::{FutureExt, channel::oneshot, future::BoxFuture};
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, AssetsError, ReadSide,
     ResourceKey, WriterHandle,
@@ -201,6 +201,39 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         }
     }
 
+    /// An idle caller must not hold the key while a cache scan completes.
+    async fn acquire(
+        &self,
+        key: ResourceKey,
+        source: Source<S>,
+        pin: PackPin,
+        decoder: Decoder,
+        cancel: CancelToken,
+    ) -> Result<Attachment<S>, LoadError> {
+        let loader = Self::new(self.store.clone(), self.pools.clone());
+        let mut transaction = Box::pin(async move {
+            loader
+                .store
+                .with_resource_transaction(&key, || {
+                    loader.attach(&key, source, pin, decoder, &cancel)
+                })
+                .await
+        });
+        if let Some(result) = transaction.as_mut().now_or_never() {
+            return result;
+        }
+        let runtime = Handle::try_current().map_err(|_| LoadError::Runtime)?;
+        let (mut reply, result) = oneshot::channel();
+        drop(spawn_on(&runtime, async move {
+            tokio::select! {
+                biased;
+                () = reply.cancellation() => {}
+                attachment = transaction => drop(reply.send(attachment)),
+            }
+        }));
+        result.await.map_err(|_| LoadError::Interrupted)?
+    }
+
     async fn attach(
         &self,
         key: &ResourceKey,
@@ -344,10 +377,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         let key = self.key(&identity, pin)?;
         let acquire = async {
             let attachment = self
-                .store
-                .with_resource_transaction(&key, || {
-                    self.attach(&key, source, pin, decoder, &cancel)
-                })
+                .acquire(key, source, pin, decoder, cancel.clone())
                 .await?;
             let directory = match &attachment.admission {
                 Admission::Cached(directory) => Arc::clone(directory),
@@ -430,12 +460,14 @@ impl<S: HasPool<u8> + Send + Sync + 'static> PackLoader<S> {
         #[cfg(target_arch = "wasm32")]
         if thread::is_main_thread() {
             let loader = Self::new(self.store.clone(), self.pools.clone());
-            return self
-                .worker
-                .run(
-                    move || async move { loader.open(identity, source, pin, limits, cancel).await },
-                )
-                .await;
+            let request = cancel.clone();
+            return tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(LoadError::Cancelled),
+                result = self.worker.run(move || async move {
+                    loader.open(identity, source, pin, limits, request).await
+                }) => result,
+            };
         }
         self.open(identity, source, pin, limits, cancel).await
     }
