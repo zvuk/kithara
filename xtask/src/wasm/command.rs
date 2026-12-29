@@ -16,7 +16,11 @@ use kithara_devtools::{
 use regex::Regex;
 
 use super::browser;
-use crate::{ci::process::Process, config::KitharaExt, consts};
+use crate::{
+    ci::{planned_pins, process::Process, required_pin},
+    config::KitharaExt,
+    consts,
+};
 
 #[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
 pub(crate) enum WebPackage {
@@ -37,6 +41,15 @@ impl WebPackage {
             Self::KitharaFfi | Self::PlayerSdk => "kithara-ffi",
             Self::KitharaApp => "kithara-app",
         }
+    }
+
+    fn toolchain(self, ctx: &Ctx) -> Result<String> {
+        if matches!(self, Self::PlayerSdk) {
+            let ext = KitharaExt::from_ctx(ctx)?;
+            let pins = planned_pins(&ctx.root.join(ext.ci.pins))?;
+            return Ok(required_pin(&pins, "nightly_toolchain")?.to_owned());
+        }
+        Ok(nightly_toolchain())
     }
 
     fn features(self) -> Option<String> {
@@ -97,7 +110,9 @@ pub(crate) fn run(cmd: WasmCommand, ctx: &Ctx) -> Result<()> {
     let process = Process::new(&ctx.root, BTreeMap::new());
     match cmd {
         WasmCommand::Test(args) => browser::execute(&args, ctx, &process),
-        WasmCommand::Build { profile, package } => run_build(profile, package, tools, &process),
+        WasmCommand::Build { profile, package } => {
+            run_build(profile, package, tools, &process, &package.toolchain(ctx)?)
+        }
         WasmCommand::Pack { output } => pack(&process, tools.program("npm"), &output),
         WasmCommand::SizeCheck { profile } => run_size_check(profile, tools, &ctx.root, &process),
         WasmCommand::Doc => {
@@ -135,6 +150,7 @@ fn run_build(
     package: WebPackage,
     tools: &ToolsConfig,
     process: &Process,
+    toolchain: &str,
 ) -> Result<()> {
     let program = tools.program("trunk");
     check_tool(
@@ -142,10 +158,9 @@ fn run_build(
         &["--version"],
         tools.install_hint("trunk", "cargo install trunk"),
     )?;
-    crate::ci::ensure_nightly(process, &nightly_toolchain())?;
+    crate::ci::ensure_nightly(process, toolchain)?;
 
-    let metadata = MetadataCommand::new().exec().context("cargo metadata")?;
-    let root = metadata.workspace_root.as_std_path();
+    let root = process.root();
     let wasm_dir = root.join("crates").join(package.name());
 
     println!("==> Building {} (wasm32)", package.name());
@@ -171,7 +186,7 @@ fn run_build(
         }
         WebPackage::KitharaFfi => wasm_dir.join("dist"),
     };
-    cmd.env("RUSTUP_TOOLCHAIN", nightly_toolchain());
+    cmd.env("RUSTUP_TOOLCHAIN", toolchain);
     cmd.current_dir(&wasm_dir);
 
     let status = cmd.status().context("failed to run trunk build")?;
@@ -269,7 +284,13 @@ fn run_size_check(
     {
         return Err(error).with_context(|| format!("removing previous {}", report.display()));
     }
-    run_build(profile, WebPackage::KitharaFfi, tools, process)?;
+    run_build(
+        profile,
+        WebPackage::KitharaFfi,
+        tools,
+        process,
+        &nightly_toolchain(),
+    )?;
 
     let wasm_dir = root.join("crates/kithara-ffi");
     let config_path = wasm_dir.join(".wasm-slim.toml");
@@ -429,6 +450,19 @@ fn run_postbuild(staging_dir: &str, package: WebPackage) -> Result<()> {
 mod tests {
     use super::*;
     use crate::ci::process::Recording;
+
+    #[test]
+    fn sdk_build_requires_the_configured_nightly() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let config = toml::from_str("[ext.ci]\npins = \"pins.toml\"\n")?;
+        let ctx = Ctx::new(directory.path().to_path_buf(), config);
+        let pins = ctx.root.join("pins.toml");
+        fs::write(&pins, "nightly_toolchain = \"nightly-2026-01-02\"\n")?;
+        assert_eq!(WebPackage::PlayerSdk.toolchain(&ctx)?, "nightly-2026-01-02");
+        fs::write(&pins, "")?;
+        assert!(WebPackage::PlayerSdk.toolchain(&ctx).is_err());
+        Ok(())
+    }
 
     #[test]
     fn pack_checks_the_consumer_before_exporting_the_archive() -> Result<()> {

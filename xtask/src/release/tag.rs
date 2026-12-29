@@ -9,7 +9,7 @@ use super::{
     git::{Remote, command, committer, git, output, token},
     github, gitlab,
 };
-use crate::{ci::process::Process, config::ReleaseConfig};
+use crate::{ci::process::Process, config::ReleaseConfig, digest::is_sha256_hex};
 
 pub(super) fn tag_of(version: &str) -> String {
     format!("v{version}")
@@ -309,7 +309,11 @@ fn stamp_manifest(manifest: &str, version: &str, checksum: &str) -> Result<Strin
 }
 
 pub(super) fn validate_checksum(checksum: &str) -> Result<()> {
-    hex::decode_to_slice(checksum, &mut [0; 32]).context("invalid Package.swift SHA-256 checksum")
+    ensure!(
+        is_sha256_hex(checksum),
+        "invalid Package.swift SHA-256 checksum"
+    );
+    Ok(())
 }
 
 pub(super) fn manifest_field<'a>(manifest: &'a str, key: &str) -> Result<&'a str> {
