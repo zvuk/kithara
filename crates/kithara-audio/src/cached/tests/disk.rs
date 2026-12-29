@@ -6,7 +6,10 @@ use kithara_audio_cache::{
 use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::{TestTempDir, kithara, temp_dir};
 
-use super::{BYTES, Chunked, Decoder, PAGE, abr_handle, drain, fixtures::decoder_change};
+use super::{
+    BYTES, Chunked, Decoder, PAGE, abr_handle, drain,
+    fixtures::{decoder_change, time},
+};
 use crate::{
     AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, SourceDiscontinuity,
     test_pools,
@@ -133,6 +136,10 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
     let track = TrackScope::new(5);
     let source = Chunked {
         reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
+        decoder: Decoder {
+            end: 8_192,
+            ..Decoder::default()
+        },
         restart_lane: true,
         ..Chunked::default()
     };
@@ -140,8 +147,13 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
         .wrap_reader(source, track.with_policy(policy))
         .expect("reader");
     let mut data = [0.; 2 * PAGE / 4];
-    for _ in 0..48 {
+    for n in 0..512 {
         reader.read(&mut data).expect("decode");
+        let bytes = reader.cache().resident_bytes();
+        assert!(bytes <= reader.cache().ram_bytes());
+        if n == 0 {
+            assert!(bytes > BYTES);
+        }
     }
     assert!(!reader.cache().contains_page(reader.key(), 0));
     if policy == CacheWritePolicy::BackgroundScan {
@@ -151,7 +163,12 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
     reader.inner.decoder.fail_reads = true;
     reader.inner.decoder.fail_seeks = true;
     reader.seek(Duration::ZERO).expect("reload");
-    for start in [0_u16, 16, 32, 48, 64] {
+    for start in [0_u16, 16, 32, 48, 64, 8_160, 8_176] {
+        if start == 8_160 {
+            reader
+                .seek(time(reader.spec(), usize::from(start)))
+                .expect("late page");
+        }
         let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
             panic!("missing packet");
         };
@@ -164,10 +181,11 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] policy: Cache
             (u64::from(start), 0, 16)
         );
         assert_eq!(chunk.samples[0], f32::from(start));
+        assert!(reader.cache().resident_bytes() <= reader.cache().ram_bytes());
     }
     assert_eq!(
         (reader.inner.decoder.calls, reader.inner.decoder.seeks),
-        (48, 0)
+        (512, 0)
     );
 }
 

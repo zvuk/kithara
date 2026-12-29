@@ -178,7 +178,6 @@ pub(super) struct Window<S: Send + Sync + 'static, B: PlaneStorage> {
     pub(super) key: MaterializationKey,
     pub(super) pinned: MaterializedAudio<B>,
     chunks: bool,
-    pending: Vec<(usize, AudioChunkInfo)>,
     span: Option<SourceSpan>,
     staging: Option<B>,
     scope: TrackScope,
@@ -257,11 +256,11 @@ where
                 };
                 if let Some(span) = joined {
                     if offset == 0 {
-                        self.pending.clear();
+                        self.cache.clear_packets();
                     }
                     if self.chunks
                         && let Some(packet) = packet
-                        && !self.stage_packet(pos, packet, copied)
+                        && !self.stage_packet(offset, packet, copied)?
                     {
                         self.clear_pending();
                         return Ok(Some(range.end));
@@ -286,7 +285,7 @@ where
     pub(super) fn clear_pending(&mut self) {
         self.end = 0;
         self.span = None;
-        self.pending.clear();
+        self.cache.clear_packets();
     }
 
     pub(super) fn finish(&mut self, frame: usize) -> Result<(), AudioReadError> {
@@ -333,10 +332,8 @@ where
         scope.with_params_hash(hash)
     }
 
-    pub(super) fn into_cache(mut self, reuse: ScanReuse) -> AudioCache<S, B> {
-        if self.chunks {
-            self.cache.finish_packets(&self.writer, reuse);
-        }
+    pub(super) fn into_cache(mut self) -> AudioCache<S, B> {
+        self.cache.finish_packets();
         self.staging = None;
         let _ = self.cache.reserve_staging(0, self.scope.policy());
         self.cache
@@ -361,14 +358,6 @@ where
     }
 
     pub(super) fn lookup(&mut self, index: usize) -> Result<bool, AudioReadError> {
-        if self.chunks
-            && index
-                .checked_mul(self.cache.page_frames())
-                .and_then(|frame| self.cache.packet_at(frame))
-                .is_none()
-        {
-            return Ok(false);
-        }
         if self.page(index).is_some() {
             return Ok(true);
         }
@@ -391,7 +380,8 @@ where
             .ok_or_else(|| cache_error(CacheError::Configuration))?;
         let slots = if playback { self.slots.max(1) } else { 1 };
         self.pinned = self
-            .pin(end.saturating_sub(slots)..end)
+            .cache
+            .pin_recent(&self.key, end.saturating_sub(slots)..end)
             .map_err(cache_error)?;
         Ok(self.page(index).is_some())
     }
@@ -410,22 +400,23 @@ where
         self.cache.pin(&self.key, pages)
     }
 
-    fn stage_packet(&mut self, pos: usize, packet: AudioChunkInfo, copied: usize) -> bool {
+    fn stage_packet(
+        &mut self,
+        offset: usize,
+        packet: AudioChunkInfo,
+        copied: usize,
+    ) -> Result<bool, AudioReadError> {
         let Some(info) = u64::try_from(copied)
             .ok()
             .and_then(|n| PacketTimeline::shifted(packet, n))
         else {
-            return false;
+            return Ok(false);
         };
-        if let Some((origin, previous)) = self.pending.last_mut()
-            && let Some(delta) = pos.checked_sub(*origin).and_then(|n| u64::try_from(n).ok())
-            && PacketTimeline::is_continuation(previous, delta, &info)
-        {
-            previous.end_timestamp = info.end_timestamp;
-            return true;
+        match self.cache.stage_packet(&self.writer, offset, info) {
+            Ok(()) => Ok(true),
+            Err(CacheError::Budget) => Ok(false),
+            Err(error) => Err(cache_error(error)),
         }
-        self.pending.push((pos, info));
-        true
     }
 
     fn publish(&mut self, index: usize, frames: usize) -> Result<(), AudioReadError> {
@@ -442,16 +433,18 @@ where
         let mut sample = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
         let result = if self.chunks {
             self.writer
-                .write_packets(&mut self.cache, index, span, &self.pending, &mut sample)
+                .write_packets(&mut self.cache, index, span, &mut sample)
         } else {
             self.writer
                 .write(&mut self.cache, index, frames, Some(span), &mut sample)
         };
         match result {
             Ok(WriteStatus::Resident | WriteStatus::Disk(SpillStatus::Stored)) => {
-                self.pending.clear();
                 if playback {
-                    self.pinned = self.pin(start..end).map_err(cache_error)?;
+                    self.pinned = self
+                        .cache
+                        .pin_recent(&self.key, start..end)
+                        .map_err(cache_error)?;
                 }
             }
             Ok(_) | Err(CacheError::Budget) => {}
@@ -540,7 +533,6 @@ where
             cache,
             key,
             chunks,
-            pending: Vec::new(),
             pinned,
             scope,
             writer,

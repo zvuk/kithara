@@ -2,11 +2,11 @@ use kithara_platform::{
     CancelToken,
     sync::{Arc, OnceLock},
 };
-use kithara_signal::{AudioChunkInfo, PlaneStorage, SourceSpan};
+use kithara_signal::{PlaneStorage, SourceSpan};
 
 use crate::{
     AudioCache, AudioProducer, CacheElement, CacheError, CacheWritePolicy, MaterializationKey,
-    MaterializedAudio, SpillStatus, cache::Page,
+    MaterializedAudio, PacketTimeline, SpillStatus, cache::Page,
 };
 
 pub(crate) type DiskLease = OnceLock<Option<Arc<dyn Send + Sync>>>;
@@ -33,16 +33,6 @@ pub enum WriteStatus {
 }
 
 impl AudioCacheWriter {
-    fn can_reuse<B: PlaneStorage>(
-        &self,
-        page: &Page<B>,
-        frames: usize,
-        span: Option<SourceSpan>,
-    ) -> bool {
-        self.policy == CacheWritePolicy::BackgroundScan
-            || (page.frames == frames && page.span == span)
-    }
-
     pub(crate) fn check_owner<S: Send + Sync + 'static, B: PlaneStorage>(
         &self,
         cache: &AudioCache<S, B>,
@@ -99,16 +89,51 @@ impl AudioCacheWriter {
         B::Element: CacheElement,
         P: AudioProducer<B::Element> + ?Sized,
     {
+        self.publish(
+            cache,
+            index,
+            frames,
+            span,
+            PacketTimeline::default(),
+            producer,
+        )
+    }
+
+    fn publish<S, B, P>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        index: usize,
+        frames: usize,
+        span: Option<SourceSpan>,
+        packets: PacketTimeline,
+        producer: &mut P,
+    ) -> Result<WriteStatus, CacheError>
+    where
+        S: Send + Sync + 'static,
+        B: PlaneStorage + Send + Sync + 'static,
+        B::Element: CacheElement,
+        P: AudioProducer<B::Element> + ?Sized,
+    {
         self.check_write(cache, index, frames, span)?;
         let pf = cache.config.page_frames;
-        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index))
-            && self.can_reuse(&entry.page, frames, span)
-        {
-            cache.clock = cache.clock.saturating_add(1);
-            entry.touched = cache.clock;
-            return Ok(WriteStatus::Resident);
+        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
+            let matches = entry.page.frames == frames
+                && entry.page.span == span
+                && (packets.bytes() == 0
+                    || cache
+                        .packets
+                        .as_ref()
+                        .is_some_and(|s| s.accepts(&entry.page.packets)));
+            if !matches && self.policy == CacheWritePolicy::BackgroundScan {
+                return Ok(WriteStatus::Skipped);
+            }
+            if matches {
+                cache.clock = cache.clock.saturating_add(1);
+                entry.touched = cache.clock;
+                return Ok(WriteStatus::Resident);
+            }
         }
-        let mut page = match cache.allocate_page(&self.key, self.policy) {
+        let mut page = match cache.allocate_page(&self.key, self.policy, packets.bytes()) {
             Ok(p) => p,
             Err(CacheError::Budget) if self.policy == CacheWritePolicy::BackgroundScan => {
                 return Ok(WriteStatus::Skipped);
@@ -132,6 +157,7 @@ impl AudioCacheWriter {
         }
         let page = Page {
             samples: page,
+            packets,
             frames,
             span,
         };
@@ -144,7 +170,7 @@ impl AudioCacheWriter {
                     Some(&self.lease),
                 )));
             }
-            disk.invalidate_superseded(&self.key, (index, frames), span)?;
+            disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)?;
         }
         cache.insert(&self.key, index, page);
         Ok(WriteStatus::Resident)
@@ -159,7 +185,6 @@ impl AudioCacheWriter {
         cache: &mut AudioCache<S, B>,
         index: usize,
         span: SourceSpan,
-        packets: &[(usize, AudioChunkInfo)],
         producer: &mut P,
     ) -> Result<WriteStatus, CacheError>
     where
@@ -170,25 +195,9 @@ impl AudioCacheWriter {
     {
         let frames =
             usize::try_from(span.output_frames()).map_err(|_| CacheError::Configuration)?;
-        let start = index
-            .checked_mul(cache.page_frames())
-            .ok_or(CacheError::Configuration)?;
-        let end = start.checked_add(frames).ok_or(CacheError::Configuration)?;
-        if cache.packets.as_ref().is_none_or(|t| t.key != self.key)
-            || packets.first().is_none_or(|(at, _)| *at != start)
-            || packets.last().is_none_or(|(at, _)| *at >= end)
-            || !packets.is_sorted_by(|left, right| left.0 < right.0)
-        {
-            return Err(CacheError::Configuration);
-        }
-        let status = self.write(cache, index, frames, Some(span), producer)?;
-        if matches!(
-            status,
-            WriteStatus::Resident | WriteStatus::Disk(SpillStatus::Stored)
-        ) {
-            cache.record_packets(&self.key, end, packets);
-        }
-        Ok(status)
+        self.check_owner(cache)?;
+        let packets = cache.take_packets(&self.key, frames)?;
+        self.publish(cache, index, frames, Some(span), packets, producer)
     }
 }
 

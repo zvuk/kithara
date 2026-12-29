@@ -922,17 +922,7 @@ where
     C: CachedChunk<B>,
 {
     fn from(reader: CachedAudioReader<R, S, B, C>) -> Self {
-        let current = reader.inner.source_discontinuity();
-        let reuse = if reader.failure.is_none()
-            && !reader.awaiting_packet
-            && current.is_some()
-            && current == reader.observed
-        {
-            ScanReuse::Verified
-        } else {
-            ScanReuse::Isolate
-        };
-        (reader.inner, reader.window.into_cache(reuse))
+        (reader.inner, reader.window.into_cache())
     }
 }
 

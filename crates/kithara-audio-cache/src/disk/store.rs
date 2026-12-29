@@ -12,12 +12,17 @@ use kithara_bufpool::HasPool;
 use kithara_platform::sync::{Arc, CondvarGate, Weak};
 use kithara_signal::SourceSpan;
 
-use crate::{CacheError, DiskCodec, MaterializationKey, writer::DiskLease};
+use crate::{
+    CacheError, DiskCodec, MaterializationKey, PacketTimeline,
+    timeline::wire::{Descriptor, PacketLayout},
+    writer::DiskLease,
+};
 
 mod consts {
+    pub(super) const MAGIC_LEN: usize = 4;
     pub(super) const CHUNK_BYTES: usize = 4096;
     pub(super) const SPAN_BYTES: usize = 24 * size_of::<u64>();
-    pub(super) const MAX_HEADER: usize = 128 + SPAN_BYTES;
+    pub(super) const MAX_HEADER: usize = 128 + SPAN_BYTES + size_of::<super::Descriptor>();
     pub(super) const VALID_FRAMES: std::ops::Range<usize> = 12..20;
 }
 
@@ -97,9 +102,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ActiveRoot<S> {
 }
 
 type OpenPage<S> = (AssetScope<S>, AssetReader<S>);
-type PageHeader = (usize, usize, usize, Option<SourceSpan>);
+type PageHeader = (usize, usize, usize, Option<SourceSpan>, PacketLayout);
 
-type PageRead<E> = Box<dyn FnOnce(&mut [E]) -> Result<(usize, Option<SourceSpan>), CacheError>>;
+type PageRead<E> = (
+    usize,
+    Box<dyn FnOnce(&mut [E]) -> Result<(usize, Option<SourceSpan>, PacketTimeline), CacheError>>,
+);
 
 pub(crate) trait DiskStore<E>: Send + Sync {
     fn activate(&mut self, k: &MaterializationKey) -> Result<Arc<dyn Send + Sync>, CacheError>;
@@ -110,6 +118,7 @@ pub(crate) trait DiskStore<E>: Send + Sync {
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
+        packets: &PacketTimeline,
     ) -> Result<(), CacheError>;
 
     fn load_page(
@@ -125,7 +134,7 @@ pub(crate) trait DiskStore<E>: Send + Sync {
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
-        samples: &[E],
+        payload: (&[E], &PacketTimeline),
         codec: &DiskCodec<E>,
         scan: Option<&DiskLease>,
     ) -> SpillStatus;
@@ -281,9 +290,9 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
+        packets: Option<Descriptor>,
     ) -> Result<([u8; consts::MAX_HEADER], usize), CacheError> {
         const FIXED_LEN: usize = 44;
-        const MAGIC_LEN: usize = 4;
         const MAX_LEN: usize = 128;
         const U64_LEN: usize = 8;
         let spec = k.spec_hash.as_bytes();
@@ -291,11 +300,13 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             return Err(CacheError::DiskPage);
         };
         let mut out = [0_u8; consts::MAX_HEADER];
-        out[..MAGIC_LEN].copy_from_slice(if span.is_some() { b"KAM2" } else { b"KAC2" });
+        out[..consts::MAGIC_LEN].copy_from_slice(if span.is_some() { b"KAM2" } else { b"KAC2" });
         let c0 = to_u64(coord.0)?;
         let c1 = to_u64(coord.1)?;
         let fields = [c0, c1, k.source_id, k.revision, k.params_hash];
-        let slots = out[MAGIC_LEN..FIXED_LEN].as_chunks_mut::<U64_LEN>().0;
+        let slots = out[consts::MAGIC_LEN..FIXED_LEN]
+            .as_chunks_mut::<U64_LEN>()
+            .0;
         for (slot, val) in slots.iter_mut().zip(fields) {
             slot.copy_from_slice(&val.to_le_bytes());
         }
@@ -309,6 +320,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
                 out[end..end + U64_LEN].copy_from_slice(&word.to_le_bytes());
                 end += U64_LEN;
             }
+        }
+        if let Some(descriptor) = packets {
+            out[..consts::MAGIC_LEN].copy_from_slice(b"KAP3");
+            out[end..end + descriptor.len()].copy_from_slice(&descriptor);
+            end += descriptor.len();
         }
         Ok((out, end))
     }
@@ -409,14 +425,14 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         got: &mut [u8; consts::MAX_HEADER],
         base: usize,
     ) -> Result<Option<SourceSpan>, CacheError> {
-        match &got[..4] {
+        match &got[..consts::MAGIC_LEN] {
             b"KAC2" => Ok(None),
-            b"KAM2" => {
+            b"KAM2" | b"KAP3" => {
                 let bytes = &mut got[base..base + consts::SPAN_BYTES];
                 if dp(r.read_at(to_u64(base)?, bytes))? != bytes.len() {
                     return Err(CacheError::DiskPage);
                 }
-                let mut words = [0; 24];
+                let mut words = <[u64; 24]>::default();
                 for (word, bytes) in words.iter_mut().zip(bytes.as_chunks::<8>().0) {
                     *word = u64::from_le_bytes(*bytes);
                 }
@@ -447,7 +463,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         c: (usize, usize),
         w: usize,
     ) -> Result<PageHeader, CacheError> {
-        let (_, base) = Self::header(k, c, None)?;
+        let (_, base) = Self::header(k, c, None, None)?;
         let n = usize::from(k.spec.channels());
         let pay =
             c.1.checked_mul(n)
@@ -463,12 +479,26 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             return Err(CacheError::DiskPage);
         }
         let span = Self::read_geometry(r, &mut got, base)?;
-        let (hdr, hlen) = Self::header(k, (c.0, valid), span)?;
+        let (packets, layout) = if &got[..consts::MAGIC_LEN] == b"KAP3" {
+            let at = base + consts::SPAN_BYTES;
+            let bytes = &mut got[at..at + size_of::<Descriptor>()];
+            if dp(r.read_at(to_u64(at)?, bytes))? != bytes.len() {
+                return Err(CacheError::DiskPage);
+            }
+            let descriptor: Descriptor = dp(bytes.try_into())?;
+            (Some(descriptor), PacketLayout::parse(descriptor, valid)?)
+        } else {
+            (None, PacketLayout::default())
+        };
+        let (hdr, hlen) = Self::header(k, (c.0, valid), span, packets)?;
         let len = hlen.checked_add(pay).ok_or(CacheError::DiskPage)?;
-        if r.len() != Some(to_u64(len)?) || got[..hlen] != hdr[..hlen] {
+        let total = len
+            .checked_add(layout.wire_bytes()?)
+            .ok_or(CacheError::DiskPage)?;
+        if r.len() != Some(to_u64(total)?) || got[..hlen] != hdr[..hlen] {
             return Err(CacheError::DiskPage);
         }
-        Ok((hlen, len, valid, span))
+        Ok((hlen, len, valid, span, layout))
     }
 }
 
@@ -486,12 +516,16 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
+        packets: &PacketTimeline,
     ) -> Result<(), CacheError> {
         let res = dp(self.scope(k)?.key(&Self::resource(coord.0)))?;
         let Some(len) = self.store.final_len(&res) else {
             return Ok(());
         };
-        let (header, size) = Self::header(k, coord, span)?;
+        let Ok(descriptor) = packets.descriptor() else {
+            return dp(self.store.remove_resource(&res)).map(|_| ());
+        };
+        let (header, size) = Self::header(k, coord, span, descriptor)?;
         if len < to_u64(size)? || !self.matches_page(&res, len, &header[..size])? {
             dp(self.store.remove_resource(&res))?;
         }
@@ -514,26 +548,40 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         if refresh {
             scope.refresh_recency().map_err(|_| CacheError::DiskPage)?;
         }
-        let (start, len, valid, span) = match Self::verify_header(&reader, k, coord, codec.width) {
-            Ok(v) => v,
-            Err(err) => {
-                drop(reader);
-                self.invalidate(k, coord.0)?;
-                return Err(err);
-            }
-        };
+        let (start, len, valid, span, layout) =
+            match Self::verify_header(&reader, k, coord, codec.width) {
+                Ok(v) => v,
+                Err(err) => {
+                    drop(reader);
+                    self.invalidate(k, coord.0)?;
+                    return Err(err);
+                }
+            };
         let store = self.store.clone();
         let res = dp(scope.key(&Self::resource(coord.0)))?;
         let codec = codec.clone();
-        Ok(Some(Box::new(move |dst| {
-            let _lease = active;
-            let result = Self::decode_samples(&reader, (start, len), dst, &codec);
-            drop(reader);
-            if result.is_err() {
-                dp(store.remove_resource(&res))?;
-            }
-            dp(result).map(|()| (valid, span))
-        })))
+        Ok(Some((
+            layout.bytes()?,
+            Box::new(move |dst| {
+                let _lease = active;
+                let mut offset = len;
+                let result =
+                    Self::decode_samples(&reader, (start, len), dst, &codec).and_then(|()| {
+                        layout.read(valid, |bytes| {
+                            if dp(reader.read_at(to_u64(offset)?, bytes))? != bytes.len() {
+                                return Err(CacheError::DiskPage);
+                            }
+                            offset += bytes.len();
+                            Ok(())
+                        })
+                    });
+                drop(reader);
+                if result.is_err() {
+                    dp(store.remove_resource(&res))?;
+                }
+                dp(result).map(|packets| (valid, span, packets))
+            }),
+        )))
     }
 
     fn write_page(
@@ -541,15 +589,19 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         k: &MaterializationKey,
         coord: (usize, usize),
         span: Option<SourceSpan>,
-        samples: &[E],
+        payload: (&[E], &PacketTimeline),
         codec: &DiskCodec<E>,
         scan: Option<&DiskLease>,
     ) -> SpillStatus {
         let result = (|| {
-            let (hdr, hlen) = Self::header(k, coord, span)?;
+            let (samples, packets) = payload;
+            let (hdr, hlen) = Self::header(k, coord, span, packets.descriptor()?)?;
             let ns = samples.len();
             let pay = ns.checked_mul(codec.width).ok_or(CacheError::Budget)?;
-            let len = hlen.checked_add(pay).ok_or(CacheError::Budget)?;
+            let len = hlen
+                .checked_add(pay)
+                .and_then(|n| n.checked_add(packets.wire_bytes()))
+                .ok_or(CacheError::Budget)?;
             let page_bytes = to_u64(len)?;
             let page = Some((coord.0, page_bytes));
             if let Some(lease) = scan {
@@ -601,6 +653,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 dp(w.write_at(to_u64(offset)?, &bytes[..n]))?;
                 offset += n;
             }
+            packets.write_records(|bytes| {
+                dp(w.write_at(to_u64(offset)?, bytes))?;
+                offset += bytes.len();
+                Ok(())
+            })?;
             dp(w.commit(Some(page_bytes)))?;
             Ok(())
         })();
