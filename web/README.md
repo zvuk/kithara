@@ -101,15 +101,15 @@ function dispose() {
 
 ## Pack from source
 
-Use Node.js 20.1 or later and the workspace tools for the WASM build.
-Run these commands in `web/`.
+Use Node.js 20.1 or later, npm, and the workspace tools for the WASM build.
+Run this command from the workspace root. Choose an empty output directory.
 
 ```sh
-npm install
-npm test
-npm pack
+just tooling xtask wasm pack --output target/npm
 ```
 
-The pack step uses the FFI Trunk config with the typed SDK entry.
-The test installs a temporary tarball offline, checks the assets, and runs
-`tsc --noEmit` on an isolated consumer. Browser playback needs a separate check.
+The command installs TypeScript in `web/`. The `npm pack` hook builds the
+typed SDK with the FFI Trunk config. The test installs that tarball offline,
+checks the assets, and runs `tsc --noEmit` on an isolated consumer.
+Only the verified tarball goes to the output directory. The command cannot
+replace an existing tarball. Browser playback needs a separate check.

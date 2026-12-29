@@ -48,6 +48,19 @@ Core resolves JNA, coroutines, and AndroidX annotations. Supply your own
 Run `python3 android/maven-test/check.py` with Python 3.11 or later to check
 both POMs and build a consumer from a temporary Maven repository.
 
+## Check a release
+
+Use the workspace version in the Swift and npm manifests. Run
+`just release changelog <version>` before you commit the release changes.
+Run `just tooling xtask release verify-coherence --version <version>` to check
+both Maven publications, the three manifests, and the latest changelog entry.
+The tag step reads the release commit and the Maven coordinate in each AAR.
+It sets the Swift checksum from the XCFramework archive.
+
+On macOS, run `just tooling xtask release verify-swift` for a published version.
+The command resolves the consumer package and checks that only
+`KITHARA_DOCS=1` adds the DocC plugin.
+
 ## Install standalone AARs
 
 Use the core AAR and its dependencies. Add each optional row as a unit.

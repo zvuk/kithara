@@ -1,19 +1,12 @@
 {
-  "name": "@kithara/player",
-  "version": "0.0.1-alpha5",
   "description": "Kithara browser audio player with WebAssembly and AudioWorklet",
-  "license": "(MIT OR Apache-2.0)",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/zvuk/kithara.git",
-    "directory": "web"
+  "devDependencies": {
+    "typescript": "5.9.3"
   },
-  "type": "module",
-  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
     }
   },
   "files": [
@@ -25,11 +18,18 @@
     "dist/snippets/",
     "dist/LICENSE-*"
   ],
+  "license": "(MIT OR Apache-2.0)",
+  "name": "@kithara/player",
+  "repository": {
+    "directory": "web",
+    "type": "git",
+    "url": "git+https://github.com/zvuk/kithara.git"
+  },
   "scripts": {
-    "prepack": "node build.mjs && tsc -p tsconfig.json",
+    "prepack": "just platform wasm build --package player-sdk && tsc -p tsconfig.json",
     "test": "node test/pack.mjs"
   },
-  "devDependencies": {
-    "typescript": "5.9.3"
-  }
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "version": "0.0.1-alpha5"
 }

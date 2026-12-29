@@ -49,6 +49,9 @@ def check_publication(repository, artifact, required):
             raise ValueError(f"{artifact} has no Kotlin sources")
     with ZipFile(directory / f"{stem}.aar") as aar:
         aar.getinfo("classes.jar")
+        coordinate = aar.read("META-INF/kithara/coordinate").decode().strip()
+        if coordinate != f"com.kithara:{artifact}:{VERSION}":
+            raise ValueError(f"{artifact} has the wrong Maven coordinate: {coordinate}")
         if artifact == "kithara":
             check_native_libraries(aar, "jni", CORE_LIBRARIES)
 

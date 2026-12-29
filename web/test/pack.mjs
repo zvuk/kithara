@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
-  copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const output = process.argv[2];
 const consumer = mkdtempSync(join(tmpdir(), "kithara-consumer-"));
 
 function run(cwd, script, ...args) {
@@ -15,7 +16,7 @@ function run(cwd, script, ...args) {
 }
 
 try {
-  run(root, process.env.npm_execpath, "pack", "--pack-destination", consumer);
+  run(root, process.env.npm_execpath, "pack", "--ignore-scripts=false", "--pack-destination", consumer);
   const archives = readdirSync(consumer).filter(name => name.endsWith(".tgz"));
   assert.equal(archives.length, 1);
   writeFileSync(join(consumer, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -28,7 +29,10 @@ try {
   assert.match(guide, /Cross-Origin-Embedder-Policy/);
   const dist = join(sdk, "dist");
   const assets = readdirSync(dist, { recursive: true });
-  for (const asset of ["index.js", "index.d.ts", "kithara-ffi.js", "kithara-ffi.d.ts", "kithara-ffi_bg.wasm"]) {
+  for (const asset of [
+    "index.js", "index.d.ts", "kithara-ffi.js", "kithara-ffi.d.ts", "kithara-ffi_bg.wasm",
+    "LICENSE-MIT", "LICENSE-APACHE",
+  ]) {
     assert.ok(assets.includes(asset), `Missing ${asset}`);
   }
   const glue = readFileSync(join(dist, "kithara-ffi.js"), "utf8");
@@ -42,6 +46,10 @@ try {
   copyFileSync(join(root, "test/consumer.ts"), join(consumer, "consumer.ts"));
   run(consumer, join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "--strict",
     "--module", "NodeNext", "--target", "ES2022", "--lib", "ES2022,DOM", "consumer.ts");
+  if (output) {
+    mkdirSync(output, { recursive: true });
+    copyFileSync(join(consumer, archives[0]), join(output, archives[0]), constants.COPYFILE_EXCL);
+  }
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }
