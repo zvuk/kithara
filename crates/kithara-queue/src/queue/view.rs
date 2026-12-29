@@ -9,7 +9,6 @@ use kithara_play::{
     TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
 };
 use kithara_signal::SessionFrame;
-use num_traits::ToPrimitive;
 
 use super::{PlaybackView, Queue, QueueCommand, QueueControl, slots::Role, types::SeekPosition};
 use crate::{
@@ -82,24 +81,8 @@ where
     /// # Errors
     /// Returns an error if the media time is out of range or the receiver is absent.
     pub fn seek_command(&self, seconds: f64) -> Result<QueueCommand<S>, PlayError> {
-        let seconds = if seconds.is_finite() {
-            seconds
-        } else if seconds == f64::INFINITY {
-            self.track
-                .as_ref()
-                .and_then(|track| track.duration)
-                .unwrap_or_default()
-                .as_secs_f64()
-        } else {
-            0.0
-        };
-        let value = seconds.to_f32().ok_or_else(|| {
-            PlayError::Internal("position diagnostic cannot be represented as f32".into())
-        })?;
-        let to = Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
-            value,
-            name: "position".into(),
-        })?;
+        let duration = self.track.as_ref().and_then(|track| track.duration);
+        let to = QueueControl::<S>::seek_position(seconds, duration)?;
         Ok(match &self.track {
             Some(track) => QueueCommand::SeekTrack {
                 item: track.item,

@@ -362,7 +362,7 @@ async fn a_seek_accepted_while_opening_is_adopted_before_the_first_start(
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     let Some(SeekPosition::Pending {
         item,
-        sent: SeekBatch::Deck(seq),
+        sent: Some(SeekBatch::Deck(seq)),
         to: saved,
         ..
     }) = queue.held_position

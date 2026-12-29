@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_command::{Seq, When};
 use kithara_render::{LaneFrame, bridge::DeckPart};
-use kithara_signal::SessionFrame;
+use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::SpeedCurve;
 
 use super::{
@@ -181,6 +181,12 @@ pub trait Track:
     /// A jump waits for consumption past its declick. Other lane seeks wait
     /// for their receipt. A retired request returns false.
     fn seek_applied(&mut self, seq: Seq) -> Option<bool>;
+
+    /// A seek can wait for a grid before it has a sequence number.
+    /// A replacement deck batch waits for consumed PCM in the current epoch.
+    fn has_pending_seek(&mut self, caller: Option<Seq>, _epoch: Option<SessionEpoch>) -> bool {
+        caller.is_some_and(|seq| self.seek_applied(seq).is_none())
+    }
 
     /// The source scope has completed retirement and its final intake.
     fn source_closed(&self) -> bool;

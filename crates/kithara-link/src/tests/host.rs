@@ -207,7 +207,9 @@ fn registration_projects_the_canonical_member_grid() {
 }
 
 #[kithara::test]
-fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupported() {
+#[case::held(false)]
+#[case::toggled_off(true)]
+fn a_refused_grid_keeps_sync_intent_until_toggled(#[case] toggle: bool) {
     let (mut host, clock) = host();
     let (deck, control, _, _) = sounding();
     let (id, probe) = register(&mut host, deck, &control);
@@ -221,6 +223,14 @@ fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupporte
     })
     .expect("the provisional grid reaches its owner");
     probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::Unsyncable));
+    assert!(probe.requested());
+    if toggle {
+        host.apply(LinkedHostCommand::ToggleSync { deck: id })
+            .expect("off");
+        assert!(!probe.requested());
+        probe.read(|view| assert_eq!(view.snapshot.sync, SyncStatus::Off));
+        return;
+    }
     assert!(control.commands().is_empty());
     probe.clear();
 
@@ -615,6 +625,23 @@ fn host_retime_reaches_on_decks_but_not_off_decks() {
         assert_eq!(observation.snapshot.sync, SyncStatus::Off);
         assert_eq!(observation.snapshot.as_ref().speed, 1.0);
     });
+}
+
+#[kithara::test]
+fn toggles_follow_explicit_sync_on_a_playing_track() {
+    let (mut host, _) = host();
+    let (deck, control, _, _) = sounding();
+    let (id, probe) = register(&mut host, deck, &control);
+    for on in [false, true, true] {
+        host.apply(LinkedHostCommand::Sync { deck: id, on })
+            .expect("sync");
+        assert_eq!(probe.requested(), on);
+    }
+    for expected in [false, true] {
+        host.apply(LinkedHostCommand::ToggleSync { deck: id })
+            .expect("toggle");
+        assert_eq!(probe.requested(), expected);
+    }
 }
 
 #[kithara::test]
@@ -1051,6 +1078,7 @@ fn addressed_link_commands_refuse_ordinary_and_missing_members_without_retiming(
     for id in [ordinary_id, missing] {
         let commands = [
             ("sync", LinkedHostCommand::Sync { deck: id, on: true }),
+            ("sync", LinkedHostCommand::ToggleSync { deck: id }),
             (
                 "grid",
                 LinkedHostCommand::Grid {

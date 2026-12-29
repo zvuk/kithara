@@ -31,9 +31,7 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
     assert!(ready.requested);
     assert_eq!(ready.status, SyncStatus::Preparing);
     assert_eq!(ready.accepted, None);
-    let mut roots = Sequence::new();
-    let epoch = SessionEpoch::new(1);
-    let later = (epoch, roots.next());
+    let [later, newest] = Sequence::revisions();
     rig.revision = Some(later);
     let at = SessionFrame::new(96_000);
     let seq = rig
@@ -41,13 +39,13 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
         .expect("play")
         .expect("entry");
     assert_scheduled(&deck, at);
-    rig.revision = Some((epoch, roots.next()));
+    rig.revision = Some(newest);
     rig.apply(&mut deck, seq, i64::from(at));
     assert_scheduled(&deck, at);
     sound(&control, &mut rig, 96_000, 0);
     control.edit(|script| script.snapshot.consumed_epoch = None);
     assert_scheduled(&deck, at);
-    control.edit(|script| script.snapshot.consumed_epoch = Some(epoch));
+    control.edit(|script| script.snapshot.consumed_epoch = Some(later.0));
     consume(&control, 96_001);
     assert_eq!(observation(&deck).accepted, Some(later));
     assert_eq!(observation(&deck).status, SyncStatus::On);
@@ -59,10 +57,7 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
 #[kithara::test]
 fn the_consumed_operation_selects_the_tempo_revision() {
     let (mut deck, control, mut rig, _) = sounding();
-    let mut roots = Sequence::new();
-    let epoch = SessionEpoch::new(1);
-    let first = (epoch, roots.next());
-    let second = (epoch, roots.next());
+    let [first, second] = Sequence::revisions();
     for (revision, frame, bpm) in [(first, 48_000, 125.0), (second, 96_000, 130.0)] {
         let at = SessionFrame::new(frame);
         rig.revision = Some(revision);
@@ -83,7 +78,7 @@ fn the_consumed_operation_selects_the_tempo_revision() {
         tick(&mut deck, &mut rig);
         assert_eq!(observation(&deck).accepted, Some(revision));
         if frame == 48_000 {
-            let mark = deck.snapshot().as_ref().mark;
+            let original = deck.snapshot().track;
             control.edit(|script| {
                 let slot = script.snapshot.mark.as_mut().expect("slot mark");
                 slot.lane.segment = slot.lane.segment.next();
@@ -91,10 +86,7 @@ fn the_consumed_operation_selects_the_tempo_revision() {
             });
             tick(&mut deck, &mut rig);
             assert_eq!(observation(&deck).accepted, None);
-            control.edit(|script| {
-                script.snapshot.mark = mark;
-                script.snapshot.consumed_epoch = Some(epoch);
-            });
+            control.edit(|script| script.snapshot = original);
             tick(&mut deck, &mut rig);
             assert_eq!(observation(&deck).accepted, Some(first));
         }
@@ -110,10 +102,7 @@ fn the_consumed_operation_selects_the_tempo_revision() {
 #[case::relocation(true)]
 fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) {
     let (mut deck, control, mut rig, _) = sounding();
-    let mut roots = Sequence::new();
-    let epoch = SessionEpoch::new(1);
-    let first = (epoch, roots.next());
-    let second = (epoch, roots.next());
+    let [first, second] = Sequence::revisions();
     if seek {
         rig.revision = Some(first);
         rig.run(|out| deck.retime(&trajectory(125.0, 4), &[SessionFrame::new(48_000)], out));
@@ -140,7 +129,7 @@ fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) 
     assert_eq!(*requested, SessionFrame::new(96_032));
     rig.apply(&mut deck, seq, 96_064);
     tick(&mut deck, &mut rig);
-    for frame in [48_000, 96_032, 96_064, 96_095] {
+    for frame in [48_000, 96_032, 96_064, 96_095, 96_096] {
         consume(&control, frame);
         tick(&mut deck, &mut rig);
         if seek {
@@ -149,7 +138,7 @@ fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) 
             assert_scheduled(&deck, SessionFrame::new(96_096));
         }
     }
-    consume(&control, 96_096);
+    consume(&control, 96_097);
     tick(&mut deck, &mut rig);
     assert_eq!(observation(&deck).accepted, Some(second));
     assert_eq!(observation(&deck).status, SyncStatus::On);

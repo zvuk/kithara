@@ -663,9 +663,10 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     #[case] released: bool,
 ) {
     let (mut queue, _, current) = selected_second();
+    let control = queue.control();
     queue.held_position = Some(SeekPosition::Pending {
         item: current,
-        sent: SeekBatch::Deck(fixture_seq()),
+        sent: Some(SeekBatch::Deck(fixture_seq())),
         to: Duration::from_secs(2),
         segment: Some(SegmentId::FIRST.next()),
     });
@@ -690,27 +691,25 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
         position: track.position,
     });
     queue.publish();
-    assert_eq!(queue.control().position_seconds(), Some(2.0));
+    assert_eq!(control.position_seconds(), Some(2.0));
     queue.deck.mixer.epoch = Some(epoch);
     queue.publish();
     let expected = Some(if released { 2.25 } else { 2.0 });
-    assert_eq!(queue.control().position_seconds(), expected);
-    assert_eq!(queue.control().playback_view().position, expected);
-    let snapshot = queue.control().snapshot();
-    assert_eq!(
-        snapshot.requested_position,
-        (!released).then_some(Duration::from_secs(2))
-    );
+    assert_eq!(control.position_seconds(), expected);
+    assert_eq!(control.playback_view().position, expected);
+    let snapshot = control.snapshot();
+    let target = (!released).then_some(Duration::from_secs(2));
+    assert_eq!(snapshot.requested_position, target);
     let shown = snapshot.track.as_ref().expect("shown track");
     assert_eq!(shown.item, current);
     assert_eq!(shown.sync, Some(sync));
     assert_eq!(shown.position, Duration::from_millis(2_250));
     assert_eq!(shown.position, shown.mark.expect("consumed mark").position);
     assert_eq!(shown.consumed_epoch, Some(epoch));
-    assert_eq!(queue.control().rate(), 1.0);
+    assert_eq!(control.rate(), 1.0);
     queue.deck.mixer.epoch = Some(SessionEpoch::new(2));
     queue.publish();
-    let stale = queue.control().snapshot();
+    let stale = control.snapshot();
     let track = stale.track.as_ref().expect("same voice");
     assert_eq!(track.mark, None);
     assert_eq!(track.consumed_epoch, None);
@@ -718,7 +717,7 @@ fn an_adopted_seek_yields_to_its_or_a_newer_render_mark(
     assert!(waiting.requested);
     assert_eq!(waiting.status, SyncStatus::Preparing);
     assert_eq!(waiting.accepted, None);
-    assert_eq!(queue.control().rate(), 0.0);
+    assert_eq!(control.rate(), 0.0);
     assert_eq!(shown.sync, Some(sync));
 }
 
@@ -743,13 +742,8 @@ fn an_old_seek_cannot_move_the_replacement_voice(#[case] handover: bool, #[case]
     let before = control.snapshot();
     let seek = before.seek_command(1.0).expect("seek");
     if handover {
-        for active in queue.active.iter_mut() {
-            active.role = if active.item == other {
-                Role::Current
-            } else {
-                Role::Outgoing
-            };
-        }
+        queue.active.get_mut(index).expect("current").role = Role::Outgoing;
+        queue.active.get_mut(0).expect("outgoing").role = Role::Current;
         queue.current = Some(other);
     } else {
         let active = queue.active.get_mut(index).expect("current");

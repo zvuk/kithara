@@ -3,13 +3,18 @@ use kithara_play::{Outbox, Settled, SyncObservation, Track, TrackSnapshot, Track
 use kithara_signal::{FrameCount, SegmentId};
 
 use super::{
-    Linked, LinkedPlayer, SyncMode, SyncStatus,
-    state::{CorrectionState, Entry, EntryAdmission, Program, RunningCorrection},
+    Linked, LinkedPlayer, SyncMode, SyncStatus, Waiting,
+    state::{
+        CorrectionState, Entry,
+        EntryAdmission::{self, Applied, Chain, Play, Replaced, Sent, StagedFade, StagedPlay},
+        Program, RunningCorrection, SpeedOperation,
+    },
 };
 
 impl<P: Track> Linked<P> {
     pub(super) fn reset_progress(&mut self) {
         self.entries.clear();
+        self.staged = None;
         self.correction = None;
         self.speeds.clear();
         self.tempo = None;
@@ -18,42 +23,30 @@ impl<P: Track> Linked<P> {
     pub(super) fn pending_start(&self) -> bool {
         self.entries
             .iter()
-            .any(|entry| matches!(entry.admission, EntryAdmission::Play(..)))
+            .any(|entry| matches!(entry.admission, Play(..)))
     }
 
     pub(super) fn record_entry(&mut self, admission: EntryAdmission, out: &Outbox<'_>) {
-        let segment = self.inner.snapshot().as_ref().segment;
+        let entry = Entry {
+            program: Program::sent(out),
+            segment: self.inner.snapshot().as_ref().segment,
+            admission,
+        };
         match admission {
-            EntryAdmission::StagedPlay(_) | EntryAdmission::StagedFade(_) => {
-                if !out.is_grouped() {
-                    return;
-                }
-                if let Some(index) = self.staged_entry() {
-                    if matches!(admission, EntryAdmission::StagedFade(_))
-                        && matches!(self.entries[index].admission, EntryAdmission::StagedPlay(_))
-                    {
-                        return;
-                    }
-                    self.entries.remove(index);
+            StagedPlay(_) | StagedFade(_) => {
+                let staged = self.staged.map(|entry| entry.admission);
+                if out.is_grouped()
+                    && !matches!((staged, admission), (Some(StagedPlay(_)), StagedFade(_)))
+                {
+                    self.staged = Some(entry);
                 }
             }
-            EntryAdmission::Play(..) => self.supersede_start(segment),
-            _ => {}
+            Play(..) => {
+                self.supersede_start(entry.segment);
+                self.entries.push(entry);
+            }
+            _ => self.entries.push(entry),
         }
-        self.entries.push(Entry {
-            program: Program::sent(out),
-            segment,
-            admission,
-        });
-    }
-
-    fn staged_entry(&self) -> Option<usize> {
-        self.entries.iter().position(|entry| {
-            matches!(
-                entry.admission,
-                EntryAdmission::StagedPlay(_) | EntryAdmission::StagedFade(_)
-            )
-        })
     }
 
     fn supersede_start(&mut self, segment: SegmentId) {
@@ -63,40 +56,30 @@ impl<P: Track> Linked<P> {
         ) {
             return;
         }
-        let current = self
-            .entries
-            .iter_mut()
-            .rev()
-            .filter(|entry| entry.segment == segment);
+        let entries = self.entries.iter_mut().rev();
+        let current = entries.filter(|entry| entry.segment == segment);
         for entry in current {
-            let seq = match entry.admission {
-                EntryAdmission::Play(seq, _)
-                | EntryAdmission::Sent(seq, _)
-                | EntryAdmission::Chain(seq) => seq,
-                _ => continue,
+            let (Play(seq, _) | Sent(seq, _) | Chain(seq)) = entry.admission else {
+                continue;
             };
-            entry.admission = EntryAdmission::Replaced(seq);
+            entry.admission = Replaced(seq);
             break;
         }
     }
 
     pub(super) fn bind_entry(&mut self, seq: Option<Seq>) {
-        let Some(index) = self.staged_entry() else {
-            return;
-        };
-        let mut entry = self.entries.remove(index);
-        let Some(seq) = seq else {
+        let (Some(mut entry), Some(seq)) = (self.staged.take(), seq) else {
             return;
         };
         let frame = match entry.admission {
-            EntryAdmission::StagedPlay(at) => {
+            StagedPlay(at) => {
                 self.supersede_start(entry.segment);
                 Some(at)
             }
-            EntryAdmission::StagedFade(at) => at,
+            StagedFade(at) => at,
             _ => return,
         };
-        entry.admission = EntryAdmission::Sent(seq, frame);
+        entry.admission = Sent(seq, frame);
         self.entries.push(entry);
     }
 
@@ -105,16 +88,10 @@ impl<P: Track> Linked<P> {
             Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => *seq,
             Settled::Pending => return,
         };
-        let index = self.entries.iter().position(|entry| {
-            matches!(
-                entry.admission,
-                EntryAdmission::Sent(sent, _)
-                    | EntryAdmission::Chain(sent)
-                    | EntryAdmission::Play(sent, _)
-                    | EntryAdmission::Replaced(sent) if sent == seq
-            )
-        });
-        let Some(index) = index else {
+        let Some(index) = self.entries.iter().position(|entry| match entry.admission {
+            Sent(id, _) | Chain(id) | Play(id, _) | Replaced(id) => id == seq,
+            _ => false,
+        }) else {
             return;
         };
         let mut entry = self.entries.remove(index);
@@ -124,13 +101,12 @@ impl<P: Track> Linked<P> {
         let TrackStatus::Playing { since } = self.inner.snapshot().as_ref().status else {
             return;
         };
-        if at != since && !matches!(entry.admission, EntryAdmission::Chain(_)) {
+        if at != since && !matches!(entry.admission, Chain(_)) {
             return;
         }
-        self.entries.retain(
-            |prior| !matches!(prior.admission, EntryAdmission::Applied(frame) if frame == at),
-        );
-        entry.admission = EntryAdmission::Applied(at);
+        self.entries
+            .retain(|prior| !matches!(prior.admission, Applied(frame) if frame == at));
+        entry.admission = Applied(at);
         self.entries.push(entry);
     }
 
@@ -153,15 +129,21 @@ impl<P: Track> Linked<P> {
         if let TrackStatus::Playing { since } = track.status
             && mark.session >= since
         {
-            self.entries.retain(
-                |entry| !matches!(entry.admission, EntryAdmission::Applied(at) if at < since),
-            );
+            self.entries
+                .retain(|entry| !matches!(entry.admission, Applied(at) if at < since));
         }
         let reached = self.speeds.iter().filter_map(|(seq, speed)| {
-            let CorrectionState::Applied(op) = speed.state() else {
+            let CorrectionState::Applied(op, start) = speed.state() else {
                 return None;
             };
-            (mark.session >= op.at).then_some((*seq, *op))
+            let landed = match speed {
+                SpeedOperation::Correction { .. } => true,
+                SpeedOperation::Alignment { declick, .. }
+                | SpeedOperation::Relocation { declick, .. } => {
+                    mark.lane.frame.checked_sub(*start)? > u64::try_from(declick.get()).ok()?
+                }
+            };
+            (landed && mark.session >= op.at).then_some((*seq, *op))
         });
         self.correction = reached
             .chain(self.correction)
@@ -173,43 +155,35 @@ impl<P: Track> Linked<P> {
     }
 
     pub(super) fn observation(&self, track: &TrackSnapshot) -> SyncObservation {
-        let mut observation = SyncObservation {
-            requested: self.sync_requested(),
-            status: SyncStatus::Preparing,
-            accepted: None,
-        };
-        observation.status = match self.mode {
+        let mut accepted = None;
+        let status = match self.mode {
             SyncMode::Off => SyncStatus::Off,
             SyncMode::Unsyncable | SyncMode::NoGrid => SyncStatus::Unsyncable,
             SyncMode::On => {
-                if let Some(waiting) = self.waiting
-                    && self.grid.as_ref().is_none_or(|grid| {
-                        !super::core::resolves(waiting, grid, waiting.required())
-                    })
-                {
-                    SyncStatus::WaitingForGrid {
-                        required: waiting.required(),
-                    }
-                } else if self.grid.is_none() {
-                    SyncStatus::WaitingForGrid {
-                        required: track.position,
-                    }
+                let required = self.waiting.map_or(track.position, Waiting::required);
+                if self.grid.as_ref().is_none_or(|grid| {
+                    self.waiting
+                        .is_some_and(|wait| !super::core::resolves(wait, grid, required))
+                }) {
+                    SyncStatus::WaitingForGrid { required }
                 } else if let Some((op, elapsed)) = self.reached(track) {
-                    observation.accepted = op.program.revision;
-                    let frames = op.frames.get().saturating_sub(elapsed);
-                    if frames == 0 {
-                        SyncStatus::On
-                    } else {
-                        SyncStatus::Correcting {
+                    accepted = op.program.revision;
+                    match op.frames.get().saturating_sub(elapsed) {
+                        0 => SyncStatus::On,
+                        frames => SyncStatus::Correcting {
                             remaining: FrameCount::new(frames),
-                        }
+                        },
                     }
                 } else {
                     self.scheduled(track)
                 }
             }
         };
-        observation
+        SyncObservation {
+            requested: self.sync_requested(),
+            status,
+            accepted,
+        }
     }
 
     fn reached(&self, track: &TrackSnapshot) -> Option<(RunningCorrection, usize)> {
@@ -221,7 +195,7 @@ impl<P: Track> Linked<P> {
             .mark
             .filter(|mark| mark.lane.segment == track.segment)?;
         let entries = self.entries.iter().filter_map(|entry| {
-            let EntryAdmission::Applied(at) = entry.admission else {
+            let Applied(at) = entry.admission else {
                 return None;
             };
             Some(RunningCorrection {
@@ -250,9 +224,9 @@ impl<P: Track> Linked<P> {
                 return None;
             }
             match entry.admission {
-                EntryAdmission::Play(_, at) => Some(at),
-                EntryAdmission::Sent(_, at) => at,
-                EntryAdmission::Applied(at)
+                Play(_, at) => Some(at),
+                Sent(_, at) => at,
+                Applied(at)
                     if matches!(track.status, TrackStatus::Playing { since } if since <= at)
                         && track.mark.is_none_or(|mark| mark.session <= at) =>
                 {

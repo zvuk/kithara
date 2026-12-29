@@ -155,6 +155,7 @@ fn late_aligned_seek() -> (Deck, Control, Rig, Seq) {
         seq,
         &kithara_command::Outcome::Rejected(Rejection::Late),
     );
+    control.edit(|script| script.on_seek_poll = script.speeds.pop_back());
     (deck, control, rig, seq)
 }
 
@@ -213,6 +214,18 @@ fn a_late_aligned_seek_answers_its_caller_once(#[case] settles: Settles, #[case]
     }
     assert_eq!(deck.snapshot().sync, sync);
     assert_eq!(deck.seek_applied(caller), Some(reissued));
+    if sync == SyncStatus::Unsyncable {
+        let epoch = rig.observation.epoch;
+        control.edit(|script| script.snapshot.segment = script.snapshot.segment.next());
+        assert!(deck.has_pending_seek(Some(caller), epoch));
+        control.edit(|script| {
+            let mark = script.snapshot.mark.as_mut().expect("new segment");
+            mark.lane.segment = script.snapshot.segment;
+            mark.lane.frame = 1;
+        });
+        assert!(deck.has_pending_seek(Some(caller), None));
+        assert!(!deck.has_pending_seek(Some(caller), epoch));
+    }
 }
 
 #[kithara::test]
@@ -359,7 +372,9 @@ fn aligned_seek_waits_for_a_grid_covering_its_cue() {
         }
     );
     assert!(control.commands().is_empty());
+    assert!(deck.has_pending_seek(None, rig.observation.epoch));
     answer(&mut deck, &mut rig, grid(24_000, 0, None, 480_000));
+    assert!(deck.has_pending_seek(None, rig.observation.epoch));
     let commands = control.commands();
     assert_eq!(commands.len(), 2);
     assert_eq!(
@@ -368,6 +383,8 @@ fn aligned_seek_waits_for_a_grid_covering_its_cue() {
     );
     assert_scheduled(&deck, SessionFrame::new(128));
     assert_eq!(deck.snapshot().as_ref().position, position(0));
+    rig.apply(&mut deck, commands[0].0, 128);
+    assert!(!deck.has_pending_seek(None, rig.observation.epoch));
 }
 
 /// What moves a synced deck to a track frame.

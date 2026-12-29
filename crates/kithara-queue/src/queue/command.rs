@@ -806,7 +806,7 @@ where
         let sent = active.track.seek(to, out)?;
         self.yield_staged_source(changing, out)?;
         self.withdraw_auto(out)?;
-        self.held_position = sent.map(|sent| SeekPosition::Pending {
+        self.held_position = Some(SeekPosition::Pending {
             item,
             sent,
             to,

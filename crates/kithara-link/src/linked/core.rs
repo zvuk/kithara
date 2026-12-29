@@ -8,7 +8,7 @@ use kithara_render::{
     LaneFrame,
     bridge::{DeckPart, Returned},
 };
-use kithara_signal::{FrameCount, SessionFrame};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use tracing::warn;
 
 use super::{
@@ -557,7 +557,14 @@ impl<P: Track> Track for Linked<P> {
                 caller,
                 sent: Some(Reissued::Lane(sent)),
                 ..
-            }) if caller == seq => self.inner.seek_applied(sent),
+            }) if caller == seq => {
+                let answer = self.inner.seek_applied(sent);
+                self.drain_lane_receipts();
+                if matches!(self.waiting, Some(Waiting::Seek { .. })) {
+                    return None;
+                }
+                answer
+            }
             Some(Relocation {
                 caller,
                 sent: Some(Reissued::Deck { applied, .. }),
@@ -574,6 +581,23 @@ impl<P: Track> Track for Linked<P> {
             }
             _ => self.inner.seek_applied(seq),
         }
+    }
+
+    fn has_pending_seek(&mut self, caller: Option<Seq>, epoch: Option<SessionEpoch>) -> bool {
+        let Some(seq) = caller.or_else(|| self.relocation.map(|seek| seek.caller)) else {
+            return matches!(self.waiting, Some(Waiting::Seek { .. }));
+        };
+        let sent = self.relocation.filter(|seek| seek.caller == seq);
+        if let Some(Reissued::Deck {
+            applied: Some(true),
+            ..
+        }) = sent.and_then(|seek| seek.sent)
+        {
+            let mut snapshot = self.inner.snapshot();
+            snapshot.as_mut().retain_epoch(epoch);
+            return snapshot.as_ref().consumed_epoch.is_none();
+        }
+        self.seek_applied(seq).is_none()
     }
 
     delegate::delegate! {

@@ -54,6 +54,10 @@ impl Probe {
         read(&mut self.0.lock().expect("deck observation lock"))
     }
 
+    pub(super) fn requested(&self) -> bool {
+        self.read(|view| view.snapshot.track.sync.expect("linked").requested)
+    }
+
     pub(super) fn send(&self, command: TrackCommand) {
         self.read(|observation| observation.commands.push(command));
     }

@@ -171,10 +171,11 @@ impl<P: Track> Linked<P> {
             self.speeds.remove(index);
             return;
         };
-        *state = CorrectionState::Applied(RunningCorrection {
+        let applied = RunningCorrection {
             at: start + declick,
             ..*operation
-        });
+        };
+        *state = CorrectionState::Applied(applied, lane.frame);
         if let Some(coverage) = coverage {
             self.plan_sent(start, coverage);
         }

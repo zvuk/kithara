@@ -11,7 +11,7 @@ pub(super) enum SeekPosition {
     Held(Position),
     Pending {
         item: TrackId,
-        sent: SeekBatch,
+        sent: Option<SeekBatch>,
         to: Position,
         segment: Option<SegmentId>,
     },

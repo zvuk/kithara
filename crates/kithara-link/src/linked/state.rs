@@ -168,6 +168,7 @@ pub struct Linked<P> {
     pub(super) speeds: Vec<(Seq, SpeedOperation)>,
     pub(super) tempo: Option<super::tempo::PendingTempo>,
     pub(super) entries: Vec<Entry>,
+    pub(super) staged: Option<Entry>,
     pub(super) continuation: Option<SourceContinuation>,
     pub(super) cue: Option<Cue>,
     pub(super) relocation: Option<Relocation>,
@@ -256,7 +257,7 @@ pub(super) struct RunningCorrection {
 
 pub(super) enum CorrectionState {
     Pending(RunningCorrection, SlotMark),
-    Applied(RunningCorrection),
+    Applied(RunningCorrection, u64),
 }
 
 #[derive(Clone, Copy)]
@@ -304,6 +305,7 @@ impl<P> Linked<P> {
             speeds: Vec::new(),
             tempo: None,
             entries: Vec::new(),
+            staged: None,
             continuation: None,
             cue: None,
             relocation: None,
@@ -357,7 +359,7 @@ impl SpeedOperation {
 impl CorrectionState {
     pub(super) fn operation(&self) -> RunningCorrection {
         match self {
-            Self::Pending(operation, _) | Self::Applied(operation) => *operation,
+            Self::Pending(operation, _) | Self::Applied(operation, _) => *operation,
         }
     }
 }

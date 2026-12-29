@@ -8,6 +8,7 @@ use kithara_play::{
 };
 use kithara_signal::SessionFrame;
 use kithara_test_utils::kithara;
+use num_traits::ToPrimitive;
 
 use super::{QueueCommand, QueueControl, Transition};
 use crate::{
@@ -250,6 +251,26 @@ where
     /// Returns an invalid finite position, the track's refusal or a closed mailbox.
     pub fn seek(&self, seconds: f64) -> Result<(), QueueError> {
         self.call(self.snapshot().seek_command(seconds)?)
+    }
+
+    pub(super) fn seek_position(
+        seconds: f64,
+        duration: Option<Duration>,
+    ) -> Result<Position, PlayError> {
+        let seconds = if seconds.is_finite() {
+            seconds
+        } else if seconds == f64::INFINITY {
+            duration.unwrap_or_default().as_secs_f64()
+        } else {
+            0.0
+        };
+        let value = seconds.to_f32().ok_or_else(|| {
+            PlayError::Internal("position diagnostic cannot be represented as f32".into())
+        })?;
+        Position::try_from_secs_f64(seconds).map_err(|_| PlayError::InvalidParameter {
+            value,
+            name: "position".into(),
+        })
     }
 
     /// Selects an identity; the published current item changes on its receipt.

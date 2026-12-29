@@ -264,16 +264,19 @@ where
         let active = self
             .shown_index()
             .and_then(|index| self.active.get_mut(index));
+        let epoch = self.deck.mixer.epoch;
         if active.is_none_or(|active| {
             active.item != item
                 || match sent {
-                    SeekBatch::Lane(seq) => active.track.seek_applied(seq).is_some(),
-                    SeekBatch::Deck(_) => segment.is_some_and(|segment| {
-                        let snapshot = active.track.snapshot();
-                        let track = snapshot.as_ref();
-                        track.consumed_epoch == self.deck.mixer.epoch
-                            && track.mark.is_some_and(|mark| mark.lane.segment >= segment)
+                    Some(SeekBatch::Deck(_)) => segment.is_some_and(|segment| {
+                        let mut snapshot = active.track.snapshot();
+                        let track = snapshot.as_mut();
+                        track.retain_epoch(epoch);
+                        track.mark.is_some_and(|mark| mark.lane.segment >= segment)
                     }),
+                    _ => !active
+                        .track
+                        .has_pending_seek(sent.map(SeekBatch::seq), epoch),
                 }
         }) {
             self.held_position = None;

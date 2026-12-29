@@ -300,10 +300,7 @@ fn a_replacement_hides_the_old_start_only_on_admission(#[case] group: Option<boo
 #[case::applied(true)]
 fn a_later_entry_preserves_the_consumed_revision_until_it_plays(#[case] applied: bool) {
     let (mut deck, control, mut rig, _) = silent();
-    let mut roots = Sequence::new();
-    let epoch = SessionEpoch::new(1);
-    let initial = (epoch, roots.next());
-    let replacement = (epoch, roots.next());
+    let [initial, replacement] = Sequence::revisions();
     rig.revision = Some(initial);
     let first = rig
         .run(|out| {

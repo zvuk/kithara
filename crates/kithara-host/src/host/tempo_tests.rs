@@ -708,8 +708,12 @@ fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: Ses
 }
 
 #[kithara::test]
-fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
+#[case::same_pass(false)]
+#[case::fold_first(true)]
+fn a_later_shared_tempo_keeps_the_earlier_independent_tempo(#[case] fold: bool) {
     let (mut state, mut lanes) = pair();
+    let epoch = state.owner.transport().expect("axis").session_epoch();
+    assert_eq!(pass_revision(&mut state), None);
     let (first_at, second_at) = (SessionFrame::new(16_384), SessionFrame::new(32_768));
     let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
     ready(&mut lanes);
@@ -722,7 +726,9 @@ fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
                 .is_some()
         );
     });
+    assert_eq!(pass_revision(&mut state), Some((epoch, first)));
     let second = tempo(&mut state, 150.0, When::At(second_at)).expect("second root");
+    assert_eq!(pass_revision(&mut state), Some((epoch, first)));
     vote(&mut lanes, false);
     state.owner.pass();
     assert_eq!(accepted_target(&state, first_at), 3.0);
@@ -731,7 +737,16 @@ fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
         2.5,
         "an independent later tempo is admitted while the earlier one is in flight"
     );
+    assert_eq!(pass_revision(&mut state), Some((epoch, second)));
     apply(&mut lanes, lane_at(16_384));
+    if fold {
+        through(&mut state, 128, 16_512);
+        let answers = state.owner.pass();
+        assert!(settled_ok(&answers, first, first_at));
+        assert_eq!(applied_tempo(&state), 180.0);
+        assert_eq!(pass_revision(&mut state), Some((epoch, second)));
+        return;
+    }
     apply(&mut lanes, lane_at(32_768));
     through(&mut state, 128, 32_896);
     let answers = state.owner.pass();
@@ -838,7 +853,16 @@ fn an_earlier_replacement_waits_for_the_independent_later_tempo() {
         "the independent later tempo keeps its frame and value"
     );
 
+    assert_eq!(pass_revision(&mut state), Some((epoch, second)));
     apply(&mut lanes, lane_at(16_384));
+    if fold {
+        through(&mut state, 128, 16_512);
+        let answers = state.owner.pass();
+        assert!(settled_ok(&answers, first, first_at));
+        assert_eq!(applied_tempo(&state), 180.0);
+        assert_eq!(pass_revision(&mut state), Some((epoch, second)));
+        return;
+    }
     apply(&mut lanes, lane_at(32_768));
     through(&mut state, 128, 32_896);
     let answers = state.owner.pass();
@@ -935,29 +959,4 @@ fn a_new_channel_restarts_caller_order_and_keeps_the_last_revision_until_accepta
     assert_eq!(timeline.proposed_revision(first, new, first), (new, first));
     timeline.accept(None, first, change, true, Some(new), &placement);
     assert_eq!(timeline.tempo_revision(), Some((new, first)));
-}
-
-#[kithara::test]
-fn folding_an_applied_tempo_keeps_the_newer_pass_revision() {
-    let (mut state, mut lanes) = pair();
-    assert_eq!(pass_revision(&mut state), None);
-    let epoch = state.owner.transport().expect("axis").session_epoch();
-    let first = SessionFrame::new(16_384);
-    let second = SessionFrame::new(65_536);
-    let k1 = tempo(&mut state, 180.0, When::At(first)).expect("first root");
-    let at = ready(&mut lanes);
-    state.owner.pass();
-    assert_eq!(pass_revision(&mut state), Some((epoch, k1)));
-    let k2 = tempo(&mut state, 150.0, When::At(second)).expect("second root");
-    assert_eq!(pass_revision(&mut state), Some((epoch, k1)));
-    vote(&mut lanes, false);
-    state.owner.pass();
-    assert_eq!(accepted_target(&state, second), 2.5);
-    assert_eq!(pass_revision(&mut state), Some((epoch, k2)));
-    apply(&mut lanes, at);
-    through(&mut state, 128, 16_512);
-    let answers = state.owner.pass();
-    assert!(settled_ok(&answers, k1, first));
-    assert_eq!(applied_tempo(&state), 180.0);
-    assert_eq!(pass_revision(&mut state), Some((epoch, k2)));
 }

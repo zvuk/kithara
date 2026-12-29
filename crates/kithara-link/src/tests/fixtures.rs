@@ -128,6 +128,7 @@ pub(super) struct Script {
     pub clock_refusal: Option<PlayError>,
     pending: Vec<(Seq, Vec<Command>, bool, SlotMark)>,
     pub(super) speeds: VecDeque<Settled<LaneFrame>>,
+    pub(super) on_seek_poll: Option<Settled<LaneFrame>>,
     verdicts: Vec<(Seq, bool)>,
 }
 
@@ -154,6 +155,11 @@ pub(super) struct Sequence {
 }
 
 impl Sequence {
+    pub(super) fn revisions() -> [(SessionEpoch, Seq); 2] {
+        let mut roots = Self::new();
+        std::array::from_fn(|_| (SessionEpoch::new(1), roots.next()))
+    }
+
     pub(super) fn new() -> Self {
         let (sender, inbox) = channel(ChannelConfig::builder().build());
         Self { sender, inbox }
@@ -284,23 +290,15 @@ impl Player for ScriptedTrack {
                 at,
                 participant,
             } => {
-                let seq = self
-                    .sequence
-                    .sender
-                    .propose(
-                        at,
-                        Batch {
-                            basis: Vec::new(),
-                            commands: Vec::new(),
-                        },
-                        participant,
-                    )
+                let Sequence { sender, inbox } = &mut self.sequence;
+                let batch = Batch {
+                    basis: Vec::new(),
+                    commands: Vec::new(),
+                };
+                let seq = sender
+                    .propose(at, batch, participant)
                     .expect("tempo proposal");
-                assert!(
-                    self.sequence
-                        .inbox
-                        .prepare_timed(SessionFrame::new(0), |_| Ok(()))
-                );
+                assert!(inbox.prepare_timed(SessionFrame::new(0), |_| Ok(())));
                 let command = Command::Speed(speed, When::At(at));
                 self.control.edit(|script| {
                     let mark = script.snapshot.mark.expect("sounding mark");
@@ -617,6 +615,7 @@ impl Track for ScriptedTrack {
 
     fn seek_applied(&mut self, seq: Seq) -> Option<bool> {
         self.control.edit(|script| {
+            script.speeds.extend(script.on_seek_poll.take());
             if script
                 .pending
                 .iter()
@@ -820,6 +819,7 @@ pub(super) fn ordinary() -> (ScriptedTrack, Control) {
         clock_refusal: None,
         pending: Vec::new(),
         speeds: VecDeque::new(),
+        on_seek_poll: None,
         verdicts: Vec::new(),
     })));
     (
