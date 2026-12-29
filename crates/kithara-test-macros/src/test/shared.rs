@@ -189,6 +189,23 @@ pub(crate) fn make_binary_resident_stmt() -> TokenStream2 {
     }
 }
 
+/// Warm up the global backtrace symbolizer cache before the sync deadline starts.
+/// Under `RUST_BACKTRACE=1`, the first panic opens the binary and parses symbols before unwinding.
+fn make_backtrace_warmup_stmt(args: &TestArgs, remaining_attrs: &[&Attribute]) -> TokenStream2 {
+    if !expects_panic(remaining_attrs) && args.soft_fail_patterns().is_empty() {
+        return TokenStream2::new();
+    }
+    quote! {
+        #[cfg(all(not(target_arch = "wasm32"), not(miri)))]
+        {
+            let _exclusion = ::kithara_test_utils::memory::exclude_current_thread();
+            if ::std::env::var_os("RUST_BACKTRACE").is_some_and(|__value| __value != "0") {
+                let _ = ::std::format!("{}", ::std::backtrace::Backtrace::force_capture());
+            }
+        }
+    }
+}
+
 pub(crate) fn make_prekill_guard(fn_name: &Ident) -> TokenStream2 {
     let fn_name = fn_name.to_string();
     quote! {
@@ -400,12 +417,14 @@ pub(crate) fn wrap_with_timeout(
                         let _exclusion =
                             ::kithara_test_utils::memory::exclude_current_thread();
                         let (tx, rx) = ::std::sync::mpsc::channel();
+                        let (__started_tx, __started_rx) = ::std::sync::mpsc::sync_channel(1);
                         let mut __thread_builder = ::std::thread::Builder::new();
                         if let Some(__thread_name) = ::std::thread::current().name() {
                             __thread_builder = __thread_builder.name(__thread_name.to_owned());
                         }
                         let handle = __thread_builder
                             .spawn(move || {
+                                let _ = __started_tx.send(());
                                 // Only the exit code or panic payload crosses threads. The
                                 // user's Termination type can contain a non-Send error.
                                 let __outcome = ::std::panic::catch_unwind(
@@ -417,6 +436,7 @@ pub(crate) fn wrap_with_timeout(
                                 let _ = tx.send(__outcome);
                             })
                             .expect("kithara sync test thread");
+                        let _ = __started_rx.recv();
                         (handle, rx.recv_timeout(__wall_dur))
                     };
                     match __recv {
@@ -626,6 +646,7 @@ pub(crate) fn sync_test_body(
     remaining_attrs: &[&Attribute],
 ) -> TokenStream2 {
     let resident = make_binary_resident_stmt();
+    let backtrace_warmup = make_backtrace_warmup_stmt(args, remaining_attrs);
     let clock_metadata = make_clock_metadata_stmt(fn_name);
     let timed = wrap_with_timeout(body, args, false, fn_name, ret_type);
     let body = finalize_body(&timed, args, fn_name, false, true);
@@ -637,6 +658,7 @@ pub(crate) fn sync_test_body(
     });
     quote! {{
         #resident
+        #backtrace_warmup
         #clock_metadata
         #unit_guard
         let __result = #body;
@@ -654,7 +676,7 @@ pub(crate) fn sync_test_body(
 mod tests {
     use kithara_test_args::TestArgs;
     use quote::quote;
-    use syn::{Ident, ReturnType, Stmt, parse_quote};
+    use syn::{Attribute, Ident, ReturnType, Stmt, parse_quote};
 
     use super::{
         make_clock_measurement_stmt, make_test_setup, sync_body_function, sync_test_body,
@@ -830,6 +852,103 @@ mod tests {
         assert!(expanded.contains("timeout_for_clock"));
         assert!(
             !expanded.contains("elapsed () <= __timeout_dur"),
+            "{expanded}"
+        );
+    }
+
+    #[test]
+    fn sync_expected_panic_warms_backtrace_before_deadline() -> syn::Result<()> {
+        let name: Ident = parse_quote!(expected_panic_case);
+        let should_panic: Attribute = parse_quote!(#[should_panic(expected = "boom")]);
+        let soft_fail: TestArgs = syn::parse_str("soft_fail(\"boom\")")?;
+        let default_args = TestArgs::default();
+        for (args, attrs) in [
+            (&default_args, vec![&should_panic]),
+            (&soft_fail, Vec::new()),
+        ] {
+            let expanded = sync_test_body(&quote!({}), args, &name, &ReturnType::Default, &attrs);
+            let block: syn::Block = syn::parse2(expanded.clone())?;
+            let Some(Stmt::Expr(syn::Expr::Call(call), _)) = block.stmts.first() else {
+                panic!("residency must remain first: {expanded}");
+            };
+            let syn::Expr::Path(path) = call.func.as_ref() else {
+                panic!("residency must precede warmup: {expanded}");
+            };
+            assert!(
+                path.path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "make_binary_resident")
+            );
+            let text = expanded.to_string();
+            assert!(text.contains("RUST_BACKTRACE"), "{text}");
+            assert!(text.contains("exclude_current_thread"), "{text}");
+            let resident = text.find("make_binary_resident");
+            let warmup = text.find("Backtrace :: force_capture");
+            assert!(
+                resident
+                    .zip(warmup)
+                    .is_some_and(|(resident, warmup)| resident < warmup),
+                "{text}"
+            );
+            for operation in [
+                "ClockMeasurement :: start",
+                "PreKillGuard",
+                "recv_timeout",
+                "catch_unwind",
+            ] {
+                let armed = text.find(operation);
+                assert!(
+                    warmup
+                        .zip(armed)
+                        .is_some_and(|(warmup, armed)| warmup < armed),
+                    "warmup must precede {operation}: {text}"
+                );
+            }
+        }
+        let plain = sync_test_body(&quote!({}), &default_args, &name, &ReturnType::Default, &[])
+            .to_string();
+        assert!(!plain.contains("Backtrace :: force_capture"), "{plain}");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_timeout_waits_for_worker_start_before_arming_deadline() {
+        let name: Ident = parse_quote!(contended_case);
+        let expanded = wrap_with_timeout(
+            &quote!({}),
+            &TestArgs::default(),
+            false,
+            &name,
+            &ReturnType::Default,
+        )
+        .to_string();
+
+        assert!(expanded.contains("sync_channel (1)"), "{expanded}");
+        let spawn = expanded.find(". spawn (");
+        let signal = expanded.find("__started_tx . send (())");
+        let unwind = expanded.find("catch_unwind");
+        let wait = expanded.find("__started_rx . recv ()");
+        let deadline = expanded.find("rx . recv_timeout (__wall_dur)");
+        assert!(
+            spawn
+                .zip(signal)
+                .is_some_and(|(spawn, signal)| spawn < signal),
+            "{expanded}"
+        );
+        assert!(
+            signal
+                .zip(unwind)
+                .is_some_and(|(signal, unwind)| signal < unwind),
+            "{expanded}"
+        );
+        assert!(
+            unwind.zip(wait).is_some_and(|(unwind, wait)| unwind < wait),
+            "{expanded}"
+        );
+        assert!(
+            wait.zip(deadline)
+                .is_some_and(|(wait, deadline)| wait < deadline),
             "{expanded}"
         );
     }
