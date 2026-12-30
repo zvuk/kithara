@@ -150,6 +150,10 @@ impl AudioRead for Track {
     fn spec(&self) -> AudioSpec {
         self.spec
     }
+
+    fn supports_chunks(&self) -> bool {
+        true
+    }
 }
 
 impl AudioControl for Track {

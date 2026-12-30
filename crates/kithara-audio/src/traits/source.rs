@@ -16,6 +16,9 @@ mod kithara {
 pub trait AudioSource: Send + 'static {
     type Chunk: Send + 'static;
 
+    /// Release source-owned seek locks when a consumer rejects the landing.
+    fn abort_seek(&mut self) {}
+
     fn cancel_source(&mut self) {}
 
     fn commit_source_end(&mut self, _source_end: SourceEnd, _meta: AudioChunkInfo) {}

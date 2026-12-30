@@ -3,16 +3,27 @@ use std::num::NonZeroU32;
 use kithara_decode::TrackMetadata;
 use kithara_events::EventBus;
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioChunk, AudioSpec};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 
-use super::{AudioReadError, ChunkOutcome, ReadOutcome, SeekOutcome};
-use crate::ReadChunk;
+use super::{
+    AudioReadError, ChunkOutcome, FailureSource, ReadOutcome, SeekOutcome, SourceDiscontinuity,
+};
+use crate::{ReadBuffer, ReadChunk};
 
 mod kithara {
     pub(crate) use kithara_test_macros::mock;
 }
 
+/// Buffer read with its first packet and the number of skipped packet frames.
+pub type SourceRead = (ReadOutcome, Option<(AudioChunkInfo, u64)>);
+
 pub trait AudioRead<C: ReadChunk = AudioChunk> {
+    /// Return a packet that identifies the current source and variant.
+    /// Return `None` until the reader can confirm the packet identity.
+    fn current_packet(&self) -> Option<AudioChunkInfo> {
+        None
+    }
+
     /// Cached span: the timestamp up to which the source's bytes are on disk
     /// and need no further network. Unrelated to [`Self::position`] - bytes
     /// land ahead of the decoder. Readers with no download side report `0`.
@@ -69,7 +80,34 @@ pub trait AudioRead<C: ReadChunk = AudioChunk> {
         output: &'a mut [&'a mut [C::Element]],
     ) -> Result<ReadOutcome, AudioReadError>;
 
+    /// Read one continuous track and lane interval. Chunk readers must report
+    /// the first packet to enable chunk replay from buffered PCM.
+    ///
+    /// # Errors
+    /// Returns the same failures as [`Self::read`] and [`Self::read_planar`].
+    fn read_with_source<'a>(
+        &mut self,
+        output: ReadBuffer<'a, 'a, C::Element>,
+    ) -> Result<SourceRead, AudioReadError> {
+        let read = match output {
+            ReadBuffer::Interleaved(samples) => self.read(samples)?,
+            ReadBuffer::Planar(planes) => self.read_planar(planes)?,
+        };
+        Ok((read, None))
+    }
+
     fn spec(&self) -> AudioSpec;
+
+    /// Settle cancellation and release pending reads before a cache lookup.
+    fn terminal_failure(&mut self) -> Option<FailureSource> {
+        None
+    }
+
+    /// Chunk producers must return true to enable cached chunk reads.
+    /// Relays must forward the inner capability.
+    fn supports_chunks(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(any(test, feature = "mock"))]
@@ -113,6 +151,11 @@ pub trait AudioSession {
 
     fn metadata(&self) -> &TrackMetadata;
 
+    /// Current source generation, including same-format discontinuities.
+    fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
+        None
+    }
+
     /// Original raw coordinate of the first visible PCM frame.
     fn visible_origin(&self) -> Option<Duration> {
         None
@@ -121,6 +164,9 @@ pub trait AudioSession {
 
 #[kithara::mock(api = AudioControlMock)]
 pub trait AudioControl {
+    /// Release a seek that the consumer rejected before the first output.
+    fn abort_seek(&mut self) {}
+
     /// Prepare initial input on the chain's owning thread.
     /// Pending input and natural EOF do not constitute setup failures.
     ///
@@ -128,6 +174,15 @@ pub trait AudioControl {
     /// Returns a source or decoder failure.
     fn preload(&mut self) -> Result<(), AudioReadError> {
         Ok(())
+    }
+
+    /// Realign the decoder after cached playback without a second seek completion.
+    /// Readers that publish seek events must suppress completion for this operation.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::seek`].
+    fn resume(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError> {
+        self.seek(position)
     }
 
     /// Seek to the given position.

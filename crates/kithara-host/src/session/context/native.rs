@@ -1,7 +1,7 @@
-use firewheel::error::DeactivateError;
+use firewheel::{error::DeactivateError, node::NodeError};
 use kithara_platform::time::{Duration, Instant};
 
-use super::SessionGraph;
+use super::{GraphError, SessionGraph};
 
 impl SessionGraph {
     pub(crate) fn deactivate_blocking(&mut self, timeout: Duration) -> Result<(), DeactivateError> {
@@ -14,6 +14,11 @@ impl SessionGraph {
             std::thread::yield_now();
         }
         Ok(())
+    }
+
+    pub(crate) fn output_error(&self) -> Option<GraphError> {
+        (!self.is_active())
+            .then(|| GraphError::Node(NodeError("session graph stream is inactive".into())))
     }
 }
 

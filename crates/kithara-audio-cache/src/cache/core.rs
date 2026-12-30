@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::RandomState};
 
 use kithara_bufpool::{PoolRegion, SampleBuffer};
 use kithara_platform::{
@@ -10,7 +10,7 @@ use kithara_signal::{AudioSpec, FrameCount, PlaneStorage, SourceSpan};
 use super::{AnyPage, DerivedId};
 use crate::{
     AudioCacheConfig, AudioCacheWriter, CacheElement, CacheError, CacheWritePolicy,
-    MaterializationKey, MaterializedAudio, PageKey, SpillStatus, TrackScope, disk,
+    MaterializationKey, MaterializedAudio, PacketTimeline, PageKey, SpillStatus, TrackScope, disk,
 };
 
 pub(crate) fn page_bytes<B: PlaneStorage>(page: &B) -> usize {
@@ -23,6 +23,13 @@ pub(crate) struct Page<B: PlaneStorage> {
     pub(crate) samples: B,
     pub(crate) frames: usize,
     pub(crate) span: Option<SourceSpan>,
+    pub(crate) packets: PacketTimeline,
+}
+
+impl<B: PlaneStorage> Page<B> {
+    fn bytes(&self) -> usize {
+        page_bytes(&self.samples) + self.packets.bytes()
+    }
 }
 
 pub(crate) struct Entry<B: PlaneStorage> {
@@ -51,6 +58,8 @@ where
     retired_derived: Vec<AnyPage>,
     allocate: PageAllocator<S, B>,
     staging_bytes: usize,
+    pub(crate) packets: Option<crate::timeline::PacketSession>,
+    pub(crate) sessions: RandomState,
 }
 
 impl<S, B> AudioCache<S, B>
@@ -73,22 +82,83 @@ where
         &mut self,
         k: &MaterializationKey,
         pol: CacheWritePolicy,
+        metadata: usize,
     ) -> Result<B, CacheError> {
         self.collect();
         let bytes = self.page_payload_bytes(k.spec)?;
-        self.make_room_with(bytes, 0, pol)?;
+        self.make_room_with(bytes, metadata, pol)?;
+        let page = self.allocate_samples(bytes / size_of::<B::Element>(), pol)?;
+        self.make_room_with(page_bytes(&page), metadata, pol)?;
+        Ok(page)
+    }
+
+    fn allocate_samples(&mut self, samples: usize, pol: CacheWritePolicy) -> Result<B, CacheError> {
         loop {
-            match (self.allocate)(&self.pools, bytes / size_of::<B::Element>()) {
-                Ok(page) => {
-                    self.make_room_with(page_bytes(&page), 0, pol)?;
-                    return Ok(page);
-                }
+            match (self.allocate)(&self.pools, samples) {
                 Err(CacheError::Budget) if pol == CacheWritePolicy::Playback => self.evict_one()?,
-                Err(error) => return Err(error),
+                result => return result,
             }
         }
     }
 
+    /// Allocate caller-owned PCM from the registered pool for one page or less.
+    ///
+    /// # Errors
+    /// Returns an error for invalid geometry or pool exhaustion.
+    pub fn allocate_output(
+        &mut self,
+        key: &MaterializationKey,
+        frames: FrameCount,
+        policy: CacheWritePolicy,
+    ) -> Result<B, CacheError> {
+        self.validate_key(key)?;
+        if frames.get() > self.page_frames() {
+            return Err(CacheError::Configuration);
+        }
+        let samples = key
+            .spec
+            .sample_count(frames)
+            .map_err(|_| CacheError::Configuration)?;
+        self.collect();
+        self.allocate_samples(samples.get(), policy)
+    }
+
+    /// Reserve a decoder page and return the pin count that leaves room for replacement.
+    /// Release the reservation with `reserve_staging(0, policy)` after drop.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid key, a live reservation or insufficient RAM.
+    pub fn allocate_staging(
+        &mut self,
+        key: &MaterializationKey,
+        policy: CacheWritePolicy,
+    ) -> Result<(B, usize), CacheError> {
+        const STAGING_AND_PAGE: usize = 2;
+        self.validate_key(key)?;
+        if self.staging_bytes != 0 {
+            return Err(CacheError::Configuration);
+        }
+        let bytes = self.page_payload_bytes(key.spec)?;
+        if self.admission_limit(bytes, policy) / bytes < STAGING_AND_PAGE {
+            return Err(CacheError::Budget);
+        }
+        let page = self.allocate_page(key, policy, 0)?;
+        let capacity = page_bytes(&page);
+        self.reserve_staging(capacity, policy)?;
+        let room = self
+            .admission_limit(capacity, policy)
+            .saturating_sub(capacity);
+        let slots = (room / capacity).saturating_sub(1).max(1);
+        Ok((page, slots))
+    }
+}
+
+impl<S, B> AudioCache<S, B>
+where
+    S: Send + Sync + 'static,
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+{
     /// Return displaced pages to the pool after all callback windows retire.
     pub fn collect(&mut self) {
         self.retired.collect();
@@ -129,6 +199,7 @@ where
 
     /// Remove unpinned pages and defer active disk deletion until window retirement.
     pub fn evict_source(&mut self, source_id: u64) {
+        let _ = self.packets.take_if(|t| t.key.source_id == source_id);
         if let Some((_, w)) = self.writers.remove(&source_id)
             && let Some(t) = w.upgrade()
         {
@@ -166,6 +237,14 @@ where
         }
     }
 
+    pub(crate) fn insert_derived(&mut self, id: DerivedId, slot: AnyPage) {
+        if let Some(old) = self.derived.insert(id, slot)
+            && !old.is_unpinned()
+        {
+            self.retired_derived.push(old);
+        }
+    }
+
     /// Mint a content key with the cache representation, layout and geometry.
     ///
     /// # Errors
@@ -189,21 +268,25 @@ where
         })
     }
 
+    fn admission_limit(&self, bytes: usize, pol: CacheWritePolicy) -> usize {
+        const MIN_PAGES_WITH_SCAN: usize = 3;
+        let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
+        let scan_room = self.config.disk.is_some()
+            && self.config.codec.is_some()
+            && pol == CacheWritePolicy::Playback
+            && limit.saturating_sub(self.staging_bytes) / bytes.max(1) >= MIN_PAGES_WITH_SCAN;
+        limit.saturating_sub(if scan_room { bytes } else { 0 })
+    }
+
     pub(crate) fn make_room_with(
         &mut self,
         bytes: usize,
         extra: usize,
         pol: CacheWritePolicy,
     ) -> Result<(), CacheError> {
-        const MIN_PAGES_WITH_SCAN: usize = 3;
         let requested = bytes.checked_add(extra).ok_or(CacheError::Budget)?;
-        let limit = self.config.ram_bytes.min(self.pools.stats().max_bytes);
-        let scan_room = self.config.disk.is_some()
-            && self.config.codec.is_some()
-            && pol == CacheWritePolicy::Playback
-            && limit.saturating_sub(self.staging_bytes) / bytes.max(1) >= MIN_PAGES_WITH_SCAN;
-        let room = limit
-            .saturating_sub(if scan_room { bytes } else { 0 })
+        let room = self
+            .admission_limit(bytes, pol)
             .checked_sub(requested)
             .filter(|&n| n >= self.staging_bytes)
             .ok_or(CacheError::Budget)?;
@@ -254,7 +337,10 @@ where
         self.validate_key(key)?;
         let (frames, mut loaded) = (self.config.page_frames, 0);
         for idx in indices {
-            if let Some(e) = self.pages.get_mut(&(key.clone(), idx)) {
+            let session = self.packets.as_ref().filter(|s| &s.key == key);
+            if let Some(e) = self.pages.get_mut(&(key.clone(), idx))
+                && e.page.packets.visible(session)
+            {
                 self.clock = self.clock.saturating_add(1);
                 e.touched = self.clock;
                 continue;
@@ -265,18 +351,32 @@ where
             let (Some(disk), Some(codec)) = (&self.config.disk, &self.config.codec) else {
                 break;
             };
-            let Some(read) = disk.load_page(key, (idx, frames), codec, loaded == 0)? else {
+            let Some((metadata, read)) = crate::timeline::PacketSession::owners(session)
+                .find_map(|owner| {
+                    disk.load_page(key, (idx, frames), codec, loaded == 0, owner)
+                        .transpose()
+                })
+                .transpose()?
+            else {
                 continue;
             };
-            let mut page = self.allocate_page(key, CacheWritePolicy::Playback)?;
-            let (frames, span) = read(&mut page)?;
+            let mut page = self.allocate_page(key, CacheWritePolicy::Playback, metadata)?;
+            let (frames, span, packets) = read(&mut page)?;
+            if packets.bytes() > metadata {
+                self.make_room_with(
+                    page_bytes(&page),
+                    packets.bytes(),
+                    CacheWritePolicy::Playback,
+                )?;
+            }
             self.insert(
                 key,
                 idx,
                 Page {
-                    samples: page,
+                    packets,
                     frames,
                     span,
+                    samples: page,
                 },
             );
             loaded += 1;
@@ -306,15 +406,16 @@ where
         Ok(())
     }
 
-    /// Resident and retiring PCM plus the decoder staging reservation.
+    /// Resident, retiring and staged PCM and packet storage.
     #[must_use]
     pub fn resident_bytes(&self) -> usize {
         self.pages
             .values()
-            .map(|e| page_bytes(&e.page.samples))
+            .map(|e| e.page.bytes())
             .chain(self.derived.values().map(|s| s.bytes))
             .chain([self.staging_bytes])
-            .chain(self.retired.iter().map(|p| page_bytes(&p.samples)))
+            .chain(self.packets.iter().map(|s| s.pending.bytes()))
+            .chain(self.retired.iter().map(Page::bytes))
             .chain(self.retired_derived.iter().map(|s| s.bytes))
             .sum()
     }
@@ -335,7 +436,14 @@ where
         scan: Option<&crate::writer::DiskLease>,
     ) -> SpillStatus {
         self.last_spill = match (&mut self.config.disk, &self.config.codec) {
-            (Some(d), Some(c)) => d.write_page(k, (idx, p.frames), p.span, &p.samples, c, scan),
+            (Some(d), Some(c)) => d.write_page(
+                k,
+                (idx, p.frames),
+                p.span,
+                (&p.samples, &p.packets),
+                c,
+                scan,
+            ),
             _ => SpillStatus::Disabled,
         };
         self.last_spill
@@ -365,6 +473,8 @@ where
             retired: Retired::default(),
             retired_derived: Vec::new(),
             staging_bytes: 0,
+            packets: None,
+            sessions: RandomState::new(),
             writers: HashMap::new(),
         })
     }

@@ -249,6 +249,10 @@ impl AudioRead for PcmReader {
     fn spec(&self) -> AudioSpec {
         self.spec
     }
+
+    fn supports_chunks(&self) -> bool {
+        true
+    }
 }
 
 impl AudioControl for PcmReader {

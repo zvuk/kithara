@@ -13,7 +13,8 @@ use kithara_devtools_context::{
 use kithara_devtools_ratchet::source_identity::SourceStamp;
 use serde::{Deserialize, Serialize};
 
-use super::model::{AnalysisStatus, Assessment, ToolCoverage, Verdict};
+use super::model::{AnalysisStatus, Assessment, Signal, ToolCoverage, Verdict};
+use crate::consts;
 
 pub(super) struct ArtifactSet {
     pub(super) document: PathBuf,
@@ -33,14 +34,11 @@ struct Manifest {
     schema_version: u32,
 }
 
-const MANIFEST_FILE: &str = "manifest.json";
-const PUBLICATION_LOCK: &str = ".publication.lock";
-
 /// Admits this run as the only writer of `output` and drops earlier acceptance.
 pub(super) fn begin_publication(output: &Path) -> Result<FileLock> {
     fs::create_dir_all(output)
         .with_context(|| format!("create assessment output: {}", output.display()))?;
-    let lock_path = output.join(PUBLICATION_LOCK);
+    let lock_path = output.join(".publication.lock");
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -54,7 +52,7 @@ pub(super) fn begin_publication(output: &Path) -> Result<FileLock> {
             output.display()
         )
     })?;
-    remove_file_if_exists(&output.join(MANIFEST_FILE))?;
+    remove_file_if_exists(&output.join(consts::ASSESSMENT_MANIFEST))?;
     Ok(custody)
 }
 
@@ -91,12 +89,18 @@ pub(super) fn publish_manifest(assessment: &Assessment) -> Result<ArtifactSet> {
             ("assessment".to_owned(), "assessment.json".to_owned()),
             ("document".to_owned(), "assessment.md".to_owned()),
             ("logs".to_owned(), "logs/".to_owned()),
-            ("manifest".to_owned(), MANIFEST_FILE.to_owned()),
+            (
+                "manifest".to_owned(),
+                consts::ASSESSMENT_MANIFEST.to_owned(),
+            ),
             ("stages".to_owned(), "stages/".to_owned()),
         ]),
     };
     let json = serde_json::to_string_pretty(&manifest).context("serialize quality assessment")?;
-    atomic_write(&output.join(MANIFEST_FILE), format!("{json}\n").as_bytes())?;
+    atomic_write(
+        &output.join(consts::ASSESSMENT_MANIFEST),
+        format!("{json}\n").as_bytes(),
+    )?;
     Ok(ArtifactSet {
         document: output.join("assessment.md"),
     })
@@ -109,7 +113,7 @@ pub(super) fn read(directory: &Path) -> Result<Assessment> {
             directory.display()
         );
     }
-    let manifest_path = directory.join("manifest.json");
+    let manifest_path = directory.join(consts::ASSESSMENT_MANIFEST);
     if !manifest_path.is_file() {
         bail!(
             "quality assessment manifest does not exist: {}",
@@ -162,6 +166,7 @@ fn markdown(assessment: &Assessment, root: &Path, budgets: &QualityRenderBudgets
     let mut output = header(assessment);
     output.push_str(verdict_guidance(assessment));
     append_comparison(&mut output, assessment);
+    append_contours(&mut output, &assessment.signals);
     append_prioritized_section(
         &mut output,
         assessment,
@@ -236,6 +241,57 @@ fn append_comparison(output: &mut String, assessment: &Assessment) {
             comparison.source, comparison.state, comparison.debt_delta, comparison.finding_delta,
         ));
     }
+}
+
+fn append_contours(output: &mut String, signals: &[Signal]) {
+    const TOP_CRATES: usize = 10;
+
+    let mut crates = BTreeMap::new();
+    let architecture = signals
+        .iter()
+        .filter(|signal| signal.tool == "architecture");
+    for signal in architecture {
+        let Some(name) = signal.scope.strip_prefix("crates/") else {
+            continue;
+        };
+        if !name.contains('/') {
+            crates
+                .entry(name)
+                .or_insert_with(BTreeMap::new)
+                .insert(signal.category.as_str(), signal.value);
+        }
+    }
+    let mut ranked: Vec<_> = crates
+        .into_iter()
+        .filter_map(|(name, metrics)| {
+            let aci = *metrics.get("architecture_complexity_index")?;
+            Some((name, aci, metrics))
+        })
+        .collect();
+    if ranked.is_empty() {
+        return;
+    }
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    output.push_str(
+        "## Top Architecture Contours\n\n\
+         | Crate | ACI | cyclic_nodes | multi_owner_resources | propagation_cost |\n\
+         | --- | ---: | ---: | ---: | ---: |\n",
+    );
+    for (name, aci, metrics) in ranked.into_iter().take(TOP_CRATES) {
+        let metric = |key: &str| {
+            metrics
+                .get(key)
+                .map_or_else(|| "n/a".to_owned(), ToString::to_string)
+        };
+        output.push_str(&format!(
+            "| {} | {aci:.4} | {} | {} | {} |\n",
+            escape(name),
+            metric("cyclic_nodes"),
+            metric("multi_owner_resources"),
+            metric("propagation_cost"),
+        ));
+    }
+    output.push('\n');
 }
 
 #[derive(Clone, Copy)]

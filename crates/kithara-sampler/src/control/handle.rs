@@ -10,14 +10,18 @@ use kithara_signal::{FrameCount, OutputContext, SessionEpoch, SessionFrame};
 
 use super::Scheduled;
 use crate::{
-    Command, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices,
+    BusId, Command, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices,
     engine::{RetirementOps, RetirementRx},
 };
 
 /// Off-thread producer and retirement owner.
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct SamplerControl {
     capacity: usize,
+    /// Relative to the end of the last applied output block.
+    #[field(get, copy)]
     horizon: FrameCount,
     retired: RetirementRx,
     sender: Sender<Voices>,
@@ -26,6 +30,8 @@ pub struct SamplerControl {
     max_batch: usize,
     pub(crate) registration: Arc<()>,
     scope: Option<NonZeroU64>,
+    #[field(get)]
+    buses: Box<[BusId]>,
 }
 
 /// Proof of an applied start, valid for one registration and output epoch.
@@ -125,6 +131,7 @@ impl SamplerControl {
         horizon: FrameCount,
         retired: RetirementRx,
         max_batch: usize,
+        buses: Box<[BusId]>,
     ) -> Self {
         Self {
             capacity: sender.available(),
@@ -136,7 +143,13 @@ impl SamplerControl {
             minted: 0,
             registration: Arc::new(()),
             scope: None,
+            buses,
         }
+    }
+
+    #[must_use]
+    pub fn bus(&self, index: usize) -> Option<BusId> {
+        self.buses.get(index).copied()
     }
 
     #[must_use]
@@ -159,12 +172,6 @@ impl SamplerControl {
             .ok()
             .and_then(NonZeroU64::new);
         self.scope.is_some()
-    }
-
-    /// Relative to the end of the last applied output block.
-    #[must_use]
-    pub const fn horizon(&self) -> FrameCount {
-        self.horizon
     }
 
     pub fn batch(&mut self) -> BatchBuilder<'_> {
