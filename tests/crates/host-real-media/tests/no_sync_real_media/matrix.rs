@@ -282,7 +282,7 @@ async fn no_sync_real_media_matrix_is_continuous_and_unsynchronized(#[case] case
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Network))]
-#[ignore = "writes opt-in listening artifacts; run explicitly with KITHARA_AUDIO_ARTIFACT_DIR"]
+#[ignore = "run: just test audio-artifacts \"$PWD/audio-artifacts\""]
 async fn record_no_sync_real_media_artifacts() {
     let sources = real_media_sources(CASES).await;
     run_real_media_matrix(true, sources, CASES).await;

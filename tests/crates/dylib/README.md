@@ -22,7 +22,8 @@ linker resolves every crate the dylib carries from that one shared image:
 ```rust
 #[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
-use kithara_test_utils::{cancel_token, kithara, kithara_platform::CancelToken};
+use kithara::platform::CancelToken;
+use kithara_test_utils::cancel_token;
 
 #[kithara::test]
 fn cancelling_a_parent_reaches_its_child(cancel_token: CancelToken) {

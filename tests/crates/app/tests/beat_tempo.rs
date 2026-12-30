@@ -165,7 +165,7 @@ fn scalar_tempo_disagrees_with_retained_marker_ordinals() {
     assert!(((grid.bpm() / tempo) - 1.0).abs() > consts::MARCH_RATIO_TOLERANCE);
 }
 
-#[ignore = "needs a music library named through KITHARA_TEMPO_RECORDS"]
+#[ignore = "run: just test run -p kithara-app-tests --test app --run-ignored=only -E 'test(~the_reported_tempo_matches_the_known_record)'"]
 #[kithara::test(tokio, timeout(Network))]
 async fn the_reported_tempo_matches_the_known_record(records: Vec<(String, f64)>) {
     for (path, known) in records {
@@ -183,7 +183,7 @@ async fn the_reported_tempo_matches_the_known_record(records: Vec<(String, f64)>
     }
 }
 
-#[ignore = "needs a music library named through KITHARA_TEMPO_RECORDS"]
+#[ignore = "run: just test run -p kithara-app-tests --test app --run-ignored=only -E 'test(~the_reported_tempo_is_the_tempo_the_markers_march_at)'"]
 #[kithara::test(tokio, timeout(Network))]
 async fn the_reported_tempo_is_the_tempo_the_markers_march_at(records: Vec<(String, f64)>) {
     for (path, _known) in records {

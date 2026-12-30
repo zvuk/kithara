@@ -669,7 +669,7 @@ mod tests {
     }
 
     #[kithara::test]
-    #[ignore = "deliberate RTSan negative control: must abort under RTSan without permit"]
+    #[ignore = "run: just test rtsan-callback-tail"]
     fn deliberate_forbidden_allocation_in_callback_fixture_aborts_under_rtsan() {
         probe::register_probes();
         let (_graph, _install, mut output) = setup_f32_output(48_000, 128, next_stream_id());

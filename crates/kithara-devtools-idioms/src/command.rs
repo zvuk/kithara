@@ -1,12 +1,10 @@
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-#[cfg(test)]
-use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope, util::ensure_clean_tree};
 use kithara_devtools_ratchet::{
-    Namespace, execution, report,
+    Namespace, SharedIndexes, execution, report,
     scan::Scan,
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
@@ -56,7 +54,7 @@ pub fn run(
     redundant_accessors: RedundantAccessorsLookup,
 ) -> Result<()> {
     let scan = Scan::new(&workspace.root);
-    let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let indexes = SharedIndexes::default();
     run_with_checks(args, workspace, redundant_accessors, &[], &scan, &indexes)
 }
 
@@ -69,7 +67,7 @@ pub fn run_with_checks(
     redundant_accessors: RedundantAccessorsLookup,
     plugins: &[&dyn Check],
     scan: &Scan,
-    indexes: &kithara_devtools_ratchet::SharedIndexes,
+    indexes: &SharedIndexes,
 ) -> Result<()> {
     validate(args)?;
 
@@ -91,7 +89,7 @@ pub fn run_with_checks(
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
     let fix_scan = Scan::new(&workspace_root);
-    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let fix_indexes = SharedIndexes::default();
     let ctx = Context {
         indexes: if args.fix { &fix_indexes } else { indexes },
         metadata,
@@ -111,7 +109,7 @@ pub fn run_with_checks(
     let project = &workspace.config;
 
     let refreshed_scan = Scan::new(&workspace_root);
-    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let refreshed_indexes = SharedIndexes::default();
     let ctx = Context {
         scan: if args.fix { &refreshed_scan } else { scan },
         indexes: if args.fix {
@@ -235,11 +233,34 @@ fn validate(args: &IdiomsArgs) -> Result<()> {
 mod tests {
     use std::path::Path;
 
+    use cargo_metadata::{Metadata, MetadataCommand};
     use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
     use kithara_devtools_ratchet::violation::Violation;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::checks;
+
+    fn fixture_metadata(dir: &TempDir) -> Result<Metadata> {
+        let root = dir.path();
+        let package = root.join("crates/one");
+        fs::create_dir_all(package.join("src"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/one\"]\nresolver = \"2\"\n[workspace.dependencies]\nfieldwork = \"*\"\n",
+        )?;
+        fs::write(
+            package.join("Cargo.toml"),
+            "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\n",
+        )?;
+        fs::write(package.join("src/lib.rs"), "")?;
+        MetadataCommand::new()
+            .current_dir(root)
+            .manifest_path(root.join("Cargo.toml"))
+            .no_deps()
+            .exec()
+            .map_err(Into::into)
+    }
 
     #[test]
     fn derivable_policy_adds_tests_and_xtask_only_to_empty_scope() {
@@ -282,7 +303,7 @@ mod tests {
     }
 
     fn fake_redundant_accessors(
-        _metadata: &cargo_metadata::Metadata,
+        _metadata: &Metadata,
         workspace_root: &Path,
         _scope: &Scope,
     ) -> Result<std::collections::BTreeSet<String>> {
@@ -302,28 +323,29 @@ mod tests {
     #[test]
     fn a_check_judged_file_by_file_reports_as_it_does_over_the_whole_scope() {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("crates").join("one").join("src");
+        let metadata = fixture_metadata(&dir).unwrap();
+        let root = metadata.workspace_root.as_std_path();
+        let src = root.join("crates/one/src");
         fs::create_dir_all(src.join("a")).unwrap();
         fs::write(src.join("a.rs"), "").unwrap();
         fs::write(src.join("a").join("b.rs"), "").unwrap();
-        let metadata = MetadataCommand::new().exec().unwrap();
         let config = IdiomsConfig::default();
         let scope = Scope::default();
-        let scan = Scan::new(dir.path());
+        let scan = Scan::new(root);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
-            workspace_root: dir.path(),
+            workspace_root: root,
             scan: &scan,
             scope: &scope,
             redundant_accessors: Some(fake_redundant_accessors),
         };
         let cache = VerdictCache::open(
-            &dir.path().join("target"),
+            &root.join("target"),
             "idioms",
             &std::env::current_exe().unwrap(),
-            dir.path(),
+            root,
             "",
         )
         .unwrap();
@@ -355,25 +377,20 @@ mod tests {
 
     fn driver_and_whole(
         check: &dyn Check<IdiomsConfig>,
-        root: &Path,
+        metadata: &Metadata,
         cache: &VerdictCache,
     ) -> (Findings, Findings) {
-        let metadata = MetadataCommand::new()
-            .manifest_path(root.join("Cargo.toml"))
-            .no_deps()
-            .exec()
-            .unwrap();
         let mut config = IdiomsConfig::default();
         config.thresholds.derivable_event.enabled = true;
-        config.thresholds.derivable_event.owner_path = Some("crates/kithara-events".into());
+        config.thresholds.derivable_event.owner_path = Some("crates/example-fixture".into());
         let workspace_root = metadata.workspace_root.as_std_path();
-        let scope = Scope::default().with_metadata(&metadata);
+        let scope = Scope::default().with_metadata(metadata);
         let scan = Scan::new(workspace_root);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             workspace_root,
             config: &config,
-            metadata: &metadata,
+            metadata,
             scan: &scan,
             scope: &scope,
             redundant_accessors: Some(fake_redundant_accessors),
@@ -416,36 +433,29 @@ mod tests {
         files: &[(&str, &str)],
         neighbour: (&str, &str),
     ) {
-        // Canonicalize so fixture paths match cargo metadata (macOS `/var` -> `/private/var`).
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let metadata = fixture_metadata(&dir).unwrap();
+        let root = metadata.workspace_root.as_std_path();
         let write = |(rel, source): (&str, &str)| {
             let path = root.join(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, source).unwrap();
         };
-        write((
-            "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/one\"]\nresolver = \"2\"\n",
-        ));
-        write((
-            "crates/one/Cargo.toml",
-            "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-        ));
-        write(("crates/one/src/lib.rs", ""));
-        files.iter().copied().for_each(write);
+        for &file in files {
+            write(file);
+        }
         let cache = VerdictCache::open(
             &root.join("target"),
             "idioms",
             &std::env::current_exe().unwrap(),
-            &root,
+            root,
             "",
         )
         .unwrap();
-        let (_, before) = driver_and_whole(check, &root, &cache);
+        let (_, before) = driver_and_whole(check, &metadata, &cache);
 
         write(neighbour);
-        let (driver, after) = driver_and_whole(check, &root, &cache);
+        let (driver, after) = driver_and_whole(check, &metadata, &cache);
 
         assert_ne!(before, after, "the neighbour changes nothing");
         assert_eq!(driver, after, "{}", check.id());
@@ -456,19 +466,9 @@ mod tests {
         use checks::derivable_event::DerivableEvent;
 
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let metadata = fixture_metadata(&dir).unwrap();
+        let root = metadata.workspace_root.as_std_path();
         let src = root.join("crates/one/src");
-        fs::create_dir_all(&src).unwrap();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"crates/one\"]\nresolver = \"2\"\n",
-        )
-        .unwrap();
-        fs::write(
-            src.parent().unwrap().join("Cargo.toml"),
-            "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-        )
-        .unwrap();
         fs::write(
             src.join("lib.rs"),
             "#[derive(Clone, Debug, Event)] pub struct Internal;\n",
@@ -478,13 +478,13 @@ mod tests {
             &root.join("target"),
             "idioms",
             &std::env::current_exe().unwrap(),
-            &root,
+            root,
             "",
         )
         .unwrap();
 
         for run in ["cold", "warm"] {
-            let (driver, whole) = driver_and_whole(&DerivableEvent, &root, &cache);
+            let (driver, whole) = driver_and_whole(&DerivableEvent, &metadata, &cache);
             assert!(whole.is_empty(), "{run}: {whole:?}");
             assert_eq!(driver, whole, "{run}");
         }
@@ -496,7 +496,7 @@ mod tests {
             "#[derive(EventSet)] pub enum All { Internal(Internal) }\n",
         )
         .unwrap();
-        let (driver, whole) = driver_and_whole(&DerivableEvent, &root, &cache);
+        let (driver, whole) = driver_and_whole(&DerivableEvent, &metadata, &cache);
         assert!(whole.is_empty(), "{whole:?}");
         assert_eq!(driver, whole);
 
@@ -505,7 +505,7 @@ mod tests {
             "#[derive(Clone, Debug)] pub struct Internal;\nimpl Event for Internal {}\n",
         )
         .unwrap();
-        let (driver, whole) = driver_and_whole(&DerivableEvent, &root, &cache);
+        let (driver, whole) = driver_and_whole(&DerivableEvent, &metadata, &cache);
         assert_eq!(
             whole,
             vec![(
@@ -521,31 +521,31 @@ mod tests {
         use checks::derivable_event::DerivableEvent;
 
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("crates/one/src/lib.rs");
-        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let metadata = fixture_metadata(&dir).unwrap();
+        let root = metadata.workspace_root.as_std_path();
+        let src = root.join("crates/one/src/lib.rs");
         let manual = "#[derive(Clone, Debug)] pub struct Internal;\nimpl Event for Internal {}\n";
         fs::write(&src, manual).unwrap();
-        let metadata = MetadataCommand::new().exec().unwrap();
         let mut config = IdiomsConfig::default();
         config.thresholds.derivable_event.enabled = true;
-        config.thresholds.derivable_event.owner_path = Some("crates/kithara-events".into());
+        config.thresholds.derivable_event.owner_path = Some("crates/example-fixture".into());
         let scope = Scope::default();
-        let scan = Scan::new(dir.path());
+        let scan = Scan::new(root);
         assert_eq!(scan.source(&src).unwrap().as_str(), manual);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
-            workspace_root: dir.path(),
+            workspace_root: root,
             scan: &scan,
             scope: &scope,
             redundant_accessors: Some(fake_redundant_accessors),
         };
         let cache = VerdictCache::open(
-            &dir.path().join("target"),
+            &root.join("target"),
             "idioms",
             &std::env::current_exe().unwrap(),
-            dir.path(),
+            root,
             "",
         )
         .unwrap();
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(snapshot[0].key, "crates/one/src/lib.rs::Internal");
 
         fs::write(&src, manual).unwrap();
-        let scan = Scan::new(dir.path());
+        let scan = Scan::new(root);
         let restored = kithara_devtools_ratchet::run_check(
             &DerivableEvent,
             &Context { scan: &scan, ..ctx },
@@ -577,29 +577,29 @@ mod tests {
         use checks::derivable_clone::DerivableClone;
 
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("crates/one/src/lib.rs");
-        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let metadata = fixture_metadata(&dir).unwrap();
+        let root = metadata.workspace_root.as_std_path();
+        let src = root.join("crates/one/src/lib.rs");
         let manual = "struct Handle { inner: usize }\nimpl Clone for Handle { fn clone(&self) -> Self { Self { inner: self.inner.clone() } } }\n";
         fs::write(&src, manual).unwrap();
-        let metadata = MetadataCommand::new().exec().unwrap();
         let config = IdiomsConfig::default();
         let scope = Scope::default();
-        let scan = Scan::new(dir.path());
+        let scan = Scan::new(root);
         assert_eq!(scan.source(&src).unwrap().as_str(), manual);
         let ctx = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             config: &config,
             metadata: &metadata,
-            workspace_root: dir.path(),
+            workspace_root: root,
             scan: &scan,
             scope: &scope,
             redundant_accessors: Some(fake_redundant_accessors),
         };
         let cache = VerdictCache::open(
-            &dir.path().join("target"),
+            &root.join("target"),
             "idioms",
             &std::env::current_exe().unwrap(),
-            dir.path(),
+            root,
             "",
         )
         .unwrap();
@@ -610,7 +610,7 @@ mod tests {
         assert_eq!(snapshot[0].key, "crates/one/src/lib.rs:2:0");
 
         fs::write(&src, manual).unwrap();
-        let scan = Scan::new(dir.path());
+        let scan = Scan::new(root);
         let restored = kithara_devtools_ratchet::run_check(
             &DerivableClone,
             &Context { scan: &scan, ..ctx },
@@ -620,6 +620,49 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].key, snapshot[0].key);
         assert_eq!(restored[0].message, snapshot[0].message);
+    }
+
+    #[test]
+    fn getter_fix_preserves_must_use_and_is_idempotent() -> Result<()> {
+        use checks::derivable_getter::DerivableGetter;
+
+        let dir = tempfile::tempdir()?;
+        let metadata = fixture_metadata(&dir)?;
+        let root = metadata.workspace_root.as_std_path();
+        let package = root.join("crates/one");
+        let manifest = package.join("Cargo.toml");
+        let src = package.join("src/lib.rs");
+        let manual = "    #[must_use]\n    pub fn value(&self) -> u32 { self.value }";
+        fs::write(
+            &src,
+            format!(
+                "pub struct Item {{\n    value: u32,\n}}\nimpl Item {{\n{manual}\n    #[inline]\n    pub fn value_mut(&mut self) -> &mut u32 {{ &mut self.value }}\n    pub fn set_value(&mut self, value: u32) {{ self.value = value; }}\n}}\n"
+            ),
+        )?;
+        let apply = || {
+            let ctx = Context {
+                indexes: &SharedIndexes::default(),
+                workspace_root: root,
+                config: &IdiomsConfig::default(),
+                metadata: &metadata,
+                scan: &Scan::new(root),
+                scope: &Scope::default().with_metadata(&metadata),
+                redundant_accessors: Some(fake_redundant_accessors),
+            };
+            run_fix(&[&DerivableGetter], &ctx, true)
+        };
+        apply()?;
+        let fixed = fs::read_to_string(&src)?;
+        let dependencies = fs::read_to_string(&manifest)?;
+        assert!(fixed.contains(manual));
+        assert!(fixed.contains("#[field(get_mut, set(chain = false))]"));
+        assert!(!fixed.contains("fn value_mut"));
+        assert!(!fixed.contains("fn set_value"));
+        assert!(dependencies.contains("fieldwork = { workspace = true }"));
+        apply()?;
+        assert_eq!(fs::read_to_string(src)?, fixed);
+        assert_eq!(fs::read_to_string(manifest)?, dependencies);
+        Ok(())
     }
 
     #[test]

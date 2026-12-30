@@ -193,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=common::process::tests::captures_output_and_exit_status)'"]
     fn emit_child_streams() {
         assert_eq!(
             env::var(consts::PROCESS_CHILD_ENV).as_deref(),
@@ -213,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=common::process::tests::terminates_timed_out_process)'"]
     fn sleep_past_any_budget() {
         assert_eq!(
             env::var(consts::PROCESS_CHILD_ENV).as_deref(),
@@ -292,7 +292,7 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "subprocess entrypoint"]
+        #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-context) & test(=common::process::tests::native::interrupt_stops_the_captured_group_and_spares_an_unrelated_command)'"]
         fn interrupted_runner() {
             assert_eq!(
                 env::var(consts::PROCESS_CHILD_ENV).as_deref(),
