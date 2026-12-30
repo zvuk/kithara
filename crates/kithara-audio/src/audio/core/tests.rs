@@ -701,100 +701,70 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
 #[case::packet_only(false)]
 #[case::read_ahead(true)]
 fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report: bool) {
-    let pools = pools();
-    let rate = NonZeroU32::new(1_000).expect("rate");
-    let mono = AudioSpec::mono(rate);
-    let stereo = AudioSpec::stereo(rate);
-    let mut first = timed_chunk(
-        &pools,
-        &[1., 2., 3.],
-        mono,
-        3,
-        Duration::ZERO,
-        Duration::from_millis(3),
-    );
-    let mut second = timed_chunk(
-        &pools,
-        &[4., -4., 5., -5.],
-        stereo,
-        2,
-        Duration::from_millis(3),
-        Duration::from_millis(5),
-    );
-    first.meta.source_revision = 1;
-    second.meta.source_revision = 2;
-    let first_span = first.meta.source_geometry().expect("mono geometry");
-    let second_span = second.meta.source_geometry().expect("stereo geometry");
+    let (pools, ms) = (pools(), Duration::from_millis);
+    let rate = NonZeroU32::new(1_000).unwrap();
+    let (mono, stereo) = (AudioSpec::mono(rate), AudioSpec::stereo(rate));
+    let mut first = timed_chunk(&pools, &[1., 2., 3.], mono, 3, Duration::ZERO, ms(3));
+    let mut second = timed_chunk(&pools, &[4., -4., 5., -5.], stereo, 2, ms(3), ms(5));
+    (first.meta.source_revision, second.meta.source_revision) = (1, 2);
+    let (s1, s2) = (first.meta.source_geometry(), second.meta.source_geometry());
     let scope = CancelScope::new(None);
     let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(1_024, 64), pools, &scope.token())
-        .expect("cache");
+        .unwrap();
     let source = staged(
         mono,
         vec![first, second],
         report.then(|| SourceDiscontinuity::new(1, mono)),
     );
-    let mut reader = cache
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
-    let mut output = [0.; 8];
-    let read = reader.read(&mut output).expect("mono prefix");
+    let mut r = cache.wrap_reader(source, TrackScope::new(1)).unwrap();
+    let mut out = [0.; 8];
     assert!(
-        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 3 && position == Duration::from_millis(3) && source_span == Some(first_span))
+        matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 3 && position == ms(3) && source_span == s1)
     );
-    assert_eq!(&output[..3], &[1., 2., 3.]);
-    assert_eq!(reader.spec(), mono);
+    assert!(&out[..3] == [1., 2., 3.] && r.spec() == mono);
     if report {
         assert_eq!(
-            reader.source_discontinuity(),
+            r.source_discontinuity(),
             Some(SourceDiscontinuity::new(2, stereo))
         );
     }
-    let read = reader.read(&mut output).expect("stereo continuation");
-    assert_eq!(reader.spec(), stereo);
     assert!(
-        matches!(read, ReadOutcome::Frames { count, position, source_span } if count.get() == 4 && position == Duration::from_millis(5) && source_span == Some(second_span))
+        matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 4 && position == ms(5) && source_span == s2)
     );
-    assert_eq!(&output[..4], &[4., -4., 5., -5.]);
+    assert!(r.spec() == stereo && out[..4] == [4., -4., 5., -5.]);
 }
 
 #[kithara::test]
 fn buffered_generation_change_publishes_the_first_verified_page() {
-    let ms = Duration::from_millis;
-    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).expect("rate"));
-    let pools = pools();
+    let (pools, ms) = (pools(), Duration::from_millis);
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).unwrap());
     let chunks = [(1, 0, 1.), (2, 64, 2.)].map(|(revision, start, value)| {
-        let mut chunk = timed_chunk(&pools, &[value; 128], spec, 64, ms(start), ms(start + 64));
-        chunk.meta.source_revision = revision;
-        chunk.meta.frame_offset = start;
-        chunk
+        let mut c = timed_chunk(&pools, &[value; 128], spec, 64, ms(start), ms(start + 64));
+        (c.meta.source_revision, c.meta.frame_offset) = (revision, start);
+        c
     });
     let source = staged(spec, chunks.into(), Some(SourceDiscontinuity::new(1, spec)));
     let scope = CancelScope::new(None);
-    let config = AudioCacheConfig::new(4_096, 64);
-    let cache = AudioCache::try_new::<f32>(config, pools, &scope.token()).expect("cache");
-    let mut reader = cache
-        .wrap_reader(source, TrackScope::new(1))
-        .expect("reader");
+    let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(4_096, 64), pools, &scope.token())
+        .unwrap();
+    let mut r = cache.wrap_reader(source, TrackScope::new(1)).unwrap();
     for value in [1., 2.] {
-        let mut output = [0.; 128];
-        reader.read(&mut output).expect("decode");
-        assert_eq!(output, [value; 128]);
+        let mut out = [0.; 128];
+        r.read(&mut out).unwrap();
+        assert_eq!(out, [value; 128]);
     }
-    assert!(reader.open_rt_reader().page(1).is_ok());
+    assert!(r.open_rt_reader().page(1).is_ok());
     let mut tail = [0.; 2];
-    let n = reader
-        .read_reverse_planar(128, &mut [&mut tail])
-        .expect("reverse");
-    assert_eq!((n, tail), (2, [2.; 2]));
-    let mut events = reader.event_bus().subscribe::<crate::AudioEvent>();
-    crate::AudioControl::seek(&mut reader, ms(65)).expect("cached seek");
-    assert!(seek_completions(&mut events).is_empty());
-    let crate::ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("replay") else {
-        panic!("missing packet");
-    };
     assert_eq!(
-        (chunk.meta.source_revision, chunk.meta.frame_offset),
-        (2, 65)
+        (r.read_reverse_planar(128, &mut [&mut tail]).unwrap(), tail),
+        (2, [2.; 2])
     );
+    let mut events = r.event_bus().subscribe::<crate::AudioEvent>();
+    crate::AudioControl::seek(&mut r, ms(65)).unwrap();
+    assert!(seek_completions(&mut events).is_empty());
+    let crate::ChunkOutcome::Chunk(c) = r.next_chunk().unwrap() else {
+        panic!()
+    };
+    assert!((c.meta.source_revision, c.meta.frame_offset) == (2, 65));
     assert_eq!(seek_completions(&mut events), [ms(65)]);
 }

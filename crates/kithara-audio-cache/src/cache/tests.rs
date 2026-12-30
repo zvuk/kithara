@@ -378,6 +378,43 @@ fn ram_only_cache_runs_on_graph_pool_inside_larger_region() {
     assert_eq!(cache.resident_bytes(), 32);
 }
 
+#[kithara::test]
+fn private_packet_conversions_reject_foreign_sessions_and_preserve_borrows() {
+    let mut cache = conv_cache::<f32>(1024 * 1024);
+    let k = cache.key(TrackScope::new(1), spec()).expect("key");
+    let w = cache.writer(&k, Playback).expect("writer");
+    cache.begin_packets(&w, crate::ScanReuse::Verified).unwrap();
+    let info = kithara_signal::AudioChunkInfo {
+        spec: spec(),
+        frames: 8,
+        ..Default::default()
+    };
+    cache.stage_packet(&w, 0, info).expect("stage");
+    let wrote = w.write_packets(&mut cache, 0, geometry(8), &mut ramp);
+    assert_eq!(wrote, Ok(WriteStatus::Resident));
+    let held = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("own");
+    assert_eq!(ch0(&held, 0)[7].get(), 7.);
+    cache.finish_packets();
+    assert!(cache.pin(&k, 0..1).unwrap().view(0).is_none());
+    assert!(
+        cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .unwrap()
+            .view(0)
+            .is_none()
+    );
+    cache.begin_packets(&w, crate::ScanReuse::Verified).unwrap();
+    assert!(cache.pin(&k, 0..1).unwrap().view(0).is_none());
+    assert!(
+        cache
+            .prepare::<F64Key>(&k, 0..1, Exact)
+            .unwrap()
+            .view(0)
+            .is_none()
+    );
+    assert_eq!(ch0(&held, 0)[7].get(), 7.);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::path::{Path, PathBuf};
@@ -1122,6 +1159,38 @@ mod native {
         assert_eq!(cache.prefetch(&a, [0]), Ok(0));
         assert_eq!(cache.prefetch(&b, [0]), Ok(1));
         assert_eq!(cache.prefetch(&c, [0]), Ok(1));
+    }
+
+    #[cfg(unix)]
+    #[kithara::test]
+    fn failed_invalidation_quarantine_survives_disk_reopen() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let (root, mut cache, k) = bootk(300, QuotaLru);
+        let scan = scan_writer(&mut cache, &k);
+        assert_eq!(
+            scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
+            Ok(STORED)
+        );
+        let path = page_file(root.path(), &k, "v1-000000.raw");
+        let dir = path.parent().expect("dir").to_path_buf();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o555)).unwrap();
+        let blocked = std::fs::metadata(&dir).unwrap().uid() != 0;
+        let play = cache.writer(&k, Playback).expect("playback");
+        let wrote = play.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp);
+        assert_eq!(wrote, Ok(WriteStatus::Resident));
+        drop((play, scan, cache));
+        if blocked {
+            assert_eq!(
+                open_disk(root.path(), 300, QuotaLru).prefetch(&k, [0]),
+                Ok(0)
+            );
+        }
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+        let _ = std::fs::set_permissions(&path, PermissionsExt::from_mode(0o644));
+        let mut reopened = open_disk(root.path(), 300, QuotaLru);
+        assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
+        assert!(reopened.pin(&k, 0..1).unwrap().view(0).is_none());
     }
 
     #[kithara::test]

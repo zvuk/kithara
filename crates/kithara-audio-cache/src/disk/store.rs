@@ -1,5 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
+    fs::{self, OpenOptions},
+    io::ErrorKind,
+    path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -282,11 +285,20 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             deferred.insert(active.scope.asset_root().to_owned());
         }
         let pfx = format!("s{source_id:016x}-");
-        self.quarantined
-            .retain(|r| !r.asset_root().is_some_and(|a| a.starts_with(&pfx)));
         let evict = |r: &str| r.starts_with(&pfx) && !deferred.contains(r);
         if let Err(error) = self.store.evict_assets(evict) {
             tracing::warn!(%error, "audio source eviction failed");
+        }
+        let n = self.quarantined.len();
+        self.quarantined.retain(|r| {
+            self.page_path(r).is_some_and(|p| {
+                fs::symlink_metadata(p)
+                    .err()
+                    .is_none_or(|e| e.kind() != ErrorKind::NotFound)
+            })
+        });
+        if self.quarantined.len() != n {
+            self.sync_quarantine();
         }
     }
 
@@ -355,11 +367,25 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     }
 
     fn on_disk_len(&self, res: &ResourceKey) -> Option<u64> {
-        let root = res.asset_root()?;
-        let rel = res.rel_path()?;
-        let path = self.store.root_dir().join(root).join(rel);
-        let meta = std::fs::symlink_metadata(path).ok()?;
+        let meta = fs::symlink_metadata(self.page_path(res)?).ok()?;
         meta.is_file().then_some(meta.len())
+    }
+
+    fn page_path(&self, res: &ResourceKey) -> Option<PathBuf> {
+        let dir = self.store.root_dir().join(res.asset_root()?);
+        Some(dir.join(res.rel_path()?))
+    }
+
+    fn sync_quarantine(&self) {
+        let out: String = self
+            .quarantined
+            .iter()
+            .filter_map(|r| {
+                let name = r.rel_path()?.strip_prefix("audio-pages/")?;
+                Some(format!("{}\t{name}\n", r.asset_root()?))
+            })
+            .collect();
+        let _ = fs::write(self.store.root_dir().join("_index/quarantine.v1"), out);
     }
 
     /// Open a dedicated `audio-pages-v2` child root with explicit quotas.
@@ -385,12 +411,31 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if store.ephemeral_cache_capacity().is_some() {
             return Err(CacheError::Configuration);
         }
-        Ok(Self {
+        let mut disk = Self {
             retention,
             store,
             roots: Arc::new(CondvarGate::default()),
             quarantined: HashSet::new(),
-        })
+        };
+        let path = disk.store.root_dir().join("_index/quarantine.v1");
+        for line in fs::read_to_string(&path).unwrap_or_default().lines() {
+            let Some((dir, name)) = line.split_once('\t') else {
+                continue;
+            };
+            let path = disk.store.root_dir().join(dir);
+            let res = AssetResource::Named {
+                namespace: "audio-pages".into(),
+                name: name.into(),
+            };
+            if let Ok(s) = disk.store.scope::<Self>(&AssetSource::Local { path })
+                && let Ok(key) = s.key(&res)
+                && disk.store.remove_resource(&key).is_err()
+            {
+                disk.quarantined.insert(key);
+            }
+        }
+        disk.sync_quarantine();
+        Ok(disk)
     }
 
     fn open_page(
@@ -547,11 +592,18 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         }
         match dp(self.store.remove_resource(&res)) {
             Ok(()) => {
-                self.quarantined.remove(&res);
+                if self.quarantined.remove(&res) {
+                    self.sync_quarantine();
+                }
                 Ok(())
             }
             Err(err) => {
-                self.quarantined.insert(res);
+                if let Some(p) = self.page_path(&res) {
+                    let _ = OpenOptions::new().write(true).truncate(true).open(p);
+                }
+                if self.quarantined.insert(res) {
+                    self.sync_quarantine();
+                }
                 Err(err)
             }
         }
@@ -660,6 +712,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
             if self.quarantined.contains(&res) {
                 dp(self.store.remove_resource(&res))?;
                 self.quarantined.remove(&res);
+                self.sync_quarantine();
             }
             if scan.is_some() && self.store.final_len(&res).is_some() {
                 return if self.matches_page(&res, page_bytes, &hdr[..hlen])? {

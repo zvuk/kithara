@@ -7,29 +7,39 @@ use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::{TestTempDir, kithara, temp_dir};
 
 use super::{
-    BYTES, Chunked, Decoder, PAGE, drain,
+    BYTES, Chunked, Decoder, PAGE, chunk, drain,
     fixtures::{decoder_change, identified, time, wrap},
 };
 use crate::{
-    AudioCacheExt, AudioControl, AudioRead, ChunkOutcome, DecoderChangeCause, ReadOutcome,
-    SourceDiscontinuity, test_pools,
+    AudioCacheExt, AudioControl, AudioRead, AudioReader, CachedAudioReader, DecoderChangeCause,
+    ReadOutcome, SourceDiscontinuity, test_pools,
 };
 
 fn disk_cache(root: &TestTempDir, scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let pools = test_pools::pools();
+    let backend = StorageBackend::Disk {
+        root: root.path().into(),
+    };
     let cfg = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: root.path().into(),
-        })
+        .backend(backend)
         .max_bytes(1_048_576)
         .max_assets(64)
         .cancel(scope.token())
         .into_config();
-    let disk = AudioDisk::open(cfg, DiskRetentionPolicy::QuotaLru).expect("disk");
+    let disk = AudioDisk::open(cfg, DiskRetentionPolicy::QuotaLru).unwrap();
     let cfg = AudioCacheConfig::new(8 * BYTES, PAGE)
         .with_codec(DiskCodec::graph_f32())
         .with_disk(disk);
-    AudioCache::try_new::<f32>(cfg, pools, &scope.token()).expect("cache")
+    AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap()
+}
+
+fn open<R: AudioReader>(
+    root: &TestTempDir,
+    scope: &CancelScope,
+    source: R,
+    track: TrackScope,
+) -> CachedAudioReader<R, test_pools::TestPools> {
+    disk_cache(root, scope).wrap_reader(source, track).unwrap()
 }
 
 #[kithara::test]
@@ -39,23 +49,25 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
     drain(&mut play, 12);
     let key = play.key().clone();
     assert!(play.cache().contains_page(&key, 11) && !play.cache().contains_page(&key, 0));
-    play.inner.fail_seeks = true;
-    play.inner.fail_reads = true;
-    play.seek(Duration::ZERO).expect("seek0");
+    (play.inner.fail_seeks, play.inner.fail_reads) = (true, true);
+    play.seek(Duration::ZERO).unwrap();
     drain(&mut play, 1);
     let mut rev = [0.; 4];
-    let n = play.read_reverse_planar(PAGE, &mut [&mut rev]);
-    let n = n.expect("rev");
+    let n = play.read_reverse_planar(PAGE, &mut [&mut rev]).unwrap();
     assert!(n == 4 && rev[0] == 63.0 && (play.inner.calls, play.inner.seeks) == (12, 0));
     let (_, cache): (_, AudioCache<_>) = play.into();
     let track = TrackScope::new(2);
-    let scan = track.with_policy(CacheWritePolicy::BackgroundScan);
-    let mut scan = cache.wrap_reader(Decoder::default(), scan).expect("scan");
+    let mut scan = cache
+        .wrap_reader(
+            Decoder::default(),
+            track.with_policy(CacheWritePolicy::BackgroundScan),
+        )
+        .unwrap();
     drain(&mut scan, 12);
     assert!(scan.cache().contains_page(&key, 11));
     let (reader, cache): (_, AudioCache<_>) = scan.into();
-    let mut playback = cache.wrap_reader(reader, track).expect("reopen");
-    playback.seek(Duration::ZERO).expect("seek");
+    let mut playback = cache.wrap_reader(reader, track).unwrap();
+    playback.seek(Duration::ZERO).unwrap();
     drain(&mut playback, 1);
     assert!((playback.inner.calls, playback.inner.seeks) == (12, 0));
 }
@@ -72,34 +84,26 @@ fn playback_recovers_a_scan_across_variant_discovery(
     #[case] initial: bool,
 ) {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
-    let cache = disk_cache(&root, &scope);
     let track = TrackScope::new(4);
     let source = |abr: bool| identified(abr.then_some(&scope), 0.);
     let scan_track = track.with_policy(CacheWritePolicy::BackgroundScan);
-    let scan = cache.wrap_reader(source(scanner_abr), scan_track);
-    let mut scan = scan.expect("scan");
+    let mut scan = open(&root, &scope, source(scanner_abr), scan_track);
     drain(&mut scan, 12);
     let key = scan.key().clone();
     drop(scan);
-    let play = disk_cache(&root, &scope).wrap_reader(source(playback_abr), track);
-    let mut play = play.expect("play");
+    let mut play = open(&root, &scope, source(playback_abr), track);
     if initial {
-        play.inner
-            .decoder
-            .bus
-            .publish(decoder_change(play.spec(), DecoderChangeCause::Initial));
+        let ev = decoder_change(play.spec(), DecoderChangeCause::Initial);
+        play.inner.decoder.bus.publish(ev);
     }
     let known = playback_abr || initial;
-    play.inner.decoder.fail_reads = known;
-    play.inner.decoder.fail_seeks = true;
+    (play.inner.decoder.fail_reads, play.inner.decoder.fail_seeks) = (known, true);
     drain(&mut play, 1);
     assert_eq!(play.key(), &key);
     play.inner.decoder.fail_reads = true;
-    let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("warmed packet") else {
-        panic!("missing scanned page");
-    };
-    assert!((chunk.meta.variant_index, chunk.meta.frame_offset) == (Some(7), 64));
-    assert_eq!(&chunk.samples[..4], &[64., -64., 65., -65.]);
+    let c = chunk(&mut play);
+    assert!((c.meta.variant_index, c.meta.frame_offset) == (Some(7), 64));
+    assert_eq!(&c.samples[..4], &[64., -64., 65., -65.]);
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (usize::from(!known), 0));
 }
 
@@ -111,32 +115,23 @@ fn disk_scan_and_private_pages_keep_verified_replay(#[case] private_first: bool)
     let track = TrackScope::new(6);
     let scan_track = track.with_policy(CacheWritePolicy::BackgroundScan);
     if private_first {
-        let mut play = disk_cache(&root, &scope)
-            .wrap_reader(identified(Some(&scope), 0.), track)
-            .expect("private");
-        drain(&mut play, 12);
+        drain(
+            &mut open(&root, &scope, identified(Some(&scope), 0.), track),
+            12,
+        );
     }
-    let mut scan = disk_cache(&root, &scope)
-        .wrap_reader(identified(Some(&scope), 0.), scan_track)
-        .expect("scan");
+    let mut scan = open(&root, &scope, identified(Some(&scope), 0.), scan_track);
     drain(&mut scan, 12);
     drop(scan);
     if !private_first {
-        let mut play = disk_cache(&root, &scope)
-            .wrap_reader(identified(None, 0.), track)
-            .expect("discover");
-        drain(&mut play, 12);
+        drain(&mut open(&root, &scope, identified(None, 0.), track), 12);
     }
     let mut source = identified(Some(&scope), 0.);
-    source.decoder.fail_reads = true;
-    source.decoder.fail_seeks = true;
-    let play = disk_cache(&root, &scope).wrap_reader(source, track);
-    let mut play = play.expect("reopen");
+    (source.decoder.fail_reads, source.decoder.fail_seeks) = (true, true);
+    let mut play = open(&root, &scope, source, track);
     drain(&mut play, 1);
-    let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("page1") else {
-        panic!("missing scanned page");
-    };
-    assert!((chunk.meta.variant_index, chunk.meta.frame_offset) == (Some(7), 64));
+    let c = chunk(&mut play);
+    assert!((c.meta.variant_index, c.meta.frame_offset) == (Some(7), 64));
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (0, 0));
 }
 
@@ -150,52 +145,47 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
 ) {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
     let track = TrackScope::new(5);
-    let source = Chunked {
-        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
-        decoder: Decoder {
-            end: 8_192,
-            ..Decoder::default()
-        },
+    let decoder = Decoder {
+        end: 8_192,
+        ..Decoder::default()
+    };
+    let reported = Some(SourceDiscontinuity::new(0, decoder.spec));
+    let src = Chunked {
+        reported,
+        decoder,
         restart_lane: true,
         ..Chunked::default()
     };
-    let reader = disk_cache(&root, &scope).wrap_reader(source, track.with_policy(policy));
-    let mut reader = reader.expect("reader");
-    let mut data = vec![0.; 2 * frames];
-    let reads = 8_192 / frames;
+    let mut r = open(&root, &scope, src, track.with_policy(policy));
+    let (mut data, reads) = (vec![0.; 2 * frames], 8_192 / frames);
     for n in 0..reads {
-        reader.read(&mut data).expect("decode");
-        let bytes = reader.cache().resident_bytes();
-        assert!(bytes <= reader.cache().ram_bytes() && (n > 0 || bytes > BYTES));
+        r.read(&mut data).unwrap();
+        let bytes = r.cache().resident_bytes();
+        assert!(bytes <= r.cache().ram_bytes() && (n > 0 || bytes > BYTES));
     }
-    assert!(!reader.cache().contains_page(reader.key(), 0));
+    assert!(!r.cache().contains_page(r.key(), 0));
     if policy == CacheWritePolicy::BackgroundScan {
-        let (source, cache): (_, AudioCache<_>) = reader.into();
-        reader = cache.wrap_reader(source, track).expect("play");
+        let (src, cache): (_, AudioCache<_>) = r.into();
+        r = cache.wrap_reader(src, track).unwrap();
     }
-    reader.inner.decoder.fail_reads = true;
-    reader.inner.decoder.fail_seeks = true;
+    (r.inner.decoder.fail_reads, r.inner.decoder.fail_seeks) = (true, true);
     let mut tail = [0.; 2];
-    let n = reader.read_reverse_planar(8_192, &mut [&mut tail]);
-    let n = n.expect("tail");
+    let n = r.read_reverse_planar(8_192, &mut [&mut tail]).unwrap();
     assert_eq!((n, tail), (2, [8191., 8190.]));
-    reader.seek(Duration::ZERO).expect("reload");
-    for start in (0_u16..=64)
+    r.seek(Duration::ZERO).unwrap();
+    let check = (0_u16..=64)
         .step_by(frames)
-        .chain((8_160..8_192).step_by(frames))
-    {
+        .chain((8_160..8_192).step_by(frames));
+    for start in check {
         if start == 8_160 {
-            let seek = reader.seek(time(reader.spec(), usize::from(start)));
-            seek.expect("late page");
+            r.seek(time(r.spec(), usize::from(start))).unwrap();
         }
-        let ChunkOutcome::Chunk(chunk) = reader.next_chunk().expect("chunk") else {
-            panic!("missing packet");
-        };
-        assert!((chunk.meta.frame_offset, chunk.meta.lane_frame) == (u64::from(start), 0));
-        assert!((chunk.frames(), chunk.samples[0]) == (frames, f32::from(start)));
-        assert!(reader.cache().resident_bytes() <= reader.cache().ram_bytes());
+        let c = chunk(&mut r);
+        assert!((c.meta.frame_offset, c.meta.lane_frame) == (u64::from(start), 0));
+        assert!((c.frames(), c.samples[0]) == (frames, f32::from(start)));
+        assert!(r.cache().resident_bytes() <= r.cache().ram_bytes());
     }
-    assert!((reader.inner.decoder.calls, reader.inner.decoder.seeks) == (reads, 0));
+    assert!((r.inner.decoder.calls, r.inner.decoder.seeks) == (reads, 0));
 }
 
 #[kithara::test]
@@ -204,36 +194,30 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
 #[case::unreported(None)]
 fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>) {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
-    let cache = disk_cache(&root, &scope);
-    let track = TrackScope::new(3);
-    let source = Chunked {
-        reported: Some(SourceDiscontinuity::new(0, Decoder::default().spec)),
+    let (track, spec) = (TrackScope::new(3), Decoder::default().spec);
+    let src = Chunked {
+        reported: Some(SourceDiscontinuity::new(0, spec)),
         ..Chunked::default()
     };
-    let scan_track = track.with_policy(CacheWritePolicy::BackgroundScan);
-    let mut scan = cache.wrap_reader(source, scan_track).expect("packet scan");
+    let scan_at = track.with_policy(CacheWritePolicy::BackgroundScan);
+    let mut scan = open(&root, &scope, src, scan_at);
     drain(&mut scan, 12);
     assert!(!scan.cache().contains_page(scan.key(), 0));
-    let (mut source, cache): (_, AudioCache<_>) = scan.into();
+    let (mut src, cache): (_, AudioCache<_>) = scan.into();
     let hit = revision == Some(0);
-    source.reported = revision.map(|id| SourceDiscontinuity::new(id, source.decoder.spec));
-    source.decoder.revision = revision.unwrap_or(0);
-    source.decoder.fail_seeks = hit;
-    source.decoder.fail_reads = hit;
-    source.decoder.offset = 1_000.;
-    let mut play = cache.wrap_reader(source, track).expect("packet playback");
-    play.seek(Duration::ZERO).expect("disk seek");
-    let ChunkOutcome::Chunk(chunk) = play.next_chunk().expect("packet") else {
-        panic!("missing disk packet");
-    };
+    src.reported = revision.map(|id| SourceDiscontinuity::new(id, spec));
+    (src.decoder.revision, src.decoder.offset) = (revision.unwrap_or(0), 1_000.);
+    (src.decoder.fail_seeks, src.decoder.fail_reads) = (hit, hit);
+    let mut play = cache.wrap_reader(src, track).unwrap();
+    play.seek(Duration::ZERO).unwrap();
+    let c = chunk(&mut play);
     if !hit {
-        assert_eq!(&chunk.samples[..4], &[1_000., -1_000., 1_001., -1_001.]);
+        assert_eq!(&c.samples[..4], &[1_000., -1_000., 1_001., -1_001.]);
         assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (13, 1));
         return;
     }
-    assert!((chunk.meta.frame_offset, chunk.meta.lane_frame) == (0, 0));
-    assert_eq!(chunk.frames(), PAGE);
-    assert_eq!(&chunk.samples[..4], &[0., 0., 1., -1.]);
+    assert!((c.meta.frame_offset, c.meta.lane_frame, c.frames()) == (0, 0, PAGE));
+    assert_eq!(&c.samples[..4], &[0., 0., 1., -1.]);
     drain(&mut play, 1);
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (12, 0));
 }
@@ -241,41 +225,75 @@ fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>
 #[cfg(unix)]
 #[kithara::test]
 fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::Path,
+    };
     let (root, scope) = (temp_dir(), CancelScope::new(None));
+    let chmod = |p: &Path, m| fs::set_permissions(p, PermissionsExt::from_mode(m));
+    let find = |file: &str| {
+        fs::read_dir(root.path().join("audio-pages-v2"))
+            .unwrap()
+            .filter_map(|e| Some(e.ok()?.path().join("audio-pages")))
+            .find(|dir| dir.join(file).is_file())
+            .expect("pages")
+    };
     let track = TrackScope::new(7);
-    let mut seed = disk_cache(&root, &scope)
-        .wrap_reader(identified(Some(&scope), 100.), track)
-        .expect("spill");
+    let mut seed = open(&root, &scope, identified(Some(&scope), 100.), track);
     drain(&mut seed, 12);
     drop(seed);
-    let mut play = disk_cache(&root, &scope)
-        .wrap_reader(identified(Some(&scope), 300.), track)
-        .expect("reopen");
-    let mut miss = [0.; 4];
-    let n = play.read_reverse_planar(PAGE, &mut [&mut miss]);
-    assert_eq!(n.expect("prefetch miss"), 0);
-    let pages = std::fs::read_dir(root.path().join("audio-pages-v2"))
-        .expect("v2")
-        .find_map(|e| {
-            let dir = e.ok()?.path().join("audio-pages");
-            dir.join("private-000000.raw").is_file().then_some(dir)
-        })
-        .expect("pages");
-    std::fs::set_permissions(&pages, PermissionsExt::from_mode(0o555)).expect("lock");
-    let blocked = std::fs::metadata(&pages).expect("meta").uid() != 0;
+    let mut play = open(&root, &scope, identified(Some(&scope), 300.), track);
+    assert_eq!(
+        play.read_reverse_planar(PAGE, &mut [&mut [0.; 4]]).unwrap(),
+        0
+    );
+    let pages = find("private-000000.raw");
+    chmod(&pages, 0o555).unwrap();
+    let blocked = fs::metadata(&pages).unwrap().uid() != 0;
     let mut out = [0.; 2 * PAGE];
-    let read = play.read(&mut out).expect("decode");
-    assert!(matches!(read, ReadOutcome::Frames { count, .. } if count.get() == 2 * PAGE));
+    assert!(
+        matches!(play.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2 * PAGE)
+    );
     assert!(&out[..4] == [300., -300., 301., -301.] && play.position() == time(play.spec(), PAGE));
     drain(&mut play, 11);
     assert!(!play.cache().contains_page(play.key(), 0));
     play.inner.decoder.offset = 500.;
-    play.seek(Duration::ZERO).expect("seek");
-    play.read(&mut out[..4]).expect("fresh");
-    std::fs::set_permissions(&pages, PermissionsExt::from_mode(0o755)).expect("unlock");
-    assert_ne!(out[0], 100.);
-    if blocked {
-        assert_eq!(&out[..4], &[500., -500., 501., -501.]);
-    }
+    play.seek(Duration::ZERO).unwrap();
+    play.read(&mut out[..4]).unwrap();
+    chmod(&pages, 0o755).unwrap();
+    assert!(out[0] != 100. && (!blocked || out[..4] == [500., -500., 501., -501.]));
+    drop(play);
+    let (t8, dec) = (TrackScope::new(8), |end, offset| Decoder {
+        end,
+        offset,
+        ..Decoder::default()
+    });
+    let mut scan = open(
+        &root,
+        &scope,
+        dec(3, 100.),
+        t8.with_policy(CacheWritePolicy::BackgroundScan),
+    );
+    assert!(matches!(
+        scan.read(&mut out),
+        Ok(ReadOutcome::Frames { .. })
+    ));
+    assert!(matches!(scan.read(&mut out), Ok(ReadOutcome::Eof { .. })));
+    drop(scan);
+    let v1 = find("v1-000000.raw");
+    let file = v1.join("v1-000000.raw");
+    chmod(&file, 0o000).unwrap();
+    chmod(&v1, 0o555).unwrap();
+    let mut repl = open(&root, &scope, dec(1027, 300.), t8);
+    repl.seek(Duration::ZERO).unwrap();
+    chmod(&file, 0o444).unwrap();
+    drain(&mut repl, 1);
+    drop(repl);
+    chmod(&v1, 0o755).unwrap();
+    let _ = chmod(&file, 0o644);
+    let mut after = open(&root, &scope, dec(1027, 600.), t8);
+    drain(&mut after, 1);
+    let left0 = after.open_rt_reader().page(0).unwrap().channel(0).unwrap()[0];
+    assert!(!blocked || (after.inner.calls, left0) == (1, 600.));
 }

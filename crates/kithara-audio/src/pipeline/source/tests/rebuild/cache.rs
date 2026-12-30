@@ -13,28 +13,21 @@ use crate::{
 #[kithara::test(tokio)]
 async fn stream_cancellation_preempts_cached_audio(route_pcm: RoutePcm) {
     let fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
-    let scope = CancelScope::new(None);
-    let spec = fixture.source.decode.output_spec();
+    let (scope, spec) = (CancelScope::new(None), fixture.source.decode.output_spec());
     let playhead = Arc::clone(&fixture.source.playhead);
     let audio = Audio::with_source(fixture.source, spec, playhead, None, &scope.token());
-    let config = AudioCacheConfig::new(32_768, consts::ROUTE_CHUNK_FRAMES);
-    let cache = AudioCache::try_new::<f32>(config, pools(), &scope.token()).expect("cache");
-    let mut reader = cache
-        .wrap_reader(audio, TrackScope::new(1))
-        .expect("reader");
-    assert!(matches!(reader.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
-    assert!(reader.open_rt_reader().page(0).is_ok());
+    let cfg = AudioCacheConfig::new(32_768, consts::ROUTE_CHUNK_FRAMES);
+    let cache = AudioCache::try_new::<f32>(cfg, pools(), &scope.token()).unwrap();
+    let mut r = cache.wrap_reader(audio, TrackScope::new(1)).unwrap();
+    assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+    assert!(r.open_rt_reader().page(0).is_ok());
     *fixture.phase.lock() = SourcePhase::Cancelled;
     assert!(!scope.token().is_cancelled());
-    assert!(matches!(
-        reader.seek(Duration::ZERO),
-        Err(AudioReadError::Stream {
-            source: FailureSource::Producer {
-                failure: TrackFailureKind::SourceCancelled
-            },
-            ..
-        })
-    ));
-    assert!(reader.read(&mut [0.; 2]).is_err());
-    assert!(reader.pin_window(0..1).is_err());
+    let cancelled = FailureSource::Producer {
+        failure: TrackFailureKind::SourceCancelled,
+    };
+    assert!(
+        matches!(r.seek(Duration::ZERO), Err(AudioReadError::Stream { source, .. }) if source == cancelled)
+    );
+    assert!(r.read(&mut [0.; 2]).is_err() && r.pin_window(0..1).is_err());
 }

@@ -275,13 +275,15 @@ where
         let provenance = <Elem<DstK> as SamplePrepare<B::Element>>::authorize(policy)?;
         let dst_id = TypeId::of::<DstK::Buffer>();
         let source = self.pin(key, pages.clone())?;
-        let mut staged: Vec<(usize, SharedPage<DstK::Buffer>)> = Vec::new();
+        let mut staged: Vec<(usize, Option<u64>, SharedPage<DstK::Buffer>)> = Vec::new();
         let mut table: Vec<Option<SharedPage<DstK::Buffer>>> = Vec::with_capacity(pages.len());
         let mut staged_bytes = 0;
         for idx in pages {
+            let session = self.packets.as_ref().filter(|t| &t.key == key);
             if let Some(slot) = self
                 .derived
                 .get_mut(&(key.clone(), dst_id, provenance.law, idx))
+                && crate::timeline::PacketSession::owners(session).any(|o| o == slot.owner)
             {
                 self.clock = self.clock.saturating_add(1);
                 slot.touched = self.clock;
@@ -292,17 +294,27 @@ where
                 table.push(None);
                 continue;
             };
+            let owner = source
+                .table
+                .get(idx - first_page)
+                .and_then(Option::as_ref)
+                .and_then(|p| p.packets.owner());
             let (arc, actual) =
                 self.convert_page::<DstK>(src_page, policy, dst_bytes, staged_bytes)?;
             staged_bytes += actual;
-            staged.push((idx, Arc::clone(&arc)));
+            staged.push((idx, owner, Arc::clone(&arc)));
             table.push(Some(arc));
         }
-        for (idx, arc) in staged {
+        for (idx, owner, arc) in staged {
             self.clock = self.clock.saturating_add(1);
-            let slot = AnyPage::new(arc, self.clock);
-            self.derived
-                .insert((key.clone(), dst_id, provenance.law, idx), slot);
+            let slot = AnyPage::new(arc, owner, self.clock);
+            if let Some(old) = self
+                .derived
+                .insert((key.clone(), dst_id, provenance.law, idx), slot)
+                && !old.is_unpinned()
+            {
+                self.retired_derived.push(old);
+            }
         }
         Ok(MaterializedAudio {
             first_page,
