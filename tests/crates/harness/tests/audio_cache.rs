@@ -95,7 +95,39 @@ mod controls {
                 .output()
                 .expect("run");
             let report = String::from_utf8_lossy(&out.stderr);
-            let caught = !out.status.success() && report.contains("ERROR: RealtimeSanitizer");
+            let operation = match mode {
+                "allocation" => [
+                    "malloc",
+                    "calloc",
+                    "realloc",
+                    "aligned_alloc",
+                    "posix_memalign",
+                    "operator new",
+                    "operator new[]",
+                    "__rust_alloc",
+                    "__rust_realloc",
+                ]
+                .iter()
+                .any(|name| {
+                    let call = format!(
+                        "Intercepted call to real-time unsafe function `{name}` in real-time \
+                         context!"
+                    );
+                    report.contains(&call)
+                }),
+                "blocking" => report.contains(
+                    "Intercepted call to real-time unsafe function `read` in real-time context!",
+                ),
+                "drop" => report.contains(
+                    "Intercepted call to real-time unsafe function `free` in real-time context!",
+                ),
+                _ => false,
+            };
+            let caught = !out.status.success()
+                && report.contains("ERROR: RealtimeSanitizer: unsafe-library-call")
+                && operation
+                && !report.contains("SEGV on unknown address")
+                && !report.contains("RealtimeSanitizer: ABRT");
             assert!(caught, "{mode}: {report}");
         }
     }

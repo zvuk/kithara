@@ -5,10 +5,7 @@ use std::{hint::black_box, time::Duration};
 use criterion::{BatchSize, Criterion, Throughput};
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    audio::{
-        Audio, AudioCacheExt, AudioConfig, AudioControl, AudioRead, AudioReader, ReadOutcome,
-        SeekOutcome, TrackScope,
-    },
+    audio::{Audio, AudioCacheExt, AudioConfig, AudioReader, ReadOutcome, SeekOutcome, TrackScope},
     file::{File, FileConfig, FileSrc},
     platform::{
         CancelScope,
@@ -85,17 +82,21 @@ fn drain_planar<R: AudioReader>(reader: &mut R, planes: &mut [Vec<f32>]) -> usiz
     total
 }
 
-fn settle_seek<R: AudioControl>(reader: &mut R, target: Duration) -> Duration {
-    let mut idle = 0;
-    loop {
-        match reader.seek(target).expect("seek") {
-            SeekOutcome::Landed { landed_at, .. } => return landed_at,
-            SeekOutcome::Pending { .. } => {
+fn settle_seek<R: AudioReader>(reader: &mut R, target: Duration) -> Duration {
+    match reader.seek(target).expect("seek") {
+        SeekOutcome::Landed { landed_at, .. } => landed_at,
+        SeekOutcome::Pending { .. } => {
+            let mut idle = 0;
+            loop {
+                reader.preload().expect("seek preparation");
+                if reader.position() == target {
+                    return reader.position();
+                }
                 idle += 1;
                 assert!(idle < consts::IDLE_LIMIT, "seek made no progress");
             }
-            SeekOutcome::PastEof { .. } => panic!("seek past eof"),
         }
+        SeekOutcome::PastEof { .. } => panic!("seek past eof"),
     }
 }
 
@@ -349,6 +350,43 @@ fn criterion_benchmarks(c: &mut Criterion) {
         consts::WINDOW_FRAMES
     );
     assert_eq!(bare_reference, expected);
+
+    let mut bare_redecode = runtime.block_on(prepared_bare());
+    let mut bare_warm = planes_for(&bare_redecode);
+    assert_eq!(
+        drain_planar(&mut bare_redecode, &mut bare_warm),
+        consts::WINDOW_FRAMES
+    );
+    assert_eq!(
+        settle_seek(&mut bare_redecode, Duration::ZERO),
+        Duration::ZERO
+    );
+    let mut bare_seek_back = planes_for(&bare_redecode);
+    assert_eq!(
+        drain_planar(&mut bare_redecode, &mut bare_seek_back),
+        consts::WINDOW_FRAMES
+    );
+    assert_eq!(bare_seek_back, bare_reference);
+
+    let mut bare_reverse_audio = runtime.block_on(prepared_bare());
+    let mut reverse_warm = planes_for(&bare_reverse_audio);
+    assert_eq!(
+        drain_planar(&mut bare_reverse_audio, &mut reverse_warm),
+        consts::WINDOW_FRAMES
+    );
+    assert_eq!(
+        settle_seek(&mut bare_reverse_audio, Duration::ZERO),
+        Duration::ZERO
+    );
+    let mut bare_reverse = planes_for(&bare_reverse_audio);
+    assert_eq!(
+        drain_planar(&mut bare_reverse_audio, &mut bare_reverse),
+        consts::WINDOW_FRAMES
+    );
+    reverse_planes(&mut bare_reverse);
+    let mut bare_reverse_expected = bare_reference.clone();
+    reverse_planes(&mut bare_reverse_expected);
+    assert_eq!(bare_reverse, bare_reverse_expected);
 
     let mut reverse_expected = expected.clone();
     reverse_planes(&mut reverse_expected);

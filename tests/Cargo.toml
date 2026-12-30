@@ -421,7 +421,9 @@ harness = false
 [[bench]]
 name = "materialized_audio"
 harness = false
+required-features = ["audio"]
 
 [[bench]]
 name = "materialized_metronome"
 harness = false
+required-features = ["all"]

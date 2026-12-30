@@ -19,17 +19,12 @@ use kithara_integration_tests::{
 };
 
 mod consts {
-    use kithara::host::api::SESSION_BEATS_PER_BAR;
-
     pub(super) const SAMPLE_RATE: u32 = 48_000;
     pub(super) const BPM: u32 = 120;
     pub(super) const BARS: u32 = 2;
     pub(super) const BLOCK: u32 = 512;
     pub(super) const LEVEL: f32 = 0.8;
-    pub(super) const BEATS_PER_BAR: u32 = u32::from(SESSION_BEATS_PER_BAR.get());
     pub(super) const FRAMES_PER_BEAT: u32 = SAMPLE_RATE * 60 / BPM;
-    pub(super) const FRAMES: u32 = BARS * BEATS_PER_BAR * FRAMES_PER_BEAT;
-    pub(super) const BLOCKS: u32 = FRAMES / BLOCK;
     pub(super) const ATTACK_FRAMES: u32 = 96;
     pub(super) const DECAY_FRAMES: u32 = 1_680;
     pub(super) const HOLD_FRAMES: u32 = 960;
@@ -59,8 +54,20 @@ struct Applied {
     level: f32,
 }
 
+fn beats_per_bar() -> u32 {
+    u32::from(SESSION_BEATS_PER_BAR.get())
+}
+
+fn sequence_frames() -> u32 {
+    consts::BARS * beats_per_bar() * consts::FRAMES_PER_BEAT
+}
+
+fn sequence_blocks() -> u32 {
+    sequence_frames() / consts::BLOCK
+}
+
 fn frames() -> usize {
-    usize::try_from(consts::FRAMES).expect("bench frame count fits usize")
+    usize::try_from(sequence_frames()).expect("bench frame count fits usize")
 }
 
 fn block_frames() -> usize {
@@ -100,7 +107,7 @@ async fn open_host(metronome: Metronome) -> OfflineHostHarness<TestPools> {
 async fn render_capture(host: &OfflineHostHarness<TestPools>) -> Capture {
     let spec = host.spec().await;
     let mut pcm = Vec::new();
-    for _ in 0..consts::BLOCKS {
+    for _ in 0..sequence_blocks() {
         pcm.extend(host.render(block_frames()).await);
     }
     Capture {
@@ -110,11 +117,9 @@ async fn render_capture(host: &OfflineHostHarness<TestPools>) -> Capture {
     }
 }
 
-/// `render_cpu_elapsed` has an internal wall-time fallback. No public flag
-/// identifies that fallback.
 async fn measure_enabled(host: &OfflineHostHarness<TestPools>) -> Duration {
     let mut cpu = Duration::ZERO;
-    for _ in 0..consts::BLOCKS {
+    for _ in 0..sequence_blocks() {
         let (elapsed, samples) = host.render_cpu_elapsed(block_frames()).await;
         cpu += elapsed;
         drop(black_box(samples));
@@ -124,18 +129,18 @@ async fn measure_enabled(host: &OfflineHostHarness<TestPools>) -> Duration {
 
 fn admit_geometry() {
     assert_eq!(
-        consts::FRAMES % consts::BLOCK,
+        sequence_frames() % consts::BLOCK,
         0,
         "complete bars fill whole blocks"
     );
     assert_eq!(
-        consts::FRAMES,
-        consts::BLOCKS * consts::BLOCK,
+        sequence_frames(),
+        sequence_blocks() * consts::BLOCK,
         "block count covers the bar sequence"
     );
     assert_eq!(
         u32::from(SESSION_BEATS_PER_BAR.get()),
-        consts::BEATS_PER_BAR,
+        beats_per_bar(),
         "session bar holds four beats"
     );
     assert!(
@@ -251,7 +256,7 @@ fn baseline_callback(prepared: Prepared) -> Prepared {
         host.close().await;
         cpu
     });
-    drop(black_box(cpu));
+    let _ = black_box(cpu);
     prepared
 }
 
@@ -261,7 +266,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     group.sample_size(20);
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(1));
-    group.throughput(Throughput::Elements(u64::from(consts::FRAMES)));
+    group.throughput(Throughput::Elements(u64::from(sequence_frames())));
     group.bench_function(MATERIALIZED_METRONOME.benchmark_name(), |b| {
         b.iter_custom(|iters| {
             let mut total = Duration::ZERO;

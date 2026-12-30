@@ -35,6 +35,7 @@ mod consts {
     pub(super) const DISK_BYTES: u64 = 256 * 1_024 * 1_024;
     pub(super) const DISK_ASSETS: usize = 4_096;
     pub(super) const DISK_RING: usize = 32;
+    pub(super) const DISK_BATCH: usize = 2_048;
     pub(super) const TYPED_RAM: usize = 1_048_576;
     pub(super) const GROUP: &str = "audio_cache";
 }
@@ -83,7 +84,7 @@ struct EvictCase {
 }
 
 struct KeyCase {
-    pins: [MaterializedAudio; 3],
+    stale: MaterializedAudio,
     cache: GraphCache,
     keys: [MaterializationKey; 3],
 }
@@ -118,7 +119,7 @@ struct DiskCase {
     cache: GraphCache,
     key: MaterializationKey,
     next: usize,
-    root: TempDir,
+    _root: TempDir,
 }
 
 fn spec() -> AudioSpec {
@@ -342,14 +343,18 @@ fn prepare_evict() -> EvictCase {
         .write(&mut cache, 0, consts::PAGE, None, &mut ramp)
         .expect("hot page");
     let hot = cache.pin(&key, 0..1).expect("hot pin");
+    writer
+        .write(&mut cache, 1, consts::PAGE, None, &mut ramp)
+        .expect("probe page");
     let mut case = EvictCase {
         hot,
         window: Vec::new(),
         writer,
         cache,
         key,
-        next: 1,
+        next: 2,
     };
+    assert!(case.cache.contains_page(&case.key, 1));
     while case.cache.contains_page(&case.key, 1) {
         publish_page(&mut case);
         assert!(case.next < 4_096, "eviction pressure");
@@ -368,6 +373,10 @@ fn finish_evict(mut case: EvictCase) {
     let peak = case.cache.pools().stats().peak_allocated_bytes;
     assert!(peak >= case.cache.resident_bytes());
     assert!(peak <= consts::CHURN_POOL);
+    eprintln!(
+        "pin_evict_15mb peak_allocated_bytes={peak} resident_bytes={}",
+        case.cache.resident_bytes()
+    );
 }
 
 fn prepare_keys() -> KeyCase {
@@ -384,21 +393,30 @@ fn prepare_keys() -> KeyCase {
     assert_ne!(keys[0], keys[1]);
     assert_ne!(keys[0], keys[2]);
     assert_ne!(keys[1], keys[2]);
-    let pins = [
-        cache
-            .materialize(&keys[0], consts::PAGE, &mut ramp_bias(0))
-            .expect("base content"),
-        cache
-            .materialize(&keys[1], consts::PAGE, &mut ramp_bias(1_000))
+    let stale = cache
+        .materialize(&keys[0], consts::PAGE, &mut ramp_bias(0))
+        .expect("base content");
+    assert_eq!(channel0(&stale, 0)[0], sample_at(0));
+    KeyCase { stale, cache, keys }
+}
+
+fn admit_changed_keys(case: &mut KeyCase) -> [MaterializedAudio; 2] {
+    [
+        case.cache
+            .materialize(
+                black_box(&case.keys[1]),
+                consts::PAGE,
+                &mut ramp_bias(1_000),
+            )
             .expect("revision content"),
-        cache
-            .materialize(&keys[2], consts::PAGE, &mut ramp_bias(2_000))
+        case.cache
+            .materialize(
+                black_box(&case.keys[2]),
+                consts::PAGE,
+                &mut ramp_bias(2_000),
+            )
             .expect("params content"),
-    ];
-    assert_eq!(channel0(&pins[0], 0)[0], sample_at(0));
-    assert_eq!(channel0(&pins[1], 0)[0], sample_at(1_000));
-    assert_eq!(channel0(&pins[2], 0)[0], sample_at(2_000));
-    KeyCase { pins, cache, keys }
+    ]
 }
 
 fn prepare_undo() -> UndoCase {
@@ -527,7 +545,7 @@ fn prepare_disk() -> DiskCase {
         cache,
         key,
         next: 0,
-        root,
+        _root: root,
     }
 }
 
@@ -575,7 +593,7 @@ fn lookup_case(mut prepared: Resident) -> Resident {
     let index = prepared.cursor % consts::PAGE_COUNT;
     prepared.cursor = prepared.cursor.wrapping_add(1);
     let sample = lookup_sample(black_box(&prepared.audio), black_box(index));
-    drop(black_box(sample));
+    let _ = black_box(sample);
     prepared
 }
 
@@ -596,7 +614,7 @@ fn sequential_case(mut prepared: CopyCase) -> CopyCase {
         .reader()
         .read_rt(0, 0, black_box(&mut prepared.output))
         .expect("sequential copy");
-    drop(black_box(read));
+    let _ = black_box(read);
     prepared
 }
 
@@ -695,6 +713,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     assert_eq!(reverse.output, reverse.expected);
 
     let mut guard = prepare_guard();
+    run_guard(&mut guard);
     group.throughput(Throughput::Elements(1));
     group.bench_function("rt_guard/mono_48k", |b| {
         b.iter(|| run_guard(&mut guard));
@@ -708,14 +727,20 @@ fn criterion_benchmarks(c: &mut Criterion) {
     });
     finish_evict(evict);
 
-    let keys = prepare_keys();
     group.bench_function("content_invalidation", |b| {
-        b.iter(|| {
-            black_box(lookup_sample(black_box(&keys.pins[0]), 0));
-            black_box(lookup_sample(black_box(&keys.pins[1]), 0));
-            black_box(lookup_sample(black_box(&keys.pins[2]), 0))
-        });
+        b.iter_batched_ref(
+            prepare_keys,
+            |case| black_box(admit_changed_keys(case)),
+            BatchSize::PerIteration,
+        );
     });
+    let mut keys = prepare_keys();
+    let admitted = admit_changed_keys(&mut keys);
+    assert_eq!(channel0(&keys.stale, 0)[0], sample_at(0));
+    assert_eq!(channel0(&admitted[0], 0)[0], sample_at(1_000));
+    assert_eq!(channel0(&admitted[1], 0)[0], sample_at(2_000));
+    assert_ne!(channel0(&admitted[0], 0)[0], channel0(&keys.stale, 0)[0]);
+    assert_ne!(channel0(&admitted[1], 0)[0], channel0(&keys.stale, 0)[0]);
     assert_ne!(keys.keys[0], keys.keys[1]);
     drop(keys.cache);
 
@@ -761,6 +786,11 @@ fn criterion_benchmarks(c: &mut Criterion) {
             .expect("reused channel")
             .as_ptr()
     );
+    eprintln!(
+        "typed_identity peak_allocated_bytes={} resident_bytes={}",
+        typed.cache.pools().stats().peak_allocated_bytes,
+        typed.cache.resident_bytes()
+    );
 
     group.bench_function("typed_first_conversion", |b| {
         b.iter_batched_ref(
@@ -773,6 +803,18 @@ fn criterion_benchmarks(c: &mut Criterion) {
             BatchSize::PerIteration,
         );
     });
+    let mut convert = prepare_convert();
+    drop(
+        convert
+            .cache
+            .prepare::<f32>(&convert.key, 0..1, ConversionPolicy::Exact)
+            .expect("first conversion check"),
+    );
+    eprintln!(
+        "typed_first_conversion peak_allocated_bytes={} resident_bytes={}",
+        convert.cache.pools().stats().peak_allocated_bytes,
+        convert.cache.resident_bytes()
+    );
 
     let mut second = prepare_second();
     group.bench_function("typed_second_reader", |b| {
@@ -803,10 +845,29 @@ fn criterion_benchmarks(c: &mut Criterion) {
             .as_ptr()
     );
     assert_eq!(second.cache.resident_bytes(), second.resident);
+    eprintln!(
+        "typed_second_reader peak_allocated_bytes={} resident_bytes={}",
+        second.cache.pools().stats().peak_allocated_bytes,
+        second.cache.resident_bytes()
+    );
 
-    let mut spill = prepare_disk();
+    let spill = RefCell::new(prepare_disk());
     group.bench_function("disk_spill", |b| {
-        b.iter(|| spill_page(&mut spill));
+        b.iter_batched_ref(
+            || {
+                let mut case = spill.borrow_mut();
+                let case = &mut *case;
+                if case.next >= consts::DISK_BATCH {
+                    *case = prepare_disk();
+                }
+            },
+            |()| {
+                let mut case = spill.borrow_mut();
+                let case = &mut *case;
+                spill_page(case);
+            },
+            BatchSize::PerIteration,
+        );
     });
     drop(spill);
 
@@ -816,14 +877,16 @@ fn criterion_benchmarks(c: &mut Criterion) {
         b.iter_batched_ref(
             || {
                 let mut case = prefetch.borrow_mut();
-                evict_resident(&mut case);
-                let index = prefetch_index(&case);
+                let case = &mut *case;
+                evict_resident(case);
+                let index = prefetch_index(case);
                 assert!(!case.cache.contains_page(&case.key, index));
                 case.next += 1;
                 index
             },
             |index| {
                 let mut case = prefetch.borrow_mut();
+                let case = &mut *case;
                 let loaded = case
                     .cache
                     .prefetch(black_box(&case.key), [black_box(*index)])
@@ -836,8 +899,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
     });
     {
         let mut case = prefetch.borrow_mut();
-        evict_resident(&mut case);
-        let index = prefetch_index(&case);
+        let case = &mut *case;
+        evict_resident(case);
+        let index = prefetch_index(case);
         assert!(!case.cache.contains_page(&case.key, index));
         assert_eq!(
             case.cache
