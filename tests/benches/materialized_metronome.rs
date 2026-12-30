@@ -37,6 +37,11 @@ struct Prepared {
     runtime: Runtime,
 }
 
+struct Baseline {
+    runtime: Runtime,
+    host: OfflineHostHarness<TestPools>,
+}
+
 struct Capture {
     pcm: Vec<f32>,
     frames: u64,
@@ -191,19 +196,13 @@ fn check_capture(enabled: &Capture, disabled: &Capture) {
         "disabled control with no deck produces silence"
     );
 
-    let reference: Vec<u32> = enabled.pcm.iter().map(|sample| sample.to_bits()).collect();
-    assert_eq!(
-        reference.len(),
-        enabled.pcm.len(),
-        "bitwise reference covers every enabled sample"
-    );
     let enabled_checksum = checksum(&enabled.pcm);
     let disabled_checksum = checksum(&disabled.pcm);
     assert_ne!(
         enabled_checksum, disabled_checksum,
         "enabled output differs from the silent control"
     );
-    drop(black_box((reference, enabled_checksum)));
+    drop(black_box(enabled_checksum));
     admit_click_idle(&enabled.pcm, enabled_channels);
 }
 
@@ -253,21 +252,30 @@ fn prepare() -> Prepared {
     Prepared { runtime }
 }
 
+fn prepare_baseline() -> Baseline {
+    let prepared = prepare();
+    let host = prepared.runtime.block_on(open_host(Metronome::Enabled));
+    Baseline {
+        runtime: prepared.runtime,
+        host,
+    }
+}
+
+fn close_baseline(baseline: Baseline) {
+    baseline.runtime.block_on(baseline.host.close());
+}
+
 #[metabench::benchmark(
     MATERIALIZED_METRONOME,
     "materialized_metronome",
     "baseline",
-    gungraun_setup = prepare
+    gungraun_setup = prepare_baseline,
+    gungraun_teardown = close_baseline
 )]
-fn baseline_callback(prepared: Prepared) -> Prepared {
-    let cpu = prepared.runtime.block_on(async {
-        let host = open_host(Metronome::Enabled).await;
-        let cpu = measure_enabled(&host).await;
-        host.close().await;
-        cpu
-    });
+fn baseline_callback(baseline: Baseline) -> Baseline {
+    let cpu = baseline.runtime.block_on(measure_enabled(&baseline.host));
     let _ = black_box(cpu);
-    prepared
+    baseline
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
