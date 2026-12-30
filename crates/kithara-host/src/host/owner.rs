@@ -65,7 +65,7 @@ impl<C> HostPoster<C> {
 }
 
 pub struct Host<S: 'static, O: HostOwner<S> = HostCore<S>> {
-    pub(in crate::host) dispatcher: Arc<dyn HostDispatcher<O::Command>>,
+    pub(crate) dispatcher: Arc<dyn HostDispatcher<O::Command>>,
     pub(in crate::host) id: BeatGridId,
     pub(in crate::host) root_view: RootView,
     pub(in crate::host) _session: SessionRuntime<S, O>,

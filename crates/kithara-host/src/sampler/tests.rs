@@ -27,7 +27,8 @@ use super::{
     HostedSampler, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState, SamplerTarget,
 };
 use crate::{
-    DeckId, Host, HostConfig, HostSettings, HostSettingsChange, InterruptionKind, PlayError,
+    DeckId, Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
+    PlayError,
     api::Tempo,
     session::{
         graph::install_sampler,
@@ -237,7 +238,7 @@ fn realtime_null_output_keeps_the_sampler_clock_after_queue_removal() {
     use kithara_queue::{Queue, QueueConfig};
     use kithara_test_utils::wait_until_blocking;
 
-    use crate::{HostCommand, RealtimeOutput};
+    use crate::RealtimeOutput;
 
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
     let mut host = Host::new(
@@ -287,12 +288,16 @@ fn interruption_between_two_callbacks_fences_the_previous_plan_and_voices() {
     let (mut host, mut control) = fixture();
     let old = control.snapshot().expect("clock");
     immediate(&mut control).expect("queued");
-    host.notify_sampler_interruption(InterruptionKind::Began)
-        .expect("begin");
-    host.notify_sampler_interruption(InterruptionKind::Ended {
-        should_resume: true,
-    })
-    .expect("end");
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Began))
+            .expect("post begin"),
+    );
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Ended {
+            should_resume: true,
+        }))
+        .expect("post end"),
+    );
     assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
     assert_eq!(render(&mut host, 64..68), [0.0; 8]);
     assert_eq!(
@@ -407,14 +412,19 @@ fn pause_resume_stop_and_interruption_are_applied_on_the_graph() {
     assert_eq!(render(&mut host, 80..160), [0.0; 160]);
     immediate(&mut control).expect("new work");
     assert_eq!(render(&mut host, 160..164), [0.25; 8]);
-    host.notify_sampler_interruption(InterruptionKind::Began)
-        .expect("interruption");
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Began))
+            .expect("post interruption"),
+    );
     assert!(matches!(control.resume(), Err(SamplerError::Interrupted)));
     assert_eq!(render(&mut host, 164..168), [0.0; 8]);
     let ended = InterruptionKind::Ended {
         should_resume: true,
     };
-    host.notify_sampler_interruption(ended).expect("recovery");
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(ended))
+            .expect("post recovery"),
+    );
     assert_eq!(render(&mut host, 168..172), [0.0; 8]);
     let recovered = control.snapshot().expect("clock");
     assert_eq!(recovered.state(), SamplerState::Interrupted);

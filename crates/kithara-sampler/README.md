@@ -114,7 +114,7 @@ For each streamed voice, open a separate receiver on the same asset.
 Packet offsets use source frames. The first tail frame follows the attack at
 `source_start() + attack_head().region().len()`.
 
-## Session attachment
+### Session attachment
 
 Prepare resident slots at the output rate and transfer the fresh `Sampler`
 to `kithara_host::Host::insert_sampler`. Host owns the render half until

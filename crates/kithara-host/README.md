@@ -78,7 +78,7 @@ schema.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-host) for detailed contracts, invariants, and internals.
 
-## Resident sampler
+### Resident sampler
 
 Prepare a stereo-capable `Sampler` with resident slots at the output rate.
 Call `Host::insert_sampler` before minting voices and with no outstanding work.
@@ -103,24 +103,29 @@ reaches the change frame.
 
 Use `batch()` to prepare voice commands. `submit_next()` targets the next
 block. `submit_at(&snapshot, frame)` rechecks the registration, epoch, tempo
-revision, and half-open interval. Its lower bound includes deck delivery.
-Its upper bound is the applied end plus the sampler horizon. An empty
-interval admits no timed command. Graph delay shifts master PCM separately.
-Device presentation latency is outside this calculation.
+revision, and half-open interval.
+
+Its lower bound includes deck delivery. Its upper bound is the applied end
+plus the sampler horizon. An empty interval admits no timed command. Graph
+delay shifts master PCM separately. Device presentation latency is outside
+this calculation.
 
 Drain `receipts()` off the callback. Keep the `SamplerTarget` from `submit_at`.
 Use `target.seq()` to match a receipt on the same producer. Pass the target to
-`cancel` before the delivery frontier reaches it. Replace only after
-the target receives a stale rejection. Recheck the latest snapshot before
-replacement. Report a missed deadline to the application.
+`cancel` before the delivery frontier reaches it.
+
+Replace only after the target receives a stale rejection. Recheck the latest
+snapshot before replacement. Report a missed deadline to the application.
 
 `pause()`, `resume()`, and `stop()` request a block transition. Read
 `pending()`, `state()`, and `changed_at()` to confirm application. Pause
 holds voice cursors. Stop discards voices. Both invalidate pending commands.
-Forward platform notices through `Host::notify_sampler_interruption`.
-An interruption or route restart clears voices and pending work. The
-application decides when to resume, including after an end notice with
-a resume hint. An unavailable output has no admissible clock.
+
+Forward platform notices through
+`Host::send(HostCommand::SamplerInterruption(kind).into())`. An interruption
+or route restart clears voices and pending work. The application decides when
+to resume, including after an end notice with a resume hint. An unavailable
+output has no admissible clock.
 
 For incompatible PCM, call `Host::remove_sampler` and wait for its ticket.
 Use `wait_until` on a native control thread or `wait_until_async` in the

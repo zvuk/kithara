@@ -128,6 +128,7 @@ struct TempoRevision {
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
     applied: TempoTrajectory,
+    #[field(get, vis = "pub(crate)")]
     trajectory: Arc<TempoTrajectory>,
     #[field(get, copy, vis = "pub(crate)")]
     projection_revision: u64,
@@ -146,10 +147,6 @@ impl SessionTimeline {
             entries: Vec::new(),
             latest_tempo: None,
         }
-    }
-
-    pub(crate) fn trajectory(&self) -> &TempoTrajectory {
-        &self.trajectory
     }
 
     pub(crate) fn trajectory_on(&self, axis: SessionAxis) -> Option<&Arc<TempoTrajectory>> {

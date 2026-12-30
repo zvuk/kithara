@@ -118,6 +118,38 @@ impl Processor {
         }
     }
 
+    fn applied_state(
+        &self,
+        output: &OutputContext,
+        epoch: SessionEpoch,
+        binding: Binding,
+        request: Option<Request>,
+        restart: bool,
+        interrupted: bool,
+    ) -> SamplerState {
+        if output.sample_rate() != self.rate {
+            return SamplerState::Incompatible;
+        }
+        if restart || interrupted || binding.interrupted {
+            return SamplerState::Interrupted;
+        }
+        request
+            .filter(|request| request.epoch == epoch && request.version == binding.version)
+            .map_or(self.state, |request| request.state)
+    }
+
+    fn fence(&mut self, start: SessionFrame, restart: bool, state: SamplerState) {
+        let reason = if restart {
+            Refusal::Epoch
+        } else {
+            Refusal::Inactive
+        };
+        self.render.refuse_pending(start, reason);
+        if !matches!(state, SamplerState::Running | SamplerState::Paused) {
+            self.render.stop_voices();
+        }
+    }
+
     fn render_block(
         &mut self,
         output: &OutputContext,
@@ -130,49 +162,18 @@ impl Processor {
         let restart = previous.is_some_and(|old| old != epoch);
         let interrupted = binding.version != self.version;
         self.version = binding.version;
-        let request = self
-            .requests
-            .update()
-            .then(|| *self.requests.output_buffer())
-            .flatten();
-        if let Some(request) = request {
-            self.serial = request.serial;
-        }
-        let state = if output.sample_rate() != self.rate {
-            SamplerState::Incompatible
-        } else if restart || interrupted || binding.interrupted {
-            SamplerState::Interrupted
-        } else if let Some(request) =
-            request.filter(|request| request.epoch == epoch && request.version == binding.version)
-        {
-            request.state
-        } else {
-            self.state
-        };
+        let request = self.take_request();
+        let state = self.applied_state(output, epoch, binding, request, restart, interrupted);
         if previous.is_none() || restart || interrupted || request.is_some() || self.state != state
         {
             self.changed_at = start;
         }
         if restart || interrupted || self.state != state {
-            let reason = if restart {
-                Refusal::Epoch
-            } else {
-                Refusal::Inactive
-            };
-            self.render.refuse_pending(start, reason);
-            if !matches!(state, SamplerState::Running | SamplerState::Paused) {
-                self.render.stop_voices();
-            }
+            self.fence(start, restart, state);
         }
         self.state = state;
-        let status = if state == SamplerState::Running {
-            if self.render.render(output, planes).is_err() {
-                self.publish.write(None);
-                return ProcessStatus::ClearAllOutputs;
-            }
-            ProcessStatus::OutputsModified
-        } else {
-            ProcessStatus::ClearAllOutputs
+        let Some(status) = self.render_state(output, planes, state) else {
+            return ProcessStatus::ClearAllOutputs;
         };
         self.publish.write(Some(Applied {
             output: output.clone(),
@@ -182,5 +183,33 @@ impl Processor {
             serial: self.serial,
         }));
         status
+    }
+
+    fn render_state(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+        state: SamplerState,
+    ) -> Option<ProcessStatus> {
+        if state != SamplerState::Running {
+            return Some(ProcessStatus::ClearAllOutputs);
+        }
+        if self.render.render(output, planes).is_err() {
+            self.publish.write(None);
+            return None;
+        }
+        Some(ProcessStatus::OutputsModified)
+    }
+
+    fn take_request(&mut self) -> Option<Request> {
+        let request = self
+            .requests
+            .update()
+            .then(|| *self.requests.output_buffer())
+            .flatten();
+        if let Some(request) = request {
+            self.serial = request.serial;
+        }
+        request
     }
 }

@@ -158,10 +158,6 @@ struct Plan {
 }
 
 impl Route {
-    fn terminal(&self) -> bool {
-        matches!(self, Self::Retired | Self::Abandoned)
-    }
-
     fn current<T, S>(session: &SessionState<T, S>, version: u64) -> Self {
         if session.sampler_interruption == Some(InterruptionKind::Began) {
             return Self::Interrupted;
@@ -202,6 +198,10 @@ impl Route {
             trajectory: Arc::clone(trajectory),
             interruption: session.sampler_interruption,
         })
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Self::Retired | Self::Abandoned)
     }
 
     fn unchanged(&self, next: &Self) -> bool {
@@ -270,8 +270,14 @@ pub(crate) struct SamplerLink {
 }
 
 impl SamplerLink {
-    pub(crate) const fn scope(&self) -> ScopeId {
-        self.binding.scope
+    pub(crate) fn abandoned(&self) -> bool {
+        matches!(**self.port.route.load(), Route::Abandoned)
+    }
+
+    pub(crate) fn interrupt(&mut self, kind: InterruptionKind) {
+        self.binding.version = self.binding.version.wrapping_add(1);
+        self.binding.interrupted = kind == InterruptionKind::Began;
+        self.port.binding.write(Some(self.binding));
     }
 
     pub(crate) fn publish<T, S>(&self, session: &SessionState<T, S>) {
@@ -285,22 +291,16 @@ impl SamplerLink {
         });
     }
 
-    pub(crate) fn interrupt(&mut self, kind: InterruptionKind) {
-        self.binding.version = self.binding.version.wrapping_add(1);
-        self.binding.interrupted = kind == InterruptionKind::Began;
-        self.port.binding.write(Some(self.binding));
+    pub(crate) fn retire(&self) {
+        self.port.route.store(Arc::new(Route::Retired));
     }
 
     pub(crate) fn retired(&self) -> bool {
         matches!(**self.port.route.load(), Route::Retired)
     }
 
-    pub(crate) fn abandoned(&self) -> bool {
-        matches!(**self.port.route.load(), Route::Abandoned)
-    }
-
-    pub(crate) fn retire(&self) {
-        self.port.route.store(Arc::new(Route::Retired));
+    pub(crate) const fn scope(&self) -> ScopeId {
+        self.binding.scope
     }
 }
 
@@ -316,33 +316,6 @@ pub struct SamplerRegistration {
 }
 
 impl SamplerRegistration {
-    fn prepare(
-        host: DeckId,
-        id: DeckId,
-        sampler: Sampler,
-    ) -> Result<(Self, HostedSampler), SamplerError> {
-        let (control, render) = sampler.split_resident().ok_or(SamplerError::Incompatible)?;
-        let (publish, applied) = triple_buffer(&None);
-        let (request, requests) = triple_buffer(&None);
-        let (binding, bindings) = triple_buffer(&None);
-        let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
-        let registration = SamplerRegistration {
-            id,
-            render,
-            publish,
-            requests,
-            bindings,
-            port: SamplerPort {
-                route: Arc::clone(&route),
-                binding,
-            },
-        };
-        Ok((
-            registration,
-            HostedSampler::new(host, id, control, route, applied, request),
-        ))
-    }
-
     pub(crate) fn attach(
         self,
         rate: NonZeroU32,
@@ -362,9 +335,60 @@ impl SamplerRegistration {
         );
         Ok((SamplerNode::new(processor), self.port))
     }
+
+    fn prepare(
+        host: DeckId,
+        id: DeckId,
+        sampler: Sampler,
+    ) -> Result<(Self, HostedSampler), SamplerError> {
+        let (control, render) = sampler.split_resident().ok_or(SamplerError::Incompatible)?;
+        let (publish, applied) = triple_buffer(&None);
+        let (request, requests) = triple_buffer(&None);
+        let (binding, bindings) = triple_buffer(&None);
+        let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
+        let registration = Self {
+            id,
+            render,
+            publish,
+            requests,
+            bindings,
+            port: SamplerPort {
+                route: Arc::clone(&route),
+                binding,
+            },
+        };
+        Ok((
+            registration,
+            HostedSampler::new(host, id, control, route, applied, request),
+        ))
+    }
 }
 
 impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
+    /// Attaches one prepared bank. The first processed block establishes the clock.
+    /// A caller that cannot wait for the owner posts the bank and reads a refusal
+    /// from the producer's snapshot. A dropped producer makes the owner close its
+    /// registration at the next eligible pass; the scope returns after the output
+    /// acknowledges the closure.
+    ///
+    /// # Errors
+    /// Refuses incompatible banks, pending work, and Host registration failures.
+    pub fn insert_sampler(&mut self, sampler: Sampler) -> Result<HostedSampler, SamplerError> {
+        if !self.dispatcher.can_wait_for_owner() {
+            let (handle, _ticket) = self.post_sampler(sampler)?;
+            return Ok(handle);
+        }
+        let id = self.deck_id()?;
+        let (registration, mut handle) = SamplerRegistration::prepare(self.id(), id, sampler)?;
+        if let Err(error) = self.ask_sampler(HostCommand::RegisterSampler(Box::new(registration))) {
+            if let Err(geometry @ SamplerError::Geometry(_)) = handle.snapshot() {
+                return Err(geometry);
+            }
+            return Err(error.into());
+        }
+        Ok(handle)
+    }
+
     /// Posts a bank without blocking the owner. Await the ticket before use.
     /// Discard the producer on refusal. A geometry refusal reports the required
     /// rate through the producer's snapshot. A dropped producer makes the owner
@@ -381,32 +405,6 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
             SamplerRegistration::prepare(self.id(), self.deck_id()?, sampler)?;
         let ticket = self.send(HostCommand::RegisterSampler(Box::new(registration)).into())?;
         Ok((handle, ticket))
-    }
-
-    /// Attaches one prepared bank. The first processed block establishes the clock.
-    /// A dropped producer makes the owner close its registration at the next
-    /// eligible pass; the scope returns after the output acknowledges the closure.
-    ///
-    /// # Errors
-    /// Refuses incompatible banks, pending work, and Host registration failures.
-    pub fn insert_sampler(&mut self, sampler: Sampler) -> Result<HostedSampler, SamplerError> {
-        let id = self.deck_id()?;
-        let (registration, mut handle) = SamplerRegistration::prepare(self.id(), id, sampler)?;
-        if let Err(error) = self.ask_sampler(HostCommand::RegisterSampler(Box::new(registration))) {
-            if let Err(geometry @ SamplerError::Geometry(_)) = handle.snapshot() {
-                return Err(geometry);
-            }
-            return Err(error.into());
-        }
-        Ok(handle)
-    }
-
-    /// Reports a platform interruption. Only the application can request resume.
-    ///
-    /// # Errors
-    /// Returns the Host refusal when the session cannot accept the notification.
-    pub fn notify_sampler_interruption(&self, kind: InterruptionKind) -> Result<(), PlayError> {
-        self.ask_sampler(HostCommand::SamplerInterruption(kind))
     }
 
     /// Posts a release. The ticket settles after scope retirement.
