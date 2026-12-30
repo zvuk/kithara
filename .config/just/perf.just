@@ -14,6 +14,20 @@ sample-math:
 sample-path:
     just perf bench run --bench-target kithara-signal:sample_path
 
+# Materialized audio pages: resident lookup, forward and reverse copy, pin and
+# evict churn, typed conversion reuse and disk spill with prefetch.
+audio-cache:
+    just perf bench run --bench-target kithara-audio-cache:audio_cache
+
+# Cached against uncached decode: re-read, reverse-in-window, seek-back and
+# streaming write-through overhead.
+materialized-audio:
+    just perf bench run --bench-target kithara-integration-tests:materialized_audio
+
+# Host metronome callback measured through the offline engine.
+materialized-metronome:
+    just perf bench run --bench-target kithara-integration-tests:materialized_metronome
+
 # Random-phase STFT overlap-add spectral sustain benchmarks (N = 2048/4096/8192, hop = N/2 and N/4).
 spectral-sustain:
     just perf bench run --bench-target kithara-dsp:spectral_sustain:spectrum

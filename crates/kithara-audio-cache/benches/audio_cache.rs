@@ -1,0 +1,872 @@
+#![forbid(unsafe_code)]
+
+use std::{cell::RefCell, hint::black_box, num::NonZeroU32};
+
+use criterion::{BatchSize, Criterion, Throughput};
+use kithara_assets::{AssetStore, StorageBackend};
+use kithara_audio_cache::{
+    AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheError, CacheWritePolicy,
+    ConversionPolicy, DiskCodec, DiskRetentionPolicy, MaterializationKey, MaterializedAudio,
+    PageMiss, ReadOutcome, SpillStatus, TrackScope, WriteStatus,
+};
+use kithara_bufpool::{
+    OverallBudget, Pool, PoolConfig, PoolKey, PoolRegion, PoolSlot, SampleBuffer, VecKey,
+};
+use kithara_platform::CancelScope;
+use kithara_sample::Sample;
+use kithara_signal::AudioSpec;
+use kithara_test_utils::{
+    bufpool::{self, TestPools},
+    kithara_platform::time::Duration,
+};
+use tempfile::TempDir;
+
+mod consts {
+    pub(super) const RATE_HZ: u32 = 48_000;
+    pub(super) const PAGE: usize = 4_096;
+    pub(super) const PAGE_COUNT: usize = 16;
+    pub(super) const FRAMES: usize = PAGE * PAGE_COUNT;
+    pub(super) const READ_RAM: usize = 4_194_304;
+    pub(super) const CHURN_RAM: usize = 15_000_000;
+    pub(super) const CHURN_POOL: usize = 64_000_000;
+    pub(super) const CHURN_BUFFERS: usize = 2_048;
+    pub(super) const WINDOW: usize = 2;
+    pub(super) const DISK_RAM: usize = 131_072;
+    pub(super) const DISK_BYTES: u64 = 256 * 1_024 * 1_024;
+    pub(super) const DISK_ASSETS: usize = 4_096;
+    pub(super) const DISK_RING: usize = 32;
+    pub(super) const TYPED_RAM: usize = 1_048_576;
+    pub(super) const GROUP: &str = "audio_cache";
+}
+
+type I16Key = VecKey<Sample<i16>, 8>;
+type I16Buf = <I16Key as PoolKey>::Buffer;
+type GraphCache = AudioCache<TestPools>;
+type TypedCache = AudioCache<TypedPools, I16Buf>;
+
+#[derive(Pool)]
+struct TypedPools {
+    graph: PoolSlot<f32>,
+    i16s: PoolSlot<I16Key>,
+}
+
+struct Resident {
+    audio: MaterializedAudio,
+    cursor: usize,
+}
+
+struct CopyCase {
+    audio: MaterializedAudio,
+    output: Vec<f32>,
+    expected: Vec<f32>,
+}
+
+struct GuardCase {
+    audio: MaterializedAudio,
+    forward: Vec<f32>,
+    reverse: Vec<f32>,
+    expected: Vec<f32>,
+    expected_rev: Vec<f32>,
+    sample: Option<f32>,
+    read: Option<ReadOutcome>,
+    reverse_ok: bool,
+    miss: Option<PageMiss>,
+}
+
+struct EvictCase {
+    hot: MaterializedAudio,
+    window: Vec<MaterializedAudio>,
+    writer: AudioCacheWriter,
+    cache: GraphCache,
+    key: MaterializationKey,
+    next: usize,
+}
+
+struct KeyCase {
+    pins: [MaterializedAudio; 3],
+    cache: GraphCache,
+    keys: [MaterializationKey; 3],
+}
+
+struct UndoCase {
+    cache: GraphCache,
+    key: MaterializationKey,
+    expected: Vec<f32>,
+}
+
+struct TypedCase {
+    native: MaterializedAudio<I16Buf>,
+    cache: TypedCache,
+    key: MaterializationKey,
+}
+
+struct ConvertCase {
+    cache: TypedCache,
+    key: MaterializationKey,
+}
+
+struct SecondCase {
+    first: MaterializedAudio<SampleBuffer>,
+    cache: TypedCache,
+    key: MaterializationKey,
+    resident: usize,
+}
+
+struct DiskCase {
+    pin: Option<MaterializedAudio>,
+    writer: AudioCacheWriter,
+    cache: GraphCache,
+    key: MaterializationKey,
+    next: usize,
+    root: TempDir,
+}
+
+fn spec() -> AudioSpec {
+    AudioSpec::mono(NonZeroU32::new(consts::RATE_HZ).expect("nonzero 48 kHz"))
+}
+
+fn ramp(frame: usize, _: usize) -> Result<f32, CacheError> {
+    let sample = u16::try_from(frame % 65_536).expect("ramp fits u16");
+    Ok(f32::from(sample))
+}
+
+fn ramp_bias(bias: usize) -> impl FnMut(usize, usize) -> Result<f32, CacheError> {
+    move |frame, _| ramp(frame + bias, 0)
+}
+
+fn i16_ramp(frame: usize, _: usize) -> Result<Sample<i16>, CacheError> {
+    let code = i16::try_from(frame % 16_384).expect("ramp fits i16");
+    Ok(Sample::<i16>::new(code).expect("full-scale i16"))
+}
+
+fn refuse_f32(_: usize, _: usize) -> Result<f32, CacheError> {
+    panic!("undo hit must reuse resident PCM");
+}
+
+fn sample_at(frame: usize) -> f32 {
+    ramp(frame, 0).expect("finite ramp")
+}
+
+fn expected_ramp(frames: usize) -> Vec<f32> {
+    (0..frames).map(sample_at).collect()
+}
+
+fn graph_cache(ram_bytes: usize, pools: bufpool::Pools) -> GraphCache {
+    let scope = CancelScope::new(None);
+    AudioCache::try_new::<f32>(
+        AudioCacheConfig::new(ram_bytes, consts::PAGE),
+        pools,
+        &scope.token(),
+    )
+    .expect("graph cache")
+}
+
+fn graph_key(cache: &GraphCache, source_id: u64) -> MaterializationKey {
+    cache
+        .key(TrackScope::new(source_id), spec())
+        .expect("graph key")
+}
+
+fn fill_ramp(cache: &mut GraphCache, key: &MaterializationKey, frames: usize) -> MaterializedAudio {
+    cache
+        .materialize(key, frames, &mut ramp)
+        .expect("resident ramp")
+}
+
+fn channel0(audio: &MaterializedAudio, index: usize) -> &[f32] {
+    audio
+        .view(index)
+        .expect("resident page")
+        .channel(0)
+        .expect("mono channel")
+}
+
+fn lookup_sample(audio: &MaterializedAudio, index: usize) -> f32 {
+    let page = audio.reader().page(index).expect("resident lookup");
+    page.channel(0).expect("mono lookup")[0]
+}
+
+fn copy_reverse(audio: &MaterializedAudio, output: &mut [f32]) -> bool {
+    let reader = audio.reader();
+    let pages = output.len().div_ceil(consts::PAGE);
+    let mut written = 0;
+    for index in (0..pages).rev() {
+        let Ok(page) = reader.page(index) else {
+            return false;
+        };
+        let Ok(channel) = page.channel(0) else {
+            return false;
+        };
+        let valid = page.valid_frames();
+        for sample in channel[..valid].iter().rev() {
+            if written == output.len() {
+                return false;
+            }
+            output[written] = *sample;
+            written += 1;
+        }
+    }
+    written == output.len()
+}
+
+fn prepare_resident() -> Resident {
+    let mut cache = graph_cache(consts::READ_RAM, bufpool::pools());
+    let key = graph_key(&cache, 1);
+    let audio = fill_ramp(&mut cache, &key, consts::FRAMES);
+    for index in 0..consts::PAGE_COUNT {
+        assert_eq!(
+            lookup_sample(&audio, index),
+            sample_at(index * consts::PAGE)
+        );
+    }
+    drop(cache);
+    Resident { audio, cursor: 0 }
+}
+
+fn prepare_copy() -> CopyCase {
+    let mut cache = graph_cache(consts::READ_RAM, bufpool::pools());
+    let key = graph_key(&cache, 1);
+    let audio = fill_ramp(&mut cache, &key, consts::FRAMES);
+    let expected = expected_ramp(consts::FRAMES);
+    let mut output = vec![0.0; consts::FRAMES];
+    let read = audio
+        .reader()
+        .read_rt(0, 0, &mut output)
+        .expect("forward copy");
+    assert_eq!(read.frames, consts::FRAMES);
+    assert_eq!(read.miss, None);
+    assert_eq!(output, expected);
+    drop(cache);
+    CopyCase {
+        audio,
+        output: vec![0.0; consts::FRAMES],
+        expected,
+    }
+}
+
+fn prepare_reverse() -> CopyCase {
+    let mut prepared = prepare_copy();
+    let mut reversed = vec![0.0; consts::FRAMES];
+    assert!(copy_reverse(&prepared.audio, &mut reversed));
+    let mut expected_rev = prepared.expected.clone();
+    expected_rev.reverse();
+    assert_eq!(reversed, expected_rev);
+    prepared.output = reversed;
+    prepared.expected = expected_rev;
+    prepared
+}
+
+fn prepare_guard() -> GuardCase {
+    let copy = prepare_copy();
+    let mut expected_rev = copy.expected.clone();
+    expected_rev.reverse();
+    GuardCase {
+        audio: copy.audio,
+        forward: vec![0.0; consts::FRAMES],
+        reverse: vec![0.0; consts::FRAMES],
+        expected: copy.expected,
+        expected_rev,
+        sample: None,
+        read: None,
+        reverse_ok: false,
+        miss: None,
+    }
+}
+
+fn inspect_guard(case: &GuardCase) {
+    assert_eq!(case.sample, Some(sample_at(0)));
+    let read = case.read.expect("guarded forward read");
+    assert_eq!(read.frames, consts::FRAMES);
+    assert_eq!(read.miss, None);
+    assert_eq!(case.forward, case.expected);
+    assert!(case.reverse_ok);
+    assert_eq!(case.reverse, case.expected_rev);
+    assert_eq!(
+        case.miss.map(|miss| miss.page_index),
+        Some(consts::PAGE_COUNT)
+    );
+}
+
+fn run_guard(case: &mut GuardCase) {
+    let GuardCase {
+        audio,
+        forward,
+        reverse,
+        sample,
+        read,
+        reverse_ok,
+        miss,
+        ..
+    } = case;
+    assert_no_alloc::assert_no_alloc(|| {
+        *sample = audio
+            .reader()
+            .page(0)
+            .ok()
+            .and_then(|page| page.channel(0).ok())
+            .map(|channel| channel[0]);
+        *read = audio.reader().read_rt(0, 0, forward).ok();
+        *reverse_ok = copy_reverse(audio, reverse);
+        *miss = audio.reader().page(consts::PAGE_COUNT).err();
+    });
+}
+
+fn churn_pools() -> bufpool::Pools {
+    let bytes = PoolConfig::builder().max_buffers(32).build();
+    let samples = PoolConfig::builder()
+        .max_buffers(consts::CHURN_BUFFERS)
+        .build();
+    bufpool::pools_with(consts::CHURN_POOL, bytes, samples)
+}
+
+fn publish_page(case: &mut EvictCase) {
+    let index = case.next;
+    case.writer
+        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+        .expect("churn write");
+    case.window
+        .push(case.cache.pin(&case.key, index..index + 1).expect("window"));
+    if case.window.len() > consts::WINDOW {
+        drop(case.window.remove(0));
+    }
+    case.next += 1;
+}
+
+fn prepare_evict() -> EvictCase {
+    let mut cache = graph_cache(consts::CHURN_RAM, churn_pools());
+    let key = graph_key(&cache, 1);
+    let writer = cache
+        .writer(&key, CacheWritePolicy::Playback)
+        .expect("churn writer");
+    writer
+        .write(&mut cache, 0, consts::PAGE, None, &mut ramp)
+        .expect("hot page");
+    let hot = cache.pin(&key, 0..1).expect("hot pin");
+    let mut case = EvictCase {
+        hot,
+        window: Vec::new(),
+        writer,
+        cache,
+        key,
+        next: 1,
+    };
+    while case.cache.contains_page(&case.key, 1) {
+        publish_page(&mut case);
+        assert!(case.next < 4_096, "eviction pressure");
+    }
+    assert_eq!(lookup_sample(&case.hot, 0), sample_at(0));
+    assert!(!case.cache.contains_page(&case.key, 1));
+    case
+}
+
+fn finish_evict(mut case: EvictCase) {
+    assert_eq!(lookup_sample(&case.hot, 0), sample_at(0));
+    case.window.clear();
+    drop(case.hot);
+    case.cache.collect();
+    assert!(case.cache.resident_bytes() <= consts::CHURN_RAM);
+    let peak = case.cache.pools().stats().peak_allocated_bytes;
+    assert!(peak >= case.cache.resident_bytes());
+    assert!(peak <= consts::CHURN_POOL);
+}
+
+fn prepare_keys() -> KeyCase {
+    let mut cache = graph_cache(consts::READ_RAM, bufpool::pools());
+    let keys = [
+        cache.key(TrackScope::new(17), spec()).expect("base key"),
+        cache
+            .key(TrackScope::new(17).with_revision(1), spec())
+            .expect("revision key"),
+        cache
+            .key(TrackScope::new(17).with_params_hash(9), spec())
+            .expect("params key"),
+    ];
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(keys[0], keys[2]);
+    assert_ne!(keys[1], keys[2]);
+    let pins = [
+        cache
+            .materialize(&keys[0], consts::PAGE, &mut ramp_bias(0))
+            .expect("base content"),
+        cache
+            .materialize(&keys[1], consts::PAGE, &mut ramp_bias(1_000))
+            .expect("revision content"),
+        cache
+            .materialize(&keys[2], consts::PAGE, &mut ramp_bias(2_000))
+            .expect("params content"),
+    ];
+    assert_eq!(channel0(&pins[0], 0)[0], sample_at(0));
+    assert_eq!(channel0(&pins[1], 0)[0], sample_at(1_000));
+    assert_eq!(channel0(&pins[2], 0)[0], sample_at(2_000));
+    KeyCase { pins, cache, keys }
+}
+
+fn prepare_undo() -> UndoCase {
+    let mut cache = graph_cache(consts::READ_RAM, bufpool::pools());
+    let key = graph_key(&cache, 1);
+    let first = fill_ramp(&mut cache, &key, consts::PAGE);
+    let expected = channel0(&first, 0).to_vec();
+    drop(first);
+    let other = graph_key(&cache, 18);
+    drop(fill_ramp(&mut cache, &other, consts::PAGE));
+    let undo = cache
+        .materialize(&key, consts::PAGE, &mut refuse_f32)
+        .expect("undo hit");
+    assert_eq!(channel0(&undo, 0), expected.as_slice());
+    drop(undo);
+    UndoCase {
+        cache,
+        key,
+        expected,
+    }
+}
+
+fn typed_pools() -> PoolRegion<TypedPools> {
+    let cfg = PoolConfig::builder().max_buffers(8).build();
+    TypedPools::builder(OverallBudget(consts::TYPED_RAM))
+        .graph(cfg)
+        .i16s(cfg)
+        .build()
+        .expect("typed pools")
+}
+
+fn typed_cache() -> TypedCache {
+    let scope = CancelScope::new(None);
+    AudioCache::try_new::<I16Key>(
+        AudioCacheConfig::<Sample<i16>>::new(consts::TYPED_RAM, consts::PAGE),
+        typed_pools(),
+        &scope.token(),
+    )
+    .expect("typed cache")
+}
+
+fn typed_key(cache: &TypedCache) -> MaterializationKey {
+    cache.key(TrackScope::new(1), spec()).expect("typed key")
+}
+
+fn prepare_typed() -> TypedCase {
+    let mut cache = typed_cache();
+    let key = typed_key(&cache);
+    let native = cache
+        .materialize(&key, consts::PAGE, &mut i16_ramp)
+        .expect("typed native");
+    let reused = cache
+        .prepare::<I16Key>(&key, 0..1, ConversionPolicy::Exact)
+        .expect("typed identity");
+    let native_ptr = native
+        .view(0)
+        .expect("native page")
+        .channel(0)
+        .expect("native channel")
+        .as_ptr();
+    let reused_ptr = reused
+        .view(0)
+        .expect("reused page")
+        .channel(0)
+        .expect("reused channel")
+        .as_ptr();
+    assert_eq!(native_ptr, reused_ptr);
+    drop(reused);
+    TypedCase { native, cache, key }
+}
+
+fn prepare_convert() -> ConvertCase {
+    let mut cache = typed_cache();
+    let key = typed_key(&cache);
+    drop(
+        cache
+            .materialize(&key, consts::PAGE, &mut i16_ramp)
+            .expect("unconverted typed page"),
+    );
+    ConvertCase { cache, key }
+}
+
+fn prepare_second() -> SecondCase {
+    let mut convert = prepare_convert();
+    let first = convert
+        .cache
+        .prepare::<f32>(&convert.key, 0..1, ConversionPolicy::Exact)
+        .expect("first conversion");
+    let resident = convert.cache.resident_bytes();
+    SecondCase {
+        first,
+        cache: convert.cache,
+        key: convert.key,
+        resident,
+    }
+}
+
+fn disk_cache(root: &TempDir) -> GraphCache {
+    let scope = CancelScope::new(None);
+    let pools = bufpool::pools();
+    let store = AssetStore::builder(pools.clone())
+        .backend(StorageBackend::Disk {
+            root: root.path().into(),
+        })
+        .max_bytes(consts::DISK_BYTES)
+        .max_assets(consts::DISK_ASSETS)
+        .cancel(scope.token())
+        .into_config();
+    let disk = AudioDisk::open(store, DiskRetentionPolicy::QuotaLru).expect("audio disk");
+    let config = AudioCacheConfig::new(consts::DISK_RAM, consts::PAGE)
+        .with_codec(DiskCodec::graph_f32())
+        .with_disk(disk);
+    AudioCache::try_new::<f32>(config, pools, &scope.token()).expect("disk cache")
+}
+
+fn prepare_disk() -> DiskCase {
+    let root = tempfile::tempdir().expect("disk root");
+    let mut cache = disk_cache(&root);
+    let key = graph_key(&cache, 1);
+    let writer = cache
+        .writer(&key, CacheWritePolicy::BackgroundScan)
+        .expect("scan writer");
+    DiskCase {
+        pin: None,
+        writer,
+        cache,
+        key,
+        next: 0,
+        root,
+    }
+}
+
+fn spill_page(case: &mut DiskCase) {
+    let index = case.next;
+    let status = case
+        .writer
+        .write(&mut case.cache, index, consts::PAGE, None, &mut ramp)
+        .expect("disk spill");
+    assert_eq!(status, WriteStatus::Disk(SpillStatus::Stored));
+    case.next += 1;
+}
+
+fn evict_resident(case: &mut DiskCase) {
+    case.pin = None;
+    case.cache.collect();
+    let ram = case.cache.ram_bytes();
+    case.cache
+        .reserve_staging(ram.saturating_sub(1), CacheWritePolicy::Playback)
+        .expect("staging pressure");
+    case.cache
+        .reserve_staging(0, CacheWritePolicy::Playback)
+        .expect("staging release");
+}
+
+fn seed_disk_ring(case: &mut DiskCase) {
+    for _ in 0..consts::DISK_RING {
+        spill_page(case);
+    }
+    evict_resident(case);
+}
+
+fn prefetch_index(case: &DiskCase) -> usize {
+    case.next % consts::DISK_RING
+}
+
+#[metabench::benchmark(
+    AUDIO_CACHE_LOOKUP,
+    "audio_cache",
+    "resident_lookup",
+    gungraun_setup = prepare_lookup
+)]
+#[bench::mono_48k(())]
+fn lookup_case(mut prepared: Resident) -> Resident {
+    let index = prepared.cursor % consts::PAGE_COUNT;
+    prepared.cursor = prepared.cursor.wrapping_add(1);
+    let sample = lookup_sample(black_box(&prepared.audio), black_box(index));
+    drop(black_box(sample));
+    prepared
+}
+
+fn prepare_lookup(_: ()) -> Resident {
+    prepare_resident()
+}
+
+#[metabench::benchmark(
+    AUDIO_CACHE_SEQUENTIAL,
+    "audio_cache",
+    "sequential",
+    gungraun_setup = prepare_sequential
+)]
+#[bench::mono_48k(())]
+fn sequential_case(mut prepared: CopyCase) -> CopyCase {
+    let read = prepared
+        .audio
+        .reader()
+        .read_rt(0, 0, black_box(&mut prepared.output))
+        .expect("sequential copy");
+    drop(black_box(read));
+    prepared
+}
+
+fn prepare_sequential(_: ()) -> CopyCase {
+    prepare_copy()
+}
+
+#[metabench::benchmark(
+    AUDIO_CACHE_REVERSE,
+    "audio_cache",
+    "reverse",
+    gungraun_setup = prepare_reverse_case
+)]
+#[bench::mono_48k(())]
+fn reverse_case(mut prepared: CopyCase) -> CopyCase {
+    assert!(copy_reverse(
+        black_box(&prepared.audio),
+        black_box(&mut prepared.output)
+    ));
+    prepared
+}
+
+fn prepare_reverse_case(_: ()) -> CopyCase {
+    prepare_reverse()
+}
+
+#[metabench::benchmark(
+    AUDIO_CACHE_RT_GUARD,
+    "audio_cache",
+    "rt_guard",
+    gungraun_setup = prepare_guard_case
+)]
+#[bench::mono_48k(())]
+fn guard_case(mut prepared: GuardCase) -> GuardCase {
+    run_guard(&mut prepared);
+    inspect_guard(&prepared);
+    prepared
+}
+
+fn prepare_guard_case(_: ()) -> GuardCase {
+    prepare_guard()
+}
+
+fn copy_bytes() -> Throughput {
+    Throughput::Bytes(u64::try_from(consts::FRAMES * size_of::<f32>()).expect("copy bytes"))
+}
+
+fn criterion_benchmarks(c: &mut Criterion) {
+    let mut group = c.benchmark_group(consts::GROUP);
+    group.sample_size(20);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(1));
+
+    let mut lookup = prepare_resident();
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("resident_lookup/mono_48k", |b| {
+        b.iter(|| {
+            let index = lookup.cursor % consts::PAGE_COUNT;
+            lookup.cursor = lookup.cursor.wrapping_add(1);
+            black_box(lookup_sample(black_box(&lookup.audio), black_box(index)))
+        });
+    });
+
+    let mut sequential = prepare_copy();
+    group.throughput(copy_bytes());
+    group.bench_function("sequential/mono_48k", |b| {
+        b.iter(|| {
+            black_box(
+                sequential
+                    .audio
+                    .reader()
+                    .read_rt(0, 0, black_box(&mut sequential.output))
+                    .expect("sequential copy"),
+            )
+        });
+    });
+    let read = sequential
+        .audio
+        .reader()
+        .read_rt(0, 0, &mut sequential.output)
+        .expect("sequential check");
+    assert_eq!(read.frames, consts::FRAMES);
+    assert_eq!(read.miss, None);
+    assert_eq!(sequential.output, sequential.expected);
+
+    let mut reverse = prepare_reverse();
+    group.bench_function("reverse/mono_48k", |b| {
+        b.iter(|| {
+            black_box(copy_reverse(
+                black_box(&reverse.audio),
+                black_box(&mut reverse.output),
+            ))
+        });
+    });
+    assert!(copy_reverse(&reverse.audio, &mut reverse.output));
+    assert_eq!(reverse.output, reverse.expected);
+
+    let mut guard = prepare_guard();
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("rt_guard/mono_48k", |b| {
+        b.iter(|| run_guard(&mut guard));
+    });
+    inspect_guard(&guard);
+
+    let mut evict = prepare_evict();
+    group.throughput(Throughput::Elements(1));
+    group.bench_function("pin_evict_15mb", |b| {
+        b.iter(|| publish_page(&mut evict));
+    });
+    finish_evict(evict);
+
+    let keys = prepare_keys();
+    group.bench_function("content_invalidation", |b| {
+        b.iter(|| {
+            black_box(lookup_sample(black_box(&keys.pins[0]), 0));
+            black_box(lookup_sample(black_box(&keys.pins[1]), 0));
+            black_box(lookup_sample(black_box(&keys.pins[2]), 0))
+        });
+    });
+    assert_ne!(keys.keys[0], keys.keys[1]);
+    drop(keys.cache);
+
+    let mut undo = prepare_undo();
+    group.bench_function("lru_undo_hit", |b| {
+        b.iter_with_large_drop(|| {
+            undo.cache
+                .materialize(black_box(&undo.key), consts::PAGE, &mut refuse_f32)
+                .expect("undo hit")
+        });
+    });
+    let undo_audio = undo
+        .cache
+        .materialize(&undo.key, consts::PAGE, &mut refuse_f32)
+        .expect("undo check");
+    assert_eq!(channel0(&undo_audio, 0), undo.expected.as_slice());
+
+    let mut typed = prepare_typed();
+    group.bench_function("typed_identity", |b| {
+        b.iter_with_large_drop(|| {
+            typed
+                .cache
+                .prepare::<I16Key>(black_box(&typed.key), 0..1, ConversionPolicy::Exact)
+                .expect("typed identity")
+        });
+    });
+    let reused = typed
+        .cache
+        .prepare::<I16Key>(&typed.key, 0..1, ConversionPolicy::Exact)
+        .expect("typed identity check");
+    assert_eq!(
+        typed
+            .native
+            .view(0)
+            .expect("native page")
+            .channel(0)
+            .expect("native channel")
+            .as_ptr(),
+        reused
+            .view(0)
+            .expect("reused page")
+            .channel(0)
+            .expect("reused channel")
+            .as_ptr()
+    );
+
+    group.bench_function("typed_first_conversion", |b| {
+        b.iter_batched_ref(
+            prepare_convert,
+            |case| {
+                case.cache
+                    .prepare::<f32>(black_box(&case.key), 0..1, ConversionPolicy::Exact)
+                    .expect("first conversion")
+            },
+            BatchSize::PerIteration,
+        );
+    });
+
+    let mut second = prepare_second();
+    group.bench_function("typed_second_reader", |b| {
+        b.iter_with_large_drop(|| {
+            second
+                .cache
+                .prepare::<f32>(black_box(&second.key), 0..1, ConversionPolicy::Exact)
+                .expect("second conversion")
+        });
+    });
+    let again = second
+        .cache
+        .prepare::<f32>(&second.key, 0..1, ConversionPolicy::Exact)
+        .expect("second check");
+    assert_eq!(
+        second
+            .first
+            .view(0)
+            .expect("first page")
+            .channel(0)
+            .expect("first channel")
+            .as_ptr(),
+        again
+            .view(0)
+            .expect("second page")
+            .channel(0)
+            .expect("second channel")
+            .as_ptr()
+    );
+    assert_eq!(second.cache.resident_bytes(), second.resident);
+
+    let mut spill = prepare_disk();
+    group.bench_function("disk_spill", |b| {
+        b.iter(|| spill_page(&mut spill));
+    });
+    drop(spill);
+
+    let prefetch = RefCell::new(prepare_disk());
+    seed_disk_ring(&mut prefetch.borrow_mut());
+    group.bench_function("disk_prefetch", |b| {
+        b.iter_batched_ref(
+            || {
+                let mut case = prefetch.borrow_mut();
+                evict_resident(&mut case);
+                let index = prefetch_index(&case);
+                assert!(!case.cache.contains_page(&case.key, index));
+                case.next += 1;
+                index
+            },
+            |index| {
+                let mut case = prefetch.borrow_mut();
+                let loaded = case
+                    .cache
+                    .prefetch(black_box(&case.key), [black_box(*index)])
+                    .expect("disk prefetch");
+                assert_eq!(loaded, 1);
+                loaded
+            },
+            BatchSize::PerIteration,
+        );
+    });
+    {
+        let mut case = prefetch.borrow_mut();
+        evict_resident(&mut case);
+        let index = prefetch_index(&case);
+        assert!(!case.cache.contains_page(&case.key, index));
+        assert_eq!(
+            case.cache
+                .prefetch(&case.key, [index])
+                .expect("prefetch check"),
+            1
+        );
+        let loaded = case
+            .cache
+            .pin(&case.key, index..index + 1)
+            .expect("prefetched pin");
+        assert_eq!(
+            lookup_sample(&loaded, index),
+            sample_at(index * consts::PAGE)
+        );
+        drop(loaded);
+    }
+    drop(prefetch);
+
+    group.finish();
+}
+
+metabench::main!(
+    criterion = criterion_benchmarks,
+    benchmarks = [
+        AUDIO_CACHE_LOOKUP,
+        AUDIO_CACHE_SEQUENTIAL,
+        AUDIO_CACHE_REVERSE,
+        AUDIO_CACHE_RT_GUARD
+    ],
+    allocator = assert_no_alloc::AllocDisabler,
+);

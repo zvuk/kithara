@@ -325,6 +325,7 @@ kithara-test-dylib = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { workspace = true }
+kithara-audio-cache = { workspace = true }
 metabench = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
@@ -415,4 +416,12 @@ harness = false
 
 [[bench]]
 name = "native_decode_cases"
+harness = false
+
+[[bench]]
+name = "materialized_audio"
+harness = false
+
+[[bench]]
+name = "materialized_metronome"
 harness = false
