@@ -35,7 +35,7 @@ use kithara_ui::{
 };
 use kithara_ui_gallery::custom::RegionDemo;
 
-#[path = "../../../kithara-ui/tests/fixtures/region.rs"]
+#[path = "../../../kithara-ui/tests/support/region.rs"]
 mod fixture;
 
 use fixture::{AREA, REGION as INITIAL, backdrop};

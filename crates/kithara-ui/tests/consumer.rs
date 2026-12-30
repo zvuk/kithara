@@ -10,7 +10,7 @@ use kithara_ui::{
     shaping::TextContext,
 };
 
-#[path = "fixtures/region.rs"]
+#[path = "support/region.rs"]
 mod fixture;
 
 use fixture::{AREA, REGION, SOURCE, backdrop};
