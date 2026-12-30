@@ -147,6 +147,17 @@ impl KnobSkin {
                 origin,
             ));
         }
+        let turn = std::f32::consts::TAU;
+        let bottom = std::f32::consts::FRAC_PI_2;
+        let past = (bottom - (self.start_angle + self.sweep_angle)).rem_euclid(turn);
+        if past <= 0.0 || past >= turn - self.sweep_angle {
+            return Err(bad_metric(
+                "knob.sweep_angle",
+                self.sweep_angle,
+                "must leave the bottom of the dial open",
+                origin,
+            ));
+        }
         for (field, value) in [
             ("knob.body_ratio", self.body_ratio),
             ("knob.small_indicator_start", self.small_indicator_start),

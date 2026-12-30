@@ -225,6 +225,8 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::unknown_fine_drag("fine_drag: NaN", "knob.fine_drag")]
 #[case::body_past_the_arc("body_ratio: 2.0", "knob.body_ratio")]
 #[case::arc_past_a_turn("sweep_angle: 7.0", "knob.sweep_angle")]
+#[case::full_turn("sweep_angle: 6.2831855", "knob.sweep_angle")]
+#[case::over_the_bottom("sweep_angle: 5.5", "knob.sweep_angle")]
 #[case::negative_ring("track_width: -2.0", "knob.track_width")]
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
 fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
