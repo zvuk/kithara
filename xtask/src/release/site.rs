@@ -176,15 +176,14 @@ pub(super) fn section(
     let version = escape(version);
     let mut html = String::new();
 
-    let _ = write!(
+    let _ = writeln!(
         html,
         r#"<section id="latest" class="panel release">
 <div class="panel-head"><h2>Release</h2><span class="release-version">{version}</span>
 <nav class="release-nav"><a href="{release}">Notes</a><a href="{changelog}">Changelog</a><a href="{repo}">GitHub</a></nav></div>
 <div class="tabs">
 <input type="radio" name="release-view" id="release-docs" checked><label for="release-docs">Docs</label>
-<input type="radio" name="release-view" id="release-downloads"><label for="release-downloads">Downloads</label>
-"#
+<input type="radio" name="release-view" id="release-downloads"><label for="release-downloads">Downloads</label>"#
     );
     if !crates.is_empty() {
         let _ = write!(
