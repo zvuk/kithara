@@ -394,7 +394,7 @@ fn private_packet_conversions_reject_foreign_sessions_and_preserve_borrows() {
     assert_eq!(res, Ok(WriteStatus::Resident));
     let held = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("own");
     assert_eq!(ch0(&held, 0)[7].get(), 7.);
-    let miss = |c: &mut crate::AudioCache<_, _>| {
+    let miss = |c: &mut AudioCache<_, _>| {
         let conv = c.prepare::<F64Key>(&k, 0..1, Exact).unwrap();
         c.pin(&k, 0..1).unwrap().view(0).is_none() && conv.view(0).is_none()
     };
