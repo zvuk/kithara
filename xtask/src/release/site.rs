@@ -186,10 +186,9 @@ pub(super) fn section(
 <input type="radio" name="release-view" id="release-downloads"><label for="release-downloads">Downloads</label>"#
     );
     if !crates.is_empty() {
-        let _ = write!(
+        let _ = writeln!(
             html,
-            r#"<input type="radio" name="release-view" id="release-crates"><label for="release-crates">Crates<span class="release-count">{}</span></label>
-"#,
+            r#"<input type="radio" name="release-view" id="release-crates"><label for="release-crates">Crates<span class="release-count">{}</span></label>"#,
             crates.len()
         );
     }
@@ -225,10 +224,10 @@ pub(super) fn section(
         }
         html.push_str("</ul></div>\n");
     }
-    let _ = write!(
+    let _ = writeln!(
         html,
         "</div>\n<p class=\"release-foot\">Built from \
-         <a href=\"{repo}/tree/{tag}\">{tag}</a></p>\n</section>\n",
+         <a href=\"{repo}/tree/{tag}\">{tag}</a></p>\n</section>",
         tag = escape(&tag),
     );
     html
