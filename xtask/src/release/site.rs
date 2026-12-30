@@ -47,24 +47,33 @@ pub(super) fn assemble(
     out: &Path,
 ) -> Result<()> {
     let unpacked = out.join(".unpacked");
-    let parts = [(&cfg.wasm_asset, &cfg.wasm_dist, "")].into_iter().chain(
-        cfg.docs
-            .values()
-            .map(|docs| (&docs.asset, &docs.archive, docs.pages_path.as_str())),
-    );
+    let studio = (!cfg.wasm_app_asset.is_empty()).then_some((
+        &cfg.wasm_app_asset,
+        &cfg.wasm_app_dist,
+        cfg.wasm_app_pages_path.as_str(),
+    ));
+    let parts = [(&cfg.wasm_asset, &cfg.wasm_dist, "")]
+        .into_iter()
+        .chain(studio)
+        .chain(
+            cfg.docs
+                .values()
+                .map(|docs| (&docs.asset, &docs.archive, docs.pages_path.as_str())),
+        );
     for (number, (asset, source, target)) in parts.enumerate() {
         let into = unpacked.join(number.to_string());
         fs::create_dir_all(&into).with_context(|| format!("creating {}", into.display()))?;
-        let status = Command::new(tools.program("unzip"))
-            .arg("-q")
-            .arg(artifacts.join(asset))
-            .arg("-d")
-            .arg(&into)
+        let archive =
+            fs::canonicalize(artifacts.join(asset)).with_context(|| format!("locating {asset}"))?;
+        let status = Command::new(tools.program("cmake"))
+            .current_dir(&into)
+            .args(["-E", "tar", "xf"])
+            .arg(&archive)
             .stdin(Stdio::null())
             .status()
-            .with_context(|| format!("running unzip for {asset}"))?;
+            .with_context(|| format!("extracting {asset} with cmake"))?;
         if !status.success() {
-            bail!("unzip {asset} failed ({status})");
+            bail!("extracting {asset} failed ({status})");
         }
         let top = Path::new(source)
             .file_name()
@@ -157,7 +166,11 @@ pub(super) fn section(
     artifacts: &[(String, String)],
 ) -> String {
     let repo = format!("https://github.com/{}", cfg.github_repo);
-    let tag = tag_of(version);
+    let tag = if !cfg.nightly_tag.is_empty() && version == cfg.nightly_tag {
+        cfg.nightly_tag.clone()
+    } else {
+        tag_of(version)
+    };
     let release = format!("{repo}/releases/tag/{tag}");
     let changelog = format!("{repo}/blob/{tag}/CHANGELOG.md");
     let version = escape(version);
@@ -171,11 +184,17 @@ pub(super) fn section(
 <div class="tabs">
 <input type="radio" name="release-view" id="release-docs" checked><label for="release-docs">Docs</label>
 <input type="radio" name="release-view" id="release-downloads"><label for="release-downloads">Downloads</label>
-<input type="radio" name="release-view" id="release-crates"><label for="release-crates">Crates<span class="release-count">{}</span></label>
-<div class="tab-panel"><div class="release-docs">
-"#,
-        crates.len()
+"#
     );
+    if !crates.is_empty() {
+        let _ = write!(
+            html,
+            r#"<input type="radio" name="release-view" id="release-crates"><label for="release-crates">Crates<span class="release-count">{}</span></label>
+"#,
+            crates.len()
+        );
+    }
+    html.push_str("<div class=\"tab-panel\"><div class=\"release-docs\">\n");
     for docs in cfg.docs.values() {
         let _ = writeln!(
             html,
@@ -195,17 +214,21 @@ pub(super) fn section(
             checksum = escape(checksum),
         );
     }
-    html.push_str("</ul></div>\n<div class=\"tab-panel\"><ul class=\"release-crates\">\n");
-    for name in crates {
-        let _ = writeln!(
-            html,
-            r#"<li><span>{name}</span><a href="https://crates.io/crates/{name}/{version}">crates.io</a><a href="https://docs.rs/{name}/{version}">docs.rs</a></li>"#,
-            name = escape(name),
-        );
+    html.push_str("</ul></div>\n");
+    if !crates.is_empty() {
+        html.push_str("<div class=\"tab-panel\"><ul class=\"release-crates\">\n");
+        for name in crates {
+            let _ = writeln!(
+                html,
+                r#"<li><span>{name}</span><a href="https://crates.io/crates/{name}/{version}">crates.io</a><a href="https://docs.rs/{name}/{version}">docs.rs</a></li>"#,
+                name = escape(name),
+            );
+        }
+        html.push_str("</ul></div>\n");
     }
     let _ = write!(
         html,
-        "</ul></div>\n</div>\n<p class=\"release-foot\">Built from \
+        "</div>\n<p class=\"release-foot\">Built from \
          <a href=\"{repo}/tree/{tag}\">{tag}</a></p>\n</section>\n",
         tag = escape(&tag),
     );
@@ -225,6 +248,9 @@ fn contents(cfg: &ReleaseConfig, name: &str) -> String {
     }
     if name == cfg.wasm_asset {
         return "Web demo bundle".into();
+    }
+    if !cfg.wasm_app_asset.is_empty() && name == cfg.wasm_app_asset {
+        return "Two-deck WebGPU studio bundle".into();
     }
     cfg.docs
         .values()
@@ -322,11 +348,11 @@ mod tests {
             fs::write(file, text)?;
         }
         let output = root.join(name);
-        let status = Command::new(ToolsConfig::default().program("zip"))
+        let status = Command::new(ToolsConfig::default().program("cmake"))
             .current_dir(source)
-            .args(["-qr"])
+            .args(["-E", "tar", "cf"])
             .arg(&output)
-            .arg(".")
+            .args(["--format=zip", "."])
             .status()?;
         anyhow::ensure!(status.success(), "zip {name} failed");
         Ok((name.into(), crate::release::sha256(&output)?))
