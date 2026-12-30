@@ -1546,7 +1546,7 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
         }
     }
     assert_eq!(bus_pcm, oracle);
-    let delay = usize::try_from(plan.graph_delay().get()).expect("delay");
+    let delay = plan.graph_delay().get();
     assert!(delay > 0);
     let mut expected_master = vec![0.0_f32; TOTAL * 2];
     for frame in 0..TOTAL.saturating_sub(delay) {
@@ -1684,7 +1684,7 @@ fn controlled_live_thirty_four_voices_refuse_overflow_at_both_rates() {
                 Outcome::Rejected(Rejection::Refused(Refusal::Voices)) => {
                     refused_seqs.push(receipt.seq());
                 }
-                other => panic!("unexpected receipt: {other:?}"),
+                other @ Outcome::Rejected(_) => panic!("unexpected receipt: {other:?}"),
             }
         }
         assert_eq!(applied_count, VOICES);
@@ -1700,7 +1700,7 @@ fn controlled_live_thirty_four_voices_refuse_overflow_at_both_rates() {
             }
         }
         assert_eq!(bus_pcm, oracle);
-        let delay = usize::try_from(plan.graph_delay().get()).expect("delay");
+        let delay = plan.graph_delay().get();
         assert!(delay > 0);
         let mut expected_master = vec![0.0_f32; TOTAL * 2];
         for frame in 0..TOTAL.saturating_sub(delay) {
