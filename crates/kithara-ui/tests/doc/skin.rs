@@ -228,6 +228,7 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::full_turn("sweep_angle: 6.2831855", "knob.sweep_angle")]
 #[case::over_the_bottom("sweep_angle: 5.5", "knob.sweep_angle")]
 #[case::over_the_readout("sweep_angle: 5.49", "knob.sweep_angle")]
+#[case::many_turns("start_angle: 10000013.0, sweep_angle: 4.0", "knob.sweep_angle")]
 #[case::negative_ring("track_width: -2.0", "knob.track_width")]
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
 fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
@@ -328,6 +329,21 @@ fn refuse(section: &str, line: &str, field: &str) {
             matches!(error, UiDocError::BadSkinMetric { field: named, .. } if named == field),
             "`{line}` must be refused as {field}: {error}"
         );
+    }
+}
+
+#[kithara::test]
+fn a_dial_that_touches_its_readout_window_is_accepted() {
+    let line = "start_angle: 518.22119140625, sweep_angle: 4.0685834884643555";
+    for text in [
+        format!(r#"(schema: "kithara.skin", version: 1, id: "clear", knob: ({line}))"#),
+        format!(
+            r#"(schema: "kithara.skin", version: 1, id: "clear",
+                overrides: {{"demo/fx": (knob: ({line}))}})"#
+        ),
+    ] {
+        let parsed = parse_skin_over(builtin::skin_doc(), &text, &origin());
+        assert!(parsed.is_ok(), "{line} must be accepted: {text}");
     }
 }
 

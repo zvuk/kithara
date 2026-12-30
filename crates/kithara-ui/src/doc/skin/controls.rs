@@ -86,7 +86,7 @@ pub struct KnobPatch {
 
 impl KnobSkin {
     /// The angle two skin measurements can miss an exact touch by.
-    const SLACK: f32 = 1e-4;
+    const SLACK: f64 = 1e-4;
 
     pub(crate) fn patch(&mut self, patch: KnobPatch) {
         super::patch::patch_field(&mut self.body_border, patch.body_border);
@@ -150,11 +150,16 @@ impl KnobSkin {
                 origin,
             ));
         }
-        let turn = std::f32::consts::TAU;
-        let cutout = std::f32::consts::FRAC_PI_2;
-        let gap = turn - self.sweep_angle;
-        let end = (self.start_angle + self.sweep_angle).rem_euclid(turn);
-        let free = (std::f32::consts::FRAC_PI_4 - end).rem_euclid(turn);
+        let turn = std::f64::consts::TAU;
+        let cutout = std::f64::consts::FRAC_PI_2;
+        let gap = turn - f64::from(self.sweep_angle);
+        let end = f64::from(self.start_angle + self.sweep_angle).rem_euclid(turn);
+        let free = (std::f64::consts::FRAC_PI_4 - end).rem_euclid(turn);
+        let free = if free > turn - Self::SLACK {
+            free - turn
+        } else {
+            free
+        };
         if free + cutout > gap + Self::SLACK {
             return Err(bad_metric(
                 "knob.sweep_angle",
