@@ -6272,6 +6272,7 @@ dependencies = [
  "kithara-play",
  "kithara-queue",
  "kithara-render",
+ "kithara-sampler",
  "kithara-signal",
  "kithara-sync",
  "kithara-test-fixtures",

@@ -10,6 +10,7 @@ mod host;
 mod output_device;
 pub mod owner;
 mod rt;
+mod sampler;
 mod session;
 mod settings;
 
@@ -22,8 +23,8 @@ pub use error::PlayError;
 pub use host::{Host, HostConfig, HostCore, HostOwned, HostPoster};
 pub use kithara_play::{
     FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxRackSnapshot, FxSlotAddress,
-    FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, MasterFx,
-    SessionSampleRate,
+    FxSlotChange, FxSlotEdit, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, InterruptionKind,
+    MasterFx, SessionSampleRate,
 };
 pub use output_device::{
     OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, RealtimeOutput,
@@ -32,6 +33,10 @@ pub use output_device::{
 pub use rt::{
     FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, production_fx_rack,
     production_master_fx,
+};
+pub use sampler::{
+    HostedSampler, SamplerBatch, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState,
+    SamplerTarget,
 };
 pub use session::TransportEvent;
 pub use settings::{HostSettings, HostSettingsChange, HostSettingsControl, HostSettingsExec};

@@ -1,24 +1,19 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::HasPool;
-use kithara_command::{
-    Batch, ChannelConfig, Outcome, Port, Rejection, ScopedReceipt, ScopedSender, Sender, Seq, When,
-    channel,
-};
+use kithara_command::{Batch, ChannelConfig, Outcome, Port, Sender, Seq, When, channel};
 use kithara_config::ConfigOwner;
 use kithara_effects::DeckEffect;
 use kithara_platform::sync::Arc;
 use kithara_play::{
-    DeckControl, DeckPass, HostedDeck, Outbox, OutputSnapshot, PlayError, ResourceLoad,
-    TrackReceipt,
+    DeckControl, DeckPass, HostedDeck, Outbox, PlayError, ResourceLoad, RouteChangeReason,
+    RouteDescription, SessionEvent, TrackReceipt,
 };
-use kithara_render::{
-    Dispatched, DispatcherProtocol, PlayWorker,
-    bridge::{DeckEvents, DeckPart, DeckProtocol, DeckRefusal},
-};
+use kithara_render::{Dispatched, DispatcherProtocol, PlayWorker};
 use kithara_signal::SessionFrame;
 use kithara_worker::TaskHandle;
 
+use super::retirement::DeckVisit;
 #[cfg(feature = "offline")]
 use crate::session::state::SessionStream;
 use crate::{
@@ -31,8 +26,6 @@ use crate::{
         graph,
         graph::tap,
         state::{DeviceBackend, OutputPhase, SessionState},
-        timeline::SessionTimeline,
-        transport::TransportState,
     },
 };
 
@@ -50,10 +43,10 @@ where
 pub struct HostCore<S: 'static, D: ?Sized + HostedDeck<S> = dyn HostedDeck<S>> {
     pub(crate) session: SessionState<DeviceBackend, S>,
     pub(super) decks: Decks<S, D>,
-    dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
+    pub(super) dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     dispatcher_inbox: Option<kithara_command::Inbox<DispatcherProtocol<ResourceLoad>>>,
     dispatcher_task: Option<(TaskHandle, PlayWorker<S>)>,
-    retired_dispatches: Vec<Seq>,
+    pub(super) retired_dispatches: Vec<Seq>,
     retired_lanes: Vec<kithara_render::LaneId>,
     pub(super) inbox: Arc<dyn DeckInbox>,
 }
@@ -78,6 +71,40 @@ where
 
     /// Closes a deck, letting shared sends drain before idling a running output.
     fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
+        if let Some(link) = self
+            .session
+            .deck_nodes
+            .iter()
+            .find(|deck| deck.id == id)
+            .and_then(|deck| deck.sampler.as_ref())
+        {
+            if link.retired() {
+                return Ok(());
+            }
+            if self.session.output_cannot_retire_scopes() {
+                return Err(PlayError::NotReady);
+            }
+            self.session
+                .channel
+                .as_mut()
+                .ok_or(PlayError::Closed)?
+                .close(link.scope())
+                .map_err(|error| PlayError::Internal(error.to_string()))?;
+            link.retire();
+        } else {
+            self.close_player(id)?;
+        }
+        if (self.session.session_send_node_ids.is_empty()
+            || self.session.output_phase != OutputPhase::Running)
+            && self.decks.0.iter().all(|(_, record)| record.releasing)
+            && !self.session.has_live_sampler()
+        {
+            graph::idle(&mut self.session)?;
+        }
+        Ok(())
+    }
+
+    fn close_player(&mut self, id: DeckId) -> Result<(), PlayError> {
         let index = self.decks.index(id)?;
         if self.decks.0[index].1.releasing {
             return Ok(());
@@ -96,12 +123,6 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        if (self.session.session_send_node_ids.is_empty()
-            || self.session.output_phase != OutputPhase::Running)
-            && self.decks.0.iter().all(|(_, record)| record.releasing)
-        {
-            graph::idle(&mut self.session)?;
-        }
         Ok(())
     }
 
@@ -115,7 +136,7 @@ where
         match scope {
             Ok(scope) => Ok(scope),
             Err(error) => {
-                if self.decks.0.is_empty() {
+                if self.session.deck_nodes.is_empty() {
                     graph::idle(&mut self.session)?;
                     graph::drop_idle_context(&mut self.session)?;
                 }
@@ -160,9 +181,9 @@ where
         if self.session.output_device.fell_back_to_default
             && let Some(bus) = &bus
         {
-            bus.publish(kithara_play::SessionEvent::RouteChanged {
-                reason: kithara_play::RouteChangeReason::OldDeviceUnavailable,
-                previous_route: kithara_play::RouteDescription::default(),
+            bus.publish(SessionEvent::RouteChanged {
+                reason: RouteChangeReason::OldDeviceUnavailable,
+                previous_route: RouteDescription::default(),
             });
         }
         if let Some(delay) = &mut self.session.delivery_delay {
@@ -175,14 +196,16 @@ where
     fn publish_root(&self) {
         self.session
             .root_view
-            .publish_decks(self.decks.0.iter().map(|(id, _)| *id));
+            .publish_decks(self.session.deck_nodes.iter().map(|deck| deck.id));
         self.session.publish_root();
     }
 
     fn register_deck(&mut self, id: DeckId, mut deck: Box<D>) -> Result<(), PlayError> {
         tracing::debug!(?id, "host received deck registration");
         deck.accept_tempo(self.session.timeline.trajectory());
-        if self.decks.0.iter().any(|(held, _)| *held == id) {
+        if self.session.deck_nodes.iter().any(|deck| deck.id == id)
+            || self.decks.0.iter().any(|(held, _)| *held == id)
+        {
             return Err(SessionError::DeckAttached(id).into());
         }
         let effects = self.prepare_deck_fx()?;
@@ -235,6 +258,21 @@ where
         Ok(())
     }
 
+    fn register_sampler(
+        &mut self,
+        registration: crate::SamplerRegistration,
+    ) -> Result<(), PlayError> {
+        crate::session::state::ensure_ctx(&mut self.session)?;
+        if let Err(error) = graph::install_sampler(&mut self.session, registration) {
+            if self.session.deck_nodes.is_empty() {
+                graph::idle(&mut self.session)?;
+            }
+            return Err(error.into());
+        }
+        self.publish_root();
+        Ok(())
+    }
+
     fn release(&mut self, id: DeckId) -> Result<(), PlayError> {
         self.close(id)
     }
@@ -242,6 +280,30 @@ where
     fn restart(&mut self) -> Result<(), PlayError> {
         crate::session::dispatch::invalidate_audio_route(&mut self.session, "host restart")
             .map_err(Into::into)
+    }
+
+    /// Closes a registration whose producer dropped its handle. The scope
+    /// returns after the output acknowledges the closure.
+    fn retire_abandoned_samplers(&mut self) {
+        if self.session.output_cannot_retire_scopes() {
+            return;
+        }
+        let abandoned: Vec<DeckId> = self
+            .session
+            .deck_nodes
+            .iter()
+            .filter(|deck| {
+                deck.sampler
+                    .as_ref()
+                    .is_some_and(|link| link.abandoned() && !link.retired())
+            })
+            .map(|deck| deck.id)
+            .collect();
+        for id in abandoned {
+            if let Err(error) = self.close(id) {
+                tracing::warn!(%error, ?id, "abandoned sampler registration could not retire");
+            }
+        }
     }
 
     fn retire_gone_deck(&mut self, id: DeckId, index: usize) {
@@ -258,7 +320,7 @@ where
         record.deck.release();
         drop(record);
         self.session.settled.push(HostSettled::Closed { deck: id });
-        if self.decks.0.is_empty()
+        if self.session.deck_nodes.is_empty()
             && let Err(error) = graph::idle(&mut self.session)
         {
             tracing::warn!(%error, "gone session could not idle");
@@ -281,7 +343,7 @@ where
                 .stream_shape
                 .ok_or(SessionError::NoContext)?;
             if let Err(error) = shape.playback_buffers(quantum, prep.response_budget_frames) {
-                if self.decks.0.is_empty() {
+                if self.session.deck_nodes.is_empty() {
                     graph::idle(&mut self.session)?;
                     graph::drop_idle_context(&mut self.session)?;
                 }
@@ -331,6 +393,22 @@ where
 
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError> {
         match command {
+            HostCommand::RegisterSampler(registration) => {
+                self.register_sampler(*registration).map(|()| None)
+            }
+            HostCommand::SamplerInterruption(kind) => {
+                self.session.sampler_interruption = Some(kind);
+                let links = self
+                    .session
+                    .deck_nodes
+                    .iter_mut()
+                    .filter_map(|deck| deck.sampler.as_mut());
+                for link in links {
+                    link.interrupt(kind);
+                }
+                self.session.publish_root();
+                Ok(None)
+            }
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
             HostCommand::Configure(change, at) => self.exec(change, at, &mut ()),
             HostCommand::Fx { at, changes } => self.session.exec_fx(at, &changes),
@@ -437,6 +515,14 @@ where
         self.poll_events();
     }
 
+    fn blocked_release(&mut self, id: DeckId) -> Option<PlayError> {
+        self.session
+            .deck_nodes
+            .iter()
+            .any(|deck| deck.id == id && deck.sampler.as_ref().is_some_and(|link| !link.retired()))
+            .then_some(PlayError::NotReady)
+    }
+
     fn clock(&self) -> Option<PassClock> {
         self.session.iteration_clock
     }
@@ -472,6 +558,7 @@ where
             tracing::warn!(%error, "host graph pass failed");
         }
         self.session.publish_staged();
+        self.retire_abandoned_samplers();
         self.retire_stopped_scopes();
         self.poll_tempo();
         self.route_receipts(self.clock());
@@ -482,7 +569,8 @@ where
         self.session.publish_staged();
         let root_pending =
             self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
-        let deck_demand = root_pending
+        let deck_demand = self.session.has_live_sampler()
+            || root_pending
             || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
             || self
@@ -490,15 +578,14 @@ where
                 .0
                 .iter()
                 .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
-        if let Err(error) = crate::session::activity::sync_stream_activity(
-            &mut self.session,
-            deck_demand,
-            !self.decks.0.is_empty(),
-        ) {
+        let held = !self.session.deck_nodes.is_empty();
+        if let Err(error) =
+            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand, held)
+        {
             tracing::warn!(%error, "host stream activity sync failed");
         }
         if self.session.stream.is_none()
-            && self.decks.0.is_empty()
+            && !held
             && !root_pending
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
@@ -643,232 +730,19 @@ where
     }
 }
 
-impl<S, D> HostCore<S, D>
-where
-    D: ?Sized + HostedDeck<S>,
-{
-    fn poll_events(&mut self) {
-        let output = self.session.root_view.output.get();
-        if let Some(clock) = self.session.iteration_clock
-            && let Some(channel) = &mut self.session.channel
-        {
-            for (_, record) in &mut self.decks.0 {
-                let Some(mut port) = channel.scope(record.scope) else {
-                    continue;
-                };
-                let deck = DeckVisit::open(
-                    record,
-                    &mut port,
-                    &mut self.dispatcher,
-                    Some(clock),
-                    &output,
-                    &self.session.timeline,
-                );
-                let DeckVisit {
-                    deck,
-                    receipts,
-                    mut out,
-                    pass,
-                } = deck;
-                for event in receipts.drain() {
-                    deck.settle(TrackReceipt::Event(event), pass, &mut out);
-                }
-            }
-        }
-    }
-
-    fn retire_stopped_scopes(&mut self) {
-        #[cfg(feature = "offline")]
-        if let Some(SessionStream::Offline(stream)) = &mut self.session.stream {
-            if let Err(error) = stream.retire_closing() {
-                tracing::error!(%error, "parked offline transport could not retire its scopes");
-            }
-            return;
-        }
-        if self.session.stream.is_some() {
-            return;
-        }
-        if let Some(store) = self
-            .session
-            .ctx
-            .as_mut()
-            .and_then(|ctx| ctx.proc_store_mut())
-            && let Some(transport) = store.try_get_mut::<TransportState>()
-            && let Err(error) = transport.retire_closing()
-        {
-            tracing::error!(%error, "stopped transport could not retire its scopes");
-        }
-    }
-
-    fn route_receipts(&mut self, clock: Option<PassClock>) {
-        let output = self.session.root_view.output.get();
-        let mut moved = Vec::new();
-        loop {
-            let Some(receipt) = self
-                .session
-                .channel
-                .as_mut()
-                .and_then(ScopedSender::receipt)
-            else {
-                break;
-            };
-            match receipt {
-                ScopedReceipt::Root(receipt) => {
-                    crate::session::queue::settle_receipt(&mut self.session, &receipt, &mut moved);
-                }
-                ScopedReceipt::Scope(scope, receipt) => {
-                    let Some(index) = self
-                        .decks
-                        .0
-                        .iter()
-                        .position(|(_, record)| record.scope == scope)
-                    else {
-                        tracing::error!(?scope, "scope receipt has no owning deck");
-                        continue;
-                    };
-                    let record = &mut self.decks.0[index].1;
-                    let mix = record.mix.settle(&receipt).is_some();
-                    let effects = receipt.batch().commands.iter().any(|part| {
-                        matches!(
-                            part,
-                            DeckPart::Eq(_)
-                                | DeckPart::Program { .. }
-                                | DeckPart::Returned(kithara_render::bridge::Returned::Program(_))
-                                | DeckPart::Returned(kithara_render::bridge::Returned::Eq(_))
-                        )
-                    });
-                    if mix || effects {
-                        let outcome = match receipt.outcome() {
-                            Outcome::Applied { at, .. } => Ok(*at),
-                            Outcome::Rejected(reason) => Err(map_deck_rejection(*reason)),
-                        };
-                        self.session.settled.push(HostSettled::Batch {
-                            seq: receipt.seq(),
-                            outcome,
-                        });
-                    }
-                    if let Some(mut port) = self
-                        .session
-                        .channel
-                        .as_mut()
-                        .and_then(|channel| channel.scope(scope))
-                    {
-                        let seq = receipt.seq();
-                        let (outcome, mut batch) = receipt.into();
-                        let mut deck = DeckVisit::open(
-                            record,
-                            &mut port,
-                            &mut self.dispatcher,
-                            clock,
-                            &output,
-                            &self.session.timeline,
-                        );
-                        deck.deck.settle(
-                            TrackReceipt::Deck {
-                                seq,
-                                outcome: &outcome,
-                                batch: &mut batch,
-                            },
-                            deck.pass,
-                            &mut deck.out,
-                        );
-                    }
-                }
-                ScopedReceipt::Closed(scope) => {
-                    let Some(index) = self
-                        .decks
-                        .0
-                        .iter()
-                        .position(|(_, record)| record.scope == scope)
-                    else {
-                        continue;
-                    };
-                    let id = self.decks.0[index].0;
-                    if self.session.deck_nodes.iter().any(|deck| deck.id == id)
-                        && let Err(error) = graph::remove_deck(&mut self.session, id)
-                    {
-                        tracing::error!(%error, ?id, "closed deck node could not be reclaimed");
-                        continue;
-                    }
-                    let (_, mut record) = self.decks.0.remove(index);
-                    self.retired_dispatches.append(&mut record.dispatches);
-                    record.deck.release();
-                    self.session.settled.push(HostSettled::Closed { deck: id });
-                }
-            }
-        }
-        crate::session::queue::place_moved(&mut self.session, moved);
-    }
-}
-
-/// A deck record split into what one pass lends.
-struct DeckVisit<'a, D: ?Sized> {
-    deck: &'a mut D,
-    receipts: &'a mut DeckEvents,
-    out: Outbox<'a>,
-    pass: DeckPass<'a>,
-}
-
-impl<'a, D: ?Sized> DeckVisit<'a, D> {
-    /// Splits `record` into what the pass lends. A pass on the session clock
-    /// also carries its view in the outbox.
-    fn open<S>(
-        record: &'a mut Deck<S, D>,
-        port: &'a mut dyn Port<DeckProtocol>,
-        dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
-        clock: Option<PassClock>,
-        output: &'a OutputSnapshot,
-        timeline: &'a SessionTimeline,
-    ) -> Self {
-        let timed = clock.is_some();
-        let clock = clock.unwrap_or_default();
-        let snapshot = record.snapshot.read();
-        let pass = DeckPass {
-            mix: *record.mix.config(),
-            suspended: record
-                .suspended_at
-                .is_some_and(|at| snapshot.blocks <= at.saturating_add(1)),
-            now: clock.now,
-            delivery: clock.delivery,
-            deck_delivery: clock.deck_delivery,
-            output,
-            deck: snapshot,
-            tempo_revision: timeline.tempo_revision(),
-            planned_tempo: timeline.trajectory(),
-        };
-        let mut out = Outbox::new(port, dispatcher)
-            .with_waker(record.admission_waker.clone())
-            .lend_mix(&mut record.mix)
-            .lend_session(
-                &mut record.suspended_at,
-                &record.session_bus,
-                snapshot.blocks,
-            )
-            .track_dispatches(&mut record.dispatches);
-        if timed {
-            out = out.in_pass(pass);
-        }
-        Self {
-            deck: &mut record.deck,
-            receipts: &mut record.receipts,
-            out,
-            pass,
-        }
-    }
-}
-
-fn map_deck_rejection(reason: Rejection<DeckRefusal>) -> Rejection<PlayError> {
-    match reason {
-        Rejection::Late => Rejection::Late,
-        Rejection::Stale => Rejection::Stale,
-        Rejection::Aborted => Rejection::Aborted,
-        Rejection::Unanswered => Rejection::Unanswered,
-        Rejection::Refused(reason) => Rejection::Refused(PlayError::Deck(reason)),
-    }
-}
-
 impl<S: 'static, D: ?Sized + HostedDeck<S>> HostCore<S, D> {
     fn close_decks_for_shutdown(&mut self) {
+        let links = self
+            .session
+            .deck_nodes
+            .iter()
+            .filter_map(|deck| deck.sampler.as_ref());
+        for link in links {
+            link.retire();
+            if let Some(channel) = &mut self.session.channel {
+                let _ = channel.close(link.scope());
+            }
+        }
         for (_, record) in &mut self.decks.0 {
             if let Some(channel) = &mut self.session.channel {
                 if let Some(mut port) = channel.scope(record.scope) {
@@ -934,7 +808,7 @@ impl<S: 'static, D: ?Sized + HostedDeck<S>> Drop for HostCore<S, D> {
                             if let Some(channel) = &mut channel {
                                 while let Some(receipt) = channel.receipt() {
                                     hang_tick!();
-                                    if let ScopedReceipt::Closed(scope) = receipt
+                                    if let kithara_command::ScopedReceipt::Closed(scope) = receipt
                                         && let Some(index) =
                                             decks.iter().position(|(held, _)| *held == scope)
                                     {
