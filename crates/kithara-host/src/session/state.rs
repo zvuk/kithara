@@ -543,6 +543,16 @@ impl<T, S> SessionState<T, S> {
             .any(|deck| deck.sampler.as_ref().is_some_and(|link| !link.retired()))
     }
 
+    /// Reports a held output whose callbacks do not run, so no callback can
+    /// acknowledge a scope closure.
+    pub(crate) fn output_cannot_retire_scopes(&self) -> bool {
+        self.stream.is_some()
+            && self
+                .ctx
+                .as_ref()
+                .is_some_and(|ctx| ctx.readiness.as_ref().is_some_and(|ready| !ready()))
+    }
+
     pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
         let previous_route = self.active_route_description();
         self.pending_route_change = Some(PendingRouteChange {

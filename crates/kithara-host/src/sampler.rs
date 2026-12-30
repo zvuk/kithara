@@ -136,6 +136,8 @@ struct Applied {
 enum Route {
     Unbound,
     Retired,
+    /// The producer dropped its handle. The owner retires the registration.
+    Abandoned,
     Geometry(NonZeroU32),
     Unavailable,
     Interrupted,
@@ -156,6 +158,10 @@ struct Plan {
 }
 
 impl Route {
+    fn terminal(&self) -> bool {
+        matches!(self, Self::Retired | Self::Abandoned)
+    }
+
     fn current<T, S>(session: &SessionState<T, S>, version: u64) -> Self {
         if session.sampler_interruption == Some(InterruptionKind::Began) {
             return Self::Interrupted;
@@ -199,10 +205,11 @@ impl Route {
     }
 
     fn unchanged(&self, next: &Self) -> bool {
+        if self.terminal() {
+            return true;
+        }
         match (self, next) {
-            (Self::Retired, _)
-            | (Self::Unavailable, Self::Unavailable)
-            | (Self::Interrupted, Self::Interrupted) => true,
+            (Self::Unavailable, Self::Unavailable) | (Self::Interrupted, Self::Interrupted) => true,
             (Self::Ready(old), Self::Ready(new)) => {
                 old.version == new.version
                     && old.epoch == new.epoch
@@ -243,7 +250,9 @@ impl SamplerPort {
             interrupted: interruption == Some(InterruptionKind::Began),
         };
         self.binding.write(Some(binding));
-        self.route.store(Arc::new(Route::Unavailable));
+        if !self.route.load().terminal() {
+            self.route.store(Arc::new(Route::Unavailable));
+        }
         SamplerLink {
             binding,
             port: self,
@@ -276,6 +285,10 @@ impl SamplerLink {
 
     pub(crate) fn retired(&self) -> bool {
         matches!(**self.port.route.load(), Route::Retired)
+    }
+
+    pub(crate) fn abandoned(&self) -> bool {
+        matches!(**self.port.route.load(), Route::Abandoned)
     }
 
     pub(crate) fn retire(&self) {
@@ -346,7 +359,8 @@ impl SamplerRegistration {
 impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     /// Posts a bank without blocking the owner. Await the ticket before use.
     /// Discard the producer on refusal. A geometry refusal reports the required
-    /// rate through the producer's snapshot.
+    /// rate through the producer's snapshot. A dropped producer retires its
+    /// registration at the next owner pass.
     ///
     /// # Errors
     /// Refuses unprepared banks and posts that the owner cannot take.
@@ -361,6 +375,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     }
 
     /// Attaches one prepared bank. The first processed block establishes the clock.
+    /// A dropped producer retires its registration at the next owner pass.
     ///
     /// # Errors
     /// Refuses incompatible banks, pending work, and Host registration failures.
@@ -386,6 +401,8 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
 
     /// Posts a release. The ticket settles after scope retirement.
     /// Browser callers must await the ticket without blocking the owner.
+    /// The owner refuses a release that its output cannot acknowledge, so a
+    /// suspended output keeps its registration until it runs again.
     ///
     /// # Errors
     /// Rejects a foreign, unbound, refused or retired registration.

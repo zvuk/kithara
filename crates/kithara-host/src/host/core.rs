@@ -88,6 +88,9 @@ where
             if link.retired() {
                 return Ok(());
             }
+            if self.session.output_cannot_retire_scopes() {
+                return Err(PlayError::NotReady);
+            }
             self.session
                 .channel
                 .as_mut()
@@ -279,6 +282,29 @@ where
 
     fn release(&mut self, id: DeckId) -> Result<(), PlayError> {
         self.close(id)
+    }
+
+    /// Retires a registration whose producer dropped its handle.
+    fn retire_abandoned_samplers(&mut self) {
+        if self.session.output_cannot_retire_scopes() {
+            return;
+        }
+        let abandoned: Vec<DeckId> = self
+            .session
+            .deck_nodes
+            .iter()
+            .filter(|deck| {
+                deck.sampler
+                    .as_ref()
+                    .is_some_and(|link| link.abandoned() && !link.retired())
+            })
+            .map(|deck| deck.id)
+            .collect();
+        for id in abandoned {
+            if let Err(error) = self.close(id) {
+                tracing::warn!(%error, ?id, "abandoned sampler registration could not retire");
+            }
+        }
     }
 
     fn restart(&mut self) -> Result<(), PlayError> {
@@ -530,6 +556,7 @@ where
             tracing::warn!(%error, "host graph pass failed");
         }
         self.session.publish_staged();
+        self.retire_abandoned_samplers();
         self.retire_stopped_scopes();
         self.poll_tempo();
         self.route_receipts(self.clock());

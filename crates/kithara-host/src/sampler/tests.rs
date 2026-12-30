@@ -738,3 +738,34 @@ fn removal_fences_old_work_without_stopping_other_decks() {
     remove(&mut host, &second);
     assert!(host.is_empty());
 }
+
+#[kithara::test(native)]
+fn an_abandoned_producer_retires_its_registration_and_frees_its_slot() {
+    use kithara_test_utils::wait_until_blocking;
+
+    use crate::Tap;
+
+    let mut host = Host::new(
+        HostConfig::offline(pools())
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .max_decks(NonZeroU16::MIN)
+            .build(),
+    )
+    .expect("offline");
+    let control = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("attach");
+    assert!(!host.is_empty());
+    drop(control);
+    host.detach_outputs(Tap::Master).expect("owner pass");
+    wait_until_blocking(Duration::from_secs(2), "abandoned retirement", || {
+        host.is_empty()
+    })
+    .expect("retired");
+    let fresh = host
+        .insert_sampler(bank(rate(), &[0.125; 64], 448))
+        .expect("reclaimed slot");
+    assert!(!host.is_empty());
+    remove(&mut host, &fresh);
+    assert!(host.is_empty());
+}

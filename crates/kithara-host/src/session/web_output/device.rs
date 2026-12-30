@@ -210,7 +210,7 @@ impl crate::session::activity::StreamControl for WebOutput {}
 #[cfg(test)]
 mod tests {
     use firewheel::FirewheelConfig;
-    use kithara_command::When;
+    use kithara_command::{Refused, When};
     use kithara_platform::time::{Duration, Instant};
     use kithara_sampler::{Sampler, SamplerConfig};
     use kithara_test_utils::{
@@ -224,7 +224,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, SamplerError, api::Tempo,
+        Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, PlayError, SamplerError,
+        api::Tempo,
     };
 
     #[wasm_bindgen_test]
@@ -374,6 +375,52 @@ mod tests {
             before.trajectory().beat_at(boundary),
             after.trajectory().beat_at(boundary)
         );
+        Ok(())
+    }
+
+    #[kithara_test_utils::kithara::test(wasm)]
+    async fn a_release_while_suspended_is_refused_and_settles_after_resume() -> Result<(), JsValue>
+    {
+        const BUDGET: Duration = Duration::from_secs(5);
+        let mut host =
+            Host::<TestPools>::new(HostConfig::builder(pools()).build()).expect("browser host");
+        let (_, owner) = host.browser_channel().expect("local owner");
+        let context = {
+            let state = owner.state.lock();
+            let Some(SessionStream::Realtime { _backend: output }) =
+                state.as_ref().expect("owner").session.stream.as_ref()
+            else {
+                panic!("browser output");
+            };
+            js_sys::Reflect::get(output.lease.as_ref(), &JsValue::from_str("context"))?
+        };
+        invoke_context(&context, "resume").await?;
+        let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident bank");
+        let (mut control, ticket) = host.post_sampler(sampler).expect("registration");
+        assert!(matches!(
+            ticket.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        wait_until(BUDGET, "applied output", || control.snapshot().is_ok())
+            .await
+            .expect("clock");
+        invoke_context(&context, "suspend").await?;
+        let refused = host.remove_sampler(&control).expect("post release");
+        assert!(matches!(
+            refused.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Err(Refused::Owner(PlayError::NotReady)))
+        ));
+        assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+        invoke_context(&context, "resume").await?;
+        wait_until(BUDGET, "recovered output", || control.snapshot().is_ok())
+            .await
+            .expect("clock");
+        let closing = host.remove_sampler(&control).expect("post release");
+        assert!(matches!(
+            closing.wait_until_async(Instant::now() + BUDGET).await,
+            Ok(Ok(()))
+        ));
+        assert!(matches!(control.snapshot(), Err(SamplerError::Retired)));
         Ok(())
     }
 }

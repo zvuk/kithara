@@ -23,7 +23,7 @@ impl Observation {
     fn snapshot(&mut self) -> Result<SamplerSnapshot, SamplerError> {
         let route = self.route.load();
         let plan = match &**route {
-            Route::Retired => return Err(SamplerError::Retired),
+            Route::Retired | Route::Abandoned => return Err(SamplerError::Retired),
             Route::Geometry(rate) => return Err(SamplerError::Geometry(*rate)),
             Route::Unbound | Route::Unavailable => return Err(SamplerError::Unavailable),
             Route::Interrupted => return Err(SamplerError::Interrupted),
@@ -138,7 +138,7 @@ impl HostedSampler {
     pub(super) fn release_id(&self) -> Result<DeckId, PlayError> {
         match **self.observation.route.load() {
             Route::Unbound => Err(PlayError::NotReady),
-            Route::Retired | Route::Geometry(_) => Err(PlayError::Closed),
+            Route::Retired | Route::Abandoned | Route::Geometry(_) => Err(PlayError::Closed),
             _ => Ok(self.observation.id),
         }
     }
@@ -225,6 +225,18 @@ impl HostedSampler {
         self.control.receipts().inspect(move |receipt| {
             scheduled.retain(|item| item.seq != receipt.seq());
         })
+    }
+}
+
+impl Drop for HostedSampler {
+    fn drop(&mut self) {
+        self.observation.route.rcu(|current| {
+            if current.terminal() {
+                Arc::clone(current)
+            } else {
+                Arc::new(Route::Abandoned)
+            }
+        });
     }
 }
 
