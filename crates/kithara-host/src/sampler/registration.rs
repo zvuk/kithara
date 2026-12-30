@@ -520,11 +520,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Refuses incompatible banks, pending work, and Host registration failures.
     pub fn insert_sampler(&mut self, sampler: Sampler) -> Result<HostedSampler, SamplerError> {
-        if !self.dispatcher.can_wait_for_owner() {
-            return Err(SamplerError::Host(PlayError::NotReady));
-        }
-        let (handle, ticket) = self.post_sampler(sampler)?;
-        Self::settle_sampler(handle, ticket)
+        self.insert_sampler_with_outputs(sampler, SamplerOutputs::new())
     }
 
     /// Attaches one prepared bank with per-bus stereo consumers and answers
@@ -540,8 +536,20 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         if !self.dispatcher.can_wait_for_owner() {
             return Err(SamplerError::Host(PlayError::NotReady));
         }
-        let (handle, ticket) = self.post_sampler_with_outputs(sampler, outputs)?;
-        Self::settle_sampler(handle, ticket)
+        let (mut handle, ticket) = if outputs.routes.is_empty() {
+            self.post_sampler(sampler)?
+        } else {
+            self.post_sampler_with_outputs(sampler, outputs)?
+        };
+        if let Err(error) = crate::session::protocol::settle(ticket) {
+            if let Err(reason @ (SamplerError::Geometry(_) | SamplerError::Pool)) =
+                handle.snapshot()
+            {
+                return Err(reason);
+            }
+            return Err(PlayError::from(error).into());
+        }
+        Ok(handle)
     }
 
     /// Posts a bank without blocking the owner. Await the ticket before use:
@@ -589,20 +597,5 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
             return Err(PlayError::ForeignSession);
         }
         self.send(HostCommand::Release(sampler.release_id()?).into())
-    }
-
-    fn settle_sampler(
-        mut handle: HostedSampler,
-        ticket: Ticket<PlayError>,
-    ) -> Result<HostedSampler, SamplerError> {
-        if let Err(error) = crate::session::protocol::settle(ticket) {
-            if let Err(reason @ (SamplerError::Geometry(_) | SamplerError::Pool)) =
-                handle.snapshot()
-            {
-                return Err(reason);
-            }
-            return Err(PlayError::from(error).into());
-        }
-        Ok(handle)
     }
 }
