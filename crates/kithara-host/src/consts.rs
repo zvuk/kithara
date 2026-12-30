@@ -98,8 +98,10 @@ pub(crate) const SESSION_OUTPUT_NODES: usize = 4;
 #[cfg(test)]
 pub(crate) const GRAPH_BLOCK_FRAMES: usize = 128;
 
-#[cfg(test)]
 pub(crate) const STEREO_CHANNELS: usize = 2;
+pub(crate) const STEREO_PORTS: u32 = 2;
+pub(crate) const MAX_SAMPLER_BUSES: usize =
+    firewheel::channel_config::MAX_CHANNELS / STEREO_CHANNELS;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod native_test {

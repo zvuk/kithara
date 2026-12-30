@@ -189,13 +189,16 @@ where
         self.validate_key(key)?;
         self.check_window(&pages, size_of::<B::Element>(), key.spec)?;
         let first_page = pages.start;
+        let timeline = self.packets.as_ref().filter(|t| &t.key == key);
         let table = pages
             .map(|idx| {
-                self.pages.get_mut(&(key.clone(), idx)).map(|e| {
-                    self.clock = self.clock.saturating_add(1);
-                    e.touched = self.clock;
-                    Arc::clone(&e.page)
-                })
+                let entry = self.pages.get_mut(&(key.clone(), idx))?;
+                if !entry.page.packets.visible(timeline) {
+                    return None;
+                }
+                self.clock = self.clock.saturating_add(1);
+                entry.touched = self.clock;
+                Some(Arc::clone(&entry.page))
             })
             .collect();
         let _lease = self.activate_disk(key);
@@ -239,6 +242,7 @@ where
         }
         let arc = Arc::new(Page {
             samples: dst_page,
+            packets: crate::PacketTimeline::default(),
             frames: source.valid_frames,
             span: source.source_span,
         });
@@ -261,6 +265,7 @@ where
         <DstK::Buffer as PlaneStorage>::Element: SamplePrepare<B::Element>,
     {
         type Elem<K> = <<K as PoolKey>::Buffer as PlaneStorage>::Element;
+        type StagedPage<Buf> = (usize, Option<u64>, SharedPage<Buf>);
         self.validate_key(key)?;
         let esz = size_of::<Elem<DstK>>();
         let dst_bytes = self.check_window(&pages, esz, key.spec)?;
@@ -271,13 +276,15 @@ where
         let provenance = <Elem<DstK> as SamplePrepare<B::Element>>::authorize(policy)?;
         let dst_id = TypeId::of::<DstK::Buffer>();
         let source = self.pin(key, pages.clone())?;
-        let mut staged: Vec<(usize, SharedPage<DstK::Buffer>)> = Vec::new();
+        let mut staged: Vec<StagedPage<DstK::Buffer>> = Vec::new();
         let mut table: Vec<Option<SharedPage<DstK::Buffer>>> = Vec::with_capacity(pages.len());
         let mut staged_bytes = 0;
         for idx in pages {
+            let session = self.packets.as_ref().filter(|t| &t.key == key);
             if let Some(slot) = self
                 .derived
                 .get_mut(&(key.clone(), dst_id, provenance.law, idx))
+                && crate::timeline::PacketSession::owners(session).any(|o| o == slot.owner)
             {
                 self.clock = self.clock.saturating_add(1);
                 slot.touched = self.clock;
@@ -288,17 +295,21 @@ where
                 table.push(None);
                 continue;
             };
+            let owner = source
+                .table
+                .get(idx - first_page)
+                .and_then(Option::as_ref)
+                .and_then(|p| p.packets.owner());
             let (arc, actual) =
                 self.convert_page::<DstK>(src_page, policy, dst_bytes, staged_bytes)?;
             staged_bytes += actual;
-            staged.push((idx, Arc::clone(&arc)));
+            staged.push((idx, owner, Arc::clone(&arc)));
             table.push(Some(arc));
         }
-        for (idx, arc) in staged {
+        for (idx, owner, arc) in staged {
             self.clock = self.clock.saturating_add(1);
-            let slot = AnyPage::new(arc, self.clock);
-            self.derived
-                .insert((key.clone(), dst_id, provenance.law, idx), slot);
+            let slot = AnyPage::new(arc, owner, self.clock);
+            self.insert_derived((key.clone(), dst_id, provenance.law, idx), slot);
         }
         Ok(MaterializedAudio {
             first_page,

@@ -21,7 +21,6 @@ impl<S: HasPool<Self>> PageKey<S> for f32 {
             .get_with_len::<Self>(samples)
             .map_err(|_| CacheError::Budget)?;
         page.truncate(samples);
-        page.shrink_to_fit();
         page.fill(0.0);
         Ok(page)
     }

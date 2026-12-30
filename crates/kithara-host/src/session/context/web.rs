@@ -18,6 +18,10 @@ impl SessionGraph {
         self.output_starting = true;
     }
 
+    pub(crate) fn output_error(&self) -> Option<GraphError> {
+        self.output_ready().err()
+    }
+
     pub(crate) fn output_ready(&self) -> Result<bool, GraphError> {
         if let Some(clock) = &self.clock {
             return clock.ready().map_err(GraphError::Device);
