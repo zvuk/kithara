@@ -250,9 +250,13 @@ impl SamplerPort {
             interrupted: interruption == Some(InterruptionKind::Began),
         };
         self.binding.write(Some(binding));
-        if !self.route.load().terminal() {
-            self.route.store(Arc::new(Route::Unavailable));
-        }
+        self.route.rcu(|current| {
+            if current.terminal() {
+                Arc::clone(current)
+            } else {
+                Arc::new(Route::Unavailable)
+            }
+        });
         SamplerLink {
             binding,
             port: self,
@@ -271,10 +275,14 @@ impl SamplerLink {
     }
 
     pub(crate) fn publish<T, S>(&self, session: &SessionState<T, S>) {
-        let next = Route::current(session, self.binding.version);
-        if !self.port.route.load().unchanged(&next) {
-            self.port.route.store(Arc::new(next));
-        }
+        let next = Arc::new(Route::current(session, self.binding.version));
+        self.port.route.rcu(|current| {
+            if current.terminal() || current.unchanged(&next) {
+                Arc::clone(current)
+            } else {
+                Arc::clone(&next)
+            }
+        });
     }
 
     pub(crate) fn interrupt(&mut self, kind: InterruptionKind) {
@@ -359,8 +367,9 @@ impl SamplerRegistration {
 impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     /// Posts a bank without blocking the owner. Await the ticket before use.
     /// Discard the producer on refusal. A geometry refusal reports the required
-    /// rate through the producer's snapshot. A dropped producer retires its
-    /// registration at the next owner pass.
+    /// rate through the producer's snapshot. A dropped producer makes the owner
+    /// close its registration at the next eligible pass; the scope returns after
+    /// the output acknowledges the closure.
     ///
     /// # Errors
     /// Refuses unprepared banks and posts that the owner cannot take.
@@ -375,7 +384,8 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     }
 
     /// Attaches one prepared bank. The first processed block establishes the clock.
-    /// A dropped producer retires its registration at the next owner pass.
+    /// A dropped producer makes the owner close its registration at the next
+    /// eligible pass; the scope returns after the output acknowledges the closure.
     ///
     /// # Errors
     /// Refuses incompatible banks, pending work, and Host registration failures.

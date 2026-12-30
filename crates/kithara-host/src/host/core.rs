@@ -284,7 +284,8 @@ where
         self.close(id)
     }
 
-    /// Retires a registration whose producer dropped its handle.
+    /// Closes a registration whose producer dropped its handle. The scope
+    /// returns after the output acknowledges the closure.
     fn retire_abandoned_samplers(&mut self) {
         if self.session.output_cannot_retire_scopes() {
             return;
@@ -635,6 +636,14 @@ where
         } else {
             None
         }
+    }
+
+    fn blocked_release(&mut self, id: DeckId) -> Option<PlayError> {
+        self.session
+            .deck_nodes
+            .iter()
+            .any(|deck| deck.id == id && deck.sampler.as_ref().is_some_and(|link| !link.retired()))
+            .then_some(PlayError::NotReady)
     }
 
     #[cfg(feature = "offline")]

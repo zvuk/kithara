@@ -84,6 +84,12 @@ pub trait HostOwner<S>:
     /// A release post waits for this deck's scope retirement.
     fn release_id(command: &Self::Command) -> Option<DeckId>;
 
+    /// Answers a release post the owner cannot take while its output prepares.
+    /// `None` keeps the post for a later pass.
+    fn blocked_release(&mut self, _id: DeckId) -> Option<PlayError> {
+        None
+    }
+
     /// Processes one offline block after the owner has published its commands.
     ///
     /// # Errors

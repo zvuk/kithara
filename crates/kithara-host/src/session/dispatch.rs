@@ -21,30 +21,44 @@ pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
     owner.apply(command)
 }
 
-#[derive(Default)]
-pub(crate) struct OwnerPosts {
+pub(crate) struct OwnerPosts<C> {
     closing: Vec<(DeckId, Answer<PlayError>)>,
+    deferred: Vec<Post<C, PlayError>>,
 }
 
-impl OwnerPosts {
+impl<C> OwnerPosts<C> {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            closing: Vec::new(),
+            deferred: Vec::new(),
+        }
     }
 
-    pub(crate) fn drain<S, O: HostOwner<S>>(
+    pub(crate) fn drain<S, O: HostOwner<S, Command = C>>(
         &mut self,
         owner: &mut O,
-        mailbox: &mut HostMailbox<O::Command>,
+        mailbox: &mut HostMailbox<C>,
     ) {
-        if mailbox.is_empty() {
+        if mailbox.is_empty() && self.deferred.is_empty() {
             return;
         }
-        let std::task::Poll::Ready(preparation) = owner.poll_output() else {
-            return;
+        let preparation = match owner.poll_output() {
+            std::task::Poll::Ready(preparation) => Some(preparation),
+            std::task::Poll::Pending => None,
         };
-        for Post { command, answer } in Self::take_posts(mailbox) {
+        let mut posts = std::mem::take(&mut self.deferred);
+        posts.extend(mailbox.drain());
+        for post in posts {
+            let Post { command, answer } = post;
+            let Some(preparation) = &preparation else {
+                match O::release_id(&command).and_then(|id| owner.blocked_release(id)) {
+                    Some(error) => answer.answer(Err(error)),
+                    None => self.deferred.push(Post { command, answer }),
+                }
+                continue;
+            };
             let releasing = O::release_id(&command);
-            let outcome = match &preparation {
+            let outcome = match preparation {
                 Ok(()) => run_host_cmd(owner, command),
                 Err(error) => Err(error.clone()),
             };
@@ -90,10 +104,6 @@ impl OwnerPosts {
                 HostSettled::Settings { .. } | HostSettled::Batch { .. } => {}
             }
         }
-    }
-
-    fn take_posts<C>(mailbox: &mut HostMailbox<C>) -> Vec<Post<C, PlayError>> {
-        mailbox.drain().collect()
     }
 }
 

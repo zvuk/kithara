@@ -769,3 +769,19 @@ fn an_abandoned_producer_retires_its_registration_and_frees_its_slot() {
     remove(&mut host, &fresh);
     assert!(host.is_empty());
 }
+
+#[kithara::test(native)]
+fn a_producer_dropped_during_registration_retires_at_the_next_pass() {
+    use kithara_test_utils::wait_until_blocking;
+
+    let mut host = offline(64, 0.0);
+    let (control, ticket) = host
+        .post_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("post sampler");
+    drop(control);
+    wait_for(ticket);
+    wait_until_blocking(Duration::from_secs(2), "abandoned registration", || {
+        host.is_empty()
+    })
+    .expect("retired");
+}

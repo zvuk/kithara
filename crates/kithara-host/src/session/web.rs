@@ -36,7 +36,7 @@ pub(crate) type WebSessionState<O> = Arc<Mutex<Option<O>>>;
 pub(crate) struct HostRoute<C> {
     pub(crate) postbox: HostPostbox<C>,
     mailbox: Mutex<Option<HostMailbox<C>>>,
-    posts: Mutex<OwnerPosts>,
+    posts: Mutex<OwnerPosts<C>>,
     pub(crate) wake: Arc<HostWake>,
 }
 

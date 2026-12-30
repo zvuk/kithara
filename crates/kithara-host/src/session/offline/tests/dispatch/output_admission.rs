@@ -10,6 +10,7 @@ use super::*;
 struct PreparingOwner {
     inner: TestState,
     preparation: Poll<Result<(), PlayError>>,
+    blocked: Option<BeatGridId>,
 }
 
 impl HostSettingsExec<()> for PreparingOwner {
@@ -40,6 +41,10 @@ impl HostOwner<TestPools> for PreparingOwner {
         <crate::HostCore<TestPools, Queue<TestPools>> as HostOwner<TestPools>>::release_id(command)
     }
 
+    fn blocked_release(&mut self, id: BeatGridId) -> Option<PlayError> {
+        (self.blocked == Some(id)).then_some(PlayError::NotReady)
+    }
+
     delegate::delegate! {
         to self.inner.owner {
             fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError>;
@@ -63,6 +68,7 @@ fn a_pending_output_keeps_posts_in_the_same_mailbox_and_preserves_fifo() {
     let mut owner = PreparingOwner {
         inner: test_state(start_route_loss_stream),
         preparation: Poll::Pending,
+        blocked: None,
     };
     let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
     let id = BeatGridId::allocate().expect("deck identity");
@@ -104,6 +110,7 @@ fn a_failed_output_answers_each_held_post_with_the_typed_start_error() {
         preparation: Poll::Ready(Err(PlayError::Session(SessionError::StreamStart(
             "bootstrap refused".into(),
         )))),
+        blocked: None,
     };
     let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
     let id = BeatGridId::allocate().expect("deck identity");
@@ -181,4 +188,38 @@ fn a_started_offline_owner_executes_a_post_in_the_same_drain() {
     );
     assert!(matches!(answer, Some(Ok(()))));
     assert_eq!(held, 1);
+}
+
+#[kithara::test]
+fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
+    let id = BeatGridId::allocate().expect("deck identity");
+    let other = BeatGridId::allocate().expect("deck identity");
+    let mut owner = PreparingOwner {
+        inner: test_state(start_route_loss_stream),
+        preparation: Poll::Pending,
+        blocked: Some(id),
+    };
+    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let first = postbox.post(registration(other)).expect("first post");
+    let release = postbox.post(Command::Release(id)).expect("release post");
+    let mut posts = OwnerPosts::new();
+
+    posts.drain(&mut owner, &mut mailbox);
+    let refused = release.wait_until(Instant::now()).ok();
+    let first = first.wait_until(Instant::now());
+    let held = first.is_err();
+
+    owner.preparation = Poll::Ready(Ok(()));
+    posts.drain(&mut owner, &mut mailbox);
+    let applied = match first {
+        Ok(answer) => Some(answer),
+        Err(ticket) => ticket.wait_until(Instant::now()).ok(),
+    };
+    drop(owner);
+    assert!(matches!(
+        refused,
+        Some(Err(Refused::Owner(PlayError::NotReady)))
+    ));
+    assert!(held, "an ordinary post waits for the output");
+    assert!(matches!(applied, Some(Ok(()))));
 }
