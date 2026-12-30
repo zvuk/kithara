@@ -8,8 +8,8 @@ use kithara::{
     bufpool::PoolRegion,
     effects::{Ceiling, LimiterConfig, LookaheadMs},
     host::{
-        Host, HostConfig, HostSettings, HostedSampler, RealtimeOutput, SamplerError, SamplerOutputs,
-        SamplerSnapshot, Tap,
+        Host, HostConfig, HostSettings, HostedSampler, RealtimeOutput, SamplerError,
+        SamplerOutputs, SamplerSnapshot, Tap,
     },
     output::{
         LiveOutput, OfflineRenderRequest, OfflineRenderer, OutputGroup, RenderSink, RenderSinkError,
@@ -123,7 +123,10 @@ impl LockFreeStereoTap {
     }
 
     fn frames(&self) -> usize {
-        self.published.load(Ordering::Acquire).min(self.samples.len()) / 2
+        self.published
+            .load(Ordering::Acquire)
+            .min(self.samples.len())
+            / 2
     }
 
     fn hz(&self) -> u32 {
@@ -131,7 +134,10 @@ impl LockFreeStereoTap {
     }
 
     fn pcm(&self) -> Vec<f32> {
-        let n = self.published.load(Ordering::Acquire).min(self.samples.len());
+        let n = self
+            .published
+            .load(Ordering::Acquire)
+            .min(self.samples.len());
         (0..n)
             .map(|index| f32::from_bits(self.samples[index].load(Ordering::Relaxed)))
             .collect()
@@ -148,12 +154,11 @@ impl LiveOutput for LockFreeStereoTap {
         let base = self.published.load(Ordering::Relaxed);
         let available = self.samples.len().saturating_sub(base) / 2;
         let count = frames.min(available).min(left.len()).min(right.len());
-        for index in 0..count {
-            self.samples[base + index * 2].store(left[index].to_bits(), Ordering::Relaxed);
-            self.samples[base + index * 2 + 1].store(right[index].to_bits(), Ordering::Relaxed);
+        for (index, (&l, &r)) in left.iter().zip(right).take(count).enumerate() {
+            self.samples[base + index * 2].store(l.to_bits(), Ordering::Relaxed);
+            self.samples[base + index * 2 + 1].store(r.to_bits(), Ordering::Relaxed);
         }
-        self.published
-            .store(base + count * 2, Ordering::Release);
+        self.published.store(base + count * 2, Ordering::Release);
     }
 }
 
@@ -295,9 +300,7 @@ fn release_frames(rate: NonZeroU32) -> u64 {
 }
 
 fn held_release() -> Adsr {
-    Adsr::builder()
-        .release(Duration::from_millis(1))
-        .build()
+    Adsr::builder().release(Duration::from_millis(1)).build()
 }
 
 fn linear_release(step: u64, len: u64, from: f64) -> f32 {
@@ -466,14 +469,16 @@ fn five_bus_notes(base: i64, release: u64) -> Vec<Note> {
     ]
 }
 
-fn schedule_five(
-    control: &mut HostedSampler,
-    plan: &SamplerSnapshot,
-    buses: &[BusId],
-    base: i64,
-) {
+fn schedule_five(control: &mut HostedSampler, plan: &SamplerSnapshot, buses: &[BusId], base: i64) {
     let adsr = held_release();
-    start_voice(control, plan, buses[0], 0.125, None, SessionFrame::new(base));
+    start_voice(
+        control,
+        plan,
+        buses[0],
+        0.125,
+        None,
+        SessionFrame::new(base),
+    );
     start_voice(
         control,
         plan,
@@ -579,7 +584,12 @@ fn run_offline_five(rate: NonZeroU32, uneven: bool) -> (Vec<Vec<f32>>, Vec<f32>)
     }
     drain_applied(&mut control, 8);
     let frames = usize::try_from(end).expect("frames");
-    let expected = mix_buses(&five_bus_notes(base, release_frames(rate)), &clip, frames, 5);
+    let expected = mix_buses(
+        &five_bus_notes(base, release_frames(rate)),
+        &clip,
+        frames,
+        5,
+    );
     assert_taps(&taps, &master, &expected, 0, frames, rate);
     assert!(
         slice_pcm(&taps[0].pcm(), base + 48, 8)
@@ -783,10 +793,7 @@ fn run_pool_case(rate: NonZeroU32, buses: usize, voices: usize, check_storage: b
         assert_eq!(&now[..before.len()], before.as_slice());
     }
     let master_now = master.pcm();
-    assert_eq!(
-        &master_now[..master_before.len()],
-        master_before.as_slice()
-    );
+    assert_eq!(&master_now[..master_before.len()], master_before.as_slice());
     let blocks = control.snapshot().expect("clock").processed_blocks();
     assert_eq!(
         blocks,
@@ -952,10 +959,119 @@ fn run_live_pool_case(rate: NonZeroU32) {
     drop(reuse_host);
 }
 
+fn run_offline_pool_partition(
+    rate: NonZeroU32,
+    uneven: bool,
+) -> (Vec<Vec<f32>>, Vec<f32>, Vec<bool>) {
+    const BUSES: usize = 5;
+    const VOICES: usize = 34;
+    let clip_pools = pools();
+    let clip = stereo_clip(&clip_pools, rate, 128);
+    let session_pools = pools();
+    let mut host = offline_host(session_pools, rate, 64);
+    let mut capture = Capture::default();
+    let mut sampler = make_sampler(clip.clip.clone(), BUSES, VOICES);
+    let ids = bus_ids(&mut sampler, BUSES);
+    let taps: Vec<_> = (0..BUSES)
+        .map(|_| LockFreeStereoTap::with_frames(TAP_FRAMES))
+        .collect();
+    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
+    host.attach_outputs(Tap::Master, attach_group(&master))
+        .expect("master");
+    let outputs = attach_buses(&ids, &taps);
+    let mut control = host
+        .insert_sampler_with_outputs(sampler, outputs)
+        .expect("attach");
+    render_span(&mut host, rate, 0..64, &mut capture);
+    let plan = control.snapshot().expect("clock");
+    let t0 = plan.interval().start;
+    let base = frame_of(t0);
+    let t0_u = u64::try_from(base).expect("t0");
+    let hosted_buses = control.buses().to_vec();
+    let voice_ids = start_many(&mut control, &plan, &hosted_buses, VOICES, t0, 0.015_625);
+    let mut extra = control.batch();
+    extra
+        .start(Start::new(SlotId(0)).with_bus(hosted_buses[4]))
+        .expect("extra");
+    let extra_seq = extra
+        .submit_at(&plan, SessionFrame::new(base + 16))
+        .expect("extra at")
+        .seq();
+    let mut mixed = control.batch();
+    mixed.push(Command::Release(voice_ids[0])).expect("release");
+    mixed
+        .start(Start::new(SlotId(0)).with_bus(hosted_buses[3]))
+        .expect("mixed start");
+    let mixed_seq = mixed
+        .submit_at(&plan, SessionFrame::new(base + 24))
+        .expect("mixed at")
+        .seq();
+    let end = t0_u + 128;
+    let mut spans = vec![(0, 64)];
+    if uneven {
+        let parts = [19_u64, 37, 8, 53, 29, 46];
+        let mut cursor = 64;
+        let mut step = 0;
+        while cursor < end {
+            let width = parts[step % parts.len()].min(end - cursor);
+            spans.push((cursor, cursor + width));
+            render_span(&mut host, rate, cursor..cursor + width, &mut capture);
+            cursor += width;
+            step += 1;
+        }
+    } else {
+        spans.push((64, end));
+        render_span(&mut host, rate, 64..end, &mut capture);
+    }
+    let mut applied = 0_usize;
+    let mut refused = Vec::new();
+    let mut flags = Vec::new();
+    for receipt in control.receipts() {
+        match receipt.outcome() {
+            Outcome::Applied { .. } => {
+                applied += 1;
+                flags.push(true);
+            }
+            Outcome::Rejected(Rejection::Refused(Refusal::Voices)) => {
+                refused.push(receipt.seq());
+                flags.push(false);
+            }
+            other => panic!("unexpected receipt: {other:?}"),
+        }
+    }
+    assert_eq!(applied, VOICES);
+    assert_eq!(refused, vec![extra_seq, mixed_seq]);
+    assert_eq!(
+        control.snapshot().expect("clock").processed_blocks(),
+        block_count(&spans, 64)
+    );
+    let frames = usize::try_from(end).expect("frames");
+    let notes: Vec<_> = (0..VOICES)
+        .map(|index| Note {
+            release_at: None,
+            gain: 0.015_625,
+            start: base,
+            release_frames: 0,
+            bus: index % BUSES,
+        })
+        .collect();
+    let expected = mix_buses(&notes, &clip, frames, BUSES);
+    assert_taps(&taps, &master, &expected, 0, frames, rate);
+    let bus_pcm = taps.iter().map(LockFreeStereoTap::pcm).collect();
+    let master_pcm = master.pcm();
+    retire(&mut host, &control);
+    (bus_pcm, master_pcm, flags)
+}
+
 #[kithara::test(native)]
 fn shared_pool_refuses_start_thirty_five_and_reclaims_bus_storage() {
     for raw in [44_100, 48_000] {
         let rate = hz(raw);
+        let (single_buses, single_master, single_flags) = run_offline_pool_partition(rate, false);
+        let (uneven_buses, uneven_master, uneven_flags) = run_offline_pool_partition(rate, true);
+        assert_eq!(single_buses, uneven_buses);
+        assert_eq!(single_master, uneven_master);
+        assert_eq!(single_flags, uneven_flags);
         run_pool_case(rate, 5, 34, true);
         run_live_pool_case(rate);
     }

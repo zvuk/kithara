@@ -81,19 +81,20 @@ where
     let master = state
         .session_output_node_id
         .ok_or(SessionError::NoContext)?;
-    let shape = {
+    let (shape, prior_reserved) = {
         let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
         let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
         validate_sampler_graph(ctx, master, buses)?;
-        ctx.reserve()
+        let prior_reserved = ctx
+            .reserve()
             .map_err(|error| SessionError::Graph(error.to_string()))?;
-        shape
+        (shape, prior_reserved)
     };
     let (sampler, port, bus_outputs) = match registration.attach(shape, &state.output.pools) {
         Ok(attached) => attached,
         Err(error) => {
             if let Some(ctx) = state.ctx.as_mut() {
-                ctx.cancel_reservation();
+                ctx.restore_reservation(prior_reserved);
             }
             return Err(error);
         }
@@ -110,7 +111,7 @@ where
         Ok(scope) => scope,
         Err(error) => {
             if let Some(ctx) = state.ctx.as_mut() {
-                ctx.cancel_reservation();
+                ctx.restore_reservation(prior_reserved);
             }
             return Err(error);
         }
@@ -127,7 +128,7 @@ where
             link.retire();
             abandon_scope(state, scope);
             if let Some(ctx) = state.ctx.as_mut() {
-                ctx.cancel_reservation();
+                ctx.restore_reservation(prior_reserved);
             }
             return Err(error);
         }
@@ -243,8 +244,13 @@ fn connect_sampler_buses(
         taps.push(tap_id);
         let index = u32::try_from(bus_index).unwrap_or(u32::MAX);
         let base = index.saturating_mul(STEREO_PORTS);
-        ctx.connect(node, tap_id, &[(base, 0), (base.saturating_add(1), 1)], false)
-            .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
+        ctx.connect(
+            node,
+            tap_id,
+            &[(base, 0), (base.saturating_add(1), 1)],
+            false,
+        )
+        .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
     }
     let ports: SmallVec<[(u32, u32); 64]> = (0..buses)
         .flat_map(|bus| {

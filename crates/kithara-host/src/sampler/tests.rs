@@ -46,6 +46,7 @@ use crate::{
     api::Tempo,
     session::{
         SessionError,
+        context::GraphError,
         graph::{install_deck, install_sampler},
         state::{OutputPhase, ensure_ctx},
         tests::{
@@ -987,13 +988,12 @@ fn live_graph_with(
 ) -> (GraphSession<RingBackend>, RingReader) {
     let (writer, reader) = MasterRing::open(block, 16);
     let mut config = Some(RingBackendConfig::new(hz, RingLayout::Stereo, writer));
-    let mut graph =
-        GraphSession::with_options(hz, limiter, region, max_decks, move |ctx, _, _| {
-            let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
-                .map_err(|error| error.to_string())?;
-            backend.arm();
-            Ok(backend)
-        });
+    let mut graph = GraphSession::with_options(hz, limiter, region, max_decks, move |ctx, _, _| {
+        let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
+            .map_err(|error| error.to_string())?;
+        backend.arm();
+        Ok(backend)
+    });
     ensure_ctx(&mut graph).expect("session");
     (graph, reader)
 }
@@ -1329,13 +1329,8 @@ fn bounded_graph_credits_preserve_rollback_reservation_without_callbacks() {
     let zero_limiter = LimiterConfig::builder()
         .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
         .build();
-    let (mut graph, mut reader) = live_graph_with(
-        64,
-        rate(),
-        zero_limiter,
-        pools(),
-        crate::consts::MAX_DECKS,
-    );
+    let (mut graph, mut reader) =
+        live_graph_with(64, rate(), zero_limiter, pools(), crate::consts::MAX_DECKS);
     live_frames(&mut graph, 0, 64);
     let _ = reader.drain(64);
     live_frames(&mut graph, 64, 64);
@@ -1366,12 +1361,20 @@ fn bounded_graph_credits_preserve_rollback_reservation_without_callbacks() {
         )
         .is_err()
     );
+    let mismatched_hz = NonZeroU32::new(44_100).expect("rate");
+    let (bad_rate_reg, mut bad_rate_handle) = device_bank(graph.root.id(), mismatched_hz);
+    assert!(install_sampler(&mut graph, bad_rate_reg).is_err());
+    assert!(matches!(
+        bad_rate_handle.snapshot(),
+        Err(SamplerError::Geometry(hz)) if hz == rate()
+    ));
     graph.tick().expect("publish rollback schedule");
 
+    let expected_full = GraphError::Full.to_string();
     let (overflow_reg, _) = device_bank(graph.root.id(), rate());
     assert!(matches!(
         install_sampler(&mut graph, overflow_reg),
-        Err(SessionError::Graph(message)) if message.contains("full")
+        Err(SessionError::Graph(message)) if message == expected_full
     ));
 
     live_frames(&mut graph, 128, 64);
@@ -1443,7 +1446,9 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
     let schedule_note =
         |ctrl: &mut HostedSampler, bus_idx: usize, gain: f32, env: Option<Adsr>, at: i64| {
             let mut batch = ctrl.batch();
-            let mut st = Start::new(SlotId(0)).with_bus(buses[bus_idx]).with_gain(gain);
+            let mut st = Start::new(SlotId(0))
+                .with_bus(buses[bus_idx])
+                .with_gain(gain);
             if let Some(env) = env {
                 st = st.with_adsr(env);
             }

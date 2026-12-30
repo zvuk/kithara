@@ -69,11 +69,7 @@ impl BusRig {
     }
 
     fn last_outcome(&mut self) -> Outcome<Voices> {
-        self.control
-            .receipts()
-            .last()
-            .expect("receipt")
-            .into()
+        self.control.receipts().last().expect("receipt").into()
     }
 
     fn render(&mut self, frames: usize) -> Vec<Vec<f32>> {
@@ -107,9 +103,7 @@ fn four_destinations_share_one_backing_and_advance_once() {
     for (at, bus, gain) in starts {
         rig.start(
             at,
-            Start::new(SlotId(0))
-                .with_bus(rig.bus(bus))
-                .with_gain(gain),
+            Start::new(SlotId(0)).with_bus(rig.bus(bus)).with_gain(gain),
         );
     }
     let out = rig.render(8);
@@ -124,7 +118,11 @@ fn four_destinations_share_one_backing_and_advance_once() {
     }
     let outcomes: Vec<Outcome<Voices>> = rig.control.receipts().map(Into::into).collect();
     assert_eq!(outcomes.len(), 5);
-    assert!(outcomes.iter().all(|o| matches!(o, Outcome::Applied { .. })));
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| matches!(o, Outcome::Applied { .. }))
+    );
     assert_eq!(rig.render.bus_count(), 4);
     assert_eq!(rig.control.buses().len(), 4);
 }
@@ -134,15 +132,11 @@ fn releasing_the_direct_voice_leaves_the_strip_voice() {
     let mut rig = BusRig::open(cfg(2, 2), mono_clip(&[1.0; 32], hz(RATE)));
     let direct = rig.start(
         0,
-        Start::new(SlotId(0))
-            .with_bus(rig.bus(0))
-            .with_adsr(fade()),
+        Start::new(SlotId(0)).with_bus(rig.bus(0)).with_adsr(fade()),
     );
     rig.start(
         0,
-        Start::new(SlotId(0))
-            .with_bus(rig.bus(1))
-            .with_adsr(fade()),
+        Start::new(SlotId(0)).with_bus(rig.bus(1)).with_adsr(fade()),
     );
     let hold = rig.render(4);
     assert_eq!(pair(&hold, 0).0, [1.0; 4]);
@@ -243,9 +237,7 @@ fn full_pool_refuses_release_plus_start_on_another_bus() {
             let mut rig = BusRig::open(cfg(1, 2), mono_clip(&RAMP16, hz(RATE)));
             let id = rig.start(
                 0,
-                Start::new(SlotId(0))
-                    .with_bus(rig.bus(0))
-                    .with_adsr(adsr),
+                Start::new(SlotId(0)).with_bus(rig.bus(0)).with_adsr(adsr),
             );
             let first = rig.render(1);
             assert_eq!(pair(&first, 0).0, [1.0]);
@@ -272,10 +264,7 @@ fn foreign_bus_refuses_the_whole_batch() {
         let other = Sampler::new(cfg(1, 2)).expect("other");
         other.bus(0).expect("retired")
     };
-    let high = Sampler::new(cfg(1, 7))
-        .expect("wide")
-        .bus(6)
-        .expect("high");
+    let high = Sampler::new(cfg(1, 7)).expect("wide").bus(6).expect("high");
     let mut rig = BusRig::open(cfg(2, 2), mono_clip(&RAMP16, hz(RATE)));
     let live = rig.start(0, Start::new(SlotId(0)).with_bus(rig.bus(0)));
     rig.render(1);

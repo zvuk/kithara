@@ -430,13 +430,18 @@ impl SamplerRegistration {
         outputs: SamplerOutputs,
     ) -> Result<(Self, HostedSampler), SamplerError> {
         Self::check_bus_count(sampler.buses().len())?;
-        if let Some(bus) = outputs.routes.iter().enumerate().find_map(|(idx, &(bus, _))| {
-            (sampler.bus(bus.index()) != Some(bus)
-                || outputs.routes[..idx]
-                    .iter()
-                    .any(|(earlier, _)| earlier.index() == bus.index()))
-            .then_some(bus)
-        }) {
+        if let Some(bus) = outputs
+            .routes
+            .iter()
+            .enumerate()
+            .find_map(|(idx, &(bus, _))| {
+                (sampler.bus(bus.index()) != Some(bus)
+                    || outputs.routes[..idx]
+                        .iter()
+                        .any(|(earlier, _)| earlier.index() == bus.index()))
+                .then_some(bus)
+            })
+        {
             return Err(SamplerError::Bus(bus));
         }
         let bus_outputs: Box<[(usize, OutputGroup)]> = outputs
