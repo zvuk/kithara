@@ -15,25 +15,37 @@ use iced::{
         },
     },
     keyboard::{self, Modifiers},
+    time::Instant,
+    window::{Event as WindowEvent, RedrawRequest},
 };
+use kithara_platform::time::Duration;
 
-use super::host::Zone;
+use super::host::{Zone, press_engines};
 use crate::{
+    engine::{Engine, component::RetainedComponent},
     hosts::{
         drag::{Carried, DragSession},
+        event::press_events,
         window::DragGhost,
     },
     iced::{
-        immediate::{Admission, Release, Retired, cancel_captures, captured, reconcile_captures},
+        immediate::{
+            Admission, Release, Retired, cancel_captures, captured, reconcile_captures,
+            viewport_window,
+        },
         layer::draw_host_layer,
         table::carried,
     },
-    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
+    interact::{
+        Input, LeadPointer, PointerButton, PointerInput, PointerPhase, PressKind,
+        iced as iced_interact,
+    },
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
 
 pub(super) struct DragRoot<'a> {
+    elapsed: Duration,
     child: Element<'a, Published>,
     skin: &'a Skin,
 }
@@ -42,10 +54,70 @@ pub(super) fn drag_root<'a>(
     child: Element<'a, Published>,
     skin: &'a Skin,
 ) -> Element<'a, Published> {
-    Element::new(DragRoot { child, skin })
+    timed_root(child, skin, Duration::ZERO)
+}
+
+pub(super) fn timed_root<'a>(
+    child: Element<'a, Published>,
+    skin: &'a Skin,
+    elapsed: Duration,
+) -> Element<'a, Published> {
+    Element::new(DragRoot {
+        elapsed,
+        child,
+        skin,
+    })
+}
+
+pub(in crate::iced) fn engines(tree: &mut Tree) -> Vec<&mut Engine> {
+    let mut list = Vec::new();
+    press_engines(tree, &mut list);
+    list
+}
+
+fn slot_keys(tree: &Tree, out: &mut Vec<(String, u64)>) {
+    if let Some(binding) = viewport_window(tree).and_then(|window| window.binding()) {
+        for path in binding.slots.keys() {
+            if let Some(key) = binding.slot_key(path) {
+                out.push((path.clone(), key));
+            }
+        }
+    }
+    for child in &tree.children {
+        slot_keys(child, out);
+    }
+}
+
+fn next(engines: &[&mut Engine]) -> Option<(Duration, String, usize)> {
+    engines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let (at, path) = e.deadline()?;
+            Some((at, path.to_owned(), i))
+        })
+        .min()
+}
+
+fn drain(engine: &mut Engine, shell: &mut Shell<'_, Published>) {
+    for (key, event) in engine.take_presses() {
+        if matches!(
+            event.kind,
+            PressKind::Down | PressKind::Up | PressKind::Cancel
+        ) {
+            shell.request_redraw();
+        }
+        press_events(key, event, |e| shell.publish(e));
+    }
 }
 
 pub(super) struct Root {
+    now: Duration,
+    last: Option<Instant>,
+    /// Iced forwards uncaptured events after the overlay batch.
+    forwarded: usize,
+    batch_cursor: Option<(Cursor, Cursor)>,
+    bubbling: bool,
     pub(super) session: DragSession,
     ghost: DragGhost,
     hovered: Option<String>,
@@ -57,6 +129,24 @@ pub(super) struct Root {
 }
 
 impl Root {
+    fn advance_clock(&mut self, event: &Event, overlay: bool) {
+        if overlay && std::mem::take(&mut self.bubbling) {
+            return;
+        }
+        if !overlay && self.forwarded > 0 {
+            self.forwarded -= 1;
+            return;
+        }
+        let at = match event {
+            Event::Window(iced::window::Event::RedrawRequested(at)) => *at,
+            _ => Instant::now(),
+        };
+        if let Some(last) = self.last {
+            self.now = self.now.saturating_add(at.saturating_duration_since(last));
+        }
+        self.last = Some(self.last.map_or(at, |last| last.max(at)));
+    }
+
     fn dispatch(
         &mut self,
         event: &Event,
@@ -73,16 +163,18 @@ impl Root {
             }
             _ => {}
         }
+        let at = self.resolve_cursor(event, cursor);
         let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
-            return Some((cursor, None));
+            return Some((at, None));
         };
-        let at = if matches!(event, Event::Touch(_)) {
-            pointer
-                .at
-                .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()))
-        } else {
-            cursor
-        };
+        if matches!(pointer.button, Some(PointerButton::Other(_)))
+            && matches!(
+                pointer.phase,
+                PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+            )
+        {
+            return None;
+        }
         let before = (pointer.phase == PointerPhase::Down).then_some(Event::Keyboard(
             keyboard::Event::ModifiersChanged(self.modifiers),
         ));
@@ -158,9 +250,169 @@ impl Root {
         self.ghost.carry(self.session.label());
         shell.request_redraw();
     }
+
+    fn resolve_cursor(&mut self, event: &Event, cursor: Cursor) -> Cursor {
+        let at = match event {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => Cursor::Available(*position),
+            Event::Mouse(mouse::Event::CursorLeft) => Cursor::Unavailable,
+            Event::Touch(_) => {
+                let Some(Input::Pointer(p)) = iced_interact::input(event) else {
+                    return Cursor::Unavailable;
+                };
+                return p
+                    .at
+                    .map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
+            }
+            Event::Window(WindowEvent::RedrawRequested(_) | WindowEvent::Unfocused) => {
+                self.batch_cursor = None;
+                return cursor;
+            }
+            _ => {
+                self.batch_cursor = self.batch_cursor.filter(|(base, _)| *base == cursor);
+                return self.batch_cursor.map_or(cursor, |(_, at)| at);
+            }
+        };
+        self.batch_cursor = Some((cursor, at));
+        at
+    }
+
+    fn timers<'a, 'b>(
+        &self,
+        event: &'a Event,
+        shell: &'a mut Shell<'b, Published>,
+        after: bool,
+    ) -> Timers<'a, 'b> {
+        Timers {
+            event,
+            shell,
+            after,
+            now: self.now,
+            last: self.last,
+        }
+    }
+}
+
+struct Timers<'a, 'b> {
+    now: Duration,
+    last: Option<Instant>,
+    event: &'a Event,
+    shell: &'a mut Shell<'b, Published>,
+    after: bool,
+}
+
+impl Timers<'_, '_> {
+    fn due(&self, at: Duration) -> bool {
+        let redraw = matches!(
+            self.event,
+            Event::Window(iced::window::Event::RedrawRequested(_))
+        );
+        at < self.now || (at == self.now && self.after && redraw)
+    }
+
+    fn operate(&mut self, mut operate: impl FnMut(&mut dyn Operation)) {
+        let mut fire = None;
+        loop {
+            let mut pass = OverlayTimers {
+                now: self.now,
+                event: self.event,
+                shell: self.shell,
+                after: self.after,
+                fire,
+                index: 0,
+                next: None,
+            };
+            operate(&mut pass);
+            let Some((at, key, index)) = pass.next else {
+                break;
+            };
+            if !self.due(at) {
+                self.schedule(at);
+                break;
+            }
+            fire = Some((index, key));
+        }
+    }
+
+    fn run(&mut self, list: &mut [&mut Engine]) {
+        for engine in list.iter_mut() {
+            prepare(engine, self.now, self.after, self.event, self.shell);
+        }
+        while let Some((at, key, i)) = next(list) {
+            if !self.due(at) {
+                self.schedule(at);
+                break;
+            }
+            list[i].fire_press(&key);
+            drain(list[i], self.shell);
+        }
+    }
+
+    fn schedule(&mut self, at: Duration) {
+        if self.after
+            && let Some(wake) = self
+                .last
+                .unwrap_or_else(Instant::now)
+                .checked_add(at.saturating_sub(self.now))
+        {
+            self.shell.request_redraw_at(RedrawRequest::At(wake));
+        }
+    }
+}
+
+fn prepare(
+    engine: &mut Engine,
+    now: Duration,
+    after: bool,
+    event: &Event,
+    shell: &mut Shell<'_, Published>,
+) {
+    engine.set_press_time(now);
+    if after && matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+        engine.retire_presses();
+    }
+    drain(engine, shell);
+}
+
+struct OverlayTimers<'a, 'b> {
+    now: Duration,
+    event: &'a Event,
+    shell: &'a mut Shell<'b, Published>,
+    after: bool,
+    fire: Option<(usize, String)>,
+    index: usize,
+    next: Option<(Duration, String, usize)>,
+}
+
+impl Operation for OverlayTimers<'_, '_> {
+    fn custom(&mut self, _: Option<&widget::Id>, _: Rectangle, state: &mut dyn Any) {
+        let Some(engine) = state.downcast_mut::<Engine>() else {
+            return;
+        };
+        let index = self.index;
+        self.index += 1;
+        match &self.fire {
+            None => prepare(engine, self.now, self.after, self.event, self.shell),
+            Some((target, key)) if *target == index => {
+                engine.fire_press(key);
+                drain(engine, self.shell);
+            }
+            _ => {}
+        }
+        if let Some((at, path)) = engine.deadline() {
+            let candidate = (at, path.to_owned(), index);
+            if self.next.as_ref().is_none_or(|best| candidate < *best) {
+                self.next = Some(candidate);
+            }
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
 }
 
 struct DragOverlay<'a> {
+    nested: bool,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
     root: &'a mut Root,
 }
@@ -184,6 +436,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
             root: &mut *self.root,
+            nested: true,
         })))
     }
 
@@ -197,11 +450,17 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.root.flush(shell);
+        self.root.advance_clock(event, true);
+        let overlay = RefCell::new(self.overlay.as_overlay_mut());
+        let operate = |operation: &mut dyn Operation| {
+            overlay.borrow_mut().operate(layout, renderer, operation);
+        };
+        self.root.timers(event, shell, false).operate(&operate);
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
+            self.root.timers(event, shell, true).operate(&operate);
             shell.capture_event();
             return;
         };
-        let overlay = RefCell::new(&mut self.overlay);
         self.root.follow(
             event,
             shell,
@@ -209,17 +468,19 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                 for event in before.iter().chain([event]) {
                     overlay
                         .borrow_mut()
-                        .as_overlay_mut()
                         .update(event, layout, cursor, renderer, clipboard, local);
                 }
             },
-            |operation| {
-                overlay
-                    .borrow_mut()
-                    .as_overlay_mut()
-                    .operate(layout, renderer, operation);
-            },
+            operate,
         );
+        self.root.timers(event, shell, true).operate(&operate);
+        if !shell.is_event_captured() {
+            if self.nested {
+                self.root.bubbling = true;
+            } else {
+                self.root.forwarded += 1;
+            }
+        }
     }
 
     delegate::delegate! {
@@ -294,8 +555,63 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let root = tree.state.downcast_mut::<Root>();
+        root.batch_cursor = None;
         root.ghost = DragGhost::new(root.session.label(), self.skin);
-        root.retire(reconcile_captures(&mut tree.children[0], &self.child));
+        let child = &mut tree.children[0];
+        let mut slots = Vec::new();
+        slot_keys(child, &mut slots);
+        let mut old: Vec<(String, Option<u64>, Box<crate::engine::component::Timed>)> = Vec::new();
+        for engine in engines(child) {
+            engine.set_press_time(root.now);
+            for component in &mut engine.components {
+                if let RetainedComponent::Activation(c) = component
+                    && let Some(timed) = c.timed.take()
+                {
+                    let path = component.path();
+                    let slot = slots.iter().find(|(p, _)| p == path).map(|(_, key)| *key);
+                    old.push((path.to_owned(), slot, timed));
+                }
+            }
+        }
+        root.retire(reconcile_captures(child, &self.child));
+        if self.elapsed > root.now {
+            let step = self.elapsed.saturating_sub(root.now);
+            root.now = self.elapsed;
+            root.last = root.last.and_then(|last| last.checked_add(step));
+        }
+        if !old.is_empty() {
+            slots.clear();
+            slot_keys(child, &mut slots);
+            for engine in engines(child) {
+                for component in &mut engine.components {
+                    let slot = slots
+                        .iter()
+                        .find(|(p, _)| p == component.path())
+                        .map(|(_, key)| *key);
+                    let Some(index) = old.iter().position(|(key, old_slot, t)| {
+                        *old_slot == slot
+                            && key == component.path()
+                            && component.timed().is_some_and(|new| new.policy == t.policy)
+                    }) else {
+                        continue;
+                    };
+                    if let RetainedComponent::Activation(c) = component {
+                        c.timed = Some(old.swap_remove(index).2);
+                    }
+                }
+            }
+            for (key, _, mut timed) in old {
+                timed.now = root.now;
+                timed.retire();
+                for event in timed.events {
+                    root.lead.admits(PointerInput {
+                        id: event.contact,
+                        ..PointerInput::cancel_every()
+                    });
+                    press_events(key.clone(), event, |e| root.pending.push(e));
+                }
+            }
+        }
     }
 
     fn draw(
@@ -434,11 +750,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
             root: state.downcast_mut::<Root>(),
+            nested: false,
         })))
     }
 
     fn state(&self) -> State {
         State::new(Root {
+            now: self.elapsed,
+            last: None,
+            forwarded: 0,
+            batch_cursor: None,
+            bubbling: false,
             session: DragSession::default(),
             ghost: DragGhost::new(None, self.skin),
             hovered: None,
@@ -477,6 +799,9 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
+        root.advance_clock(event, false);
+        root.timers(event, shell, false)
+            .run(&mut engines(&mut children[0]));
         let (independent, preserve_focus) = if let Some(Input::Pointer(pointer)) =
             iced_interact::input(event)
             && (matches!(event, Event::Touch(_)) || pointer.presses_primary())
@@ -533,6 +858,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                     .operate(tree, layout, renderer, operation);
             },
         );
+        root.timers(event, shell, true)
+            .run(&mut engines(child.borrow_mut().1));
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             let mut lost = Vec::new();
             let (_, tree) = &mut *child.borrow_mut();

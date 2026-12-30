@@ -15,3 +15,6 @@ use crate::{
     },
     view::{Screens, ViewState},
 };
+
+#[cfg(test)]
+mod tests;

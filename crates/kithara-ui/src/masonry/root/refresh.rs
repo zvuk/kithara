@@ -251,6 +251,7 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// # Errors
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
+        self.press_time(ctx.clock.elapsed);
         let poses = placements(ctx)?;
         if self
             .contact_owner()

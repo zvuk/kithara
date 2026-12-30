@@ -318,6 +318,8 @@ impl HostedLayout {
                 sized: effective_size(node, skin, snapshot).is_some(),
                 plan: HostedControlPlan::Activation {
                     path: ctx.ui.route(*path).to_owned(),
+                    art: None,
+                    policy: ctx.ui.press_policy(ctx.ui.route(*path)),
                     presses: Presses {
                         secondary: secondary.is_some(),
                         double: double.is_some(),
@@ -491,11 +493,17 @@ impl HostedLayout {
         pickers
     }
 
-    pub(super) fn pressable(path: &str, presses: Presses) -> Self {
+    pub(super) fn pressable(
+        path: &str,
+        presses: Presses,
+        policy: Option<crate::interact::PressPolicy>,
+    ) -> Self {
         Self::Pressable {
             sized: false,
             plan: HostedControlPlan::Activation {
                 path: path.to_owned(),
+                art: None,
+                policy,
                 presses,
             },
             child: None,
@@ -661,10 +669,7 @@ fn append_targets<'a>(
                 return;
             };
             let layer = targets.len();
-            targets.push(Target::new(
-                plan.path(),
-                iced_interact::hit(layout.bounds(), cursor),
-            ));
+            targets.push(plan.target(iced_interact::hit(layout.bounds(), cursor)));
             Target::layer(&mut targets[layer..]);
             if let Some(child) = child {
                 let start = targets.len();

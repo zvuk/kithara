@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::{cell::Cell, rc::Rc};
+
 use kithara_platform::sync::Arc;
 use num_traits::cast::AsPrimitive;
 
@@ -30,6 +32,7 @@ use crate::{
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Illustrated {
+    pub(crate) pressed: Option<Rc<Cell<bool>>>,
     tab: Option<TabLarge>,
     icon_box: f32,
     label: TextRoleSkin,
@@ -44,6 +47,7 @@ impl Illustrated {
             |control| declared_box(control, size, skin),
         );
         Self {
+            pressed: None,
             tab: match spec {
                 Some(ControlSpec::TabLarge { side, .. }) => Some(TabLarge::new(*side, skin)),
                 _ => None,
@@ -184,5 +188,13 @@ impl ControlPainter for Illustrated {
             side * count
         };
         Size::new(width, side)
+    }
+
+    fn visual(&self, state: VisualState) -> VisualState {
+        if self.pressed.as_ref().is_some_and(|p| p.get()) {
+            VisualState::Pressed
+        } else {
+            state
+        }
     }
 }

@@ -19,6 +19,7 @@ use kithara_test_utils::kithara;
 use super::{Root, drag_root};
 use crate::{
     builtin,
+    compile::compile,
     draw::{Pt, Transform},
     hosts::scroll::Window,
     iced::{
@@ -29,14 +30,19 @@ use crate::{
     },
     interact::{
         PointerPhase::{self, Cancel, Down, Move, Up},
-        ScrollAxis,
+        PressKind, ScrollAxis,
     },
     module::MeasureAxis,
+    registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{
-        Published, ScrollPhase, ScrollPosition, ScrollSnap, UiEvent, WindowCommand,
+        Clock, Ctx, Published, ReadValue, Reads, ScrollPhase, ScrollPosition, ScrollSnap, UiEvent,
+        WindowCommand,
         custom::{AxisValue, CustomKinds, Half, Repaint, Size2, Surface, TwoAxis},
         document::{Band, GroupMount},
+        tree,
     },
+    source::{MemResolver, UiConfig},
+    view,
 };
 
 fn pad<'a>(kinds: &'a CustomKinds, path: &'a str) -> Element<'a, Published> {
@@ -650,4 +656,57 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
             ..
         })
     ));
+}
+
+struct NoValues;
+
+impl Reads for NoValues {
+    fn get(&self, _: &str) -> Option<ReadValue<'_>> {
+        None
+    }
+}
+
+#[kithara::test]
+fn overdue_hold_precedes_release_without_redraw() {
+    let mut endpoints = MapEndpoints::default();
+    endpoints.insert(
+        EndpointCategory::Command,
+        "fire",
+        EndpointDesc::new(ValueKind::Trigger),
+    );
+    let mut resolver = MemResolver::default();
+    resolver.insert("layout.ron",r#"(schema:"kithara.layout",version:1,id:"panel",resize_edges:false,root:Module(instance:"demo",source:"module.ron",size:(w:Fill,h:Fill)))"#);
+    resolver.insert("module.ron",r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,root:Pressable(id:"pad",press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),interactions:{"pad":Press(hold_ms:500,tolerance:8.)})"#);
+    let doc = compile(
+        "layout.ron",
+        &resolver,
+        &endpoints,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+    .unwrap_or_else(|e| panic!("compile: {e:?}"));
+    let ctx = Ctx::new(
+        &doc,
+        &NoValues,
+        &view::EMPTY,
+        builtin::skin_doc(),
+        Clock::default(),
+    );
+    let mut rig = Rig::new(tree::render(&doc.root, ctx, builtin::skin()), 100.);
+    let mut events = rig.touch(1, Down, 50.);
+    rig.tree.state.downcast_mut::<Root>().last = Some(Instant::now() - Duration::from_millis(600));
+    events.extend(rig.touch(1, Up, 50.));
+    let kinds: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Published::Host(UiEvent::Press { event, .. }) => Some(event.kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [PressKind::Down, PressKind::LongPress, PressKind::Up]
+    );
 }

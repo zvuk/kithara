@@ -1,5 +1,6 @@
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
+use kithara_platform::time::Duration;
 use masonry::{
     accesskit::TreeUpdate,
     app::{RenderRoot, RenderRootOptions, RenderRootSignal},
@@ -204,6 +205,29 @@ where
         images
     }
 
+    pub(crate) fn fire_due(&mut self, now: Duration, inclusive: bool) -> bool {
+        if let Some((at, key, i)) = self.next_press()
+            && (at < now || (inclusive && at == now))
+        {
+            self.engines[i].item.fire_press(&key);
+            self.flush_presses();
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::masonry) fn flush_presses(&mut self) {
+        for i in 0..self.engines.len() {
+            let engine = &self.engines[i].item;
+            let actions = engine.press_actions();
+            for action in actions {
+                if let Err(error) = self.push_action(Box::new(action)) {
+                    tracing::error!(%error,"press action");
+                }
+            }
+        }
+    }
+
     pub(crate) fn hint_of(&self, id: WidgetId) -> Option<String> {
         self.read_widget(id, |node: &Node| node.hint().map(str::to_owned))
     }
@@ -245,9 +269,21 @@ where
         Ok(!installed.is_empty())
     }
 
-    /// Reports whether Masonry requested another paint or animation frame.
-    pub fn needs_frame(&self) -> bool {
-        frame_requested(&self.platform) || self.animates || self.moved || self.scrolling()
+    fn next_press(&self) -> Option<(Duration, String, usize)> {
+        self.engines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let (at, key) = e.item.deadline()?;
+                Some((at, key, i))
+            })
+            .min()
+    }
+
+    pub(crate) fn press_time(&self, now: Duration) {
+        for engine in &self.engines {
+            engine.item.set_press_time(now);
+        }
     }
 
     pub(in crate::masonry) fn push_action(
@@ -286,6 +322,13 @@ where
         let rendered = self.root.redraw();
         self.sync()?;
         Ok(rendered)
+    }
+
+    pub(crate) fn retire_presses(&mut self) {
+        for engine in &self.engines {
+            engine.item.retire_presses();
+        }
+        self.flush_presses();
     }
 
     pub(crate) fn shader_declarations(&self) -> Vec<ShaderDeclaration> {
@@ -346,6 +389,7 @@ where
 
     /// Takes all concrete actions emitted since the previous call.
     pub fn take_actions(&mut self) -> Vec<Action> {
+        self.flush_presses();
         std::mem::take(&mut self.actions)
     }
 
@@ -379,6 +423,18 @@ where
                 stood.clip(clip).map_or(Some(vis), |area| vis.clipped(area))
             })
             .collect()
+    }
+
+    delegate::delegate! {
+        to self {
+            /// Reports whether Masonry requested another paint or animation frame.
+            #[expr(frame_requested(&self.platform) || self.animates || self.moved || $)]
+            #[call(scrolling)]
+            pub fn needs_frame(&self) -> bool;
+            #[expr($.map(|d|d.0))]
+            #[call(next_press)]
+            pub(crate) fn next_press_deadline(&self)->Option<Duration>;
+        }
     }
 }
 

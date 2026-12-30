@@ -136,6 +136,7 @@ impl Scroll {
 /// use host space, while a custom leaf receives its own local space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
+    excluded: bool,
     at: Option<Pt>,
     area: Rect,
 }
@@ -143,7 +144,11 @@ pub struct Hit {
 impl Hit {
     #[must_use]
     pub const fn new(at: Option<Pt>, area: Rect) -> Self {
-        Self { at, area }
+        Self {
+            at,
+            area,
+            excluded: false,
+        }
     }
 
     #[must_use]
@@ -160,13 +165,21 @@ impl Hit {
         self.at
     }
 
+    /// Keep captured travel while excluding the point from initial picking.
+    #[must_use]
+    pub const fn exclude(mut self) -> Self {
+        self.excluded = true;
+        self
+    }
+
     /// The pointer, only while it is within the area.
     ///
     /// A recognizer that starts a gesture needs the position and needs it to
     /// be inside, so one call answers both and leaves no unreachable arm.
     #[must_use]
     pub fn inside(self) -> Option<Pt> {
-        self.at.filter(|point| self.area.contains(*point))
+        self.at
+            .filter(|point| !self.excluded && self.area.contains(*point))
     }
 
     #[must_use]

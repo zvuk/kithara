@@ -3,6 +3,7 @@
 //! Embedded host contracts that do not require iced, a window or a GPU.
 
 mod column;
+mod curved_press;
 mod custom_frames;
 mod custom_route;
 mod external_image;

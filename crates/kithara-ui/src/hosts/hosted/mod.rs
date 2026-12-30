@@ -1,3 +1,4 @@
+mod interaction;
 mod plan;
 #[cfg(feature = "masonry")]
 mod projected;

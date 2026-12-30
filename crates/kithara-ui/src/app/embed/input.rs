@@ -15,11 +15,58 @@ impl<'config, Application> Ui<'config, Application>
 where
     Application: App,
 {
+    pub(crate) fn advance_input(&mut self, elapsed: Duration) {
+        self.unframed = self.unframed.saturating_add(elapsed);
+        self.clock.elapsed = self.clock.elapsed.saturating_add(elapsed);
+        self.press_batch(false);
+        self.advance_scroll(elapsed);
+        self.settle();
+    }
+
+    fn advance_scroll(&mut self, elapsed: Duration) {
+        if let Err(error) = self.root.scroll_frame(elapsed, false) {
+            tracing::error!(%error, "scroll frame");
+        }
+    }
+
     /// Tells the document that its window lost the focus.
     pub fn blur(&mut self) {
         self.text(TextEvent::WindowFocusChange(false));
         self.lose_pointer();
         self.settle();
+    }
+
+    fn dispatch(&mut self, input: Input<'_>) -> Handled {
+        if self.root.suspended() {
+            return Handled::No;
+        }
+        if matches!(input,Input::Pointer(p) if p==PointerInput::cancel_every()) {
+            self.root.retire_presses();
+        }
+        if self.root.take_pointer_reset() {
+            self.pointers.retire();
+        }
+        let handled = match input {
+            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
+                if pointer.id == MOUSE {
+                    self.pointers.locate(pointer, self.scale);
+                }
+                Handled::Yes
+            }
+            Input::Pointer(pointer) => self
+                .pointers
+                .event(pointer, self.scale)
+                .map_or(Handled::No, |event| self.pointer_input(event)),
+            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
+            Input::KeyPressed { .. }
+            | Input::KeyReleased { .. }
+            | Input::InputMethod(_)
+            | Input::ModifiersChanged(_) => {
+                masonry_text_event(input).map_or(Handled::No, |event| self.text(event))
+            }
+        };
+        self.settle();
+        handled
     }
 
     /// The instance of the module that takes drops and contains `at`.
@@ -61,52 +108,30 @@ where
         I: IntoIterator<Item = Input<'event>>,
     {
         self.clock = self.clock.advance(elapsed);
+        let frame_elapsed = std::mem::take(&mut self.unframed).saturating_add(elapsed);
+        self.press_batch(false);
         self.app.tick();
         self.refresh();
-        if let Err(error) = self.root.scroll_frame(elapsed, false) {
-            tracing::error!(%error, "scroll frame");
-        }
+        self.advance_scroll(elapsed);
         for input in inputs {
-            self.input(input);
+            self.dispatch(input);
         }
         if let Err(error) = self.root.scroll_frame(Duration::ZERO, true).and_then(|()| {
             self.root
-                .forward_window_event(WindowEvent::AnimFrame(elapsed))
+                .forward_window_event(WindowEvent::AnimFrame(frame_elapsed))
         }) {
             tracing::error!(%error, "masonry frame");
         }
+        self.press_batch(true);
         self.settle();
     }
 
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
-        if self.root.suspended() {
-            return Handled::No;
-        }
-        if self.root.take_pointer_reset() {
-            self.pointers.retire();
-        }
-        let handled = match input {
-            Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
-                if pointer.id == MOUSE {
-                    self.pointers.locate(pointer, self.scale);
-                }
-                Handled::Yes
-            }
-            Input::Pointer(pointer) => self
-                .pointers
-                .event(pointer, self.scale)
-                .map_or(Handled::No, |event| self.pointer_input(event)),
-            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
-            Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::InputMethod(_)
-            | Input::ModifiersChanged(_) => {
-                masonry_text_event(input).map_or(Handled::No, |event| self.text(event))
-            }
-        };
-        self.settle();
+        self.press_batch(false);
+        let handled = self.dispatch(input);
+        self.press_batch(true);
         handled
     }
 
@@ -143,6 +168,13 @@ where
             })
     }
 
+    fn press_batch(&mut self, inclusive: bool) {
+        self.root.press_time(self.clock.elapsed);
+        while self.root.fire_due(self.clock.elapsed, inclusive) {
+            self.settle();
+        }
+    }
+
     pub(super) fn scroll_pointer(&mut self, pointer: PointerInput) -> bool {
         self.root.scroll_pointer(pointer).unwrap_or_else(|error| {
             tracing::error!(%error, "scroll pointer");
@@ -155,6 +187,11 @@ where
             tracing::error!(%error, "masonry text");
             Handled::Yes
         })
+    }
+
+    pub(crate) fn until_press(&self) -> Option<Duration> {
+        self.next_press_deadline()
+            .map(|at| at.saturating_sub(self.clock.elapsed))
     }
 
     delegate::delegate! {
@@ -178,6 +215,9 @@ where
             /// A host that owns a window applies it; a host without one can
             /// drop it, but takes it either way so the queue stays bounded.
             pub fn take_cursor(&mut self) -> Option<CursorIcon>;
+            /// Earliest pending gesture in elapsed UI time.
+            #[must_use]
+            pub fn next_press_deadline(&self)->Option<Duration>;
         }
     }
 }

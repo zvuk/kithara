@@ -107,6 +107,7 @@ pub(crate) enum Descriptor {
     Activation {
         path: String,
         press: Press,
+        policy: Option<crate::interact::PressPolicy>,
     },
     Crossing {
         path: String,
@@ -321,6 +322,7 @@ impl Descriptor {
         Self::Activation {
             path,
             press: Press::Activate(presses),
+            policy: None,
         }
     }
 
@@ -340,6 +342,7 @@ impl Descriptor {
         Self::Activation {
             path,
             press: Press::Texts(texts),
+            policy: None,
         }
     }
 

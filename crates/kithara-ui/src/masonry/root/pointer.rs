@@ -44,14 +44,14 @@ where
         }
     }
 
-    pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
-        self.scroll_pointer(PointerInput::cancel_every())?;
-        self.cancel_owner()
-    }
-
-    pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
+    pub(in crate::masonry) fn cancel_child(
+        &mut self,
+        discard_release: bool,
+    ) -> Result<(), MasonryRootError> {
         if let Some(Contact { info, .. }) = self.contact.take() {
-            self.cancelled = Some(info);
+            if discard_release {
+                self.cancelled = Some(info);
+            }
             self.reset_pointers = true;
             let event = PointerEvent::Cancel(info);
             if self.root.pointer_capture_target().is_some() {
@@ -61,6 +61,15 @@ where
             }
         }
         Ok(())
+    }
+
+    pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
+        self.scroll_pointer(PointerInput::cancel_every())?;
+        self.cancel_owner()
+    }
+
+    pub(super) fn cancel_owner(&mut self) -> Result<(), MasonryRootError> {
+        self.cancel_child(true)
     }
 
     pub(in crate::masonry) fn covering_surface(&self, at: Option<Pt>) -> Option<usize> {

@@ -22,7 +22,7 @@ use iced::{
 
 use crate::{
     draw::{DrawList, DrawListBuilder, Pt, Rect, Transform},
-    hosts::scroll::Window,
+    hosts::{event::press_events, scroll::Window},
     iced::controls::{PaintState, Probe, paint_region, snapped},
     interact::{
         Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
@@ -570,6 +570,14 @@ pub(crate) fn blur_custom(tree: &mut Tree) {
 
 pub(crate) fn cancel_captures(tree: &mut Tree, retired: &mut Retired) {
     visit(tree, &mut Vec::new(), &mut |state, _| state.cancel(retired));
+    for engine in crate::iced::tree::engines(tree) {
+        engine.retire_presses();
+        for (key, event) in engine.take_presses() {
+            press_events(key, event, |action| {
+                retired.push((event.contact, Some(action)));
+            });
+        }
+    }
 }
 
 pub(crate) fn overflows(tree: &Tree, clip: Option<Rectangle>) -> bool {

@@ -1,7 +1,20 @@
 use crate::{
-    interact::recognizers::Edge,
-    render::{Carry, ControlAction, Published},
+    interact::{PressEvent, PressKind, recognizers::Edge},
+    render::{Carry, ControlAction, Published, UiEvent},
 };
+
+pub(crate) fn press_events(key: String, event: PressEvent, mut publish: impl FnMut(Published)) {
+    let action = match event.kind {
+        PressKind::Activate => Some(ControlAction::Activate),
+        PressKind::DoubleActivate => Some(ControlAction::DoubleActivate),
+        _ => None,
+    };
+    let write = action.map(|a| control_event(&key, a));
+    publish(Published::Host(UiEvent::Press { key, event }));
+    if let Some(write) = write {
+        publish(write);
+    }
+}
 
 /// The one place a control event is built. Every publisher and widget uses
 /// this, so binding rules attach at one site instead of fifteen literals.

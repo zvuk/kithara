@@ -1,3 +1,4 @@
+use kithara_platform::time::Duration;
 use kithara_ui_input::PointerInput;
 use masonry::{
     accesskit::{ActionHandler, ActionRequest},
@@ -28,6 +29,7 @@ pub struct Ui<'config, Application> {
     /// bound to it animates without the application having to keep a timer.
     #[field(get(copy), vis = "pub")]
     pub(super) clock: Clock,
+    pub(super) unframed: Duration,
     config: Config<'config>,
     pub(super) root: MasonryRoot<Published>,
     pub(super) state: MasonryState,
@@ -103,6 +105,7 @@ where
             size,
             state,
             view,
+            unframed: Duration::ZERO,
             access_tree: false,
             commands: Vec::new(),
             pointers: Pointers::default(),
@@ -198,11 +201,13 @@ where
     fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
         next.handle_window_event(WindowEvent::Resize(self.size))
             .map_err(|error| RunError::Host(error.to_string()))?;
+        next.press_time(self.clock.elapsed);
         self.root.replace_with(next)?;
         Ok(())
     }
 
     fn mount_shown(&mut self) -> Result<(), RunError> {
+        self.root.retire_presses();
         self.lose_pointer();
         self.apply_actions();
         self.state.remember_axes(&self.state, self.root.root());
@@ -252,6 +257,7 @@ where
             self.clock,
             &view,
         )?;
+        self.root.retire_presses();
         self.lose_pointer();
         self.apply_actions();
         self.install(next)?;

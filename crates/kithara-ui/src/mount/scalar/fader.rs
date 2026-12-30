@@ -9,9 +9,10 @@ pub(crate) mod host {
 
     use crate::{ids::InternId, module::FaderStyle};
 
-    #[derive(Builder)]
+    #[derive(Clone, Builder)]
     pub(crate) struct Fader {
         pub(crate) style: FaderStyle,
+        pub(crate) curve: Option<(crate::interact::CurvedScalar, crate::module::HitRegion)>,
         pub(crate) label: Option<InternId>,
     }
 
@@ -24,6 +25,15 @@ pub(crate) mod host {
         render::{ReadValue, Skin},
     };
 
+    impl Fader {
+        pub(crate) fn bound(&self, ui: &crate::compile::CompiledUi, path: &str) -> Self {
+            Self {
+                curve: ui.curve(path).map(|(spec, mask)| (spec, mask.clone())),
+                ..self.clone()
+            }
+        }
+    }
+
     impl Draws for Fader {
         type Painter = Face;
 
@@ -33,6 +43,9 @@ pub(crate) mod host {
             let Some(ReadValue::Scalar(value)) = read.value else {
                 return None;
             };
+            if self.curve.is_some() && !value.is_finite() {
+                return None;
+            }
             Some(Captioned {
                 label: self
                     .label
@@ -43,18 +56,19 @@ pub(crate) mod host {
 
         /// The hand grabs a point on the rail, and the value walks in the steps
         /// the skin names rather than in whole pixels.
-        fn grip(&self, skin: &Skin, _data: &Captioned) -> Grip {
+        fn grip(&self, skin: &Skin, data: &Captioned) -> Grip {
             Grip::Drag(
                 Drag::builder()
                     .cursor(CursorShape::Grab)
                     .track(Track::AbsoluteHorizontal)
-                    .step(skin.fader.step)
+                    .maybe_curve(self.curve.as_ref().map(|(spec, _)| (*spec, data.value)))
+                    .maybe_step(self.curve.is_none().then_some(skin.fader.step))
                     .build(),
             )
         }
 
         fn painter(&self, skin: &Skin) -> Face {
-            Face::new(self.style, skin)
+            Face::new(self.style, skin).with_curve(self.curve.clone())
         }
     }
 }

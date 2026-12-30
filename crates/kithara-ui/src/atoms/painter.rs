@@ -38,11 +38,11 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
     /// draws, which decides if a host tracks those edges and repaints on them.
     const READS_POINTER: bool = false;
 
-    fn artwork(_data: &Self::Data) -> Option<&crate::render::ArtFrame> {
+    fn accessible_value(_data: &Self::Data) -> Option<&str> {
         None
     }
 
-    fn accessible_value(_data: &Self::Data) -> Option<&str> {
+    fn artwork(_data: &Self::Data) -> Option<&crate::render::ArtFrame> {
         None
     }
 
@@ -86,8 +86,8 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
     /// alone. Measuring the gesture against the whole control would put the
     /// zero of the value under the caption. Only the painter knows where it put
     /// the rail, so it is asked rather than told.
-    fn grip_bounds(&self, _data: &Self::Data, bounds: Rect) -> Rect {
-        bounds
+    fn gripped(&self, _data: &Self::Data, hit: Hit) -> Hit {
+        hit
     }
 
     fn index_at(&self, _data: &Self::Data, hit: &Hit, count: usize) -> Option<usize> {
@@ -102,6 +102,10 @@ pub(crate) trait ControlPainter: Clone + PartialEq {
     /// `Fixed` need this. The rest fill what they are given.
     fn measure(&self, _text: &mut TextContext, _data: &Self::Data) -> Size {
         Size::ZERO
+    }
+
+    fn visual(&self, state: VisualState) -> VisualState {
+        state
     }
 }
 
@@ -158,8 +162,11 @@ impl ControlPainter for Fader {
         self.paint(list, text, data.value, data.label.as_deref(), bounds);
     }
 
-    fn grip_bounds(&self, data: &Self::Data, bounds: Rect) -> Rect {
-        self.rail(bounds, data.label.is_some())
+    fn gripped(&self, data: &Self::Data, hit: Hit) -> Hit {
+        if let Some((_, mask)) = &self.curve {
+            return mask.admit(hit);
+        }
+        Hit::new(hit.at(), self.rail(hit.area(), data.label.is_some()))
     }
 }
 

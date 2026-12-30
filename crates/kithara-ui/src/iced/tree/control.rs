@@ -151,6 +151,7 @@ impl HostedControl {
             HostedControlPlan::Fader {
                 style,
                 labelled,
+                curve: None,
                 metrics,
                 ..
             } => rail_bounds(bounds, *style, *labelled, *metrics),

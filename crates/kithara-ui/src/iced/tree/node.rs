@@ -155,7 +155,24 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
     ) -> Option<Self::Output> {
         let route = self.ctx.ui.route(path);
         let skin = self.skin.at(self.ctx.ui.resolve(path));
-        let painter = Illustrated::new(skin, spec, size);
+        let mut painter = Illustrated::new(skin, spec, size);
+        if let Some(policy) = self.ctx.ui.press_policy(route) {
+            let plan = crate::hosts::hosted::HostedControlPlan::illustrated(
+                route,
+                policy,
+                &frame,
+                &mut painter,
+                transform,
+            );
+            let paint =
+                Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
+            let layout = HostedLayout::Pressable {
+                sized: false,
+                plan,
+                child: None,
+            };
+            return Some(host::hosted(paint.view(), layout, skin));
+        }
         let (grip, event) = Illustrated::input(&frame);
         let paint = Paint::pooled(painter, frame, skin, &self.ctx.ui.draw_buffers).posed(transform);
         Some(Gesture::with_grip(route, paint, grip, event).map_or_else(Paint::view, Gesture::view))
@@ -293,7 +310,11 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 .interaction(Interaction::Pointer)
                 .into()
         } else {
-            let layout = HostedLayout::pressable(self.ctx.ui.route(path), presses);
+            let layout = HostedLayout::pressable(
+                self.ctx.ui.route(path),
+                presses,
+                self.ctx.ui.press_policy(self.ctx.ui.route(path)),
+            );
             host::hosted(child, layout, self.skin)
         };
         apply_size(Rendered::leading(element), size)

@@ -136,6 +136,10 @@ pub enum OsFileEvent {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum UiEvent {
+    Press {
+        key: String,
+        event: crate::interact::PressEvent,
+    },
     /// A keyed viewport moved or settled.
     Scroll {
         path: String,

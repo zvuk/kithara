@@ -14,22 +14,20 @@
 
 # kithara-ui
 
-Serializable modular UI model for kithara: skin, layout, and module documents, registries, and a
-compiler producing a normalized UI tree for renderers.
-
 - Documents are RON with a `schema`/`version` envelope. `*.klayout.ron`
   defines a layout preset (split tree of modules). `*.kmodule.ron` defines a
   reusable control module with includes, slots, and bindings. `*.kskin.ron`
   defines palette, typography, geometry, and control metrics.
-- Controls deserialize as typed `ControlNode` variants with typed style and format fields;
-  bindings reference namespaced engine endpoints resolved through a typed registry at load time.
 - `compile` takes the skin document, resolves includes with cycle detection and
   limits, and substitutes `$parameters`. It validates the graph and returns
   `CompiledUi`, or a typed error with the document path.
-- The default crate is GUI-toolkit independent and wasm-compatible; renderers consume
-  `CompiledUi`. The optional `render` feature converts the skin to iced-facing colors and adds
-  shared fonts, icons, events, and read-model contracts. Built-in presets and the complete
-  default skin live in `assets/`.
+- Key `ModuleDoc.interactions` by module-relative path. `Interaction::Curved`
+  adds a hit mask, vertical or angular projection and an optional detent to a
+  normalized fader.
+- `Interaction::Press` sends timed `UiEvent::Press` events.
+  Only activation and double activation write commands. Set the double binding
+  and window together. Wake at `Ui::next_press_deadline()` in elapsed UI time.
+  Batch simultaneous input with `frame_with_input`.
 - A skin can register its own TrueType/OpenType faces with
   `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
   the declaring skin; a variable font can supply all weights in one file. The

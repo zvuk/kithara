@@ -107,7 +107,7 @@ where
     Painter: Retained,
 {
     fn gripped(&self, hit: &Hit) -> Hit {
-        Hit::new(hit.at(), self.painter.grip_bounds(&self.data, hit.area()))
+        self.painter.gripped(&self.data, *hit)
     }
 
     pub(crate) fn interactive(
@@ -178,16 +178,16 @@ where
         self.interaction.is_some() && self.artwork().is_none_or(|frame| !frame.disabled)
     }
 
+    fn accessible_value(&self) -> Option<&str> {
+        Painter::accessible_value(&self.data)
+    }
+
     fn artwork(&self) -> Option<&crate::render::ArtFrame> {
         Painter::artwork(&self.data)
     }
 
     fn clear_focus(&mut self) {
         self.press.clear_focus();
-    }
-
-    fn accessible_value(&self) -> Option<&str> {
-        Painter::accessible_value(&self.data)
     }
 
     fn cursor(&self, hit: &Hit) -> CursorShape {
@@ -244,7 +244,7 @@ where
                 &mut self.text,
                 &self.data,
                 bounds,
-                self.press.visual(),
+                self.painter.visual(self.press.visual()),
                 scale,
             );
         }

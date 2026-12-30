@@ -1,19 +1,114 @@
 use masonry::{
-    core::{PointerEvent, WidgetId},
+    core::{PointerEvent, Widget, WidgetId, WidgetRef},
     kurbo::Point,
 };
 use num_traits::cast::AsPrimitive;
 
 use crate::{
     draw::Pt,
-    interact::{Input, PointerInput},
+    interact::{Input, PointerInput, PointerPhase},
     masonry::retained::{MasonryRoot, MasonryRootError, node::Node, picker},
 };
+
+fn slot_contains(widget: WidgetRef<'_, dyn Widget>, target: WidgetId) -> bool {
+    if widget.id() == target {
+        return true;
+    }
+    widget.children().into_iter().any(|child| {
+        child
+            .downcast::<Node>()
+            .is_some_and(|node| node.axes().is_none() && !node.accepts_pointer_interaction())
+            && slot_contains(child, target)
+    })
+}
 
 impl<Action> MasonryRoot<Action>
 where
     Action: std::fmt::Debug + Send + 'static,
 {
+    fn cancel_scroll_contacts(&mut self, pointer: PointerInput) -> Result<bool, MasonryRootError> {
+        for index in 0..self.aligned.len() {
+            let owner = self.aligned[index].view.borrow().contact();
+            if let Some(id) = owner {
+                self.scroll_input(index, Input::Pointer(PointerInput { id, ..pointer }), None)?;
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn captured_in(&self, id: WidgetId) -> bool {
+        self.root.pointer_capture_target().is_some_and(|owner| {
+            self.root
+                .get_widget(id)
+                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+        })
+    }
+
+    fn dispatch_scroll_pointer(
+        &mut self,
+        pointer: PointerInput,
+        owner: Option<usize>,
+    ) -> Result<bool, MasonryRootError> {
+        let (index, slot) = if let Some(owner) = owner {
+            (owner, None)
+        } else if pointer.presses_primary()
+            && !self.owns_contact(pointer.id)
+            && let Some(at) = pointer.at
+            && let Some(index) = self.scroll_at(at)
+        {
+            let item = &self.aligned[index.0];
+            if item.view.borrow().dragging() || self.captured_in(item.target.node) {
+                return Ok(true);
+            }
+            self.focus_viewport(at, item.target.node);
+            index
+        } else {
+            return Ok(false);
+        };
+        self.route_scroll(index, slot, pointer)
+    }
+
+    fn route_scroll(
+        &mut self,
+        index: usize,
+        slot: Option<String>,
+        pointer: PointerInput,
+    ) -> Result<bool, MasonryRootError> {
+        let watching = self.aligned[index].view.borrow().watched().is_some();
+        if watching && self.leave_to_child(index, pointer) {
+            return Ok(false);
+        }
+        let taken = self.scroll_input(index, Input::Pointer(pointer), slot)?;
+        if taken && watching && self.owns_contact(pointer.id) {
+            self.cancel_child(false)?;
+        }
+        if taken {
+            self.sync()?;
+        }
+        Ok(taken)
+    }
+
+    fn leave_to_child(&self, index: usize, pointer: PointerInput) -> bool {
+        if pointer.presses_primary() {
+            return true;
+        }
+        if matches!(
+            pointer.phase,
+            PointerPhase::Move | PointerPhase::MoveLongPress
+        ) {
+            let mut view = self.aligned[index].view.borrow_mut();
+            if !self.owns_contact(pointer.id)
+                || !view
+                    .watched()
+                    .is_some_and(|path| self.engines.iter().any(|e| e.item.pending_press(path)))
+            {
+                view.stop_watching();
+                return true;
+            }
+        }
+        false
+    }
+
     fn scroll_at(&self, at: Pt) -> Option<(usize, Option<String>)> {
         let target = self.scroll_target(at)?;
         self.aligned.iter().enumerate().find_map(|(index, item)| {
@@ -37,7 +132,13 @@ where
             {
                 return None;
             }
-            let anchor = view.slot(|path| item.state.widget_ids(path).contains(&target))?;
+            let anchor = view.slot(|path| {
+                item.state.widget_ids(path).into_iter().any(|id| {
+                    self.root
+                        .get_widget(id)
+                        .is_some_and(|widget| slot_contains(widget, target))
+                })
+            })?;
             Some((index, Some(anchor)))
         })
     }
@@ -91,7 +192,18 @@ where
         };
         let mut view = item.view.borrow_mut();
         let before = view.position();
-        let outcome = view.snap_input(input, slot);
+        let outcome = match (input, slot) {
+            (Input::Pointer(pointer), Some(path))
+                if item.state.widget_ids(&path).into_iter().any(|id| {
+                    self.engines
+                        .iter()
+                        .any(|e| e.within.shown() && e.item.timed_slot(&path, id))
+                }) =>
+            {
+                view.watch_child(pointer, path)
+            }
+            (_, slot) => view.snap_input(input, slot),
+        };
         let moved = before != view.position();
         drop(view);
         let captured = outcome.is_captured();
@@ -113,14 +225,6 @@ where
             return Ok(true);
         }
         self.scroll_input(index, input, None)
-    }
-
-    pub(super) fn captured_in(&self, id: WidgetId) -> bool {
-        self.root.pointer_capture_target().is_some_and(|owner| {
-            self.root
-                .get_widget(id)
-                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
-        })
     }
 
     pub(crate) fn scroll_pointer(
@@ -181,43 +285,5 @@ where
             self.root.get_layer_root(0)
         };
         Some(layer.find_widget_under_pointer(point)?.id())
-    }
-
-    fn cancel_scroll_contacts(&mut self, pointer: PointerInput) -> Result<bool, MasonryRootError> {
-        for index in 0..self.aligned.len() {
-            let owner = self.aligned[index].view.borrow().contact();
-            if let Some(id) = owner {
-                self.scroll_input(index, Input::Pointer(PointerInput { id, ..pointer }), None)?;
-            }
-        }
-        Ok(false)
-    }
-
-    fn dispatch_scroll_pointer(
-        &mut self,
-        pointer: PointerInput,
-        owner: Option<usize>,
-    ) -> Result<bool, MasonryRootError> {
-        let (index, slot) = if let Some(owner) = owner {
-            (owner, None)
-        } else if pointer.presses_primary()
-            && !self.owns_contact(pointer.id)
-            && let Some(at) = pointer.at
-            && let Some(index) = self.scroll_at(at)
-        {
-            let item = &self.aligned[index.0];
-            if item.view.borrow().dragging() || self.captured_in(item.target.node) {
-                return Ok(true);
-            }
-            self.focus_viewport(at, item.target.node);
-            index
-        } else {
-            return Ok(false);
-        };
-        let taken = self.scroll_input(index, Input::Pointer(pointer), slot)?;
-        if taken {
-            self.sync()?;
-        }
-        Ok(taken)
     }
 }

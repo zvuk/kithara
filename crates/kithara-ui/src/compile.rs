@@ -21,7 +21,7 @@ use crate::{
     },
     ids::{InstanceId, InternId, Interner, SourceUri, StrArena},
     layout::{Axis, FrameCorners, FrameSides, LayoutNode, SplitChild, Viewport, parse_layout},
-    module::{ChromeStyle, MeasureAxis},
+    module::{Behavior, ChromeStyle, MeasureAxis, ModuleDoc},
     registry::{BuiltinEndpoints, EndpointRegistry},
     resolve::load_module_graph,
     room,
@@ -60,6 +60,7 @@ pub struct CompiledUi {
     /// The host handles these itself. Documents turning their own state list it
     /// here, and applications need not declare anything for it.
     views: ViewWrites,
+    pub(crate) interactions: BTreeMap<String, Behavior>,
     arena: StrArena,
     includes: Vec<IncludedModule>,
     #[cfg(feature = "render")]
@@ -119,6 +120,11 @@ impl CompiledUi {
         })
     }
 
+    #[must_use]
+    pub const fn views(&self) -> &ViewWrites {
+        &self.views
+    }
+
     delegate::delegate! {
         to self.arena {
             #[must_use]
@@ -126,11 +132,6 @@ impl CompiledUi {
             #[cfg(any(feature = "iced", feature = "masonry"))]
             pub(crate) fn route(&self, id: InternId) -> &str;
         }
-    }
-
-    #[must_use]
-    pub const fn views(&self) -> &ViewWrites {
-        &self.views
     }
 }
 
@@ -277,6 +278,7 @@ pub fn compile(
     validate::check_layout_instances(&document, &loaded.uri)?;
     let mut budget = Budget::new(config.limits.max_nodes);
     let mut interner = Interner::new(config.max_arena_bytes);
+    let mut interactions = BTreeMap::new();
     let mut includes = Vec::new();
     let mut resources = Resources::default();
     let mut states = Census::default();
@@ -289,6 +291,7 @@ pub fn compile(
         view,
         budget: &mut budget,
         interner: &mut interner,
+        interactions: &mut interactions,
         includes: &mut includes,
         resources: &mut resources,
         states: &mut states,
@@ -310,6 +313,7 @@ pub fn compile(
         min,
         animates,
         driven,
+        interactions,
         includes,
         arena,
         views,
@@ -387,6 +391,7 @@ struct Compiler<'a> {
     skin: &'a SkinDoc,
     text: &'a TextDoc,
     config: &'a UiConfig,
+    interactions: &'a mut BTreeMap<String, Behavior>,
     includes: &'a mut Vec<IncludedModule>,
     view: &'a ViewState,
     endpoints: &'a dyn EndpointRegistry,
@@ -534,7 +539,7 @@ impl Compiler<'_> {
         };
         let document = set.def(&module_uri)?;
         validate::check_module_bindings(document, &module_uri, self.endpoints)?;
-        let mut expanded = Expander::new(
+        let mut expander = Expander::new(
             self.config.limits.max_depth,
             self.budget,
             self.interner,
@@ -542,26 +547,16 @@ impl Compiler<'_> {
             &mut self.resources.shaders,
             self.text,
             &mut visitor,
-        )
-        .expand_module(&set, &module_uri, &args, &at.instance.0)?;
-        let instance = &at.instance.0;
-        let header = document
-            .collapse
-            .as_ref()
-            .map(|binding| (header_path(instance), binding, Gesture::Press));
-        if expanded.chrome == ChromeStyle::Full && header.is_none() {
-            self.states
-                .note_unbound(header_path(instance), Gesture::Press, &module_uri);
-        }
-        let zone = document
-            .drop
-            .as_ref()
-            .map(|drop| (drop_path(instance), &drop.write, Gesture::Record));
-        for (path, binding, gesture) in [header, zone].into_iter().flatten() {
-            let write = substitute_binding(&args, &module_uri, binding, &path, instance)?;
-            self.states
-                .note_write(path, &write, WriteAt::plain(gesture, &module_uri))?;
-        }
+        );
+        let mut expanded = expander.expand_module(&set, &module_uri, &args, &at.instance.0)?;
+        crate::module::merge_interactions(self.interactions, expander.interactions, &module_uri)?;
+        self.module_writes(
+            document,
+            &module_uri,
+            &args,
+            &at.instance.0,
+            expanded.chrome,
+        )?;
         room::check_module(&expanded.root, self.skin, &module_uri)?;
         let declared = at.size;
         room::check_box(
@@ -600,6 +595,34 @@ impl Compiler<'_> {
             collapsed: expanded.collapsed,
             root: Box::new(expanded.root),
         })
+    }
+
+    fn module_writes(
+        &mut self,
+        document: &ModuleDoc,
+        module_uri: &SourceUri,
+        args: &BTreeMap<String, String>,
+        instance: &str,
+        chrome: ChromeStyle,
+    ) -> Result<(), UiDocError> {
+        let header = document
+            .collapse
+            .as_ref()
+            .map(|binding| (header_path(instance), binding, Gesture::Press));
+        if chrome == ChromeStyle::Full && header.is_none() {
+            self.states
+                .note_unbound(header_path(instance), Gesture::Press, module_uri);
+        }
+        let zone = document
+            .drop
+            .as_ref()
+            .map(|drop| (drop_path(instance), &drop.write, Gesture::Record));
+        for (path, binding, gesture) in [header, zone].into_iter().flatten() {
+            let write = substitute_binding(args, module_uri, binding, &path, instance)?;
+            self.states
+                .note_write(path, &write, WriteAt::plain(gesture, module_uri))?;
+        }
+        Ok(())
     }
 
     fn build_split(

@@ -24,10 +24,10 @@ use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::{absorb_shell, blur_skipped},
+    iced::tree::{absorb_shell, blur_skipped, pending_child},
     interact::{
-        CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
-        iced as iced_interact,
+        CursorShape, Hit, Input, Outcome, PointerButton, PointerInput, PointerOwnership,
+        PointerPhase, iced as iced_interact,
     },
     render::{ControlAction, Published, ScrollSnap, Skin},
     skin::ScrollSkin,
@@ -328,7 +328,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let held = tree.state.downcast_mut::<Held>();
         held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
-        let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
+        let Some(cursor) = held.admit(event, input, cursor, bounds, shell, &mut tree.children[0])
+        else {
             if matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
                 blur_skipped(&mut tree.children[0], shell);
             }
@@ -374,6 +375,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 .is_some_and(|(_, snap)| !snap.slots.is_empty())
         {
             held.press_child(pointer, event, bounds, shell, deliver);
+            held.watch_child(pointer, bounds, &mut tree.children[0]);
         } else {
             deliver(event, shell);
         }
@@ -399,7 +401,16 @@ impl Held {
         cursor: Cursor,
         bounds: Rectangle,
         shell: &mut Shell<'_, Published>,
+        tree: &mut Tree,
     ) -> Option<Cursor> {
+        let watching = self.window.watched().is_some();
+        if watching
+            && let Some(Input::Pointer(p)) = input
+            && self.window.has_contact(p.id)
+            && pending_child(tree).and_then(|e| e.pending_press()) != self.window.watched()
+        {
+            self.window.stop_watching();
+        }
         let cursor = match (event, input) {
             (Event::Touch(_), Some(Input::Pointer(pointer))) if self.window.snapping() => {
                 pointer.at.map_or(Cursor::Unavailable, |at| {
@@ -412,6 +423,12 @@ impl Held {
             && self.window.snapping()
             && self.capture(pointer, bounds, cursor, shell)
         {
+            if watching
+                && self.window.dragging()
+                && let Some(engine) = pending_child(tree)
+            {
+                engine.cancel_pending_press();
+            }
             return None;
         }
         Some(cursor)
@@ -452,11 +469,18 @@ impl Held {
             return !self.focused;
         }
         if self.window.has_contact(pointer.id) {
+            if pointer
+                .button
+                .is_some_and(|button| button != PointerButton::Primary)
+            {
+                return self.window.watched().is_none();
+            }
             self.snap(Input::Pointer(pointer), bounds, None, shell);
-            return !matches!(
-                pointer.phase,
-                PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
-            );
+            return self.window.watched().is_none()
+                && !matches!(
+                    pointer.phase,
+                    PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel
+                );
         }
         if pointer.id == PointerInput::cancel_every().id
             && let Some(id) = self.window.contact()
@@ -645,6 +669,22 @@ impl Held {
             Outcome::IGNORED
         }
     }
+
+    fn watch_child(&mut self, pointer: PointerInput, bounds: Rectangle, tree: &mut Tree) {
+        if let Some(engine) = pending_child(tree)
+            && let Some(slot) = self
+                .window
+                .slot(|path| Some(path) == engine.pending_press())
+        {
+            let mut local = pointer;
+            if let Some(at) = &mut local.at {
+                at.x -= bounds.x;
+                at.y -= bounds.y;
+            }
+            let _ = self.window.watch_child(local, slot);
+            self.last_frame = Some(Instant::now());
+        }
+    }
 }
 
 pub(crate) struct Admission<'shell, 'messages> {
@@ -669,6 +709,10 @@ impl Operation for Admission<'_, '_> {
             return;
         };
         if held.window.has_contact(self.pointer.id) {
+            if held.window.watched().is_some() {
+                self.claimed = true;
+                return;
+            }
             held.snap(Input::Pointer(self.pointer), bounds, None, self.shell);
         } else if self.pointer.presses_primary()
             && held.window.position().is_some()

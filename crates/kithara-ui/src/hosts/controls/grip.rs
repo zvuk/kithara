@@ -58,6 +58,7 @@ pub(crate) struct Drag {
     pub(crate) step: Option<f64>,
     pub(crate) wheel: Option<WheelStep>,
     pub(crate) track: Track,
+    pub(crate) curve: Option<(crate::interact::CurvedScalar, f32)>,
 }
 
 impl Drag {
@@ -67,6 +68,9 @@ impl Drag {
     }
 
     pub(crate) fn recognizer(self) -> Scalar {
+        if let Some((spec, current)) = self.curve {
+            return Scalar::curved(Hover::new(self.cursor), spec, current);
+        }
         Scalar::builder()
             .track(self.track)
             .hover(Hover::new(self.cursor))

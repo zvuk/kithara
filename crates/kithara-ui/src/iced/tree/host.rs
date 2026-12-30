@@ -60,6 +60,25 @@ pub(super) fn module_host<'a>(
     })
 }
 
+pub(in crate::iced) fn pending_child(tree: &mut Tree) -> Option<&mut Engine> {
+    if tree.tag == Tag::of::<State>() {
+        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        if engine.pending_press().is_some() {
+            return Some(engine);
+        }
+    }
+    tree.children.iter_mut().find_map(pending_child)
+}
+
+pub(super) fn press_engines<'a>(tree: &'a mut Tree, out: &mut Vec<&'a mut Engine>) {
+    if tree.tag == Tag::of::<State>() {
+        out.push(&mut tree.state.downcast_mut::<State>().engine);
+    }
+    for child in &mut tree.children {
+        press_engines(child, out);
+    }
+}
+
 pub(super) fn blur_tree(tree: &mut Tree) {
     blur(tree, None);
 }
@@ -362,6 +381,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
 
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
+        state.engine.reconcile(self.layout.descriptors());
         state.zone.follow(self.layout.drop_zone());
         tree.diff_children(std::slice::from_ref(&self.child));
     }
@@ -376,6 +396,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         cursor: Cursor,
         viewport: &Rectangle,
     ) {
+        if let HostedLayout::Pressable { plan, .. } = &self.layout {
+            plan.project_press(&tree.state.downcast_ref::<State>().engine);
+        }
         self.child.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -486,11 +509,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.custom(
-            None,
-            layout.bounds(),
-            &mut tree.state.downcast_mut::<State>().zone,
-        );
+        let state = tree.state.downcast_mut::<State>();
+        operation.custom(None, layout.bounds(), &mut state.zone);
+        operation.custom(None, layout.bounds(), &mut state.engine);
         self.child
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
@@ -2636,6 +2657,8 @@ mod tests {
                 HostedLayout::Control(Some(HostedControl::mounted(
                     crate::hosts::hosted::HostedControlPlan::Activation {
                         path: "hosted/button".to_owned(),
+                        art: None,
+                        policy: None,
                         presses: Presses::default(),
                     },
                 ))),

@@ -38,6 +38,7 @@ use crate::{
     mount::{
         label::text::host::Text,
         panel::{context_bar::host::ContextBar, custom::host::Custom, shader::host::Shader},
+        scalar::fader::host::Fader,
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
@@ -78,6 +79,16 @@ pub(crate) struct Cx<'a> {
     pub(crate) plan: Option<&'a HostedControlPlan<MasonryHostedState>>,
     pub(crate) read: Option<&'a Binding>,
     pub(crate) declared: Size<Length>,
+}
+
+impl NodeControl for Fader {
+    fn leaf<A: std::fmt::Debug + Send + 'static>(
+        &self,
+        host: &MasonryHost<'_, A>,
+        cx: &Cx<'_>,
+    ) -> MasonryNode<A> {
+        painted(&self.bound(host.ctx.ui, cx.path), host, cx)
+    }
 }
 
 impl NodeControl for mount::Drag {

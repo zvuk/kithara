@@ -74,6 +74,15 @@ impl RetainedComponent {
         self.component_mut().cancel_pointer();
     }
 
+    pub(crate) fn compatible(&self, descriptor: &Descriptor) -> bool {
+        match (self, descriptor) {
+            (Self::Activation(c), Descriptor::Activation { policy, .. }) => {
+                c.timed.as_ref().map(|t| &t.policy) == policy.as_ref()
+            }
+            _ => true,
+        }
+    }
+
     fn component(&self) -> &dyn Component {
         match self {
             Self::Scalar(component) => component,
@@ -119,7 +128,8 @@ impl RetainedComponent {
             input,
             Input::Pointer(pointer)
                 if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
-        ) {
+        ) && self.timed().is_none()
+        {
             self.cancel_pointer();
         }
         let ownership = match (had_pointer, self.captures_pointer()) {
@@ -225,6 +235,20 @@ impl RetainedComponent {
         }
     }
 
+    pub(crate) fn timed(&self) -> Option<&super::activation::Timed> {
+        match self {
+            Self::Activation(c) => c.timed.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn timed_mut(&mut self) -> Option<&mut super::activation::Timed> {
+        match self {
+            Self::Activation(c) => c.timed.as_deref_mut(),
+            _ => None,
+        }
+    }
+
     delegate::delegate! {
         to self {
             #[expr($.path())]
@@ -249,9 +273,11 @@ impl RetainedComponent {
 impl From<Descriptor> for RetainedComponent {
     fn from(descriptor: Descriptor) -> Self {
         match descriptor {
-            Descriptor::Activation { path, press } => {
-                Self::Activation(ActivationComponent::new(path, press))
-            }
+            Descriptor::Activation {
+                path,
+                press,
+                policy,
+            } => Self::Activation(ActivationComponent::new(path, press).with_policy(policy)),
             Descriptor::Crossing { path } => Self::Crossing(CrossingComponent::new(path)),
             Descriptor::Segmented { path, item_count } => {
                 Self::Segmented(SegmentedComponent::new(path, item_count))

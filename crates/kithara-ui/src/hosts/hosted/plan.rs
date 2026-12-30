@@ -6,6 +6,7 @@ use std::{
 
 use num_traits::cast::AsPrimitive;
 
+use super::interaction::{CurvePlan, PressArt};
 use crate::{
     atoms::{
         bar::context::Context,
@@ -23,7 +24,7 @@ use crate::{
     expand::{Binding, ControlSpec, drop_path},
     hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
     ids::InternId,
-    interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
+    interact::{CursorShape, Hit, Hover, PressPolicy, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
@@ -68,6 +69,8 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
     },
     Activation {
         path: String,
+        art: Option<Box<PressArt>>,
+        policy: Option<PressPolicy>,
         presses: Presses,
     },
     /// A box that reports the pointer crossing into and out of it.
@@ -103,6 +106,7 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         labelled: bool,
         drag_step: Option<f64>,
         wheel: Option<WheelStep>,
+        curve: Option<Box<CurvePlan>>,
         metrics: crate::skin::FaderSkin,
     },
     Crossfader {
@@ -314,8 +318,20 @@ impl<S: HostedState> HostedControlPlan<S> {
     pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
             Self::Native { .. } => {}
-            Self::Activation { path, presses } => {
-                descriptors.push(Descriptor::pressable(path.clone(), *presses));
+            Self::Activation {
+                path,
+                presses,
+                policy,
+                art,
+            } => {
+                if art.as_ref().is_some_and(|a| a.inert.get()) {
+                    return;
+                }
+                descriptors.push(Descriptor::Activation {
+                    path: path.clone(),
+                    press: crate::engine::model::Press::Activate(*presses),
+                    policy: policy.clone(),
+                });
             }
             Self::Crossing { path } => descriptors.push(Descriptor::crossing(path.clone())),
             Self::Segmented { path, item_count } => {
@@ -330,6 +346,23 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Search(plan) => descriptors.push(plan.descriptor()),
             Self::Tree(plan) => plan.append_descriptors(descriptors),
             Self::Table(plan) => plan.append_descriptors(descriptors),
+            Self::Fader {
+                path,
+                curve: Some(plan),
+                ..
+            } => {
+                if let Some(current) = plan.current.get() {
+                    descriptors.push(Descriptor::Fader {
+                        path: path.clone(),
+                        drag_step: None,
+                        scalar: crate::interact::recognizers::Scalar::curved(
+                            Hover::new(CursorShape::Grab),
+                            plan.spec,
+                            current,
+                        ),
+                    });
+                }
+            }
             Self::Fader {
                 path,
                 style,
@@ -410,6 +443,20 @@ impl<S: HostedState> HostedControlPlan<S> {
                 window.set(HeroWindow::read(scope, zoom.as_ref(), ctx));
                 false
             }
+            Self::Activation { art: Some(art), .. } => {
+                let disabled = ctx.flag(art.disabled.as_ref());
+                if disabled {
+                    art.pressed.set(false);
+                }
+                art.inert.replace(disabled) != disabled
+            }
+            Self::Fader {
+                curve: Some(plan), ..
+            } => {
+                let value =
+                    CurvePlan::sample(plan.read.as_ref().and_then(|binding| ctx.read(binding)));
+                plan.current.replace(value) != value
+            }
             Self::Knob(plan) => plan.reread(ctx),
             _ => false,
         }
@@ -444,6 +491,8 @@ impl<S: HostedState> HostedControlPlan<S> {
                 Some(ReadValue::Bool(_)),
             ) => Some(Self::Activation {
                 path: path.to_owned(),
+                art: None,
+                policy: None,
                 presses: Presses {
                     keys: spec.takes_focus(),
                     ..Presses::default()
@@ -511,24 +560,14 @@ impl<S: HostedState> HostedControlPlan<S> {
                 ))))
             }
             (ControlSpec::Fader { style, label }, Some(ReadValue::Scalar(value))) => {
-                let (drag_step, wheel) = match style {
-                    FaderStyle::Default => (Some(skin.fader.step), None),
-                    FaderStyle::Volume => (
-                        None,
-                        Some(WheelStep {
-                            value: value.clamp(0.0, 1.0).as_(),
-                            step: skin.fader.step.as_(),
-                        }),
-                    ),
-                };
-                Some(Self::Fader {
-                    drag_step,
-                    wheel,
-                    path: path.to_owned(),
-                    style: *style,
-                    labelled: label.is_some(),
-                    metrics: skin.fader,
-                })
+                Some(Self::fader(
+                    path,
+                    *style,
+                    label.is_some(),
+                    value,
+                    read,
+                    Resolving { skin, ctx },
+                ))
             }
             (ControlSpec::Crossfader { .. }, Some(ReadValue::Scalar(_))) => {
                 Some(Self::Crossfader {
@@ -574,6 +613,39 @@ impl<S: HostedState> HostedControlPlan<S> {
 
     pub(crate) fn target(&self, hit: Hit) -> Target<'_> {
         match self {
+            Self::Activation { art: Some(art), .. } => {
+                let area = hit.area();
+                let point = hit
+                    .at()
+                    .and_then(|p| {
+                        art.transform.unapply(Pt {
+                            x: p.x - area.x,
+                            y: p.y - area.y,
+                        })
+                    })
+                    .map(|p| Pt {
+                        x: p.x + area.x,
+                        y: p.y + area.y,
+                    });
+                Target::new(
+                    self.path(),
+                    if art.inert.get() {
+                        hit.exclude()
+                    } else {
+                        Hit::new(point, area)
+                    },
+                )
+            }
+            Self::Fader {
+                curve: Some(plan), ..
+            } => Target::new(
+                self.path(),
+                if plan.current.get().is_some() {
+                    plan.mask.admit(hit)
+                } else {
+                    hit.exclude()
+                },
+            ),
             Self::Native { .. } => Target::native(self.path(), hit),
             Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
             _ => Target::new(self.path(), hit),

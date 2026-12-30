@@ -296,10 +296,6 @@ where
         })
     }
 
-    fn grip_bounds(&self, bounds: Rect) -> Rect {
-        self.painter.grip_bounds(&self.data, bounds)
-    }
-
     fn index_at(&self, hit: &Hit, count: usize) -> Option<usize> {
         self.painter.index_at(&self.data, hit, count)
     }
@@ -402,12 +398,6 @@ where
         self
     }
 
-    #[must_use]
-    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
-        self.stretch = stretch;
-        self
-    }
-
     fn replay_into(
         &self,
         state: &ControlState<Painter>,
@@ -420,6 +410,12 @@ where
             |list| paint_region(self.transform, bounds.size(), list),
             self.text_resources,
         );
+    }
+
+    #[must_use]
+    pub(crate) const fn stretch(mut self, stretch: bool) -> Self {
+        self.stretch = stretch;
+        self
     }
 
     pub(crate) fn view(self) -> Element<'skin, Published> {
@@ -472,7 +468,10 @@ where
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
             bounds,
-            Visual::Whole(hovered(Painter::READS_POINTER, bounds, cursor)),
+            Visual::Whole(
+                self.painter
+                    .visual(hovered(Painter::READS_POINTER, bounds, cursor)),
+            ),
         );
     }
 
@@ -606,7 +605,7 @@ where
     }
 
     fn gripped(&self, hit: Hit) -> Hit {
-        Hit::new(hit.at(), self.paint.grip_bounds(hit.area()))
+        self.paint.painter.gripped(&self.paint.data, hit)
     }
 
     pub(crate) fn index(

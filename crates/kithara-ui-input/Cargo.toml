@@ -14,7 +14,7 @@ autotests = false
 # Decoding iced's events into neutral input, and the cursor shape into iced's.
 iced = ["dep:iced", "dep:kithara-derive", "iced/advanced", "kithara-ui-draw/iced"]
 # Decoding masonry's pointer and text events into neutral input, and back.
-masonry = ["dep:masonry", "dep:num-traits"]
+masonry = ["dep:masonry"]
 
 [dependencies]
 kithara-derive = { workspace = true, optional = true, features = ["mirror"] }
@@ -26,7 +26,9 @@ bon = { workspace = true }
 fieldwork = { workspace = true }
 iced = { workspace = true, optional = true }
 masonry = { workspace = true, optional = true }
-num-traits = { workspace = true, optional = true }
+num-traits = { workspace = true }
+smallvec = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 kithara-test-utils = { features = ["test"], workspace = true }

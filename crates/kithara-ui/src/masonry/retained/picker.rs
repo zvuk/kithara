@@ -3,7 +3,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use kithara_platform::time::Instant;
+use kithara_platform::time::{Duration, Instant};
 use masonry::{
     core::{EventCtx, PointerButton, PointerEvent, WidgetId},
     kurbo::{Affine, Rect as MasonryRect},
@@ -114,6 +114,7 @@ enum Face {
     Tree(Option<TreeDrawn>),
     Search(Option<TextInputSnapshot>),
     Picker(Option<PickerSnapshot>),
+    Pressed(bool),
     Unread,
 }
 
@@ -129,7 +130,7 @@ pub(crate) struct HostedEngine {
     menu_changed: Cell<bool>,
     outlined: Cell<Option<MasonryRect>>,
     focus_color: Rgba,
-    engine: Rc<RefCell<Engine>>,
+    pub(super) engine: Rc<RefCell<Engine>>,
     map_event: Rc<dyn Fn(Published) -> HostAction>,
     pointer: SharedPointer,
     /// What draws each table, tree and search face from the engine.
@@ -207,7 +208,7 @@ impl HostedEngine {
         (self.map_event)(event)
     }
 
-    fn activation(&self) -> Option<&str> {
+    pub(super) fn activation(&self) -> Option<&str> {
         let target = &self.targets.first()?.item;
         let HostedControlPlan::Activation { path, .. } = &target.plan else {
             return None;
@@ -215,12 +216,8 @@ impl HostedEngine {
         (target.stood.node == self.owner).then_some(path)
     }
 
-    fn all(&self) -> impl Iterator<Item = &EngineTarget> {
+    pub(super) fn all(&self) -> impl Iterator<Item = &EngineTarget> {
         self.targets.iter().map(|target| &target.item)
-    }
-
-    pub(crate) fn bubbles_press(&self) -> bool {
-        self.activation().is_some() || self.all().any(|target| target.parent.is_some())
     }
 
     pub(crate) fn captured_node(&self) -> Option<WidgetId> {
@@ -246,6 +243,13 @@ impl HostedEngine {
         let engine = self.engine.borrow();
         let targets = self.targets(&engine, Some(point), picked, None);
         engine.cursor(&targets)
+    }
+
+    pub(crate) fn deadline(&self) -> Option<(Duration, String)> {
+        self.engine
+            .borrow()
+            .deadline()
+            .map(|(at, path)| (at, path.to_owned()))
     }
 
     pub(crate) fn defers_press(
@@ -282,6 +286,10 @@ impl HostedEngine {
                 let target = &target.item;
                 let point = point.and_then(|pointer| pointer.local(&target.stood));
                 match &target.plan {
+                    HostedControlPlan::Activation { .. } => target
+                        .plan
+                        .project_press(engine)
+                        .map_or(Face::Unread, Face::Pressed),
                     HostedControlPlan::Table(plan) => {
                         Face::Table(plan.view(engine, point, target_bounds(target)))
                     }
@@ -364,14 +372,6 @@ impl HostedEngine {
             .stood;
         let area = stood.area.get();
         (stood.shown() == area).then_some((area, self.focus_color))
-    }
-
-    pub(super) fn press_target(&self, child: WidgetId) -> WidgetId {
-        if self.activation().is_some() {
-            self.owner
-        } else {
-            child
-        }
     }
 
     pub(crate) fn reread(&self, ctx: Ctx<'_, '_>) {
@@ -457,7 +457,7 @@ impl HostedEngine {
         }
     }
 
-    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
+    pub(super) fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
         self.mounted()
             .filter(|target| target.stood.area.get() != MasonryRect::ZERO)
     }
@@ -539,6 +539,10 @@ impl HostedEngine {
 
     delegate::delegate! {
         to self.engine.borrow_mut() {
+            pub(crate) fn fire_press(&self,path:&str);
+            pub(crate) fn set_press_time(&self,now:Duration);
+            pub(crate) fn retire_press_path(&self,path:&str);
+            pub(crate) fn retire_presses(&self);
             pub(crate) fn clear_focus(&self);
             pub(crate) fn retain_visible_input(&self, targets: &[Target<'_>]);
         }

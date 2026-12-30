@@ -218,6 +218,7 @@ impl HostedControlPlan<MasonryHostedState> {
                 path,
                 style,
                 labelled,
+                curve: None,
                 metrics,
                 ..
             } => targets.push(Target::new(
@@ -880,6 +881,8 @@ mod tests {
     #[kithara::test]
     fn hosted_plan_descriptors_carry_stable_paths_and_counts() {
         let activation = HostedControlPlan::<MasonryHostedState>::Activation {
+            policy: None,
+            art: None,
             path: "module/deck".to_owned(),
             presses: Presses::default(),
         }

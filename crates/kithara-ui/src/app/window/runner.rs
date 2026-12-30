@@ -191,10 +191,18 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
-        if live.idle.wake(WallInstant::now()) {
+        let now = WallInstant::now();
+        let due = live
+            .ui
+            .until_press()
+            .and_then(|delay| live.frames.last.checked_add(delay));
+        if live.idle.wake(now) || due.is_some_and(|at| at <= now) {
             live.request_redraw();
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(live.idle.next));
+        let wake = due
+            .filter(|at| *at > now)
+            .map_or(live.idle.next, |at| at.min(live.idle.next));
+        event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -224,6 +232,17 @@ where
         let Some(live) = &mut self.live else {
             return;
         };
+        if matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Focused(_)
+                | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        ) {
+            live.ui.advance_input(live.frames.step(WallInstant::now()));
+        }
         match event {
             WindowEvent::Resized(size) => live.resize(size),
             WindowEvent::ScaleFactorChanged { .. } => live.resize(live.window.inner_size()),
@@ -471,6 +490,11 @@ where
         self.request_redraw();
     }
 
+    /// The logical point of the pointer while the cursor is inside the window.
+    fn logical_pointer(&self) -> Option<Pt> {
+        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
+    }
+
     fn modifiers_changed(&mut self, modifiers: WinitModifiers) {
         let state = modifiers.state();
         self.modifiers = Modifiers::new(
@@ -509,11 +533,6 @@ where
         close
     }
 
-    /// The logical point of the pointer while the cursor is inside the window.
-    fn logical_pointer(&self) -> Option<Pt> {
-        scale_pointer(self.pointer, self.window.scale_factor(), self.pointer_known)
-    }
-
     /// Turns the window's physical pointer position into the logical point the
     /// neutral input contract speaks in.
     fn point(&mut self, phase: PointerPhase) {
@@ -530,20 +549,6 @@ where
             Some(at),
             clicks,
         )));
-        self.request_redraw();
-    }
-
-    /// Hands one finger in as a pointer of its own.
-    fn touch(&mut self, touch: &Touch) {
-        let phase = match touch.phase {
-            TouchPhase::Started => PointerPhase::Down,
-            TouchPhase::Moved => PointerPhase::Move,
-            TouchPhase::Ended => PointerPhase::Up,
-            TouchPhase::Cancelled => PointerPhase::Cancel,
-        };
-        let at = logical_point(touch.location, self.window.scale_factor());
-        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
-        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 
@@ -664,6 +669,20 @@ where
         }
         self.ui
             .resize((size.width, size.height), self.window.scale_factor());
+        self.request_redraw();
+    }
+
+    /// Hands one finger in as a pointer of its own.
+    fn touch(&mut self, touch: &Touch) {
+        let phase = match touch.phase {
+            TouchPhase::Started => PointerPhase::Down,
+            TouchPhase::Moved => PointerPhase::Move,
+            TouchPhase::Ended => PointerPhase::Up,
+            TouchPhase::Cancelled => PointerPhase::Cancel,
+        };
+        let at = logical_point(touch.location, self.window.scale_factor());
+        let finger = PointerInput::new(PointerId::finger(touch.id), None, phase, Some(at), 1);
+        self.ui.input(Input::Pointer(finger));
         self.request_redraw();
     }
 

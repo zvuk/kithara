@@ -21,10 +21,10 @@ use super::{
 use crate::expand::art::presentation;
 use crate::{
     error::UiDocError,
-    ids::{Interner, NodeId, SourceUri},
+    ids::{Interner, NodeId, SourceUri, control_route},
     module::{
-        AdaptiveStep, BindingRef, ControlNode, HitRegion, Magnet, Measure, Motion, PopoverAlign,
-        PopoverAt, PopoverDismiss, Pose, TableColumn,
+        AdaptiveStep, Behavior, BindingRef, ControlNode, HitRegion, Interaction, Magnet, Measure,
+        Motion, PopoverAlign, PopoverAt, PopoverDismiss, Pose, TableColumn,
     },
     param::Param,
     registry::EndpointRegistry,
@@ -97,6 +97,8 @@ pub(crate) struct Expander<'m, 'v> {
     pub(in crate::expand) includes: Vec<ExpandedInclude>,
     pub(super) budget: &'m mut Budget,
     pub(super) visitor: &'m mut ControlVisitor<'v>,
+    declarations: BTreeMap<String, Option<Interaction>>,
+    pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
     /// The surface whose content expands.
     surface: Option<Surface>,
@@ -128,6 +130,8 @@ impl<'m, 'v> Expander<'m, 'v> {
             interner,
             text,
             visitor,
+            declarations: BTreeMap::new(),
+            interactions: BTreeMap::new(),
             surface: None,
             address: Vec::new(),
             includes: Vec::new(),
@@ -211,6 +215,21 @@ impl<'m, 'v> Expander<'m, 'v> {
             _ => None,
         };
         let occurrence = (self.visitor)(ControlSite { shuts, ..site }, origin)?;
+        if let Some(declaration) = self.declarations.get_mut(site.path) {
+            let invalid = || UiDocError::InteractionTarget {
+                origin: origin.clone(),
+                path: site.path.to_owned(),
+            };
+            let behavior =
+                declaration
+                    .take()
+                    .ok_or_else(invalid)?
+                    .bind(site.control, origin, site.path)?;
+            let route = control_route(site.path, occurrence.unwrap_or_default());
+            if self.interactions.insert(route, behavior).is_some() {
+                return Err(invalid());
+            }
+        }
         Ok((occurrence, site.art_index(occurrence)))
     }
 }
@@ -254,7 +273,26 @@ pub(in crate::expand) fn expand_at<'a>(
         text: machine.text,
         origin: uri.clone(),
     };
-    walk(&context, &doc.root, depth, machine)
+    let declarations = doc
+        .interactions
+        .iter()
+        .map(|(key, value)| {
+            (
+                child_path(&context.prefix, &NodeId(key.clone())),
+                Some(value.clone()),
+            )
+        })
+        .collect();
+    let outer = std::mem::replace(&mut machine.declarations, declarations);
+    let root = walk(&context, &doc.root, depth, machine)?;
+    let checked = std::mem::replace(&mut machine.declarations, outer);
+    if let Some((path, _)) = checked.into_iter().find(|(_, value)| value.is_some()) {
+        return Err(UiDocError::InteractionTarget {
+            origin: uri.clone(),
+            path,
+        });
+    }
+    Ok(root)
 }
 
 pub(in crate::expand) fn child_path(prefix: &str, id: &NodeId) -> String {

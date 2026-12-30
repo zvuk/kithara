@@ -50,7 +50,9 @@ pub(crate) struct Immediate<'a, A> {
     size: Size,
     #[field(get(copy), vis = "pub(crate)")]
     frames: usize,
-    state: State,
+    pub(super) clock: Clock,
+    now: Instant,
+    pub(super) state: State,
     #[field(get, vis = "pub(crate)")]
     view: ViewState,
 }
@@ -69,7 +71,7 @@ impl<'a, A: App> Immediate<'a, A> {
         .fold(false, |took, event| self.play(cursor, &event) | took)
     }
 
-    fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
+    pub(super) fn deliver(&mut self, cursor: Point, events: &[Event]) -> (Vec<Published>, bool) {
         self.deliver_with(cursor, events, None)
     }
 
@@ -82,6 +84,7 @@ impl<'a, A: App> Immediate<'a, A> {
         let Self {
             app,
             cache,
+            clock,
             hand,
             renderer,
             size,
@@ -94,7 +97,7 @@ impl<'a, A: App> Immediate<'a, A> {
         let element = app.reads(|reads| {
             tree::render(
                 &ui.root,
-                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
+                Ctx::new(ui, reads, view, skin.document(), *clock).with_viewport(Some(
                     kithara_ui::geom::Rect {
                         x: 0.0,
                         y: 0.0,
@@ -139,6 +142,9 @@ impl<'a, A: App> Immediate<'a, A> {
     /// so does this, with no event the second time so nothing is delivered
     /// twice.
     fn dispatch(&mut self, cursor: Point, event: &Event) -> (Vec<Published>, bool) {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            self.now = *now;
+        }
         let (mut published, mut captured) = self.deliver(cursor, std::slice::from_ref(event));
         if matches!(self.state, State::Outdated) {
             let (again, took) = self.deliver(cursor, &[]);
@@ -153,7 +159,7 @@ impl<'a, A: App> Immediate<'a, A> {
             }
         ) {
             self.frames += 1;
-            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let redraw = Event::Window(window::Event::RedrawRequested(self.now));
             let (drawn, _) = self.deliver(cursor, std::slice::from_ref(&redraw));
             published.extend(drawn);
         }
@@ -334,6 +340,8 @@ impl<'a, A: App> Immediate<'a, A> {
             cache: Cache::default(),
             hand: Interaction::None,
             frames: 0,
+            clock: Clock::default(),
+            now: Instant::now(),
             renderer: renderer(),
             size: Size::new(size.0.as_(), size.1.as_()),
             state: State::Outdated,
