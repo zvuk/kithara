@@ -1,5 +1,9 @@
 use kithara_ui_input::PointerInput;
-use masonry::{core::WindowEvent, dpi::PhysicalSize};
+use masonry::{
+    accesskit::{ActionHandler, ActionRequest},
+    core::WindowEvent,
+    dpi::PhysicalSize,
+};
 
 use super::{
     super::pointer::Pointers,
@@ -35,6 +39,17 @@ pub struct Ui<'config, Application> {
     pub(super) view: ViewState,
     pub(super) scale: f64,
     pub(super) built_from: (String, Skin),
+}
+
+impl<Application: App> ActionHandler for Ui<'_, Application> {
+    fn do_action(&mut self, request: ActionRequest) {
+        if self.access_tree && !self.root.suspended() {
+            match self.root.handle_access_event(request) {
+                Ok(()) => self.settle(),
+                Err(error) => tracing::error!(%error, "accessibility action"),
+            }
+        }
+    }
 }
 
 impl<'config, Application> Ui<'config, Application>
@@ -101,32 +116,6 @@ where
         }
     }
 
-    /// Applies logical safe-area and keyboard insets to the design.
-    ///
-    /// # Errors
-    /// Reports invalid geometry or a failed host update.
-    pub fn set_insets(&mut self, safe_area: Insets, keyboard: Insets) -> Result<(), RunError> {
-        self.root.set_insets(safe_area, keyboard)?;
-        self.settle();
-        Ok(())
-    }
-
-    /// Replaces physical surface bounds and pixel scale.
-    ///
-    /// # Errors
-    /// Rejects invalid geometry before it reaches layout.
-    pub fn try_resize(&mut self, size: (u32, u32), scale: f64) -> Result<(), RunError> {
-        let size = PhysicalSize::new(size.0, size.1);
-        self.root.resize(size, scale)?;
-        self.size = size;
-        self.scale = scale;
-        let viewport = logical_viewport(size, scale);
-        self.app.resized(viewport.w, viewport.h);
-        self.settle();
-        self.refresh();
-        Ok(())
-    }
-
     /// Enables or disables `AccessKit` updates on rendered frames.
     ///
     /// # Errors
@@ -144,11 +133,37 @@ where
         Ok(())
     }
 
+    /// Applies logical safe-area and keyboard insets to the design.
+    ///
+    /// # Errors
+    /// Reports invalid geometry or a failed host update.
+    pub fn set_insets(&mut self, safe_area: Insets, keyboard: Insets) -> Result<(), RunError> {
+        self.root.set_insets(safe_area, keyboard)?;
+        self.settle();
+        Ok(())
+    }
+
     /// Takes what the document asked its window to do since the last call. A
     /// document that draws its own title bar asks to be dragged, minimised,
     /// maximised, or closed this way. A host with no window can ignore it.
     pub fn take_window_commands(&mut self) -> Vec<WindowCommand> {
         std::mem::take(&mut self.commands)
+    }
+
+    /// Replaces physical surface bounds and pixel scale.
+    ///
+    /// # Errors
+    /// Rejects invalid geometry before it reaches layout.
+    pub fn try_resize(&mut self, size: (u32, u32), scale: f64) -> Result<(), RunError> {
+        let size = PhysicalSize::new(size.0, size.1);
+        self.root.resize(size, scale)?;
+        self.size = size;
+        self.scale = scale;
+        let viewport = logical_viewport(size, scale);
+        self.app.resized(viewport.w, viewport.h);
+        self.settle();
+        self.refresh();
+        Ok(())
     }
 }
 
@@ -180,9 +195,17 @@ where
         acted
     }
 
+    fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
+        next.handle_window_event(WindowEvent::Resize(self.size))
+            .map_err(|error| RunError::Host(error.to_string()))?;
+        self.root.replace_with(next)?;
+        Ok(())
+    }
+
     fn mount_shown(&mut self) -> Result<(), RunError> {
-        self.scroll_pointer(PointerInput::cancel_every());
+        self.lose_pointer();
         self.apply_actions();
+        self.state.remember_axes(&self.state, self.root.root());
         self.view.retain(self.screens.shown().views().named());
         self.app.turned(&self.view);
         let next = mount(
@@ -196,13 +219,6 @@ where
         )?;
         self.install(next)?;
         self.restore_access_tree()
-    }
-
-    fn install(&mut self, mut next: MasonryRoot<Published>) -> Result<(), RunError> {
-        next.handle_window_event(WindowEvent::Resize(self.size))
-            .map_err(|error| RunError::Host(error.to_string()))?;
-        self.root.replace_with(next)?;
-        Ok(())
     }
 
     pub(super) fn refresh(&mut self) {
@@ -226,6 +242,7 @@ where
         let mut view = self.view.clone();
         view.retain(ui.views().named());
         let state = self.state.for_remount();
+        state.remember_axes(&self.state, self.root.root());
         let next = mount(
             &self.app,
             &self.config,
@@ -235,7 +252,7 @@ where
             self.clock,
             &view,
         )?;
-        self.scroll_pointer(PointerInput::cancel_every());
+        self.lose_pointer();
         self.apply_actions();
         self.install(next)?;
         self.screens.reset(ui);
@@ -310,7 +327,7 @@ where
             }
         }
         if self.root.take_pointer_reset() {
-            self.pointers = Pointers::default();
+            self.pointers.retire();
         }
         self.app.turned(&self.view);
     }

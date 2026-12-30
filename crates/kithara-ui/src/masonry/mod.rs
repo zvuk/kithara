@@ -4,6 +4,7 @@ pub(crate) mod engine;
 pub(crate) mod event;
 pub mod external;
 pub(crate) mod grip;
+mod host;
 pub(crate) mod hosted;
 pub(crate) mod paint;
 pub(crate) mod poses;

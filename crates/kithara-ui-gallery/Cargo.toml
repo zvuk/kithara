@@ -42,6 +42,7 @@ serde = { workspace = true }
 
 [dev-dependencies]
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "client-reqwest", "tls-rustls"] }
+kithara-ui = { workspace = true, features = ["masonry"] }
 kithara-ui-gallery = { path = ".", features = ["mock"] }
 
 criterion = { workspace = true }
