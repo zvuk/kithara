@@ -4,8 +4,8 @@ use kithara_test_utils::kithara;
 
 use super::{
     fixtures::{
-        Decoder, PAGE, abr_handle, cache, decoder_change, drain, identified, setup, setup_chunked,
-        setup_deferred, time, wrap,
+        Decoder, PAGE, abr_handle, cache, decoder_change, drain, identified, seek_drain, setup,
+        setup_chunked, setup_deferred, time, warm, wrap,
     },
     replay::{chunk, frames, seek_events, span_of},
 };
@@ -27,6 +27,7 @@ fn ram_eviction_discards_only_the_missing_packet_interval() {
         assert_eq!(r.cache().packet_at(f).unwrap().0.frame_offset, want);
     }
 }
+
 #[kithara::test]
 #[case::cold(1)]
 #[case::resident(2)]
@@ -39,12 +40,12 @@ fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
     r.read(&mut out).unwrap();
     assert!(out[..2] == [65., -65.] && r.inner.seeks == 2 - pages);
 }
+
 #[kithara::test]
 #[case::buffer(false)]
 #[case::chunk(true)]
 fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
     let (_scope, mut r, abr) = setup_deferred(true, 1, 0);
-    drain(&mut r, 1);
     let (target, landed_at) = (time(r.spec(), PAGE), time(r.spec(), PAGE - 1));
     let mut events = r.event_bus().subscribe::<AudioEvent>();
     let want = SeekOutcome::Landed { target, landed_at };
@@ -63,29 +64,27 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
     r.read(&mut [0.; 4]).unwrap();
     assert!(seek_events(&mut events) == (0, Vec::new()) && !abr.is_locked());
 }
+
 #[kithara::test]
 fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
     let (_scope, mut r) = setup_chunked();
     drain(&mut r, 1);
     let page_two = time(r.spec(), 2 * PAGE);
-    r.seek(page_two).unwrap();
-    drain(&mut r, 1);
-    r.seek(Duration::ZERO).unwrap();
-    drain(&mut r, 1);
+    seek_drain(&mut r, 2 * PAGE);
+    seek_drain(&mut r, 0);
     r.inner.decoder.pending = true;
     let mut out = [0.; 2];
     assert!(matches!(r.read(&mut out), Ok(ReadOutcome::Pending { .. })));
     assert_eq!(r.inner.decoder.landing, Some(PAGE));
-    r.seek(page_two).unwrap();
-    drain(&mut r, 1);
+    seek_drain(&mut r, 2 * PAGE);
     assert_eq!(r.position(), r.inner.position());
     let (_, s) = span_of(r.read(&mut out), 2);
     assert!(s.start() == 192 && out == [192., -192.] && r.inner.decoder.seeks == 3);
 }
+
 #[kithara::test]
 fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
-    let (_scope, mut r) = setup();
-    drain(&mut r, 1);
+    let (_scope, mut r) = warm();
     let hash = r.key().params_hash();
     let ev = decoder_change(r.spec(), DecoderChangeCause::VariantSwitch);
     r.inner.bus.publish(ev);
@@ -96,6 +95,7 @@ fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
     r.read(&mut out).unwrap();
     assert!(out == [1_000., -1_000.] && (r.inner.calls, r.inner.seeks) == (2, 1));
 }
+
 #[kithara::test]
 fn scanning_another_track_preserves_resident_packets() {
     let scope = CancelScope::new(None);
@@ -118,6 +118,7 @@ fn scanning_another_track_preserves_resident_packets() {
     }
     assert_eq!((play.inner.decoder.calls, play.inner.decoder.seeks), (0, 0));
 }
+
 #[kithara::test]
 #[case::short_tail_plain(3, false)]
 #[case::short_tail_chunk(3, true)]
@@ -144,15 +145,13 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
     let (calls, valid, new_left) = if chunks {
         let mut p = wrap(store, identified(Some(&scope), 300.));
         drain(&mut p, 1);
-        let rt = p.open_rt_reader();
-        let (pg, c) = (rt.page(0).unwrap(), p.inner.decoder.calls);
+        let (pg, c) = (p.open_rt_reader().page(0).unwrap(), p.inner.decoder.calls);
         (c, pg.valid_frames(), pg.channel(0).unwrap()[0])
     } else {
         let d = Decoder::with(16 * PAGE + 3, 0, 300., Some(abr_handle(7, scope.token())));
-        let mut p = store.wrap_reader(d, track).unwrap();
+        let mut p = wrap(store, d);
         drain(&mut p, 1);
-        let rt = p.open_rt_reader();
-        let pg = rt.page(0).unwrap();
+        let pg = p.open_rt_reader().page(0).unwrap();
         (p.inner.calls, pg.valid_frames(), pg.channel(0).unwrap()[0])
     };
     assert_eq!((calls, valid, new_left), (1, PAGE, 300.));

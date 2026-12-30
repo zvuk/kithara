@@ -12,7 +12,9 @@ use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::{TestTempDir, kithara, temp_dir};
 
 use super::{
-    fixtures::{BYTES, Chunked, Decoder, PAGE, decoder_change, drain, identified, time, wrap},
+    fixtures::{
+        BYTES, Chunked, Decoder, PAGE, decoder_change, drain, identified, seek_drain, time, wrap,
+    },
     replay::{chunk, frames, seek_events},
 };
 use crate::{
@@ -21,24 +23,27 @@ use crate::{
 };
 
 type DiskReader<R> = CachedAudioReader<R, test_pools::TestPools>;
-const BG: CacheWritePolicy = CacheWritePolicy::BackgroundScan;
+type Pol = CacheWritePolicy;
+const BG: Pol = Pol::BackgroundScan;
 
 fn disk_cache(root: &TestTempDir, scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let (pools, root) = (test_pools::pools(), root.path().into());
     let b = AssetStore::builder(pools.clone()).backend(StorageBackend::Disk { root });
-    let b = b.max_bytes(1_048_576).max_assets(64);
-    let cfg = b.cancel(scope.token()).into_config();
-    let disk = AudioDisk::open(cfg, DiskRetentionPolicy::QuotaLru).unwrap();
+    let cfg = b.max_bytes(1_048_576).max_assets(64).cancel(scope.token());
+    let disk = AudioDisk::open(cfg.into_config(), DiskRetentionPolicy::QuotaLru).unwrap();
     let cfg = AudioCacheConfig::new(8 * BYTES, PAGE);
     let cfg = cfg.with_codec(DiskCodec::graph_f32()).with_disk(disk);
     AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap()
 }
+
 fn open<R: AudioReader>(r: &TestTempDir, s: &CancelScope, src: R, t: TrackScope) -> DiskReader<R> {
     disk_cache(r, s).wrap_reader(src, t).unwrap()
 }
+
 fn dec(end: usize, offset: f32) -> Decoder {
     Decoder::with(end, 0, offset, None)
 }
+
 fn find_page(root: &TestTempDir, file: &str) -> PathBuf {
     fs::read_dir(root.path().join("audio-pages-v2"))
         .unwrap()
@@ -46,16 +51,19 @@ fn find_page(root: &TestTempDir, file: &str) -> PathBuf {
         .find(|p| Path::is_file(p))
         .expect("page")
 }
+
 fn pin_file(p: &Path) -> Vec<u8> {
     let bytes = fs::read(p).unwrap();
     fs::remove_file(p).unwrap();
     fs::create_dir_all(p.join("pin")).unwrap();
     bytes
 }
+
 fn unpin_file(p: &Path, bytes: &[u8]) {
     fs::remove_dir_all(p).unwrap();
     fs::write(p, bytes).unwrap();
 }
+
 #[kithara::test]
 fn background_scan_keeps_playback_resident_and_warms_disk() {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
@@ -64,8 +72,7 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
     let key = play.key().clone();
     assert!(play.cache().contains_page(&key, 11) && !play.cache().contains_page(&key, 0));
     (play.inner.fail_seeks, play.inner.fail_reads) = (true, true);
-    play.seek(Duration::ZERO).unwrap();
-    drain(&mut play, 1);
+    seek_drain(&mut play, 0);
     let mut rev = [0.; 4];
     let n = play.read_reverse_planar(PAGE, &mut [&mut rev]).unwrap();
     assert!(n == 4 && rev[0] == 63.0 && (play.inner.calls, play.inner.seeks) == (12, 0));
@@ -76,10 +83,10 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
     assert!(scan.cache().contains_page(&key, 11));
     let (reader, cache): (_, AudioCache<_>) = scan.into();
     let mut playback = cache.wrap_reader(reader, track).unwrap();
-    playback.seek(Duration::ZERO).unwrap();
-    drain(&mut playback, 1);
+    seek_drain(&mut playback, 0);
     assert!((playback.inner.calls, playback.inner.seeks) == (12, 0));
 }
+
 #[kithara::test]
 #[case::known_variant(true, true, false)]
 #[case::packet_only(false, false, false)]
@@ -112,6 +119,7 @@ fn playback_recovers_a_scan_across_variant_discovery(
     assert_eq!(&c.samples[..4], &[64., -64., 65., -65.]);
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (usize::from(!known), 0));
 }
+
 #[kithara::test]
 #[case::private_then_scan(true)]
 #[case::scan_then_private(false)]
@@ -133,14 +141,12 @@ fn disk_scan_and_private_pages_keep_verified_replay(#[case] private_first: bool)
     assert!((c.meta.variant_index, c.meta.frame_offset) == (Some(7), 64));
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (0, 0));
 }
+
 #[kithara::test]
-#[case::spill(CacheWritePolicy::Playback, 16)]
-#[case::dense(CacheWritePolicy::Playback, 2)]
-#[case::scan(CacheWritePolicy::BackgroundScan, 16)]
-fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
-    #[case] pol: CacheWritePolicy,
-    #[case] f: usize,
-) {
+#[case::spill(Pol::Playback, 16)]
+#[case::dense(Pol::Playback, 2)]
+#[case::scan(BG, 16)]
+fn disk_replay_keeps_packet_boundaries_after_lane_restarts(#[case] pol: Pol, #[case] f: usize) {
     let (root, scope, track) = (temp_dir(), CancelScope::new(None), TrackScope::new(5));
     let d = dec(8_192, 0.);
     let rep = Some(SourceDiscontinuity::new(0, d.spec));
@@ -163,11 +169,8 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
     let n = r.read_reverse_planar(8_192, &mut [&mut tail]).unwrap();
     assert_eq!((n, tail), (2, [8191., 8190.]));
     r.seek(Duration::ZERO).unwrap();
-    let head = (0_u16..=64).step_by(f);
-    for start in head.chain((8_160..8_192).step_by(f)) {
-        if start == 8_160 {
-            r.seek(time(r.spec(), usize::from(start))).unwrap();
-        }
+    for start in (0_u16..=64).step_by(f).chain((8_160..8_192).step_by(f)) {
+        assert!(start != 8_160 || r.seek(time(r.spec(), 8_160)).is_ok());
         let c = chunk(&mut r);
         assert!((c.meta.frame_offset, c.meta.lane_frame) == (u64::from(start), 0));
         assert!((c.frames(), c.samples[0]) == (f, f32::from(start)));
@@ -175,6 +178,7 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
     }
     assert!((r.inner.decoder.calls, r.inner.decoder.seeks) == (reads, 0));
 }
+
 #[kithara::test]
 #[case::same_revision(Some(0))]
 #[case::changed_revision(Some(1))]
@@ -182,6 +186,7 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
 fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>) {
     check_scan_revision(revision);
 }
+
 fn check_scan_revision(revision: Option<u64>) {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
     let (track, spec) = (TrackScope::new(3), Decoder::default().spec);
@@ -208,14 +213,15 @@ fn check_scan_revision(revision: Option<u64>) {
     drain(&mut play, 1);
     assert!((play.inner.decoder.calls, play.inner.decoder.seeks) == (12, 0));
 }
+
 #[kithara::test(cfg(unix))]
 fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     let (root, scope, track) = (temp_dir(), CancelScope::new(None), TrackScope::new(7));
     let seed = identified(Some(&scope), 100.);
     drain(&mut open(&root, &scope, seed, track), 12);
     let mut play = open(&root, &scope, identified(Some(&scope), 300.), track);
-    let mut rev = [0.; 4];
-    assert_eq!(play.read_reverse_planar(PAGE, &mut [&mut rev]).unwrap(), 0);
+    let r0 = play.read_reverse_planar(PAGE, &mut [&mut [0.; 4]]).unwrap();
+    assert_eq!(r0, 0);
     let priv0 = find_page(&root, "private-000000.raw");
     let saved_priv = pin_file(&priv0);
     let mut out = [0.; 2 * PAGE];
@@ -239,8 +245,7 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     fs::create_dir_all(tmp.join("pin")).unwrap();
     let mut repl = open(&root, &scope, dec(1027, 300.), t8);
     let saved_v1 = pin_file(&file);
-    repl.seek(Duration::ZERO).unwrap();
-    drain(&mut repl, 1);
+    seek_drain(&mut repl, 0);
     drop(repl);
     fs::remove_dir_all(tmp).unwrap();
     unpin_file(&file, &saved_v1);
@@ -249,12 +254,8 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     let left0 = after.open_rt_reader().page(0).unwrap().channel(0).unwrap()[0];
     assert_eq!((after.inner.calls, left0), (1, 600.));
 }
-fn check_refusal<R: AudioReader, F: FnOnce() -> Vec<u8>>(
-    r: &mut DiskReader<R>,
-    ch: bool,
-    lock: F,
-) -> Vec<u8> {
-    let saved = lock();
+
+fn check_refusal<R: AudioReader>(r: &mut DiskReader<R>, ch: bool, p0: &Path, s: &[u8]) {
     let mut ev = r.event_bus().subscribe::<AudioEvent>();
     r.seek(Duration::ZERO).unwrap();
     assert_eq!(seek_events(&mut ev), (0, Vec::new()));
@@ -281,8 +282,9 @@ fn check_refusal<R: AudioReader, F: FnOnce() -> Vec<u8>>(
         assert_eq!(r.position(), time(r.spec(), 2 * PAGE));
     }
     assert_eq!(seek_events(&mut ev), (0, Vec::new()));
-    saved
+    unpin_file(p0, s);
 }
+
 #[kithara::test]
 #[case::buffer(false)]
 #[case::chunk(true)]
@@ -296,8 +298,8 @@ fn clean_degraded_refusal_preserves_decoded_output_cursor_and_seek(#[case] chunk
     } else {
         drain(&mut open(&root, &scope, dec(1027, 100.), track), 12);
     }
-    let name = ["v1-000000.raw", "private-000000.raw"][usize::from(chunks)];
-    let page0 = find_page(&root, name);
+    let f = ["v1-000000.raw", "private-000000.raw"][usize::from(chunks)];
+    let page0 = find_page(&root, f);
     fs::write(idx.join("availability.bin"), b"broken").unwrap();
     let q_raw = fs::read_to_string(idx.join("quarantine.v1")).unwrap();
     assert!(q_raw.starts_with("CLEAN\n"));
@@ -312,15 +314,13 @@ fn clean_degraded_refusal_preserves_decoded_output_cursor_and_seek(#[case] chunk
     };
     if chunks {
         let mut r = open(&root, &scope, identified(Some(&scope), 300.), track);
-        let saved = check_refusal(&mut r, true, lock);
-        unpin_file(&page0, &saved);
+        check_refusal(&mut r, true, &page0, &lock());
         r.inner.decoder.offset = 500.;
         r.seek(Duration::ZERO).unwrap();
         assert_eq!(chunk(&mut r).samples[0], 500.);
     } else {
         let mut r = open(&root, &scope, dec(1027, 300.), track);
-        let saved = check_refusal(&mut r, false, lock);
-        unpin_file(&page0, &saved);
+        check_refusal(&mut r, false, &page0, &lock());
         r.inner.offset = 500.;
         r.seek(Duration::ZERO).unwrap();
         let mut out = [0.; 4];

@@ -76,24 +76,20 @@ impl AudioSource for StagedSource {
             return TrackStep::Blocked(WaitingReason::Waiting);
         };
         if self.reported.is_some() {
-            self.reported = Some(SourceDiscontinuity::new(
-                chunk.meta.source_revision,
-                chunk.meta.spec,
-            ));
+            let m = &chunk.meta;
+            self.reported = Some(SourceDiscontinuity::new(m.source_revision, m.spec));
         }
         TrackStep::Produced(Fetch::data(chunk))
     }
 }
 
+type OptDisc = Option<SourceDiscontinuity>;
+
 fn fixture(spec: AudioSpec, chunks: Vec<AudioChunk>) -> Audio<()> {
     staged(spec, chunks, None)
 }
 
-fn staged(
-    spec: AudioSpec,
-    chunks: Vec<AudioChunk>,
-    reported: Option<SourceDiscontinuity>,
-) -> Audio<()> {
+fn staged(spec: AudioSpec, chunks: Vec<AudioChunk>, reported: OptDisc) -> Audio<()> {
     Audio::new(
         Box::new(StagedSource {
             chunks: chunks.into(),
@@ -709,30 +705,24 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report
     (first.meta.source_revision, second.meta.source_revision) = (1, 2);
     let (s1, s2) = (first.meta.source_geometry(), second.meta.source_geometry());
     let scope = CancelScope::new(None);
-    let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(1_024, 64), pools, &scope.token())
-        .unwrap();
-    let source = staged(
-        mono,
-        vec![first, second],
-        report.then(|| SourceDiscontinuity::new(1, mono)),
-    );
-    let mut r = cache.wrap_reader(source, TrackScope::new(1)).unwrap();
+    let cfg = AudioCacheConfig::new(1_024, 64);
+    let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap();
+    let disc = report.then(|| SourceDiscontinuity::new(1, mono));
+    let src = staged(mono, vec![first, second], disc);
+    let mut r = cache.wrap_reader(src, TrackScope::new(1)).unwrap();
     let mut out = [0.; 8];
     assert!(
         matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 3 && position == ms(3) && source_span == s1)
     );
     assert!(out[..3] == [1., 2., 3.] && r.spec() == mono);
-    if report {
-        assert_eq!(
-            r.source_discontinuity(),
-            Some(SourceDiscontinuity::new(2, stereo))
-        );
-    }
+    let want_disc = Some(SourceDiscontinuity::new(2, stereo));
+    assert!(!report || r.source_discontinuity() == want_disc);
     assert!(
         matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 4 && position == ms(5) && source_span == s2)
     );
     assert!(r.spec() == stereo && out[..4] == [4., -4., 5., -5.]);
 }
+
 #[kithara::test]
 fn buffered_generation_change_publishes_the_first_verified_page() {
     let (pools, ms) = (pools(), Duration::from_millis);
@@ -743,9 +733,8 @@ fn buffered_generation_change_publishes_the_first_verified_page() {
         c
     });
     let source = staged(spec, chunks.into(), Some(SourceDiscontinuity::new(1, spec)));
-    let scope = CancelScope::new(None);
-    let cache = AudioCache::try_new::<f32>(AudioCacheConfig::new(4_096, 64), pools, &scope.token())
-        .unwrap();
+    let (scope, cfg) = (CancelScope::new(None), AudioCacheConfig::new(4_096, 64));
+    let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap();
     let mut r = cache.wrap_reader(source, TrackScope::new(1)).unwrap();
     for value in [1., 2.] {
         let mut out = [0.; 128];
@@ -754,10 +743,8 @@ fn buffered_generation_change_publishes_the_first_verified_page() {
     }
     assert!(r.open_rt_reader().page(1).is_ok());
     let mut tail = [0.; 2];
-    assert_eq!(
-        (r.read_reverse_planar(128, &mut [&mut tail]).unwrap(), tail),
-        (2, [2.; 2])
-    );
+    let rev = r.read_reverse_planar(128, &mut [&mut tail]).unwrap();
+    assert_eq!((rev, tail), (2, [2.; 2]));
     let mut events = r.event_bus().subscribe::<crate::AudioEvent>();
     crate::AudioControl::seek(&mut r, ms(65)).unwrap();
     assert!(seek_completions(&mut events).is_empty());
