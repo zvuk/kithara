@@ -24,7 +24,7 @@ use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::{absorb_shell, blur_skipped},
+    iced::tree::{Semantics, absorb_shell, blur_skipped},
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
@@ -259,7 +259,55 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         };
         operation.container(None, bounds);
         operation.traverse(&mut |operation| {
-            operation.custom(None, bounds, tree.state.downcast_mut::<Held>());
+            let held = tree.state.downcast_mut::<Held>();
+            let mut probe = PressProbe(None);
+            operation.custom(None, bounds, &mut probe);
+            let control = probe.0.is_some_and(|pointer| {
+                let Some(at) = pointer.at else {
+                    return false;
+                };
+                if held.window.has_contact(pointer.id)
+                    || held.window.dragging()
+                    || super::custom::captured(&tree.children[0])
+                {
+                    return false;
+                }
+                let cursor = Cursor::Available(Point::new(at.x, at.y));
+                if self.child.as_widget().mouse_interaction(
+                    &tree.children[0],
+                    child,
+                    cursor,
+                    &bounds,
+                    renderer,
+                ) == Interaction::None
+                {
+                    return false;
+                }
+                if self
+                    .snap
+                    .as_ref()
+                    .is_some_and(|(_, snap)| !snap.slots.is_empty())
+                {
+                    let mut semantics = Semantics::default();
+                    self.child.as_widget_mut().operate(
+                        &mut tree.children[0],
+                        child,
+                        renderer,
+                        &mut semantics,
+                    );
+                    if held
+                        .window
+                        .slot(|path| semantics.bounds(path).is_some_and(|rect| rect.contains(at)))
+                        .is_some()
+                    {
+                        return false;
+                    }
+                }
+                true
+            });
+            if !control {
+                operation.custom(None, bounds, held);
+            }
             self.child
                 .as_widget_mut()
                 .operate(&mut tree.children[0], child, renderer, operation);
@@ -647,6 +695,8 @@ impl Held {
     }
 }
 
+struct PressProbe(Option<PointerInput>);
+
 pub(crate) struct Admission<'shell, 'messages> {
     pub(crate) shell: &'shell mut Shell<'messages, Published>,
     pub(crate) pointer: PointerInput,
@@ -656,6 +706,17 @@ pub(crate) struct Admission<'shell, 'messages> {
 
 impl Operation for Admission<'_, '_> {
     fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(probe) = state.downcast_mut::<PressProbe>() {
+            if self.pointer.presses_primary()
+                && self
+                    .pointer
+                    .at
+                    .is_some_and(|at| bounds.contains(Point::new(at.x, at.y)))
+            {
+                probe.0 = Some(self.pointer);
+            }
+            return;
+        }
         if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
             self.claimed |= holds.is_some_and(|press| press.owns(self.pointer));
             if self.pointer.presses_primary()

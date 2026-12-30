@@ -1,12 +1,20 @@
+use std::cell::Cell;
+
 use iced::mouse::{
     Button::Right,
     Event::{ButtonPressed, ButtonReleased},
 };
+use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    app::{App, Config, Ui},
     builtin,
     interact::{Input, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, ScrollAxis},
-    render::{ScrollSnap, SnapMode, UiEvent, WriteValue},
+    registry::{
+        EndpointCategory::{Command, Model, Parameter},
+        EndpointDesc, MapEndpoints, ValueKind,
+    },
+    render::{ReadValue, Reads, ScrollSnap, Skin, SnapMode, UiEvent, WriteValue},
 };
 
 use super::{
@@ -285,5 +293,205 @@ fn a_scroll_keeps_its_press_when_the_other_button_lifts() {
         assert_eq!(host.app().published, expected, "{module} immediate");
         assert!(!secondary_taken, "{module} secondary release");
         assert!(primary_taken, "{module} primary release");
+    }
+}
+
+struct RebindingPage {
+    page: Page,
+    initial: ScrollSnap,
+    replacement: ScrollSnap,
+    rebound: Cell<bool>,
+}
+
+impl RebindingPage {
+    fn new() -> Self {
+        let snap = |keys| {
+            ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Page)
+                .keys(keys)
+                .build()
+        };
+        Self {
+            page: Page::default(),
+            initial: snap(vec![7, 9]),
+            replacement: snap(vec![7, 11]),
+            rebound: Cell::new(false),
+        }
+    }
+}
+
+impl Reads for RebindingPage {
+    fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        self.page.get(endpoint)
+    }
+
+    fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
+        Some(if self.rebound.get() {
+            &self.replacement
+        } else {
+            &self.initial
+        })
+    }
+}
+
+impl App for RebindingPage {
+    fn document(&self) -> &str {
+        self.page.document()
+    }
+
+    fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+        with(self)
+    }
+
+    fn skin(&self) -> &Skin {
+        self.page.skin()
+    }
+
+    fn update(&mut self, event: UiEvent) {
+        self.page.update(event);
+    }
+}
+
+fn list_endpoints() -> MapEndpoints {
+    let mut endpoints = MapEndpoints::default();
+    for category in [Model, Parameter] {
+        endpoints.insert(
+            category,
+            "fixture.dial",
+            EndpointDesc::new(ValueKind::Scalar),
+        );
+    }
+    for key in ["fixture.pick", "fixture.row0"] {
+        endpoints.insert(Command, key, EndpointDesc::new(ValueKind::Trigger));
+    }
+    endpoints
+}
+
+#[kithara::test]
+fn a_rebound_scroll_leaves_the_other_button_free_to_lift() {
+    let expected = [trigger("fixture.pick"), trigger("fixture.pick")];
+    let endpoints = list_endpoints();
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let mut ui = Ui::new(
+            RebindingPage::new(),
+            Config::builder()
+                .endpoints(&endpoints)
+                .resolver(&resolver)
+                .text(builtin::text_doc())
+                .build(),
+            WINDOW,
+            1.0,
+        )
+        .unwrap_or_else(|error| panic!("the list must mount: {error}"));
+        let dial = centre(
+            ui.rect_of(DIAL)
+                .unwrap_or_else(|| panic!("the dial must be laid out")),
+        );
+        let tail = ui
+            .rect_of("demo/tail")
+            .unwrap_or_else(|| panic!("the tail must be laid out"));
+        let surface = pt(dial.x, tail.y + 4.0);
+        let finger = pt(dial.x + 10.0, dial.y);
+        let primary = Some(PointerButton::Primary);
+        let secondary = Some(PointerButton::Secondary);
+        for (button, phase, at) in [
+            (None, PointerPhase::Move, dial),
+            (primary, PointerPhase::Down, dial),
+            (secondary, PointerPhase::Down, dial),
+            (primary, PointerPhase::Up, dial),
+            (None, PointerPhase::Move, surface),
+            (primary, PointerPhase::Down, surface),
+        ] {
+            ui.input(Input::Pointer(PointerInput::new(
+                MOUSE,
+                button,
+                phase,
+                Some(at),
+                1,
+            )));
+        }
+        ui.app().rebound.set(true);
+        ui.frame(Duration::ZERO);
+        for (id, button, phase, at) in [
+            (MOUSE, secondary, PointerPhase::Up, surface),
+            (MOUSE, primary, PointerPhase::Up, surface),
+            (PointerId::finger(1), None, PointerPhase::Down, finger),
+        ] {
+            ui.input(Input::Pointer(PointerInput::new(
+                id,
+                button,
+                phase,
+                Some(at),
+                1,
+            )));
+        }
+
+        let document = compiled(&resolver);
+        let mut host = Immediate::mount(RebindingPage::new(), &document, builtin::skin(), WINDOW);
+        host.press_at(dial);
+        host.play(dial.into(), &iced::Event::Mouse(ButtonPressed(Right)));
+        host.release_at(dial);
+        host.press_at(surface);
+        host.app().rebound.set(true);
+        let secondary_taken = host.play(surface.into(), &iced::Event::Mouse(ButtonReleased(Right)));
+        let primary_taken = host.release_at(surface);
+        host.finger_at(1, PointerPhase::Down, finger);
+
+        assert_eq!(ui.app().page.published, expected, "{module} retained");
+        assert_eq!(host.app().page.published, expected, "{module} immediate");
+        assert!(!secondary_taken, "{module} secondary release");
+        assert!(primary_taken, "{module} primary release");
+    }
+}
+
+#[kithara::test]
+fn a_held_secondary_button_keeps_a_finger_off_the_dial_inside_a_scroll() {
+    let aligned = || Page {
+        snap: Some(
+            ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Page)
+                .keys(vec![7, 9])
+                .build(),
+        ),
+        ..Page::default()
+    };
+    let expected = [trigger("fixture.pick")];
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let (dial, finger, retained) = with_retained(&resolver, aligned(), |ui| {
+            let dial = centre(laid(ui, DIAL));
+            let finger = pt(dial.x + 10.0, dial.y);
+            let primary = Some(PointerButton::Primary);
+            let secondary = Some(PointerButton::Secondary);
+            for (id, button, phase, at) in [
+                (MOUSE, None, PointerPhase::Move, dial),
+                (MOUSE, primary, PointerPhase::Down, dial),
+                (MOUSE, secondary, PointerPhase::Down, dial),
+                (MOUSE, primary, PointerPhase::Up, dial),
+                (PointerId::finger(1), None, PointerPhase::Down, finger),
+            ] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    id,
+                    button,
+                    phase,
+                    Some(at),
+                    1,
+                )));
+            }
+            (dial, finger, ui.app().published.clone())
+        });
+
+        let document = compiled(&resolver);
+        let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+        host.press_at(dial);
+        host.play(dial.into(), &iced::Event::Mouse(ButtonPressed(Right)));
+        host.release_at(dial);
+        host.finger_at(1, PointerPhase::Down, finger);
+
+        assert_eq!(retained, expected, "{module} retained");
+        assert_eq!(host.app().published, expected, "{module} immediate");
     }
 }
