@@ -223,3 +223,39 @@ fn a_blocked_output_settles_a_sampler_release_and_keeps_other_posts_in_order() {
     assert!(held, "an ordinary post waits for the output");
     assert!(matches!(applied, Some(Ok(()))));
 }
+
+#[kithara::test]
+fn posts_arriving_across_pending_passes_apply_in_their_posted_order() {
+    let mut owner = PreparingOwner {
+        inner: test_state(start_route_loss_stream),
+        preparation: Poll::Pending,
+        blocked: None,
+    };
+    let (postbox, mut mailbox) = mailbox::<Command, PlayError>();
+    let id = BeatGridId::allocate().expect("deck identity");
+    let mut posts = OwnerPosts::new();
+
+    let first = postbox.post(registration(id)).expect("first post");
+    posts.drain(&mut owner, &mut mailbox);
+    let second = postbox.post(registration(id)).expect("second post");
+    posts.drain(&mut owner, &mut mailbox);
+    let first = first.wait_until(Instant::now());
+    let second = second.wait_until(Instant::now());
+    let pending = first.is_err() && second.is_err();
+
+    owner.preparation = Poll::Ready(Ok(()));
+    posts.drain(&mut owner, &mut mailbox);
+    let [first, second] = [first, second].map(|early| match early {
+        Ok(answer) => Some(answer),
+        Err(ticket) => ticket.wait_until(Instant::now()).ok(),
+    });
+    let held = owner.inner.deck_nodes.len();
+    drop(owner);
+    assert!(pending, "pending output must leave both posts unanswered");
+    assert!(matches!(first, Some(Ok(()))));
+    assert!(matches!(
+        second,
+        Some(Err(Refused::Owner(PlayError::Session(SessionError::DeckAttached(held))))) if held == id
+    ));
+    assert_eq!(held, 1, "only the first registration owns the deck");
+}

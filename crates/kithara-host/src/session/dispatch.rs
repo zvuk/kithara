@@ -42,33 +42,33 @@ impl<C> OwnerPosts<C> {
         if mailbox.is_empty() && self.deferred.is_empty() {
             return;
         }
-        let preparation = match owner.poll_output() {
-            std::task::Poll::Ready(preparation) => Some(preparation),
-            std::task::Poll::Pending => None,
-        };
-        let mut posts = std::mem::take(&mut self.deferred);
-        posts.extend(mailbox.drain());
-        for post in posts {
-            let Post { command, answer } = post;
-            let Some(preparation) = &preparation else {
-                match O::release_id(&command).and_then(|id| owner.blocked_release(id)) {
-                    Some(error) => answer.answer(Err(error)),
-                    None => self.deferred.push(Post { command, answer }),
-                }
-                continue;
-            };
-            let releasing = O::release_id(&command);
-            let outcome = match preparation {
-                Ok(()) => run_host_cmd(owner, command),
-                Err(error) => Err(error.clone()),
-            };
-            match outcome {
-                Ok(_) if releasing.is_some() => {
-                    if let Some(id) = releasing {
-                        self.closing.push((id, answer));
+        match owner.poll_output() {
+            std::task::Poll::Pending => {
+                for Post { command, answer } in mailbox.drain() {
+                    match O::release_id(&command).and_then(|id| owner.blocked_release(id)) {
+                        Some(error) => answer.answer(Err(error)),
+                        None => self.deferred.push(Post { command, answer }),
                     }
                 }
-                outcome => answer.answer(outcome.map(|_| ())),
+            }
+            std::task::Poll::Ready(preparation) => {
+                let mut posts = std::mem::take(&mut self.deferred);
+                posts.extend(mailbox.drain());
+                for Post { command, answer } in posts {
+                    let releasing = O::release_id(&command);
+                    let outcome = match &preparation {
+                        Ok(()) => run_host_cmd(owner, command),
+                        Err(error) => Err(error.clone()),
+                    };
+                    match outcome {
+                        Ok(_) if releasing.is_some() => {
+                            if let Some(id) = releasing {
+                                self.closing.push((id, answer));
+                            }
+                        }
+                        outcome => answer.answer(outcome.map(|_| ())),
+                    }
+                }
             }
         }
     }
