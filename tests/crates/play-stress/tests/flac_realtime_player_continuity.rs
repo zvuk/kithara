@@ -306,12 +306,12 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
         ..SinePhaseSpec::default_440()
     };
     let delta = sine.delta_rad_per_sample();
-    let slack = if rate == SAMPLE_RATE {
+    let ahead = if rate == SAMPLE_RATE {
         TOLERANCE_SAMPLES
     } else {
         TOLERANCE_SAMPLES + TRUNCATED_DELAY_SAMPLES
     };
-    let crossing = (slack * delta).sin();
+    let behind = TOLERANCE_SAMPLES;
     let first_frame = first.frame.to_f64().expect("first FLAC frame");
     let origin = first_frame * delta;
     for channel in 0..usize::from(CHANNELS) {
@@ -323,11 +323,13 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
             .map(f64::from)
             .collect();
         for (frame, sample) in mono.iter().copied().enumerate() {
-            let expected = delta
-                .mul_add(frame.to_f64().expect("capture frame"), origin)
-                .sin();
+            let phase = delta.mul_add(frame.to_f64().expect("capture frame"), origin);
+            let expected = phase.sin();
             assert!(sample.is_finite());
-            if expected.abs() > crossing {
+            let turns = phase / std::f64::consts::PI;
+            let to_next = (turns.ceil() - turns) * std::f64::consts::PI;
+            let from_last = (turns - turns.floor()) * std::f64::consts::PI;
+            if to_next > ahead * delta && from_last > behind * delta {
                 assert!(
                     sample * expected > 0.0,
                     "FLAC polarity changed at frame {frame} on channel {channel}"
@@ -353,7 +355,7 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
             );
             let jump = phase_jump_samples((0.0, 0.0), measured, sine);
             assert!(
-                jump.abs() <= slack,
+                (-behind..=ahead).contains(&jump),
                 "FLAC phase jump of {jump} samples at {frame}"
             );
         }
