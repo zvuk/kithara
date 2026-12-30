@@ -3,7 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64, NonZeroU128};
 use kithara_audio_cache::{AudioCache, TrackScope};
 use kithara_events::EventReceiver;
 use kithara_platform::{CancelScope, time::Duration};
-use kithara_signal::{AudioChunk, AudioSpec};
+use kithara_signal::{AudioChunk, AudioSpec, ChannelLayout};
 use kithara_test_utils::kithara;
 use unimock::Unimock;
 
@@ -14,19 +14,19 @@ use super::fixtures::{
 use crate::{
     AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
     DecodeError, FailureSource, ReadOutcome, SeekLifecycleStage, SeekOutcome, SourceDiscontinuity,
-    SourceSpan, TrackFailureKind,
+    SourceSpan, TrackFailureKind, mock::TestPcmReader,
 };
 fn host() -> NonZeroU32 {
     NonZeroU32::new(44_100).expect("rate")
 }
-pub(super) fn seek_events(events: &mut EventReceiver<AudioEvent>) -> (usize, Vec<Duration>) {
+pub(super) fn seek_events(ev: &mut EventReceiver<AudioEvent>) -> (usize, Vec<Duration>) {
+    const OK: SeekLifecycleStage = SeekLifecycleStage::OutputCommitted;
     let (mut n, mut pos) = (0, Vec::new());
-    while let Ok(env) = events.try_recv() {
-        let committed = SeekLifecycleStage::OutputCommitted;
-        if matches!(env.event, AudioEvent::SeekLifecycle { stage, .. } if stage == committed) {
-            n += 1;
-        } else if let AudioEvent::SeekComplete { position } = env.event {
-            pos.push(position);
+    while let Ok(e) = ev.try_recv() {
+        match e.event {
+            AudioEvent::SeekLifecycle { stage, .. } if stage == OK => n += 1,
+            AudioEvent::SeekComplete { position } => pos.push(position),
+            _ => {}
         }
     }
     (n, pos)
@@ -70,8 +70,7 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
     drain(&mut r, 16);
     assert!(r.cache().pools().stats().peak_allocated_bytes <= 6 * BYTES);
     assert!(!r.cache().contains_page(r.key(), 0));
-    let held = r.pin_window(12..16).unwrap();
-    let rt = r.open_rt_reader();
+    let (held, rt) = (r.pin_window(12..16).unwrap(), r.open_rt_reader());
     let p12 = rt.page(12).unwrap().channel(0).unwrap().as_ptr();
     assert_eq!(p12, held.view(12).unwrap().channel(0).unwrap().as_ptr());
     r.seek(time(r.spec(), 12 * PAGE + 1)).unwrap();
@@ -99,9 +98,8 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
 fn switch_during_decode_never_publishes_to_the_prior_generation() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
-    let key = r.key().clone();
+    let (key, held) = (r.key().clone(), r.pin_window(0..1).unwrap());
     let old = r.window.writer.cancel_token().clone();
-    let held = r.pin_window(0..1).unwrap();
     r.inner.switch = true;
     drain(&mut r, 1);
     assert!(old.is_cancelled() && !r.cache().contains_page(&key, 1));
@@ -280,6 +278,15 @@ fn same_format_abr_variants_isolate_cross_session_cache() {
 #[kithara::test]
 fn generated_reader_mock_keeps_the_default_chunk_capability() {
     assert!(!Unimock::new(()).supports_chunks());
+    let s = CancelScope::new(None);
+    for ch in [2_u16, 10] {
+        let sp = AudioSpec::new(ChannelLayout::unspecified(ch), host());
+        let src = TestPcmReader::with_samples(sp, vec![0.25; usize::from(ch) * 4]);
+        let (mut r, mut b) = (wrap(cache(&s), src), vec![[0.; 6]; usize::from(ch)]);
+        let mut pl: Vec<_> = b.iter_mut().map(<[f32; 6]>::as_mut_slice).collect();
+        frames(r.read_planar(&mut pl), 4);
+        assert!(b.iter().all(|p| p == &[0.25, 0.25, 0.25, 0.25, 0., 0.]));
+    }
 }
 #[kithara::test]
 fn default_chunk_eof_preserves_ordinary_reads_and_partial_pages() {
@@ -410,10 +417,8 @@ fn chunk_only_generations_survive_identical_host_rate_changes() {
             let digest = r.key().params_hash();
             r.set_host_sample_rate(host());
             assert_eq!(r.key().params_hash(), digest);
-            let diff = previous
-                .replace(r.key().clone())
-                .is_none_or(|k| &k != r.key());
-            assert!(diff);
+            let prev = previous.replace(r.key().clone());
+            assert!(prev.is_none_or(|k| &k != r.key()));
             let key = r.key().clone();
             r.seek(Duration::ZERO).unwrap();
             is_chunk(&mut r);
@@ -438,9 +443,8 @@ fn conflicting_chunks_do_not_enter_the_canonical_generation() {
         let mut r = cache(&scope).wrap_reader(src, track99()).unwrap();
         is_chunk(&mut r);
         let canonical = r.key().clone();
-        r.inner.variant = variants.then_some(2);
+        (r.inner.variant, r.inner.decoder.offset) = (variants.then_some(2), 1_000.);
         r.inner.decoder.revision = [1, 2][usize::from(variants)];
-        r.inner.decoder.offset = 1_000.;
         assert!(&chunk(&mut r).samples[..2] == [1_003., -1_003.] && r.key() == &canonical);
         is_eof(&mut r);
         assert!(!r.cache().contains_page(&canonical, 0));
@@ -620,11 +624,8 @@ fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     drain(&mut seed, 1);
     let key = seed.key().clone();
     let (_, cache): (_, AudioCache<_>) = seed.into();
-    let mono = AudioSpec::mono(spec.sample_rate);
-    let d2 = Decoder {
-        spec: mono,
-        ..Decoder::default()
-    };
+    let mut d2 = Decoder::default();
+    d2.spec = AudioSpec::mono(spec.sample_rate);
     let mut r = wrap(cache, d2);
     frames(r.read(&mut [0.; PAGE]), PAGE);
     (r.inner.spec, r.inner.revision) = (spec, 1);

@@ -70,10 +70,8 @@ fn background_scan_keeps_playback_resident_and_warms_disk() {
     let n = play.read_reverse_planar(PAGE, &mut [&mut rev]).unwrap();
     assert!(n == 4 && rev[0] == 63.0 && (play.inner.calls, play.inner.seeks) == (12, 0));
     let (_, cache): (_, AudioCache<_>) = play.into();
-    let track = TrackScope::new(2);
-    let mut scan = cache
-        .wrap_reader(Decoder::default(), track.with_policy(BG))
-        .unwrap();
+    let (track, dec0) = (TrackScope::new(2), Decoder::default());
+    let mut scan = cache.wrap_reader(dec0, track.with_policy(BG)).unwrap();
     drain(&mut scan, 12);
     assert!(scan.cache().contains_page(&key, 11));
     let (reader, cache): (_, AudioCache<_>) = scan.into();
@@ -124,9 +122,7 @@ fn disk_scan_and_private_pages_keep_verified_replay(#[case] private_first: bool)
         drain(&mut open(&root, &scope, src, track), 12);
     }
     let s0 = identified(Some(&scope), 0.);
-    let mut scan = open(&root, &scope, s0, track.with_policy(BG));
-    drain(&mut scan, 12);
-    drop(scan);
+    drain(&mut open(&root, &scope, s0, track.with_policy(BG)), 12);
     if !private_first {
         drain(&mut open(&root, &scope, identified(None, 0.), track), 12);
     }

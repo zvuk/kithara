@@ -125,8 +125,16 @@ impl<E: Copy> Output<'_, '_, E> {
         C: ReadChunk<Element = E>,
         R: AudioRead<C>,
     {
+        const CH: usize = 8;
         match self {
             Self::Interleaved(data) => r.read_with_source(Output::Interleaved(&mut data[..n])),
+            Self::Planar(pl) if pl.len() <= CH => {
+                let (k, mut st) = (pl.len(), <[&mut [E]; CH]>::default());
+                for (dst, src) in st.iter_mut().zip(pl.iter_mut()) {
+                    *dst = &mut src[..n];
+                }
+                r.read_with_source(Output::Planar(&mut st[..k]))
+            }
             Self::Planar(planes) => {
                 let mut out: Vec<_> = planes.iter_mut().map(|p| &mut p[..n]).collect();
                 r.read_with_source(Output::Planar(&mut out))
@@ -303,9 +311,9 @@ where
         let (idx, off) = (f / pf, f % pf);
         let page = self.page(idx).ok_or_else(cfg_err)?;
         out.copy_page(page, off, n)?;
-        let r = u64::try_from(off).ok().zip(u64::try_from(off + n).ok());
+        let (a, b) = (u64::try_from(off).ok(), u64::try_from(off + n).ok());
         page.source_span()
-            .and_then(|s| r.and_then(|(a, b)| s.for_output_range(a..b)))
+            .and_then(|s| s.for_output_range(a?..b?))
             .ok_or_else(cfg_err)
     }
 
@@ -386,14 +394,12 @@ where
         let start = end.saturating_sub(self.slots);
         let play = self.scope.policy() == CacheWritePolicy::Playback;
         self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
-        let pf = self.cache.page_frames();
+        let (pf, w, c) = (self.cache.page_frames(), &self.writer, &mut self.cache);
         let mut s = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
         let res = if self.chunks {
-            self.writer
-                .write_packets(&mut self.cache, idx, span, &mut s)
+            w.write_packets(c, idx, span, &mut s)
         } else {
-            self.writer
-                .write(&mut self.cache, idx, frames, Some(span), &mut s)
+            w.write(c, idx, frames, Some(span), &mut s)
         };
         match res {
             Ok(WriteStatus::Resident) if play => {
@@ -440,9 +446,8 @@ where
             }
             let n = stop.min(want - written);
             for (i, dst) in out.iter_mut().enumerate() {
-                let src = view
-                    .channel(if i < ch.get() { i } else { 0 })
-                    .map_err(DecodeError::from)?;
+                let c_idx = [0, i][usize::from(i < ch.get())];
+                let src = view.channel(c_idx).map_err(DecodeError::from)?;
                 let plane = &mut dst[written..written + n];
                 plane.copy_from_slice(&src[stop - n..stop]);
                 plane.reverse();
@@ -462,9 +467,8 @@ where
         let writer = c.writer(&key, sc.policy())?;
         let pinned = c.pin(&key, 0..0)?;
         if a.2 {
-            let reuse =
-                [ScanReuse::Isolate, ScanReuse::Verified][usize::from(a.0.zip(a.1).is_some())];
-            c.begin_packets(&writer, reuse)?;
+            let v = usize::from(a.0.zip(a.1).is_some());
+            c.begin_packets(&writer, [ScanReuse::Isolate, ScanReuse::Verified][v])?;
         }
         Ok(Self {
             key,

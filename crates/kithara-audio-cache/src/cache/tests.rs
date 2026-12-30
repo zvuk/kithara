@@ -298,6 +298,9 @@ fn recycled_capacity_limits_native_and_converted_pages() {
     let _audio = graph.materialize(&key, 8, &mut ramp).expect("g");
     eq_err(graph.prepare::<I16Key>(&key, 0..1, RoundNearest), Budget);
     assert_eq!(graph.resident_bytes(), 32);
+    drop(graph.pools.get_with_len::<f32>(1024).expect("f32"));
+    let k2 = graph.key(TrackScope::new(2), spec()).expect("k2");
+    eq_err(graph.materialize(&k2, 8, &mut ramp), Budget);
 }
 
 #[kithara::test]

@@ -203,15 +203,12 @@ impl AudioControl for Decoder {
         }
         let n = usize::try_from(self.spec.frame_at(target).unwrap()).unwrap();
         let n = n.saturating_sub(self.coarse_back) + self.overshoot;
-        let cursor = match self.mapping {
-            None => n,
-            Some(m) => {
-                let num = u128::try_from(n).unwrap() * u128::from(m.sample_rate().get());
-                let den = NonZeroU128::from(self.spec.sample_rate);
-                let out = m.source_inverse(0).unwrap().output_at((num, den));
-                out.map_or(0, |(n, d)| usize::try_from(n / d.get()).unwrap())
-            }
-        };
+        let cursor = self.mapping.map_or(n, |m| {
+            let num = u128::try_from(n).unwrap() * u128::from(m.sample_rate().get());
+            let den = NonZeroU128::from(self.spec.sample_rate);
+            let out = m.source_inverse(0).unwrap().output_at((num, den));
+            out.map_or(0, |(n, d)| usize::try_from(n / d.get()).unwrap())
+        });
         self.landing = self.pending.then_some(cursor);
         if self.pending {
             let reason = StreamPending::NotReady(NotReadyCause::OperationPending);
