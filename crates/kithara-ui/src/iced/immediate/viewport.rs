@@ -24,7 +24,7 @@ use crate::{
     backends::{finish, replay_ordered},
     draw::{DrawListBuilder, Pt, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::absorb_shell,
+    iced::tree::{absorb_shell, blur_skipped},
     interact::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         iced as iced_interact,
@@ -42,6 +42,20 @@ struct Held {
     last_frame: Option<Instant>,
     focused: bool,
     window: Window,
+}
+
+pub(crate) fn blur_window(tree: &mut Tree) {
+    if tree.tag == Tag::of::<Held>() {
+        tree.state.downcast_mut::<Held>().focused = false;
+    }
+}
+
+pub(crate) fn viewport_window(tree: &Tree) -> Option<&Window> {
+    window(tree.tag, &tree.state)
+}
+
+pub(super) fn window(tag: Tag, state: &State) -> Option<&Window> {
+    (tag == Tag::of::<Held>()).then(|| &state.downcast_ref::<Held>().window)
 }
 
 /// A window over a child taller than itself.
@@ -120,13 +134,19 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         style: &renderer::Style,
         layout: Layout<'_>,
         cursor: Cursor,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
         let Some(child) = layout.children().next() else {
             return;
         };
-        renderer.with_layer(bounds, |renderer| {
+        let Some(traversal) = super::draw_viewport(&tree.children[0], child.bounds(), &clip) else {
+            return;
+        };
+        renderer.with_layer(clip, |renderer| {
             self.child.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -134,7 +154,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 style,
                 child,
                 cursor,
-                &bounds,
+                &traversal,
             );
         });
         let mut list = DrawListBuilder::default();
@@ -152,7 +172,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         if list.commands().is_empty() {
             return;
         }
-        renderer.with_layer(bounds, |renderer| {
+        renderer.with_layer(clip, |renderer| {
             renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
                 let mut frame = Frame::new(renderer, bounds.size());
                 replay_ordered(&list, &mut frame, self.skin.text_resources.as_ref());
@@ -304,26 +324,36 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     ) {
         let bounds = layout.bounds();
         let bar = Bar::new(self.skin);
+        let captured = super::custom::captured(&tree.children[0]);
         let held = tree.state.downcast_mut::<Held>();
-        held.observe(event, bar, shell);
+        held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
         let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
+            if matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
+                blur_skipped(&mut tree.children[0], shell);
+            }
             return;
         };
+        if held.window.snapping()
+            && (held.window.dragging() || captured)
+            && matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary())
+        {
+            shell.capture_event();
+            return;
+        }
         let hit = iced_interact::hit(bounds, cursor);
         let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
-        let within =
-            if taken || (!held.window.snapping() && starts_gesture(event) && bar.covers(&hit)) {
-                Cursor::Unavailable
-            } else if starts_gesture(event) {
-                clipped(cursor, bounds)
-            } else {
-                cursor
-            };
+        let within = held.child_cursor(event, cursor, bounds, bar, &hit, taken);
         let Some(child) = layout.children().next() else {
             return;
         };
         let shown = bounds.intersection(viewport);
+        let area = super::input_viewport(
+            &tree.children[0],
+            child.bounds(),
+            shown.unwrap_or_default(),
+            input,
+        );
         let mut deliver = |event: &Event, shell: &mut Shell<'_, Published>| {
             self.child.as_widget_mut().update(
                 &mut tree.children[0],
@@ -333,7 +363,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 renderer,
                 clipboard,
                 shell,
-                &shown.unwrap_or_default(),
+                &area,
             );
         };
         if let Some(Input::Pointer(pointer)) = input
@@ -347,10 +377,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         } else {
             deliver(event, shell);
         }
-        if let Some(input) = input
-            && shown.is_some()
-            && !shell.is_event_captured()
-        {
+        let Some(input) = input else {
+            return;
+        };
+        if super::custom::captured(&tree.children[0]) {
+            if matches!(input, Input::Pointer(pointer) if pointer.presses_primary()) {
+                held.window.arrest_coast();
+                held.last_frame = None;
+            }
+        } else if shown.is_some() && !shell.is_event_captured() {
             held.after_child(input, &hit, bar, bounds, shell);
         }
     }
@@ -436,6 +471,24 @@ impl Held {
         false
     }
 
+    fn child_cursor(
+        &self,
+        event: &Event,
+        cursor: Cursor,
+        bounds: Rectangle,
+        bar: Bar,
+        hit: &Hit,
+        taken: bool,
+    ) -> Cursor {
+        if taken || (!self.window.snapping() && starts_gesture(event) && bar.covers(hit)) {
+            Cursor::Unavailable
+        } else if starts_gesture(event) {
+            clipped(cursor, bounds)
+        } else {
+            cursor
+        }
+    }
+
     /// Offers the window what it hears before its child. A primary press gives
     /// it the keys or takes them away.
     fn first(&mut self, input: Input<'_>, hit: &Hit, bar: Bar) -> Outcome<f32> {
@@ -463,12 +516,20 @@ impl Held {
         }
     }
 
-    fn observe(&mut self, event: &Event, bar: Bar, shell: &mut Shell<'_, Published>) {
+    fn observe(
+        &mut self,
+        event: &Event,
+        bar: Bar,
+        captured: bool,
+        shell: &mut Shell<'_, Published>,
+    ) {
         if let Some(event) = self.retired.take() {
             shell.publish(event);
         }
         if let Event::Window(WindowEvent::RedrawRequested(now)) = event {
-            if self.window.snapping() {
+            if self.window.coasting() && captured {
+                self.last_frame = None;
+            } else if self.window.snapping() {
                 self.frame(*now, true, shell);
             } else if self.window.animating(bar) {
                 shell.request_redraw();
@@ -558,7 +619,9 @@ impl Held {
             self.frame(now, true, shell);
         }
         if outcome.is_captured() {
-            shell.capture_event();
+            if !matches!(input, Input::Pointer(p) if p.phase == PointerPhase::Cancel) {
+                shell.capture_event();
+            }
             shell.request_redraw();
         }
         if before != self.window.position() {
@@ -588,10 +651,20 @@ pub(crate) struct Admission<'shell, 'messages> {
     pub(crate) shell: &'shell mut Shell<'messages, Published>,
     pub(crate) pointer: PointerInput,
     pub(crate) claimed: bool,
+    pub(crate) preserve_focus: Option<Id>,
 }
 
 impl Operation for Admission<'_, '_> {
-    fn custom(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+    fn custom(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Any) {
+        if let Some(holds) = state.downcast_ref::<Option<PointerInput>>() {
+            self.claimed |= holds.is_some_and(|press| press.owns(self.pointer));
+            if self.pointer.presses_primary()
+                && holds.is_some_and(|press| !press.owns(self.pointer))
+            {
+                self.preserve_focus = self.preserve_focus.take().or_else(|| id.cloned());
+            }
+            return;
+        }
         let Some(held) = state.downcast_mut::<Held>() else {
             return;
         };

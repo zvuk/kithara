@@ -25,7 +25,7 @@ pub(super) use crate::{
 pub(super) const A: Slot = Slot::new(0);
 pub(super) const B: Slot = Slot::new(1);
 
-fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
+pub(super) fn retain_projection_source(track: &mut Track, rate: NonZeroU32) {
     let mark = track.mark.expect("observed fixture mark");
     let spec = AudioSpec::stereo(rate);
     let source = AudioChunkInfo {
@@ -352,6 +352,7 @@ pub(super) fn in_deck_pass<R>(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig
@@ -372,6 +373,101 @@ pub(super) fn command_at_zero(
 }
 
 #[kithara::test]
+fn a_consumed_epoch_requires_the_current_slot_and_source_geometry() {
+    let mut prepared = gain::prepared_outputs();
+    let mut deck = prepared.mixer.ends.snapshot.read().clone();
+    let epoch = deck.epoch.expect("mixer epoch");
+    let track = &mut prepared.tracks[1];
+    let current = deck.slots[1];
+    let TrackStatus::Playing { since } = track.status else {
+        panic!("prepared start");
+    };
+    let mut foreign = deck.slots[0];
+    let mut higher = current.mark.expect("consumed frame");
+    higher.lane.segment = higher.lane.segment.next();
+    foreign.mark = Some(higher);
+    let mut rig = rig();
+    let mut observe = |slot| {
+        deck.slots[1] = slot;
+        in_deck_pass(&mut rig, deck.at, &deck, |out| track.observe(out));
+        track.snapshot()
+    };
+    assert_eq!(observe(current).consumed_epoch, Some(epoch));
+    let stale = observe(foreign);
+    assert_eq!(stale.mark, None);
+    assert_eq!(stale.consumed_epoch, None);
+    let mut invalid = current;
+    invalid.mark.as_mut().expect("current mark").lane.frame += 512;
+    assert_eq!(observe(invalid).consumed_epoch, None);
+    let mut stopped = current;
+    stopped.state = SlotState::Stopped;
+    stopped.mark.as_mut().expect("peek mark").session = since;
+    let mut start = current;
+    start.mark = Some(playing_mark(SegmentId::FIRST, Duration::ZERO));
+    let mut unmarked = current;
+    unmarked.mark = None;
+    let mut unbound = current;
+    unbound.binding = None;
+    let mut unknown = current;
+    unknown.source = None;
+    for slot in [stopped, start, unmarked, unbound, unknown] {
+        assert_eq!(observe(slot).consumed_epoch, None);
+    }
+    assert_eq!(observe(current).consumed_epoch, Some(epoch));
+}
+
+#[kithara::test]
+fn a_deferred_repeat_keeps_the_consumed_segment_and_its_speed_until_eof() {
+    use super::gain::{ORIGIN, PreparedOutputs, prepared_outputs};
+
+    let PreparedOutputs {
+        mut mixer,
+        mut dispatcher,
+        mut tracks,
+        _lanes,
+        ..
+    } = prepared_outputs();
+    let track = &mut tracks[1];
+    let epoch = mixer.ends.snapshot.read().epoch.expect("mixer epoch");
+    let original = track.segment.id;
+    track.segment.speed = 1.25;
+    let at = LaneFrame {
+        segment: original,
+        frame: 32,
+    };
+    let speed = track
+        .send_lane(
+            LaneCommand::SetSpeed(SpeedCurve::Constant(0.75)),
+            When::At(at),
+        )
+        .expect("tail speed");
+    assert_eq!(track.lane_commands.applied(speed, at).count(), 1);
+    with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 2), |out| {
+        track.apply(TrackCommand::PlayAfter { track: B }, out)
+    })
+    .expect("repeat")
+    .expect("deferred adoption");
+    assert_ne!(track.segment.id, original);
+    let armed = track.snapshot();
+    assert_eq!(armed.segment, original);
+    assert_eq!(armed.consumed_epoch, Some(epoch));
+    assert_eq!(armed.speed, 1.25);
+
+    mixer
+        .block_frames(frame(ORIGIN + 2), [&mut [0.0; 64], &mut [0.0; 64]])
+        .expect("original tail");
+    with_mixer(&mut mixer, &mut dispatcher, frame(ORIGIN + 66), |out| {
+        track.tick(frame(ORIGIN + 66), out);
+    });
+    let tail = track.snapshot();
+    assert_eq!(tail.segment, original);
+    assert_eq!(tail.consumed_epoch, Some(epoch));
+    assert_eq!(tail.speed, 0.75);
+    assert!(tail.mark.expect("tail").lane.frame > armed.mark.expect("start").lane.frame);
+    assert!(tail.position > armed.position);
+}
+
+#[kithara::test]
 fn an_idle_player_does_not_require_a_pool_schema() {
     let config = PlayerConfig::builder()
         .item(TrackId::allocate())
@@ -379,6 +475,7 @@ fn an_idle_player_does_not_require_a_pool_schema() {
         .build();
     let player = PlayerImpl::new(config).expect("valid idle player");
     assert_eq!(player.snapshot().status, TrackStatus::Idle);
+    assert_eq!(player.snapshot().sync, None);
 }
 
 #[kithara::test]
@@ -588,6 +685,7 @@ async fn a_rejected_launch_leaves_the_member_silent() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &snapshot,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let seq = {
@@ -1053,6 +1151,7 @@ async fn a_zero_frame_observation_retains_the_exact_commanded_cue(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     for _ in 0..2 {
@@ -1202,6 +1301,7 @@ async fn processor_set_paused_updates_playback(#[case] mapped: bool) {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     {
@@ -1423,6 +1523,7 @@ fn a_relocation_is_refused_off_the_applied_lane(#[case] invalid: u8) {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let refused = {
@@ -1695,6 +1796,7 @@ async fn play_after_an_ended_seek_preserves_its_segment_and_receipt(#[case] offs
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &planned_tempo,
     });
     track.observe(&out);
@@ -1840,6 +1942,7 @@ fn withdrawing_the_newest_epoch_unpublishes_the_seek() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let seq = receipt.seq();
@@ -1946,6 +2049,7 @@ fn an_epoch_adopted_before_it_is_published_reports_the_audio_thread() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     {
@@ -3176,6 +3280,7 @@ async fn a_native_stop_answers_without_overwriting_a_new_segments_position(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.deck.ring.scope(rig.deck.scope).expect("live scope");
@@ -3285,6 +3390,7 @@ async fn an_evicting_track_takes_the_slot_over_on_its_frame() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let seq = {
@@ -3497,6 +3603,7 @@ async fn superseding_a_scheduled_batch_leaves_the_slot_sounding_as_it_was(
             deck_delivery: FrameCount::new(0),
             output: &output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &planned_tempo,
         });
         let at = When::At(frame(1_024));
@@ -3572,6 +3679,7 @@ pub(super) fn with_mixer<R>(
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck,
+        tempo_revision: None,
         planned_tempo: &planned_tempo,
     });
     run(&mut out)
@@ -4375,6 +4483,7 @@ async fn an_unconsumed_pending_speed_load_keeps_its_exact_content_entry() {
         deck_delivery: FrameCount::new(0),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let stop = {
@@ -5173,7 +5282,6 @@ fn planned_end_projects_a_raw_jump_through_the_same_original_origin() {
                 segment: track.segment.id,
                 frame: 40_000,
             },
-            track.segment.id,
         )
         .for_each(drop);
     assert_eq!(
@@ -5344,6 +5452,7 @@ async fn a_fade_in_after_an_outstanding_native_stop_sends_a_real_start(
         .expect("live scope")
         .expect("resume admission")
         .expect("actual resumed Start");
+    assert!(track.fade_starts_playback(Some(resumed)));
     assert_eq!(track.snapshot().pending_playing, Some(true));
     let mut receipts = rig.block(frame(128), 3.0);
     let stop = receipts
@@ -5418,6 +5527,7 @@ async fn a_hard_rejected_native_stop_leaves_the_next_playing_fade_ordinary() {
         .expect("live scope")
         .expect("fade admission")
         .expect("native Fade");
+    assert!(!track.fade_starts_playback(Some(faded)));
     let mut receipts = rig.block(frame(128), 0.0);
     let fade = receipts
         .iter()
@@ -6203,6 +6313,7 @@ async fn applied_envelopes_preserve_a_real_committed_stops_provenance(
     })
     .expect("native resume admission")
     .expect("actual resumed entry");
+    assert!(track.fade_starts_playback(Some(resumed)));
     let [left, right] = &mut pcm;
     mixer
         .block_frames(frame(132), [&mut left[..1], &mut right[..1]])

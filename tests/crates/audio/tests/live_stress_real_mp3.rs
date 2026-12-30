@@ -10,8 +10,8 @@ use kithara::{
         thread,
         time::Duration,
         tokio::{
-            join,
             task::{spawn, spawn_blocking},
+            try_join,
         },
     },
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
@@ -48,19 +48,21 @@ struct LiveStats {
     errors: usize,
 }
 
-fn observe_transfers(bus: &EventBus) -> impl Future<Output = LiveStats> + Send + 'static {
+fn observe_transfers(
+    bus: &EventBus,
+) -> impl Future<Output = Result<LiveStats, String>> + Send + 'static {
     let file_events = bus.subscribe::<FileEvent>();
     let downloader_events = bus.subscribe::<DownloaderEvent>();
     async move {
-        let (file, downloader) = join!(
+        let (file, downloader) = try_join!(
             collect_stats(file_events, "file", LiveStats::record_file),
             collect_stats(downloader_events, "downloader", LiveStats::record_download),
-        );
-        LiveStats {
+        )?;
+        Ok(LiveStats {
             request_started_events: downloader.request_started_events,
             request_completed_events: downloader.request_completed_events,
             errors: file.errors.saturating_add(downloader.errors),
-        }
+        })
     }
 }
 
@@ -68,17 +70,19 @@ async fn collect_stats<E: Event>(
     mut events: EventReceiver<E>,
     topic: &'static str,
     record: fn(&mut LiveStats, &E),
-) -> LiveStats {
+) -> Result<LiveStats, String> {
     let mut stats = LiveStats::default();
     loop {
         let event = match events.recv().await {
             Ok(envelope) => envelope.event,
             Err(RecvError::Closed) => break,
-            Err(error) => panic!("{topic} stats receiver lost events: {error}"),
+            Err(error) => {
+                return Err(format!("{topic} stats receiver lost events: {error}"));
+            }
         };
         record(&mut stats, &event);
     }
-    stats
+    Ok(stats)
 }
 
 impl LiveStats {
@@ -159,7 +163,10 @@ async fn transfer_stats_ignore_unobserved_topic_overflow() {
     });
     drop(bus);
 
-    let stats = stats_task.await.expect("transfer collection must complete");
+    let stats = stats_task
+        .await
+        .expect("transfer collection must complete")
+        .expect("transfer collection must not lose events");
     assert_eq!(stats.request_started_events, 1);
     assert_eq!(stats.request_completed_events, 1);
     assert_eq!(stats.errors, 3);
@@ -175,20 +182,6 @@ async fn transfer_stats_reject_observed_topic_overflow(#[case] file_topic: bool)
 
     let bus = EventBus::default();
     let observing = observe_transfers(&bus);
-    let expected: &'static [&'static str] = if file_topic {
-        &["file stats receiver lost events: channel lagged"]
-    } else {
-        &["downloader stats receiver lost events: channel lagged"]
-    };
-    let stats_task = spawn(async move {
-        let mut observing = std::pin::pin!(observing);
-        std::future::poll_fn(|cx| {
-            kithara_test_utils::hang::with_expected_panic_dump_suppressed(expected, || {
-                observing.as_mut().poll(cx)
-            })
-        })
-        .await
-    });
     for _ in 0..=DEFAULT_EVENT_BUS_CAPACITY {
         if file_topic {
             bus.publish(FileEvent::Error {
@@ -203,15 +196,13 @@ async fn transfer_stats_reject_observed_topic_overflow(#[case] file_topic: bool)
     }
     drop(bus);
 
-    let error = stats_task
+    let error = observing
         .await
         .expect_err("transfer loss must fail collection");
     let topic = if file_topic { "file" } else { "downloader" };
-    assert!(
-        error.to_string().contains(&format!(
-            "{topic} stats receiver lost events: channel lagged"
-        )),
-        "{error}"
+    assert_eq!(
+        error,
+        format!("{topic} stats receiver lost events: channel lagged by 1")
     );
 }
 
@@ -471,7 +462,10 @@ async fn live_stress_real_mp3_seek_read_cache(
     }
 
     drop(audio);
-    let final_stats = events_task.await.expect("event collection must complete");
+    let final_stats = events_task
+        .await
+        .expect("event collection must complete")
+        .expect("event collection must not lose events");
     assert_eq!(
         final_stats.errors, 0,
         "expected no file download/read errors during stress"

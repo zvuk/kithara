@@ -10,6 +10,10 @@
         Custom(id: "filled", kind: "level-ladder", size: (w: Fill, h: Fixed(220.0))),
         Text(id: "measured", style: Section, label: "THE SAME KIND, SIZED BY WHAT IT ASKS FOR", size: (w: Fill, h: Shrink)),
         Custom(id: "shrunk", kind: "level-ladder", size: (w: Fixed(240.0), h: Shrink)),
+        Row(id: "pairs", gap: 12.0, pad: 0.0, size: (w: Fill, h: Fixed(100.0)), children: [
+            Custom(id: "pair", kind: "two-axis", size: (w: Fixed(140.0), h: Fixed(100.0))),
+            Custom(id: "rect", kind: "two-axis-rect", size: (w: Fixed(140.0), h: Fixed(100.0))),
+        ]),
         Spacer(id: "gap"),
     ]),
 )

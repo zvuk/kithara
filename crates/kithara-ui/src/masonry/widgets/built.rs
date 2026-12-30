@@ -618,7 +618,10 @@ impl<Action> MasonryNode<Action> {
         background: Option<Rgba>,
         frame: Option<(FrameSides, Rgba, f32)>,
     ) -> Self {
-        let node = Self::assemble(layout, natural.into(), children, background, frame);
+        let mut node = Self::assemble(layout, natural.into(), children, background, frame);
+        if node.widget.widget.axes().is_some() {
+            node.node_box();
+        }
         kithara::probe_event!(
             masonry_document_node,
             exposes_children,

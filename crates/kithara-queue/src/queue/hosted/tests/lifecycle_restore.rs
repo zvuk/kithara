@@ -48,6 +48,7 @@ fn apply_mix(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -557,7 +558,7 @@ async fn removing_current_preserves_playback_state(
             crate::mock::finish(&mut queue, &mut rig);
         }
     }
-    assert_eq!(queue.control().rate() > 0.0, playing || !settle_pause);
+    assert_eq!(queue.control().is_playing(), playing || !settle_pause);
     apply(&mut queue, &mut rig, QueueCommand::Remove(first)).expect("remove current item");
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
@@ -565,7 +566,7 @@ async fn removing_current_preserves_playback_state(
         queue.control().current().map(|entry| entry.id),
         Some(second)
     );
-    assert_eq!(queue.control().rate() > 0.0, playing);
+    assert_eq!(queue.control().is_playing(), playing);
     drop((queue, rig));
     dir.finish().await;
 }
@@ -600,7 +601,7 @@ async fn play_after_removing_the_last_item_starts_the_new_queue(
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     crate::mock::finish(&mut queue, &mut rig);
     assert_eq!(queue.control().current().map(|entry| entry.id), Some(fresh));
-    assert!(queue.control().rate() > 0.0);
+    assert!(queue.control().is_playing());
     drop((queue, rig));
     dir.finish().await;
 }
@@ -1247,6 +1248,7 @@ async fn suspended_output_keeps_the_last_measured_rate(#[by_ref] worker_owner: &
             deck_delivery: FrameCount::new(128),
             output: &output,
             deck: &queue.deck.mixer.clone(),
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1297,6 +1299,7 @@ async fn suspended_output_prepares_new_loads_at_the_last_measured_rate(
             deck_delivery: FrameCount::new(128),
             output: &suspended_output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1337,6 +1340,7 @@ fn drain_live_output(
         deck_delivery: FrameCount::new(128),
         output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1358,6 +1362,7 @@ fn tick_live_output(
         deck_delivery: FrameCount::new(128),
         output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -1926,6 +1931,7 @@ async fn host_rate_change_during_loading_forwards_set_host_rate_to_loading_track
             deck_delivery: FrameCount::new(128),
             output: &output_48,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = rig.ring.scope(rig.scope).expect("deck scope");

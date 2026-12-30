@@ -353,6 +353,7 @@ fn a_program_admitted_from_a_stale_snapshot_returns_its_late_owner_receipt() {
             deck_delivery: FrameCount::new(128),
             output: &output,
             deck: &snapshot,
+            tempo_revision: None,
             planned_tempo: &tempo,
         };
         Outbox::new(&mut port, &mut dispatcher)
