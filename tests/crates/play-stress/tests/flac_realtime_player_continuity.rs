@@ -125,29 +125,61 @@ fn join_lane_interval(segment: u64) -> Option<(u64, u64, u64)> {
     if joins.is_empty() {
         return None;
     }
-    let first = joins.first().expect("join events");
-    let last = joins.last().expect("join events");
+    let mut cursor = None;
+    let mut processed = 0u64;
+    for event in &joins {
+        let start = event.field("source_start").expect("join source start");
+        let frames = event.field("frames").expect("join frames");
+        if let Some(expected) = cursor {
+            assert_eq!(
+                start, expected,
+                "observed join events must stay contiguous in output frames"
+            );
+        }
+        cursor = Some(start.saturating_add(frames));
+        processed = processed.saturating_add(frames);
+    }
+    let start_out = joins
+        .first()
+        .expect("join events")
+        .field("source_start")
+        .expect("join source start");
+    let end_out = cursor.expect("join cursor");
     assert_eq!(
-        last.field("remaining"),
-        Some(0),
+        end_out.checked_sub(start_out),
+        Some(processed),
+        "the observed join must cover exactly its processed output frames"
+    );
+    assert_eq!(
+        joins
+            .last()
+            .expect("join events")
+            .field("remaining")
+            .expect("join remaining"),
+        0,
         "the observed join must complete before the pure oracle runs"
     );
-    let start_out = first.field("source_start").expect("join source start");
-    let end_out = last
-        .field("source_start")
-        .expect("join source end")
-        .saturating_add(last.field("frames").expect("join frames"));
-    let processed = joins
-        .iter()
-        .filter_map(|event| event.field("frames"))
-        .sum::<u64>();
     let start =
         lane_frame_of(start_out, segment).expect("join start maps onto an admitted lane chunk");
     let end = lane_frame_of(end_out, segment).expect("join end maps onto an admitted lane chunk");
     Some((start, end, processed))
 }
 
+fn assert_unity_admission() {
+    assert_eq!(
+        usdt_trace::count("rate_applied"),
+        0,
+        "the capture must stay on the unity passthrough so admitted offsets are decoder output coordinates"
+    );
+    assert_eq!(
+        usdt_trace::count("rate_smoothed"),
+        0,
+        "the capture must stay on the unity passthrough so admitted offsets are decoder output coordinates"
+    );
+}
+
 fn join_mixed_range(first: LaneFrame, out_rate: u32) -> Range<usize> {
+    assert_unity_admission();
     let Some((start, end, processed)) = join_lane_interval(first.segment.get()) else {
         return 0..0;
     };
@@ -459,18 +491,25 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
                 "join PCM must stay bounded on channel {channel}"
             );
             let windows = join.as_chunks::<READ_FRAMES_AFTER_SEEK>().0;
+            for window in windows {
+                let (_, amplitude) = measure_phase_rad_window(window, delta);
+                assert!(
+                    amplitude >= MIN_SIGNAL_AMP,
+                    "join PCM must keep the fitted fundamental on channel {channel}"
+                );
+            }
             if windows.is_empty() {
                 assert!(
                     join.iter().any(|sample| sample.abs() >= MIN_SIGNAL_AMP),
                     "join PCM must not fall silent on channel {channel}"
                 );
             } else {
-                for window in windows {
-                    assert!(
-                        window.iter().any(|sample| sample.abs() >= MIN_SIGNAL_AMP),
-                        "join PCM must not fall silent on channel {channel}"
-                    );
-                }
+                let tail = &join[join.len() - READ_FRAMES_AFTER_SEEK..];
+                let (_, amplitude) = measure_phase_rad_window(tail, delta);
+                assert!(
+                    amplitude >= MIN_SIGNAL_AMP,
+                    "join PCM must keep the fitted fundamental at its end on channel {channel}"
+                );
             }
             let mut steps: Vec<f64> = join
                 .windows(2)
