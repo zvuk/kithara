@@ -25,14 +25,10 @@ fn ram_eviction_discards_only_the_missing_packet_interval() {
     assert!(held.view(0).is_some() && !r.cache().contains_page(r.key(), 1));
     assert!(r.cache().packet_at(PAGE).is_none());
     for page in [0, 2] {
-        let f = page * PAGE;
-        assert_eq!(
-            r.cache().packet_at(f).unwrap().0.frame_offset,
-            u64::try_from(f).unwrap()
-        );
+        let (f, want) = (page * PAGE, u64::try_from(page * PAGE).unwrap());
+        assert_eq!(r.cache().packet_at(f).unwrap().0.frame_offset, want);
     }
 }
-
 #[kithara::test]
 #[case::cold(1)]
 #[case::resident(2)]
@@ -45,7 +41,6 @@ fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
     r.read(&mut out).unwrap();
     assert!(&out[..2] == [65., -65.] && r.inner.seeks == 2 - pages);
 }
-
 #[kithara::test]
 #[case::buffer(false)]
 #[case::chunk(true)]
@@ -74,7 +69,6 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
     r.read(&mut [0.; 4]).unwrap();
     assert!(seek_events(&mut events) == (0, Vec::new()) && !abr.is_locked());
 }
-
 #[kithara::test]
 fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
     let scope = CancelScope::new(None);
@@ -95,15 +89,13 @@ fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
     let (_, s) = span_of(r.read(&mut out), 2);
     assert!(s.start() == 192 && out == [192., -192.] && r.inner.decoder.seeks == 3);
 }
-
 #[kithara::test]
 fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
     let hash = r.key().params_hash();
-    r.inner
-        .bus
-        .publish(decoder_change(r.spec(), DecoderChangeCause::VariantSwitch));
+    let ev = decoder_change(r.spec(), DecoderChangeCause::VariantSwitch);
+    r.inner.bus.publish(ev);
     r.inner.offset = 1_000.;
     r.seek(Duration::ZERO).unwrap();
     assert!(r.key().params_hash() != hash && r.open_rt_reader().page(0).is_err());
@@ -111,7 +103,6 @@ fn decoder_variant_switch_invalidates_a_resident_page_before_seek() {
     r.read(&mut out).unwrap();
     assert!(out == [1_000., -1_000.] && (r.inner.calls, r.inner.seeks) == (2, 1));
 }
-
 #[kithara::test]
 fn scanning_another_track_preserves_resident_packets() {
     let scope = CancelScope::new(None);
@@ -135,7 +126,6 @@ fn scanning_another_track_preserves_resident_packets() {
     }
     assert_eq!((play.inner.decoder.calls, play.inner.decoder.seeks), (0, 0));
 }
-
 #[kithara::test]
 #[case::short_tail_plain(3, false)]
 #[case::short_tail_chunk(3, true)]
@@ -170,13 +160,16 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
         p.channel(0).unwrap()[0]
     } else {
         let abr = Some(abr_handle(7, scope.token()));
-        let plain_src = Decoder {
-            revision: 0,
-            abr,
-            offset: 300.,
-            ..Decoder::default()
-        };
-        let mut plain = store.wrap_reader(plain_src, track).unwrap();
+        let mut plain = store
+            .wrap_reader(
+                Decoder {
+                    abr,
+                    offset: 300.,
+                    ..Decoder::default()
+                },
+                track,
+            )
+            .unwrap();
         drain(&mut plain, 1);
         let p = plain.open_rt_reader().page(0).unwrap();
         assert!((plain.inner.calls, p.valid_frames()) == (1, PAGE));

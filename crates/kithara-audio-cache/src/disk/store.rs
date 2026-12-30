@@ -1,8 +1,8 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
-    io::ErrorKind,
-    path::PathBuf,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -35,6 +35,43 @@ fn dp<T, E>(res: Result<T, E>) -> Result<T, CacheError> {
 
 fn to_u64(value: usize) -> Result<u64, CacheError> {
     dp(u64::try_from(value))
+}
+
+fn resource_path(root: &Path, res: &ResourceKey) -> Option<PathBuf> {
+    Some(root.join(res.asset_root()?).join(res.rel_path()?))
+}
+
+fn write_quarantine(
+    root: &Path,
+    clean: bool,
+    set: &HashSet<ResourceKey>,
+) -> Result<(), CacheError> {
+    let mut out = String::from(if clean { "CLEAN\n" } else { "OPEN\n" });
+    for r in set {
+        let dir = r.asset_root().ok_or(CacheError::DiskPage)?;
+        let rel = r.rel_path().ok_or(CacheError::DiskPage)?;
+        let name = rel
+            .strip_prefix("audio-pages/")
+            .ok_or(CacheError::DiskPage)?;
+        out.push_str(dir);
+        out.push('\t');
+        out.push_str(name);
+        out.push('\n');
+    }
+    let idx = root.join("_index");
+    dp(fs::create_dir_all(&idx))?;
+    let tmp = idx.join("quarantine.tmp");
+    let mut file = dp(OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&tmp))?;
+    if file.write_all(out.as_bytes()).is_err() || file.sync_all().is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(CacheError::DiskPage);
+    }
+    drop(file);
+    dp(fs::rename(&tmp, idx.join("quarantine.v1"))).inspect_err(|_| drop(fs::remove_file(&tmp)))
 }
 
 #[derive(Debug)]
@@ -78,6 +115,19 @@ pub struct AudioDisk<S: HasPool<u8> + Send + Sync + 'static> {
     retention: DiskRetentionPolicy,
     roots: Arc<RootRegistry<S>>,
     quarantined: HashSet<ResourceKey>,
+    verified: HashSet<ResourceKey>,
+    uncertain: bool,
+}
+
+impl<S: HasPool<u8> + Send + Sync + 'static> Drop for AudioDisk<S> {
+    fn drop(&mut self) {
+        let root = self.store.root_dir().to_path_buf();
+        if !self.uncertain
+            && let Err(error) = write_quarantine(&root, true, &self.quarantined)
+        {
+            tracing::warn!(%error, "audio page quarantine seal failed");
+        }
+    }
 }
 
 type RootRegistry<S> = CondvarGate<HashMap<MaterializationKey, Weak<ActiveRoot<S>>>>;
@@ -289,16 +339,22 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         if let Err(error) = self.store.evict_assets(evict) {
             tracing::warn!(%error, "audio source eviction failed");
         }
+        self.verified
+            .retain(|r| !r.asset_root().is_some_and(|a| a.starts_with(&pfx)));
+        let root = self.store.root_dir().to_path_buf();
         let n = self.quarantined.len();
         self.quarantined.retain(|r| {
-            self.page_path(r).is_some_and(|p| {
+            resource_path(&root, r).is_some_and(|p| {
                 fs::symlink_metadata(p)
                     .err()
                     .is_none_or(|e| e.kind() != ErrorKind::NotFound)
             })
         });
-        if self.quarantined.len() != n {
-            self.sync_quarantine();
+        if self.quarantined.len() != n
+            && !self.uncertain
+            && let Err(error) = write_quarantine(&root, false, &self.quarantined)
+        {
+            tracing::warn!(%error, "audio page quarantine update failed");
         }
     }
 
@@ -367,25 +423,8 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     }
 
     fn on_disk_len(&self, res: &ResourceKey) -> Option<u64> {
-        let meta = fs::symlink_metadata(self.page_path(res)?).ok()?;
+        let meta = fs::symlink_metadata(resource_path(self.store.root_dir(), res)?).ok()?;
         meta.is_file().then_some(meta.len())
-    }
-
-    fn page_path(&self, res: &ResourceKey) -> Option<PathBuf> {
-        let dir = self.store.root_dir().join(res.asset_root()?);
-        Some(dir.join(res.rel_path()?))
-    }
-
-    fn sync_quarantine(&self) {
-        let out: String = self
-            .quarantined
-            .iter()
-            .filter_map(|r| {
-                let name = r.rel_path()?.strip_prefix("audio-pages/")?;
-                Some(format!("{}\t{name}\n", r.asset_root()?))
-            })
-            .collect();
-        let _ = fs::write(self.store.root_dir().join("_index/quarantine.v1"), out);
     }
 
     /// Open a dedicated `audio-pages-v2` child root with explicit quotas.
@@ -416,26 +455,74 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             store,
             roots: Arc::new(CondvarGate::default()),
             quarantined: HashSet::new(),
+            verified: HashSet::new(),
+            uncertain: false,
         };
-        let path = disk.store.root_dir().join("_index/quarantine.v1");
-        for line in fs::read_to_string(&path).unwrap_or_default().lines() {
-            let Some((dir, name)) = line.split_once('\t') else {
-                continue;
-            };
-            let path = disk.store.root_dir().join(dir);
-            let res = AssetResource::Named {
-                namespace: "audio-pages".into(),
-                name: name.into(),
-            };
-            if let Ok(s) = disk.store.scope::<Self>(&AssetSource::Local { path })
-                && let Ok(key) = s.key(&res)
-                && disk.store.remove_resource(&key).is_err()
-            {
-                disk.quarantined.insert(key);
-            }
-        }
-        disk.sync_quarantine();
+        let root = disk.store.root_dir().to_path_buf();
+        disk.recover_quarantine(&root);
         Ok(disk)
+    }
+
+    fn recover_quarantine(&mut self, root: &Path) {
+        let mark = root.join(".quarantine");
+        if mark.try_exists().unwrap_or(true) {
+            self.uncertain = true;
+            return;
+        }
+        let qpath = root.join("_index/quarantine.v1");
+        match fs::read_to_string(&qpath) {
+            Ok(raw) => {
+                let Some(body) = raw.strip_prefix("CLEAN\n") else {
+                    self.uncertain = true;
+                    return;
+                };
+                for line in body.lines() {
+                    let Some((dir, name)) = line
+                        .split_once('\t')
+                        .filter(|(d, _)| !d.is_empty() && !d.contains(['/', '\\']))
+                    else {
+                        self.uncertain = true;
+                        return;
+                    };
+                    let res = AssetResource::Named {
+                        namespace: "audio-pages".into(),
+                        name: name.into(),
+                    };
+                    let path = root.join(dir);
+                    let src = AssetSource::Local { path };
+                    let Ok(key) = self.store.scope::<Self>(&src).and_then(|s| s.key(&res)) else {
+                        self.uncertain = true;
+                        return;
+                    };
+                    if self.store.remove_resource(&key).is_err() {
+                        self.quarantined.insert(key);
+                    }
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                self.uncertain = match fs::read_dir(root) {
+                    Ok(mut entries) => entries.any(|r| match r {
+                        Ok(e) => e
+                            .file_name()
+                            .to_str()
+                            .is_none_or(|n| n != "_index" && !n.starts_with('.')),
+                        Err(_) => true,
+                    }),
+                    Err(e) => e.kind() != ErrorKind::NotFound,
+                };
+            }
+            Err(_) => self.uncertain = true,
+        }
+        if !self.uncertain && write_quarantine(root, false, &self.quarantined).is_err() {
+            self.uncertain = true;
+            let _ = fs::remove_file(&qpath);
+            let _ = OpenOptions::new().write(true).truncate(true).open(&qpath);
+            let _ = fs::write(&mark, b"");
+        }
+    }
+
+    fn untrusted(&self, res: &ResourceKey) -> bool {
+        self.quarantined.contains(res) || (self.uncertain && !self.verified.contains(res))
     }
 
     fn open_page(
@@ -445,7 +532,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
     ) -> Result<Option<OpenPage<S>>, CacheError> {
         let scope = self.scope(k)?;
         let res = dp(scope.key(resource))?;
-        if self.quarantined.contains(&res) {
+        if self.untrusted(&res) {
             return Ok(None);
         }
         let Some(idx_len) = self.store.final_len(&res) else {
@@ -581,7 +668,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         else {
             return Ok(());
         };
-        if !self.quarantined.contains(&res)
+        if !self.untrusted(&res)
             && let Ok(descriptor) = packets.descriptor()
             && let Ok((header, size)) = Self::header(k, coord, span, descriptor)
             && self
@@ -590,19 +677,30 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
         {
             return Ok(());
         }
+        let root = self.store.root_dir().to_path_buf();
         match dp(self.store.remove_resource(&res)) {
             Ok(()) => {
-                if self.quarantined.remove(&res) {
-                    self.sync_quarantine();
+                self.verified.remove(&res);
+                if self.quarantined.remove(&res) && !self.uncertain {
+                    write_quarantine(&root, false, &self.quarantined)?;
                 }
                 Ok(())
             }
             Err(err) => {
-                if let Some(p) = self.page_path(&res) {
-                    let _ = OpenOptions::new().write(true).truncate(true).open(p);
-                }
-                if self.quarantined.insert(res) {
-                    self.sync_quarantine();
+                self.verified.remove(&res);
+                let truncated = resource_path(&root, &res).is_some_and(|p| {
+                    OpenOptions::new()
+                        .write(true)
+                        .truncate(true)
+                        .open(p)
+                        .and_then(|f| f.sync_all())
+                        .is_ok()
+                });
+                self.quarantined.insert(res);
+                if !self.uncertain
+                    && let Err(error) = write_quarantine(&root, false, &self.quarantined)
+                {
+                    tracing::warn!(%error, truncated, "audio page quarantine update failed");
                 }
                 Err(err)
             }
@@ -686,9 +784,18 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 .ok_or(CacheError::Budget)?;
             let page_bytes = to_u64(len)?;
             let resource = Self::resource(coord.0, packets.owner());
+            let root = self.store.root_dir().to_path_buf();
+            let res = dp(self.scope(k)?.key(&resource))?;
+            if self.untrusted(&res)
+                && (self.store.final_len(&res).is_some() || self.on_disk_len(&res).is_some())
+            {
+                dp(self.store.remove_resource(&res))?;
+                if self.quarantined.remove(&res) && !self.uncertain {
+                    write_quarantine(&root, false, &self.quarantined)?;
+                }
+            }
             let page = Some((&resource, page_bytes));
             if let Some(lease) = scan {
-                let res = dp(self.scope(k)?.key(&resource))?;
                 if let Some(current) = self.store.final_len(&res)
                     && current != page_bytes
                 {
@@ -702,18 +809,12 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                     return Err(CacheError::DiskPage);
                 }
             }
-            let active = match self.retention {
+            let _lease = match self.retention {
                 DiskRetentionPolicy::Ephemeral => {
                     self.active_root(k)?.ok_or(CacheError::DiskPage)?
                 }
                 DiskRetentionPolicy::QuotaLru => self.activate(k, page)?,
             };
-            let res = dp(active.scope.key(&resource))?;
-            if self.quarantined.contains(&res) {
-                dp(self.store.remove_resource(&res))?;
-                self.quarantined.remove(&res);
-                self.sync_quarantine();
-            }
             if scan.is_some() && self.store.final_len(&res).is_some() {
                 return if self.matches_page(&res, page_bytes, &hdr[..hlen])? {
                     Ok(())
@@ -747,6 +848,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static, E: Copy + 'static> DiskStore<E> for
                 Ok(())
             })?;
             dp(w.commit(Some(page_bytes)))?;
+            self.verified.insert(res);
             Ok(())
         })();
         result.map_or(SpillStatus::Unavailable, |()| SpillStatus::Stored)

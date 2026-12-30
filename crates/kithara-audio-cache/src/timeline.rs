@@ -65,17 +65,14 @@ impl PacketTimeline {
     pub(crate) fn owner(&self) -> Option<u64> {
         (!self.runs.is_empty()).then_some(self.owner)
     }
-
     pub(crate) fn visible(&self, session: Option<&PacketSession>) -> bool {
         PacketSession::owners(session).any(|owner| owner == self.owner())
     }
-
     pub(crate) fn bytes(&self) -> usize {
         usize::from(!self.runs.is_empty()) * size_of::<Self>()
             + self.runs.capacity() * size_of::<Run>()
             + self.timed * size_of::<Times>()
     }
-
     fn at(&self, spec: AudioSpec, offset: usize, frames: usize) -> Option<(AudioChunkInfo, usize)> {
         let next = self.runs.partition_point(|r| r.start <= offset);
         let run = self.runs.get(next.checked_sub(1)?)?;
@@ -86,7 +83,6 @@ impl PacketTimeline {
             end.checked_sub(offset)?,
         ))
     }
-
     /// Check that two packets share the same track and lane timelines.
     #[must_use]
     pub fn is_continuation(first: &AudioChunkInfo, distance: u64, next: &AudioChunkInfo) -> bool {
@@ -101,7 +97,6 @@ impl PacketTimeline {
             && first.end_of_track == next.end_of_track
             && first.visible_origin == next.visible_origin
     }
-
     /// Advance both offsets by the consumed prefix.
     #[must_use]
     pub fn shifted(mut packet: AudioChunkInfo, skip: u64) -> Option<AudioChunkInfo> {
@@ -109,20 +104,17 @@ impl PacketTimeline {
         packet.lane_frame = packet.lane_frame.checked_add(skip)?;
         Some(packet)
     }
-
     fn covers(&self, frames: usize) -> bool {
         self.runs.first().is_some_and(|r| r.start == 0)
             && self.runs.last().is_some_and(|r| r.start < frames)
     }
 }
-
 pub(crate) struct PacketSession {
     pub(crate) key: MaterializationKey,
     pub(crate) pending: PacketTimeline,
     owner: u64,
     reuse: ScanReuse,
 }
-
 impl PacketSession {
     pub(crate) fn owners(session: Option<&Self>) -> impl Iterator<Item = Option<u64>> {
         let own = session.map(|s| s.owner);
@@ -164,12 +156,10 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
             session.pending = PacketTimeline::default();
         }
     }
-
     /// Close the packet window before transferring the cache to another reader.
     pub fn finish_packets(&mut self) {
         self.packets = None;
     }
-
     /// Return the resident packet and the frame count to its next boundary.
     #[must_use]
     pub fn packet_at(&self, frame: usize) -> Option<(AudioChunkInfo, usize)> {
@@ -181,22 +171,21 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
         }
         page.packets.at(session.key.spec, frame % pf, page.frames)
     }
-
     pub(crate) fn take_packets(
         &mut self,
         key: &MaterializationKey,
         frames: usize,
     ) -> Result<PacketTimeline, CacheError> {
-        let session = self
+        let s = self
             .packets
             .as_mut()
             .filter(|s| &s.key == key)
             .ok_or(CacheError::Configuration)?;
-        let mut packets = mem::take(&mut session.pending);
+        let mut packets = mem::take(&mut s.pending);
         if !packets.covers(frames) {
             return Err(CacheError::Configuration);
         }
-        packets.owner = session.owner;
+        packets.owner = s.owner;
         Ok(packets)
     }
 }

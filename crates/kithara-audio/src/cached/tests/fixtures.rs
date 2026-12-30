@@ -9,10 +9,10 @@ use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec};
 use kithara_stream::{NotReadyCause, PendingReason as StreamPending, PlayheadState, PlayheadWrite};
 
 use crate::{
-    Audio, AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession,
-    AudioSource, CachedAudioReader, ChunkOutcome, DecoderBackend, DecoderChangeCause, DecoderEvent,
-    Fetch, PendingReason, ReadBuffer, ReadOutcome, SeekOutcome, SourceDiscontinuity, SourceRead,
-    SourceSpan, TrackStep, test_pools,
+    Audio, AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioReader,
+    AudioSession, AudioSource, CachedAudioReader, ChunkOutcome, DecoderBackend, DecoderChangeCause,
+    DecoderEvent, Fetch, PendingReason, ReadBuffer, ReadOutcome, SeekOutcome, SourceDiscontinuity,
+    SourceRead, SourceSpan, TrackStep, test_pools,
 };
 pub(super) const PAGE: usize = 64;
 pub(super) const BYTES: usize = PAGE * 2 * size_of::<f32>();
@@ -137,23 +137,19 @@ impl AudioRead for Decoder {
     }
     fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
         self.calls += 1;
-        let reason = PendingReason::Buffering;
         if std::mem::take(&mut self.pending) {
-            return Ok(ReadOutcome::Pending {
-                reason,
-                position: self.position(),
-            });
+            let (reason, position) = (PendingReason::Buffering, self.position());
+            return Ok(ReadOutcome::Pending { reason, position });
         }
         self.cursor = self.landing.take().unwrap_or(self.cursor);
         if self.fail_reads {
             return Err(READ_ERR.into());
         }
         if std::mem::replace(&mut self.switch, false) {
-            let ev = AudioEvent::DecoderReady {
+            self.bus.publish(AudioEvent::DecoderReady {
                 base_offset: 0,
                 variant: self.event_variant,
-            };
-            self.bus.publish(ev);
+            });
         }
         let chs = usize::from(self.spec.channels());
         let frames = (buf.len() / chs).min(self.end.saturating_sub(self.cursor));
@@ -233,9 +229,8 @@ pub(super) struct Chunked {
     pub(super) variant: Option<usize>,
 }
 pub(super) fn identified(abr: Option<&CancelScope>, offset: f32) -> Chunked {
-    let abr = abr.map(|s| abr_handle(7, s.token()));
     let decoder = Decoder {
-        abr,
+        abr: abr.map(|s| abr_handle(7, s.token())),
         offset,
         ..Decoder::default()
     };
@@ -372,29 +367,31 @@ pub(super) fn deferred(
         overshoot,
         ..Decoder::default()
     };
-    let spec = decoder.spec;
-    let inner = Chunked {
-        decoder,
-        ..Chunked::default()
-    };
+    let (spec, inner) = (
+        decoder.spec,
+        Chunked {
+            decoder,
+            ..Chunked::default()
+        },
+    );
     let src = Deferred {
         inner,
         playhead: playhead.clone(),
         report,
     };
-    let audio = Audio::with_source(src, spec, playhead, Some(abr.clone()), &scope.token());
-    (audio, abr)
+    (
+        Audio::with_source(src, spec, playhead, Some(abr.clone()), &scope.token()),
+        abr,
+    )
 }
 pub(super) fn cache(scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
-    let pools = test_pools::pools_with_budget(6 * BYTES);
-    AudioCache::try_new::<f32>(
+    let (cfg, pools) = (
         AudioCacheConfig::new(6 * BYTES, PAGE),
-        pools,
-        &scope.token(),
-    )
-    .unwrap()
+        test_pools::pools_with_budget(6 * BYTES),
+    );
+    AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap()
 }
-pub(super) fn wrap<R: crate::AudioReader>(
+pub(super) fn wrap<R: AudioReader>(
     cache: AudioCache<test_pools::TestPools>,
     source: R,
 ) -> Cached<R> {

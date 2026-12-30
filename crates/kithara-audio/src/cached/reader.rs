@@ -71,7 +71,6 @@ where
             .abr_handle()
             .and_then(|h| h.current_variant_index())
     }
-
     fn align(&mut self) -> Result<(), AudioReadError> {
         if matches!(self.decoder, Decoder::Detached | Decoder::Reposition) {
             if matches!(self.decoder, Decoder::Detached)
@@ -88,7 +87,6 @@ where
         }
         Ok(())
     }
-
     /// Apply a source revision before the next read.
     ///
     /// # Errors
@@ -100,12 +98,10 @@ where
             self.abr_variant().or(self.variant),
         )
     }
-
     #[must_use]
     pub const fn cache(&self) -> &AudioCache<S, B> {
         &self.window.cache
     }
-
     fn cache_cursor(&self) -> Option<usize> {
         if !matches!(
             self.decoder,
@@ -118,13 +114,11 @@ where
             .then(|| usize::try_from(index).ok())
             .flatten()
     }
-
     fn cache_point(&self, index: usize) -> Result<SourceSpan, AudioReadError> {
         let index = u64::try_from(index).map_err(|_| cache_error(CacheError::Configuration))?;
         SourceSpan::new(index, index, self.spec().sample_rate, 1)
             .ok_or_else(|| cache_error(CacheError::Configuration))
     }
-
     fn cached_chunk(
         &mut self,
         cursor: usize,
@@ -144,7 +138,6 @@ where
         self.replay_position(next);
         Ok(ChunkOutcome::Chunk(Box::new(chunk)))
     }
-
     fn replay_info(
         &self,
         cursor: usize,
@@ -170,12 +163,10 @@ where
             ..packet
         }))
     }
-
     fn at_end(&self) -> bool {
         !matches!(self.decoder, Decoder::Seeking(_) | Decoder::Resuming)
             && self.eof.is_some_and(|end| self.position() >= end)
     }
-
     fn commit_seek(&mut self, start: Duration, packet: Option<&AudioChunkInfo>) {
         if std::mem::take(&mut self.seek_pending) {
             for event in AudioEvent::seek_committed(start, packet) {
@@ -183,7 +174,6 @@ where
             }
         }
     }
-
     fn replay_position(&mut self, next: SourceSpan) {
         self.cursor = next;
         self.decoder = match self.decoder {
@@ -191,7 +181,6 @@ where
             _ => Decoder::Detached,
         };
     }
-
     fn decoded_position(&mut self, position: Duration, end: Option<usize>) {
         self.cursor = time_point(position);
         self.decoder = Decoder::Bypass;
@@ -205,7 +194,6 @@ where
             }
         }
     }
-
     fn fail(&mut self, error: &AudioReadError) {
         let source = match error {
             AudioReadError::Stream { source, .. } => *source,
@@ -220,7 +208,6 @@ where
         self.inner.abort_seek();
         self.window.clear_pending();
     }
-
     fn finish(&mut self, position: Duration) -> Result<(), AudioReadError> {
         self.seek_pending = false;
         let end = grid_frame(self.spec(), position);
@@ -233,7 +220,6 @@ where
             Ok(())
         }
     }
-
     #[must_use]
     pub const fn key(&self) -> &MaterializationKey {
         &self.window.key

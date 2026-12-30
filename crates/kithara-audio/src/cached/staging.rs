@@ -21,46 +21,38 @@ pub(super) fn cache_error(error: CacheError) -> AudioReadError {
     }
     .into()
 }
-
 pub(super) fn frame(spec: AudioSpec, time: Duration) -> Result<usize, CacheError> {
     spec.frame_at(time)
         .ok()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or(CacheError::Configuration)
 }
-
 pub(super) fn seek_error() -> AudioReadError {
     DecodeError::SeekFailed {
         detail: "decoder skipped the cache boundary",
     }
     .into()
 }
-
 pub(super) fn time_point(position: Duration) -> SourceSpan {
     let nanos = NonZeroU128::new(Duration::from_secs(1).as_nanos())
         .expect("invariant: one second is nonzero");
     SourceSpan::try_from((position.as_nanos(), 0, nanos, NonZeroU32::MIN, 1))
         .expect("invariant: a duration is a representable source point")
 }
-
 pub(super) fn grid_frame(spec: AudioSpec, position: Duration) -> Option<usize> {
     let index = spec.frame_at(position).ok()?;
     (spec.duration_for(index).ok()?.abs_diff(position) <= Duration::from_nanos(1))
         .then(|| usize::try_from(index).ok())
         .flatten()
 }
-
 pub(super) fn project(span: SourceSpan, spec: AudioSpec) -> Option<SourceSpan> {
-    span.scaled_from(
-        (0, NonZeroU128::MIN),
-        (0, NonZeroU128::MIN),
-        (
-            u128::from(spec.sample_rate.get()),
-            NonZeroU128::from(span.sample_rate()),
-        ),
-    )
+    let zero = (0, NonZeroU128::MIN);
+    let ratio = (
+        u128::from(spec.sample_rate.get()),
+        NonZeroU128::from(span.sample_rate()),
+    );
+    span.scaled_from(zero, zero, ratio)
 }
-
 fn linear_range(
     spec: AudioSpec,
     span: Option<SourceSpan>,
@@ -300,7 +292,6 @@ where
         self.span = None;
         self.cache.clear_packets();
     }
-
     pub(super) fn finish(&mut self, frame: usize) -> Result<(), AudioReadError> {
         let pf = self.cache.page_frames();
         if self.end == frame && !frame.is_multiple_of(pf) {
@@ -308,7 +299,6 @@ where
         }
         Ok(())
     }
-
     pub(super) fn hit(
         &self,
         output: &mut Output<'_, '_, B::Element>,
@@ -325,13 +315,9 @@ where
             .ok()
             .zip(u64::try_from(off + frames).ok());
         page.source_span()
-            .and_then(|span| {
-                let (start, end) = range?;
-                span.for_output_range(start..end)
-            })
+            .and_then(|span| range.and_then(|(s, e)| span.for_output_range(s..e)))
             .ok_or_else(|| cache_error(CacheError::Configuration))
     }
-
     fn identity(scope: TrackScope, source: u64, variant: Option<usize>) -> TrackScope {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const PRIME: u64 = 0x0100_0000_01b3;
@@ -344,32 +330,21 @@ where
             });
         scope.with_params_hash(hash)
     }
-
     pub(super) fn into_cache(mut self) -> AudioCache<S, B> {
         self.cache.finish_packets();
         self.staging = None;
         let _ = self.cache.reserve_staging(0, self.scope.policy());
         self.cache
     }
-
     fn page(&self, index: usize) -> Option<PageView<'_, B::Element>> {
         let page = self.pinned.view(index)?;
         let start = index.checked_mul(self.cache.page_frames())?;
         let end = start.checked_add(page.valid_frames())?;
-        let position = self
-            .key
-            .spec()
-            .duration_for(u64::try_from(end).ok()?)
-            .ok()?;
-        (linear_range(
-            self.key.spec(),
-            page.source_span(),
-            page.valid_frames(),
-            position,
-        )? == (start..end))
+        let spec = self.key.spec();
+        let position = spec.duration_for(u64::try_from(end).ok()?).ok()?;
+        (linear_range(spec, page.source_span(), page.valid_frames(), position)? == (start..end))
             .then_some(page)
     }
-
     pub(super) fn lookup(&mut self, index: usize) -> Result<bool, AudioReadError> {
         if self.page(index).is_some() {
             return Ok(true);
@@ -397,11 +372,9 @@ where
         self.pinned = pinned;
         Ok(self.page(index).is_some())
     }
-
     pub(super) fn pin(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
         self.cache.pin(&self.key, pages)
     }
-
     fn stage_packet(
         &mut self,
         offset: usize,
@@ -420,7 +393,6 @@ where
             Err(error) => Err(cache_error(error)),
         }
     }
-
     fn publish(&mut self, index: usize, frames: usize) -> Result<(), AudioReadError> {
         let (Some(page), Some(span)) = (&self.staging, self.span) else {
             return Ok(());
@@ -428,8 +400,10 @@ where
         let end = index
             .checked_add(1)
             .ok_or_else(|| cache_error(CacheError::Configuration))?;
-        let start = end.saturating_sub(self.slots);
-        let playback = self.scope.policy() == CacheWritePolicy::Playback;
+        let (start, playback) = (
+            end.saturating_sub(self.slots),
+            self.scope.policy() == CacheWritePolicy::Playback,
+        );
         self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
         let pf = self.cache.page_frames();
         let mut sample = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
