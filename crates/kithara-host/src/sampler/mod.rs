@@ -365,35 +365,34 @@ impl SamplerRegistration {
 }
 
 impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
-    /// Attaches one prepared bank. The first processed block establishes the clock.
-    /// A caller that cannot wait for the owner posts the bank and reads a refusal
-    /// from the producer's snapshot. A dropped producer makes the owner close its
-    /// registration at the next eligible pass; the scope returns after the output
-    /// acknowledges the closure.
+    /// Attaches one prepared bank and answers after the owner applies it. The
+    /// registration ticket carries a refusal; the producer's snapshot names the
+    /// required rate for a geometry refusal. A caller that cannot wait for the
+    /// owner must use `post_sampler` and await its ticket. A dropped producer
+    /// makes the owner close its registration at the next eligible pass; the
+    /// scope returns after the output acknowledges the closure.
     ///
     /// # Errors
     /// Refuses incompatible banks, pending work, and Host registration failures.
     pub fn insert_sampler(&mut self, sampler: Sampler) -> Result<HostedSampler, SamplerError> {
         if !self.dispatcher.can_wait_for_owner() {
-            let (handle, _ticket) = self.post_sampler(sampler)?;
-            return Ok(handle);
+            return Err(SamplerError::Host(PlayError::NotReady));
         }
-        let id = self.deck_id()?;
-        let (registration, mut handle) = SamplerRegistration::prepare(self.id(), id, sampler)?;
-        if let Err(error) = self.ask_sampler(HostCommand::RegisterSampler(Box::new(registration))) {
+        let (mut handle, ticket) = self.post_sampler(sampler)?;
+        if let Err(error) = crate::session::protocol::settle(ticket) {
             if let Err(geometry @ SamplerError::Geometry(_)) = handle.snapshot() {
                 return Err(geometry);
             }
-            return Err(error.into());
+            return Err(PlayError::from(error).into());
         }
         Ok(handle)
     }
 
-    /// Posts a bank without blocking the owner. Await the ticket before use.
-    /// Discard the producer on refusal. A geometry refusal reports the required
-    /// rate through the producer's snapshot. A dropped producer makes the owner
-    /// close its registration at the next eligible pass; the scope returns after
-    /// the output acknowledges the closure.
+    /// Posts a bank without blocking the owner. Await the ticket before use:
+    /// it carries a registration refusal. A geometry refusal also names the
+    /// required rate through the producer's snapshot. A dropped producer makes
+    /// the owner close its registration at the next eligible pass; the scope
+    /// returns after the output acknowledges the closure.
     ///
     /// # Errors
     /// Refuses unprepared banks and posts that the owner cannot take.

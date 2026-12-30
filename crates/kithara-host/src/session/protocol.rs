@@ -85,12 +85,16 @@ pub(crate) trait HostDispatcher<C>: MaybeSend + MaybeSync {
     fn shutdown(&self);
 }
 
-#[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(kithara_platform::time::Duration::from_secs(4)))]
 pub(crate) fn ask<C, D: HostDispatcher<C> + ?Sized>(
     dispatcher: &D,
     command: C,
 ) -> Result<(), HostDispatchError> {
-    let mut ticket = dispatcher.dispatch(command)?;
+    settle(dispatcher.dispatch(command)?)
+}
+
+/// Waits for the answer to a posted command.
+#[kithara_test_utils::kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(kithara_platform::time::Duration::from_secs(4)))]
+pub(crate) fn settle(mut ticket: Ticket<PlayError>) -> Result<(), HostDispatchError> {
     loop {
         hang_tick!(format!(
             "host command post {} has no owner answer",

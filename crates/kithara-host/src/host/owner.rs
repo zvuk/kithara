@@ -122,13 +122,6 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         ask(&*self.dispatcher, command.into()).map_err(Into::into)
     }
 
-    pub(crate) fn ask_sampler(&self, command: HostCommand<O::Deck>) -> Result<(), PlayError> {
-        if !self.dispatcher.can_wait_for_owner() {
-            return Err(PlayError::NotReady);
-        }
-        self.ask(command)
-    }
-
     /// Attaches one output group to a session tap.
     ///
     /// # Errors
