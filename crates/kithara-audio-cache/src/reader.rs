@@ -265,6 +265,7 @@ where
         <DstK::Buffer as PlaneStorage>::Element: SamplePrepare<B::Element>,
     {
         type Elem<K> = <<K as PoolKey>::Buffer as PlaneStorage>::Element;
+        type StagedPage<Buf> = (usize, Option<u64>, SharedPage<Buf>);
         self.validate_key(key)?;
         let esz = size_of::<Elem<DstK>>();
         let dst_bytes = self.check_window(&pages, esz, key.spec)?;
@@ -275,7 +276,7 @@ where
         let provenance = <Elem<DstK> as SamplePrepare<B::Element>>::authorize(policy)?;
         let dst_id = TypeId::of::<DstK::Buffer>();
         let source = self.pin(key, pages.clone())?;
-        let mut staged: Vec<(usize, Option<u64>, SharedPage<DstK::Buffer>)> = Vec::new();
+        let mut staged: Vec<StagedPage<DstK::Buffer>> = Vec::new();
         let mut table: Vec<Option<SharedPage<DstK::Buffer>>> = Vec::with_capacity(pages.len());
         let mut staged_bytes = 0;
         for idx in pages {

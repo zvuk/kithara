@@ -99,6 +99,29 @@ impl AudioCacheWriter {
         )
     }
 
+    fn existing_status<S: Send + Sync + 'static, B: PlaneStorage>(
+        &self,
+        cache: &mut AudioCache<S, B>,
+        (index, frames): (usize, usize),
+        span: Option<SourceSpan>,
+        packets: &PacketTimeline,
+    ) -> Option<WriteStatus> {
+        let entry = cache.pages.get_mut(&(self.key.clone(), index))?;
+        let session = cache.packets.as_ref().filter(|s| s.key == self.key);
+        if entry.page.frames == frames
+            && entry.page.span == span
+            && entry.page.packets.visible(session)
+        {
+            cache.clock = cache.clock.saturating_add(1);
+            entry.touched = cache.clock;
+            return Some(WriteStatus::Resident);
+        }
+        let no_disk = cache.config.disk.is_none() || cache.config.codec.is_none();
+        let skip = self.policy == CacheWritePolicy::BackgroundScan
+            && (packets.owner() != Some(0) || entry.page.packets.owner() == Some(0) || no_disk);
+        skip.then_some(WriteStatus::Skipped)
+    }
+
     fn publish<S, B, P>(
         &self,
         cache: &mut AudioCache<S, B>,
@@ -115,28 +138,10 @@ impl AudioCacheWriter {
         P: AudioProducer<B::Element> + ?Sized,
     {
         self.check_write(cache, index, frames, span)?;
-        let pf = cache.config.page_frames;
-        if let Some(entry) = cache.pages.get_mut(&(self.key.clone(), index)) {
-            let matches = entry.page.frames == frames
-                && entry.page.span == span
-                && entry
-                    .page
-                    .packets
-                    .visible(cache.packets.as_ref().filter(|s| s.key == self.key));
-            if matches {
-                cache.clock = cache.clock.saturating_add(1);
-                entry.touched = cache.clock;
-                return Ok(WriteStatus::Resident);
-            }
-            if self.policy == CacheWritePolicy::BackgroundScan
-                && (packets.owner() != Some(0)
-                    || entry.page.packets.owner() == Some(0)
-                    || cache.config.disk.is_none()
-                    || cache.config.codec.is_none())
-            {
-                return Ok(WriteStatus::Skipped);
-            }
+        if let Some(status) = self.existing_status(cache, (index, frames), span, &packets) {
+            return Ok(status);
         }
+        let pf = cache.config.page_frames;
         let mut page = match cache.allocate_page(&self.key, self.policy, packets.bytes()) {
             Ok(p) => p,
             Err(CacheError::Budget) if self.policy == CacheWritePolicy::BackgroundScan => {
@@ -160,10 +165,10 @@ impl AudioCacheWriter {
             return Err(CacheError::Cancelled);
         }
         let page = Page {
-            samples: page,
             packets,
             frames,
             span,
+            samples: page,
         };
         if let (Some(disk), Some(_)) = (&mut cache.config.disk, &cache.config.codec) {
             if self.policy == CacheWritePolicy::BackgroundScan {

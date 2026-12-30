@@ -2,18 +2,22 @@ use kithara_assets::LayoutHasher;
 use kithara_platform::time::Duration;
 use kithara_signal::SegmentId;
 
-use super::{PacketTimeline, Run, Times};
+use super::core::{PacketTimeline, Run, Times};
 use crate::CacheError::{self, DiskPage};
 
 type Words = [u64; 15];
 type Record = [u8; size_of::<Words>()];
 type Counts = [u64; 3];
+type Res<T = ()> = Result<T, CacheError>;
+type Out = Res<PacketTimeline>;
 pub(crate) type Descriptor = [u8; 56];
-fn conv<T, U: TryFrom<T>>(n: T) -> Result<U, CacheError> {
+
+fn conv<T, U: TryFrom<T>>(n: T) -> Res<U> {
     U::try_from(n).map_err(|_| DiskPage)
 }
+
 impl Run {
-    fn encode(&self) -> Result<Record, CacheError> {
+    fn encode(&self) -> Res<Record> {
         let mut words = Words::default();
         let index = self.segment_index.map_or(0, |i| u64::from(i) + 1);
         let (fields, clocks) = words.split_first_chunk_mut::<7>().ok_or(DiskPage)?;
@@ -38,22 +42,15 @@ impl Run {
         }
         Ok(record)
     }
-    fn decode(record: &Record, remaining: &mut usize) -> Result<Self, CacheError> {
+
+    fn decode(record: &Record, remaining: &mut usize) -> Res<Self> {
         let mut words = Words::default();
         for (word, bytes) in words.iter_mut().zip(record.as_chunks::<8>().0) {
             *word = u64::from_le_bytes(*bytes);
         }
         let mut times = Times::default();
         let (fields, clocks) = words.split_first_chunk::<7>().ok_or(DiskPage)?;
-        let [
-            st,
-            frame_offset,
-            lane_frame,
-            source_revision,
-            seg,
-            flags,
-            var,
-        ] = *fields;
+        let [st, fo, lf, sr, seg, fl, var] = *fields;
         for (time, &[seconds, nanos]) in times.iter_mut().zip(clocks.as_chunks::<2>().0) {
             let Some(nanos) = nanos.checked_sub(1) else {
                 continue;
@@ -68,18 +65,19 @@ impl Run {
         let seg: u16 = conv(seg)?;
         Ok(Self {
             start: conv(st)?,
-            frame_offset,
-            lane_frame,
-            source_revision,
+            frame_offset: fo,
+            lane_frame: lf,
+            source_revision: sr,
             segment: (0..seg).fold(SegmentId::FIRST, |id, _| id.next()),
-            segment_index: (flags / 2).checked_sub(1).map(conv).transpose()?,
-            variant_index: (flags % 2 == 1).then(|| conv(var)).transpose()?,
+            segment_index: (fl / 2).checked_sub(1).map(conv).transpose()?,
+            variant_index: (fl % 2 == 1).then(|| conv(var)).transpose()?,
             times: timed.then(|| Box::new(times)),
         })
     }
 }
+
 impl PacketTimeline {
-    pub(crate) fn descriptor(&self) -> Result<Option<Descriptor>, CacheError> {
+    pub(crate) fn descriptor(&self) -> Res<Option<Descriptor>> {
         if self.runs.is_empty() {
             return Ok(None);
         }
@@ -97,19 +95,19 @@ impl PacketTimeline {
         header[size_of::<Counts>()..].copy_from_slice(digest.finish().as_bytes());
         Ok(Some(header))
     }
-    pub(crate) fn write_records(
-        &self,
-        mut write: impl FnMut(&Record) -> Result<(), CacheError>,
-    ) -> Result<(), CacheError> {
+
+    pub(crate) fn write_records<F: FnMut(&Record) -> Res>(&self, mut write: F) -> Res {
         for run in &self.runs {
             write(&run.encode()?)?;
         }
         Ok(())
     }
+
     pub(crate) fn wire_bytes(&self) -> usize {
         self.runs.len() * size_of::<Record>()
     }
 }
+
 #[derive(Default)]
 pub(crate) struct PacketLayout {
     header: Option<Descriptor>,
@@ -117,11 +115,13 @@ pub(crate) struct PacketLayout {
     count: usize,
     timed: usize,
 }
+
 impl PacketLayout {
     pub(crate) fn owner(&self) -> Option<u64> {
         self.header.map(|_| self.owner)
     }
-    pub(crate) fn parse(header: Descriptor, frames: usize) -> Result<Self, CacheError> {
+
+    pub(crate) fn parse(header: Descriptor, frames: usize) -> Res<Self> {
         let mut fields = Counts::default();
         for (n, bytes) in fields.iter_mut().zip(header.as_chunks::<8>().0) {
             *n = u64::from_le_bytes(*bytes);
@@ -139,44 +139,34 @@ impl PacketLayout {
             timed,
         })
     }
-    pub(crate) fn wire_bytes(&self) -> Result<usize, CacheError> {
+
+    pub(crate) fn wire_bytes(&self) -> Res<usize> {
         self.count.checked_mul(size_of::<Record>()).ok_or(DiskPage)
     }
-    pub(crate) fn bytes(&self) -> Result<usize, CacheError> {
+
+    pub(crate) fn bytes(&self) -> Res<usize> {
         let times = self.timed.checked_mul(size_of::<Times>()).ok_or(DiskPage)?;
-        let header = usize::from(self.count != 0) * size_of::<PacketTimeline>();
-        self.count
-            .checked_mul(size_of::<Run>())
-            .and_then(|n| n.checked_add(times))
-            .and_then(|n| n.checked_add(header))
+        let head = usize::from(self.count != 0) * size_of::<PacketTimeline>();
+        let runs = self.count.checked_mul(size_of::<Run>()).ok_or(DiskPage)?;
+        runs.checked_add(times)
+            .and_then(|n| n.checked_add(head))
             .ok_or(DiskPage)
     }
-    pub(crate) fn read(
-        self,
-        frames: usize,
-        mut read: impl FnMut(&mut Record) -> Result<(), CacheError>,
-    ) -> Result<PacketTimeline, CacheError> {
-        let mut runs = Vec::<Run>::new();
-        runs.try_reserve_exact(self.count)
-            .map_err(|_| CacheError::Budget)?;
-        let mut remaining = self.timed;
+
+    pub(crate) fn read<F: FnMut(&mut Record) -> Res>(self, frames: usize, mut rd: F) -> Out {
+        let (mut runs, b) = (Vec::<Run>::new(), CacheError::Budget);
+        runs.try_reserve_exact(self.count).map_err(|_| b)?;
+        let mut rem = self.timed;
         for _ in 0..self.count {
             let mut record = [0; size_of::<Record>()];
-            read(&mut record)?;
-            runs.push(Run::decode(&record, &mut remaining)?);
+            rd(&mut record)?;
+            runs.push(Run::decode(&record, &mut rem)?);
         }
-        let packets = PacketTimeline {
-            owner: self.owner,
-            runs,
-            timed: self.timed,
-        };
-        if remaining != 0
-            || (self.count != 0 && !packets.covers(frames))
-            || !packets.runs.is_sorted_by(|l, r| l.start < r.start)
-            || packets.descriptor()? != self.header
-        {
-            return Err(DiskPage);
-        }
-        Ok(packets)
+        let (timed, owner) = (self.timed, self.owner);
+        let packets = PacketTimeline { runs, timed, owner };
+        let sorted = packets.runs.is_sorted_by(|l, r| l.start < r.start);
+        let ok =
+            rem == 0 && packets.covers(frames) && sorted && packets.descriptor()? == self.header;
+        ok.then_some(packets).ok_or(DiskPage)
     }
 }

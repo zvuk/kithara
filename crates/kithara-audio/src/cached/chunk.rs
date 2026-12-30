@@ -11,12 +11,15 @@ pub trait CachedChunk<B: PlaneStorage>: ReadChunk<Element = B::Element> {
     /// Returns an error for inconsistent PCM or metadata.
     fn from_cached(meta: AudioChunkInfo, samples: B) -> DecodeResult<Self>;
 }
+
 impl CachedChunk<SampleBuffer> for AudioChunk {
     fn from_cached(meta: AudioChunkInfo, samples: SampleBuffer) -> DecodeResult<Self> {
         Ok(Self::new(meta, samples))
     }
 }
+
 type Vec8<T, P> = PooledVec<Sample<T, P>, 8>;
+
 impl<T: SampleRepr, P: SamplePolicy<T>> CachedChunk<Vec8<T, P>> for Chunk<T, P>
 where
     Self: Send,

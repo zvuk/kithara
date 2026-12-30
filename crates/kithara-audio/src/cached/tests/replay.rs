@@ -7,24 +7,19 @@ use kithara_signal::{AudioChunk, AudioSpec};
 use kithara_test_utils::kithara;
 use unimock::Unimock;
 
-use self::fixtures::{
-    BYTES, Chunked, Decoder, PAGE, abr_handle, assert_failed, cache, deferred, drain, setup, time,
-    wrap,
+use super::fixtures::{
+    BYTES, Chunked, Decoder, PAGE, abr_handle, assert_failed, cache, drain, setup, setup_chunked,
+    setup_deferred, time, wrap,
 };
 use crate::{
     AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioReadError, AudioSession, ChunkOutcome,
     DecodeError, FailureSource, ReadOutcome, SeekLifecycleStage, SeekOutcome, SourceDiscontinuity,
     SourceSpan, TrackFailureKind,
 };
-
-#[cfg(not(target_arch = "wasm32"))]
-mod disk;
-mod fixtures;
-mod seek;
 fn host() -> NonZeroU32 {
     NonZeroU32::new(44_100).expect("rate")
 }
-fn seek_events(events: &mut EventReceiver<AudioEvent>) -> (usize, Vec<Duration>) {
+pub(super) fn seek_events(events: &mut EventReceiver<AudioEvent>) -> (usize, Vec<Duration>) {
     let (mut n, mut pos) = (0, Vec::new());
     while let Ok(env) = events.try_recv() {
         let committed = SeekLifecycleStage::OutputCommitted;
@@ -36,32 +31,35 @@ fn seek_events(events: &mut EventReceiver<AudioEvent>) -> (usize, Vec<Duration>)
     }
     (n, pos)
 }
-fn frames(read: Result<ReadOutcome, AudioReadError>, n: usize) {
+pub(super) fn frames(read: Result<ReadOutcome, AudioReadError>, n: usize) {
     assert!(matches!(read, Ok(ReadOutcome::Frames { count, .. }) if count.get() == n));
 }
-fn span_of(read: Result<ReadOutcome, AudioReadError>, n: usize) -> (Duration, SourceSpan) {
-    let ReadOutcome::Frames {
+pub(super) fn span_of(r: Result<ReadOutcome, AudioReadError>, n: usize) -> (Duration, SourceSpan) {
+    let Ok(ReadOutcome::Frames {
         count,
         position,
-        source_span: Some(s),
-    } = read.unwrap()
+        source_span,
+    }) = r
     else {
-        panic!("frames");
+        panic!()
     };
     assert_eq!(count.get(), n);
-    (position, s)
+    (position, source_span.unwrap())
 }
-fn chunk(reader: &mut impl AudioRead) -> AudioChunk {
-    let ChunkOutcome::Chunk(c) = reader.next_chunk().unwrap() else {
-        panic!("chunk")
+pub(super) fn chunk<R: AudioRead>(reader: &mut R) -> AudioChunk {
+    let Ok(ChunkOutcome::Chunk(c)) = reader.next_chunk() else {
+        panic!()
     };
     *c
 }
+fn is_chunk<R: AudioRead>(r: &mut R) {
+    assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+}
+fn is_eof<R: AudioRead>(r: &mut R) {
+    assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { .. })));
+}
 fn chunked(end: usize, revision: u64, offset: f32, variant: Option<usize>) -> Chunked {
-    let mut c = Chunked::default();
-    (c.decoder.end, c.decoder.revision) = (end, revision);
-    (c.decoder.offset, c.variant) = (offset, variant);
-    c
+    Chunked::from_decoder(Decoder::with(end, revision, offset, None), None, variant)
 }
 fn track99() -> TrackScope {
     TrackScope::new(1).with_revision(99)
@@ -72,18 +70,18 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
     drain(&mut r, 16);
     assert!(r.cache().pools().stats().peak_allocated_bytes <= 6 * BYTES);
     assert!(!r.cache().contains_page(r.key(), 0));
-    let held = r.pin_window(12..16).expect("pin");
-    let p12 = r.open_rt_reader().page(12).unwrap().channel(0).unwrap();
-    let h12 = held.view(12).unwrap().channel(0).unwrap();
-    assert_eq!(p12.as_ptr(), h12.as_ptr());
-    r.seek(time(r.spec(), 12 * PAGE + 1)).expect("seek");
+    let held = r.pin_window(12..16).unwrap();
+    let rt = r.open_rt_reader();
+    let p12 = rt.page(12).unwrap().channel(0).unwrap().as_ptr();
+    assert_eq!(p12, held.view(12).unwrap().channel(0).unwrap().as_ptr());
+    r.seek(time(r.spec(), 12 * PAGE + 1)).unwrap();
     let (mut l, mut right) = ([0.; 4], [0.; 4]);
     let (_, s) = span_of(r.read_planar(&mut [&mut l, &mut right]), 4);
     assert!(s.start() == 769 && l == [769., 770., 771., 772.]);
     assert_eq!(right, [-769., -770., -771., -772.]);
-    let n = r.read_reverse_planar(13 * PAGE + 2, &mut [&mut l]);
-    assert!(n.expect("rev") == 4 && l == [833., 832., 831., 830.]);
-    r.seek(time(r.spec(), 15 * PAGE)).expect("seek");
+    let rev = r.read_reverse_planar(13 * PAGE + 2, &mut [&mut l]).unwrap();
+    assert!(rev == 4 && l == [833., 832., 831., 830.]);
+    r.seek(time(r.spec(), 15 * PAGE)).unwrap();
     drain(&mut r, 1);
     assert_eq!((r.inner.calls, r.inner.seeks), (16, 0));
     drop(held);
@@ -93,7 +91,7 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
     assert!(matches!(r.read(&mut tail), Ok(ReadOutcome::Eof { .. })) && r.inner.seeks == 1);
     let (inner, cache): (_, AudioCache<_>) = r.into();
     let mut r = wrap(cache, inner);
-    r.seek(time(r.spec(), 16 * PAGE + 1)).expect("tail seek");
+    r.seek(time(r.spec(), 16 * PAGE + 1)).unwrap();
     frames(r.read(&mut tail), 4);
     assert_eq!(tail[0], 1025.);
 }
@@ -101,14 +99,15 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
 fn switch_during_decode_never_publishes_to_the_prior_generation() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
-    let (key, old) = (r.key().clone(), r.window.writer.cancel_token().clone());
-    let held = r.pin_window(0..1).expect("pin");
+    let key = r.key().clone();
+    let old = r.window.writer.cancel_token().clone();
+    let held = r.pin_window(0..1).unwrap();
     r.inner.switch = true;
     drain(&mut r, 1);
     assert!(old.is_cancelled() && !r.cache().contains_page(&key, 1));
     assert!(held.view(0).is_some() && r.open_rt_reader().page(0).is_err());
     r.inner.revision = 7;
-    r.seek(Duration::ZERO).expect("same-format switch");
+    r.seek(Duration::ZERO).unwrap();
     assert!(r.inner.seeks == 1 && r.key().revision() == 7);
     r.set_host_sample_rate(host());
     assert_eq!((r.key().revision(), r.spec().sample_rate), (8, host()));
@@ -117,7 +116,7 @@ fn switch_during_decode_never_publishes_to_the_prior_generation() {
 fn cached_seek_resumes_at_the_nearest_frame_after_a_rate_change() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
-    r.seek(time(r.spec(), 1)).expect("resident seek");
+    r.seek(time(r.spec(), 1)).unwrap();
     r.set_host_sample_rate(host());
     assert!(r.position() == time(r.spec(), 1) && r.open_rt_reader().page(0).is_err());
     let mut samples = [0.; 4];
@@ -127,8 +126,7 @@ fn cached_seek_resumes_at_the_nearest_frame_after_a_rate_change() {
 }
 #[kithara::test]
 fn resident_time_seek_uses_the_nearest_frame_without_decoding() {
-    let scope = CancelScope::new(None);
-    let mut r = wrap(cache(&scope), Chunked::default());
+    let (_scope, mut r) = setup_chunked();
     r.set_host_sample_rate(host());
     drain(&mut r, 1);
     (r.inner.decoder.fail_reads, r.inner.decoder.fail_seeks) = (true, true);
@@ -136,19 +134,17 @@ fn resident_time_seek_uses_the_nearest_frame_without_decoding() {
     let want = SeekOutcome::Landed { target, landed_at };
     assert_eq!(r.seek(target).unwrap(), want);
     let tail = chunk(&mut r);
-    assert!((tail.meta.frame_offset, tail.meta.frames) == (44, 20));
-    assert!(&tail.samples[..4] == [44., -44., 45., -45.]);
+    assert_eq!((tail.meta.frame_offset, tail.meta.frames), (44, 20));
+    assert_eq!(&tail.samples[..4], &[44., -44., 45., -45.]);
     assert_eq!((r.inner.decoder.calls, r.inner.decoder.seeks), (1, 0));
 }
 #[kithara::test]
 fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
     for (report, back) in [(true, 0), (false, 0), (false, 1)] {
-        let scope = CancelScope::new(None);
-        let (source, abr) = deferred(&scope, report, back, 0);
-        let mut r = wrap(cache(&scope), source);
+        let (_scope, mut r, abr) = setup_deferred(report, back, 0);
         drain(&mut r, 1);
         let mut ev = r.event_bus().subscribe::<AudioEvent>();
-        r.seek(time(r.spec(), 1)).expect("resident seek");
+        r.seek(time(r.spec(), 1)).unwrap();
         assert_eq!(seek_events(&mut ev), (0, Vec::new()));
         r.set_host_sample_rate(host());
         assert!(seek_events(&mut ev) == (0, Vec::new()) && r.inner.spec().sample_rate != host());
@@ -158,32 +154,31 @@ fn deferred_host_rate_resumes_on_the_new_grid_and_trims_preroll() {
         assert!((s.start(), s.sample_rate()) == (1, host()) && out[..2] == [1., -1.]);
         assert_eq!(r.position(), time(r.spec(), 3 - back));
         assert_eq!(seek_events(&mut ev), (1, vec![time(r.spec(), 1)]));
-        r.read(&mut out).expect("follow-up");
+        r.read(&mut out).unwrap();
         assert!(seek_events(&mut ev) == (0, Vec::new()) && !abr.is_locked());
     }
 }
 #[kithara::test]
 fn disjoint_packet_pages_keep_their_own_replay_offsets() {
-    let scope = CancelScope::new(None);
     for (first, last) in [(0, 2), (2, 0)] {
-        let mut prior = wrap(cache(&scope), Chunked::default());
-        prior.seek(time(prior.spec(), PAGE)).expect("middle");
+        let (_scope, mut prior) = setup_chunked();
+        prior.seek(time(prior.spec(), PAGE)).unwrap();
         drain(&mut prior, 1);
         let (_, cache): (_, AudioCache<_>) = prior.into();
         let mut r = wrap(cache, Chunked::default());
         for page in [first, last] {
-            r.seek(time(r.spec(), page * PAGE)).expect("seek");
+            r.seek(time(r.spec(), page * PAGE)).unwrap();
             drain(&mut r, 1);
         }
         (r.inner.decoder.fail_seeks, r.inner.decoder.fail_reads) = (true, true);
         assert!(r.cache().contains_page(r.key(), 1) && r.open_rt_reader().page(1).is_err());
-        let pinned = r.pin_window(0..3).expect("pin");
+        let pinned = r.pin_window(0..3).unwrap();
         assert!(pinned.view(0).is_some() && pinned.view(2).is_some() && pinned.view(1).is_none());
         let mut out = [0.; 3];
         let rev = r.read_reverse_planar(PAGE, &mut [&mut out]).unwrap();
         assert!(rev == 3 && out == [63., 62., 61.]);
         for page in [first, last] {
-            r.seek(time(r.spec(), page * PAGE)).expect("cached seek");
+            r.seek(time(r.spec(), page * PAGE)).unwrap();
             let (c, f) = (chunk(&mut r), u64::try_from(page * PAGE).unwrap());
             let got = (c.meta.frame_offset, c.meta.lane_frame, c.frames());
             assert_eq!(got, (f, f, PAGE));
@@ -193,11 +188,9 @@ fn disjoint_packet_pages_keep_their_own_replay_offsets() {
 }
 #[kithara::test]
 fn deferred_rate_change_repositions_at_the_replayed_frontier() {
-    let scope = CancelScope::new(None);
-    let (source, abr) = deferred(&scope, false, 0, 0);
-    let mut r = wrap(cache(&scope), source);
+    let (_scope, mut r, abr) = setup_deferred(false, 0, 0);
     drain(&mut r, 1);
-    r.seek(Duration::ZERO).expect("resident seek");
+    r.seek(Duration::ZERO).unwrap();
     drain(&mut r, 1);
     assert!(r.position() == r.inner.position() && r.inner.decoded_frontier() > r.position());
     r.set_host_sample_rate(host());
@@ -208,33 +201,28 @@ fn deferred_rate_change_repositions_at_the_replayed_frontier() {
 }
 #[kithara::test]
 fn resident_seek_supersedes_a_landed_seek_before_output() {
-    let scope = CancelScope::new(None);
-    let (source, abr) = deferred(&scope, true, 0, 0);
-    let mut r = wrap(cache(&scope), source);
+    let (_scope, mut r, abr) = setup_deferred(true, 0, 0);
     drain(&mut r, 1);
     let target = time(r.spec(), 2 * PAGE);
-    assert!(
-        matches!(r.seek(target), Ok(SeekOutcome::Landed { landed_at, .. }) if landed_at == target)
-    );
+    let res = r.seek(target);
+    assert!(matches!(res, Ok(SeekOutcome::Landed { landed_at, .. }) if landed_at == target));
     assert!(abr.is_locked());
     let mut events = r.event_bus().subscribe::<AudioEvent>();
-    r.seek(Duration::ZERO).expect("resident seek");
+    r.seek(Duration::ZERO).unwrap();
     assert!(!abr.is_locked() && events.try_recv().is_err());
     let mut out = [0.; 4];
-    r.read(&mut out).expect("cached prefix");
+    r.read(&mut out).unwrap();
     assert!(out == [0., 0., 1., -1.] && r.inner.position() == target);
     assert_eq!(seek_events(&mut events), (1, vec![Duration::ZERO]));
-    r.read(&mut [0.; 2 * PAGE - 4]).expect("cached suffix");
-    r.read(&mut out).expect("realign");
+    r.read(&mut [0.; 2 * PAGE - 4]).unwrap();
+    r.read(&mut out).unwrap();
     assert!(out == [64., -64., 65., -65.] && seek_events(&mut events) == (0, Vec::new()));
 }
 #[kithara::test]
 fn rejected_resume_releases_only_the_controlled_seek_lock() {
-    let scope = CancelScope::new(None);
-    let (source, abr) = deferred(&scope, true, 0, 1);
-    let mut r = wrap(cache(&scope), source);
+    let (_scope, mut r, abr) = setup_deferred(true, 0, 1);
     drain(&mut r, 1);
-    r.seek(time(r.spec(), 1)).expect("resident seek");
+    r.seek(time(r.spec(), 1)).unwrap();
     r.set_host_sample_rate(host());
     abr.lock();
     let err = r.next_chunk();
@@ -250,7 +238,7 @@ fn rejected_resume_releases_only_the_controlled_seek_lock() {
 fn coarse_landing_trims_preroll_and_rejects_overshoot() {
     let (_scope, mut r) = setup();
     drain(&mut r, 1);
-    r.seek(Duration::ZERO).expect("seek");
+    r.seek(Duration::ZERO).unwrap();
     drain(&mut r, 1);
     (r.inner.coarse_back, r.inner.pending) = (3, true);
     let (mut b, resume) = ([0.; 4], r.position());
@@ -260,7 +248,7 @@ fn coarse_landing_trims_preroll_and_rejects_overshoot() {
     assert!(s1.start() == 64 && b[..2] == [64., -64.]);
     let (_, s2) = span_of(r.read(&mut b), 4);
     assert!(s2.start() == 65 && b == [65., -65., 66., -66.]);
-    r.seek(Duration::ZERO).expect("seek");
+    r.seek(Duration::ZERO).unwrap();
     (r.inner.coarse_back, r.inner.overshoot) = (0, 2);
     drain(&mut r, 1);
     assert!(r.read(&mut b).is_err());
@@ -271,18 +259,15 @@ fn same_format_abr_variants_isolate_cross_session_cache() {
     let scope = CancelScope::new(None);
     let mut cache = cache(&scope);
     for rate in [None, Some(host())] {
-        let mut prior = None;
-        for (v, revision, offset) in [(0, 0, 0.0), (1, 0, 1_000.0), (1, 1, 2_000.0)] {
-            let mut src = Decoder::default();
-            (src.abr, src.revision, src.offset) =
-                (Some(abr_handle(v, scope.token())), revision, offset);
+        let mut prior: Option<_> = None;
+        for (v, rev, offset) in [(0, 0, 0.0), (1, 0, 1_000.0), (1, 1, 2_000.0)] {
+            let abr = Some(abr_handle(v, scope.token()));
+            let src = Decoder::with(16 * PAGE + 3, rev, offset, abr);
             let mut r = cache.wrap_reader(src, track99()).unwrap();
-            if let Some(rate) = rate {
-                r.set_host_sample_rate(rate);
+            if let Some(hz) = rate {
+                r.set_host_sample_rate(hz);
             }
-            if let Some(key) = prior.replace(r.key().clone()) {
-                assert_ne!(&key, r.key());
-            }
+            assert!(prior.replace(r.key().clone()).is_none_or(|k| &k != r.key()));
             drain(&mut r, 1);
             r.seek(Duration::ZERO).unwrap();
             let mut out = [0.; 4];
@@ -301,8 +286,7 @@ fn default_chunk_eof_preserves_ordinary_reads_and_partial_pages() {
     for prefix in [0, PAGE / 2] {
         let (_scope, mut r) = setup();
         if prefix != 0 {
-            let mut head = vec![0.; prefix * 2];
-            frames(r.read(&mut head), head.len());
+            frames(r.read(&mut vec![0.; prefix * 2]), prefix * 2);
         }
         let pos = r.position();
         assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { position: p }) if p == pos));
@@ -322,12 +306,11 @@ fn default_chunk_eof_preserves_ordinary_reads_and_partial_pages() {
 #[kithara::test]
 fn chunk_eof_publishes_the_final_partial_page() {
     for chunks in [false, true] {
-        let scope = CancelScope::new(None);
-        let mut r = wrap(cache(&scope), Chunked::default());
+        let (scope, mut r) = setup_chunked();
         r.inner.decoder.end = 3;
         assert!(r.supports_chunks());
         if chunks {
-            assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(c)) if c.frames() == 3));
+            assert_eq!(chunk(&mut r).frames(), 3);
         } else {
             frames(r.read(&mut [0.; 6]), 6);
         }
@@ -345,9 +328,8 @@ fn chunk_eof_publishes_the_final_partial_page() {
         (r.inner.decoder.fail_seeks, r.inner.decoder.fail_reads) = (true, true);
         r.seek(Duration::ZERO).unwrap();
         let got = chunk(&mut r);
-        assert!(
-            got.meta.timestamp == Duration::ZERO && &*got.samples == [0., 0., 1., -1., 2., -2.]
-        );
+        assert_eq!(got.meta.timestamp, Duration::ZERO);
+        assert_eq!(&*got.samples, &[0., 0., 1., -1., 2., -2.]);
         assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { position }) if position == end));
         assert!((r.inner.decoder.calls, r.inner.decoder.seeks) == (2, 0));
         assert_eq!(r.cache().valid_frames(r.key(), 0), Some(3));
@@ -372,9 +354,8 @@ fn unsupported_chunk_probes_preserve_detached_cache_replay() {
             assert!(r.position() == pos && r.open_rt_reader().page(0).is_ok());
             let mut out = [0.; 2];
             frames(r.read(&mut out), 2);
-            assert!(
-                out == [f32::from(c), -f32::from(c)] && (r.inner.calls, r.inner.seeks) == (1, 0)
-            );
+            let want = [f32::from(c), -f32::from(c)];
+            assert!(out == want && (r.inner.calls, r.inner.seeks) == (1, 0));
         }
     }
 }
@@ -385,7 +366,7 @@ fn chunk_metadata_owns_generation_when_session_has_no_accessor() {
         let src = chunked((warmup + 4) * 3, 1, 1_000., variants.then_some(1));
         let mut r = cache(&scope).wrap_reader(src, track99()).unwrap();
         for _ in 0..warmup {
-            assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+            is_chunk(&mut r);
         }
         let held = r.pin_window(0..1).unwrap();
         assert!(r.open_rt_reader().page(0).is_ok() && r.inner.source_discontinuity().is_none());
@@ -398,19 +379,18 @@ fn chunk_metadata_owns_generation_when_session_has_no_accessor() {
             let want_rev = [rev, 1][usize::from(variants)];
             r.inner.decoder.revision = want_rev;
             r.inner.decoder.offset = f32::from(u16::try_from(id).unwrap()) * 1_000.;
-            let (key, w) = (r.key().clone(), r.window.writer.cancel_token().clone());
+            let key = r.key().clone();
+            let w = r.window.writer.cancel_token().clone();
             assert_eq!(chunk(&mut r).meta.source_revision, want_rev);
-            if id == prev {
-                assert!(r.key() == &key && !w.is_cancelled());
-            } else {
-                assert!(r.key() != &key && w.is_cancelled() && r.open_rt_reader().page(0).is_err());
-            }
+            let same = id == prev;
+            assert!((r.key() == &key) == same && w.is_cancelled() == !same);
+            assert!(same || r.open_rt_reader().page(0).is_err());
             let key = r.key().clone();
             r.pin_window(0..0).unwrap();
             assert_eq!(r.key(), &key);
             prev = id;
         }
-        assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { .. })));
+        is_eof(&mut r);
         assert!(!r.cache().contains_page(r.key(), 1));
         assert_eq!(held.view(0).unwrap().channel(0).unwrap()[0], 1_000.);
         scope.cancel();
@@ -426,17 +406,19 @@ fn chunk_only_generations_survive_identical_host_rate_changes() {
             let r_id = [u64::from(rev), 1][usize::from(variants)];
             let src = chunked(3, r_id, off, variants.then_some(usize::from(rev)));
             let mut r = cache.wrap_reader(src, track99()).unwrap();
-            assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+            is_chunk(&mut r);
             let digest = r.key().params_hash();
             r.set_host_sample_rate(host());
             assert_eq!(r.key().params_hash(), digest);
-            if let Some(key) = previous.replace(r.key().clone()) {
-                assert_ne!(&key, r.key());
-            }
+            let diff = previous
+                .replace(r.key().clone())
+                .is_none_or(|k| &k != r.key());
+            assert!(diff);
             let key = r.key().clone();
             r.seek(Duration::ZERO).unwrap();
-            assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
-            assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { .. })) && r.key() == &key);
+            is_chunk(&mut r);
+            is_eof(&mut r);
+            assert_eq!(r.key(), &key);
             r.seek(Duration::ZERO).unwrap();
             let mut out = [0.; 2];
             frames(r.read(&mut out), 2);
@@ -454,16 +436,13 @@ fn conflicting_chunks_do_not_enter_the_canonical_generation() {
         src.decoder.abr = variants.then(|| abr_handle(1, scope.token()));
         src.reported = Some(SourceDiscontinuity::new(2, Decoder::default().spec));
         let mut r = cache(&scope).wrap_reader(src, track99()).unwrap();
-        assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
+        is_chunk(&mut r);
         let canonical = r.key().clone();
-        if variants {
-            r.inner.variant = Some(2);
-        } else {
-            r.inner.decoder.revision = 1;
-        }
+        r.inner.variant = variants.then_some(2);
+        r.inner.decoder.revision = [1, 2][usize::from(variants)];
         r.inner.decoder.offset = 1_000.;
         assert!(&chunk(&mut r).samples[..2] == [1_003., -1_003.] && r.key() == &canonical);
-        assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Eof { .. })));
+        is_eof(&mut r);
         assert!(!r.cache().contains_page(&canonical, 0));
         scope.cancel();
     }
@@ -493,11 +472,8 @@ fn offset_origins_publish_only_complete_source_pages() {
     r.seek(time(r.spec(), 64)).unwrap();
     let mut out = [0.; 4];
     let (_, s) = span_of(r.read(&mut out), 4);
-    assert!(
-        s.start() == 64
-            && out == [64., -64., 65., -65.]
-            && (r.inner.calls, r.inner.seeks) == (2, 0)
-    );
+    assert!(s.start() == 64 && out == [64., -64., 65., -65.]);
+    assert_eq!((r.inner.calls, r.inner.seeks), (2, 0));
 }
 #[kithara::test]
 fn mapping_admission_preserves_geometry_and_exact_endpoints() {
@@ -529,12 +505,11 @@ fn mapped_resume_requires_an_exact_source_boundary() {
         r.inner.mapping = SourceSpan::new(0, step * 200, r.spec().sample_rate, 200);
         (r.inner.coarse_back, r.inner.pending) = ([1, 4][usize::from(step == 2)], true);
         let (target, mut out) = (time(r.spec(), 64), [0.; 8]);
-        assert!(
-            matches!(r.read(&mut out), Ok(ReadOutcome::Pending { position, .. }) if position == target)
-        );
+        let p = r.read(&mut out);
+        assert!(matches!(p, Ok(ReadOutcome::Pending { position, .. }) if position == target));
         if step == 2 {
             let (pos, s) = span_of(r.read(&mut out), 4);
-            assert!((s.start(), s.end(), pos) == (64, 68, time(r.spec(), 68)));
+            assert_eq!((s.start(), s.end(), pos), (64, 68, time(r.spec(), 68)));
             assert_eq!(&out[..4], &[32., -32., 33., -33.]);
         } else {
             assert!(r.read(&mut out).is_err());
@@ -552,20 +527,18 @@ fn a_terminal_event_after_a_prefix_blocks_the_next_cached_operation() {
         let mut out = [0.; 4];
         let (pos, got) = span_of(r.read(&mut out), 4);
         assert!((pos, got) == (time(r.spec(), 66), span) && out == [64., -64., 65., -65.]);
+        if op == 4 {
+            assert!(r.pin_window(0..1).is_err());
+        }
         let res = match op {
-            0 => r.read(&mut out).map(|_| ()),
             1 => r.next_chunk().map(|_| ()),
             2 => r.seek(Duration::ZERO).map(|_| ()),
             3 => r.read_reverse_planar(64, &mut [&mut out]).map(|_| ()),
-            _ => {
-                assert!(r.pin_window(0..1).is_err());
-                r.read(&mut out).map(|_| ())
-            }
+            _ => r.read(&mut out).map(|_| ()),
         };
-        let closed = TrackFailureKind::ChannelClosed;
-        assert!(
-            matches!(res, Err(AudioReadError::Stream { source: FailureSource::Producer { failure }, .. }) if failure == closed)
-        );
+        let failure = TrackFailureKind::ChannelClosed;
+        let closed = FailureSource::Producer { failure };
+        assert!(matches!(res, Err(AudioReadError::Stream { source, .. }) if source == closed));
         assert_eq!((r.inner.calls, r.inner.seeks), (2, 0));
         assert_failed(&mut r);
     }
@@ -578,26 +551,22 @@ fn event_only_variants_isolate_sessions_and_retain_canonical_precedence() {
         for v in [1_u16, 2] {
             let abr = canonical.map(|val| abr_handle(val, scope.token()));
             let (event_variant, offset) = (Some(u32::from(v)), f32::from(v) * 1_000.);
-            let mut src = Decoder::default();
-            (src.switch, src.event_variant, src.offset, src.abr) =
-                (true, event_variant, offset, abr);
+            let mut src = Decoder::with(16 * PAGE + 3, 0, offset, abr);
+            (src.switch, src.event_variant) = (true, event_variant);
             let mut r = wrap(cache, src);
             drain(&mut r, 1);
             let (key, digest) = (r.key().clone(), r.key().params_hash());
-            if let Some(prev) = previous.replace(key.clone()) {
-                assert_eq!(prev == key, canonical.is_some());
-            }
+            let prev = previous.replace(key.clone());
+            assert!(prev.is_none_or(|p| (p == key) == canonical.is_some()));
             (r.inner.switch, r.inner.event_variant) = (true, None);
             drain(&mut r, 1);
             assert_eq!(r.key().params_hash(), digest);
             drain(&mut r, 1);
             r.seek(time(r.spec(), 128)).unwrap();
-            let mut out = [0.; 2];
+            let (mut out, idx) = ([0.; 2], usize::from(canonical.is_some()));
             assert!(r.read(&mut out).is_ok());
-            let want = [offset + 128., 1_128.][usize::from(canonical.is_some())];
-            assert_eq!(out[0], want);
-            let idx = usize::from(canonical.is_some() && v == 2);
-            assert_eq!(r.inner.calls, [3, 2][idx]);
+            assert_eq!(out[0], [offset + 128., 1_128.][idx]);
+            assert_eq!(r.inner.calls, [3, 2][usize::from(idx == 1 && v == 2)]);
             (_, cache) = r.into();
         }
     }
@@ -606,9 +575,8 @@ fn event_only_variants_isolate_sessions_and_retain_canonical_precedence() {
 fn resident_geometry_outlives_trailing_pins_and_the_reader() {
     let (_scope, mut r) = setup();
     let base = SourceSpan::try_from((0, 441, NonZeroU128::new(480).unwrap(), host(), 320)).unwrap();
-    let span = base
-        .with_render_revision(7)
-        .with_mapping_revision(NonZeroU64::new(5));
+    let span = base.with_render_revision(7);
+    let span = span.with_mapping_revision(NonZeroU64::new(5));
     r.inner.mapping = Some(span);
     drain(&mut r, 5);
     assert!(r.cache().contains_page(r.key(), 0));
@@ -619,9 +587,8 @@ fn resident_geometry_outlives_trailing_pins_and_the_reader() {
         }
         r.seek(time(r.spec(), 1)).unwrap();
         let (mut out, want) = ([0.; 6], span.for_output_range(1..4));
-        assert!(
-            matches!(r.read(&mut out).unwrap(), ReadOutcome::Frames { source_span, .. } if source_span == want)
-        );
+        let got = r.read(&mut out).unwrap();
+        assert!(matches!(got, ReadOutcome::Frames { source_span, .. } if source_span == want));
         assert!(out == [1., -1., 2., -2., 3., -3.] && (r.inner.calls, r.inner.seeks) == (5, 0));
     }
 }
@@ -637,33 +604,33 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
         let mut out = [0.; 192];
         r.read(&mut out).unwrap();
         assert!(matches!(r.read(&mut out), Ok(ReadOutcome::Eof { .. })));
-        assert!(
-            !r.cache().contains_page(r.key(), 0) && r.cache().contains_page(r.key(), 1) == !tail
-        );
+        let c = r.cache();
+        assert!(!c.contains_page(r.key(), 0) && c.contains_page(r.key(), 1) == !tail);
     }
 }
 #[kithara::test]
 fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     let scope = CancelScope::new(None);
-    let mut d1 = Decoder::default();
-    (d1.revision, d1.cursor) = (1, 9 * PAGE);
+    let mut d1 = Decoder::with(16 * PAGE + 3, 1, 0., None);
+    d1.cursor = 9 * PAGE;
     let mut seed = wrap(cache(&scope), d1);
     let spec = seed.spec();
     seed.apply_discontinuity(SourceDiscontinuity::new(1, spec))
         .unwrap();
     drain(&mut seed, 1);
-    let (key, (_, cache)): (_, (_, AudioCache<_>)) = (seed.key().clone(), seed.into());
-    let mut d2 = Decoder::default();
-    d2.spec = AudioSpec::mono(spec.sample_rate);
+    let key = seed.key().clone();
+    let (_, cache): (_, AudioCache<_>) = seed.into();
+    let mono = AudioSpec::mono(spec.sample_rate);
+    let d2 = Decoder {
+        spec: mono,
+        ..Decoder::default()
+    };
     let mut r = wrap(cache, d2);
     frames(r.read(&mut [0.; PAGE]), PAGE);
     (r.inner.spec, r.inner.revision) = (spec, 1);
     r.seek(time(spec, 9 * PAGE)).unwrap();
     let mut out = [0.; 4];
     frames(r.read(&mut out), 4);
-    assert!(
-        r.key() == &key
-            && out == [576., -576., 577., -577.]
-            && (r.inner.calls, r.inner.seeks) == (1, 0)
-    );
+    assert!(r.key() == &key && out == [576., -576., 577., -577.]);
+    assert_eq!((r.inner.calls, r.inner.seeks), (1, 0));
 }

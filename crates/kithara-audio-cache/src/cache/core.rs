@@ -133,12 +133,12 @@ where
         key: &MaterializationKey,
         policy: CacheWritePolicy,
     ) -> Result<(B, usize), CacheError> {
+        const STAGING_AND_PAGE: usize = 2;
         self.validate_key(key)?;
         if self.staging_bytes != 0 {
             return Err(CacheError::Configuration);
         }
         let bytes = self.page_payload_bytes(key.spec)?;
-        const STAGING_AND_PAGE: usize = 2;
         if self.admission_limit(bytes, policy) / bytes < STAGING_AND_PAGE {
             return Err(CacheError::Budget);
         }
@@ -373,10 +373,10 @@ where
                 key,
                 idx,
                 Page {
-                    samples: page,
                     packets,
                     frames,
                     span,
+                    samples: page,
                 },
             );
             loaded += 1;

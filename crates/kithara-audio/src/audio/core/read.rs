@@ -26,8 +26,8 @@ impl AudioEvent {
         });
         [
             Self::SeekLifecycle {
-                stage: SeekLifecycleStage::OutputCommitted,
                 location,
+                stage: SeekLifecycleStage::OutputCommitted,
             },
             Self::SeekComplete { position },
         ]
@@ -296,15 +296,13 @@ impl<S, C: ReadChunk> Audio<S, C> {
             let span = Some(chunk.geometry()?);
             let meta = chunk.info();
             if written > 0
-                && (!read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
-                    || (preserve_timeline
-                        && source_meta.is_some_and(|previous| {
-                            !PacketTimeline::is_continuation(
-                                &previous,
-                                u64::from(previous.frames),
-                                &meta,
-                            )
-                        })))
+                && !read_geometry_coalesces(
+                    preserve_timeline,
+                    source_meta,
+                    &meta,
+                    (source_span, output_frames),
+                    span,
+                )
             {
                 break;
             }
@@ -317,8 +315,8 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 .commit_source_end(source_end(&meta, self.cursor.consumed_frames())?, meta);
             written += copied.count;
             if copied.count > 0 {
-                if preserve_timeline && packet.is_none() {
-                    packet = Some((meta, consumed));
+                if preserve_timeline {
+                    packet.get_or_insert((meta, consumed));
                 }
                 source_meta = Some(meta);
                 self.commit_read(meta);
@@ -349,10 +347,10 @@ impl<S, C: ReadChunk> Audio<S, C> {
 }
 
 fn read_geometry_coalesces(
+    preserve_timeline: bool,
     previous_meta: Option<AudioChunkInfo>,
     current_meta: &AudioChunkInfo,
-    previous_span: Option<SourceSpan>,
-    output_frames: u64,
+    (previous_span, output_frames): (Option<SourceSpan>, u64),
     current_span: Option<SourceSpan>,
 ) -> bool {
     let changed = previous_meta.is_some_and(|previous| {
@@ -361,6 +359,12 @@ fn read_geometry_coalesces(
             || previous.variant_index != current_meta.variant_index
             || previous.visible_origin != current_meta.visible_origin
             || previous.media_origin != current_meta.media_origin
+            || (preserve_timeline
+                && !PacketTimeline::is_continuation(
+                    &previous,
+                    u64::from(previous.frames),
+                    current_meta,
+                ))
     });
     !changed
         && source_spans_coalesce(

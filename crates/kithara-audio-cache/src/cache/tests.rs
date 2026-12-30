@@ -1159,8 +1159,7 @@ mod native {
         assert_eq!(cache.prefetch(&c, [0]), Ok(1));
     }
 
-    #[cfg(unix)]
-    #[kithara::test]
+    #[kithara::test(cfg(unix))]
     fn failed_invalidation_quarantine_survives_disk_reopen() {
         use std::{fs, os::unix::fs::PermissionsExt};
         let chmod = |p: &Path, m| fs::set_permissions(p, PermissionsExt::from_mode(m));

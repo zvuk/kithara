@@ -3,12 +3,11 @@ use kithara_platform::{CancelScope, time::Duration};
 use kithara_test_utils::kithara;
 
 use super::{
-    chunk,
     fixtures::{
-        Chunked, Decoder, PAGE, abr_handle, cache, decoder_change, deferred, drain, identified,
-        setup, time, wrap,
+        Chunked, Decoder, PAGE, abr_handle, cache, decoder_change, drain, identified, setup,
+        setup_chunked, setup_deferred, time, wrap,
     },
-    frames, seek_events, span_of,
+    replay::{chunk, frames, seek_events, span_of},
 };
 use crate::{
     AudioCacheExt, AudioControl, AudioEvent, AudioRead, AudioSession, ChunkOutcome,
@@ -17,8 +16,7 @@ use crate::{
 
 #[kithara::test]
 fn ram_eviction_discards_only_the_missing_packet_interval() {
-    let scope = CancelScope::new(None);
-    let mut r = wrap(cache(&scope), Chunked::default());
+    let (_scope, mut r) = setup_chunked();
     drain(&mut r, 1);
     let held = r.pin_window(0..1).unwrap();
     drain(&mut r, 4);
@@ -45,9 +43,7 @@ fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
 #[case::buffer(false)]
 #[case::chunk(true)]
 fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
-    let scope = CancelScope::new(None);
-    let (source, abr) = deferred(&scope, true, 1, 0);
-    let mut r = wrap(cache(&scope), source);
+    let (_scope, mut r, abr) = setup_deferred(true, 1, 0);
     drain(&mut r, 1);
     let (target, landed_at) = (time(r.spec(), PAGE), time(r.spec(), PAGE - 1));
     let mut events = r.event_bus().subscribe::<AudioEvent>();
@@ -69,8 +65,7 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
 }
 #[kithara::test]
 fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
-    let scope = CancelScope::new(None);
-    let mut r = wrap(cache(&scope), Chunked::default());
+    let (_scope, mut r) = setup_chunked();
     drain(&mut r, 1);
     let page_two = time(r.spec(), 2 * PAGE);
     r.seek(page_two).unwrap();
@@ -146,21 +141,22 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
     assert!(scan.key() == &key && scan.cache().valid_frames(&key, 0) == Some(n));
     assert!(scan.cache().packet_at(0).is_none());
     let (_, store): (_, AudioCache<_>) = scan.into();
-    let new_left = if chunks {
+    let (calls, valid, new_left) = if chunks {
         let src3 = identified(Some(&scope), 300.);
-        let mut play = store.wrap_reader(src3, track).unwrap();
-        drain(&mut play, 1);
-        let p = play.open_rt_reader().page(0).unwrap();
-        assert!((play.inner.decoder.calls, p.valid_frames()) == (1, PAGE));
-        p.channel(0).unwrap()[0]
+        let mut p = store.wrap_reader(src3, track).unwrap();
+        drain(&mut p, 1);
+        let rt = p.open_rt_reader();
+        let pg = rt.page(0).unwrap();
+        let left = pg.channel(0).unwrap()[0];
+        (p.inner.decoder.calls, pg.valid_frames(), left)
     } else {
-        let mut dec = Decoder::default();
-        (dec.abr, dec.offset) = (Some(abr_handle(7, scope.token())), 300.);
-        let mut plain = store.wrap_reader(dec, track).unwrap();
-        drain(&mut plain, 1);
-        let p = plain.open_rt_reader().page(0).unwrap();
-        assert!((plain.inner.calls, p.valid_frames()) == (1, PAGE));
-        p.channel(0).unwrap()[0]
+        let d = Decoder::with(16 * PAGE + 3, 0, 300., Some(abr_handle(7, scope.token())));
+        let mut p = store.wrap_reader(d, track).unwrap();
+        drain(&mut p, 1);
+        let rt = p.open_rt_reader();
+        let pg = rt.page(0).unwrap();
+        (p.inner.calls, pg.valid_frames(), pg.channel(0).unwrap()[0])
     };
-    assert!((new_left, held.view(0).unwrap().channel(0).unwrap()[0]) == (300., 100.));
+    assert_eq!((calls, valid, new_left), (1, PAGE, 300.));
+    assert_eq!(held.view(0).unwrap().channel(0).unwrap()[0], 100.);
 }

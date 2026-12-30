@@ -9,8 +9,8 @@ use kithara_audio_cache::{
     ScanReuse, TrackScope,
 };
 use kithara_bufpool::SampleBuffer;
-use kithara_decode::{DecodeError, TrackMetadata};
-use kithara_events::{EventBus, EventReceiver, TryRecvError};
+use kithara_decode::DecodeError;
+use kithara_events::{EventReceiver, TryRecvError};
 use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, PlaneStorage, SourceSpan};
 
@@ -36,6 +36,29 @@ enum Decoder {
     Bypass,
 }
 
+type Buf<'out, 'buf, B> = Output<'out, 'buf, <B as PlaneStorage>::Element>;
+type ReadRes<T = SourceRead> = Result<T, AudioReadError>;
+type ReadOpt = ReadRes<Option<SourceRead>>;
+type CacheRes<T = ()> = Result<T, CacheError>;
+type Pkt = (AudioChunkInfo, u64);
+type OptPkt = Option<Pkt>;
+type OptSpan = Option<SourceSpan>;
+type FrameArgs = (NonZeroUsize, Duration, OptSpan, Duration);
+type FinishArgs = (usize, usize, Duration, SourceSpan);
+type Trim = (usize, usize, usize);
+type SyncCur = (Option<SourceDiscontinuity>, Option<usize>, AudioSpec);
+type EvOut<'out> = (&'out mut Option<usize>, &'out mut bool);
+type Disc = Option<SourceDiscontinuity>;
+type Planes<'out, 'buf, B> = &'out mut [&'buf mut [<B as PlaneStorage>::Element]];
+
+fn frames_out(count: NonZeroUsize, position: Duration, source_span: OptSpan) -> ReadOutcome {
+    ReadOutcome::Frames {
+        count,
+        position,
+        source_span,
+    }
+}
+
 /// Decode on the owning thread and share immutable PCM windows with callbacks.
 #[non_exhaustive]
 pub struct CachedAudioReader<
@@ -50,33 +73,32 @@ pub struct CachedAudioReader<
     decoder: Decoder,
     events: EventReceiver<AudioLaneEvent>,
     eof: Option<Duration>,
-    failure: Option<FailureSource>,
-    host_rate: Option<NonZeroU32>,
-    observed: Option<SourceDiscontinuity>,
+    pub(super) failure: Option<FailureSource>,
+    pub(super) host_rate: Option<NonZeroU32>,
+    pub(super) observed: Option<SourceDiscontinuity>,
     awaiting_packet: bool,
-    variant: Option<usize>,
-    cursor: SourceSpan,
-    seek_pending: bool,
+    pub(super) variant: Option<usize>,
+    pub(super) cursor: SourceSpan,
+    pub(super) seek_pending: bool,
 }
 
-impl<R, S, B, C> CachedAudioReader<R, S, B, C>
+impl<R: AudioReader<C>, S: Send + Sync + 'static, B, C: CachedChunk<B>>
+    CachedAudioReader<R, S, B, C>
 where
-    R: AudioReader<C>,
-    S: Send + Sync + 'static,
     B: PlaneStorage + Send + Sync + 'static,
     B::Element: CacheElement,
-    C: CachedChunk<B>,
 {
-    fn abr_variant(&self) -> Option<usize> {
+    pub(super) fn abr_variant(&self) -> Option<usize> {
         self.inner.abr_handle()?.current_variant_index()
     }
-    fn align(&mut self) -> Result<(), AudioReadError> {
+
+    pub(super) fn align(&mut self) -> ReadRes<()> {
         if matches!(self.decoder, Decoder::Detached | Decoder::Reposition) {
+            let same = (self.inner.spec(), self.inner.position()) == (self.spec(), self.position());
             if matches!(self.decoder, Decoder::Detached)
                 && !self.seek_pending
                 && self.inner.supports_chunks()
-                && self.inner.spec() == self.spec()
-                && self.inner.position() == self.position()
+                && same
             {
                 self.decoder = Decoder::Aligned;
                 return Ok(());
@@ -86,80 +108,76 @@ where
         }
         Ok(())
     }
+
     /// Apply a source revision before the next read.
     ///
     /// # Errors
     /// Returns an error if the new key or timeline is invalid.
-    pub fn apply_discontinuity(&mut self, change: SourceDiscontinuity) -> Result<(), CacheError> {
-        let variant = self.abr_variant().or(self.variant);
-        self.reset_generation(Some(change), *change.spec(), variant)
+    pub fn apply_discontinuity(&mut self, change: SourceDiscontinuity) -> CacheRes {
+        let var = self.abr_variant().or(self.variant);
+        self.reset_generation(Some(change), *change.spec(), var)
     }
+
     #[must_use]
     pub const fn cache(&self) -> &AudioCache<S, B> {
         &self.window.cache
     }
-    fn cache_cursor(&self) -> Option<usize> {
-        let ok = matches!(
+
+    pub(super) fn cache_cursor(&self) -> Option<usize> {
+        if matches!(
             self.decoder,
-            Decoder::Aligned | Decoder::Detached | Decoder::Reposition
-        );
-        if !ok {
+            Decoder::Seeking(_) | Decoder::Resuming | Decoder::Bypass
+        ) {
             return None;
         }
-        let (index, denominator) = project(self.cursor, self.spec())?.source_ratio_at(0)?;
-        (denominator.get() == 1)
-            .then(|| usize::try_from(index).ok())
-            .flatten()
+        let (idx, den) = project(self.cursor, self.spec())?.source_ratio_at(0)?;
+        (den.get() == 1).then(|| usize::try_from(idx).ok())?
     }
-    fn cache_point(&self, index: usize) -> Result<SourceSpan, AudioReadError> {
+
+    fn cache_point(&self, index: usize) -> ReadRes<SourceSpan> {
         let idx = u64::try_from(index).map_err(|_| cfg_err())?;
         SourceSpan::new(idx, idx, self.spec().sample_rate, 1).ok_or_else(cfg_err)
     }
-    fn cached_chunk(
-        &mut self,
-        cursor: usize,
-        count: usize,
-    ) -> Result<ChunkOutcome<C>, AudioReadError> {
+
+    pub(super) fn cached_chunk(&mut self, cursor: usize, count: usize) -> ReadRes<ChunkOutcome<C>> {
         let mut samples = self.window.chunk_buffer(count).map_err(cache_error)?;
-        let mut out = Output::Interleaved(&mut samples);
-        let span = self.window.hit(&mut out, cursor, count)?;
-        let end = cursor.checked_add(count).ok_or_else(cfg_err)?;
-        let next = self.cache_point(end)?;
+        let mut buf = Output::Interleaved(&mut samples);
+        let span = self.window.hit(&mut buf, cursor, count)?;
+        let next = self.cache_point(cursor.checked_add(count).ok_or_else(cfg_err)?)?;
         let info = self.replay_info(cursor, span)?.ok_or_else(seek_error)?;
         let chunk = C::from_cached(info, samples)?;
         self.commit_seek(info.timestamp, Some(&info));
         self.replay_position(next);
         Ok(ChunkOutcome::Chunk(Box::new(chunk)))
     }
-    fn replay_info(
-        &self,
-        cursor: usize,
-        span: SourceSpan,
-    ) -> Result<Option<AudioChunkInfo>, AudioReadError> {
+
+    fn replay_info(&self, cursor: usize, span: SourceSpan) -> ReadRes<Option<AudioChunkInfo>> {
         let Some((packet, _)) = self.cache().packet_at(cursor) else {
             return Ok(None);
         };
-        let end_timestamp = span
-            .position_at(span.output_frames())
-            .ok_or_else(seek_error)?;
+        let n = span.output_frames();
+        let end_ts = span.position_at(n).ok_or_else(seek_error)?;
+        let eot =
+            self.eof == Some(end_ts) || (packet.end_of_track && packet.end_timestamp == end_ts);
         Ok(Some(AudioChunkInfo {
-            frames: u32::try_from(span.output_frames()).map_err(DecodeError::from)?,
+            frames: u32::try_from(n).map_err(DecodeError::from)?,
             timestamp: span.position_at(0).ok_or_else(seek_error)?,
-            end_timestamp,
+            end_timestamp: end_ts,
             source_span: Some(span),
             mapping_revision: span.mapping_revision(),
             render_revision: span.render_revision(),
-            end_of_track: self.eof == Some(end_timestamp)
-                || (packet.end_of_track && packet.end_timestamp == end_timestamp),
+            end_of_track: eot,
             source_byte_offset: None,
             source_bytes: 0,
             ..packet
         }))
     }
-    fn at_end(&self) -> bool {
+
+    pub(super) fn at_end(&self) -> bool {
         !matches!(self.decoder, Decoder::Seeking(_) | Decoder::Resuming)
             && self.eof.is_some_and(|end| self.position() >= end)
     }
+
     fn commit_seek(&mut self, start: Duration, packet: Option<&AudioChunkInfo>) {
         if std::mem::take(&mut self.seek_pending) {
             for event in AudioEvent::seek_committed(start, packet) {
@@ -167,181 +185,245 @@ where
             }
         }
     }
+
     fn replay_position(&mut self, next: SourceSpan) {
         self.cursor = next;
-        self.decoder = match self.decoder {
-            Decoder::Seeking(_) | Decoder::Resuming | Decoder::Reposition => Decoder::Reposition,
-            _ => Decoder::Detached,
+        let rep = matches!(
+            self.decoder,
+            Decoder::Seeking(_) | Decoder::Resuming | Decoder::Reposition
+        );
+        self.decoder = if rep {
+            Decoder::Reposition
+        } else {
+            Decoder::Detached
         };
     }
-    fn decoded_position(&mut self, position: Duration, end: Option<usize>) {
-        self.cursor = time_point(position);
-        self.decoder = Decoder::Bypass;
-        if let Some(end) = end {
-            let point = self.cache_point(end);
-            if let Ok(point) = point
-                && point.position_at(0) == Some(position)
-            {
-                self.cursor = point;
-                self.decoder = Decoder::Aligned;
-            }
+
+    fn decoded_position(&mut self, pos: Duration, end: Option<usize>) {
+        (self.cursor, self.decoder) = (time_point(pos), Decoder::Bypass);
+        if let Some(end) = end
+            && let Ok(pt) = self.cache_point(end)
+            && pt.position_at(0) == Some(pos)
+        {
+            (self.cursor, self.decoder) = (pt, Decoder::Aligned);
         }
     }
-    fn fail(&mut self, error: &AudioReadError) {
-        let source = match error {
-            AudioReadError::Stream { source, .. } => *source,
-            AudioReadError::Decode(error) => FailureSource::Producer {
-                failure: TrackFailureKind::Decode {
-                    kind: crate::map_decode_error_kind(error),
-                },
-            },
-        };
-        self.failure.get_or_insert(source);
+
+    fn clear_seek(&mut self) {
         self.seek_pending = false;
         self.inner.abort_seek();
         self.window.clear_pending();
     }
-    fn finish(&mut self, position: Duration) -> Result<(), AudioReadError> {
-        self.seek_pending = false;
-        let end = grid_frame(self.spec(), position);
-        self.decoded_position(position, end);
-        self.eof = Some(position);
-        if let Some(end) = end {
-            self.window.finish(end)
-        } else {
-            self.window.clear_pending();
-            Ok(())
-        }
+
+    pub(super) fn fail(&mut self, error: &AudioReadError) {
+        let src = match error {
+            AudioReadError::Stream { source, .. } => *source,
+            AudioReadError::Decode(e) => {
+                let failure = TrackFailureKind::Decode {
+                    kind: crate::map_decode_error_kind(e),
+                };
+                FailureSource::Producer { failure }
+            }
+        };
+        self.failure.get_or_insert(src);
+        self.clear_seek();
     }
+
+    fn finish(&mut self, pos: Duration) -> ReadRes<()> {
+        self.seek_pending = false;
+        let end = grid_frame(self.spec(), pos);
+        self.decoded_position(pos, end);
+        self.eof = Some(pos);
+        let Some(end) = end else {
+            self.window.clear_pending();
+            return Ok(());
+        };
+        self.window.finish(end)
+    }
+
     #[must_use]
     pub const fn key(&self) -> &MaterializationKey {
         &self.window.key
     }
-    fn lookup(&mut self, cursor: usize) -> Result<Option<usize>, AudioReadError> {
+
+    pub(super) fn lookup(&mut self, cursor: usize) -> ReadRes<Option<usize>> {
         let pf = self.cache().page_frames();
-        let index = cursor / pf;
-        if !self.window.lookup(index)? {
+        let idx = cursor / pf;
+        if !self.window.lookup(idx)? {
             return Ok(None);
         }
-        let page = self.open_rt_reader().page(index).map_err(|_| cfg_err())?;
-        let valid = page.valid_frames();
+        let valid = self
+            .open_rt_reader()
+            .page(idx)
+            .map_err(|_| cfg_err())?
+            .valid_frames();
         if valid < pf {
-            let end = u64::try_from(index * pf + valid).map_err(|_| cfg_err())?;
+            let end = u64::try_from(idx * pf + valid).map_err(|_| cfg_err())?;
             self.eof = Some(self.spec().duration_for(end).map_err(DecodeError::from)?);
         }
-        let available = valid.saturating_sub(cursor % pf);
+        let avail = valid.saturating_sub(cursor % pf);
         let cap = self
             .eof
             .map(|e| frame(self.spec(), e))
             .transpose()
             .map_err(cache_error)?;
-        let frames = cap.map_or(available, |e| available.min(e.saturating_sub(cursor)));
+        let frames = cap.map_or(avail, |e| avail.min(e.saturating_sub(cursor)));
         let pkt = self.cache().packet_at(cursor);
         Ok((frames > 0).then(|| pkt.map_or(frames, |(_, c)| frames.min(c))))
     }
+
     /// Borrow the most recent pinned window without allocating.
     #[must_use]
     pub fn open_rt_reader(&self) -> AudioCacheReader<'_, B> {
         self.window.pinned.reader()
     }
+
     /// Pin pages for an independent consumer.
     ///
     /// # Errors
     /// Returns an error for an invalid window or generation.
-    pub fn pin_window(&mut self, pages: Range<usize>) -> Result<MaterializedAudio<B>, CacheError> {
+    pub fn pin_window(&mut self, pages: Range<usize>) -> CacheRes<MaterializedAudio<B>> {
         self.sync_generation(None)?;
         if self.failure.is_some() {
             return Err(CacheError::Cancelled);
         }
         self.window.pin(pages)
     }
-    fn preroll(
-        &mut self,
-        span: Option<SourceSpan>,
-        frames: usize,
-    ) -> Result<usize, AudioReadError> {
+
+    fn preroll(&mut self, span: Option<SourceSpan>, frames: usize) -> ReadRes<usize> {
         let target = match self.decoder {
-            Decoder::Seeking(requested) if span.is_some() => {
-                self.cache_point(frame(self.spec(), requested).map_err(cache_error)?)?
+            Decoder::Seeking(req) if span.is_some() => {
+                self.cache_point(frame(self.spec(), req).map_err(cache_error)?)?
             }
             Decoder::Resuming => self.cursor,
             _ => return Ok(0),
         };
         let exact = matches!(self.decoder, Decoder::Resuming);
         let skip = (|| {
-            let span = span?;
-            let count = u64::try_from(frames).ok()?;
+            let (span, count) = (span?, u64::try_from(frames).ok()?);
             if span.output_frames() != count {
                 return None;
             }
-            let target = target.elapsed_at(0, Duration::ZERO)?;
-            let start = span.elapsed_at(0, Duration::ZERO)?;
-            if start >= target {
-                return (!exact || start == target).then_some(0);
+            let t0 = target.elapsed_at(0, Duration::ZERO)?;
+            let s0 = span.elapsed_at(0, Duration::ZERO)?;
+            if s0 >= t0 {
+                return (!exact || s0 == t0).then_some(0);
             }
-            if span.elapsed_at(count, Duration::ZERO)? <= target {
+            if span.elapsed_at(count, Duration::ZERO)? <= t0 {
                 return Some(frames);
             }
-            let skip = span.output_nearest_since(0, Duration::ZERO, target)??;
-            (!exact || span.elapsed_at(skip, Duration::ZERO)? == target)
-                .then(|| usize::try_from(skip).ok())
-                .flatten()
+            let n = span.output_nearest_since(0, Duration::ZERO, t0)??;
+            (!exact || span.elapsed_at(n, Duration::ZERO)? == t0)
+                .then(|| usize::try_from(n).ok())?
         })()
         .ok_or_else(seek_error);
-        skip.inspect_err(|error| self.fail(error))
+        skip.inspect_err(|e| self.fail(e))
     }
-    fn read_into(
-        &mut self,
-        mut output: Output<'_, '_, B::Element>,
-    ) -> Result<SourceRead, AudioReadError> {
-        self.sync()?;
-        let channels = self.spec().channel_count().map_err(DecodeError::from)?;
-        let scale = match &output {
-            Output::Interleaved(_) => channels.get(),
-            Output::Planar(_) => 1,
+
+    fn read_cached(&mut self, out: &mut Buf<'_, '_, B>, ws: (usize, usize)) -> ReadOpt {
+        let Some(cursor) = self.cache_cursor() else {
+            return Ok(None);
         };
-        let want = output.capacity()? / scale;
-        let position = self.position();
-        if self.at_end() {
-            return Ok((ReadOutcome::Eof { position }, None));
+        let pos = self.position();
+        if let Some(avail) = self.lookup(cursor)? {
+            let frames = avail.min(ws.0);
+            let count = NonZeroUsize::new(frames * ws.1).ok_or_else(cfg_err)?;
+            let span = self.window.hit(out, cursor, frames)?;
+            let pkt = self.replay_info(cursor, span)?;
+            let next = self.cache_point(cursor + frames)?;
+            self.commit_seek(pos, pkt.as_ref());
+            self.replay_position(next);
+            let res = frames_out(count, self.position(), Some(span));
+            return Ok(Some((res, pkt.map(|info| (info, 0)))));
         }
-        if want == 0 {
-            let reason = PendingReason::Buffering;
-            return Ok((ReadOutcome::Pending { position, reason }, None));
+        let eof = ReadOutcome::Eof { position: pos };
+        Ok(self.at_end().then_some((eof, None)))
+    }
+
+    fn frame_scale(&self, out: &Buf<'_, '_, B>, cn: (usize, usize), chk: bool) -> ReadRes<usize> {
+        let scale = match out {
+            Output::Interleaved(_) if cn.1 > 0 && cn.0.is_multiple_of(cn.1) => cn.0 / cn.1,
+            Output::Planar(_) if cn.0 == cn.1 => 1,
+            _ => return Err(cfg_err()),
+        };
+        let chs = usize::from(self.spec().channels());
+        let bad = chk && matches!(out, Output::Interleaved(_)) && scale != chs;
+        (!bad).then_some(scale).ok_or_else(cfg_err)
+    }
+
+    fn trim_span(&mut self, o: &mut Buf<'_, '_, B>, g: SourceSpan, s: Trim) -> ReadRes<SourceSpan> {
+        if s.0 == 0 {
+            return Ok(g);
         }
-        if let Some(cursor) = self.cache_cursor() {
-            if let Some(available) = self.lookup(cursor)? {
-                let frames = available.min(want);
-                let count = NonZeroUsize::new(frames * scale).ok_or_else(cfg_err)?;
-                let span = self.window.hit(&mut output, cursor, frames)?;
-                let (pkt, next) = (
-                    self.replay_info(cursor, span)?,
-                    self.cache_point(cursor + frames)?,
-                );
-                self.commit_seek(position, pkt.as_ref());
-                self.replay_position(next);
-                let res = ReadOutcome::Frames {
-                    count,
-                    position: self.position(),
-                    source_span: Some(span),
-                };
-                return Ok((res, pkt.map(|info| (info, 0))));
-            }
-            if self.at_end() {
-                return Ok((ReadOutcome::Eof { position }, None));
-            }
+        o.trim(s.0 * s.1..s.2);
+        let off = u64::try_from(s.0).map_err(DecodeError::from)?;
+        let sub = g.for_output_range(off..g.output_frames());
+        sub.ok_or_else(seek_error).inspect_err(|e| self.fail(e))
+    }
+
+    fn finish_frames(&mut self, o: &Buf<'_, '_, B>, f: FinishArgs, p: OptPkt, ok: bool) -> ReadRes {
+        let (written, scale, position, span) = f;
+        let args = (written, Some(span), position, ok);
+        let end = self.window.append(o.samples(), args, p)?;
+        let count = NonZeroUsize::new(written * scale).ok_or_else(cfg_err)?;
+        let s0 = span.position_at(0).ok_or_else(seek_error)?;
+        self.commit_seek(s0, p.as_ref().map(|(m, _)| m));
+        self.decoded_position(position, end);
+        Ok((frames_out(count, position, Some(span)), p))
+    }
+
+    fn deliver_frames(
+        &mut self,
+        o: &mut Buf<'_, '_, B>,
+        a: FrameArgs,
+        p: OptPkt,
+        c: bool,
+    ) -> ReadOpt {
+        let (count, pos, source_span, start) = a;
+        let ok = match p {
+            Some((m, _)) => self
+                .reconcile_packet(m.source_revision, m.spec, m.variant_index)
+                .map_err(cache_error)?,
+            None => !c,
+        };
+        let Some(geom) = source_span else {
+            self.preroll(None, 0)?;
+            self.commit_seek(start, p.as_ref().map(|(info, _)| info));
+            self.window.clear_pending();
+            self.decoded_position(pos, None);
+            return Ok(Some((frames_out(count, pos, None), p)));
+        };
+        let n = usize::try_from(geom.output_frames()).map_err(|_| cfg_err())?;
+        let scale = self.frame_scale(o, (count.get(), n), !c || ok)?;
+        let skip = self.preroll(source_span, n)?;
+        if skip >= n {
+            self.check_failure()?;
+            return Ok(None);
         }
-        self.align()?;
-        let limit = want * scale;
+        let span = self.trim_span(o, geom, (skip, scale, count.get()))?;
+        let pkt = p.and_then(|(m, k)| Some((m, k.checked_add(u64::try_from(skip).ok()?)?)));
+        let admit = ok && self.failure.is_none();
+        self.finish_frames(o, (n - skip, scale, pos, span), pkt, admit)
+            .map(Some)
+    }
+}
+
+impl<R: AudioReader<C>, S: Send + Sync + 'static, B, C: CachedChunk<B>>
+    CachedAudioReader<R, S, B, C>
+where
+    B: PlaneStorage + Send + Sync + 'static,
+    B::Element: CacheElement,
+{
+    fn decode_loop(&mut self, out: &mut Buf<'_, '_, B>, limit: usize) -> ReadRes {
         loop {
             let start = self.inner.position();
-            let (result, packet) = output
-                .decode::<C>(&mut self.inner, limit)
+            let (res, pkt) = out
+                .decode::<C, _>(&mut self.inner, limit)
                 .inspect_err(|e| self.fail(e))?;
-            let changed = self
-                .sync_generation(packet.map(|(info, _)| info.spec))
+            let chg = self
+                .sync_generation(pkt.map(|(m, _)| m.spec))
                 .map_err(cache_error)?;
-            match result {
+            match res {
                 ReadOutcome::Frames {
                     count,
                     position,
@@ -350,143 +432,89 @@ where
                     if count.get() > limit {
                         return Err(cfg_err());
                     }
-                    let packet_matches = match packet {
-                        Some((info, _)) => self
-                            .reconcile_packet(info.source_revision, info.spec, info.variant_index)
-                            .map_err(cache_error)?,
-                        None => !changed,
-                    };
-                    let Some(geometry) = source_span else {
-                        self.preroll(None, 0)?;
-                        self.commit_seek(start, packet.as_ref().map(|(info, _)| info));
-                        self.window.clear_pending();
-                        self.decoded_position(position, None);
-                        return Ok((result, packet));
-                    };
-                    let n = usize::try_from(geometry.output_frames()).map_err(|_| cfg_err())?;
-                    let scale = match &output {
-                        Output::Interleaved(_) if n > 0 && count.get().is_multiple_of(n) => {
-                            count.get() / n
-                        }
-                        Output::Planar(_) if count.get() == n => 1,
-                        _ => return Err(cfg_err()),
-                    };
-                    if (!changed || packet_matches)
-                        && matches!(output, Output::Interleaved(_))
-                        && scale != usize::from(self.spec().channels())
-                    {
-                        return Err(cfg_err());
+                    let args = (count, position, source_span, start);
+                    if let Some(done) = self.deliver_frames(out, args, pkt, chg)? {
+                        return Ok(done);
                     }
-                    let skip = self.preroll(source_span, n)?;
-                    if skip >= n {
-                        self.check_failure()?;
-                        continue;
-                    }
-                    let span = if skip == 0 {
-                        geometry
-                    } else {
-                        output.trim(skip * scale..count.get());
-                        let offset = u64::try_from(skip).map_err(DecodeError::from)?;
-                        geometry
-                            .for_output_range(offset..geometry.output_frames())
-                            .ok_or_else(seek_error)
-                            .inspect_err(|error| self.fail(error))?
-                    };
-                    let written = n - skip;
-                    let pkt = packet.and_then(|(info, c)| {
-                        Some((info, c.checked_add(u64::try_from(skip).ok()?)?))
-                    });
-                    let admit = packet_matches && self.failure.is_none();
-                    let end = self.window.append(
-                        output.samples(),
-                        written,
-                        Some(span),
-                        position,
-                        admit,
-                        pkt,
-                    )?;
-                    let count = NonZeroUsize::new(written * scale).ok_or_else(cfg_err)?;
-                    let at0 = span.position_at(0).ok_or_else(seek_error)?;
-                    self.commit_seek(at0, pkt.as_ref().map(|(info, _)| info));
-                    self.decoded_position(position, end);
-                    let res = ReadOutcome::Frames {
-                        count,
-                        position,
-                        source_span: Some(span),
-                    };
-                    return Ok((res, pkt));
                 }
                 ReadOutcome::Eof { position } => {
                     self.check_failure()?;
                     self.finish(position)?;
+                    return Ok((res, None));
                 }
                 ReadOutcome::Pending { reason, .. } => {
                     self.check_failure()?;
                     let position = self.position();
-                    return Ok((ReadOutcome::Pending { reason, position }, None));
+                    return Ok((ReadOutcome::Pending { position, reason }, None));
                 }
             }
-            return Ok((result, None));
         }
     }
+
+    pub(super) fn read_into(&mut self, mut out: Buf<'_, '_, B>) -> ReadRes {
+        self.sync()?;
+        let ch = self.spec().channel_count().map_err(DecodeError::from)?;
+        let scale = [1, ch.get()][usize::from(matches!(&out, Output::Interleaved(_)))];
+        let (want, position) = (out.capacity()? / scale, self.position());
+        if self.at_end() {
+            return Ok((ReadOutcome::Eof { position }, None));
+        }
+        if want == 0 {
+            let reason = PendingReason::Buffering;
+            return Ok((ReadOutcome::Pending { position, reason }, None));
+        }
+        if let Some(hit) = self.read_cached(&mut out, (want, scale))? {
+            return Ok(hit);
+        }
+        self.align()?;
+        self.decode_loop(&mut out, want * scale)
+    }
+
     /// Return the available reverse prefix before the first cache miss.
     ///
     /// # Errors
     /// Returns an error for an invalid page or generation.
-    pub fn read_reverse_planar(
-        &mut self,
-        end: usize,
-        output: &mut [&mut [B::Element]],
-    ) -> Result<usize, AudioReadError> {
+    pub fn read_reverse_planar(&mut self, end: usize, out: Planes<'_, '_, B>) -> ReadRes<usize> {
         self.sync()?;
         if self
             .eof
-            .is_some_and(|eof| frame(self.spec(), eof).is_ok_and(|eof| end > eof))
+            .is_some_and(|e| frame(self.spec(), e).is_ok_and(|e| end > e))
         {
             return Ok(0);
         }
-        self.window.reverse(end, output)
+        self.window.reverse(end, out)
     }
-    fn reconcile_packet(
-        &mut self,
-        rev: u64,
-        spec: AudioSpec,
-        pv: Option<usize>,
-    ) -> Result<bool, CacheError> {
-        let (current, sv) = (self.inner.source_discontinuity(), self.abr_variant());
-        let variant = sv.or(pv).or(self.variant);
-        let bad_src = current.is_some_and(|s| s.revision() != rev || *s.spec() != spec);
-        if bad_src || sv.zip(pv).is_some_and(|(a, b)| a != b) {
+
+    fn reconcile_packet(&mut self, rev: u64, spec: AudioSpec, pv: Option<usize>) -> CacheRes<bool> {
+        let (cur, sv) = (self.inner.source_discontinuity(), self.abr_variant());
+        let var = sv.or(pv).or(self.variant);
+        let bad = cur.is_some_and(|s| s.revision() != rev || *s.spec() != spec);
+        if bad || sv.zip(pv).is_some_and(|(a, b)| a != b) {
             self.window.clear_pending();
             return Ok(false);
         }
-        let change = SourceDiscontinuity::new(rev, spec);
-        if self.awaiting_packet
-            && current == Some(change)
-            && self.observed == current
-            && spec == self.spec()
-        {
-            let krev = self.key().revision();
-            self.window
-                .reset(krev, change, variant, ScanReuse::Verified)?;
-            self.variant = variant;
-            self.awaiting_packet = false;
+        let chg = SourceDiscontinuity::new(rev, spec);
+        if self.awaiting_packet && cur == Some(chg) && self.observed == cur && spec == self.spec() {
+            let rev_id = self.key().revision();
+            self.window.reset((rev_id, chg), var, ScanReuse::Verified)?;
+            (self.variant, self.awaiting_packet) = (var, false);
         } else if self.observed.map(|s| s.revision()) != Some(rev)
             || spec != self.spec()
-            || variant != self.variant
+            || var != self.variant
         {
-            self.reset_generation(Some(current.unwrap_or(change)), spec, variant)?;
-        } else if current.is_none() {
-            self.observed = Some(change);
+            self.reset_generation(Some(cur.unwrap_or(chg)), spec, var)?;
+        } else if cur.is_none() {
+            self.observed = Some(chg);
         }
         Ok(true)
     }
-    fn reset_generation(
+
+    pub(super) fn reset_generation(
         &mut self,
-        src: Option<SourceDiscontinuity>,
+        s: Disc,
         spec: AudioSpec,
-        var: Option<usize>,
-    ) -> Result<(), CacheError> {
+        v: Option<usize>,
+    ) -> CacheRes {
         let cfg = CacheError::Configuration;
         if matches!(self.decoder, Decoder::Detached) {
             self.decoder = Decoder::Reposition;
@@ -498,251 +526,168 @@ where
             self.cursor = SourceSpan::new(at, at, spec.sample_rate, 1).ok_or(cfg)?;
         }
         let next = self.key().revision().checked_add(1).ok_or(cfg)?;
-        let revision = src.map_or(0, |s| s.revision());
-        let change = SourceDiscontinuity::new(revision, spec);
+        let rev = s.map_or(0, |d| d.revision());
+        let chg = SourceDiscontinuity::new(rev, spec);
         self.window
-            .reset(next.max(revision), change, var, ScanReuse::Isolate)?;
-        self.awaiting_packet = false;
-        self.eof = None;
-        self.observed = src.map(|_| change);
-        self.variant = var;
+            .reset((next.max(rev), chg), v, ScanReuse::Isolate)?;
+        (self.awaiting_packet, self.eof) = (false, None);
+        (self.observed, self.variant) = (s.map(|_| chg), v);
         Ok(())
     }
-    fn seek_to(&mut self, target: Duration, notify: bool) -> Result<SeekOutcome, AudioReadError> {
+
+    pub(super) fn seek_to(&mut self, target: Duration, notify: bool) -> ReadRes<SeekOutcome> {
         self.sync()?;
         self.window.clear_pending();
         if let Ok(cursor) = frame(self.spec(), target)
             && self.eof.is_none_or(|end| target < end)
             && self.lookup(cursor)?.is_some()
         {
-            let point = self.cache_point(cursor)?;
+            let pt = self.cache_point(cursor)?;
             self.inner.abort_seek();
             self.seek_pending = notify;
-            self.replay_position(point);
+            self.replay_position(pt);
             let landed_at = self.position();
             return Ok(SeekOutcome::Landed { target, landed_at });
         }
-        self.decoder = Decoder::Seeking(target);
-        self.seek_pending = notify;
+        (self.decoder, self.seek_pending) = (Decoder::Seeking(target), notify);
         self.seek_decoder(target)
     }
-    fn seek_decoder(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
-        let result = self.inner.resume(target).inspect_err(|e| self.fail(e))?;
+
+    fn seek_decoder(&mut self, target: Duration) -> ReadRes<SeekOutcome> {
+        let res = self.inner.resume(target).inspect_err(|e| self.fail(e))?;
         self.sync()?;
         if matches!(self.decoder, Decoder::Resuming) {
-            let landing = match result {
+            let land = match res {
                 SeekOutcome::Landed { landed_at, .. } => Some(landed_at),
                 SeekOutcome::PastEof { duration, .. } => Some(duration),
                 SeekOutcome::Pending { .. } => None,
             };
-            if let Some(landing) = landing
-                && landing.saturating_sub(self.position()) > Duration::from_nanos(1)
+            if let Some(land) = land
+                && land.saturating_sub(self.position()) > Duration::from_nanos(1)
                 && !self.host_rate.is_some_and(|rate| {
-                    let requested = self.spec().with_sample_rate(rate);
-                    grid_frame(requested, landing)
-                        .is_some_and(|n| frame(requested, target) == Ok(n))
+                    let req = self.spec().with_sample_rate(rate);
+                    grid_frame(req, land).is_some_and(|n| frame(req, target) == Ok(n))
                 })
             {
-                let error = seek_error();
-                self.fail(&error);
-                return Err(error);
+                let err = seek_error();
+                self.fail(&err);
+                return Err(err);
             }
-            return Ok(result);
+            return Ok(res);
         }
-        match result {
-            SeekOutcome::Landed { landed_at, .. } => {
-                self.cursor = time_point(landed_at);
-            }
+        match res {
+            SeekOutcome::Landed { landed_at, .. } => self.cursor = time_point(landed_at),
             SeekOutcome::PastEof { duration, .. } => self.finish(duration)?,
             SeekOutcome::Pending { .. } => {}
         }
-        Ok(result)
+        Ok(res)
     }
-    fn check_failure(&self) -> Result<(), AudioReadError> {
-        if let Some(source) = self.failure {
-            let what = "read decoded source";
-            return Err(AudioReadError::Stream { source, what });
-        }
-        Ok(())
+
+    fn check_failure(&self) -> ReadRes<()> {
+        let Some(source) = self.failure else {
+            return Ok(());
+        };
+        Err(AudioReadError::Stream {
+            source,
+            what: "read decoded source",
+        })
     }
-    fn sync(&mut self) -> Result<(), AudioReadError> {
+
+    pub(super) fn sync(&mut self) -> ReadRes<()> {
         self.sync_generation(None).map_err(cache_error)?;
         self.check_failure()
     }
-    fn sync_generation(&mut self, delivered: Option<AudioSpec>) -> Result<bool, CacheError> {
-        if let Some(failure) = self.terminal_failure() {
-            self.failure = Some(failure);
-            self.seek_pending = false;
-            self.inner.abort_seek();
-            self.window.clear_pending();
-            return Ok(true);
-        }
-        let session_variant = self.abr_variant();
-        let current = self.inner.source_discontinuity();
-        let mut variant = session_variant.or(self.variant);
+
+    fn drain_events(&mut self, sv: Option<usize>, (var, chg): EvOut<'_>) -> CacheRes {
         let rep_var = |r: Option<u32>| {
             r.map(usize::try_from)
                 .transpose()
                 .map_err(|_| CacheError::Configuration)
         };
-        let spec =
-            delivered.unwrap_or_else(|| current.map_or_else(|| self.inner.spec(), |s| *s.spec()));
-        let mut changed = spec != self.spec()
-            || (!self.awaiting_packet && variant != self.variant)
-            || current.is_some_and(|source| Some(source) != self.observed);
         loop {
             match self.events.try_recv() {
                 Ok(env) => match env.event {
                     AudioLaneEvent::Decoder(DecoderEvent::DecoderChanged {
-                        variant: rep,
+                        variant,
                         cause,
                         ..
                     }) => {
-                        variant = session_variant.or(rep_var(rep)?).or(variant);
-                        changed |= cause != DecoderChangeCause::Initial
-                            || (!self.awaiting_packet && variant != self.variant);
+                        let rv = rep_var(variant)?;
+                        *var = sv.or(rv).or(*var);
+                        *chg |= cause != DecoderChangeCause::Initial
+                            || (!self.awaiting_packet && *var != self.variant);
                     }
-                    AudioLaneEvent::Audio(AudioEvent::DecoderReady { variant: rep, .. }) => {
-                        variant = session_variant.or(rep_var(rep)?).or(variant);
-                        changed = true;
+                    AudioLaneEvent::Audio(AudioEvent::DecoderReady { variant, .. }) => {
+                        let rv = rep_var(variant)?;
+                        (*var, *chg) = (sv.or(rv).or(*var), true);
                     }
-                    AudioLaneEvent::Audio(AudioEvent::FormatChanged { .. }) => changed = true,
+                    AudioLaneEvent::Audio(AudioEvent::FormatChanged { .. }) => *chg = true,
                     AudioLaneEvent::Audio(AudioEvent::TrackFailed { failure }) => {
                         self.failure
                             .get_or_insert(FailureSource::Producer { failure });
                     }
                     _ => {}
                 },
-                Err(TryRecvError::Lagged(_)) => changed = true,
-                Err(_) => break,
+                Err(TryRecvError::Lagged(_)) => *chg = true,
+                Err(_) => return Ok(()),
             }
         }
-        if changed {
-            self.reset_generation(current.or(self.observed), spec, variant.or(self.variant))?;
-        } else if self.failure.is_none() {
-            if self.awaiting_packet
-                && let (Some(source), Some(index)) = (current, variant)
-            {
-                self.reconcile_packet(source.revision(), spec, Some(index))?;
-            }
-            if delivered.is_none()
-                && let Some(packet) = self.inner.current_packet()
-            {
-                self.reconcile_packet(packet.source_revision, packet.spec, packet.variant_index)?;
-            }
+    }
+
+    fn reconcile_current(&mut self, cur: SyncCur, deliv: Option<AudioSpec>) -> CacheRes {
+        if self.awaiting_packet
+            && let (Some(src), Some(idx)) = (cur.0, cur.1)
+        {
+            self.reconcile_packet(src.revision(), cur.2, Some(idx))?;
         }
-        if self.failure.is_some() {
-            self.seek_pending = false;
-            self.inner.abort_seek();
-            self.window.clear_pending();
+        if deliv.is_none()
+            && let Some(pkt) = self.inner.current_packet()
+        {
+            self.reconcile_packet(pkt.source_revision, pkt.spec, pkt.variant_index)?;
+        }
+        Ok(())
+    }
+
+    fn sync_generation(&mut self, delivered: Option<AudioSpec>) -> CacheRes<bool> {
+        if let Some(failure) = self.terminal_failure() {
+            self.failure = Some(failure);
+            self.clear_seek();
             return Ok(true);
         }
-        Ok(changed)
-    }
-}
-impl<R, S, B, C> AudioSession for CachedAudioReader<R, S, B, C>
-where
-    R: AudioReader<C>,
-    S: Send + Sync + 'static,
-    B: PlaneStorage + Send + Sync + 'static,
-    B::Element: CacheElement,
-    C: CachedChunk<B>,
-{
-    fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
-        self.inner.source_discontinuity().or(self.observed)
-    }
-    delegate::delegate! {
-        to self.inner {
-            fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
-            fn duration(&self) -> Option<Duration>;
-            fn event_bus(&self) -> &EventBus;
-            fn is_preloaded(&self) -> bool;
-            fn media_origin(&self) -> Option<Duration>;
-            fn metadata(&self) -> &TrackMetadata;
-            fn visible_origin(&self) -> Option<Duration>;
+        let (sv, cur) = (self.abr_variant(), self.inner.source_discontinuity());
+        let mut var = sv.or(self.variant);
+        let spec =
+            delivered.unwrap_or_else(|| cur.map_or_else(|| self.inner.spec(), |s| *s.spec()));
+        let mut chg = spec != self.spec()
+            || (!self.awaiting_packet && var != self.variant)
+            || cur.is_some_and(|s| Some(s) != self.observed);
+        self.drain_events(sv, (&mut var, &mut chg))?;
+        if chg {
+            self.reset_generation(cur.or(self.observed), spec, var.or(self.variant))?;
+        } else if self.failure.is_none() {
+            self.reconcile_current((cur, var, spec), delivered)?;
         }
-    }
-}
-impl<R, S, B, C> AudioRead<C> for CachedAudioReader<R, S, B, C>
-where
-    R: AudioReader<C>,
-    S: Send + Sync + 'static,
-    B: PlaneStorage + Send + Sync + 'static,
-    B::Element: CacheElement,
-    C: CachedChunk<B>,
-{
-    fn decoded_frontier(&self) -> Duration {
-        self.position().max(self.inner.decoded_frontier())
-    }
-    #[cfg(feature = "symphonia")]
-    fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
-        self.inner.pcm_format()
-    }
-    fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
-        self.sync()?;
-        if !self.inner.supports_chunks() || self.at_end() {
-            return Ok(ChunkOutcome::Eof {
-                position: self.position(),
-            });
+        if self.failure.is_some() {
+            self.clear_seek();
+            return Ok(true);
         }
-        if let Some(cursor) = self.cache_cursor() {
-            if let Some(frames) = self.lookup(cursor)? {
-                return self.cached_chunk(cursor, frames);
-            }
-            if self.at_end() {
-                return Ok(ChunkOutcome::Eof {
-                    position: self.position(),
-                });
-            }
-        }
-        self.align()?;
+        Ok(chg)
+    }
+
+    pub(super) fn pull_cached_chunk(&mut self) -> ReadRes<ChunkOutcome<C>> {
         loop {
-            let result = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
-            let deliv = match &result {
-                ChunkOutcome::Chunk(c) => Some(c.info().spec),
-                _ => None,
+            let res = self.inner.next_chunk().inspect_err(|e| self.fail(e))?;
+            let deliv = if let ChunkOutcome::Chunk(c) = &res {
+                Some(c.info().spec)
+            } else {
+                None
             };
             self.sync_generation(deliv).map_err(cache_error)?;
-            match result {
-                ChunkOutcome::Chunk(chunk) => {
-                    let meta = chunk.info();
-                    let ok = self
-                        .reconcile_packet(meta.source_revision, meta.spec, meta.variant_index)
-                        .map_err(cache_error)?;
-                    let admit = self.failure.is_none() && ok;
-                    let frames = usize::try_from(meta.frames).map_err(DecodeError::from)?;
-                    let skip = self.preroll(meta.source_geometry(), frames)?;
-                    let chunk = if skip == 0 {
-                        chunk
-                    } else {
-                        let skipped = u64::try_from(skip).map_err(DecodeError::from)?;
-                        let Some(tail) = (*chunk)
-                            .remaining(skipped)
-                            .map_err(AudioReadError::from)
-                            .inspect_err(|error| self.fail(error))?
-                        else {
-                            self.check_failure()?;
-                            continue;
-                        };
-                        Box::new(tail)
-                    };
-                    let (geom, pkt) = (chunk.info().source_geometry(), Some((chunk.info(), 0)));
-                    let end = {
-                        let (s, rem) = (chunk.interleaved()?, frames - skip);
-                        self.window.append(
-                            Input::Interleaved(&s),
-                            rem,
-                            geom,
-                            meta.end_timestamp,
-                            admit,
-                            pkt,
-                        )?
-                    };
-                    if chunk.info().frames != 0 {
-                        self.commit_seek(chunk.info().timestamp, Some(&chunk.info()));
+            match res {
+                ChunkOutcome::Chunk(c) => {
+                    if let Some(done) = self.deliver_chunk(c)? {
+                        return Ok(done);
                     }
-                    self.decoded_position(meta.end_timestamp, end);
-                    return Ok(ChunkOutcome::Chunk(chunk));
                 }
                 ChunkOutcome::Eof { position } => {
                     self.check_failure()?;
@@ -752,133 +697,68 @@ where
                 ChunkOutcome::Pending { reason, .. } => {
                     self.check_failure()?;
                     let position = self.position();
-                    return Ok(ChunkOutcome::Pending { reason, position });
+                    return Ok(ChunkOutcome::Pending { position, reason });
                 }
             }
         }
     }
-    fn position(&self) -> Duration {
-        self.cursor
-            .position_at(0)
-            .expect("invariant: validated cursor has a representable position")
-    }
-    fn read(&mut self, buf: &mut [B::Element]) -> Result<ReadOutcome, AudioReadError> {
-        self.read_into(Output::Interleaved(buf)).map(|(r, _)| r)
-    }
-    fn read_planar<'a>(
-        &mut self,
-        out: &'a mut [&'a mut [B::Element]],
-    ) -> Result<ReadOutcome, AudioReadError> {
-        self.read_into(Output::Planar(out)).map(|(r, _)| r)
-    }
-    fn spec(&self) -> AudioSpec {
-        self.key().spec()
-    }
-    fn read_with_source<'a>(
-        &mut self,
-        out: Output<'a, 'a, B::Element>,
-    ) -> Result<SourceRead, AudioReadError> {
-        self.read_into(out)
-    }
-    fn terminal_failure(&mut self) -> Option<FailureSource> {
-        self.failure.or_else(|| self.inner.terminal_failure())
-    }
-    delegate::delegate! {
-        to self.inner {
-            fn cached_span(&self) -> Duration;
-            fn current_packet(&self) -> Option<AudioChunkInfo>;
-            fn supports_chunks(&self) -> bool;
+
+    fn deliver_chunk(&mut self, chunk: Box<C>) -> ReadRes<Option<ChunkOutcome<C>>> {
+        let m = chunk.info();
+        let ok = self
+            .reconcile_packet(m.source_revision, m.spec, m.variant_index)
+            .map_err(cache_error)?;
+        let admit = self.failure.is_none() && ok;
+        let frames = usize::try_from(m.frames).map_err(DecodeError::from)?;
+        let skip = self.preroll(m.source_geometry(), frames)?;
+        let chunk = if skip == 0 {
+            chunk
+        } else {
+            let rem = (*chunk).remaining(u64::try_from(skip).map_err(DecodeError::from)?);
+            let Some(tail) = rem
+                .map_err(AudioReadError::from)
+                .inspect_err(|e| self.fail(e))?
+            else {
+                self.check_failure()?;
+                return Ok(None);
+            };
+            Box::new(tail)
+        };
+        let info = chunk.info();
+        let args = (
+            frames - skip,
+            info.source_geometry(),
+            m.end_timestamp,
+            admit,
+        );
+        let s = chunk.interleaved()?;
+        let end = self
+            .window
+            .append(Input::Interleaved(&s), args, Some((info, 0)))?;
+        if info.frames != 0 {
+            self.commit_seek(info.timestamp, Some(&info));
         }
+        self.decoded_position(m.end_timestamp, end);
+        Ok(Some(ChunkOutcome::Chunk(chunk)))
     }
-}
-impl<R, S, B, C> AudioControl for CachedAudioReader<R, S, B, C>
-where
-    R: AudioReader<C>,
-    S: Send + Sync + 'static,
-    B: PlaneStorage + Send + Sync + 'static,
-    B::Element: CacheElement,
-    C: CachedChunk<B>,
-{
-    fn abort_seek(&mut self) {
-        self.seek_pending = false;
-        self.inner.abort_seek();
-    }
-    fn preload(&mut self) -> Result<(), AudioReadError> {
-        self.sync()?;
-        self.inner.preload().inspect_err(|e| self.fail(e))?;
-        self.sync()
-    }
-    fn resume(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_to(target, false)
-    }
-    fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
-        self.seek_to(target, true)
-    }
-    fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
-        if self.failure.is_none() && self.host_rate != Some(rate) {
-            self.inner.set_host_sample_rate(rate);
-            self.host_rate = Some(rate);
-            let current = self.inner.source_discontinuity();
-            let spec = current.map_or_else(|| self.inner.spec(), |source| *source.spec());
-            let variant = self.abr_variant().or(self.variant);
-            if let Err(error) = self.reset_generation(current.or(self.observed), spec, variant) {
-                self.fail(&cache_error(error));
-            }
-        }
-    }
-}
 
-impl<R, S, B, C> From<CachedAudioReader<R, S, B, C>> for (R, AudioCache<S, B>)
-where
-    R: AudioReader<C>,
-    S: Send + Sync + 'static,
-    B: PlaneStorage + Send + Sync + 'static,
-    B::Element: CacheElement,
-    C: CachedChunk<B>,
-{
-    fn from(reader: CachedAudioReader<R, S, B, C>) -> Self {
-        (reader.inner, reader.window.into_cache())
-    }
-}
-
-/// Attach decoded-audio write-through on the reader's owning thread.
-pub trait AudioCacheExt<S: Send + Sync + 'static, B: PlaneStorage = SampleBuffer> {
-    /// # Errors
-    /// Returns an error for an invalid scope, format, or position.
-    fn wrap_reader<C: CachedChunk<B>, R: AudioReader<C>>(
-        self,
-        reader: R,
-        track_scope: TrackScope,
-    ) -> Result<CachedAudioReader<R, S, B, C>, CacheError>;
-}
-
-impl<S, B> AudioCacheExt<S, B> for AudioCache<S, B>
-where
-    S: Send + Sync + 'static,
-    B: PlaneStorage + Send + Sync + 'static,
-    B::Element: CacheElement,
-{
-    fn wrap_reader<C: CachedChunk<B>, R: AudioReader<C>>(
-        self,
-        reader: R,
-        track_scope: TrackScope,
-    ) -> Result<CachedAudioReader<R, S, B, C>, CacheError> {
+    pub(super) fn wrap(cache: AudioCache<S, B>, reader: R, scope: TrackScope) -> CacheRes<Self> {
         let observed = reader.source_discontinuity();
-        let revision = observed.map(|source| source.revision());
         let variant = reader.abr_handle().and_then(|h| h.current_variant_index());
         let chunks = reader.supports_chunks();
-        let spec = observed.map_or_else(|| reader.spec(), |source| *source.spec());
+        let spec = observed.map_or_else(|| reader.spec(), |s| *s.spec());
         let cursor = time_point(reader.position());
         let events = reader.event_bus().subscribe::<AudioLaneEvent>();
-        let window = Window::try_new(self, track_scope, spec, revision, variant, chunks)?;
-        Ok(CachedAudioReader {
-            chunk: PhantomData,
+        let init = (observed.map(|s| s.revision()), variant, chunks);
+        let window = Window::try_new(cache, scope, spec, init)?;
+        Ok(Self {
             cursor,
             events,
             observed,
-            awaiting_packet: chunks && variant.is_none() && observed.is_some(),
             variant,
             window,
+            chunk: PhantomData,
+            awaiting_packet: chunks && variant.is_none() && observed.is_some(),
             decoder: Decoder::Aligned,
             seek_pending: false,
             eof: None,
