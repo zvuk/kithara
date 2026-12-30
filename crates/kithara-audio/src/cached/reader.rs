@@ -118,11 +118,6 @@ where
         self.reset_generation(Some(change), *change.spec(), var)
     }
 
-    #[must_use]
-    pub const fn cache(&self) -> &AudioCache<S, B> {
-        &self.window.cache
-    }
-
     pub(super) fn cache_cursor(&self) -> Option<usize> {
         if matches!(
             self.decoder,
@@ -239,11 +234,6 @@ where
             return Ok(());
         };
         self.window.finish(end)
-    }
-
-    #[must_use]
-    pub const fn key(&self) -> &MaterializationKey {
-        &self.window.key
     }
 
     pub(super) fn lookup(&mut self, cursor: usize) -> ReadRes<Option<usize>> {
@@ -405,6 +395,17 @@ where
         let admit = ok && self.failure.is_none();
         self.finish_frames(o, (n - skip, scale, pos, span), pkt, admit)
             .map(Some)
+    }
+
+    delegate::delegate! {
+        to self.window {
+            #[must_use]
+            #[field(&cache)]
+            pub const fn cache(&self) -> &AudioCache<S, B>;
+            #[must_use]
+            #[field(&key)]
+            pub const fn key(&self) -> &MaterializationKey;
+        }
     }
 }
 

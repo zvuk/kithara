@@ -352,18 +352,10 @@ impl AudioSource for Deferred {
         self.2.then(|| SourceDiscontinuity::new(0, self.0.spec()))
     }
 
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        Some(self.0.spec().sample_rate)
-    }
-
     fn seek(&mut self, target: Duration) -> ReadRes<SeekOutcome> {
         let outcome = self.0.seek(target)?;
         self.1.set_position(self.0.position());
         Ok(outcome)
-    }
-
-    fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
-        self.0.set_host_sample_rate(rate);
     }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
@@ -371,6 +363,15 @@ impl AudioSource for Deferred {
             panic!()
         };
         TrackStep::Produced(Fetch::data(*c))
+    }
+
+    delegate::delegate! {
+        to self.0 {
+            #[expr(Some($.sample_rate))]
+            #[call(spec)]
+            fn host_sample_rate(&self) -> Option<NonZeroU32>;
+            fn set_host_sample_rate(&mut self, rate: NonZeroU32);
+        }
     }
 }
 

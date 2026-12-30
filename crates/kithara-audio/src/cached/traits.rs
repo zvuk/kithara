@@ -26,10 +26,6 @@ where
     B: PlaneStorage + Send + Sync + 'static,
     B::Element: CacheElement,
 {
-    fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
-        self.inner.source_discontinuity().or(self.observed)
-    }
-
     delegate::delegate! {
         to self.inner {
             fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
@@ -38,6 +34,8 @@ where
             fn is_preloaded(&self) -> bool;
             fn media_origin(&self) -> Option<Duration>;
             fn metadata(&self) -> &TrackMetadata;
+            #[expr($.or(self.observed))]
+            fn source_discontinuity(&self) -> Option<SourceDiscontinuity>;
             fn visible_origin(&self) -> Option<Duration>;
         }
     }
@@ -85,14 +83,6 @@ where
         self.read_into(Output::Planar(out)).map(|(r, _)| r)
     }
 
-    fn spec(&self) -> AudioSpec {
-        self.key().spec()
-    }
-
-    fn read_with_source<'a>(&mut self, out: Buf<'a, B::Element>) -> ReadRes<SourceRead> {
-        self.read_into(out)
-    }
-
     fn terminal_failure(&mut self) -> Option<FailureSource> {
         self.failure.or_else(|| self.inner.terminal_failure())
     }
@@ -104,6 +94,13 @@ where
             #[cfg(feature = "symphonia")]
             fn pcm_format(&self) -> Option<kithara_decode::PcmFormat>;
             fn supports_chunks(&self) -> bool;
+        }
+        to self {
+            #[expr($.spec())]
+            #[call(key)]
+            fn spec(&self) -> AudioSpec;
+            #[call(read_into)]
+            fn read_with_source<'a>(&mut self, out: Buf<'a, B::Element>) -> ReadRes<SourceRead>;
         }
     }
 }
