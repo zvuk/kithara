@@ -17,7 +17,7 @@ use crate::{
 
 pub(super) const PAGE: usize = 64;
 pub(super) const BYTES: usize = PAGE * 2 * size_of::<f32>();
-type Cached<R = Decoder> = CachedAudioReader<R, test_pools::TestPools>;
+pub(super) type Cached<R = Decoder> = CachedAudioReader<R, test_pools::TestPools>;
 type ReadRes<T = ReadOutcome> = Result<T, AudioReadError>;
 type DefSetup = (CancelScope, Cached<Audio<()>>, AbrHandle);
 type Disc = Option<SourceDiscontinuity>;
@@ -26,7 +26,7 @@ const SEEK_ERR: DecodeError = DecodeError::SeekFailed { detail: "seek" };
 
 pub(super) struct Decoder {
     pub(super) bus: EventBus,
-    metadata: TrackMetadata,
+    pub(super) metadata: TrackMetadata,
     pub(super) spec: AudioSpec,
     pub(super) calls: usize,
     pub(super) seeks: usize,
@@ -240,7 +240,7 @@ impl AudioControl for Decoder {
 #[derive(Default)]
 pub(super) struct Chunked {
     pub(super) decoder: Decoder,
-    last_packet: Option<AudioChunkInfo>,
+    pub(super) last_packet: Option<AudioChunkInfo>,
     pub(super) restart_lane: bool,
     pub(super) reported: Option<SourceDiscontinuity>,
     pub(super) variant: Option<usize>,
