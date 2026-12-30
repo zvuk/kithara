@@ -51,10 +51,8 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
     drain(&mut r, 1);
     let (target, landed_at) = (time(r.spec(), PAGE), time(r.spec(), PAGE - 1));
     let mut events = r.event_bus().subscribe::<AudioEvent>();
-    assert_eq!(
-        r.seek(target).unwrap(),
-        SeekOutcome::Landed { target, landed_at }
-    );
+    let want = SeekOutcome::Landed { target, landed_at };
+    assert_eq!(r.seek(target).unwrap(), want);
     assert!(r.position() == landed_at && abr.is_locked());
     assert_eq!(seek_events(&mut events), (0, Vec::new()));
     if chunks {
@@ -109,9 +107,8 @@ fn scanning_another_track_preserves_resident_packets() {
     let mut store = cache(&scope);
     for (id, offset) in [(1, 100.), (2, 200.)] {
         let track = TrackScope::new(id).with_policy(CacheWritePolicy::BackgroundScan);
-        let mut scan = store
-            .wrap_reader(identified(Some(&scope), offset), track)
-            .unwrap();
+        let src = identified(Some(&scope), offset);
+        let mut scan = store.wrap_reader(src, track).unwrap();
         drain(&mut scan, 2);
         assert!(scan.cache().contains_page(scan.key(), 1));
         (_, store) = scan.into();
@@ -143,33 +140,27 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
     let (key, held) = (seed.key().clone(), seed.pin_window(0..1).unwrap());
     let (_, store): (_, AudioCache<_>) = seed.into();
     let scan_at = track.with_policy(CacheWritePolicy::BackgroundScan);
-    let mut scan = store
-        .wrap_reader(identified(Some(&scope), 200.), scan_at)
-        .unwrap();
+    let src2 = identified(Some(&scope), 200.);
+    let mut scan = store.wrap_reader(src2, scan_at).unwrap();
     drain(&mut scan, 1);
     assert!(scan.key() == &key && scan.cache().valid_frames(&key, 0) == Some(n));
     assert!(scan.cache().packet_at(0).is_none());
     let (_, store): (_, AudioCache<_>) = scan.into();
     let new_left = if chunks {
-        let mut play = store
-            .wrap_reader(identified(Some(&scope), 300.), track)
-            .unwrap();
+        let src3 = identified(Some(&scope), 300.);
+        let mut play = store.wrap_reader(src3, track).unwrap();
         drain(&mut play, 1);
         let p = play.open_rt_reader().page(0).unwrap();
         assert!((play.inner.decoder.calls, p.valid_frames()) == (1, PAGE));
         p.channel(0).unwrap()[0]
     } else {
         let abr = Some(abr_handle(7, scope.token()));
-        let mut plain = store
-            .wrap_reader(
-                Decoder {
-                    abr,
-                    offset: 300.,
-                    ..Decoder::default()
-                },
-                track,
-            )
-            .unwrap();
+        let dec = Decoder {
+            abr,
+            offset: 300.,
+            ..Decoder::default()
+        };
+        let mut plain = store.wrap_reader(dec, track).unwrap();
         drain(&mut plain, 1);
         let p = plain.open_rt_reader().page(0).unwrap();
         assert!((plain.inner.calls, p.valid_frames()) == (1, PAGE));

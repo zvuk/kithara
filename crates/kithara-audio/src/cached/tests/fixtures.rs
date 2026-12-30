@@ -153,10 +153,11 @@ impl AudioRead for Decoder {
         }
         let chs = usize::from(self.spec.channels());
         let frames = (buf.len() / chs).min(self.end.saturating_sub(self.cursor));
+        let eof = ReadOutcome::Eof {
+            position: self.position(),
+        };
         let Some(count) = NonZeroUsize::new(frames * chs) else {
-            return Ok(ReadOutcome::Eof {
-                position: self.position(),
-            });
+            return Ok(eof);
         };
         let start = u64::try_from(self.cursor).unwrap();
         for frame in buf.chunks_exact_mut(chs).take(frames) {
@@ -175,10 +176,11 @@ impl AudioRead for Decoder {
             let failure = crate::TrackFailureKind::ChannelClosed;
             self.bus.publish(AudioEvent::TrackFailed { failure });
         }
+        let position = self.position();
         Ok(ReadOutcome::Frames {
             count,
             source_span,
-            position: self.position(),
+            position,
         })
     }
     fn read_planar<'a>(
@@ -211,10 +213,8 @@ impl AudioControl for Decoder {
             return Ok(SeekOutcome::Pending { target, reason });
         }
         self.cursor = cursor;
-        Ok(SeekOutcome::Landed {
-            target,
-            landed_at: self.position(),
-        })
+        let landed_at = self.position();
+        Ok(SeekOutcome::Landed { target, landed_at })
     }
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.spec = self.spec.with_sample_rate(rate);
@@ -356,46 +356,37 @@ impl AudioSource for Deferred {
     }
 }
 pub(super) fn deferred(
-    scope: &CancelScope,
+    s: &CancelScope,
     report: bool,
     coarse_back: usize,
     overshoot: usize,
 ) -> (Audio<()>, AbrHandle) {
-    let (playhead, abr) = (Arc::new(PlayheadState::new()), abr_handle(1, scope.token()));
+    let (playhead, abr) = (Arc::new(PlayheadState::new()), abr_handle(1, s.token()));
     let decoder = Decoder {
         coarse_back,
         overshoot,
         ..Decoder::default()
     };
-    let (spec, inner) = (
-        decoder.spec,
-        Chunked {
-            decoder,
-            ..Chunked::default()
-        },
-    );
+    let spec = decoder.spec;
+    let inner = Chunked {
+        decoder,
+        ..Chunked::default()
+    };
     let src = Deferred {
         inner,
         playhead: playhead.clone(),
         report,
     };
-    (
-        Audio::with_source(src, spec, playhead, Some(abr.clone()), &scope.token()),
-        abr,
-    )
+    let audio = Audio::with_source(src, spec, playhead, Some(abr.clone()), &s.token());
+    (audio, abr)
 }
-pub(super) fn cache(scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
-    let (cfg, pools) = (
-        AudioCacheConfig::new(6 * BYTES, PAGE),
-        test_pools::pools_with_budget(6 * BYTES),
-    );
-    AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap()
+pub(super) fn cache(s: &CancelScope) -> AudioCache<test_pools::TestPools> {
+    let cfg = AudioCacheConfig::new(6 * BYTES, PAGE);
+    let pools = test_pools::pools_with_budget(6 * BYTES);
+    AudioCache::try_new::<f32>(cfg, pools, &s.token()).unwrap()
 }
-pub(super) fn wrap<R: AudioReader>(
-    cache: AudioCache<test_pools::TestPools>,
-    source: R,
-) -> Cached<R> {
-    cache.wrap_reader(source, TrackScope::new(1)).unwrap()
+pub(super) fn wrap<R: AudioReader>(c: AudioCache<test_pools::TestPools>, s: R) -> Cached<R> {
+    c.wrap_reader(s, TrackScope::new(1)).unwrap()
 }
 pub(super) fn setup() -> (CancelScope, Cached) {
     let scope = CancelScope::new(None);

@@ -15,28 +15,22 @@ use crate::{
     ReadOutcome, SourceDiscontinuity, test_pools,
 };
 
+type DiskReader<R> = CachedAudioReader<R, test_pools::TestPools>;
+
 fn disk_cache(root: &TestTempDir, scope: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let pools = test_pools::pools();
     let root = root.path().into();
     let b = AssetStore::builder(pools.clone()).backend(StorageBackend::Disk { root });
-    let cfg = b
-        .max_bytes(1_048_576)
-        .max_assets(64)
-        .cancel(scope.token())
-        .into_config();
+    let b = b.max_bytes(1_048_576).max_assets(64);
+    let cfg = b.cancel(scope.token()).into_config();
     let disk = AudioDisk::open(cfg, DiskRetentionPolicy::QuotaLru).unwrap();
     let cfg = AudioCacheConfig::new(8 * BYTES, PAGE)
         .with_codec(DiskCodec::graph_f32())
         .with_disk(disk);
     AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap()
 }
-fn open<R: AudioReader>(
-    root: &TestTempDir,
-    scope: &CancelScope,
-    source: R,
-    track: TrackScope,
-) -> CachedAudioReader<R, test_pools::TestPools> {
-    disk_cache(root, scope).wrap_reader(source, track).unwrap()
+fn open<R: AudioReader>(r: &TestTempDir, s: &CancelScope, src: R, t: TrackScope) -> DiskReader<R> {
+    disk_cache(r, s).wrap_reader(src, t).unwrap()
 }
 #[kithara::test]
 fn background_scan_keeps_playback_resident_and_warms_disk() {
@@ -105,10 +99,8 @@ fn disk_scan_and_private_pages_keep_verified_replay(#[case] private_first: bool)
     let track = TrackScope::new(6);
     let scan_track = track.with_policy(CacheWritePolicy::BackgroundScan);
     if private_first {
-        drain(
-            &mut open(&root, &scope, identified(Some(&scope), 0.), track),
-            12,
-        );
+        let src = identified(Some(&scope), 0.);
+        drain(&mut open(&root, &scope, src, track), 12);
     }
     let mut scan = open(&root, &scope, identified(Some(&scope), 0.), scan_track);
     drain(&mut scan, 12);
@@ -237,10 +229,8 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     drain(&mut seed, 12);
     drop(seed);
     let mut play = open(&root, &scope, identified(Some(&scope), 300.), track);
-    assert_eq!(
-        play.read_reverse_planar(PAGE, &mut [&mut [0.; 4]]).unwrap(),
-        0
-    );
+    let mut rev = [0.; 4];
+    assert_eq!(play.read_reverse_planar(PAGE, &mut [&mut rev]).unwrap(), 0);
     let priv0 = find("private-000000.raw");
     let saved_priv = pin(&priv0);
     let mut out = [0.; 2 * PAGE];
@@ -262,12 +252,8 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
         offset,
         ..Decoder::default()
     };
-    let mut scan = open(
-        &root,
-        &scope,
-        dec(3, 100.),
-        t8.with_policy(CacheWritePolicy::BackgroundScan),
-    );
+    let t8_scan = t8.with_policy(CacheWritePolicy::BackgroundScan);
+    let mut scan = open(&root, &scope, dec(3, 100.), t8_scan);
     assert!(matches!(
         scan.read(&mut out),
         Ok(ReadOutcome::Frames { .. })
