@@ -301,7 +301,7 @@ fn hard_timeout_watchdog_disarms_after_normal_completion() {
 }
 
 #[kithara::test(tokio, timeout(Quick), flash(false))]
-#[ignore = "hard-timeout child; parent re-executes this binary"]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=hard_timeout_delivers_evidence_before_abort)'"]
 async fn hard_timeout_child_blocks_runtime() {
     loop {
         thread::park();
@@ -309,7 +309,7 @@ async fn hard_timeout_child_blocks_runtime() {
 }
 
 #[kithara::test(tokio, timeout(Quick), flash(false))]
-#[ignore = "hard-timeout child; parent re-executes this binary"]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=hard_timeout_aborts_while_stderr_is_locked)'"]
 async fn hard_timeout_child_blocks_runtime_with_locked_stderr() {
     let stderr = std::io::stderr();
     let _locked = stderr.lock();
@@ -319,11 +319,11 @@ async fn hard_timeout_child_blocks_runtime_with_locked_stderr() {
 }
 
 #[kithara::test(tokio, timeout(Quick), flash(false))]
-#[ignore = "hard-timeout child; parent re-executes this binary"]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=hard_timeout_watchdog_disarms_after_normal_completion)'"]
 async fn hard_timeout_child_completes() {}
 
 #[test]
-#[ignore = "hard-timeout child; parent re-executes this binary"]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=hard_timeout_watchdog_disarms_after_normal_completion)'"]
 fn hard_timeout_child_observes_completed_wrapper() {
     hard_timeout_child_completes();
     thread::sleep(hard_deadline() + Duration::from_secs(1));

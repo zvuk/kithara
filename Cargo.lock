@@ -6693,8 +6693,6 @@ dependencies = [
  "kithara-test-dylib",
  "kithara-test-utils",
  "num-traits",
- "tracing",
- "url",
 ]
 
 [[package]]

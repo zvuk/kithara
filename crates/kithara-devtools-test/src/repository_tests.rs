@@ -51,7 +51,7 @@ fn repository_readers_follow_the_running_checkout() {
 }
 
 #[test]
-#[ignore = "executed by the relocation subprocess"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-test) & test(=repository_tests::repository_readers_follow_the_running_checkout)'"]
 fn read_relocated_project() {
     let config = ProjectConfig::load(&root()).expect("executing checkout configuration");
     assert_eq!(config.project.name, "relocated");

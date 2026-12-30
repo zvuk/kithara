@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{fmt, io::Cursor};
 
 use kithara::{
     decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory},
@@ -158,7 +158,7 @@ async fn test_signal_server_encoded_formats_are_decodable(
 
     spawn_blocking(move || {
         let result = DecoderFactory::create_with_probe(
-            Cursor::new(bytes.to_vec()),
+            Cursor::new(bytes),
             Some(ext),
             DecoderConfig::<kithara::resampler::NoResamplerBackend, TestPools>::builder()
                 .pools(pools())
@@ -183,7 +183,7 @@ async fn test_signal_server_encoded_formats_are_decodable(
             };
             assert!(!chunk.samples.is_empty());
             assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
-            nonzero |= chunk.samples.iter().any(|sample| sample.abs() > 0.01);
+            nonzero = nonzero || chunk.samples.iter().any(|sample| sample.abs() > 0.01);
             frames += chunk.frames();
         }
         assert!(frames > 0);
@@ -227,7 +227,7 @@ async fn test_signal_server_aac_and_flac_roundtrip_produce_expected_pcm(
     let bytes = response.bytes().await.unwrap();
     spawn_blocking(move || {
         let mut decoder = DecoderFactory::create_with_probe(
-            Cursor::new(bytes.to_vec()),
+            Cursor::new(bytes),
             Some(ext),
             DecoderConfig::<kithara::resampler::NoResamplerBackend, TestPools>::builder()
                 .pools(pools())
@@ -250,7 +250,7 @@ async fn test_signal_server_aac_and_flac_roundtrip_produce_expected_pcm(
             };
             assert_eq!(chunk.spec().sample_rate.get(), 44_100);
             assert_eq!(chunk.spec().channels(), 2);
-            assert_valid_pcm_samples(&chunk.samples, format!("{name} chunk {chunk_idx}").as_str());
+            assert_valid_pcm_samples(&chunk.samples, format_args!("{name} chunk {chunk_idx}"));
             total_frames += chunk.frames();
             if detect_direction(&chunk.samples, chunk.spec().channels() as usize)
                 == SignalDirection::Ascending
@@ -328,7 +328,6 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
         "packaged {label} media playlist should expose multiple segments, got {segment_paths:?}"
     );
 
-    let mut segment_lengths = Vec::with_capacity(segment_paths.len());
     let mut mp4_bytes = Vec::with_capacity(init.len() + 16_384 * segment_paths.len());
     mp4_bytes.extend_from_slice(&init);
     for segment_path in segment_paths {
@@ -355,14 +354,13 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
             !segment.is_empty(),
             "packaged {label} segment {segment_path} must not be empty"
         );
-        segment_lengths.push((segment_path.to_string(), segment.len()));
         mp4_bytes.extend_from_slice(&segment);
     }
 
     let samples = kithara_integration_tests::pcm_oracle::decode(&mp4_bytes)
         .await
         .unwrap_or_else(|error| panic!("packaged {label}: {error:#}"));
-    assert_valid_pcm_samples(&samples, &format!("packaged {label} decoded PCM"));
+    assert_valid_pcm_samples(&samples, format_args!("packaged {label} decoded PCM"));
 
     assert!(
         samples.len() >= 4096,
@@ -540,7 +538,7 @@ fn embedded_mp3_contains_data(tone_mp3: &'static [u8]) {
     assert!(!tone_mp3.is_empty());
 }
 
-fn assert_valid_pcm_samples(samples: &[f32], context: &str) {
+fn assert_valid_pcm_samples(samples: &[f32], context: fmt::Arguments<'_>) {
     assert!(
         !samples.is_empty(),
         "{context}: decoded PCM chunk must not be empty"

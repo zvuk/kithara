@@ -921,7 +921,7 @@ mod subject {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=command::subject::command_modes_execute_and_archive_the_subject_checkout)'"]
     fn record_subject_execution() {
         let cwd = std::env::current_dir().expect("child cwd");
         let target = std::env::var(consts::TARGET_DIR_ENV).expect("child build directory");
@@ -2865,7 +2865,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=command::tests::a_lane_that_owns_its_repeats_is_launched_once)'"]
     fn record_repeats() {
         let record = std::env::var_os(consts::REPEATS_RECORD_ENV).expect("record path");
         let value = std::env::var(consts::REPEATS_ENV).unwrap_or_else(|_| "unset".to_owned());
@@ -3611,7 +3611,7 @@ mod engine_selection_tests {
     }
 
     #[test]
-    #[ignore = "subprocess entrypoint"]
+    #[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=command::engine_selection_tests::pinned_nextest_keeps_engine_contracts_and_rejects_support_tests)'"]
     fn check_pinned_engine_fixture() {
         let project = ProjectConfig::load(&root()).expect("repository config");
         let fixture = engine_fixture(&project);

@@ -80,8 +80,9 @@ animation frame to process events. Stop the loop before you free the player.
 ```ts
 const player = new AudioPlayer();
 const button = document.querySelector("button")!;
+const track = player.append(new URL("/track.mp3", location.href).href);
 button.onclick = () => {
-  player.append(new URL("/track.mp3", location.href).href);
+  player.select(track);
   player.play();
 };
 
@@ -112,4 +113,13 @@ The command installs TypeScript in `web/`. The `npm pack` hook builds the
 typed SDK with the FFI Trunk config. The test installs that tarball offline,
 checks the assets, and runs `tsc --noEmit` on an isolated consumer.
 Only the checked tarball goes to the output directory. The command cannot
-replace an existing tarball. Browser playback needs a separate check.
+replace an existing tarball.
+
+## Check playback from the tarball
+
+1. In a separate Vite or Webpack app, run `npm install /path/to/player.tgz` with the generated archive path.
+2. Copy the installed assets and set the headers as described above.
+3. Serve a test file at `/track.mp3`. Add a button and the playback example to the app.
+4. Open the production build on HTTPS or localhost. Check that `window.crossOriginIsolated` is `true`.
+5. Click the button. Check that the Worker starts and the AudioWorklet loads without errors.
+6. Confirm audible output and an increasing `player.currentTimeMs()` while the track plays.

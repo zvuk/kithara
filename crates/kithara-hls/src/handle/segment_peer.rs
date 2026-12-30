@@ -41,7 +41,7 @@ impl SegmentPeer {
     }
 }
 
-/// Use the representation total when known. Otherwise use the body length.
+/// Use the `Content-Range` total when known. Otherwise read `Content-Length`.
 pub(crate) fn parse_size_headers(headers: &Headers) -> u64 {
     if let Some(raw) = headers.get("content-range")
         && let Ok(range) = raw.parse::<ContentRange>()

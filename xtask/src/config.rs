@@ -1004,6 +1004,12 @@ pub(crate) struct ReleaseConfig {
     /// Workspace-relative trunk `dist` dir zipped into [`Self::wasm_asset`]
     /// (the `just platform wasm build` output).
     pub(crate) wasm_dist: String,
+    /// Studio bundle zip name. Empty disables the studio.
+    pub(crate) wasm_app_asset: String,
+    /// Workspace-relative `dist` dir zipped into [`Self::wasm_app_asset`].
+    pub(crate) wasm_app_dist: String,
+    /// Relative Pages directory the studio is served from.
+    pub(crate) wasm_app_pages_path: String,
     /// Branch GitHub Pages classic serves from (force-orphan deploy of the
     /// site).
     pub(crate) pages_branch: String,
@@ -1047,6 +1053,7 @@ impl ReleaseConfig {
             self.core_asset.as_str(),
             self.merged_asset.as_str(),
             self.wasm_asset.as_str(),
+            self.wasm_app_asset.as_str(),
         ]
         .into_iter()
         .chain(self.platform_assets.iter().map(String::as_str))

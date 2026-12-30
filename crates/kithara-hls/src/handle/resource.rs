@@ -5,6 +5,7 @@ use kithara_assets::{
 };
 use kithara_bufpool::HasPool;
 use kithara_stream::{StreamError, StreamResult};
+use kithara_test_utils::kithara;
 use url::Url;
 
 use crate::{HlsError, decrypt_processor::as_process_ctx, segment::SegmentContent};
@@ -57,7 +58,9 @@ where
     /// Open the resource for reading. `Ok(None)` means it is not on disk yet
     /// (`NotFound`) - the caller treats that as a pending read.
     pub(crate) fn open(&self) -> StreamResult<Option<AssetReader<S>>> {
-        match self.scope.store().open_resource(self.key, None) {
+        let opened = self.scope.store().open_resource(self.key, None);
+        kithara::probe_event!(segment_resource_opened, opened = opened.is_ok());
+        match opened {
             Ok(res) => Ok(Some(res)),
             Err(AssetsError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StreamError::Source(HlsError::from(e).into())),
@@ -72,7 +75,6 @@ mod tests {
     use kithara_assets::{
         AcquisitionResult, AssetResource, AssetSource, AssetStore, StorageBackend, WriteSide,
     };
-    use kithara_test_utils::kithara;
 
     use super::*;
 
