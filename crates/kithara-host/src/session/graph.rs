@@ -22,7 +22,7 @@ use crate::{
     consts::{STEREO_CHANNELS, STEREO_PORTS},
     rt::{PlayerNode, TapNode},
     sampler::{SamplerNode, SamplerWiring},
-    session::context::SessionGraph,
+    session::context::{GraphError, SessionGraph},
 };
 
 pub(crate) fn install_deck<T, S>(
