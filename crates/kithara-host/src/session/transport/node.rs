@@ -53,8 +53,10 @@ pub(crate) fn install(
     let capacity = root_capacity.saturating_add(1);
     install_render_context(store, capacity)?;
     install_applied_spans(store, settings, root_capacity)?;
+    let mut transport = TransportState::new(inbox, session_grid);
+    transport.abandoned = Some(abandoned_rx);
     store
-        .insert(TransportState::new(inbox, session_grid).with_abandoned(abandoned_rx))
+        .insert(transport)
         .map_err(|_| "session transport state store slot already exists")?;
     store
         .insert(TransportObservationInput::new(observation_input))

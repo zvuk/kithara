@@ -161,11 +161,6 @@ impl TransportState {
         }
         Ok(())
     }
-
-    pub(super) fn with_abandoned(mut self, abandoned: HeapCons<ScopeId>) -> Self {
-        self.abandoned = Some(abandoned);
-        self
-    }
 }
 
 impl SessionInbox for TransportState {
