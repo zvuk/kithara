@@ -41,13 +41,14 @@ impl Knob {
         }
     }
 
-    /// Where the value arc starts, as a share of the travel.
+    /// Where the value arc starts, as a share of the travel. A neutral outside
+    /// the travel takes its nearest end.
     fn origin_share(&self) -> f32 {
         let metrics = self.dial.metrics;
         match self.origin {
-            KnobOrigin::Center => {
-                (metrics.neutral_angle - metrics.start_angle) / metrics.sweep_angle
-            }
+            KnobOrigin::Center => ((metrics.neutral_angle - metrics.start_angle)
+                / metrics.sweep_angle)
+                .clamp(0.0, 1.0),
             KnobOrigin::Start => 0.0,
         }
     }
@@ -93,6 +94,7 @@ mod tests {
         builtin,
         draw::{DrawCmd, DrawList, Geom, Paint, Rgba},
         ids::SourceUri,
+        skin::parse_skin_over,
     };
 
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,6 +212,52 @@ mod tests {
                 run.width()
             );
         }
+    }
+
+    #[kithara::test]
+    #[case::small(KnobStyle::Small)]
+    #[case::large(KnobStyle::Large)]
+    fn a_centered_knob_starts_its_arc_inside_the_travel(#[case] style: KnobStyle) {
+        let origin = SourceUri("knob.kskin.ron".to_owned());
+        for line in [
+            "start_angle: 10000000.0, sweep_angle: 3.4",
+            "start_angle: 0.0, sweep_angle: 1.2e-38",
+        ] {
+            let patch =
+                format!(r#"(schema: "kithara.skin", version: 1, id: "wide", knob: ({line}))"#);
+            let doc = parse_skin_over(builtin::skin_doc(), &patch, &origin).unwrap();
+            let skin =
+                Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver()).unwrap();
+            let low = skin.knob.start_angle;
+            let high = low + skin.knob.sweep_angle;
+            let knob = Knob::new(style, KnobOrigin::Center, &skin);
+            for value in [0.0, 0.5, 1.0] {
+                for (start, end) in arcs(&painted(&knob, &at(value), 28.0, 39.0)) {
+                    assert!(
+                        start.is_finite() && end.is_finite(),
+                        "{line} {style:?} {value}: {start} {end}"
+                    );
+                    assert!(
+                        start >= low && start <= high,
+                        "{line} {style:?} {value}: {start}"
+                    );
+                    assert!(end >= low && end <= high, "{line} {style:?} {value}: {end}");
+                }
+            }
+        }
+    }
+
+    fn arcs(list: &DrawList) -> Vec<(f32, f32)> {
+        list.commands()
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Stroke {
+                    geom: Geom::Arc { start, end, .. },
+                    ..
+                } => Some((*start, *end)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {
