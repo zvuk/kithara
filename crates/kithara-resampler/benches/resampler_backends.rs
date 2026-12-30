@@ -1,7 +1,4 @@
-use std::{
-    hint::black_box,
-    num::{NonZeroU32, NonZeroUsize},
-};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, measurement::Measurement};
 use kithara_bufpool::{HasPool, OverallBudget, Pool, PoolConfig, PoolRegion, PoolSlot, VecKey};
@@ -816,11 +813,11 @@ where
     let mut converted = direct.clone();
     let mut render_native = |dst: &mut [Sample<S>]| {
         native
-            .process_exact_span(&[black_box(input)], &mut [dst])
+            .process_exact_span(&[std::hint::black_box(input)], &mut [dst])
             .expect("native span");
     };
     let mut render_adapted = |dst: &mut [Sample<S>]| {
-        for (out, &src) in single_in.iter_mut().zip(black_box(input)) {
+        for (out, &src) in single_in.iter_mut().zip(std::hint::black_box(input)) {
             *out = Sample::<f32>::convert_from(src, RoundNearest)
                 .expect("input conversion")
                 .get();
@@ -849,14 +846,14 @@ where
     group.bench_function("native", |b| {
         b.iter(|| {
             render_native(&mut direct);
-            black_box(&direct);
-        })
+            std::hint::black_box(&direct);
+        });
     });
     group.bench_function("via_f32", |b| {
         b.iter(|| {
             render_adapted(&mut converted);
-            black_box(&converted);
-        })
+            std::hint::black_box(&converted);
+        });
     });
     group.finish();
 }
@@ -881,12 +878,12 @@ fn bench_glide_reads(c: &mut Criterion) {
         let mut control = vec![0.0_f32; READS];
         let mut candidate = vec![Sample::<f64>::silence().expect("silence"); READS];
         let portable = |dst: &mut [f32]| {
-            for (out, pos) in dst.iter_mut().zip(black_box(&raw)) {
+            for (out, pos) in dst.iter_mut().zip(std::hint::black_box(&raw)) {
                 *out = f32::render(method, &single, pos).expect("raw read");
             }
         };
         let wide = |dst: &mut [Sample<f64>]| {
-            for (out, pos) in dst.iter_mut().zip(black_box(&typed)) {
+            for (out, pos) in dst.iter_mut().zip(std::hint::black_box(&typed)) {
                 *out = Sample::<f64>::render(method, &double, pos).expect("typed read");
             }
         };
@@ -898,14 +895,14 @@ fn bench_glide_reads(c: &mut Criterion) {
         group.bench_function(format!("{case}/f32"), |b| {
             b.iter(|| {
                 portable(&mut control);
-                black_box(&control);
-            })
+                std::hint::black_box(&control);
+            });
         });
         group.bench_function(format!("{case}/typed_f64"), |b| {
             b.iter(|| {
                 wide(&mut candidate);
-                black_box(&candidate);
-            })
+                std::hint::black_box(&candidate);
+            });
         });
     }
     group.finish();
@@ -1040,7 +1037,7 @@ fn bench_rubato_partitions(c: &mut Criterion) {
             let (block, next) = rest.split_at(size.min(rest.len()));
             stream
                 .push(block.iter().copied(), |samples| {
-                    dst.extend_from_slice(samples)
+                    dst.extend_from_slice(samples);
                 })
                 .expect("push");
             rest = next;
@@ -1066,7 +1063,7 @@ fn bench_rubato_partitions(c: &mut Criterion) {
                 |stream| {
                     output.clear();
                     render(stream, sizes, &mut output);
-                    black_box(&output);
+                    std::hint::black_box(&output);
                 },
                 BatchSize::PerIteration,
             );
