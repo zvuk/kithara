@@ -72,24 +72,19 @@ impl PacketTimeline {
         let run = self.runs.get(next.checked_sub(1)?)?;
         let end = self.runs.get(next).map_or(frames, |r| r.start);
         let skip = u64::try_from(offset - run.start).ok()?;
-        Some((
-            Self::shifted(run.packet(spec), skip)?,
-            end.checked_sub(offset)?,
-        ))
+        let shifted = Self::shifted(run.packet(spec), skip)?;
+        Some((shifted, end.checked_sub(offset)?))
     }
     /// Check that two packets share the same track and lane timelines.
     #[must_use]
-    pub fn is_continuation(first: &AudioChunkInfo, distance: u64, next: &AudioChunkInfo) -> bool {
-        first.lane_frame.checked_add(distance) == Some(next.lane_frame)
-            && first.frame_offset.checked_add(distance) == Some(next.frame_offset)
-            && first.segment == next.segment
-            && first.segment_index == next.segment_index
-            && first.variant_index == next.variant_index
-            && first.source_revision == next.source_revision
-            && first.media_origin == next.media_origin
-            && first.media_end == next.media_end
-            && first.end_of_track == next.end_of_track
-            && first.visible_origin == next.visible_origin
+    pub fn is_continuation(a: &AudioChunkInfo, dist: u64, b: &AudioChunkInfo) -> bool {
+        a.lane_frame.checked_add(dist) == Some(b.lane_frame)
+            && a.frame_offset.checked_add(dist) == Some(b.frame_offset)
+            && (a.segment, a.segment_index, a.variant_index)
+                == (b.segment, b.segment_index, b.variant_index)
+            && (a.source_revision, a.media_origin, a.media_end)
+                == (b.source_revision, b.media_origin, b.media_end)
+            && (a.end_of_track, a.visible_origin) == (b.end_of_track, b.visible_origin)
     }
     /// Advance both offsets by the consumed prefix.
     #[must_use]
@@ -124,24 +119,23 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
     /// Returns an error for a cancelled or foreign writer.
     pub fn begin_packets(
         &mut self,
-        writer: &AudioCacheWriter,
+        w: &AudioCacheWriter,
         reuse: ScanReuse,
     ) -> Result<(), CacheError> {
-        writer.check_owner(self)?;
+        w.check_owner(self)?;
         self.clock = self.clock.checked_add(1).ok_or(CacheError::Configuration)?;
-        let is_scan =
-            writer.policy == CacheWritePolicy::BackgroundScan && reuse == ScanReuse::Verified;
-        let owner = if is_scan {
+        let scan = w.policy == CacheWritePolicy::BackgroundScan && reuse == ScanReuse::Verified;
+        let owner = if scan {
             0
         } else {
             self.sessions.hash_one(self.clock).max(1)
         };
-        let pending = PacketTimeline::default();
+        let (key, pending) = (w.key.clone(), PacketTimeline::default());
         self.packets = Some(PacketSession {
-            key: writer.key.clone(),
+            key,
+            pending,
             owner,
             reuse,
-            pending,
         });
         Ok(())
     }
@@ -168,13 +162,13 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
     }
     pub(crate) fn take_packets(
         &mut self,
-        key: &MaterializationKey,
-        frames: usize,
+        k: &MaterializationKey,
+        n: usize,
     ) -> Result<PacketTimeline, CacheError> {
         let err = CacheError::Configuration;
-        let s = self.packets.as_mut().filter(|s| &s.key == key).ok_or(err)?;
+        let s = self.packets.as_mut().filter(|s| &s.key == k).ok_or(err)?;
         let mut packets = mem::take(&mut s.pending);
-        if !packets.covers(frames) {
+        if !packets.covers(n) {
             return Err(err);
         }
         packets.owner = s.owner;
@@ -193,19 +187,19 @@ where
     /// Returns an error for an invalid sequence, writer or insufficient RAM.
     pub fn stage_packet(
         &mut self,
-        writer: &AudioCacheWriter,
+        w: &AudioCacheWriter,
         start: usize,
-        packet: AudioChunkInfo,
+        pkt: AudioChunkInfo,
     ) -> Result<(), CacheError> {
-        writer.check_owner(self)?;
+        w.check_owner(self)?;
         let err = CacheError::Configuration;
         let s = self
             .packets
             .as_mut()
-            .filter(|s| s.key == writer.key)
+            .filter(|s| s.key == w.key)
             .ok_or(err)?;
         let pending = &mut s.pending;
-        if start >= self.config.page_frames || packet.spec != writer.key.spec {
+        if start >= self.config.page_frames || pkt.spec != w.key.spec {
             return Err(err);
         }
         if let Some(last) = pending.runs.last_mut() {
@@ -213,27 +207,22 @@ where
                 return Err(err);
             }
             let delta = u64::try_from(start - last.start).map_err(|_| err)?;
-            if PacketTimeline::is_continuation(&last.packet(packet.spec), delta, &packet) {
+            if PacketTimeline::is_continuation(&last.packet(pkt.spec), delta, &pkt) {
                 if let Some([_, _, _, end]) = last.times.as_deref_mut() {
-                    *end = packet.end_of_track.then_some(packet.end_timestamp);
+                    *end = pkt.end_of_track.then_some(pkt.end_timestamp);
                 }
                 return Ok(());
             }
         }
-        let eot = packet.end_of_track.then_some(packet.end_timestamp);
-        let times = [
-            packet.media_origin,
-            packet.media_end,
-            packet.visible_origin,
-            eot,
-        ];
+        let eot = pkt.end_of_track.then_some(pkt.end_timestamp);
+        let times = [pkt.media_origin, pkt.media_end, pkt.visible_origin, eot];
         let timed = times.iter().any(Option::is_some);
         let full = pending.runs.len() == pending.runs.capacity();
         let grow = if full { pending.runs.len().max(1) } else { 0 };
         let extra = grow * size_of::<Run>()
             + usize::from(timed) * size_of::<Times>()
             + usize::from(pending.runs.is_empty()) * size_of::<PacketTimeline>();
-        self.make_room_with(0, extra, writer.policy)?;
+        self.make_room_with(0, extra, w.policy)?;
         let pending = &mut self.packets.as_mut().ok_or(err)?.pending;
         pending
             .runs
@@ -242,12 +231,12 @@ where
         pending.timed += usize::from(timed);
         pending.runs.push(Run {
             start,
-            frame_offset: packet.frame_offset,
-            lane_frame: packet.lane_frame,
-            source_revision: packet.source_revision,
-            segment: packet.segment,
-            segment_index: packet.segment_index,
-            variant_index: packet.variant_index,
+            frame_offset: pkt.frame_offset,
+            lane_frame: pkt.lane_frame,
+            source_revision: pkt.source_revision,
+            segment: pkt.segment,
+            segment_index: pkt.segment_index,
+            variant_index: pkt.variant_index,
             times: timed.then(|| Box::new(times)),
         });
         Ok(())

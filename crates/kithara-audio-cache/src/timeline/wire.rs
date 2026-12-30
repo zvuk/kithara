@@ -131,8 +131,9 @@ impl PacketLayout {
         if count == 0 || count > frames || timed > count {
             return Err(DiskPage);
         }
+        let header = Some(header);
         Ok(Self {
-            header: Some(header),
+            header,
             owner,
             count,
             timed,

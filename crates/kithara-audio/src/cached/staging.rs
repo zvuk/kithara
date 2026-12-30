@@ -16,10 +16,11 @@ pub(super) use crate::audio::ReadBuffer as Output;
 use crate::{AudioRead, AudioReadError, ReadChunk, SourceRead, SourceSpan};
 
 pub(super) fn cache_error(error: CacheError) -> AudioReadError {
-    DecodeError::Io {
-        source: IoError::other(error),
-    }
-    .into()
+    let source = IoError::other(error);
+    DecodeError::Io { source }.into()
+}
+pub(super) fn cfg_err() -> AudioReadError {
+    cache_error(CacheError::Configuration)
 }
 pub(super) fn frame(spec: AudioSpec, time: Duration) -> Result<usize, CacheError> {
     spec.frame_at(time)
@@ -28,10 +29,8 @@ pub(super) fn frame(spec: AudioSpec, time: Duration) -> Result<usize, CacheError
         .ok_or(CacheError::Configuration)
 }
 pub(super) fn seek_error() -> AudioReadError {
-    DecodeError::SeekFailed {
-        detail: "decoder skipped the cache boundary",
-    }
-    .into()
+    let detail = "decoder skipped the cache boundary";
+    DecodeError::SeekFailed { detail }.into()
 }
 pub(super) fn time_point(position: Duration) -> SourceSpan {
     let nanos = NonZeroU128::new(Duration::from_secs(1).as_nanos())
@@ -46,12 +45,8 @@ pub(super) fn grid_frame(spec: AudioSpec, position: Duration) -> Option<usize> {
         .flatten()
 }
 pub(super) fn project(span: SourceSpan, spec: AudioSpec) -> Option<SourceSpan> {
-    let zero = (0, NonZeroU128::MIN);
-    let ratio = (
-        u128::from(spec.sample_rate.get()),
-        NonZeroU128::from(span.sample_rate()),
-    );
-    span.scaled_from(zero, zero, ratio)
+    let (zero, sr) = ((0, NonZeroU128::MIN), u128::from(spec.sample_rate.get()));
+    span.scaled_from(zero, zero, (sr, NonZeroU128::from(span.sample_rate())))
 }
 fn linear_range(
     spec: AudioSpec,
@@ -297,16 +292,14 @@ where
     ) -> Result<SourceSpan, AudioReadError> {
         let pf = self.cache.page_frames();
         let (index, off) = (frame / pf, frame % pf);
-        let page = self
-            .page(index)
-            .ok_or_else(|| cache_error(CacheError::Configuration))?;
+        let page = self.page(index).ok_or_else(cfg_err)?;
         output.copy_page(page, off, frames)?;
         let range = u64::try_from(off)
             .ok()
             .zip(u64::try_from(off + frames).ok());
         page.source_span()
             .and_then(|span| range.and_then(|(s, e)| span.for_output_range(s..e)))
-            .ok_or_else(|| cache_error(CacheError::Configuration))
+            .ok_or_else(cfg_err)
     }
     fn identity(scope: TrackScope, source: u64, variant: Option<usize>) -> TrackScope {
         const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -349,9 +342,7 @@ where
         if !self.cache.contains_page(&self.key, index) {
             return Ok(false);
         }
-        let end = index
-            .checked_add(1)
-            .ok_or_else(|| cache_error(CacheError::Configuration))?;
+        let end = index.checked_add(1).ok_or_else(cfg_err)?;
         let slots = if playback { self.slots.max(1) } else { 1 };
         let pinned = self
             .pin(end.saturating_sub(slots)..end)
@@ -387,13 +378,9 @@ where
         let (Some(page), Some(span)) = (&self.staging, self.span) else {
             return Ok(());
         };
-        let end = index
-            .checked_add(1)
-            .ok_or_else(|| cache_error(CacheError::Configuration))?;
-        let (start, playback) = (
-            end.saturating_sub(self.slots),
-            self.scope.policy() == CacheWritePolicy::Playback,
-        );
+        let end = index.checked_add(1).ok_or_else(cfg_err)?;
+        let start = end.saturating_sub(self.slots);
+        let playback = self.scope.policy() == CacheWritePolicy::Playback;
         self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
         let pf = self.cache.page_frames();
         let mut sample = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
@@ -483,7 +470,8 @@ where
         let writer = cache.writer(&key, scope.policy())?;
         let pinned = cache.pin(&key, 0..0)?;
         if chunks {
-            let reuse = if source.is_some() && variant.is_some() {
+            let verified = source.is_some() && variant.is_some();
+            let reuse = if verified {
                 ScanReuse::Verified
             } else {
                 ScanReuse::Isolate

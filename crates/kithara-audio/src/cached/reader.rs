@@ -17,7 +17,8 @@ use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, PlaneStorage, Source
 use super::{
     CachedChunk,
     staging::{
-        Input, Output, Window, cache_error, frame, grid_frame, project, seek_error, time_point,
+        Input, Output, Window, cache_error, cfg_err, frame, grid_frame, project, seek_error,
+        time_point,
     },
 };
 use crate::{
@@ -67,9 +68,7 @@ where
     C: CachedChunk<B>,
 {
     fn abr_variant(&self) -> Option<usize> {
-        self.inner
-            .abr_handle()
-            .and_then(|h| h.current_variant_index())
+        self.inner.abr_handle()?.current_variant_index()
     }
     fn align(&mut self) -> Result<(), AudioReadError> {
         if matches!(self.decoder, Decoder::Detached | Decoder::Reposition) {
@@ -92,21 +91,19 @@ where
     /// # Errors
     /// Returns an error if the new key or timeline is invalid.
     pub fn apply_discontinuity(&mut self, change: SourceDiscontinuity) -> Result<(), CacheError> {
-        self.reset_generation(
-            Some(change),
-            *change.spec(),
-            self.abr_variant().or(self.variant),
-        )
+        let variant = self.abr_variant().or(self.variant);
+        self.reset_generation(Some(change), *change.spec(), variant)
     }
     #[must_use]
     pub const fn cache(&self) -> &AudioCache<S, B> {
         &self.window.cache
     }
     fn cache_cursor(&self) -> Option<usize> {
-        if !matches!(
+        let ok = matches!(
             self.decoder,
             Decoder::Aligned | Decoder::Detached | Decoder::Reposition
-        ) {
+        );
+        if !ok {
             return None;
         }
         let (index, denominator) = project(self.cursor, self.spec())?.source_ratio_at(0)?;
@@ -115,9 +112,8 @@ where
             .flatten()
     }
     fn cache_point(&self, index: usize) -> Result<SourceSpan, AudioReadError> {
-        let index = u64::try_from(index).map_err(|_| cache_error(CacheError::Configuration))?;
-        SourceSpan::new(index, index, self.spec().sample_rate, 1)
-            .ok_or_else(|| cache_error(CacheError::Configuration))
+        let idx = u64::try_from(index).map_err(|_| cfg_err())?;
+        SourceSpan::new(idx, idx, self.spec().sample_rate, 1).ok_or_else(cfg_err)
     }
     fn cached_chunk(
         &mut self,
@@ -125,12 +121,9 @@ where
         count: usize,
     ) -> Result<ChunkOutcome<C>, AudioReadError> {
         let mut samples = self.window.chunk_buffer(count).map_err(cache_error)?;
-        let span = self
-            .window
-            .hit(&mut Output::Interleaved(&mut samples), cursor, count)?;
-        let end = cursor
-            .checked_add(count)
-            .ok_or_else(|| cache_error(CacheError::Configuration))?;
+        let mut out = Output::Interleaved(&mut samples);
+        let span = self.window.hit(&mut out, cursor, count)?;
+        let end = cursor.checked_add(count).ok_or_else(cfg_err)?;
         let next = self.cache_point(end)?;
         let info = self.replay_info(cursor, span)?.ok_or_else(seek_error)?;
         let chunk = C::from_cached(info, samples)?;
@@ -231,30 +224,21 @@ where
         if !self.window.lookup(index)? {
             return Ok(None);
         }
-        let valid = self
-            .open_rt_reader()
-            .page(index)
-            .map_err(|_| cache_error(CacheError::Configuration))?
-            .valid_frames();
+        let page = self.open_rt_reader().page(index).map_err(|_| cfg_err())?;
+        let valid = page.valid_frames();
         if valid < pf {
-            let end = u64::try_from(index * pf + valid)
-                .map_err(|_| cache_error(CacheError::Configuration))?;
+            let end = u64::try_from(index * pf + valid).map_err(|_| cfg_err())?;
             self.eof = Some(self.spec().duration_for(end).map_err(DecodeError::from)?);
         }
         let available = valid.saturating_sub(cursor % pf);
-        let frames = match self.eof {
-            Some(end) => available.min(
-                frame(self.spec(), end)
-                    .map_err(cache_error)?
-                    .saturating_sub(cursor),
-            ),
-            None => available,
-        };
-        Ok((frames > 0).then(|| {
-            self.cache()
-                .packet_at(cursor)
-                .map_or(frames, |(_, c)| frames.min(c))
-        }))
+        let cap = self
+            .eof
+            .map(|e| frame(self.spec(), e))
+            .transpose()
+            .map_err(cache_error)?;
+        let frames = cap.map_or(available, |e| available.min(e.saturating_sub(cursor)));
+        let pkt = self.cache().packet_at(cursor);
+        Ok((frames > 0).then(|| pkt.map_or(frames, |(_, c)| frames.min(c))))
     }
     /// Borrow the most recent pinned window without allocating.
     #[must_use]
@@ -329,8 +313,7 @@ where
         if let Some(cursor) = self.cache_cursor() {
             if let Some(available) = self.lookup(cursor)? {
                 let frames = available.min(want);
-                let count = NonZeroUsize::new(frames * scale)
-                    .ok_or_else(|| cache_error(CacheError::Configuration))?;
+                let count = NonZeroUsize::new(frames * scale).ok_or_else(cfg_err)?;
                 let span = self.window.hit(&mut output, cursor, frames)?;
                 let (packet, next) = (
                     self.replay_info(cursor, span)?,
@@ -338,10 +321,11 @@ where
                 );
                 self.commit_seek(position, packet.as_ref());
                 self.replay_position(next);
+                let (position, source_span) = (self.position(), Some(span));
                 let res = ReadOutcome::Frames {
                     count,
-                    position: self.position(),
-                    source_span: Some(span),
+                    position,
+                    source_span,
                 };
                 return Ok((res, packet.map(|info| (info, 0))));
             }
@@ -366,7 +350,7 @@ where
                     source_span,
                 } => {
                     if count.get() > limit {
-                        return Err(cache_error(CacheError::Configuration));
+                        return Err(cfg_err());
                     }
                     let packet_matches = match packet {
                         Some((info, _)) => self
@@ -381,20 +365,19 @@ where
                         self.decoded_position(position, None);
                         return Ok((result, packet));
                     };
-                    let n = usize::try_from(geometry.output_frames())
-                        .map_err(|_| cache_error(CacheError::Configuration))?;
+                    let n = usize::try_from(geometry.output_frames()).map_err(|_| cfg_err())?;
                     let scale = match &output {
                         Output::Interleaved(_) if n > 0 && count.get().is_multiple_of(n) => {
                             count.get() / n
                         }
                         Output::Planar(_) if count.get() == n => 1,
-                        _ => return Err(cache_error(CacheError::Configuration)),
+                        _ => return Err(cfg_err()),
                     };
                     if (!changed || packet_matches)
                         && matches!(output, Output::Interleaved(_))
                         && scale != usize::from(self.spec().channels())
                     {
-                        return Err(cache_error(CacheError::Configuration));
+                        return Err(cfg_err());
                     }
                     let skip = self.preroll(source_span, n)?;
                     if skip >= n {
@@ -415,27 +398,26 @@ where
                     let packet = packet.and_then(|(info, consumed)| {
                         Some((info, consumed.checked_add(u64::try_from(skip).ok()?)?))
                     });
-                    let admit = packet_matches && self.failure.is_none();
+                    let (samples, admit) =
+                        (output.samples(), packet_matches && self.failure.is_none());
                     let end = self.window.append(
-                        output.samples(),
+                        samples,
                         written,
                         Some(span),
                         position,
                         admit,
                         packet,
                     )?;
-                    let count = NonZeroUsize::new(written * scale)
-                        .ok_or_else(|| cache_error(CacheError::Configuration))?;
-                    self.commit_seek(
-                        span.position_at(0).ok_or_else(seek_error)?,
-                        packet.as_ref().map(|(info, _)| info),
-                    );
+                    let count = NonZeroUsize::new(written * scale).ok_or_else(cfg_err)?;
+                    let at0 = span.position_at(0).ok_or_else(seek_error)?;
+                    self.commit_seek(at0, packet.as_ref().map(|(info, _)| info));
                     self.decoded_position(position, end);
+                    let source_span = Some(span);
                     return Ok((
                         ReadOutcome::Frames {
                             count,
                             position,
-                            source_span: Some(span),
+                            source_span,
                         },
                         packet,
                     ));
@@ -446,13 +428,8 @@ where
                 }
                 ReadOutcome::Pending { reason, .. } => {
                     self.check_failure()?;
-                    return Ok((
-                        ReadOutcome::Pending {
-                            reason,
-                            position: self.position(),
-                        },
-                        None,
-                    ));
+                    let position = self.position();
+                    return Ok((ReadOutcome::Pending { reason, position }, None));
                 }
             }
             return Ok((result, None));

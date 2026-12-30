@@ -1174,11 +1174,17 @@ mod native {
         };
         let pf0 =
             |p: &Path, b: u64, k: &MaterializationKey| open_disk(p, b, QuotaLru).prefetch(k, [0]);
+        let w_scan = |c: &mut AudioCache<Pools>, k: &MaterializationKey| {
+            scan_writer(c, k).write(c, 0, 3, Some(geometry(3)), &mut ramp)
+        };
+        let w_play = |c: &mut AudioCache<Pools>, k: &MaterializationKey| {
+            c.writer(k, Playback)
+                .unwrap()
+                .write(c, 0, 8, Some(geometry(8)), &mut ramp)
+        };
         for lock_index in [false, true] {
             let (root, mut cache, k) = bootk(300, QuotaLru);
-            let ws =
-                scan_writer(&mut cache, &k).write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp);
-            assert_eq!(ws, Ok(STORED));
+            assert_eq!(w_scan(&mut cache, &k), Ok(STORED));
             let path = page_file(root.path(), &k, "v1-000000.raw");
             let idx = root.path().join("audio-pages-v2/_index");
             let dir = path.parent().unwrap().to_path_buf();
@@ -1187,10 +1193,8 @@ mod native {
             if lock_index {
                 let _ = (chmod(&q, 0o444).unwrap(), chmod(&idx, 0o555).unwrap());
             }
-            let play = cache.writer(&k, Playback).unwrap();
-            let wrote_p = play.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp);
-            assert_eq!(wrote_p, Ok(WriteStatus::Resident));
-            drop((play, cache));
+            assert_eq!(w_play(&mut cache, &k), Ok(WriteStatus::Resident));
+            drop(cache);
             assert_eq!(pf0(root.path(), 300, &k), Ok(0));
             let _ = (chmod(&dir, 0o755).unwrap(), chmod(&path, 0o644));
             if lock_index {
@@ -1214,19 +1218,22 @@ mod native {
         let rk = key(&ram, 1, 0, 0);
         let mem = ram.materialize(&rk, 8, &mut ramp).unwrap();
         assert!(mem.view(0).is_some());
-        let (r3, mut c3) = boot(600, QuotaLru);
-        let [ka, kb] = [1, 2].map(|id| key(&c3, id, 0, 0));
+        let (r3, mut c3) = boot(900, QuotaLru);
+        let [ka, kb, kc] = [1, 2, 3].map(|id| key(&c3, id, 0, 0));
+        for k in [&ka, &kb] {
+            assert_eq!(w_scan(&mut c3, k), Ok(STORED));
+        }
+        drop(c3);
+        let mut c3 = open_disk(r3.path(), 900, QuotaLru);
         let mut saved = Vec::new();
         for k in [&ka, &kb] {
-            let ws = scan_writer(&mut c3, k).write(&mut c3, 0, 3, Some(geometry(3)), &mut ramp);
-            assert_eq!(ws, Ok(STORED));
             let p = page_file(r3.path(), k, "v1-000000.raw");
             saved.push((p.clone(), fs::read(&p).unwrap()));
             pin(&p);
-            let pw3 = c3.writer(k, Playback).unwrap();
-            let res = pw3.write(&mut c3, 0, 8, Some(geometry(8)), &mut ramp);
-            assert_eq!(res, Ok(WriteStatus::Resident));
+            assert_eq!(w_play(&mut c3, k), Ok(WriteStatus::Resident));
         }
+        c3.evict_source(99);
+        assert_eq!(w_scan(&mut c3, &kc), Ok(STORED));
         drop(c3);
         for (p, bytes) in &saved {
             unpin(p, bytes);
@@ -1237,14 +1244,13 @@ mod native {
         let prefix = format!("{}\n", raw.lines().take(2).collect::<Vec<_>>().join("\n"));
         for bad in [prefix.as_str(), "CLEAN\n", "bad"] {
             fs::write(&q3, bad).unwrap();
-            assert!(pf0(r3.path(), 600, &ka) == Ok(0) && pf0(r3.path(), 600, &kb) == Ok(0));
+            assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &kb) == Ok(0));
         }
         let _ = (fs::write(&q3, &raw).unwrap(), chmod(&q3, 0o000).unwrap());
-        assert_eq!(pf0(r3.path(), 600, &ka), Ok(0));
-        assert_eq!(pf0(r3.path(), 600, &ka), Ok(0));
+        assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
+        assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
         let (r4, mut c4, k4) = bootk(300, QuotaLru);
-        let ws4 = scan_writer(&mut c4, &k4).write(&mut c4, 0, 3, Some(geometry(3)), &mut ramp);
-        assert_eq!(ws4, Ok(STORED));
+        assert_eq!(w_scan(&mut c4, &k4), Ok(STORED));
         drop(c4);
         let p4 = page_file(r4.path(), &k4, "v1-000000.raw");
         let idx4 = r4.path().join("audio-pages-v2/_index");
@@ -1252,10 +1258,9 @@ mod native {
         let (pb, ab) = (fs::read(&p4).unwrap(), fs::read(&av4).unwrap());
         let mut c4 = open_disk(r4.path(), 300, QuotaLru);
         pin(&av4);
-        let pw = c4.writer(&k4, Playback).unwrap();
-        let wp4 = pw.write(&mut c4, 0, 8, Some(geometry(8)), &mut ramp);
-        assert_eq!(wp4, Ok(WriteStatus::Resident));
-        drop((pw, c4));
+        assert_eq!(w_play(&mut c4, &k4), Ok(WriteStatus::Resident));
+        c4.evict_source(k4.source_id());
+        drop(c4);
         assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 1 "));
         let _ = (unpin(&av4, &ab), pin(&p4));
         assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
@@ -1263,8 +1268,18 @@ mod native {
         let _ = (unpin(&p4, &pb), fs::write(&av4, &ab).unwrap());
         let mut ro4 = open_disk(r4.path(), 300, QuotaLru);
         assert!(ro4.prefetch(&k4, [0]) == Ok(0) && !p4.exists());
+        assert_eq!(w_scan(&mut ro4, &k4), Ok(STORED));
         drop(ro4);
         assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 0 "));
+        let ab5 = fs::read(&av4).unwrap();
+        fs::write(&av4, b"broken").unwrap();
+        drop(open_disk(r4.path(), 300, QuotaLru));
+        assert!(fs::read_to_string(&q4).unwrap().starts_with("CLEAN\n"));
+        let mut c5 = open_disk(r4.path(), 300, QuotaLru);
+        assert_eq!(w_play(&mut c5, &k4), Ok(WriteStatus::Resident));
+        drop(c5);
+        fs::write(&av4, &ab5).unwrap();
+        assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
     }
 
     #[kithara::test]

@@ -174,10 +174,8 @@ impl AudioCacheWriter {
                     Some(&self.lease),
                 )));
             }
-            if let Err(error) =
-                disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)
-            {
-                tracing::warn!(%error, "stale audio page quarantined");
+            if disk.invalidate_superseded(&self.key, (index, frames), span, &page.packets)? {
+                tracing::warn!("stale audio page quarantined");
             }
         }
         cache.insert(&self.key, index, page);
