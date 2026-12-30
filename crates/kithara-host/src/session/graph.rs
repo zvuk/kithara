@@ -263,9 +263,10 @@ fn retire_deck_nodes(ctx: &mut SessionGraph, deck: &mut DeckNode) -> bool {
     }
     SamplerNode::evict(ctx, deck.node);
     let mut staged = true;
-    deck.bus_taps.retain(|tap| match ctx.remove_node(*tap) {
-        Ok(_) => false,
-        Err(_) => {
+    deck.bus_taps.retain(|tap| {
+        if ctx.remove_node(*tap).is_ok() {
+            false
+        } else {
             staged = false;
             true
         }
