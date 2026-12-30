@@ -172,7 +172,7 @@ mod tests {
         })
     }
 
-    fn consumer(root: &Path, targets: serde_json::Value) -> Result<Process> {
+    fn consumer(root: &Path, targets: &serde_json::Value) -> Result<Process> {
         fs::write(
             root.join("Package.swift"),
             format!(
@@ -206,7 +206,7 @@ mod tests {
             serde_json::json!([stale]),
             serde_json::json!([wrong]),
         ] {
-            let process = consumer(root.path(), targets)?;
+            let process = consumer(root.path(), &targets)?;
             let error = check_consumer(&process, "swift", &config()).expect_err("binary drift");
             assert!(error.to_string().contains("binary target"), "{error}");
             assert_eq!(process.recorded().expect("recording").steps().len(), 1);
@@ -223,7 +223,7 @@ mod tests {
         )?;
         let process = consumer(
             root.path(),
-            serde_json::json!([{"type":"regular","name":"Client"}, binary()]),
+            &serde_json::json!([{"type":"regular","name":"Client"}, binary()]),
         )?;
         check_consumer(&process, "swift", &config())?;
         let recording = process.recorded().expect("recorded Swift commands");
@@ -257,7 +257,7 @@ mod tests {
             root.path().join("Package.resolved"),
             r#"{"pins":[{"identity":"rxswift"},{"identity":"swift-docc-plugin"}]}"#,
         )?;
-        let process = consumer(root.path(), serde_json::json!([binary()]))?;
+        let process = consumer(root.path(), &serde_json::json!([binary()]))?;
         let error = check_consumer(&process, "swift", &config()).expect_err("transitive plugin");
         assert!(error.to_string().contains("swift-docc-plugin"));
         Ok(())
