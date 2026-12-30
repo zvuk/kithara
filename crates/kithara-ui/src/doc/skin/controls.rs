@@ -85,6 +85,9 @@ pub struct KnobPatch {
 }
 
 impl KnobSkin {
+    /// The angle two skin measurements can miss an exact touch by.
+    const SLACK: f32 = 1e-4;
+
     pub(crate) fn patch(&mut self, patch: KnobPatch) {
         super::patch::patch_field(&mut self.body_border, patch.body_border);
         super::patch::patch_field(&mut self.body_fill, patch.body_fill);
@@ -148,13 +151,15 @@ impl KnobSkin {
             ));
         }
         let turn = std::f32::consts::TAU;
-        let bottom = std::f32::consts::FRAC_PI_2;
-        let past = (bottom - (self.start_angle + self.sweep_angle)).rem_euclid(turn);
-        if past <= 0.0 || past >= turn - self.sweep_angle {
+        let cutout = std::f32::consts::FRAC_PI_2;
+        let gap = turn - self.sweep_angle;
+        let end = (self.start_angle + self.sweep_angle).rem_euclid(turn);
+        let free = (std::f32::consts::FRAC_PI_4 - end).rem_euclid(turn);
+        if free + cutout > gap + Self::SLACK {
             return Err(bad_metric(
                 "knob.sweep_angle",
                 self.sweep_angle,
-                "must leave the bottom of the dial open",
+                "must leave the bottom quarter turn of the dial open",
                 origin,
             ));
         }
