@@ -25,7 +25,7 @@ use super::{
     core::PlayerImpl,
     geometry::{RestatedLaw, curve_area, curve_speed},
     seat::Seat,
-    state::{EndPlan, Lane, LaneOperation, PlannedChange, Position, TrackStatus},
+    state::{EndPlan, Lane, LaneOperation, PlannedChange, PlaybackAction, Position, TrackStatus},
 };
 use crate::{Bound, PlayError, Player};
 
@@ -46,6 +46,15 @@ impl Track for PlayerImpl {
 
     fn attached(&self) -> bool {
         Self::attached(self)
+    }
+
+    fn fade_starts_playback(&self, seq: Option<Seq>) -> bool {
+        self.playback_commands.iter().any(|operation| {
+            operation.seq == seq
+                && operation.segment == self.segment.id
+                && !operation.obsolete
+                && operation.action == Some(PlaybackAction::Start)
+        })
     }
 
     fn cue(
@@ -175,7 +184,7 @@ impl Track for PlayerImpl {
         if !matches!(self.status, TrackStatus::Playing { .. }) {
             return Ok(None);
         }
-        let (mark, span, offset) = self.planned_span()?;
+        let (mark, span, offset) = self.span_for(self.segment.id)?;
         let basis = self.source_basis.ok_or(PlayError::Untimed)?;
         let endpoint = source_endpoint(basis, endpoint, sample_rate)?;
         let commands = self.lane_changes(true)?;
@@ -287,8 +296,16 @@ impl Track for PlayerImpl {
         self.lane_commands
             .operations()
             .iter()
-            .find(|operation| operation.seq == seq)
-            .map_or(Some(false), |operation| operation.applied.then_some(true))
+            .rfind(|op| op.seq == seq)
+            .map_or(Some(false), |op| {
+                if op.applied && matches!(op.command, LaneCommand::Jump { .. }) {
+                    let mark = self.consumed_mark()?;
+                    let at = op.frame_for(mark.lane.segment)?;
+                    let elapsed = mark.lane.frame.checked_sub(at)?;
+                    return (elapsed > self.geometry.declick.get().to_u64()?).then_some(true);
+                }
+                op.applied.then_some(true)
+            })
     }
 
     fn source_closed(&self) -> bool {
@@ -324,10 +341,11 @@ impl Track for PlayerImpl {
 
 impl PlayerImpl {
     pub(super) fn consumed_speed(&self) -> Result<f32, PlayError> {
+        let playback = self.playback_segment();
         let frame = match self
             .resume
             .or(self.mark)
-            .filter(|mark| mark.lane.segment == self.segment.id)
+            .filter(|mark| mark.lane.segment == playback.id)
         {
             Some(mark) => mark.lane.frame,
             None if matches!(
@@ -339,16 +357,14 @@ impl PlayerImpl {
             }
             None => return Err(PlayError::Untimed),
         };
-        let segment = self.segment.id;
+        let segment = playback.id;
         let declick = self
             .geometry
             .declick
             .get()
             .to_u64()
             .ok_or(PlayError::Untimed)?;
-        let operations = self.lane_commands.operations();
-        let first = operations.partition_point(|operation| operation.frame_for(segment).is_none());
-        let known = &operations[first..];
+        let known = self.lane_commands.timed(segment);
         let mut current: Option<HashSet<Seq>> = None;
         let mut is_projected = |operation: &LaneOperation| -> bool {
             if operation.applied || operation.basis.is_empty() {
@@ -396,9 +412,9 @@ impl PlayerImpl {
                 break;
             }
         }
-        let base = SpeedCurve::Constant(self.segment.speed);
+        let base = SpeedCurve::Constant(playback.speed);
         let mut curve = &base;
-        let mut origin = f64::from(self.segment.speed);
+        let mut origin = f64::from(playback.speed);
         let mut start = 0;
         for operation in &prefix[anchor_index.unwrap_or(0)..] {
             let Some(next) = speed_curve(&operation.command) else {
@@ -427,16 +443,16 @@ impl PlayerImpl {
             .get()
             .to_u64()
             .ok_or(PlayError::Untimed)?;
-        let (operations, current) = self.projected_operations();
-        let first = operations.partition_point(|operation| operation.frame_for(segment).is_none());
-        let known = &operations[first..];
+        let (_, current) = self.projected_operations();
+        let known = self.lane_commands.timed(segment);
         let maximum = u64::MAX - declick;
         let overflow = known.partition_point(|operation| {
             operation.frame_for(segment).is_some_and(|at| at <= maximum)
         });
-        let unresolved = operations[..first]
-            .iter()
-            .take(if future { first } else { 0 })
+        let unresolved = self
+            .lane_commands
+            .untimed()
+            .take_while(|_| future)
             .filter(|operation| operation.is_projected(&current))
             .filter(|operation| {
                 operation.segment == segment
@@ -476,10 +492,16 @@ impl PlayerImpl {
         .ok_or(PlayError::Untimed)
     }
 
-    fn planned_span(&self) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
+    pub(super) fn consumed_mark(&self) -> Option<SlotMark> {
+        self.mark_epoch?;
+        let (mark, ..) = self.span_for(self.playback_segment().id).ok()?;
+        (mark.lane.frame > 0).then_some(mark)
+    }
+
+    fn span_for(&self, segment: SegmentId) -> Result<(SlotMark, SourceSpan, u64), PlayError> {
         let mark = self.mark.ok_or(PlayError::Untimed)?;
         let source = self.observed_source.ok_or(PlayError::Untimed)?;
-        if mark.lane.segment != self.segment.id || source.segment != self.segment.id {
+        if mark.lane.segment != segment || source.segment != segment {
             return Err(PlayError::Untimed);
         }
         let span = source

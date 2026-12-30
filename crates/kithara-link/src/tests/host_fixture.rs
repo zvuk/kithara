@@ -54,6 +54,10 @@ impl Probe {
         read(&mut self.0.lock().expect("deck observation lock"))
     }
 
+    pub(super) fn requested(&self) -> bool {
+        self.read(|view| view.snapshot.track.sync.expect("linked").requested)
+    }
+
     pub(super) fn send(&self, command: TrackCommand) {
         self.read(|observation| observation.commands.push(command));
     }
@@ -167,6 +171,10 @@ impl LinkedDeck<TestPools> for ObservedDeck {
         let sent = LinkedPlayer::sync(&mut self.inner, on, out);
         self.publish();
         sent
+    }
+
+    fn sync_requested(&self) -> bool {
+        LinkedPlayer::sync_requested(&self.inner)
     }
 
     fn synced(&self) -> bool {

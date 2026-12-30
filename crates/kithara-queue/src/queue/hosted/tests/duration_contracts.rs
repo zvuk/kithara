@@ -103,6 +103,7 @@ impl DurationRig {
             deck_delivery: FrameCount::new(BLOCK_FRAMES),
             output: &output,
             deck: &deck,
+            tempo_revision: None,
             planned_tempo: &mock::planned_tempo(),
         };
         let mut scope = self
@@ -276,6 +277,35 @@ async fn fading_in(worker: &Worker) -> (DurationRig, Vec<f32>) {
         "the fade-in is still climbing ({level})"
     );
     (rig, fading)
+}
+
+#[kithara::test(tokio)]
+async fn rate_events_follow_applied_playback_without_duplicates(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut rig = DurationRig::new(&worker_owner.0);
+    let control = rig.queue.control();
+    let mut events = rig.queue.subscribe::<kithara_play::PlayerEvent>();
+    rig.select(
+        kithara_test_fixtures::assets::fixed_constant_wav_render_half_2880000().bytes(),
+        "rate.wav",
+    )
+    .await;
+    let (mut rig, pcm) = rig.pump(WARMUP_BLOCKS).await;
+    rig.in_pass(|_, _| ());
+    assert!(last(&pcm) > 0.0);
+    assert_eq!(control.rate(), 1.0);
+    rig.apply(control.snapshot().seek_command(2.0).expect("seek"));
+    assert!(control.is_playing());
+    assert_eq!(control.default_rate(), 1.0);
+    assert_eq!(control.rate(), 0.0);
+    rig.queue.publish();
+    let rates =
+        std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event.event {
+            kithara_play::PlayerEvent::RateChanged { rate } => Some(rate),
+            _ => None,
+        });
+    assert!(rates.eq([1.0, 0.0]));
 }
 
 #[kithara::test(tokio)]

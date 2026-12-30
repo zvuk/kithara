@@ -1,5 +1,5 @@
 pub(super) use kithara_assets::{AssetStore, StorageBackend};
-use kithara_command::{Live, Port};
+use kithara_command::{Live, Port, Receipt};
 pub(super) use kithara_command::{Outcome, Rejection, ScopedReceipt, Seq, When};
 use kithara_config::ConfigOwner;
 pub(super) use kithara_events::TrackId;
@@ -95,6 +95,7 @@ fn mix_command(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
@@ -221,6 +222,7 @@ fn rejected_slot_volume_leaves_live_values_unchanged(#[by_ref] worker_owner: &Wo
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut scope = idle.ring.scope(idle.scope).expect("idle scope");
@@ -345,6 +347,59 @@ async fn finish_disarms_and_ignores_stale_ticket(#[by_ref] worker_owner: &Worker
 }
 
 #[kithara::test(tokio)]
+#[case::unopened(false)]
+#[case::opening_in_background(true)]
+async fn a_seek_during_open_does_not_change_the_next_selection(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] background: bool,
+) {
+    let (mut queue, first, parked, mut rig, dir) = pending_selection(&worker_owner.0);
+    let control = queue.control();
+    let shown = control.snapshot();
+    assert_eq!(shown.track.as_ref().expect("opening track").item, first);
+    let seek = shown.seek_command(0.01).expect("bound seek");
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, seek, out)
+    })
+    .expect("deferred seek");
+    assert_eq!(
+        control.snapshot().requested_position,
+        Some(Position::from_millis(10))
+    );
+    let second = if background {
+        parked
+    } else {
+        let id = TrackId::allocate();
+        queue.insert_entry(
+            id,
+            TrackSource::Uri(fixture_uri(dir.path(), "entry.wav")),
+            Position::ZERO,
+            crate::queue::types::Placement::Append,
+        );
+        id
+    };
+    let select = QueueCommand::Select {
+        id: second,
+        transition: crate::Transition::None,
+    };
+    with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, select, out)
+    })
+    .expect("select another track");
+    let seq = crate::mock::selected_load_seq(&queue);
+    let request = crate::mock::requested_load(&mut rig, seq);
+    assert_eq!(request.position, Position::ZERO);
+    let replacement = control.snapshot();
+    assert_eq!(
+        replacement.track.as_ref().expect("replacement").item,
+        second
+    );
+    assert_eq!(replacement.requested_position, None);
+    drop((request, queue, rig));
+    dir.finish().await;
+}
+
+#[kithara::test(tokio)]
 async fn a_seek_accepted_while_opening_is_adopted_before_the_first_start(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
@@ -360,7 +415,7 @@ async fn a_seek_accepted_while_opening_is_adopted_before_the_first_start(
     answer_load(&mut queue, &mut rig, FixtureSource::Synthetic).await;
     let Some(SeekPosition::Pending {
         item,
-        sent: SeekBatch::Deck(seq),
+        sent: Some(SeekBatch::Deck(seq)),
         to: saved,
         ..
     }) = queue.held_position
@@ -396,166 +451,194 @@ async fn a_seek_accepted_while_opening_is_adopted_before_the_first_start(
     dir.finish().await;
 }
 
-async fn selected_source_clock(
-    worker: &Worker,
-) -> (
-    Queue<TestPools>,
-    mock::DeckRig<TestPools>,
-    QueueFixture,
-    AudioChunkInfo,
-) {
-    let (mut queue, _, _, mut rig, dir) = pending_selection(worker);
-    let seq = queue
-        .active
-        .iter()
-        .find_map(|active| active.load)
-        .expect("selected load")
-        .seq();
-    let loaded = crate::mock::loaded_request(&queue, &mut rig, seq, FixtureSource::Synthetic).await;
-    let clock = loaded
-        .opened
-        .pcm
-        .next_chunk_info()
-        .expect("selected source's admitted PCM");
-    assert!(
-        clock.media_origin.is_some() && clock.visible_origin.is_some(),
-        "the selected WAV publishes its original source clock"
-    );
-    answer_loaded(&mut queue, &mut rig, loaded);
-    crate::mock::finish(&mut queue, &mut rig);
-    (queue, rig, dir, clock)
+struct SeekRig {
+    queue: Queue<TestPools>,
+    loads: mock::DeckRig<TestPools>,
+    mixer: mock::MixerRig,
+    packets: kithara_render::mock::PacketRing,
+    cursor: i64,
+}
+
+impl SeekRig {
+    fn new(worker: &Worker) -> (Self, QueueFixture) {
+        let (mut queue, _, _, mut loads, dir) = pending_selection(worker);
+        let seq = crate::mock::selected_load_seq(&queue);
+        let (loaded, packets) = crate::mock::synthetic_request(
+            &queue,
+            &mut loads,
+            seq,
+            AudioChunkInfo {
+                media_end: Some(Duration::from_secs(10)),
+                ..crate::mock::fixture_chunk()
+            },
+        );
+        let clock = loaded.opened.pcm.next_chunk_info().expect("selected PCM");
+        assert!(clock.media_origin.is_some() && clock.visible_origin.is_some());
+        loads
+            .opens
+            .resume(seq, (), ())
+            .expect("selected load")
+            .apply(kithara_render::Dispatched::Loaded(loaded));
+        let receipt = loads.dispatcher.receipts().next().expect("load receipt");
+        let mut mixer = mock::MixerRig::new(
+            DeckMixerConfig::default(),
+            kithara_render::mock::shape(),
+            &pools(),
+        )
+        .expect("offline mixer");
+        legacy_processor::real_outbox(
+            &mut queue,
+            &mut mixer,
+            &mut loads,
+            SessionFrame::new(0),
+            64,
+            |queue, out| Player::settle(queue, TrackReceipt::Loaded(receipt), out),
+        );
+        let mut cursor = 0;
+        for _ in 0..3 {
+            legacy_processor::real_block(&mut queue, &mut mixer, &mut loads, cursor, 64);
+            cursor += 64;
+        }
+        let mut rig = Self {
+            queue,
+            loads,
+            mixer,
+            packets,
+            cursor,
+        };
+        rig.observe();
+        let initial = rig.queue.control().snapshot();
+        let track = initial.track.as_ref().expect("selected track");
+        assert!(matches!(track.status, PlayingStatus::Playing { .. }));
+        assert!(track.consumed_epoch.is_some());
+        assert_eq!(
+            track.mark.expect("first mark").lane.segment,
+            kithara_signal::SegmentId::FIRST
+        );
+        (rig, dir)
+    }
+
+    fn seek(&mut self, to: Position) -> Seq {
+        legacy_processor::real_outbox(
+            &mut self.queue,
+            &mut self.mixer,
+            &mut self.loads,
+            SessionFrame::new(self.cursor),
+            1,
+            |queue, out| Player::apply(queue, QueueCommand::Seek { to }, out),
+        )
+        .expect("accept seek")
+        .expect("seek sequence")
+    }
+
+    fn render_seek(&mut self, sent: Seq, position: Position) -> Receipt<DeckProtocol> {
+        let segment = self
+            .queue
+            .current_track()
+            .expect("selected track")
+            .snapshot()
+            .segment;
+        let spec = kithara_signal::AudioSpec::stereo(mock::SAMPLE_RATE);
+        let first = spec
+            .frame_at(position)
+            .expect("source frame")
+            .checked_sub(1)
+            .expect("positive frame");
+        let chunk = kithara_render::mock::chunk(spec, segment, 0, first, &[0.5; 8]);
+        self.packets
+            .push(kithara_render::PcmPacket::Chunk(Box::new(chunk)));
+        self.mixer
+            .block_frames(
+                SessionFrame::new(self.cursor),
+                [&mut [0.0; 1], &mut [0.0; 1]],
+            )
+            .expect("adoption block");
+        self.cursor += 1;
+        let receipt = std::iter::from_fn(|| self.mixer.ring.receipt())
+            .find_map(|receipt| match receipt {
+                ScopedReceipt::Scope(_, receipt) if receipt.seq() == sent => Some(receipt),
+                _ => None,
+            })
+            .expect("seek adoption");
+        assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+        assert!(receipt.batch().commands.iter().any(|part| {
+            matches!(part, DeckPart::Adopt { segment: adopted, .. } if *adopted == segment)
+        }));
+        receipt
+    }
+
+    fn settle(&mut self, receipt: Receipt<DeckProtocol>) {
+        let seq = receipt.seq();
+        let (outcome, mut batch) = receipt.into();
+        with_outbox(&mut self.queue, &mut self.loads, |queue, out| {
+            Player::settle(
+                queue,
+                TrackReceipt::Deck {
+                    seq,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            )
+        });
+        self.queue.publish();
+    }
+
+    fn observe(&mut self) {
+        self.queue
+            .deck
+            .mixer
+            .clone_from(self.mixer.ends.snapshot.read());
+        self.tick();
+    }
+
+    fn tick(&mut self) {
+        let now = SessionFrame::new(self.cursor);
+        with_outbox(&mut self.queue, &mut self.loads, |queue, out| {
+            Player::tick(queue, now, out);
+        });
+    }
 }
 
 #[kithara::test(miri, tokio)]
 async fn only_the_accepted_seek_receipt_relinquishes_the_requested_position(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
-    let (mut queue, mut rig, fixture_directory, clock) =
-        selected_source_clock(&worker_owner.0).await;
-    let before = queue.control().position_seconds();
-    let first = with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::apply(
-            queue,
-            QueueCommand::Seek {
-                to: Position::try_from_secs_f64(1.0).expect("first seek"),
-            },
-            out,
-        )
-    })
-    .expect("accept first seek")
-    .expect("first seek receipt");
-    let second = with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::apply(
-            queue,
-            QueueCommand::Seek {
-                to: Position::try_from_secs_f64(2.0).expect("second seek"),
-            },
-            out,
-        )
-    })
-    .expect("accept second seek")
-    .expect("second seek receipt");
+    let (mut rig, dir) = SeekRig::new(&worker_owner.0);
+    let control = rig.queue.control();
+    let initial = control.snapshot();
+    let before = initial.track.as_ref().expect("selected track").position;
+    assert_eq!(control.position_seconds(), Some(before.as_secs_f64()));
+    let first = rig.seek(Position::from_secs(1));
+    let older = rig.render_seek(first, Position::from_secs(1));
+    let second = rig.seek(Position::from_secs(2));
     assert_eq!(
-        queue.control().position_seconds(),
+        control.position_seconds(),
         Some(2.0),
         "the latest seek publishes its requested position"
     );
-    let slot = queue
-        .current_track()
-        .expect("selected track")
-        .snapshot()
-        .slot
-        .expect("selected slot");
-    let outcome = Outcome::Applied {
-        at: SessionFrame::new(256),
-        data: (),
-    };
-    let mut batch = kithara_command::Batch::<DeckProtocol> {
-        basis: vec![(slot, None)],
-        commands: Vec::new(),
-    };
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::settle(
-            queue,
-            TrackReceipt::Deck {
-                seq: first,
-                outcome: &outcome,
-                batch: &mut batch,
-            },
-            out,
-        )
-    });
-    queue.publish();
+    rig.settle(older);
     assert_eq!(
-        queue.control().position_seconds(),
+        control.position_seconds(),
         Some(2.0),
         "an older receipt cannot relinquish the latest seek"
     );
-    let receipt = rig
-        .block(SessionFrame::new(256), 0.0)
-        .expect("seek adoption block")
-        .into_iter()
-        .find(|receipt| receipt.seq() == second)
-        .expect("accepted seek adoption");
-    let (_, applied) = receipt.into();
-    let segment = applied
-        .commands
-        .iter()
-        .find_map(|part| match part {
-            DeckPart::Adopt { segment, .. } => Some(*segment),
-            _ => None,
-        })
-        .expect("seek segment");
-    batch.commands = applied.commands;
-    let raw_position = clock
-        .media_origin
-        .expect("selected source's media zero")
-        .checked_add(Duration::from_secs_f64(before.expect("fixture position")))
-        .expect("fixture raw position");
-    let snapshot = &mut queue.deck.mixer.slots[usize::from(slot.get())];
-    snapshot.source = Some(AudioChunkInfo {
-        spec: clock.spec,
-        segment,
-        source_revision: 0,
-        media_origin: clock.media_origin,
-        visible_origin: clock.visible_origin,
-        media_end: clock.media_end,
-        ..AudioChunkInfo::default()
-    });
-    snapshot.position = raw_position.as_secs_f64();
-    snapshot.mark = Some(SlotMark {
-        session: SessionFrame::new(256),
-        lane: LaneFrame { segment, frame: 0 },
-        position: raw_position,
-    });
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        let current = queue.active_current_index().expect("selected track");
-        queue
-            .active
-            .get_mut(current)
-            .expect("selected track")
-            .track
-            .tick(SessionFrame::new(256), out);
-    });
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::settle(
-            queue,
-            TrackReceipt::Deck {
-                seq: second,
-                outcome: &outcome,
-                batch: &mut batch,
-            },
-            out,
-        )
-    });
-    queue.publish();
+    let accepted = rig.render_seek(second, before);
+    rig.observe();
+    let rendered = control.snapshot();
+    let track = rendered.track.as_ref().expect("selected track");
+    assert!(track.consumed_epoch.is_some());
+    assert_eq!(track.position, before);
+    assert_eq!(control.position_seconds(), Some(2.0));
+    rig.settle(accepted);
+    assert_eq!(control.snapshot().requested_position, None);
     assert_eq!(
-        queue.control().position_seconds(),
-        before,
+        control.position_seconds(),
+        Some(before.as_secs_f64()),
         "the accepted receipt restores the rendered position"
     );
-    drop((queue, rig));
-    fixture_directory.finish().await;
+    drop((rig, control));
+    dir.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -563,96 +646,26 @@ async fn only_the_accepted_seek_receipt_relinquishes_the_requested_position(
 async fn an_applied_seek_keeps_its_target_until_the_matching_render_mark(
     #[by_ref] worker_owner: &WorkerOwner,
 ) {
-    let (mut queue, mut rig, fixture_directory, clock) =
-        selected_source_clock(&worker_owner.0).await;
-    let requested = Position::try_from_secs_f64(2.0).expect("requested seek");
-    let sent = with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::apply(queue, QueueCommand::Seek { to: requested }, out)
-    })
-    .expect("accept seek")
-    .expect("seek receipt");
-    let receipt = rig
-        .block(SessionFrame::new(256), 0.0)
-        .expect("adoption block")
-        .into_iter()
-        .find(|receipt| receipt.seq() == sent)
-        .expect("seek adoption");
-    let (outcome, mut batch) = receipt.into();
-    let segment = batch
-        .commands
-        .iter()
-        .find_map(|part| match part {
-            DeckPart::Adopt { segment, .. } => Some(*segment),
-            _ => None,
-        })
-        .expect("adopted segment");
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::settle(
-            queue,
-            TrackReceipt::Deck {
-                seq: sent,
-                outcome: &outcome,
-                batch: &mut batch,
-            },
-            out,
-        )
-    });
-    assert_eq!(queue.control().position_seconds(), Some(2.0));
-    assert_eq!(queue.control().playback_view().position, Some(2.0));
-    let slot = queue
-        .current_track()
-        .expect("current track")
-        .snapshot()
-        .slot
-        .expect("current slot");
-    let origin = clock.media_origin.expect("selected source's media zero");
-    let raw_position = origin
-        .checked_add(Duration::from_secs_f64(0.25))
-        .expect("old fixture raw position");
-    let snapshot = &mut queue.deck.mixer.slots[usize::from(slot.get())];
-    snapshot.source = Some(AudioChunkInfo {
-        spec: clock.spec,
-        segment: kithara_signal::SegmentId::FIRST,
-        source_revision: 0,
-        media_origin: clock.media_origin,
-        visible_origin: clock.visible_origin,
-        media_end: clock.media_end,
-        ..AudioChunkInfo::default()
-    });
-    snapshot.position = raw_position.as_secs_f64();
-    snapshot.mark = Some(SlotMark {
-        session: SessionFrame::new(256),
-        lane: LaneFrame {
-            segment: kithara_signal::SegmentId::FIRST,
-            frame: 0,
-        },
-        position: raw_position,
-    });
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::tick(queue, SessionFrame::new(256), out);
-    });
-    assert_eq!(queue.control().position_seconds(), Some(2.0));
-    let raw_position = origin
-        .checked_add(Duration::from_secs_f64(2.25))
-        .expect("matching fixture raw position");
-    queue.deck.mixer.slots[usize::from(slot.get())].position = raw_position.as_secs_f64();
-    queue.deck.mixer.slots[usize::from(slot.get())]
-        .source
-        .as_mut()
-        .expect("declared fixture source")
-        .segment = segment;
-    queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
-        session: SessionFrame::new(384),
-        lane: LaneFrame { segment, frame: 0 },
-        position: raw_position,
-    });
-    with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::tick(queue, SessionFrame::new(384), out);
-    });
-    assert_eq!(queue.control().position_seconds(), Some(2.25));
-    assert_eq!(queue.control().playback_view().position, Some(2.25));
-    drop((queue, rig));
-    fixture_directory.finish().await;
+    let (mut rig, dir) = SeekRig::new(&worker_owner.0);
+    let control = rig.queue.control();
+    let sent = rig.seek(Position::from_secs(2));
+    let receipt = rig.render_seek(sent, Position::from_millis(2250));
+    rig.settle(receipt);
+    assert_eq!(control.position_seconds(), Some(2.0));
+    assert_eq!(control.playback_view().position, Some(2.0));
+    rig.tick();
+    let stale = control.snapshot();
+    let track = stale.track.as_ref().expect("selected track");
+    assert_ne!(track.segment, kithara_signal::SegmentId::FIRST);
+    assert_eq!(track.consumed_epoch, None);
+    assert_eq!(control.position_seconds(), Some(2.0));
+    assert_eq!(control.playback_view().position, Some(2.0));
+    rig.observe();
+    assert_eq!(control.snapshot().requested_position, None);
+    assert_eq!(control.position_seconds(), Some(2.25));
+    assert_eq!(control.playback_view().position, Some(2.25));
+    drop((rig, control));
+    dir.finish().await;
 }
 
 #[kithara::test(tokio)]
@@ -815,6 +828,7 @@ fn a_host_pass_publishes_the_deck_mixer_counters(#[by_ref] worker_owner: &Worker
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &mock::planned_tempo(),
     };
     let mut rig = mock::DeckRig::<TestPools>::new(DeckMixerConfig::default()).expect("deck rig");

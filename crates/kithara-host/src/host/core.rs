@@ -17,7 +17,6 @@ use kithara_render::{
     bridge::{DeckEvents, DeckPart, DeckProtocol, DeckRefusal},
 };
 use kithara_signal::SessionFrame;
-use kithara_sync::TempoTrajectory;
 use kithara_worker::TaskHandle;
 
 #[cfg(feature = "offline")]
@@ -32,6 +31,7 @@ use crate::{
         graph,
         graph::tap,
         state::{DeviceBackend, OutputPhase, SessionState},
+        timeline::SessionTimeline,
         transport::TransportState,
     },
 };
@@ -404,7 +404,7 @@ where
                     &mut self.dispatcher,
                     timed,
                     &output,
-                    self.session.timeline.trajectory(),
+                    &self.session.timeline,
                 );
                 deck.deck
                     .settle(TrackReceipt::Loaded(receipt), deck.pass, &mut deck.out);
@@ -444,7 +444,6 @@ where
     fn each_deck(&mut self, visit: &mut dyn FnMut(DeckId, &mut D, &mut Outbox<'_>, DeckPass<'_>)) {
         let timed = self.clock();
         let output = self.session.root_view.output.get();
-        let planned_tempo = self.session.timeline.trajectory();
         let Some(channel) = &mut self.session.channel else {
             return;
         };
@@ -458,7 +457,7 @@ where
                 &mut self.dispatcher,
                 timed,
                 &output,
-                planned_tempo,
+                &self.session.timeline,
             );
             visit(*id, deck.deck, &mut deck.out, deck.pass);
         }
@@ -637,7 +636,7 @@ where
             &mut self.dispatcher,
             timed,
             &output,
-            self.session.timeline.trajectory(),
+            &self.session.timeline,
         );
         visit(deck.deck, &mut deck.out, deck.pass);
         Ok(())
@@ -650,7 +649,6 @@ where
 {
     fn poll_events(&mut self) {
         let output = self.session.root_view.output.get();
-        let planned_tempo = self.session.timeline.trajectory();
         if let Some(clock) = self.session.iteration_clock
             && let Some(channel) = &mut self.session.channel
         {
@@ -664,7 +662,7 @@ where
                     &mut self.dispatcher,
                     Some(clock),
                     &output,
-                    planned_tempo,
+                    &self.session.timeline,
                 );
                 let DeckVisit {
                     deck,
@@ -763,7 +761,7 @@ where
                             &mut self.dispatcher,
                             clock,
                             &output,
-                            self.session.timeline.trajectory(),
+                            &self.session.timeline,
                         );
                         deck.deck.settle(
                             TrackReceipt::Deck {
@@ -820,7 +818,7 @@ impl<'a, D: ?Sized> DeckVisit<'a, D> {
         dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
         clock: Option<PassClock>,
         output: &'a OutputSnapshot,
-        planned_tempo: &'a TempoTrajectory,
+        timeline: &'a SessionTimeline,
     ) -> Self {
         let timed = clock.is_some();
         let clock = clock.unwrap_or_default();
@@ -835,7 +833,8 @@ impl<'a, D: ?Sized> DeckVisit<'a, D> {
             deck_delivery: clock.deck_delivery,
             output,
             deck: snapshot,
-            planned_tempo,
+            tempo_revision: timeline.tempo_revision(),
+            planned_tempo: timeline.trajectory(),
         };
         let mut out = Outbox::new(port, dispatcher)
             .with_waker(record.admission_waker.clone())
