@@ -274,6 +274,21 @@ where
         covered.is_none_or(|index| self.popovers[index].item.controls.contains(&engine.owner()))
     }
 
+    fn releases_contact(&self, event: &PointerEvent) -> bool {
+        matches!(event, PointerEvent::Up(_))
+            && self
+                .contact
+                .as_ref()
+                .is_some_and(|contact| contact.info.pointer_id == pointer_info(event).pointer_id)
+            && self.has_contact()
+    }
+
+    fn finish_release(&mut self, releasing: bool) {
+        if releasing && !self.has_contact() {
+            self.contact = None;
+        }
+    }
+
     /// Routes captured input to its owner and other input in reverse paint order.
     fn route_engines(
         &mut self,
@@ -337,7 +352,9 @@ where
             return self.route_root_pointer(event);
         }
         let at = picker::at(&event);
+        let releasing = self.releases_contact(&event);
         let handled = if self.route_engines(&event, picked)? {
+            self.finish_release(releasing);
             self.sync()?;
             Handled::Yes
         } else {
@@ -352,7 +369,9 @@ where
     }
 
     fn route_root_pointer(&mut self, event: PointerEvent) -> Result<Handled, MasonryRootError> {
+        let releasing = self.releases_contact(&event);
         let handled = self.root.handle_pointer_event(event);
+        self.finish_release(releasing);
         self.sync_popovers();
         self.sync()?;
         Ok(handled)

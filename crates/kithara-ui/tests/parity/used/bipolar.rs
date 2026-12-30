@@ -147,6 +147,10 @@ fn a_dial_of_another_endpoint_does_not_inherit_the_keys() {
     &[Act::Secondary, Act::Press, TURN, Act::RightUp, Act::Touch, TURN, Act::Blur],
     &TURNED
 )]
+#[case::finger_while_the_right_button_stays_down(
+    &[Act::Press, Act::Secondary, Act::Release, UP, Act::Touch, Act::RightUp],
+    &[None, Some(0.55)]
+)]
 #[case::a_double_right_click(
     &[Act::Press, TURN, Act::Secondary, Act::RightUp, Act::RightAgain, TURN, Act::Blur],
     &TURNED
