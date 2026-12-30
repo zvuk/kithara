@@ -117,16 +117,15 @@ fn playback_recovers_a_scan_across_variant_discovery(
 #[case::scan_then_private(false)]
 fn disk_scan_and_private_pages_keep_verified_replay(#[case] private_first: bool) {
     let (root, scope, track) = (temp_dir(), CancelScope::new(None), TrackScope::new(6));
+    let s = || identified(Some(&scope), 0.);
     if private_first {
-        let src = identified(Some(&scope), 0.);
-        drain(&mut open(&root, &scope, src, track), 12);
+        drain(&mut open(&root, &scope, s(), track), 12);
     }
-    let s0 = identified(Some(&scope), 0.);
-    drain(&mut open(&root, &scope, s0, track.with_policy(BG)), 12);
+    drain(&mut open(&root, &scope, s(), track.with_policy(BG)), 12);
     if !private_first {
         drain(&mut open(&root, &scope, identified(None, 0.), track), 12);
     }
-    let mut source = identified(Some(&scope), 0.);
+    let mut source = s();
     (source.decoder.fail_reads, source.decoder.fail_seeks) = (true, true);
     let mut play = open(&root, &scope, source, track);
     drain(&mut play, 1);
@@ -181,6 +180,9 @@ fn disk_replay_keeps_packet_boundaries_after_lane_restarts(
 #[case::changed_revision(Some(1))]
 #[case::unreported(None)]
 fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>) {
+    check_scan_revision(revision);
+}
+fn check_scan_revision(revision: Option<u64>) {
     let (root, scope) = (temp_dir(), CancelScope::new(None));
     let (track, spec) = (TrackScope::new(3), Decoder::default().spec);
     let rep = Some(SourceDiscontinuity::new(0, spec));
@@ -218,7 +220,7 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     let saved_priv = pin_file(&priv0);
     let mut out = [0.; 2 * PAGE];
     frames(play.read(&mut out), 2 * PAGE);
-    assert!(&out[..4] == [300., -300., 301., -301.] && play.position() == time(play.spec(), PAGE));
+    assert!(out[..4] == [300., -300., 301., -301.] && play.position() == time(play.spec(), PAGE));
     drain(&mut play, 11);
     assert!(!play.cache().contains_page(play.key(), 0));
     unpin_file(&priv0, &saved_priv);
@@ -265,7 +267,7 @@ fn check_refusal<R: AudioReader, F: FnOnce() -> Vec<u8>>(
         assert_eq!(r.position(), time(r.spec(), 66));
     } else {
         frames(r.read(&mut out), 2 * PAGE);
-        assert!(&out[..4] == [300., -300., 301., -301.] && r.position() == time(r.spec(), PAGE));
+        assert!(out[..4] == [300., -300., 301., -301.] && r.position() == time(r.spec(), PAGE));
     }
     assert_eq!(seek_events(&mut ev), (1, vec![Duration::ZERO]));
     assert!(!r.cache().contains_page(r.key(), 0) && r.cache().packet_at(0).is_none());

@@ -173,10 +173,10 @@ impl AudioRead for Decoder {
             self.cursor += 1;
         }
         let (n, sr) = (u64::try_from(frames).unwrap(), self.spec.sample_rate);
-        let source_span = match self.mapping {
-            Some(m) => m.for_output_range(start..start + n),
-            None => SourceSpan::new(start, start + n, sr, n),
-        };
+        let source_span = self.mapping.map_or_else(
+            || SourceSpan::new(start, start + n, sr, n),
+            |m| m.for_output_range(start..start + n),
+        );
         if std::mem::take(&mut self.fail_after_prefix) {
             let failure = crate::TrackFailureKind::ChannelClosed;
             self.bus.publish(AudioEvent::TrackFailed { failure });
@@ -207,7 +207,7 @@ impl AudioControl for Decoder {
             let num = u128::try_from(n).unwrap() * u128::from(m.sample_rate().get());
             let den = NonZeroU128::from(self.spec.sample_rate);
             let out = m.source_inverse(0).unwrap().output_at((num, den));
-            out.map_or(0, |(n, d)| usize::try_from(n / d.get()).unwrap())
+            out.map_or(0, |(n, d)| usize::try_from(n / d).unwrap())
         });
         self.landing = self.pending.then_some(cursor);
         if self.pending {

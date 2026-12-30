@@ -721,7 +721,7 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report
     assert!(
         matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 3 && position == ms(3) && source_span == s1)
     );
-    assert!(&out[..3] == [1., 2., 3.] && r.spec() == mono);
+    assert!(out[..3] == [1., 2., 3.] && r.spec() == mono);
     if report {
         assert_eq!(
             r.source_discontinuity(),

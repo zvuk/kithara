@@ -37,7 +37,7 @@ fn half_frame_seeks_round_up_after_a_coarse_landing(#[case] pages: usize) {
     r.seek(Duration::from_nanos(1_343_750)).unwrap();
     let mut out = [0.; 4];
     r.read(&mut out).unwrap();
-    assert!(&out[..2] == [65., -65.] && r.inner.seeks == 2 - pages);
+    assert!(out[..2] == [65., -65.] && r.inner.seeks == 2 - pages);
 }
 #[kithara::test]
 #[case::buffer(false)]
@@ -142,13 +142,11 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
     assert!(scan.cache().packet_at(0).is_none());
     let (_, store): (_, AudioCache<_>) = scan.into();
     let (calls, valid, new_left) = if chunks {
-        let src3 = identified(Some(&scope), 300.);
-        let mut p = store.wrap_reader(src3, track).unwrap();
+        let mut p = wrap(store, identified(Some(&scope), 300.));
         drain(&mut p, 1);
         let rt = p.open_rt_reader();
-        let pg = rt.page(0).unwrap();
-        let left = pg.channel(0).unwrap()[0];
-        (p.inner.decoder.calls, pg.valid_frames(), left)
+        let (pg, c) = (rt.page(0).unwrap(), p.inner.decoder.calls);
+        (c, pg.valid_frames(), pg.channel(0).unwrap()[0])
     } else {
         let d = Decoder::with(16 * PAGE + 3, 0, 300., Some(abr_handle(7, scope.token())));
         let mut p = store.wrap_reader(d, track).unwrap();

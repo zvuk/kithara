@@ -300,9 +300,9 @@ fn default_chunk_eof_preserves_ordinary_reads_and_partial_pages() {
         assert!(r.position() == pos && !r.cache().contains_page(r.key(), 0));
         let mut tail = vec![0.; (PAGE - prefix) * 2];
         frames(r.read(&mut tail), tail.len());
-        for (pair, frame) in tail.chunks_exact(2).zip(prefix..PAGE) {
+        for (pair, frame) in tail.as_chunks::<2>().0.iter().zip(prefix..PAGE) {
             let val = f32::from(u16::try_from(frame).unwrap());
-            assert_eq!(pair, &[val, -val]);
+            assert_eq!(*pair, [val, -val]);
         }
         assert_eq!(r.cache().valid_frames(r.key(), 0), Some(PAGE));
         r.seek(Duration::ZERO).unwrap();
@@ -445,7 +445,7 @@ fn conflicting_chunks_do_not_enter_the_canonical_generation() {
         let canonical = r.key().clone();
         (r.inner.variant, r.inner.decoder.offset) = (variants.then_some(2), 1_000.);
         r.inner.decoder.revision = [1, 2][usize::from(variants)];
-        assert!(&chunk(&mut r).samples[..2] == [1_003., -1_003.] && r.key() == &canonical);
+        assert!(chunk(&mut r).samples[..2] == [1_003., -1_003.] && r.key() == &canonical);
         is_eof(&mut r);
         assert!(!r.cache().contains_page(&canonical, 0));
         scope.cancel();
