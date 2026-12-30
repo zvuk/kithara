@@ -22,7 +22,7 @@ use super::{
     draft::{DraftScope, PR_TESTS_ENV},
     inventory::{
         TestId, admit_expected, admit_expected_from_archive, list_selection,
-        list_selection_from_archive,
+        list_selection_from_archive, warm_binary,
     },
     package_build, readme,
     request::{TestRequest, archive_build_args, replay_runtime_args},
@@ -271,6 +271,14 @@ pub(super) fn run_lane(
     }
     if matches!(&lane.runner, TestRunner::Cargo(cargo) if cargo.doc) {
         return readme::run(test, root, &lane);
+    }
+    if cfg!(target_os = "linux")
+        && lane_name == "ui"
+        && matches!(lane.runner, TestRunner::Nextest(_))
+        && request.passthrough.is_empty()
+        && let Err(error) = warm_binary(&lane, root, "kithara-ui")
+    {
+        tracing::warn!(%error, "read the compiled UI test binary before the run");
     }
     let mut command = lane.command(NextestAction::Run, &request.passthrough)?;
     let _selenium_dist = if lane_name == "selenium-firefox" {
