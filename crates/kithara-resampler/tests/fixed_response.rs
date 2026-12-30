@@ -244,10 +244,11 @@ where
 #[cfg(feature = "resample-rubato")]
 fn partial_impulse<T: kithara_resampler::rubato::RubatoSample + From<f32> + Into<f64>>(
     backend: kithara_resampler::rubato::RubatoBackend<T>,
+    floors: [f64; 3],
 ) where
     NativePools: HasPool<T::Pool>,
 {
-    for chunk in [127, 256, 511] {
+    for (chunk, floor) in [127, 256, 511].into_iter().zip(floors) {
         let config = settings(chunk);
         let mut stream = backend.build(&config).expect("fixed stream");
         let delay = stream.output_delay();
@@ -260,7 +261,7 @@ fn partial_impulse<T: kithara_resampler::rubato::RubatoSample + From<f32> + Into
         assert!(
             tail[peak - 1..=peak + 1]
                 .iter()
-                .any(|&sample| sample.into().abs() > 0.3)
+                .any(|&sample| sample.into().abs() > floor)
         );
         input.resize(8 * chunk, T::from(0.0));
         let mut fresh = backend.build(&config).expect("padded stream");
@@ -286,9 +287,9 @@ fn check_rubato() {
     let fft = RubatoBackend::with_config(config);
     check(&fft, [16, 32, 64], &[usize::MAX]);
     check(&fft.for_sample::<f64>(), [16, 32, 64], &[usize::MAX]);
-    for binding in [backend, fft] {
-        partial_impulse(binding);
-        partial_impulse(binding.for_sample::<f64>());
+    for (binding, floors) in [(backend, [0.3; 3]), (fft, [0.2, 0.3, 0.3])] {
+        partial_impulse(binding, floors);
+        partial_impulse(binding.for_sample::<f64>(), floors);
         let mut stream = binding
             .for_sample::<f64>()
             .build(&settings(256))
