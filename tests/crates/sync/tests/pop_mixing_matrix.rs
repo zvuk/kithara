@@ -217,8 +217,8 @@ fn measure<'a>(root: &Path, track: &'a Track) -> Row<'a> {
     Row {
         track,
         path,
-        metrics,
         grid,
+        metrics,
     }
 }
 
@@ -317,6 +317,7 @@ fn private_audit() {
     run::write(&path, &corpus.audit);
 }
 
+#[ignore = "needs the private corpus named through KITHARA_POP_ROOT and the delivery path through KITHARA_POP_DELIVERY"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn private_catalog() {
     let Some(path) = env::var_os("KITHARA_POP_DELIVERY") else {
@@ -327,6 +328,7 @@ fn private_catalog() {
     catalog::stage(&root, Path::new(&path));
 }
 
+#[ignore = "needs the private corpus named through KITHARA_POP_ROOT"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn private_comparison() {
     let Some(root) = private_root() else {
@@ -340,6 +342,7 @@ fn private_comparison() {
     run::write(&path, &result);
 }
 
+#[ignore = "needs the private corpus named through KITHARA_POP_ROOT and the split through KITHARA_POP_SPLIT"]
 #[kithara::test(native, tokio, multi_thread, flash(false), timeout(Network))]
 async fn private_baseline() {
     let Some(root) = private_root() else {
@@ -765,7 +768,7 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
             &track["metrics"]["source"]
         });
         windows::check_sources(&windows, sources);
-        windows::check_coverage(&windows, capture::RATE, phase::overlap(host));
+        windows::check_coverage(&windows, capture::RATE, &phase::overlap(host));
         pair["pcm"] = windows::score(&windows);
         pair["pcm"]["annotations"] = json!(receipt.sides);
         pair["listening_id"] = json!(receipt.listening_id);
@@ -775,6 +778,7 @@ fn attach(report: &mut Value, mut receipts: Vec<Receipt>, root: &Path) {
     report["pairs"] = pairs;
 }
 
+#[ignore = "needs the private receipts named through KITHARA_POP_RECEIPTS and the baseline through KITHARA_POP_BASELINE"]
 #[kithara::test(native, flash(false), timeout(Network))]
 fn independent_receipts() {
     let Some(path) = env::var_os("KITHARA_POP_RECEIPTS") else {

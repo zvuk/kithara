@@ -249,11 +249,11 @@ pub(super) fn beats(rate: u32, frames: &Range<i64>) -> Vec<i64> {
         .collect()
 }
 
-pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) {
+pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: &Range<i64>) {
     if windows.is_empty() {
         return;
     }
-    let beats = beats(rate, &frames);
+    let beats = beats(rate, frames);
     let empty = Deck {
         profile: Percussion::Backbeat,
         pcm: &[],
@@ -263,7 +263,7 @@ pub(super) fn check_coverage(windows: &[Window], rate: u32, frames: Range<i64>) 
     assert_eq!(windows.len(), expected.windows.len(), "every oracle window");
     for (actual, expected) in windows.iter().zip(expected.windows) {
         assert_eq!(actual.sample_rate, rate);
-        check_overlap(actual, &frames);
+        check_overlap(actual, frames);
         assert_eq!(
             actual.oracle["frames"]["start"].as_i64(),
             Some(expected.frames.start)
@@ -655,8 +655,10 @@ mod tests {
                 )
             })
             .collect();
-        check_coverage(&windows, 48_000, 96_000..576_000);
-        assert!(catch_unwind(|| check_coverage(&windows[..1], 48_000, 96_000..576_000)).is_err());
+        check_coverage(&windows, 48_000, &(96_000..576_000));
+        assert!(
+            catch_unwind(|| check_coverage(&windows[..1], 48_000, &(96_000..576_000))).is_err()
+        );
         let receipt = score(&windows);
         assert_eq!(receipt["windows"][0]["status"], "passed");
         assert_eq!(receipt["windows"][4]["status"], "failed");
@@ -666,10 +668,10 @@ mod tests {
     #[kithara::test]
     fn full_overlap_bounds_preserve_early_attacks_at_internal_boundaries() {
         let invalid: Vec<_> = (4..=8).map(|first| window(first, -96, -96)).collect();
-        assert!(catch_unwind(|| check_coverage(&invalid, 48_000, 96_000..576_000)).is_err());
+        assert!(catch_unwind(|| check_coverage(&invalid, 48_000, &(96_000..576_000))).is_err());
         let mut outside: Vec<_> = (4..=8).map(|first| window(first, 96, 96)).collect();
         outside[0].oracle["sides"][0]["annotations"][0]["consumed"] = json!(95_999);
-        assert!(catch_unwind(|| check_coverage(&outside, 48_000, 96_000..576_000)).is_err());
+        assert!(catch_unwind(|| check_coverage(&outside, 48_000, &(96_000..576_000))).is_err());
         let valid: Vec<_> = (4..=8)
             .map(|first| {
                 let start = i64::from(first) * 24_000;
@@ -687,7 +689,7 @@ mod tests {
                 )
             })
             .collect();
-        check_coverage(&valid, 48_000, 96_000..576_000);
+        check_coverage(&valid, 48_000, &(96_000..576_000));
         assert_eq!(score(&valid)["status"], "passed");
         assert!(
             valid[1].oracle["sides"][0]["candidates"][0]
@@ -745,10 +747,10 @@ mod tests {
     #[kithara::test]
     fn shared_host_beats_cannot_change_across_windows() {
         let matching = [window(4, 96, 96), window(5, 96, 96)];
-        check_coverage(&matching, 48_000, 96_000..504_000);
+        check_coverage(&matching, 48_000, &(96_000..504_000));
         assert_eq!(score(&matching)["status"], "passed");
         let contradictory = [window(4, 96, 96), window(5, 192, 192)];
-        check_coverage(&contradictory, 48_000, 96_000..504_000);
+        check_coverage(&contradictory, 48_000, &(96_000..504_000));
         assert_eq!(score(&contradictory)["status"], "indeterminate");
         for field in ["source", "consumed"] {
             let mut inputs = [window(4, 96, 96), window(5, 96, 96)];
