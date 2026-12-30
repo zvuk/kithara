@@ -190,7 +190,6 @@ impl Reads for Fixture {
     }
 }
 
-/// The master slots of the reference: SUB and GLUE on, EQ off, the last empty.
 fn slot(endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'static>> {
     let (choice, name, on, travel) = match scope.get("slot")? {
         "1" => ("sub", "SUB", true, 0.4),
