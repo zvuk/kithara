@@ -543,6 +543,7 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         let ticket = self.send(HostCommand::RegisterSampler(Box::new(registration)).into())?;
         Ok((handle, ticket))
     }
+
     /// Posts a release. The ticket settles after scope retirement.
     /// Browser callers must await the ticket without blocking the owner.
     /// The owner refuses a release that its output cannot acknowledge, so a

@@ -171,7 +171,7 @@ fn validate_sampler_graph(
     Ok(())
 }
 
-fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId) {
+pub(crate) fn abandon_scope<T, S>(state: &mut SessionState<T, S>, scope: ScopeId) {
     if let Some(channel) = state.channel.as_mut() {
         let _ = channel.close(scope);
         let _ = channel.publish();

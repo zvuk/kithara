@@ -47,7 +47,7 @@ use crate::{
     session::{
         SessionError,
         context::GraphError,
-        graph::{install_deck, install_sampler},
+        graph::{abandon_scope, install_deck, install_sampler},
         state::{OutputPhase, ensure_ctx},
         tests::{
             graph::GraphSession,
@@ -837,6 +837,7 @@ struct BusSink(HeapProd<f32>);
 
 impl LiveOutput for BusSink {
     fn reconfigure(&mut self, _spec: AudioSpec) {}
+
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
         for (left, right) in left.iter().zip(right).take(frames) {
             let _ = self.0.try_push(*left);
@@ -1303,6 +1304,17 @@ fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
     }
     assert!(graph.stream.is_some());
 
+    let post_open_scope = graph
+        .channel
+        .as_mut()
+        .expect("channel")
+        .open(0)
+        .expect("second scope");
+    abandon_scope(&mut graph, post_open_scope);
+    assert!(graph.channel.as_mut().expect("channel").open(0).is_err());
+    live_frames(&mut graph, 192, 64);
+    assert_master_sum(&reader.drain(64), 0.25);
+
     let admitted = bus_bank(2, &[0.125, 0.0625]);
     let (outputs, mut bus_readers) = attach_all(&admitted);
     let (third_reg, mut third) = SamplerRegistration::prepare(
@@ -1313,11 +1325,11 @@ fn failed_publication_while_live_stream_runs_retires_uninstalled_scope() {
     )
     .expect("third prepared");
     install_sampler(&mut graph, third_reg).expect("reclaimed pool buffers and second scope");
-    live_frames(&mut graph, 192, 64);
+    live_frames(&mut graph, 256, 64);
     assert_master_sum(&reader.drain(64), 0.25);
     assert_bus_pcm(&mut bus_readers, 64, &[0.0, 0.0]);
     start_buses(&mut third);
-    live_frames(&mut graph, 256, 64);
+    live_frames(&mut graph, 320, 64);
     assert_bus_pcm(&mut bus_readers, 64, &[0.125, 0.0625]);
     assert_master_sum(&reader.drain(64), 0.4375);
     assert_eq!(calls.load(Ordering::Relaxed), 0);

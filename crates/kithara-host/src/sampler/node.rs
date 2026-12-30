@@ -200,8 +200,7 @@ impl Processor {
         let restart = previous.is_some_and(|old| old != epoch);
         let interrupted = binding.version != self.version;
         let request = self.take_request();
-        let state =
-            self.applied_state(output, frames, outputs.len(), binding, request, restart);
+        let state = self.applied_state(output, frames, outputs.len(), binding, request, restart);
         self.version = binding.version;
         if previous.is_none() || restart || interrupted || request.is_some() || self.state != state
         {

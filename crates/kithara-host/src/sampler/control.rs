@@ -151,6 +151,7 @@ impl HostedSampler {
         to self.control {
             #[must_use]
             pub fn buses(&self) -> &[BusId];
+
             #[must_use]
             pub fn bus(&self, index: usize) -> Option<BusId>;
         }
