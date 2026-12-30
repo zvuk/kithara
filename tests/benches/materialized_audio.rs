@@ -277,6 +277,7 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                     consts::WINDOW_FRAMES,
                     "cached publish fills the window"
                 );
+                assert_resident_window(reader);
                 black_box(planes);
             },
             BatchSize::PerIteration,
@@ -350,6 +351,7 @@ fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime)
                 let scope = CancelScope::new(None);
                 let mut reader = wrap_cached(audio, &scope);
                 assert_eq!(drain_planar(&mut reader, &mut warm), consts::WINDOW_FRAMES);
+                assert_resident_window(&reader);
                 let planes = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; warm.len()];
                 (reader, planes)
             },
@@ -403,6 +405,7 @@ fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtim
                 let scope = CancelScope::new(None);
                 let mut reader = wrap_cached(audio, &scope);
                 assert_eq!(drain_planar(&mut reader, &mut warm), consts::WINDOW_FRAMES);
+                assert_resident_window(&reader);
                 let planes = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; warm.len()];
                 (reader, planes)
             },

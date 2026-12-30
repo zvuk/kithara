@@ -739,13 +739,6 @@ fn bench_eviction(group: &mut BenchmarkGroup<'_, WallTime>) {
 }
 
 fn bench_admission(group: &mut BenchmarkGroup<'_, WallTime>) {
-    group.bench_function("content_invalidation", |b| {
-        b.iter_batched_ref(
-            prepare_keys,
-            |case| black_box(admit_changed_keys(case)),
-            BatchSize::PerIteration,
-        );
-    });
     let mut keys = prepare_keys();
     let admitted = admit_changed_keys(&mut keys);
     assert_eq!(channel0(&keys.stale, 0)[0], sample_at(0));
@@ -755,6 +748,13 @@ fn bench_admission(group: &mut BenchmarkGroup<'_, WallTime>) {
     assert_ne!(channel0(&admitted[1], 0)[0], channel0(&keys.stale, 0)[0]);
     assert_ne!(keys.keys[0], keys.keys[1]);
     drop(keys.cache);
+    group.bench_function("content_invalidation", |b| {
+        b.iter_batched_ref(
+            prepare_keys,
+            |case| black_box(admit_changed_keys(case)),
+            BatchSize::PerIteration,
+        );
+    });
 }
 
 fn bench_lru_undo(group: &mut BenchmarkGroup<'_, WallTime>) {
