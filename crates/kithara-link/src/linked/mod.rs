@@ -4,6 +4,7 @@ mod core;
 mod correction;
 mod geometry;
 mod hosted;
+mod observation;
 mod state;
 mod tempo;
 

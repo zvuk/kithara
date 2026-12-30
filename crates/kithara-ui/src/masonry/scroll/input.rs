@@ -7,7 +7,7 @@ use num_traits::cast::AsPrimitive;
 use crate::{
     draw::Pt,
     interact::{Input, PointerInput},
-    masonry::retained::{MasonryRoot, MasonryRootError, picker},
+    masonry::retained::{MasonryRoot, MasonryRootError, node::Node, picker},
 };
 
 impl<Action> MasonryRoot<Action>
@@ -23,13 +23,21 @@ where
             if item.target.node == target {
                 return Some((index, None));
             }
-            let anchor = item
-                .view
-                .borrow()
-                .slot(|path| item.state.widget_ids(path).contains(&target))?;
-            self.root
+            let child = self
+                .root
                 .get_widget(item.target.node)?
                 .find_widget_by_id(target)?;
+            let view = item.view.borrow();
+            if view.dragging() || self.captured_in(item.target.node) {
+                return Some((index, None));
+            }
+            if child
+                .downcast::<Node>()
+                .is_some_and(|node| node.axes().is_some())
+            {
+                return None;
+            }
+            let anchor = view.slot(|path| item.state.widget_ids(path).contains(&target))?;
             Some((index, Some(anchor)))
         })
     }
@@ -101,7 +109,18 @@ where
         let Some(index) = self.aligned.iter().position(|item| item.target.node == id) else {
             return Ok(false);
         };
+        if self.captured_in(id) {
+            return Ok(true);
+        }
         self.scroll_input(index, input, None)
+    }
+
+    pub(super) fn captured_in(&self, id: WidgetId) -> bool {
+        self.root.pointer_capture_target().is_some_and(|owner| {
+            self.root
+                .get_widget(id)
+                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+        })
     }
 
     pub(crate) fn scroll_pointer(
@@ -186,7 +205,11 @@ where
             && let Some(at) = pointer.at
             && let Some(index) = self.scroll_at(at)
         {
-            self.focus_viewport(at, self.aligned[index.0].target.node);
+            let item = &self.aligned[index.0];
+            if item.view.borrow().dragging() || self.captured_in(item.target.node) {
+                return Ok(true);
+            }
+            self.focus_viewport(at, item.target.node);
             index
         } else {
             return Ok(false);

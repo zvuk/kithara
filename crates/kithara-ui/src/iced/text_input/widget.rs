@@ -60,6 +60,17 @@ pub(crate) fn search_input<'a>(
     }
 }
 
+pub(crate) fn blur_field(tree: &mut Tree, shell: &mut Shell<'_, Published>) {
+    if tree.tag == Tag::of::<TextInputState>() {
+        let field = tree.state.downcast_mut::<TextInputState>();
+        if let Some(engine) = field.engine.as_mut().filter(|_| field.snapshot.focused) {
+            engine.router.clear_focus(&mut engine.components);
+            field.refresh();
+            shell.request_redraw();
+        }
+    }
+}
+
 pub(crate) fn sync_text_input(path: &str, snapshot: TextInputSnapshot) -> impl Operation + '_ {
     widget_state_sync(path, snapshot, TextInputState::sync)
 }

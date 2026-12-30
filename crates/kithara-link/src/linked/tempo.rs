@@ -8,10 +8,11 @@ use kithara_sync::{Coverage, Slew};
 
 use super::{
     Linked, LinkedPlayer,
-    state::{Cause, CorrectionState, RunningCorrection, SpeedOperation},
+    state::{Cause, CorrectionState, Program, RunningCorrection, SpeedOperation},
 };
 
 pub(super) struct PendingTempo {
+    program: Program,
     seq: Seq,
     at: SessionFrame,
     frames: FrameCount,
@@ -31,6 +32,13 @@ impl Drop for PendingTempo {
 }
 
 impl<P: Track> Linked<P> {
+    pub(super) fn withdraw_tempo(&mut self) {
+        if let Some(pending) = &self.tempo {
+            pending.decision.abort();
+            self.adopt_tempo();
+        }
+    }
+
     pub(super) fn adopt_tempo(&mut self) {
         let Some(pending) = self.tempo.take() else {
             return;
@@ -43,6 +51,7 @@ impl<P: Track> Linked<P> {
                         cause: Cause::Commanded,
                         state: CorrectionState::Pending(
                             RunningCorrection {
+                                program: pending.program,
                                 at: pending.at,
                                 frames: pending.frames,
                                 segment: pending.mark.lane.segment,
@@ -95,6 +104,10 @@ impl<P: Track> Linked<P> {
             )?
             .ok_or_else(|| PlayError::Internal("tempo proposal has no native identity".into()))?;
         self.tempo = Some(PendingTempo {
+            program: Program {
+                epoch: out.pass().and_then(|pass| pass.deck.epoch),
+                revision: Some(proposal.revision),
+            },
             seq,
             at: proposal.at,
             frames: FrameCount::new(
@@ -121,33 +134,7 @@ impl<P: Track> Linked<P> {
         TempoBounds {
             participants: usize::from(sounding),
             earliest: pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.delivery),
-            ready: !sounding || (self.start.is_none() && !busy),
+            ready: !sounding || (!self.pending_start() && !busy),
         }
-    }
-}
-
-#[cfg(test)]
-impl<P: Track> Linked<P> {
-    pub(crate) fn hold_published_correction(&mut self, seq: Seq) {
-        let snapshot = self.inner.snapshot();
-        let mark = snapshot
-            .as_ref()
-            .mark
-            .expect("a published correction follows a sounding mark");
-        self.tempo = None;
-        self.speeds.push((
-            seq,
-            SpeedOperation::Correction {
-                cause: Cause::Commanded,
-                state: CorrectionState::Pending(
-                    RunningCorrection {
-                        at: mark.session,
-                        frames: FrameCount::new(48),
-                        segment: mark.lane.segment,
-                    },
-                    mark,
-                ),
-            },
-        ));
     }
 }

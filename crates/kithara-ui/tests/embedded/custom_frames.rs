@@ -13,9 +13,6 @@ use masonry::core::WindowEvent;
 
 use super::custom_route::{Out, Probe, SLOT, Squash, document, mounted, skin};
 
-/// One frame at sixty frames a second.
-const FRAME: Duration = Duration::from_millis(16);
-
 /// The state the application owns and the widget only shows, and what the
 /// widget has done with it so far.
 #[derive(Default)]
@@ -32,6 +29,12 @@ struct Gauge {
 }
 
 impl Gauge {
+    fn paints(&self) -> Vec<u32> {
+        let painted = self.painted.take();
+        self.painted.set(painted.clone());
+        painted
+    }
+
     fn share(&self) -> Self {
         Self {
             level: Rc::clone(&self.level),
@@ -39,12 +42,6 @@ impl Gauge {
             painted: Rc::clone(&self.painted),
             framed: Rc::clone(&self.framed),
         }
-    }
-
-    fn paints(&self) -> Vec<u32> {
-        let painted = self.painted.take();
-        self.painted.set(painted.clone());
-        painted
     }
 }
 
@@ -91,6 +88,8 @@ fn redraw(root: &mut MasonryRoot<Out>) {
 /// only on change, and completes it. Returns whether the root requested
 /// another pass.
 fn pass(root: &mut MasonryRoot<Out>) -> bool {
+    const FRAME: Duration = Duration::from_millis(16);
+
     root.handle_window_event(WindowEvent::AnimFrame(FRAME))
         .unwrap_or_else(|error| panic!("a frame must remain typed: {error}"));
     if !root.needs_frame() {
@@ -106,7 +105,7 @@ const RUNAWAY: u32 = 16;
 
 /// Runs the window for as long as the root wants frames, starting only if it
 /// wants one now. Returns how many passes it made.
-fn run(root: &mut MasonryRoot<Out>) -> u32 {
+pub(super) fn run(root: &mut MasonryRoot<Out>) -> u32 {
     let mut passes = 0;
     let mut wanted = root.needs_frame();
     while wanted {

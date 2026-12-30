@@ -121,7 +121,7 @@ where
         epoch: SessionEpoch,
     ) -> Result<bool, Rejection<PlayError>> {
         if request.epoch != epoch {
-            if let Some(reserved) = request.reserved.take()
+            if let Some((_, reserved)) = request.reserved.take()
                 && let Some(channel) = &mut self.session.channel
             {
                 channel.cancel_root(reserved);
@@ -130,7 +130,7 @@ where
         }
         if request.reserved.is_none() {
             match self.reserve_tempo(request.value, epoch) {
-                Ok((_, reserved)) => request.reserved = Some(reserved),
+                Ok(reserved) => request.reserved = Some(reserved),
                 Err(PlayError::Full(_)) => return Ok(false),
                 Err(_) => return Err(Rejection::Unanswered),
             }
@@ -237,7 +237,7 @@ where
             value,
             when,
             epoch,
-            reserved: Some(reserved),
+            reserved: Some((caller, reserved)),
             prepared: None,
         });
         self.poll_tempo();

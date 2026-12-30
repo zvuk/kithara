@@ -8,7 +8,7 @@ use super::{
     Linked, LinkedPlayer, Waiting,
     core::Refusal,
     geometry::cue_position,
-    state::{Cause, CorrectionState, Cue, Reissued, RunningCorrection, SpeedOperation},
+    state::{Cause, CorrectionState, Cue, Program, Reissued, RunningCorrection, SpeedOperation},
 };
 use crate::{covers, entry, jump_target};
 
@@ -54,30 +54,34 @@ impl<P: Track> Linked<P> {
         if out.deck_available() == 0 {
             return Err(PlayError::Full("deck"));
         }
-        let mark = self
-            .inner
-            .snapshot()
-            .as_ref()
-            .mark
-            .ok_or(PlayError::NotReady)?;
+        let snapshot = self.inner.snapshot();
+        let mark = snapshot.as_ref().mark.ok_or(PlayError::NotReady)?;
+        let declick = snapshot.as_ref().declick;
         let to = jump_target(&self.host, source, position, at).ok_or(PlayError::NotReady)?;
-        let start = at - self.inner.snapshot().as_ref().declick;
+        let start = at - declick;
         let (before, _) = self.planned(start)?;
         let (speed, coverage) = self.curve(source, before, start, Some((to, at)))?;
         let sent = self
             .inner
             .apply(TrackCommand::Align { to, speed, at }, out)?;
         if let Some(seq) = sent {
-            let state = Some(CorrectionState::Pending(
+            let state = CorrectionState::Pending(
                 RunningCorrection {
+                    program: Program::sent(out),
                     at,
                     frames: FrameCount::new(0),
                     segment: mark.lane.segment,
                 },
                 mark,
+            );
+            self.speeds.push((
+                seq,
+                SpeedOperation::Alignment {
+                    state,
+                    declick,
+                    coverage,
+                },
             ));
-            self.speeds
-                .push((seq, SpeedOperation::Alignment { state, coverage }));
         }
         self.waiting = None;
         Ok(sent)
@@ -119,6 +123,7 @@ impl<P: Track> Linked<P> {
         if let Some(seq) = sent {
             let state = CorrectionState::Pending(
                 RunningCorrection {
+                    program: Program::sent(out),
                     at,
                     frames,
                     segment: mark.lane.segment,
@@ -142,41 +147,38 @@ impl<P: Track> Linked<P> {
         self.close_phase(planned, cause, at, mark, out)
     }
 
-    /// Native success activates the new plan and retires the speed law it replaced.
     pub(super) fn correction_applied(&mut self, seq: Seq, lane: LaneFrame) {
         let Some(index) = self.speeds.iter().position(|(pending, _)| *pending == seq) else {
             return;
         };
-        let (coverage, at) = match &mut self.speeds[index].1 {
-            SpeedOperation::Correction { state, .. } => {
-                if let CorrectionState::Pending(correction, mark) = state {
-                    if let Some(at) = mark.session_at(lane) {
-                        *state = CorrectionState::Applied(RunningCorrection { at, ..*correction });
-                    } else {
-                        self.speeds.remove(index);
-                    }
-                }
-                return;
+        let (state, declick, coverage) = match &mut self.speeds[index].1 {
+            SpeedOperation::Correction { state, .. } => (state, FrameCount::new(0), None),
+            SpeedOperation::Alignment {
+                state,
+                declick,
+                coverage,
             }
-            SpeedOperation::Relocation { state, coverage }
-            | SpeedOperation::Alignment { state, coverage } => {
-                let Some(CorrectionState::Pending(correction, mark)) = state else {
-                    self.speeds.remove(index);
-                    return;
-                };
-                let Some(at) = mark.session_at(lane) else {
-                    self.speeds.remove(index);
-                    return;
-                };
-                let applied = *correction;
-                *state = Some(CorrectionState::Applied(applied));
-                (*coverage, at)
-            }
+            | SpeedOperation::Relocation {
+                state,
+                declick,
+                coverage,
+            } => (state, *declick, Some(*coverage)),
         };
-        self.speeds.retain(|(pending, operation)| {
-            !(*pending < seq && matches!(operation, SpeedOperation::Correction { .. }))
-        });
-        self.plan_sent(at, coverage);
+        let CorrectionState::Pending(operation, mark) = state else {
+            return;
+        };
+        let Some(start) = mark.session_at(lane) else {
+            self.speeds.remove(index);
+            return;
+        };
+        let applied = RunningCorrection {
+            at: start + declick,
+            ..*operation
+        };
+        *state = CorrectionState::Applied(applied, lane.frame);
+        if let Some(coverage) = coverage {
+            self.plan_sent(start, coverage);
+        }
     }
 
     pub(super) fn drain_lane_receipts(&mut self) {
@@ -207,12 +209,13 @@ impl<P: Track> Linked<P> {
         let mark = track.mark.ok_or(PlayError::NotReady)?;
         let segment = mark.lane.segment;
         if self.speeds.iter().any(|(_, operation)| {
-            matches!(operation, SpeedOperation::Relocation {
-                state: Some(CorrectionState::Pending(landing, _) | CorrectionState::Applied(landing)), ..
-            } | SpeedOperation::Alignment {
-                state: Some(CorrectionState::Pending(landing, _) | CorrectionState::Applied(landing)), ..
-            } if landing.segment == segment
-                && at >= landing.at - track.declick && at < landing.at)
+            let (SpeedOperation::Relocation { state, declick, .. }
+            | SpeedOperation::Alignment { state, declick, .. }) = operation
+            else {
+                return false;
+            };
+            let landing = state.operation();
+            landing.segment == segment && at >= landing.at - *declick && at < landing.at
         }) {
             return Err(PlayError::NotReady);
         }
@@ -354,8 +357,10 @@ impl<P: Track> Linked<P> {
         });
         let sent = self.inner.cue(position, speed, out)?;
         if let Some(seq) = sent {
-            if pending_seek && let Some(relocation) = &mut self.relocation {
-                relocation.sent = Some(Reissued::Lane(seq));
+            match self.relocation.as_mut().and_then(|seek| seek.sent.as_mut()) {
+                Some(Reissued::Cue(sent)) => *sent = seq,
+                Some(Reissued::Lane(sent)) if pending_seek => *sent = seq,
+                _ => {}
             }
             match plan {
                 Some((at, coverage)) => self.plan_sent(at, coverage),

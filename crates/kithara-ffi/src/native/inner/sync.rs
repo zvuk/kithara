@@ -62,7 +62,7 @@ impl AudioPlayer {
 mod tests {
     use ::kithara::{
         events::TrackId,
-        platform::{CancelScope, sync::Arc, time::Duration},
+        platform::{CancelScope, CancelToken, sync::Arc, time::Duration},
         queue::TrackStatus,
     };
     use axum::{Router, extract::State, http::StatusCode, routing::get};
@@ -281,6 +281,12 @@ mod tests {
 
     type GridGate = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
+    fn render_sync_poll(cursor: &mut u64, cancel: &CancelToken) {
+        let end = *cursor + 8 * RENDER_BLOCK;
+        session::mock::render(*cursor..end, cancel).expect("render grid occurrences");
+        *cursor = end;
+    }
+
     async fn gated_grid(State(gate): State<GridGate>) -> String {
         let release = gate.lock().take();
         if let Some(release) = release {
@@ -342,8 +348,9 @@ mod tests {
         hang_park!(|budget| {
             wait_until_blocking(budget, "waiting and refused occurrences", || {
                 if cursor < TEN_SECOND_WAIT_CAP {
-                    let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
-                    cursor = cursor.saturating_add(RENDER_BLOCK);
+                    let end = (cursor + RENDER_BLOCK).min(TEN_SECOND_WAIT_CAP);
+                    session::mock::render(cursor..end, &cancel).expect("render pending grid");
+                    cursor = end;
                 }
                 let snapshot = player.sync_snapshot();
                 let waiting = snapshot.tracks.iter().any(|track| {
@@ -365,8 +372,7 @@ mod tests {
         hang_tick!(format!("synchronized: gated={gated_id:?}"));
         hang_park!(|budget| {
             wait_until_blocking(budget, "gated occurrence synchronizes", || {
-                let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
-                cursor = cursor.saturating_add(RENDER_BLOCK);
+                render_sync_poll(&mut cursor, &cancel);
                 let snapshot = player.sync_snapshot();
                 let synchronized = snapshot.tracks.iter().any(|track| {
                     track.item == gated_id
@@ -426,8 +432,7 @@ mod tests {
         ));
         hang_park!(|budget| {
             wait_until_blocking(budget, "independent occurrence grid answers", || {
-                let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
-                cursor = cursor.saturating_add(RENDER_BLOCK);
+                render_sync_poll(&mut cursor, &cancel);
                 let snapshot = player.sync_snapshot();
                 let synchronized = snapshot.tracks.iter().any(|track| {
                     track.item == first_id

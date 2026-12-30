@@ -13,16 +13,17 @@ final class PlaylistSelector: XCTestCase {
         let elements = app.descendants(matching: .any)
         let selector = elements.matching(identifier: "playlistSelector").firstMatch
         XCTAssertTrue(selector.waitForExistence(timeout: 10))
-        let title = NSPredicate(format: "value == %@ OR label == %@", expected, expected)
+        let title = NSPredicate(format: "value == %@", expected)
         let displayed = XCTNSPredicateExpectation(predicate: title, object: selector)
         XCTAssertEqual(XCTWaiter.wait(for: [displayed], timeout: 5), .completed)
+        XCTAssertEqual(selector.label, "Playlist")
 
         let track = app.staticTexts["currentTrackName"]
         XCTAssertTrue(track.waitForExistence(timeout: 5))
         let original = try XCTUnwrap(track.value as? String)
         XCTAssertFalse(original.isEmpty)
         selector.tap()
-        let option = elements.matching(
+        let option = app.buttons.matching(
             NSPredicate(format: "label == %@ AND identifier != %@", expected, "playlistSelector")
         ).firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5))

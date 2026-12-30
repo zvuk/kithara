@@ -362,7 +362,7 @@ impl PlayerImpl {
             }
             let live = |segment| {
                 segment == current || adoptions.inflight.iter().any(|adoption| {
-                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked == segment)
+                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked.id == segment)
                 })
             };
             live(operation.segment)
@@ -432,9 +432,9 @@ fn record_lane_batch(
     Batch { basis, commands }: Batch<LaneProtocol>,
     when: When<LaneFrame>,
 ) {
-    track.lane_commands.submit(
-        track.segment.id,
-        commands.into_iter().enumerate().map(|(ordinal, command)| {
+    track
+        .lane_commands
+        .submit(commands.into_iter().enumerate().map(|(ordinal, command)| {
             tracing::debug!(
                 item = u64::from(track.item),
                 seq = seq.get(),
@@ -476,8 +476,7 @@ fn record_lane_batch(
                 command,
                 applied: false,
             }
-        }),
-    );
+        }));
 }
 
 fn accept_ready(track: &mut PlayerImpl, seq: Seq, data: &LaneApplied) {
@@ -504,7 +503,7 @@ fn accept_ready(track: &mut PlayerImpl, seq: Seq, data: &LaneApplied) {
 
 fn apply_lane(track: &mut PlayerImpl, seq: Seq, at: LaneFrame, data: &LaneApplied) {
     track.segment.answer_request(seq, Ok(()));
-    let operations = track.lane_commands.applied(seq, at, track.segment.id);
+    let operations = track.lane_commands.applied(seq, at);
     for (requested_when, operation) in operations {
         tracing::debug!(
             item = u64::from(track.item),

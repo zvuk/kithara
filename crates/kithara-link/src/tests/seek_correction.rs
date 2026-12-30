@@ -73,8 +73,10 @@ fn a_manual_seek_lands_in_phase_without_the_old_catchup(#[case] applied: bool) {
     assert_eq!(deck.snapshot().as_ref().position, before.as_ref().position);
     assert_eq!(deck.snapshot().as_ref().status, before.as_ref().status);
     rig.apply(&mut deck, seek, i64::from(at));
+    let at = at + FrameCount::new(1);
     control.edit(|script| {
         let mark = script.snapshot.mark.as_mut().expect("consumed seek");
+        mark.lane = mark.lane_at(at).expect("landed");
         mark.session = at;
         mark.position = target;
     });
@@ -102,15 +104,8 @@ fn an_old_correction_receipt_cannot_realign_a_manual_seek(#[case] applied: bool)
         .expect("phase landing");
     let at = rig.now + rig.delivery;
     rig.apply(&mut deck, seek, i64::from(at));
-    control.edit(|script| {
-        script
-            .snapshot
-            .mark
-            .as_mut()
-            .expect("consumed seek")
-            .session = at;
-    });
-    rig.now = at;
+    rig.now = at + FrameCount::new(1);
+    consume(&control, i64::from(rig.now).to_u32().expect("landed"));
     let landed = deck.snapshot().as_ref().position;
     let outcome = if applied {
         Outcome::Applied { at, data: () }

@@ -1,0 +1,186 @@
+use kithara_command::When;
+use kithara_play::{CrossfadeSettings, FadeDir, Player, TrackCommand};
+use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
+use kithara_test_utils::kithara;
+
+use super::fixtures::{
+    Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, consume_next, deck, grid,
+    load, observation, position, sound, sounding, trajectory,
+};
+use crate::{LinkedPlayer, SyncStatus};
+
+fn tick(deck: &mut Deck, rig: &mut Rig) {
+    let now = rig.now;
+    rig.run(|out| deck.tick(now, out));
+}
+
+#[kithara::test]
+fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
+    let (mut deck, control) = deck(trajectory(120.0, 4));
+    let mut rig = Rig::new(0);
+    let loading = load(&mut deck, &mut rig, 0);
+    rig.apply(&mut deck, loading, 0);
+    control.clear();
+    rig.run(|out| deck.sync(true, out)).expect("request");
+    let waiting = observation(&deck);
+    assert!(waiting.requested);
+    assert!(matches!(waiting.status, SyncStatus::WaitingForGrid { .. }));
+    answer(&mut deck, &mut rig, grid(24_000, 0, Some((4, 0)), 960_000));
+    rig.apply(&mut deck, control.commands()[0].0, 0);
+    let ready = observation(&deck);
+    assert!(ready.requested);
+    assert_eq!(ready.status, SyncStatus::Preparing);
+    assert_eq!(ready.accepted, None);
+    let [later, newest] = Sequence::revisions();
+    rig.revision = Some(later);
+    let at = SessionFrame::new(96_000);
+    let seq = rig
+        .run(|out| deck.apply(TrackCommand::Play { at: When::At(at) }, out))
+        .expect("play")
+        .expect("entry");
+    assert_scheduled(&deck, at);
+    rig.revision = Some(newest);
+    rig.apply(&mut deck, seq, i64::from(at));
+    assert_scheduled(&deck, at);
+    sound(&control, &mut rig, 96_000, 0);
+    control.edit(|script| script.snapshot.consumed_epoch = None);
+    assert_scheduled(&deck, at);
+    control.edit(|script| script.snapshot.consumed_epoch = Some(later.0));
+    consume_next(&control);
+    assert_eq!(observation(&deck).accepted, Some(later));
+    assert_eq!(observation(&deck).status, SyncStatus::On);
+    control.edit(|script| script.snapshot.consumed_epoch = Some(SessionEpoch::new(2)));
+    assert_eq!(observation(&deck).accepted, None);
+    assert_ne!(observation(&deck).status, SyncStatus::On);
+}
+
+#[kithara::test]
+fn the_consumed_operation_selects_the_tempo_revision() {
+    let (mut deck, control, mut rig, _) = sounding();
+    let [first, second] = Sequence::revisions();
+    for (revision, frame, bpm) in [(first, 48_000, 125.0), (second, 96_000, 130.0)] {
+        let at = SessionFrame::new(frame);
+        rig.revision = Some(revision);
+        rig.run(|out| deck.retime(&trajectory(bpm, 4), &[at], out));
+        let sent = control.commands();
+        let [(seq, Command::Speed(_, When::At(target)))] = sent.as_slice() else {
+            panic!("one timed correction");
+        };
+        assert_eq!(*target, at);
+        rig.apply(&mut deck, *seq, frame);
+        tick(&mut deck, &mut rig);
+        control.clear();
+    }
+    assert_eq!(observation(&deck).accepted, None);
+    for (frame, revision) in [(48_000, first), (95_999, first), (96_000, second)] {
+        consume(&control, frame);
+        rig.now = SessionFrame::new(i64::from(frame));
+        tick(&mut deck, &mut rig);
+        assert_eq!(observation(&deck).accepted, Some(revision));
+        if frame == 48_000 {
+            let original = deck.snapshot().track;
+            control.edit(|script| {
+                let slot = script.snapshot.mark.as_mut().expect("slot mark");
+                slot.lane.segment = slot.lane.segment.next();
+                script.snapshot.consumed_epoch = None;
+            });
+            tick(&mut deck, &mut rig);
+            assert_eq!(observation(&deck).accepted, None);
+            control.edit(|script| script.snapshot = original);
+            tick(&mut deck, &mut rig);
+            assert_eq!(observation(&deck).accepted, Some(first));
+        }
+    }
+    rig.observation.epoch = Some(SessionEpoch::new(2));
+    tick(&mut deck, &mut rig);
+    assert_eq!(observation(&deck).accepted, None);
+    assert_eq!(observation(&deck).status, SyncStatus::Preparing);
+}
+
+#[kithara::test]
+#[case::alignment(false)]
+#[case::relocation(true)]
+fn a_shifted_landing_takes_effect_after_the_applied_declick(#[case] seek: bool) {
+    let (mut deck, control, mut rig, _) = sounding();
+    let [first, second] = Sequence::revisions();
+    if seek {
+        rig.revision = Some(first);
+        rig.run(|out| deck.retime(&trajectory(125.0, 4), &[SessionFrame::new(48_000)], out));
+        rig.apply(&mut deck, control.commands()[0].0, 48_000);
+        control.clear();
+    } else {
+        rig.run(|out| deck.sync(false, out)).expect("sync off");
+    }
+    rig.now = SessionFrame::new(95_872);
+    rig.revision = Some(second);
+    control.edit(|script| script.snapshot.declick = FrameCount::new(32));
+    let seq = if seek {
+        let to = position(180_000);
+        rig.run(|out| deck.apply(TrackCommand::Seek { to }, out))
+    } else {
+        rig.run(|out| deck.sync(true, out))
+    }
+    .expect("admitted alignment")
+    .expect("native operation");
+    let commands = control.commands();
+    let [(_, Command::Speed(..)), (_, Command::Jump(_, requested))] = commands.as_slice() else {
+        panic!("one phase landing");
+    };
+    assert_eq!(*requested, SessionFrame::new(96_032));
+    rig.apply(&mut deck, seq, 96_064);
+    tick(&mut deck, &mut rig);
+    for frame in [48_000, 96_032, 96_064, 96_095, 96_096] {
+        consume(&control, frame);
+        tick(&mut deck, &mut rig);
+        if seek {
+            assert_eq!(observation(&deck).accepted, Some(first));
+        } else {
+            assert_scheduled(&deck, SessionFrame::new(96_096));
+        }
+    }
+    consume(&control, 96_097);
+    tick(&mut deck, &mut rig);
+    assert_eq!(observation(&deck).accepted, Some(second));
+    assert_eq!(observation(&deck).status, SyncStatus::On);
+}
+
+#[kithara::test]
+#[case::exact(false)]
+#[case::next(true)]
+fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision(#[case] next: bool) {
+    let (mut deck, control, mut rig, _) = sounding();
+    let stop = rig
+        .run(|out| deck.apply(TrackCommand::Pause { at: When::Next }, out))
+        .expect("pause")
+        .expect("stop");
+    let revision = (SessionEpoch::new(1), Sequence::new().next());
+    rig.revision = Some(revision);
+    let at = SessionFrame::new(128);
+    let fade = TrackCommand::Fade {
+        at: if next { When::Next } else { When::At(at) },
+        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+        dir: FadeDir::In,
+    };
+    let start = rig
+        .run(|out| deck.apply(fade, out))
+        .expect("fade")
+        .expect("resume");
+    if next {
+        assert_eq!(observation(&deck).status, SyncStatus::Preparing);
+        assert_eq!(observation(&deck).accepted, None);
+    } else {
+        assert_scheduled(&deck, at);
+    }
+    rig.revision = None;
+    consume(&control, 128);
+    rig.apply(&mut deck, stop, 128);
+    rig.apply(&mut deck, start, 128);
+    assert_scheduled(&deck, at);
+    rig.now = at + rig.delivery;
+    tick(&mut deck, &mut rig);
+    assert_scheduled(&deck, at);
+    consume_next(&control);
+    tick(&mut deck, &mut rig);
+    assert_eq!(observation(&deck).accepted, Some(revision));
+    assert_eq!(observation(&deck).status, SyncStatus::On);
+}
