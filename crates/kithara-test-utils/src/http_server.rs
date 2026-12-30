@@ -1,6 +1,11 @@
 //! A local axum HTTP server bound to a free loopback port for one test.
 
-use std::{io, net};
+use std::{
+    future::{Future, IntoFuture, poll_fn},
+    io, net,
+    pin::pin,
+    task::Poll,
+};
 
 use axum::{Router, serve::ListenerExt};
 use kithara_platform::{
@@ -85,14 +90,33 @@ impl TestHttpServer {
         });
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
-        let server = axum::serve(listener, router).with_graceful_shutdown(async {
-            shutdown_rx.await.ok();
-        });
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let server = axum::serve(listener, router)
+            .with_graceful_shutdown(async {
+                shutdown_rx.await.ok();
+            })
+            .into_future();
 
         spawn(async move {
-            server.await.expect("run test HTTP server");
+            let mut server = pin!(server);
+            let mut ready_tx = Some(ready_tx);
+            poll_fn(|cx| {
+                let poll = server.as_mut().poll(cx);
+                if matches!(poll, Poll::Pending)
+                    && let Some(ready_tx) = ready_tx.take()
+                {
+                    ready_tx.send(()).ok();
+                }
+                poll
+            })
+            .await
+            .expect("run test HTTP server");
             let _ = done_tx.send(true);
         });
+
+        ready_rx
+            .await
+            .expect("BUG: test HTTP server readiness signal");
 
         Self {
             done_rx,
