@@ -152,8 +152,10 @@ impl KnobSkin {
         }
         let turn = std::f64::consts::TAU;
         let cutout = std::f64::consts::FRAC_PI_2;
-        let gap = turn - f64::from(self.sweep_angle);
-        let end = f64::from(self.start_angle + self.sweep_angle).rem_euclid(turn);
+        let stop = self.start_angle + self.sweep_angle;
+        let span = f64::from(stop) - f64::from(self.start_angle);
+        let gap = turn - span;
+        let end = f64::from(stop).rem_euclid(turn);
         let free = (std::f64::consts::FRAC_PI_4 - end).rem_euclid(turn);
         let free = if free > turn - Self::SLACK {
             free - turn
