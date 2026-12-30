@@ -212,7 +212,7 @@ impl Custom<'_> {
             Input::Pointer(pointer) if pointer == PointerInput::cancel_every() => {
                 state.focused = false;
             }
-            Input::KeyPressed { .. } | Input::KeyReleased { .. } | Input::InputMethod(_) => {
+            Input::KeyPressed { .. } | Input::KeyReleased { .. } => {
                 let clip = state.clip.take().unwrap_or(*viewport);
                 if state.focused && state.holds.is_none() {
                     state.focused = bounds.intersects(viewport)
