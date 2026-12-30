@@ -1,7 +1,12 @@
+use iced::mouse::{
+    Button::Right,
+    Event::{ButtonPressed, ButtonReleased},
+};
 use kithara_test_utils::kithara;
 use kithara_ui::{
-    interact::PointerPhase,
-    render::{UiEvent, WriteValue},
+    builtin,
+    interact::{Input, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, ScrollAxis},
+    render::{ScrollSnap, SnapMode, UiEvent, WriteValue},
 };
 
 use super::{
@@ -9,10 +14,11 @@ use super::{
         Act, CLICK, DIAL, Desk, END, ENTER, HOME, LEFT, MODULES, SPACE, UP, WIDE, adaptive,
         documents, published, write,
     },
-    modal::{Step, centre, laid, page, with_retained},
+    modal::{Page, Step, WINDOW, centre, compiled, laid, page, with_retained},
     press::trigger,
     rack::{app, assert_both, pt},
 };
+use crate::immediate::Immediate;
 
 /// What each host writes for one signed dial, in each module.
 fn assert_wrote(fields: &str, start: f64, acts: &[Act], expected: &[Option<f64>]) {
@@ -180,11 +186,7 @@ const ASIDE: Act = Act::Travel(60.0, 0.0);
 const BACK: Act = Act::Travel(-60.0, 0.0);
 const TURNED: [Option<f64>; 4] = [None, Some(0.6), Some(0.7), Some(0.5)];
 
-/// A finger that the system takes away gives the position back, and the window
-/// around the dial stands where it stood.
-#[kithara::test]
-fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
-    const LIST: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+const LIST: &str = r#"Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
         child: Column(gap: 0.0, pad: 0.0, children: [
             BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
                 write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.pick")),
@@ -193,6 +195,10 @@ fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
             Spacer(id: "tail", size: Some((w: Fill, h: Fixed(400.0)))),
         ]))"#;
 
+/// A finger that the system takes away gives the position back, and the window
+/// around the dial stands where it stood.
+#[kithara::test]
+fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
     let write = |value| UiEvent::Write {
         key: "fixture.dial".to_owned(),
         value: WriteValue::Scalar(value),
@@ -220,5 +226,64 @@ fn a_cancelled_finger_restores_the_dial_inside_a_scroll() {
             ],
             module,
         );
+    }
+}
+
+#[kithara::test]
+fn a_scroll_keeps_its_press_when_the_other_button_lifts() {
+    let aligned = || Page {
+        snap: Some(
+            ScrollSnap::builder()
+                .axis(ScrollAxis::Vertical)
+                .snap(SnapMode::Page)
+                .keys(vec![7, 9])
+                .build(),
+        ),
+        ..Page::default()
+    };
+    let expected = [trigger("fixture.pick"), trigger("fixture.pick")];
+    for module in MODULES {
+        let resolver = page(module, LIST, false);
+        let (dial, surface, finger, retained) = with_retained(&resolver, aligned(), |ui| {
+            let dial = centre(laid(ui, DIAL));
+            let tail = laid(ui, "demo/tail");
+            let surface = pt(dial.x, tail.y + 4.0);
+            let finger = pt(dial.x + 10.0, dial.y);
+            let primary = Some(PointerButton::Primary);
+            let secondary = Some(PointerButton::Secondary);
+            for (id, button, phase, at) in [
+                (MOUSE, None, PointerPhase::Move, dial),
+                (MOUSE, primary, PointerPhase::Down, dial),
+                (MOUSE, secondary, PointerPhase::Down, dial),
+                (MOUSE, primary, PointerPhase::Up, dial),
+                (MOUSE, None, PointerPhase::Move, surface),
+                (MOUSE, primary, PointerPhase::Down, surface),
+                (MOUSE, secondary, PointerPhase::Up, surface),
+                (MOUSE, primary, PointerPhase::Up, surface),
+                (PointerId::finger(1), None, PointerPhase::Down, finger),
+            ] {
+                ui.input(Input::Pointer(PointerInput::new(
+                    id,
+                    button,
+                    phase,
+                    Some(at),
+                    1,
+                )));
+            }
+            (dial, surface, finger, ui.app().published.clone())
+        });
+        let document = compiled(&resolver);
+        let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+        host.press_at(dial);
+        host.play(dial.into(), &iced::Event::Mouse(ButtonPressed(Right)));
+        host.release_at(dial);
+        host.press_at(surface);
+        let secondary_taken = host.play(surface.into(), &iced::Event::Mouse(ButtonReleased(Right)));
+        let primary_taken = host.release_at(surface);
+        host.finger_at(1, PointerPhase::Down, finger);
+        assert_eq!(retained, expected, "{module} retained");
+        assert_eq!(host.app().published, expected, "{module} immediate");
+        assert!(!secondary_taken, "{module} secondary release");
+        assert!(primary_taken, "{module} primary release");
     }
 }

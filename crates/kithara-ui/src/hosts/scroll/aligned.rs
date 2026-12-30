@@ -224,6 +224,9 @@ impl Alignment {
             return Outcome::IGNORED;
         }
         match pointer.phase {
+            PointerPhase::Up | PointerPhase::DoubleClick if pointer.is_other_button() => {
+                Outcome::IGNORED
+            }
             PointerPhase::Up | PointerPhase::DoubleClick => self.release(*offset, contact),
             PointerPhase::Cancel => {
                 self.motion = Motion::Idle;
