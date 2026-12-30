@@ -206,13 +206,9 @@ extension IntegrationRegressionsIOS {
             try #require(ready, "Track \(track.name), current \(String(describing: model.currentTrackId)), error \(model.errorMessage ?? "none"), synchronization \(String(describing: model.synchronization))")
             let initial = model.player.currentTime
             try #require(await contractFact { model.player.currentTime > initial + 0.05 })
-            try #require(try await contractFact {
-                try await TestServerFixture.pending(fixtures[index]) > 0
-            })
+            try #require(try await TestServerFixture.pending(fixtures[index]) > 0)
             for target in [6.0, 55.0, 14.0, 80.0, 30.0] {
-                try #require(try await contractFact {
-                    try await TestServerFixture.pending(fixtures[index]) > 0
-                })
+                try #require(try await TestServerFixture.pending(fixtures[index]) > 0)
                 model.onSeekStarted()
                 model.onSeekEnded(target)
                 try #require(await contractFact { !model.isSeeking })
