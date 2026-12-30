@@ -356,7 +356,9 @@ fn master_sum(buses: &[Vec<f32>]) -> Vec<f32> {
 }
 
 fn first_nonzero_frame(pcm: &[f32]) -> usize {
-    pcm.chunks_exact(2)
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
         .position(|pair| pair[0] != 0.0 || pair[1] != 0.0)
         .expect("nonzero onset frame")
 }
@@ -915,7 +917,7 @@ fn run_live_pool_case(rate: NonZeroU32) {
                 Outcome::Rejected(Rejection::Refused(Refusal::Voices)) => {
                     refused.push(receipt.seq());
                 }
-                other => panic!("unexpected receipt: {other:?}"),
+                other @ Outcome::Rejected(_) => panic!("unexpected receipt: {other:?}"),
             }
         }
         control.snapshot().is_ok_and(|snapshot| {
@@ -1077,7 +1079,7 @@ fn run_offline_pool_partition(
                 refused.push(receipt.seq());
                 flags.push(false);
             }
-            other => panic!("unexpected receipt: {other:?}"),
+            other @ Outcome::Rejected(_) => panic!("unexpected receipt: {other:?}"),
         }
     }
     assert_eq!(applied, VOICES);
