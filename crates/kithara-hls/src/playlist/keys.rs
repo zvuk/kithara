@@ -755,9 +755,6 @@ mod tests {
     use super::*;
     use crate::playlist::parse::parse_media_playlist;
 
-    pub const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
-    pub const TEST_BUS_CAPACITY: usize = 8;
-
     type TestAssetScope = AssetScope<crate::test_pools::TestPools>;
     type TestAssetStore = AssetStore<crate::test_pools::TestPools>;
     type TestKeyStore = KeyStore<crate::test_pools::TestPools>;
@@ -1171,7 +1168,7 @@ mod tests {
             TestEvent::Drm(DrmEvent::KeyAcquired {
                 key_host: Some(host),
                 source: KeySource::Network,
-                bytes: VALID_KEY_BYTES,
+                bytes: 16,
                 latency_ms: Some(_),
             }) if host == "127.0.0.1"
         )));
@@ -1179,6 +1176,8 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn plain_key_fetch_success_publishes_network_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
         let bus = EventBus::new(TEST_BUS_CAPACITY);
         let mut events = bus.subscribe();
         let store = make_store(&bus, CancelToken::never(), None);
@@ -1212,6 +1211,8 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn unmatched_registry_plain_key_publishes_network_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
         let bus = EventBus::new(TEST_BUS_CAPACITY);
         let mut events = bus.subscribe();
         let registry = registry_for("example.test", Arc::new(Ok::<Bytes, DrmError>));
@@ -1239,6 +1240,8 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn persisted_plain_key_publishes_disk_cache_acquired() {
+        const VALID_KEY_BYTES: usize = consts::VALID_KEY.len();
+        const TEST_BUS_CAPACITY: usize = 8;
         let (server, requests) =
             spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY)).await;
         let url = server.url("/key.bin");
@@ -1292,6 +1295,7 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn shared_memory_store_plain_key_publishes_mem_cache_acquired() {
+        const TEST_BUS_CAPACITY: usize = 8;
         let (server, requests) =
             spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY)).await;
         let url = server.url("/key.bin");
