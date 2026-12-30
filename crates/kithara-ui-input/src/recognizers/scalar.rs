@@ -247,7 +247,9 @@ impl Scalar {
                     return Outcome::captured();
                 }
                 let value = wheel.step.mul_add(steps, wheel.value);
-                Outcome::set(self.stepped(wheel.value, value).clamp(0.0, 1.0))
+                let next = self.stepped(wheel.value, value).clamp(0.0, 1.0);
+                self.rebase(state, next);
+                Outcome::set(next)
             }
             Input::ModifiersChanged(modifiers)
                 if matches!(self.track, Track::RelativeVertical { fine: Some(_), .. }) =>
@@ -294,11 +296,16 @@ impl Scalar {
             _ => return Outcome::IGNORED,
         };
         let next = next.clamp(0.0, 1.0);
+        self.rebase(state, next);
+        moved(&mut value, next)
+    }
+
+    /// An edit under an active vertical drag counts the travel from here on.
+    fn rebase(&self, state: &mut ScalarState, next: f32) {
         if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);
             state.shown = next;
         }
-        moved(&mut value, next)
     }
 
     /// The value an edit gives where it lands on `value`.

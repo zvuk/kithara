@@ -121,7 +121,7 @@ impl Component for ScalarComponent {
         _index: Option<usize>,
         now: Instant,
     ) -> (Outcome<EngineEvent>, Option<&'static str>) {
-        if self.signed.is_some()
+        if self.kind == Kind::Knob
             && let Input::Pointer(pointer) = input
         {
             if pointer.is_other_button() {

@@ -161,6 +161,23 @@ fn one_hand_holds_the_dial(#[case] acts: &[Act], #[case] expected: &[Option<f64>
     assert_wrote(PRESS, 0.5, acts, expected);
 }
 
+#[kithara::test]
+fn a_held_middle_button_leaves_the_finger_free_after_primary_release() {
+    assert_wrote(
+        PRESS,
+        0.5,
+        &[
+            Act::Press,
+            Act::MiddleDown,
+            Act::Release,
+            UP,
+            Act::Touch,
+            Act::MiddleUp,
+        ],
+        &[None, Some(0.55), None],
+    );
+}
+
 const TURN: Act = Act::Travel(0.0, 14.0);
 const ASIDE: Act = Act::Travel(60.0, 0.0);
 const BACK: Act = Act::Travel(-60.0, 0.0);

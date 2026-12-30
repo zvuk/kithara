@@ -31,14 +31,7 @@ impl Pointers {
     /// The pointer leaving the window ends every hover beneath it; without this the control it left
     /// would keep drawing itself lit.
     pub(super) fn event(&mut self, input: PointerInput, scale: f64) -> Option<PointerEvent> {
-        if matches!(input.button, Some(PointerButton::Other(_)))
-            && matches!(
-                input.phase,
-                PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
-            )
-        {
-            return None;
-        }
+        let button = Some(pointer_button(input.button)?);
         if input.id != MOUSE && input.phase == PointerPhase::Down && input.at.is_none() {
             return None;
         }
@@ -47,7 +40,6 @@ impl Pointers {
         }
         let at = self.locate(input, scale);
         let pointer = pointer_info(masonry_pointer_id(input.id));
-        let button = Some(pointer_button(input.button)?);
         let state = || {
             let mut buttons = PointerButtons::new();
             for held in self.lead.held() {
@@ -135,10 +127,12 @@ fn pointer_button(button: Option<PointerButton>) -> Option<MasonryPointerButton>
     match button {
         None | Some(PointerButton::Primary) => Some(MasonryPointerButton::Primary),
         Some(PointerButton::Secondary) => Some(MasonryPointerButton::Secondary),
-        Some(PointerButton::Auxiliary) => Some(MasonryPointerButton::Auxiliary),
-        Some(PointerButton::Back) => Some(MasonryPointerButton::X1),
-        Some(PointerButton::Forward) => Some(MasonryPointerButton::X2),
-        Some(PointerButton::Other(_)) => None,
+        Some(
+            PointerButton::Auxiliary
+            | PointerButton::Back
+            | PointerButton::Forward
+            | PointerButton::Other(_),
+        ) => None,
     }
 }
 

@@ -83,6 +83,8 @@ pub(super) enum Act {
     Enable,
     Secondary,
     RightUp,
+    MiddleDown,
+    MiddleUp,
     /// The second click of a pair, by the secondary button.
     RightAgain,
     /// A click of a button that Masonry cannot name.
@@ -259,19 +261,27 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
         modifiers,
         text: None,
     };
-    let button = matches!(act, Act::Secondary | Act::RightUp).then_some(PointerButton::Secondary);
+    let button = match act {
+        Act::Secondary | Act::RightUp => Some(PointerButton::Secondary),
+        Act::MiddleDown | Act::MiddleUp => Some(PointerButton::Auxiliary),
+        _ => None,
+    };
     let point = |id, phase, at| Input::Pointer(PointerInput::new(id, button, phase, Some(at), 1));
     match act {
         Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
         Blur => ui.blur(),
         HoldEnter => drop(ui.input(down(Key::Enter))),
         Resize(size) => ui.resize(size, 1.0),
-        Press | Act::Secondary => drop(ui.input(point(MOUSE, PointerPhase::Down, *at))),
+        Press | Act::Secondary | Act::MiddleDown => {
+            drop(ui.input(point(MOUSE, PointerPhase::Down, *at)))
+        }
         Travel(across, up) => {
             *at = super::rack::pt(at.x + across, at.y - up);
             ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
-        Release | Act::RightUp => drop(ui.input(point(MOUSE, PointerPhase::Up, *at))),
+        Release | Act::RightUp | Act::MiddleUp => {
+            drop(ui.input(point(MOUSE, PointerPhase::Up, *at)))
+        }
         Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
         Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
             false, false, false, held,
@@ -347,6 +357,14 @@ pub(super) fn immediate<R>(
             Act::Zero => host.key_at(at, Character("0".into()), Code::Digit0),
             Act::RightUp => host.play(at.into(), &iced::Event::Mouse(ButtonReleased(Right))),
             Act::Secondary => host.play(at.into(), &iced::Event::Mouse(ButtonPressed(Right))),
+            Act::MiddleUp => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonReleased(mouse::Button::Middle)),
+            ),
+            Act::MiddleDown => host.play(
+                at.into(),
+                &iced::Event::Mouse(ButtonPressed(mouse::Button::Middle)),
+            ),
             Act::RightAgain | Act::Unnamed => {
                 let button = if matches!(act, Act::Unnamed) {
                     mouse::Button::Other(6)

@@ -95,6 +95,41 @@ fn a_signed_dial_publishes_its_press_before_the_hand_moves() {
     );
 }
 
+#[kithara::test]
+fn a_secondary_click_keeps_the_primary_knob_drag() {
+    for descriptor in [knob("studio/route", 0.0), signed("fx", 0.0)] {
+        let mut engine = Engine::default();
+        engine.reconcile([descriptor]);
+        let _ = route(&mut engine, PointerPhase::Down, 75.0);
+        assert!(engine.captures_pointer());
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 50.0),
+            Some((Some(EngineEvent::Scalar(0.25)), PointerOwnership::Unchanged))
+        );
+        let at = Pt { x: 50.0, y: 50.0 };
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let pointer =
+                PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, Some(at), 1);
+            let event = engine.handle(
+                Input::Pointer(pointer),
+                &[target("studio/route", at.x, at.y)],
+                Instant::now(),
+            );
+            assert!(event.is_none(), "{phase:?}");
+            assert!(engine.captures_pointer(), "{phase:?}");
+        }
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 25.0),
+            Some((Some(EngineEvent::Scalar(0.5)), PointerOwnership::Unchanged))
+        );
+        assert_eq!(
+            route(&mut engine, PointerPhase::Up, 25.0),
+            Some((None, PointerOwnership::Release))
+        );
+        assert!(!engine.captures_pointer());
+    }
+}
+
 /// One event of a generated gesture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hand {
@@ -358,6 +393,40 @@ fn a_cancelled_turn_gives_back_the_position_before_its_first_edit() {
         None,
         "a hand that turned nothing gives nothing back"
     );
+}
+
+#[kithara::test]
+#[case::up(49.0, 0.06)]
+#[case::into_the_detent(54.0, 0.0)]
+fn a_wheel_edit_rebases_the_drag_and_keeps_its_cancel_position(
+    #[case] y: f32,
+    #[case] expected: f64,
+) {
+    let mut engine = Engine::default();
+    engine.reconcile([signed("fx", 0.0)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Down, 50.0),
+        Some((Some(EngineEvent::Activate), PointerOwnership::Claim))
+    );
+    let wheel = engine.handle(
+        Input::Wheel(Scroll::lines(-1.0)),
+        &[target("studio/route", 50.0, 50.0)],
+        Instant::now(),
+    );
+    assert!(value(wheel).is_some_and(|v| (v - 0.05).abs() < 1.0e-5));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", 0.05)]);
+    let moved = route(&mut engine, PointerPhase::Move, y);
+    let event = moved.and_then(|(event, _)| event);
+    assert!(agree(event.as_ref(), Some(&EngineEvent::Scalar(expected))));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", expected)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Cancel, y),
+        Some((Some(EngineEvent::Scalar(0.0)), PointerOwnership::Release))
+    );
+    assert!(!engine.captures_pointer());
+    assert_eq!(route(&mut engine, PointerPhase::Up, y), None);
 }
 
 #[kithara::test]
