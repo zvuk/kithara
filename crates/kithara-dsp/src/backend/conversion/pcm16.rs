@@ -21,18 +21,17 @@ pub(in crate::backend) fn decode_kernel<S: Simd>(
     let (Some(pairs), Some(output)) = (pairs.get(..count), output.get_mut(..count)) else {
         return 0;
     };
-    let scale = S::f32s::splat(simd, 32768.0);
-    for (pairs, output) in pairs
-        .chunks(S::f32s::LEN)
-        .zip(output.chunks_mut(S::f32s::LEN))
-    {
+    let scale = S::f32s::splat(simd, f32::from(i16::MIN).abs());
+    let mut blocks = pairs.chunks_exact(S::f32s::LEN);
+    let mut targets = output.chunks_exact_mut(S::f32s::LEN);
+    for (block, target) in blocks.by_ref().zip(targets.by_ref()) {
         let values = S::i32s::from_fn(simd, |lane| {
-            pairs
-                .get(lane)
-                .map_or(0, |pair| i32::from(i16::from_le_bytes(*pair)))
+            let pair = block.get(lane).expect("invariant: one pair per SIMD lane");
+            i32::from(i16::from_le_bytes(*pair))
         });
-        crate::backend::simd::store::<S>(values.to_float::<S::f32s>().div(scale), output);
+        values.to_float::<S::f32s>().div(scale).store_slice(target);
     }
+    decode_scalar(blocks.remainder().as_flattened(), targets.into_remainder());
     count
 }
 
@@ -52,15 +51,15 @@ pub(in crate::backend) fn encode_kernel<S: Simd>(
     let (Some(input), Some(output)) = (input.get(..count), output.get_mut(..count)) else {
         return 0;
     };
-    let scale = S::f32s::splat(simd, 32768.0);
-    for (input, output) in input
-        .chunks(S::f32s::LEN)
-        .zip(output.chunks_mut(S::f32s::LEN))
-    {
-        let scaled = crate::backend::simd::vector::<S>(simd, input).mul(scale);
-        for (slot, sample) in output.iter_mut().zip(scaled.as_slice()) {
+    let scale = S::f32s::splat(simd, f32::from(i16::MIN).abs());
+    let mut blocks = input.chunks_exact(S::f32s::LEN);
+    let mut targets = output.chunks_exact_mut(S::f32s::LEN);
+    for (block, target) in blocks.by_ref().zip(targets.by_ref()) {
+        let scaled = S::f32s::from_slice(simd, block).mul(scale);
+        for (slot, sample) in target.iter_mut().zip(scaled.as_slice()) {
             *slot = round_pcm16_scaled(f64::from(*sample));
         }
     }
+    encode_scalar(blocks.remainder(), targets.into_remainder());
     count
 }

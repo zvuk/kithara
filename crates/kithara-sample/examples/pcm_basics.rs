@@ -1,5 +1,3 @@
-//! Minimal example demonstrating scalar policies, 24-bit packing, and borrowed slices.
-
 use kithara_sample::{
     Bounded, Finite, I24, IntOffset, RatioBound, Sample, SampleSlice, SampleSliceMut,
 };

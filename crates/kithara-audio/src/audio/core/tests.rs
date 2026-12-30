@@ -13,7 +13,7 @@ use kithara_stream::{ActivityWriter, CachedSpan, PlayheadState};
 use kithara_test_fixtures::unit_fixtures::cursor_half;
 use kithara_test_utils::kithara;
 
-use super::{audio::*, context::AudioContext};
+use super::{audio::Audio, context::AudioContext, read::source_end};
 use crate::{
     AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome, SourceSpan, TrackStep,
     WaitingReason,

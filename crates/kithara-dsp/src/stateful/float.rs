@@ -19,6 +19,12 @@ macro_rules! float {
         impl StatefulSample for $ty {
             type History = f64;
             const ZERO: f64 = 0.0;
+            fn checked_history(value: f64) -> Result<f64, SampleError> {
+                value
+                    .is_finite()
+                    .then_some(value)
+                    .ok_or(SampleError::ArithmeticOverflow)
+            }
             fn coefficient(value: f64) -> Result<f64, StatefulError> {
                 if value.is_finite() {
                     Ok(value)
@@ -33,7 +39,13 @@ macro_rules! float {
                 1.0 - value
             }
             fn stable_poles(negative_a1: f64, negative_a2: f64) -> bool {
-                negative_a2.abs() < 1.0 && negative_a1.abs() < 1.0 - negative_a2
+                let magnitude = negative_a1.abs();
+                negative_a2.abs() < 1.0
+                    && if magnitude > negative_a2 {
+                        negative_a2 < 1.0 - magnitude
+                    } else {
+                        magnitude < 1.0 - negative_a2
+                    }
             }
             fn input<P: SamplePolicy<Self>>(sample: Sample<Self, P>) -> Result<f64, SampleError> {
                 Ok(f64::from(sample.get()))

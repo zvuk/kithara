@@ -24,5 +24,5 @@ fn fails() {
 }
 
 #[wasm_bindgen_test]
-#[ignore = "the runner reports it as ignored unless asked to include it"]
+#[ignore = "run: just test wasm"]
 fn ignored() {}

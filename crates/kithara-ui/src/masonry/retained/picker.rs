@@ -54,6 +54,7 @@ impl PointerLocation {
 }
 
 pub(crate) type SharedPointer = Rc<Cell<Option<PointerLocation>>>;
+type DrawnMenu = (Rect, Affine, Option<usize>);
 
 /// One control an engine drives: what it is and where it sits.
 ///
@@ -149,7 +150,7 @@ pub(crate) struct HostedEngine {
     /// it. The root checks this flag after each event and repaints it.
     menu: Cell<Option<WidgetId>>,
     /// Where that layer drew the menu last, and the option it marked.
-    menu_drawn: Cell<Option<(Rect, Affine, Option<usize>)>>,
+    menu_drawn: Cell<Option<DrawnMenu>>,
     /// The box of that layer, which the menu keeps inside.
     menu_room: Cell<Option<MasonryRect>>,
     menu_changed: Cell<bool>,
@@ -779,8 +780,11 @@ pub(super) fn portable(
             (phase, button.button.map(pointer_button), button.state.count)
         }
         PointerEvent::Leave(_) => (PointerPhase::Leave, None, 0),
-        PointerEvent::Cancel(_) => {
+        PointerEvent::Cancel(info) => {
             *double_click = false;
+            if info.pointer_id.is_none() {
+                return Some(Input::Pointer(PointerInput::cancel_every()));
+            }
             (PointerPhase::Cancel, None, 0)
         }
         PointerEvent::Scroll(scroll) => {

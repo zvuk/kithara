@@ -25,6 +25,10 @@ pub enum LinkedHostCommand<S> {
         deck: DeckId,
         on: bool,
     },
+    /// Inverts the linked member's current sync intent.
+    ToggleSync {
+        deck: DeckId,
+    },
     Grid {
         deck: DeckId,
         answer: GridAnswer,
@@ -112,6 +116,17 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
         })?;
         sent
     }
+
+    fn set_sync(&mut self, deck: DeckId, on: Option<bool>) -> Result<Option<Seq>, PlayError> {
+        let value = if on == Some(true) { 1.0 } else { 0.0 };
+        self.with_linked(deck, "sync", value, &mut |member, out, pass| {
+            let on = on.unwrap_or_else(|| !member.sync_requested());
+            if on && !member.synced() {
+                member.retime(pass.planned_tempo, &[pass.now], out);
+            }
+            member.sync(on, out)
+        })
+    }
 }
 
 impl<S, H, D> HostRegistration<S, D, dyn LinkedDeck<S>> for LinkedHost<S, H>
@@ -149,15 +164,8 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
                 self.exec(change, at, &mut ())
             }
             LinkedHostCommand::Host(command) => self.inner.apply(H::Command::from(command)),
-            LinkedHostCommand::Sync { deck, on } => {
-                let value = if on { 1.0 } else { 0.0 };
-                self.with_linked(deck, "sync", value, &mut |deck, out, pass| {
-                    if on && !deck.synced() {
-                        deck.retime(pass.planned_tempo, &[pass.now], out);
-                    }
-                    deck.sync(on, out)
-                })
-            }
+            LinkedHostCommand::Sync { deck, on } => self.set_sync(deck, Some(on)),
+            LinkedHostCommand::ToggleSync { deck } => self.set_sync(deck, None),
             LinkedHostCommand::Grid { deck, answer } => {
                 self.with_linked(deck, "grid", 0.0, &mut |deck, out, pass| {
                     deck.retime(pass.planned_tempo, &[], out);
@@ -196,6 +204,7 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
     delegate::delegate! {
         to self.inner {
             fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>>;
+            fn blocked_release(&mut self, id: DeckId) -> Option<PlayError>;
             fn each_deck(
                 &mut self,
                 visit: &mut dyn FnMut(DeckId, &mut Self::Deck, &mut Outbox<'_>, DeckPass<'_>),

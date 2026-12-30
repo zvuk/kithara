@@ -103,7 +103,7 @@ macro_rules! radio_soak {
         // Apply the per-poll mode guard before Tokio rewrites the async entry.
         #[kithara::flash(false)]
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-        #[ignore = "manual radio-soak profile; run with --run-ignored=only"]
+        #[ignore = "run: just test run --flash=off -p kithara-ffi --lib --features apple --profile radio-soak --run-ignored=only -E 'test(~live_radio_endurance_soak_)'"]
         async fn $name() {
             assert_eq!(
                 env::var("NEXTEST_PROFILE").as_deref(),

@@ -39,10 +39,14 @@ fn integer_dot(base: i128, values: &[i128], gains: &[i128]) -> Result<i128, Samp
     let result = floor
         .checked_add(i128::from(increment))
         .ok_or(SampleError::ArithmeticOverflow)?;
-    if result.unsigned_abs() > STATE_LIMIT.unsigned_abs() {
+    checked_history(result)
+}
+
+fn checked_history(value: i128) -> Result<i128, SampleError> {
+    if value.unsigned_abs() > STATE_LIMIT.unsigned_abs() {
         return Err(SampleError::ArithmeticOverflow);
     }
-    Ok(result)
+    Ok(value)
 }
 
 macro_rules! integer {
@@ -50,6 +54,9 @@ macro_rules! integer {
         impl StatefulSample for $ty {
             type History = i128;
             const ZERO: i128 = 0;
+            fn checked_history(value: i128) -> Result<i128, SampleError> {
+                checked_history(value)
+            }
             fn coefficient(value: f64) -> Result<i128, StatefulError> {
                 integer_coefficient(value)
             }

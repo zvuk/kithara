@@ -58,7 +58,7 @@ use crate::{
         Carry, ControlAction, CustomSkin, PortalMapView, PortalTarget, Published, ReadValue, Reads,
         ScalarRange, ScrollSnap, Skin, SnapMode, StereoLevels, TableCell, TableRow, TreeRow,
         UiEvent, WaveBands, WaveBucket, WaveformView, WindowCommand, WindowEdge,
-        custom::CustomKinds,
+        custom::{CustomKinds, PairAction, Surface, TwoAxis},
         document::{self, Clock, Ctx},
     },
     shaping::{FontPolicy, TextContext},
@@ -1218,6 +1218,10 @@ fn custom_pointer_capture_keeps_moves_after_the_pointer_leaves() {
             .all(|signal| !matches!(signal, RenderRootSignal::StartIme)),
         "a pointer-only custom component must not start a platform IME session"
     );
+    let mut foreign = pointer_info();
+    foreign.pointer_id = PointerId::new(2);
+    root.handle_pointer_event(PointerEvent::Cancel(foreign))
+        .expect("foreign cancellation is ignored");
     assert_eq!(
         root.handle_pointer_event(pointer_move(150.0, 50.0))
             .unwrap_or_else(|error| panic!("captured move must remain typed: {error}")),
@@ -5178,11 +5182,10 @@ struct LimiterReads {
 impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
-            "amount" if self.missing => None,
+            "amount" | "limiter.on" if self.missing => None,
             "amount" => self.get("limiter.ceiling"),
             "mode" => Some(ReadValue::Scalar(if self.protected { 1.0 } else { 0.0 })),
             "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
-            "limiter.on" if self.missing => None,
             "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
             "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
             "limiter.title" => Some(ReadValue::Text("not protected")),
@@ -5351,6 +5354,73 @@ impl Reads for SnapReads {
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         Some(&self.0)
     }
+}
+
+#[kithara::test]
+fn page_contacts_and_retired_edits_stay_in_their_column() {
+    let ui = fixture_ui(
+        "columns",
+        r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Scroll(id: "left", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "pair", size: (w: Fixed(100.0), h: Fill))),
+            Scroll(id: "right", size: (w: Fixed(100.0), h: Fill),
+                child: Spacer(id: "blank", size: (w: Fixed(200.0), h: Fill))),
+        ])"#,
+        &fixture_registry(),
+    );
+    let mut reads = SnapReads(
+        ScrollSnap::builder()
+            .axis(ScrollAxis::Horizontal)
+            .snap(SnapMode::Page)
+            .keys(vec![1, 2])
+            .slots([("demo/pair".into(), 1)].into())
+            .build(),
+    );
+    let area = Surface::rectangle(Size2::new(100.0, 100.0), [5.0; 4], Size2::new(10.0, 10.0))
+        .expect("area");
+    let pair = TwoAxis::new(7, ["X", "Y"], [0.5; 2], 0.25, area).expect("pair");
+    let cx = ctx(&ui, &reads);
+    let host = MasonryHost::map_actions(cx, builtin::skin(), |_| None);
+    let host = host.with_custom("demo/pair", pair, Some);
+    let mut root = masonry_root(document::render(&ui.root, cx, host), 200, 100);
+    root.redraw().expect("layout");
+    let finger = |mut event: PointerEvent| {
+        let pointer = match &mut event {
+            PointerEvent::Down(button) => &mut button.pointer,
+            PointerEvent::Move(update) => &mut update.pointer,
+            _ => panic!("finger event"),
+        };
+        pointer.pointer_id = PointerId::new(2);
+        event
+    };
+    hand(&mut root, pointer_down(95.0, 50.0));
+    hand(&mut root, finger(pointer_down(50.0, 50.0)));
+    assert!(root.take_actions().is_empty());
+    hand(&mut root, pointer_move(75.0, 50.0));
+    let left = root.scroll_position("demo/left").expect("left");
+    assert_eq!(left.offset, 20.0);
+    hand(&mut root, PointerEvent::Cancel(pointer_info()));
+    assert_eq!(root.take_actions(), [None]);
+    hand(&mut root, pointer_down(50.0, 50.0));
+    let preview = PairAction::Preview(7, [0.5; 2]);
+    assert_eq!(root.take_actions(), [Some(preview)]);
+    hand(&mut root, finger(pointer_down(180.0, 50.0)));
+    reads.0.slots.insert("demo/pair".into(), 2);
+    root.refresh(ctx(&ui, &reads));
+    assert_eq!(root.take_actions(), [Some(PairAction::Cancel(7, [0.5; 2]))]);
+    assert!(root.take_pointer_reset());
+    hand(&mut root, finger(pointer_move(150.0, 50.0)));
+    let right = root.scroll_position("demo/right").expect("right");
+    assert_eq!(right.offset, 30.0);
+    reads.0.slots.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_down(50.0, 50.0));
+    assert!(root.root().pointer_capture_target().is_some());
+    reads.0.keys.clear();
+    root.refresh(ctx(&ui, &reads));
+    hand(&mut root, pointer_move(60.0, 50.0));
+    assert!(root.take_pointer_reset());
+    assert!(root.root().pointer_capture_target().is_none());
 }
 
 #[kithara::test]

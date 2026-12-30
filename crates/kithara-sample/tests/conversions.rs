@@ -1,5 +1,6 @@
-//! Independent conversion contracts for default `From` and explicit quantization.
 #![forbid(unsafe_code)]
+use core::{any::type_name, num::NonZeroU128};
+
 use kithara_sample::{
     Bounded, ConvertFrom, FullScale, I24, IntOffset, RatioBound, RoundNearest, Sample,
     SampleDomain, SampleError, SamplePolicy, SampleRepr, Truncate, U24,
@@ -17,37 +18,33 @@ struct I20 {
 }
 
 impl SampleRepr for I20 {
+    type DefaultPolicy = FullScale;
     type Raw = i32;
     type Storage = Self;
-    type DefaultPolicy = FullScale;
-    const DOMAIN: SampleDomain = SampleDomain::SignedInt;
-    const BIT_DEPTH: u16 = 20;
-    const EQUILIBRIUM: Self = Self { raw: 0 };
     const ALL_RAW_VALID: bool = false;
-
-    fn try_from_raw(raw: i32) -> Result<Self, E> {
-        ((-(1 << 19)..=(1 << 19) - 1).contains(&raw))
-            .then_some(Self { raw })
-            .ok_or(E::InvalidRawCarrier)
-    }
-
-    fn to_raw(s: Self) -> i32 {
-        s.raw
-    }
+    const BIT_DEPTH: u16 = 20;
+    const DOMAIN: SampleDomain = SampleDomain::SignedInt;
+    const EQUILIBRIUM: Self = Self { raw: 0 };
 
     fn sanitize_raw(raw: i32) -> Self {
         Self {
             raw: raw.clamp(-(1 << 19), (1 << 19) - 1),
         }
     }
+
+    fn to_raw(s: Self) -> i32 {
+        s.raw
+    }
+
+    fn try_from_raw(raw: i32) -> Result<Self, E> {
+        ((-(1 << 19)..=(1 << 19) - 1).contains(&raw))
+            .then_some(Self { raw })
+            .ok_or(E::InvalidRawCarrier)
+    }
 }
 
 impl SamplePolicy<I20> for FullScale {
     const IS_FULL_SCALE_COMPATIBLE: bool = true;
-
-    fn validate() -> Result<(), E> {
-        Ok(())
-    }
 
     fn check(_: I20) -> Result<(), E> {
         Ok(())
@@ -55,6 +52,10 @@ impl SamplePolicy<I20> for FullScale {
 
     fn clip(s: I20) -> Result<I20, E> {
         Ok(s)
+    }
+
+    fn validate() -> Result<(), E> {
+        Ok(())
     }
 }
 
@@ -65,9 +66,9 @@ enum Code {
 }
 
 trait Probe: SampleRepr {
+    fn bits_eq(a: Self::Raw, b: Self::Raw) -> bool;
     fn code(raw: Self::Raw) -> Code;
     fn raw(code: Code) -> Self::Raw;
-    fn bits_eq(a: Self::Raw, b: Self::Raw) -> bool;
 }
 
 macro_rules! probe_i {
@@ -248,7 +249,12 @@ where
         .try_convert(RoundNearest)
         .expect("PCM conversion contract");
     let expected = oracle::<Src, Dst>(raw, true).expect("PCM conversion contract");
-    assert!(Dst::bits_eq(got.get(), expected));
+    assert!(
+        Dst::bits_eq(got.get(), expected),
+        "RoundNearest {}({raw:?}) to {}: expected {expected:?}, got {got:?}",
+        type_name::<Src>(),
+        type_name::<Dst>()
+    );
 }
 
 fn check_trunc<Src: Probe, Dst: Probe>(raw: Src::Raw)
@@ -259,10 +265,13 @@ where
         .expect("PCM conversion contract")
         .try_convert(Truncate)
         .expect("PCM conversion contract");
-    assert!(Dst::bits_eq(
-        got.get(),
-        oracle::<Src, Dst>(raw, false).expect("PCM conversion contract")
-    ));
+    let expected = oracle::<Src, Dst>(raw, false).expect("PCM conversion contract");
+    assert!(
+        Dst::bits_eq(got.get(), expected),
+        "Truncate {}({raw:?}) to {}: expected {expected:?}, got {got:?}",
+        type_name::<Src>(),
+        type_name::<Dst>()
+    );
 }
 
 macro_rules! dsts {
@@ -336,6 +345,8 @@ not_from!(S<i32>, S<I20>);
 not_from!(S<f32>, S<I20>);
 not_from!(S<I20>, S<i16>);
 not_from!(S<f32, Unit>, S<i16>);
+not_from!(S<f32, Unit>, S<f32>);
+not_from!(S<f64, Unit>, S<f32>);
 not_from!(S<i16, TightI>, S<i16>);
 not_from!(S<f32>, S<i16, TightI>);
 not_cvt!(S<f32>, S<f64>, Truncate);
@@ -379,18 +390,62 @@ fn exact_matrix_has_infallible_bounds() {
 
 #[kithara::test(native)]
 fn twelve_by_twelve_default_policy_matrix() {
+    let mid24 = 1_u32 << 23;
+    let mid32 = 1_u32 << 31;
+    let mid64 = 1_u64 << 63;
     matrix_src!(i8, [i8::MIN, -1, 0, 1, i8::MAX]);
-    matrix_src!(u8, [0_u8, 1, 127, 128, 255]);
+    matrix_src!(u8, [0_u8, 1, 127, 128, 129, 255]);
     matrix_src!(i16, [i16::MIN, -1, 0, 1, i16::MAX]);
-    matrix_src!(u16, [0_u16, 1, 32767, 32768, 65535]);
+    matrix_src!(u16, [0_u16, 1, 32767, 32768, 32769, 65535]);
     matrix_src!(I24, [I24::MIN, -1, 0, 1, I24::MAX]);
-    matrix_src!(U24, [0_u32, 1, (1 << 23) - 1, 1 << 23, U24::MAX]);
+    matrix_src!(U24, [0, 1, mid24 - 1, mid24, mid24 + 1, U24::MAX]);
     matrix_src!(i32, [i32::MIN, -1, 0, 1, i32::MAX]);
-    matrix_src!(u32, [0_u32, 1, 1 << 31, u32::MAX]);
+    matrix_src!(u32, [0, 1, mid32 - 1, mid32, mid32 + 1, u32::MAX]);
     matrix_src!(i64, [i64::MIN, -1, 0, 1, i64::MAX]);
-    matrix_src!(u64, [0_u64, 1, 1 << 63, u64::MAX]);
+    matrix_src!(u64, [0, 1, mid64 - 1, mid64, mid64 + 1, u64::MAX]);
     matrix_src!(f32, [-1.0_f32, -0.0, 0.0, 0.5, 1.0, 1.5]);
     matrix_src!(f64, [-1.0_f64, -0.0, 0.0, 0.5, 1.0, 1.5]);
+}
+
+#[kithara::test(native)]
+fn pcm64_narrowing_checks_both_sides_of_integer_and_float_ties() {
+    let midpoint = 1_u64 << 63;
+    let integer_halves = [8, 16, 24, 32].map(|bits| 1_i64 << (63 - bits));
+    let float_halves =
+        [f32::MANTISSA_DIGITS, f64::MANTISSA_DIGITS].map(|bits| 1_i64 << (62 - bits));
+    for half_step in integer_halves.into_iter().chain(float_halves) {
+        for tie in [
+            half_step,
+            (1_i64 << 62) + half_step,
+            (1_i64 << 62) + 3 * half_step,
+            i64::MAX - half_step + 1,
+        ] {
+            for magnitude in [tie - 1, tie, tie + 1] {
+                matrix_src!(i64, [-magnitude, magnitude]);
+                let offset = magnitude.unsigned_abs();
+                matrix_src!(u64, [midpoint - offset, midpoint + offset]);
+            }
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn ratio_rounding_keeps_full_width_for_odd_divisors_and_signed_ties() {
+    for (code, divisor, expected) in [
+        (i128::MIN, 1, i128::MIN),
+        (i128::MIN, u128::MAX, -1),
+        (i128::MAX, u128::MAX, 0),
+        (i128::MAX - 1, u128::MAX - 1, 0),
+        (i128::MAX, u128::MAX - 1, 1),
+        (-i128::MAX, u128::MAX - 1, -1),
+        (4, 3, 1),
+        (5, 3, 2),
+        (-4, 3, -1),
+        (-5, 3, -2),
+    ] {
+        let divisor = NonZeroU128::new(divisor).expect("positive divisor");
+        assert_eq!(RoundNearest::ratio(code, divisor), expected);
+    }
 }
 
 #[kithara::test(native)]
@@ -585,6 +640,56 @@ fn float_quantization_ties_and_rails() {
     );
 }
 
+fn check_pcm64(amplitude: f64, nearest: (i64, u64), truncated: (i64, u64)) {
+    let src = S::<f64>::new(amplitude).expect("finite amplitude");
+    assert_eq!(
+        src.try_convert::<S<i64>, _>(RoundNearest).map(Sample::get),
+        Ok(nearest.0)
+    );
+    assert_eq!(
+        src.try_convert::<S<u64>, _>(RoundNearest).map(Sample::get),
+        Ok(nearest.1)
+    );
+    assert_eq!(
+        src.try_convert::<S<i64>, _>(Truncate).map(Sample::get),
+        Ok(truncated.0)
+    );
+    assert_eq!(
+        src.try_convert::<S<u64>, _>(Truncate).map(Sample::get),
+        Ok(truncated.1)
+    );
+}
+
+#[kithara::test(native)]
+fn pcm64_quantizes_half_codes_before_unsigned_rebias() {
+    let half = 2.0_f64.powi(-64);
+    let midpoint = 1_u64 << 63;
+    for (amplitude, signed, unsigned) in [
+        (-half.next_up(), -1, midpoint - 1),
+        (-half, -1, midpoint - 1),
+        (-half.next_down(), 0, midpoint),
+        (half.next_down(), 0, midpoint),
+        (half, 1, midpoint + 1),
+        (half.next_up(), 1, midpoint + 1),
+    ] {
+        check_pcm64(amplitude, (signed, unsigned), (0, midpoint));
+    }
+}
+
+#[kithara::test(native)]
+fn finite_extremes_and_inner_neighbors_keep_all_pcm64_bits() {
+    for (amplitude, signed, unsigned) in [
+        (f64::MIN, i64::MIN, 0),
+        (-1.0, i64::MIN, 0),
+        ((-1.0_f64).next_up(), i64::MIN + 1024, 1024),
+        (1.0_f64.next_down(), i64::MAX - 1023, u64::MAX - 1023),
+        (1.0, i64::MAX, u64::MAX),
+        (f64::MAX, i64::MAX, u64::MAX),
+    ] {
+        check_pcm64(amplitude, (signed, unsigned), (signed, unsigned));
+    }
+}
+
 #[kithara::test(native)]
 fn float_widening_narrowing_headroom_and_zero() {
     assert_eq!(
@@ -617,17 +722,53 @@ fn float_widening_narrowing_headroom_and_zero() {
         .try_convert(RoundNearest)
         .expect("PCM conversion contract");
     assert_eq!(head.get(), 1.5);
-    let over = S::<f64>::new(f64::from(f32::MAX) * 2.0).expect("PCM conversion contract");
-    assert_eq!(
-        over.try_convert::<S<f32>, _>(RoundNearest),
-        Err(E::OutOfRange)
-    );
+    for bound in [f32::MIN, f32::MAX] {
+        let limit = f64::from(bound);
+        let edge = S::<f64>::new(limit).expect("finite boundary");
+        assert_eq!(
+            edge.try_convert::<S<f32>, _>(RoundNearest).map(Sample::get),
+            Ok(bound)
+        );
+        let outside = limit.abs().next_up().copysign(limit);
+        let over = S::<f64>::new(outside).expect("finite neighbor");
+        assert_eq!(
+            over.try_convert::<S<f32>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+    }
     assert_eq!(
         S::<f64>::new(f64::MAX)
             .expect("PCM conversion contract")
             .try_convert::<S<f32>, _>(RoundNearest),
         Err(E::OutOfRange)
     );
+}
+
+#[kithara::test(native)]
+fn bounded_pcm16_checks_quantized_offsets_from_equilibrium() {
+    for (units, signed, unsigned) in [(16.5, 16, 32_784), (-16.5, -16, 32_752)] {
+        let input = S::<f64>::new(units / 32768.0).expect("finite amplitude");
+        assert_eq!(
+            input
+                .try_convert::<S<i16, TightI>, _>(Truncate)
+                .map(Sample::get),
+            Ok(signed)
+        );
+        assert_eq!(
+            input
+                .try_convert::<S<u16, TightI>, _>(Truncate)
+                .map(Sample::get),
+            Ok(unsigned)
+        );
+        assert_eq!(
+            input.try_convert::<S<i16, TightI>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+        assert_eq!(
+            input.try_convert::<S<u16, TightI>, _>(RoundNearest),
+            Err(E::OutOfRange)
+        );
+    }
 }
 
 #[kithara::test(native)]

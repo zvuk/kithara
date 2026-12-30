@@ -18,7 +18,7 @@ fn leaks_output() {
 }
 
 #[test]
-#[ignore = "subprocess entrypoint; run: just test run --lane=tooling -E 'test(leaked_output_fails_the_lane_and_stress_report)'"]
+#[ignore = "run: just test run --lane=tooling '--narrow=package(=kithara-devtools-stress) & test(=leaked_output_fails_the_lane_and_stress_report)'"]
 fn holds_output() {
     let release = PathBuf::from(env::var_os("LEAK_RELEASE_PATH").expect("release marker"));
     let released = PathBuf::from(env::var_os("LEAK_RELEASED_PATH").expect("released marker"));

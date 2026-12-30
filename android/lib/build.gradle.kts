@@ -1,7 +1,13 @@
+import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.dokka)
+    `maven-publish`
 }
+
+group = "com.kithara"
+version = rootProject.version
 
 val repoRoot = rootProject.projectDir.parentFile
 val generatedKotlinDir = layout.buildDirectory.dir("generated/uniffi/kotlin")
@@ -9,7 +15,15 @@ val generatedJniDir = layout.buildDirectory.dir("generated/jniLibs")
 val generatedTestAssetsDir = layout.buildDirectory.dir("generated/testAssets")
 val releaseAarOutputDir = layout.buildDirectory.dir("outputs/aar")
 val apiDocsOutputDir = repoRoot.resolve("docs-build/kithara-android")
-val releaseBuild = providers.gradleProperty("kithara.release").map { it == "true" }.orElse(false)
+val releaseBuild = objects.property<Boolean>().convention(
+    providers.gradleProperty("kithara.release").map { it == "true" }.orElse(false)
+)
+
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it is AbstractPublishToMaven }) {
+        releaseBuild.set(true)
+    }
+}
 
 fun cargoExecutable(): String {
     val configured = providers.environmentVariable("CARGO").orNull
@@ -32,9 +46,13 @@ val generateKitharaFfi by tasks.registering(Exec::class) {
     inputs.dir(repoRoot.resolve("crates"))
     inputs.file(repoRoot.resolve("Cargo.toml"))
     inputs.file(repoRoot.resolve("Cargo.lock"))
+    inputs.property("release", releaseBuild)
+    inputs.property("features", providers.environmentVariable("KITHARA_FFI_FEATURES").orElse("standard"))
     commandLine(cargoExecutable(), "xtask", "android", "build")
-    if (releaseBuild.get()) {
-        args("--profile", "release")
+    doFirst {
+        if (releaseBuild.get()) {
+            args("--profile", "release")
+        }
     }
     outputs.dir(generatedKotlinDir)
     outputs.dir(generatedJniDir)
@@ -90,6 +108,12 @@ android {
         buildConfig = false
     }
 
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -106,9 +130,9 @@ android {
 }
 
 dependencies {
+    api(libs.kotlinx.coroutines.core)
     implementation(libs.androidx.annotation)
     implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
-    implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.junit4)
     testImplementation(libs.androidx.test.core)
@@ -119,6 +143,17 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+}
+
+afterEvaluate {
+    publishing.publications.create<MavenPublication>("release") {
+        artifactId = "kithara"
+        from(components["release"])
+    }
+}
+
+tasks.withType<Jar>().configureEach {
+    dependsOn(generateKitharaFfi)
 }
 
 val exportReleaseAars by tasks.registering(Copy::class) {

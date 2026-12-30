@@ -41,6 +41,7 @@
         a, button, label, #playlist li { transition: background-color 120ms, border-color 120ms, color 120ms; }
         .bar {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
             gap: 12px;
             margin-bottom: 12px;
@@ -51,6 +52,9 @@
         h1 { font-size: 16px; letter-spacing: -0.01em; }
         h1 span { color: var(--accent); }
         .subtitle { color: var(--text-muted); font-size: 12px; }
+        .studio, .credits a { color: var(--accent-strong); }
+        .studio { margin-left: auto; font-weight: 700; }
+        .credits { margin-top: 10px; font-size: 12px; }
         .layout { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
         .player { display: grid; flex: 1 1 460px; gap: 12px; min-width: 0; }
         .panel { border: 1px solid var(--line); background: var(--bg-panel); }
@@ -216,6 +220,7 @@
             <h1>Kithara Play <span>WASM</span></h1>
             <p class="subtitle">Queue, crossfade, and EQ on the unified AudioPlayer <span id="build-info"></span></p>
         </div>
+        <a class="studio" href="./app/">Launch 2-Deck WebGPU Studio</a>
     </header>
 
     <main class="layout">
@@ -265,6 +270,12 @@
                         <button id="add-btn" disabled>Add To Queue</button>
                     </div>
                     <ul id="playlist"></ul>
+                    <p class="credits">
+                        <a href="https://commons.wikimedia.org/wiki/File:Phrase_de_Neil_Armstrong.oga">Apollo 11</a>
+                        by NASA (public domain). Tears of Steel audio by
+                        <a href="https://mango.blender.org/sharing/">Blender Foundation</a>
+                        (<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>).
+                    </p>
                 </div>
                 <div class="tab-panel">
                     <div class="eq-grid" id="eq-grid"></div>
@@ -335,21 +346,17 @@
         let durationMs = 0;
         window.__durationMs = 0;
 
-        // setupNetwork wires the shared X-Auth-Token applied to subsequently
-        // inserted tracks.
         player.setupNetwork('');
-        // The AES key processor is intentionally NOT wired here. setupHlsAes
-        // registers a player-wide rule whose salt header (X-Encrypted-Key) is
-        // currently attached to every fetch, not just key requests on the DRM
-        // domain; the plain MP3/HLS server's CORS (allow-headers: Range) then
-        // rejects the preflight (TypeError: Failed to fetch). The DRM track
-        // below therefore won't decrypt in this demo until the rule headers
-        // are scoped to the rule's domain.
 
         const seedTracks = [
-            { url: 'https://stream.silvercomet.top/track.mp3', label: 'MP3 Track' },
-            { url: 'https://stream.silvercomet.top/hls/master.m3u8', label: 'HLS Stream' },
-            { url: 'https://stream.silvercomet.top/drm/master.m3u8', label: 'DRM Stream' },
+            {
+                url: 'https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e0/Phrase_de_Neil_Armstrong.oga/Phrase_de_Neil_Armstrong.oga.mp3',
+                label: 'Apollo 11 - First Step (MP3)',
+            },
+            {
+                url: 'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/tears-of-steel-audio_eng=128002.m3u8',
+                label: 'Tears of Steel - Audio (HLS)',
+            },
         ];
 
         window.renderPlaylist = renderPlaylist;

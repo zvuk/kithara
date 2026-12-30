@@ -231,6 +231,8 @@ class PlayerViewModelBase: ObservableObject {
         case .waitingForGrid: return "Waiting for prepared grid"
         case .unsyncable: return "Synchronization unavailable for this item"
         case .correcting: return "Aligning to the mix"
+        case .preparing: return "Preparing synchronization"
+        case .scheduled: return "Synchronization scheduled"
         }
     }
 

@@ -1,10 +1,21 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use clap::Parser;
+use kithara_devtools_context::Ctx;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::*;
+use super::{
+    AllocatorPolicy, BenchArgs, BenchCommand, BenchMode, Binary, Log, PREFLIGHT_BINARY_DIR,
+    PREFLIGHT_BINARY_FORMAT, Preflight, Request, Sources, Target, build_targets, callback_ids,
+    ensure_no_criterion_results, execute, host_identity, metadata, run, run_measurements, select,
+    select_targets, sha256, targets,
+};
 use crate::bench::source;
 
 pub(in super::super) fn command(root: &Path, program: &str, args: &[&str]) -> String {
@@ -52,46 +63,65 @@ fn main() {
             index += 1;
         }
     }
+    let (ids, filter) = match filter.strip_prefix("inventory/") {
+        Some(case) => {
+            let (index, filter) = case.split_once('/').unwrap();
+            (ids.split("\n---\n").nth(index.parse().unwrap()).unwrap(), filter)
+        }
+        None => (ids, filter.as_str()),
+    };
     let list = args.iter().any(|arg| arg == "--list");
     let test = args.iter().any(|arg| arg == "--test");
-    if matches!(filter.as_str(), "paired" | "head-only") && (list || test) {
-        let invoked = env::args_os().next().unwrap();
-        assert_eq!(
-            fs::canonicalize(&invoked).unwrap(),
-            fs::canonicalize(env::current_exe().unwrap()).unwrap()
-        );
-        let mode = if test { "--test" } else { "--list" };
-        let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
-        writeln!(events, "{mode}:{filter}:{}", invoked.to_str().unwrap()).unwrap();
-        let mut selected: Vec<_> = ids.lines()
-            .filter(|id| filter != "paired" || !id.starts_with("forms/"))
-            .collect();
-        if test && selected.contains(&"group/reverse") {
-            selected.reverse();
-        }
-        for id in selected {
-            match mode {
-                "--list" => println!("{id}: benchmark"),
-                "--test" => {
-                    println!("Testing {id}");
-                    match id {
-                        "group/exit" => std::process::exit(2),
-                        "group/no-success" => return,
-                        "group/duplicate" => println!("Success\nTesting {id}"),
-                        "group/artifact" => {
-                            let home = env::var("CRITERION_HOME").unwrap();
-                            fs::write(std::path::Path::new(&home).join("sample.json"), "{}").unwrap();
-                        }
-                        _ => {}
-                    }
-                    println!("Success");
-                }
-                _ => unreachable!(),
+    let preflight_filter = if filter == "paired" {
+        Some((true, None))
+    } else if filter == "head-only" {
+        Some((false, None))
+    } else if let Some(case_id) = filter.strip_prefix("paired/") {
+        Some((true, Some(case_id)))
+    } else if let Some(case_id) = filter.strip_prefix("head-only/") {
+        Some((false, Some(case_id)))
+    } else {
+        None
+    };
+    if let Some((paired, case_id)) = preflight_filter {
+        if list || test {
+            let invoked = env::args_os().next().unwrap();
+            assert_eq!(
+                fs::canonicalize(&invoked).unwrap(),
+                fs::canonicalize(env::current_exe().unwrap()).unwrap()
+            );
+            let mode = if test { "--test" } else { "--list" };
+            let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
+            writeln!(events, "{mode}:{filter}:{}", invoked.to_str().unwrap()).unwrap();
+            let mut selected: Vec<_> = ids.lines()
+                .filter(|id| !paired || !id.starts_with("forms/"))
+                .filter(|id| case_id.is_none_or(|wanted| *id == wanted || id.starts_with("forms/")))
+                .collect();
+            if test && selected.contains(&"group/reverse") {
+                selected.reverse();
             }
+            for id in selected {
+                match mode {
+                    "--list" => println!("{id}: benchmark"),
+                    "--test" => {
+                        println!("Testing {id}");
+                        match id {
+                            "group/exit" => std::process::exit(2),
+                            "group/no-success" => return,
+                            "group/duplicate" => println!("Success\nTesting {id}"),
+                            "group/artifact" => {
+                                let home = env::var("CRITERION_HOME").unwrap();
+                                fs::write(std::path::Path::new(&home).join("sample.json"), "{}").unwrap();
+                            }
+                            _ => {}
+                        }
+                        println!("Success");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            return;
         }
-        return;
-    }
-    if matches!(filter.as_str(), "paired" | "head-only") {
         let mut events = OpenOptions::new().create(true).append(true).open(EVENTS).unwrap();
         writeln!(events, "timing").unwrap();
         std::process::exit(4);
@@ -210,9 +240,51 @@ required-features = ["spectrum", "portable"]
     (temp, ctx, base)
 }
 
+const FIXTURE_CHILD: &str = "KITHARA_TEST_BENCH_FIXTURE_CHILD";
+
+fn run_fixture_child(child: &mut Command) {
+    let sandbox = tempfile::tempdir().expect("private Cargo home");
+    let output = child
+        .env(FIXTURE_CHILD, "1")
+        .env("CARGO_HOME", sandbox.path())
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .output()
+        .expect("run the benchmark fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn in_fixture_child(name: &str) -> bool {
+    if std::env::var_os(FIXTURE_CHILD).is_some() {
+        return true;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    run_fixture_child(
+        Command::new(std::env::current_exe().unwrap())
+            .arg(format!("{module}::{name}"))
+            .args(["--exact", "--nocapture"]),
+    );
+    false
+}
+
 #[cfg(unix)]
 mod native {
-    use super::*;
+    use std::{
+        fs::{self, File},
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    use super::{
+        super::stream_output, Log, command,
+        multiple_bench_targets_share_an_arm_and_keep_their_executables, run_fixture_child,
+    };
 
     #[test]
     fn symlinked_target_preserves_shared_bench_executables() {
@@ -228,42 +300,36 @@ mod native {
         let alias = temp.path().join("target");
         fs::create_dir(&physical).unwrap();
         std::os::unix::fs::symlink(&physical, &alias).unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "bench::command::tests::native::symlinked_target_preserves_shared_bench_executables",
-                "--exact",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("CARGO_TARGET_DIR", &alias)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+        run_fixture_child(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "bench::command::tests::native::symlinked_target_preserves_shared_bench_executables",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("CARGO_TARGET_DIR", &alias),
         );
     }
 
     /// A child that writes to stdout and stderr before exiting, used to prove the
     /// bench build path streams stderr while keeping stdout as parseable JSON.
-    fn stream_fixture(root: &Path, exit_code: i32) -> PathBuf {
+    fn stream_fixture(root: &Path) -> PathBuf {
         let source = root.join("stream_child.rs");
         fs::write(
             &source,
             r#"
 use std::io::Write;
 fn main() {
-    if let Some(pid_file) = std::env::args_os().nth(1) {
+    let exit_code = std::env::args().nth(1).unwrap().parse().unwrap();
+    if let Some(pid_file) = std::env::args_os().nth(2) {
         std::fs::write(pid_file, std::process::id().to_string()).unwrap();
     }
     std::io::stdout().write_all(b"{\"json\":true}").unwrap();
     std::io::stderr().write_all(b"stderr-before-exit\n").unwrap();
-    std::process::exit(EXIT_CODE);
+    std::process::exit(exit_code);
 }
-"#
-            .replace("EXIT_CODE", &exit_code.to_string()),
+"#,
         )
         .unwrap();
         let binary = root.join("stream_child");
@@ -280,9 +346,10 @@ fn main() {
         let temp = tempfile::tempdir().unwrap();
         let log_path = temp.path().join("bench-results.txt");
         let mut log = Log(File::create(&log_path).unwrap());
+        let child = stream_fixture(temp.path());
         for exit_code in [0, 1] {
-            let child = stream_fixture(temp.path(), exit_code);
             let mut command = Command::new(&child);
+            command.arg(exit_code.to_string());
             let result = log.output(&mut command, true);
             assert_eq!(
                 result.is_ok(),
@@ -366,10 +433,10 @@ fn main() {
     fn bench_output_preserves_error_and_reaps_child() {
         let temp = tempfile::tempdir().unwrap();
         let mut read_only = File::open(temp.path()).unwrap();
-        let child = stream_fixture(temp.path(), 0);
+        let child = stream_fixture(temp.path());
         let pid_file = temp.path().join("stream-child.pid");
         let mut command = Command::new(&child);
-        command.arg(&pid_file);
+        command.arg("0").arg(&pid_file);
         let error = stream_output(&mut command, &mut read_only).unwrap_err();
         assert!(
             error.to_string().contains("Bad file descriptor"),
@@ -463,6 +530,9 @@ fn native_manifest_companions_do_not_join_ordinary_bench_selection() {
 
 #[test]
 fn bench_builds_precede_measurements_and_head_only_needs_no_critcmp() {
+    if !in_fixture_child("bench_builds_precede_measurements_and_head_only_needs_no_critcmp") {
+        return;
+    }
     let (temp, ctx, base) = fixture("group/a", "group/a");
     let filter = "group/.*(a|b)$; $(false)";
     let mut head = request("");
@@ -513,6 +583,9 @@ fn assert_builds_before_measurements(log: &str, builds: usize) {
 
 #[test]
 fn multiple_bench_targets_share_an_arm_and_keep_their_executables() {
+    if !in_fixture_child("multiple_bench_targets_share_an_arm_and_keep_their_executables") {
+        return;
+    }
     let (temp, ctx, _) = fixture("group/a", "group/a");
     let manifest = ctx.root.join("Cargo.toml");
     let text = fs::read_to_string(&manifest).unwrap();
@@ -598,6 +671,9 @@ fn multiple_bench_targets_share_an_arm_and_keep_their_executables() {
 
 #[test]
 fn bench_allocation_mode_retains_raw_and_canonical_case_results() {
+    if !in_fixture_child("bench_allocation_mode_retains_raw_and_canonical_case_results") {
+        return;
+    }
     let (temp, ctx, _) = fixture("group/a", "group/a");
     let mut request = request("");
     request.mode = BenchMode::Allocation;
@@ -639,24 +715,12 @@ fn bench_allocation_mode_retains_raw_and_canonical_case_results() {
 
 #[test]
 fn bench_allocation_mode_rejects_missing_collection_results() {
-    let sandbox = tempfile::tempdir().expect("private Cargo home");
-    let output = Command::new(std::env::current_exe().expect("test binary"))
-        .args(kithara_devtools_context::common::child_test_args(
+    run_fixture_child(Command::new(std::env::current_exe().unwrap()).args(
+        kithara_devtools_context::common::child_test_args(
             module_path!(),
             "missing_allocation_results_child",
-        ))
-        .env("CARGO_HOME", sandbox.path())
-        .env("CARGO_NET_OFFLINE", "true")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("RUSTC_WORKSPACE_WRAPPER")
-        .output()
-        .expect("run the allocation fixture");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        ),
+    ));
 }
 
 #[test]
@@ -678,23 +742,54 @@ fn missing_allocation_results_child() {
 
 #[test]
 fn bench_refuses_empty_or_unpaired_ids_before_measurement() {
-    for (base_ids, head_ids, compared) in [
+    if !in_fixture_child("bench_refuses_empty_or_unpaired_ids_before_measurement") {
+        return;
+    }
+    let cases = [
         ("group/a", "", false),
         ("", "group/a", true),
         ("group/a", "group/b", true),
-    ] {
-        let (temp, ctx, base) = fixture(base_ids, head_ids);
-        let error = execute(
+    ];
+    let (temp, ctx, base) = inventory_fixture(&cases);
+    let mut build_log = Log::create(&ctx.root.join("build.txt")).unwrap();
+    let paired = request(&base);
+    let sources = Sources::prepare(&ctx, &paired, false, &mut build_log).unwrap();
+    let head_only = Sources::prepare(&ctx, &request(""), false, &mut build_log).unwrap();
+    let targets = select_targets(&ctx, &sources, &paired.target).unwrap();
+    let binaries = build_targets(&ctx, &sources, &targets, None, &mut build_log).unwrap();
+    let [(Some(base_binary), head_binary)] = binaries.as_slice() else {
+        panic!("expected one paired benchmark target");
+    };
+    for (index, &(base_ids, head_ids, compared)) in cases.iter().enumerate() {
+        let mut case = request(if compared { &base } else { "" });
+        case.filter = format!("inventory/{index}/");
+        let mut log = Log::create(&ctx.root.join("bench-results.txt")).unwrap();
+        let mut reuse = |binary: &Binary, root: &Path| {
+            let (path, target) = binary.native_artifact();
+            Binary::native_reuse(path, target, root, &ctx, &mut log).unwrap()
+        };
+        let source = if compared { &sources } else { &head_only };
+        let baseline = source.base.as_ref().map(|root| reuse(base_binary, root));
+        let head = reuse(head_binary, &source.head);
+        let error = run_measurements(
             &ctx,
-            &request(if compared { &base } else { "" }),
-            true,
-            None,
+            &case,
+            &host_identity(),
+            source,
+            &targets,
+            vec![(baseline, head)],
+            &mut log,
         )
         .unwrap_err();
         if base_ids == "group/a" && head_ids == "group/b" {
             assert_eq!(
                 error.to_string(),
                 "base/head Criterion IDs do not match; only in base: [\"group/a\"]; only in head: [\"group/b\"]"
+            );
+        } else {
+            assert!(
+                error.to_string().contains("selected no Criterion IDs"),
+                "{error:#}"
             );
         }
         assert!(!temp.path().join("events").exists());
@@ -813,6 +908,16 @@ fn case(id: &str) -> Value {
 }
 
 fn preflight_request(ctx: &Ctx, base: &str, id: &str) -> (Request, Value) {
+    preflight_request_with_filters(ctx, base, id, "paired", "head-only")
+}
+
+fn preflight_request_with_filters(
+    ctx: &Ctx,
+    base: &str,
+    id: &str,
+    paired_filter: &str,
+    head_only_filter: &str,
+) -> (Request, Value) {
     let mut request = request(base);
     request.head = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
     let declaration = json!({
@@ -820,14 +925,14 @@ fn preflight_request(ctx: &Ctx, base: &str, id: &str) -> (Request, Value) {
         "baseline": "irrelevant-to-controller",
         "collections": {
             "z-paired": {
-                "filter": "paired",
+                "filter": paired_filter,
                 "expected_base_ids": [id],
                 "expected_head_ids": [id],
                 "base_cases": [case(id)],
                 "cases": [case(id)],
             },
             "a-forms": {
-                "filter": "head-only",
+                "filter": head_only_filter,
                 "expected_head_ids": [id, "forms/b"],
                 "cases": [case(id), case("forms/b")],
             },
@@ -838,6 +943,9 @@ fn preflight_request(ctx: &Ctx, base: &str, id: &str) -> (Request, Value) {
 
 #[test]
 fn bench_preflight_builds_lists_then_executes_only_untimed_callbacks() {
+    if !in_fixture_child("bench_preflight_builds_lists_then_executes_only_untimed_callbacks") {
+        return;
+    }
     let (temp, ctx, base) = fixture("group/a", "forms/b\ngroup/a");
     let (request, declaration) = preflight_request(&ctx, &base, "group/a");
     let raw = format!("{declaration}\n");
@@ -949,6 +1057,9 @@ fn bench_preflight_rejects_inherited_criterion_debug() {
 
 #[test]
 fn bench_preflight_rejects_callback_reordering_for_the_same_binary() {
+    if !in_fixture_child("bench_preflight_rejects_callback_reordering_for_the_same_binary") {
+        return;
+    }
     let (temp, ctx, base) = fixture("group/reverse\ngroup/a", "group/reverse\ngroup/a");
     let (request, mut declaration) = preflight_request(&ctx, &base, "group/a");
     let cases = json!(["group/a", "group/reverse"]);
@@ -1074,6 +1185,9 @@ fn bench_preflight_rejects_invalid_requests_before_children() {
 
 #[test]
 fn bench_preflight_collection_directories_are_distinct_on_the_host() {
+    if !in_fixture_child("bench_preflight_collection_directories_are_distinct_on_the_host") {
+        return;
+    }
     let (temp, ctx, base) = fixture("group/a", "group/a");
     let (request, mut declaration) = preflight_request(&ctx, &base, "group/a");
     let paired = declaration["collections"]["z-paired"].clone();
@@ -1094,9 +1208,107 @@ fn bench_preflight_collection_directories_are_distinct_on_the_host() {
     }
 }
 
+fn inventory_fixture<T>(cases: &[(&str, &str, T)]) -> (TempDir, Ctx, String) {
+    let base = cases
+        .iter()
+        .map(|case| case.0)
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    let head = cases
+        .iter()
+        .map(|case| case.1)
+        .collect::<Vec<_>>()
+        .join("\n---\n");
+    fixture(&base, &head)
+}
+
+struct PreflightPair {
+    events: PathBuf,
+    sources: Sources,
+    binaries: [Binary; 2],
+}
+
+impl PreflightPair {
+    fn build(temp: &TempDir, ctx: &Ctx, base: &str) -> Self {
+        let mut build_request = request(base);
+        build_request.head = command(&ctx.root, "git", &["rev-parse", "HEAD"]);
+        let build_log_path = ctx.root.join("bench-results.txt");
+        let mut build_log = Log::create(&build_log_path).unwrap();
+        let sources = Sources::prepare(ctx, &build_request, true, &mut build_log).unwrap();
+        let targets = select_targets(ctx, &sources, &build_request.target).unwrap();
+        let shared_binary_dir = temp.path().join("shared-preflight-binaries");
+        fs::create_dir(&shared_binary_dir).unwrap();
+        let binaries = build_targets(
+            ctx,
+            &sources,
+            &targets,
+            Some(&shared_binary_dir),
+            &mut build_log,
+        )
+        .unwrap();
+        let Ok([(Some(base_binary), head_binary)]) = <[_; 1]>::try_from(binaries) else {
+            panic!("expected one paired preflight target");
+        };
+        let build_output = fs::read_to_string(&build_log_path).unwrap();
+        let builds: Vec<_> = build_output
+            .lines()
+            .filter(|line| line.contains("\"--no-run\""))
+            .collect();
+        assert_eq!(builds.len(), 2);
+        assert_ne!(builds[0], builds[1]);
+        for build_line in builds {
+            assert!(build_line.contains("CARGO_PROFILE_BENCH_STRIP=\"none\""));
+            assert!(build_line.contains("\"-v\""));
+        }
+
+        Self {
+            events: temp.path().join("events"),
+            sources,
+            binaries: [base_binary, head_binary],
+        }
+    }
+
+    fn reject(
+        &self,
+        ctx: &Ctx,
+        index: usize,
+        request: &Request,
+        declaration: &Value,
+        error: &str,
+    ) -> String {
+        if self.events.exists() {
+            fs::remove_file(&self.events).unwrap();
+        }
+        let raw = declaration.to_string();
+        let digest = sha256(raw.as_bytes());
+        let preflight = Preflight::parse(request, &raw, false).unwrap();
+        let results = preflight.prepare_results(ctx).unwrap();
+        let case_log_path = ctx.root.join(format!("bench-results-{index}.txt"));
+        let mut case_log = Log::create(&case_log_path).unwrap();
+        let actual = preflight
+            .collect(
+                ctx,
+                &self.sources,
+                self.binaries.each_ref(),
+                &digest,
+                &results,
+                &mut case_log,
+            )
+            .unwrap_err();
+        assert!(format!("{actual:#}").contains(error), "{actual:#}");
+        let log = fs::read_to_string(&case_log_path).unwrap();
+        assert!(!log.contains("Untimed benchmark preflight evidence:"));
+        assert!(!results.join("provenance.txt").exists());
+        fs::read_to_string(&self.events).unwrap()
+    }
+}
+
 #[test]
 fn bench_preflight_rejects_bad_inventory_before_callbacks() {
-    for (base_ids, head_ids, error) in [
+    if !in_fixture_child("bench_preflight_rejects_bad_inventory_before_callbacks") {
+        return;
+    }
+    let cases = [
         (
             "group/a",
             "group/a\nforms/b\nforms/extra",
@@ -1109,12 +1321,19 @@ fn bench_preflight_rejects_bad_inventory_before_callbacks() {
             "duplicate Criterion ID",
         ),
         ("group/b", "group/a\nforms/b", "Criterion IDs do not match"),
-    ] {
-        let (temp, ctx, base) = fixture(base_ids, head_ids);
-        let (request, declaration) = preflight_request(&ctx, &base, "group/a");
-        let actual = execute(&ctx, &request, false, Some(&declaration.to_string())).unwrap_err();
-        assert!(format!("{actual:#}").contains(error), "{actual:#}");
-        let events = fs::read_to_string(temp.path().join("events")).unwrap();
+    ];
+    let (temp, ctx, base) = inventory_fixture(&cases);
+    let pair = PreflightPair::build(&temp, &ctx, &base);
+    for (index, &(_, _, error)) in cases.iter().enumerate() {
+        let (request, declaration) = preflight_request_with_filters(
+            &ctx,
+            &base,
+            "group/a",
+            &format!("inventory/{index}/paired"),
+            &format!("inventory/{index}/head-only"),
+        );
+        let events = pair.reject(&ctx, index, &request, &declaration, error);
+        assert!(!events.is_empty());
         assert!(
             events.lines().all(|line| line.starts_with("--list:")),
             "{events}"
@@ -1122,35 +1341,52 @@ fn bench_preflight_rejects_bad_inventory_before_callbacks() {
     }
 }
 
+fn event_executable(line: &str) -> &str {
+    line.splitn(3, ':').nth(2).unwrap()
+}
+
 #[test]
 fn bench_preflight_requires_successful_callbacks_without_criterion_files() {
-    for (id, error) in [
+    if !in_fixture_child("bench_preflight_requires_successful_callbacks_without_criterion_files") {
+        return;
+    }
+    let cases = [
         ("group/exit", "benchmark command"),
         ("group/no-success", "did not report Success"),
         ("group/duplicate", "duplicate Criterion callback"),
         ("group/artifact", "unexpected Criterion output"),
-    ] {
-        let (temp, ctx, base) = fixture(id, &format!("{id}\nforms/b"));
-        let (request, declaration) = preflight_request(&ctx, &base, id);
-        let actual = execute(&ctx, &request, false, Some(&declaration.to_string())).unwrap_err();
-        assert!(format!("{actual:#}").contains(error), "{actual:#}");
-        let events = fs::read_to_string(temp.path().join("events")).unwrap();
-        assert_eq!(
-            events
-                .lines()
-                .filter(|line| line.starts_with("--list:"))
-                .count(),
-            3
-        );
-        assert_eq!(
-            events
-                .lines()
-                .filter(|line| line.starts_with("--test:"))
-                .count(),
-            1
-        );
-        let log = fs::read_to_string(ctx.root.join("bench-results.txt")).unwrap();
-        assert!(!log.contains("Untimed benchmark preflight evidence:"));
+    ];
+    let base_ids = cases
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let head_ids = format!("{base_ids}\nforms/b");
+    let (temp, ctx, base) = fixture(&base_ids, &head_ids);
+    let pair = PreflightPair::build(&temp, &ctx, &base);
+    for (index, &(id, error)) in cases.iter().enumerate() {
+        let paired_filter = format!("paired/{id}");
+        let head_only_filter = format!("head-only/{id}");
+        let (case_request, declaration) =
+            preflight_request_with_filters(&ctx, &base, id, &paired_filter, &head_only_filter);
+        let events = pair.reject(&ctx, index, &case_request, &declaration, error);
+        let lists: Vec<_> = events
+            .lines()
+            .filter(|line| line.starts_with("--list:"))
+            .collect();
+        let tests: Vec<_> = events
+            .lines()
+            .filter(|line| line.starts_with("--test:"))
+            .collect();
+        assert_eq!(lists.len(), 3, "{events}");
+        assert_eq!(tests.len(), 1, "{events}");
+        assert!(lists[0].starts_with(&format!("--list:{paired_filter}:")));
+        assert!(lists[1].starts_with(&format!("--list:{paired_filter}:")));
+        assert!(lists[2].starts_with(&format!("--list:{head_only_filter}:")));
+        assert!(tests[0].starts_with(&format!("--test:{paired_filter}:")));
+        assert_ne!(event_executable(lists[0]), event_executable(lists[1]));
+        assert_eq!(event_executable(lists[0]), event_executable(tests[0]));
+        assert_eq!(event_executable(lists[1]), event_executable(lists[2]));
     }
 }
 
@@ -1244,24 +1480,23 @@ fn bench_staged_sources_keep_own_config_and_target_owned_outputs() {
         "[env]\nKITHARA_TEST_BENCH_HOST_CONFIG = { value = 'inherited', force = true }\n",
     )
     .unwrap();
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(kithara_devtools_context::common::child_test_args(
-            module_path!(),
-            "staged_config_child",
-        ))
-        .env(
-            "KITHARA_TEST_BENCH_ROOT",
-            temp.path().canonicalize().unwrap(),
-        )
-        .env(
-            "CARGO_TARGET_DIR",
-            host.join("outputs").canonicalize().unwrap(),
-        )
-        .env_remove("KITHARA_TEST_BENCH_SOURCE_CONFIG")
-        .env_remove("KITHARA_TEST_BENCH_HOST_CONFIG")
-        .status()
-        .unwrap();
-    assert!(status.success(), "staged config child: {status}");
+    run_fixture_child(
+        Command::new(std::env::current_exe().unwrap())
+            .args(kithara_devtools_context::common::child_test_args(
+                module_path!(),
+                "staged_config_child",
+            ))
+            .env(
+                "KITHARA_TEST_BENCH_ROOT",
+                temp.path().canonicalize().unwrap(),
+            )
+            .env(
+                "CARGO_TARGET_DIR",
+                host.join("outputs").canonicalize().unwrap(),
+            )
+            .env_remove("KITHARA_TEST_BENCH_SOURCE_CONFIG")
+            .env_remove("KITHARA_TEST_BENCH_HOST_CONFIG"),
+    );
 }
 
 #[test]
@@ -1574,22 +1809,16 @@ fn bench_qualify_retains_failed_attempts_without_retries() {
 }
 
 fn run_qualification_child(child: &str) {
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(kithara_devtools_context::common::child_test_args(
-            module_path!(),
-            child,
-        ))
-        .env(
-            "BENCH_QUALIFICATION",
-            qualification_declaration().to_string(),
-        )
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+    run_fixture_child(
+        Command::new(std::env::current_exe().unwrap())
+            .args(kithara_devtools_context::common::child_test_args(
+                module_path!(),
+                child,
+            ))
+            .env(
+                "BENCH_QUALIFICATION",
+                qualification_declaration().to_string(),
+            ),
     );
 }
 

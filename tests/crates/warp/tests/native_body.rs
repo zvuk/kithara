@@ -66,7 +66,7 @@ fn assert_body(control: &Take, candidate: &Take) {
         "two-second settled unity body"
     );
     let reference = unity_reference(control);
-    let mut checked = 0;
+    let mut next = interior.start;
     for event in &candidate.consumed {
         let output = field(event, "output_start")..field(event, "output_end");
         let start = output.start.max(interior.start);
@@ -74,6 +74,8 @@ fn assert_body(control: &Take, candidate: &Take) {
         if start >= end {
             continue;
         }
+        assert_eq!(start, next, "unity output must be contiguous");
+        next = end;
         assert_eq!(event.field("render_revision"), Some(body_revision));
         assert_eq!(
             output.len(),
@@ -93,10 +95,9 @@ fn assert_body(control: &Take, candidate: &Take) {
                 expected[1].to_bits(),
                 "right source frame {source}"
             );
-            checked += 1;
         }
     }
-    assert_eq!(checked, interior.len(), "no uncovered body frames");
+    assert_eq!(next, interior.end, "no uncovered body frames");
     assert_body_beats(control, candidate, interior);
 }
 
@@ -156,6 +157,8 @@ async fn scheduled_keylock_changes_reach_the_admitted_session_frame(
     temp_dir: TestTempDir,
     #[case] backend: StretchKind,
 ) {
+    let control = capture(&temp_dir, backend, Timing::Control).await;
     let take = capture(&temp_dir, backend, Timing::Scheduled).await;
+    assert_body(&control, &take);
     tempo_ride::check(backend, &take);
 }

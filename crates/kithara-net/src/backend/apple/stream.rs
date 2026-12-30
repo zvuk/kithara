@@ -15,10 +15,10 @@ use kithara_platform::{
 
 use super::{
     delegate::AppleSessionEvents,
-    response::{StreamHead, consts::HTTP_PARTIAL_CONTENT, copy_data},
+    response::{StreamHead, copy_data},
     session::{AppleTask, TaskId},
 };
-use crate::{ByteStream, backend::pooled::ByteBuffers, error::NetError, types::Headers};
+use crate::{HttpBody, backend::pooled::ByteBuffers, error::NetError, types::Headers};
 
 pub(crate) struct AppleStreamResponse {
     pub(crate) headers: Headers,
@@ -27,7 +27,6 @@ pub(crate) struct AppleStreamResponse {
     task: AppleTask,
     body_queue: Arc<AppleBodyQueue>,
     cancel: CancelToken,
-    partial: bool,
 }
 
 impl AppleStreamResponse {
@@ -36,27 +35,17 @@ impl AppleStreamResponse {
     }
 }
 
-impl From<AppleStreamResponse> for ByteStream {
+impl From<AppleStreamResponse> for HttpBody {
     fn from(response: AppleStreamResponse) -> Self {
-        let AppleStreamResponse {
-            headers,
-            partial,
-            body_queue,
-            task,
-            cancel,
-            ..
-        } = response;
-        let expected_len = content_length(&headers);
-        let stream = AppleBodyStream {
-            body_queue,
-            task,
-            cancel,
-            expected_len,
+        Box::pin(AppleBodyStream {
+            task: response.task,
+            body_queue: response.body_queue,
+            cancel: response.cancel,
             cancel_wake: None,
+            expected_len: content_length(&response.headers),
             done: false,
             received: 0,
-        };
-        Self::with_partial(headers, Box::pin(stream), partial)
+        })
     }
 }
 
@@ -293,17 +282,13 @@ pub(super) async fn wait_for_stream_head(
             match result {
                 Ok(Ok(head)) => {
                     let task = guard.disarm_task();
-                    let headers = head.headers;
-                    let status = head.status;
-                    let partial = status == Some(HTTP_PARTIAL_CONTENT);
                     Ok(AppleStreamResponse {
-                        headers,
-                        status,
+                        headers: head.headers,
+                        status: head.status,
                         url: head.url,
                         task,
                         body_queue,
                         cancel,
-                        partial,
                     })
                 }
                 Ok(Err(error)) => {

@@ -95,7 +95,10 @@ impl Start {
     pub const fn new(slot: SlotId) -> Self {
         Self {
             slot,
-            voice: VoiceId(0),
+            voice: VoiceId {
+                scope: None,
+                serial: 0,
+            },
             previous: None,
             skipped: false,
             retry_owner: None,

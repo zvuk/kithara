@@ -17,11 +17,16 @@ use kithara::{
     },
     queue::{QueueSettings, Transition},
     render::bridge::{Fade, FadeDir, Slot, SlotSnapshot, SlotState},
-    signal::{AudioChunkInfo, SegmentId, SourceSpan},
-    warp::{Beat, BeatGrid, BeatGridQuery, BeatGridSnapshot, MapPoint, MapPosition, Pitch},
+    signal::{AudioChunkInfo, SegmentId, SessionEpoch, SourceSpan},
+    sync::SessionAnchor,
+    warp::{
+        Beat, BeatGrid, BeatGridId, BeatGridQuery, BeatGridRevision, BeatGridSnapshot, MapPoint,
+        MapPosition, Pitch,
+    },
 };
 use kithara_integration_tests::{
     audio_artifact::{AudioArtifactTap, artifact_label},
+    cochlea::phase::{Attack, Deck, Percussion, Verdict, measure_phase, measure_with_twin},
     offline::{
         OfflineHostRender,
         linked::{
@@ -35,7 +40,7 @@ use kithara_test_utils::tracing;
 
 use super::{
     cases::ZVUK_176114086_PHRASE,
-    consumed::{Capture, SourceIdentity},
+    consumed::{Capture, Interval as ConsumedInterval, SourceIdentity},
     control::{CONTROL_GAIN, DecodedRecorder},
     imports::*,
     providers::Provider,
@@ -59,18 +64,27 @@ const REAL_SOURCES: &[&str] = &[
     "library_flac_48k_zvuk_122881119",
 ];
 
+const RATE_TRACKS: &[(&str, Start)] = &[
+    (REAL_SOURCES[0], Start::Seconds(0.0)),
+    (REAL_SOURCES[1], Start::Seconds(0.0)),
+    (REAL_SOURCES[2], Start::Seconds(0.0)),
+    (REAL_SOURCES[3], Start::Seconds(0.0)),
+    (REAL_SOURCES[4], Start::Seconds(0.0)),
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MusicCase {
     Natural,
     RealNext,
+    PhaseNext,
 }
 
 impl MusicCase {
     fn crossfade(self) -> CrossfadeSettings {
         match self {
             Self::Natural => CrossfadeSettings::default(),
-            Self::RealNext => CrossfadeSettings {
-                duration: Seconds(4.0),
+            Self::RealNext | Self::PhaseNext => CrossfadeSettings {
+                duration: Seconds(if self == Self::PhaseNext { 12.0 } else { 4.0 }),
                 curve: CrossfadeCurve::EqualPower,
                 ..CrossfadeSettings::default()
             },
@@ -81,20 +95,21 @@ impl MusicCase {
         match self {
             Self::Natural => "queue321-five-music-tracks-100-to-120",
             Self::RealNext => "queue321-five-real-tracks-four-next-100-to-120",
+            Self::PhaseNext => "queue321-five-real-tracks-phase-100-to-120",
         }
     }
 
     fn provider(self) -> Provider {
         match self {
             Self::Natural => Provider::Rhythm(SOURCES),
-            Self::RealNext => Provider::Library(REAL_SOURCES),
+            Self::RealNext | Self::PhaseNext => Provider::Library(REAL_SOURCES),
         }
     }
 
     fn sources(self) -> &'static [&'static str] {
         match self {
             Self::Natural => SOURCES,
-            Self::RealNext => REAL_SOURCES,
+            Self::RealNext | Self::PhaseNext => REAL_SOURCES,
         }
     }
 }
@@ -1017,6 +1032,237 @@ fn render_all_voices_parallel(
     })
 }
 
+#[derive(serde::Deserialize)]
+struct PhaseNotes {
+    provenance: String,
+    profile: Percussion,
+    attacks: Vec<(u64, i64)>,
+}
+
+fn retain_queue_checks(
+    taps: [&mut Option<AudioArtifactTap>; 2],
+    checks: &serde_json::Value,
+) -> io::Result<()> {
+    let annotated = checks["percussion_phase"]["annotations_present"] == true;
+    if annotated && taps.iter().all(|tap| tap.is_none()) {
+        return Err(io::Error::other(
+            "annotated phase capture requires KITHARA_AUDIO_ARTIFACT_DIR",
+        ));
+    }
+    for slot in taps {
+        if let Some(tap) = slot {
+            tap.evidence("queue321_final_checks", checks.clone());
+        }
+        if annotated && let Some(tap) = slot.take() {
+            tap.finish()?;
+        }
+    }
+    Ok(())
+}
+
+#[kithara::test(native)]
+fn real_music_phase_annotated_capture_requires_artifact() {
+    let checks = serde_json::json!({"percussion_phase": {"annotations_present": true}});
+    assert!(retain_queue_checks([&mut None, &mut None], &checks).is_err());
+    let control = serde_json::json!({"percussion_phase": {"annotations_present": false}});
+    assert!(retain_queue_checks([&mut None, &mut None], &control).is_ok());
+}
+
+fn phase_notes() -> BTreeMap<String, PhaseNotes> {
+    let Some(path) = std::env::var_os("KITHARA_QUEUE_PHASE_NOTES") else {
+        return BTreeMap::new();
+    };
+    let bytes = std::fs::read(path).expect("read local queue annotations");
+    let notes: BTreeMap<String, PhaseNotes> =
+        serde_json::from_slice(&bytes).expect("source frames and planned Host beats");
+    assert!(!notes.is_empty(), "phase annotation file is empty");
+    notes
+}
+
+fn mapped_attacks(
+    notes: &PhaseNotes,
+    slices: &BTreeMap<i64, ConsumedInterval>,
+    grid: &BeatGridSnapshot,
+    range: &Range<i64>,
+) -> Vec<Attack> {
+    assert!(!notes.provenance.trim().is_empty());
+    notes
+        .attacks
+        .iter()
+        .filter_map(|&(source, beat)| {
+            let host = beat_frame(grid, beat.as_());
+            if !range.contains(&host) {
+                return None;
+            }
+            let source_frames: f64 = source.as_();
+            let target = Duration::from_secs_f64(source_frames / f64::from(RATE));
+            let consumed = slices
+                .iter()
+                .find_map(|(&start, slice)| {
+                    let at = target.checked_add(slice.identity.media_origin?)?;
+                    let span = slice.source;
+                    let mut end = span.output_frames();
+                    if at < span.position_at(0)? || at >= span.position_at(end)? {
+                        return None;
+                    }
+                    let mut first = 0;
+                    while first < end {
+                        let mid = first + (end - first) / 2;
+                        if span.position_at(mid)? < at {
+                            first = mid + 1;
+                        } else {
+                            end = mid;
+                        }
+                    }
+                    Some(start + i64::try_from(first).expect("captured offset"))
+                })
+                .filter(|at| range.contains(at));
+            Some(Attack {
+                source,
+                consumed,
+                host,
+            })
+        })
+        .collect()
+}
+
+fn kick_pcm(range: &Range<i64>, hits: impl Iterator<Item = i64>) -> Vec<[f32; 2]> {
+    let mut pcm = vec![[0.0; 2]; usize::try_from(range.end - range.start).expect("four bars")];
+    for host in hits {
+        let start = usize::try_from(host - range.start).expect("beat offset");
+        for (i, frame) in pcm[start..].iter_mut().take(1920).enumerate() {
+            let sample: f32 = i.as_();
+            let rate: f32 = RATE.as_();
+            let time = sample / rate;
+            *frame = [(time * 75.0 * std::f32::consts::TAU).cos() * (-90.0 * time).exp(); 2];
+        }
+    }
+    pcm
+}
+
+fn host_phase_controls(grid: &BeatGridSnapshot, first: i64) -> serde_json::Value {
+    let beats: Vec<_> = (first..=first + 16)
+        .map(|beat| beat_frame(grid, beat.as_()))
+        .collect();
+    let range = beats[0]..beats[16];
+    let attacks: Vec<_> = beats[1..16]
+        .iter()
+        .step_by(2)
+        .map(|&host| Attack {
+            source: u64::try_from(host - range.start).expect("beat offset"),
+            consumed: Some(host),
+            host,
+        })
+        .collect();
+    let pcm = kick_pcm(&range, attacks.iter().map(|attack| attack.host));
+    let deck = Deck {
+        profile: Percussion::Kick,
+        pcm: &pcm,
+        attacks: &attacks,
+    };
+    let [aligned, negative] = measure_with_twin(RATE, range, &beats, [deck; 2]);
+    assert!(aligned.complete, "{aligned:?}");
+    assert!(aligned.discriminates_20ms(&negative), "{negative:?}");
+    serde_json::json!({"synthetic_aligned": aligned, "synthetic_shifted_20ms": negative})
+}
+
+fn queue_phase(
+    spec: &ReferenceSpec<'_>,
+    refs: &[Option<VoiceReference>],
+    data: &CapturedMusic,
+    consumed: &BTreeMap<TrackId, Capture>,
+    grid: &BeatGridSnapshot,
+    failures: &mut Vec<String>,
+) -> serde_json::Value {
+    let notes = phase_notes();
+    let references: Vec<_> = refs.iter().map(Option::as_ref).collect();
+    let mut transitions = Vec::new();
+    for (index, pair) in spec.voices.windows(2).enumerate() {
+        let start = spec
+            .capture
+            .starts
+            .iter()
+            .find(|(id, ..)| *id == pair[1].item)
+            .expect("incoming start")
+            .2;
+        let range = frame(start)..native_end(spec.capture, pair[0].item, data.bounded_end);
+        assert!(!range.is_empty());
+        let first: i64 = host_beat(grid, range.start).floor().as_();
+        let last: i64 = host_beat(grid, range.end).ceil().as_();
+        let beats: Vec<_> = (first..=last)
+            .map(|beat| beat_frame(grid, beat.as_()))
+            .collect();
+        assert!(
+            beats
+                .iter()
+                .filter(|&&at| range.start <= at && at <= range.end)
+                .count()
+                >= 17,
+            "phase capture requires four complete Host bars"
+        );
+        let sources = [0, 1].map(|i| pair[i].asset.entry().name);
+        let inputs = sources.map(|name| notes.get(name));
+        let slices = [0, 1].map(|i| {
+            consumed[&pair[i].item]
+                .covered(range.clone())
+                .expect("physical overlap")
+        });
+        let mapped = [0, 1].map(|i| {
+            inputs[i].map_or_else(Vec::new, |n| mapped_attacks(n, &slices[i], grid, &range))
+        });
+        let coordinates = [0,1].map(|i| {
+            let (&at, slice) = slices[i].first_key_value().expect("first overlap slice");
+            let offset = u64::try_from(range.start - at).expect("slice offset");
+            serde_json::json!({
+                "fixture": sources[i], "item": u64::from(pair[i].item),
+                "planned_entry_seconds": entry_boundary(&pair[i]).as_secs_f64(),
+                "consumed_at_overlap_seconds": slice.source.position_at(offset).expect("source time").as_secs_f64(),
+                "annotation_source": inputs[i].map(|n| &n.provenance),
+            })
+        });
+        let start = usize::try_from(range.start).expect("overlap start");
+        let end = usize::try_from(range.end).expect("overlap end");
+        let master = &data.pcm.as_chunks::<2>().0[start..end];
+        let stems = [0, 1].map(|i| {
+            let others = mix_voice_references(spec, &references, range.clone(), Some(index + i));
+            master
+                .iter()
+                .zip(others.as_chunks::<2>().0)
+                .map(|(a, b)| [a[0] - b[0], a[1] - b[1]])
+                .collect::<Vec<_>>()
+        });
+        let [observed, shifted] = measure_with_twin(
+            RATE,
+            range,
+            &beats,
+            [0, 1].map(|i| Deck {
+                profile: inputs[i].map_or(Percussion::Kick, |n| n.profile),
+                pcm: &stems[i],
+                attacks: &mapped[i],
+            }),
+        );
+        let discriminated = observed.discriminates_20ms(&shifted);
+        if !notes.is_empty() && !discriminated {
+            failures.push(format!(
+                "transition {index} lacks qualified phase or a measured +20 ms displacement"
+            ));
+        }
+        transitions.push(serde_json::json!({
+            "request": frame(data.next_requests[index].1), "coordinates": coordinates,
+            "host_beats": beats, "observed": observed, "shifted_20ms": shifted,
+            "host_controls": host_phase_controls(grid, first - 16),
+            "shift_discriminated": discriminated,
+        }));
+    }
+    assert_eq!(transitions.len(), 4);
+    serde_json::json!({
+        "method": "captured Master minus other native references at consumed spans",
+        "engine": "OfflineHostRender Signalsmith rate", "rate": RATE,
+        "annotations_present": !notes.is_empty(), "transitions": transitions,
+        "listening": "not run", "validation-pop-mixing-matrix": "not run",
+    })
+}
+
 fn mix_voice_references(
     spec: &ReferenceSpec<'_>,
     voice_refs: &[Option<&VoiceReference>],
@@ -1471,7 +1717,7 @@ impl OwnerMusicState {
                 }
                 false
             }
-            MusicCase::RealNext => self.advance_real(snapshot, now),
+            MusicCase::RealNext | MusicCase::PhaseNext => self.advance_real(snapshot, now),
         }
     }
 
@@ -1969,6 +2215,9 @@ fn a_pending_cue_allows_the_consumer_turn_that_releases_its_producer() {
         probe = "lane_source_ready", item = u64::from(item),
         lane_seq = initial.get(), segment = old_segment.get());
     let before = TrackSnapshot {
+        sync: None,
+        consumed_epoch: None,
+        segment: old_segment,
         controls: WarpControls::default(),
         output: kithara::play::SlotOutputSnapshot::default(),
         item,
@@ -2279,14 +2528,14 @@ impl QueueMusic {
         }
     }
 
-    fn publish(
+    fn record_acceptance(
         &mut self,
         data: &CapturedMusic,
         capture: &LinkCapture,
         interval_count: usize,
         required_beats: usize,
         opens: usize,
-    ) {
+    ) -> serde_json::Value {
         let (issued, _) = data.retarget.expect("actual Host retarget");
         let events = usdt_trace::events();
         let consumed_slices = events
@@ -2317,7 +2566,7 @@ impl QueueMusic {
             "public_next_requests": data.next_requests.iter().map(|(item, at)| serde_json::json!({"outgoing_item": u64::from(*item), "request_frame": frame(*at)})).collect::<Vec<_>>(),
             "bounded_final_playing": data.bounded_end.map(|(item, at)| serde_json::json!({"item": u64::from(item), "capture_end": frame(at)})),
             "crossfade_settings": format!("{:?}", self.kind.crossfade()),
-            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext => "four public Next handovers; bounded fifth source still Playing" },
+            "capture_claim": match self.kind { MusicCase::Natural => "automatic handovers and final natural Ended", MusicCase::RealNext | MusicCase::PhaseNext => "four public Next handovers; bounded fifth source still Playing" },
             "capture_origin_session_frame": 0, "frames": data.pcm.len() / 2, "channels": 2, "sample_rate": RATE,
             "start_receipts": format!("{:?}", capture.starts), "outgoing_fades": format!("{:?}", capture.fades),
             "native_segments": format!("{:?}", capture.segments), "faded": format!("{:?}", capture.faded), "ended": format!("{:?}", capture.ended),
@@ -2339,11 +2588,11 @@ impl QueueMusic {
         {
             tap.evidence("queue321", evidence.clone());
         }
-        eprintln!(
-            "QUEUE321_ACCEPTANCE {}",
-            serde_json::json!({"sources": self.voices.len(), "crossfades": capture.faded.len(),
-        "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count, "pcm": "exact-f32", "negative_controls": negative_count})
-        );
+        serde_json::json!({
+            "sources": self.voices.len(), "crossfades": capture.faded.len(),
+            "frames": data.pcm.len() / 2, "source_opens": opens, "intervals": interval_count,
+            "pcm": "exact-f32", "negative_controls": negative_count
+        })
     }
 
     async fn render_block(
@@ -2387,7 +2636,7 @@ impl QueueMusic {
         self.start_clock(&mut data).await;
         let expected_main = match self.kind {
             MusicCase::Natural => RATE as usize * 65,
-            MusicCase::RealNext => RATE as usize * 105,
+            MusicCase::RealNext | MusicCase::PhaseNext => RATE as usize * 105,
         };
         let reserve_samples = (startup_frames + expected_main) * 2;
         data.output.reserve(reserve_samples);
@@ -2404,7 +2653,7 @@ impl QueueMusic {
                 * f64::from(RATE))
             .ceil()
             .as_(),
-            MusicCase::RealNext => u64::from(RATE) * 120,
+            MusicCase::RealNext | MusicCase::PhaseNext => u64::from(RATE) * 120,
         };
 
         let voices = std::mem::take(&mut self.voices);
@@ -3089,7 +3338,7 @@ fn assert_transport(
                 "natural final Ended bounds the source"
             );
         }
-        MusicCase::RealNext => {
+        MusicCase::RealNext | MusicCase::PhaseNext => {
             assert!(
                 capture.ended.is_empty(),
                 "bounded real take contains no natural Ended"
@@ -3136,7 +3385,7 @@ fn assert_transport(
                 })
                 .expect("native outgoing Fade");
             assert_eq!(*previous, voices[index - 1].item);
-            if kind == MusicCase::RealNext {
+            if kind != MusicCase::Natural {
                 let (outgoing, requested) = data.next_requests[index - 1];
                 assert_eq!(
                     outgoing, *previous,
@@ -3425,6 +3674,9 @@ fn observed_speed(item: TrackId, seq: Seq, host_input: usize) -> LinkSpeed {
         at: When::At(SessionFrame::new(0)),
         landing: None,
         before: TrackSnapshot {
+            sync: None,
+            consumed_epoch: None,
+            segment: SegmentId::FIRST,
             controls: WarpControls::default(),
             output: kithara::play::SlotOutputSnapshot::default(),
             item,
@@ -4231,7 +4483,14 @@ async fn capture_music(
             let boundary_controls = boundary_negative_controls(&data, &consumed, &mut failures);
             tracing::info!(target: "kithara_test::sync::queue321", phase = "negative_controls_complete",
                 wall_s = wall.elapsed().as_secs_f64());
+            let phase = (kind == MusicCase::PhaseNext).then(|| {
+                let report = queue_phase(&spec, &voice_refs, &data, &consumed, &final_grid, &mut failures);
+                tracing::info!(target: "kithara_test::sync::queue321", phase = "phase_complete",
+                    wall_s = wall.elapsed().as_secs_f64());
+                report
+            });
             let final_checks = serde_json::json!({
+                "percussion_phase": phase,
                 "frames": data.pcm.len() / 2,
                 "intervals": intervals.len(),
                 "required_host_beat_voice_checks": required_beats,
@@ -4265,14 +4524,15 @@ async fn capture_music(
         .await
         .expect("complete Queue PCM reference analysis must join");
     case.voices = voices;
-    for tap in [&mut case.output_wav, &mut case.master_wav]
-        .into_iter()
-        .flatten()
-    {
-        tap.evidence("queue321_final_checks", final_checks.clone());
-    }
-    assert!(failures.is_empty(), "queue321 final checks: {failures:#?}");
-    case.publish(&data, &capture, interval_count, required_beats, opens);
+    let acceptance = failures
+        .is_empty()
+        .then(|| case.record_acceptance(&data, &capture, interval_count, required_beats, opens));
+    retain_queue_checks([&mut case.output_wav, &mut case.master_wav], &final_checks)
+        .expect("publish queue phase evidence");
+    let Some(acceptance) = acceptance else {
+        panic!("queue321 final checks: {failures:#?}");
+    };
+    eprintln!("QUEUE321_ACCEPTANCE {acceptance}");
     hang_reset!();
 }
 
@@ -4312,21 +4572,16 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     flash(false),
     ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
-#[case::rate_from_start(false, &[
-    ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_176114086", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_113675858", Start::Seconds(0.0)),
-    ("library_flac_48k_zvuk_122881119", Start::Seconds(0.0)),
-], 0)]
-#[case::keylock_with_offsets(true, &[
+#[case::rate_from_start(MusicCase::RealNext, false, RATE_TRACKS, 0)]
+#[case::phase_from_start(MusicCase::PhaseNext, false, RATE_TRACKS, 0)]
+#[case::keylock_with_offsets(MusicCase::RealNext, true, &[
     ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
     ("library_flac_48k_zvuk_113675858", Start::Beat(96)),
     ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 0)]
-#[case::keylock_after_silent_clock(true, &[
+#[case::keylock_after_silent_clock(MusicCase::RealNext, true, &[
     ("library_flac_48k_zvuk_48087747", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_158047584", Start::Seconds(0.0)),
     ("library_flac_48k_zvuk_176114086", ZVUK_176114086_PHRASE),
@@ -4334,11 +4589,12 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
     ("library_flac_48k_zvuk_122881119", Start::Beat(66)),
 ], 60)]
 async fn one_queue_crossfades_five_real_tracks_through_four_public_next_requests(
+    #[case] kind: MusicCase,
     #[case] key_lock: bool,
     #[case] tracks: &[(&str, Start)],
     #[case] startup_seconds: u32,
 ) {
-    capture_music(MusicCase::RealNext, key_lock, tracks, startup_seconds).await;
+    capture_music(kind, key_lock, tracks, startup_seconds).await;
 }
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
@@ -4452,6 +4708,10 @@ async fn check_keylock_music(case: &mut QueueMusic, data: CapturedMusic) {
         serde_json::json!({
             "scenario": "five-real-tracks-four-next-keylock-100-to-120",
             "requested_backend": "Signalsmith", "keylock": true,
+            "percussion_phase": {
+                "verdict": "indeterminate", "reason": "no isolated keylock PCM",
+                "listening": "not run", "validation-pop-mixing-matrix": "not run",
+            },
             "entry_cues": entry_checks,
             "actual_backend": "not exposed by TrackSnapshot or existing probes",
             "sources": REAL_SOURCES,
@@ -4548,4 +4808,129 @@ async fn queued_music_render_reports_its_engine_callback_start() {
         started >= released,
         "the reported callback start must follow queued owner work"
     );
+}
+
+const START: i64 = 1_234_567;
+const BEAT: i64 = 24_000;
+const DELAY: i64 = 960;
+
+fn queue_control() -> ([i64; 17], Vec<Attack>) {
+    let rate = NonZeroU32::new(RATE).expect("queue rate");
+    let anchor = SessionAnchor::new(
+        SessionFrame::new(START),
+        SessionBeat::new(32.0).expect("Host beat"),
+        2.0,
+        rate,
+    )
+    .expect("Host anchor");
+    let grid = BeatGridSnapshot::session(
+        BeatGridId::allocate().expect("Host grid id"),
+        BeatGridRevision::first(),
+        SessionEpoch::new(0),
+        anchor,
+        None,
+    );
+    let beats = std::array::from_fn(|i| beat_frame(&grid, (32 + i).as_()));
+    let interval = ConsumedInterval {
+        identity: SourceIdentity {
+            spec: AudioSpec::stereo(rate),
+            source_revision: 1,
+            media_origin: Some(Duration::from_secs(2)),
+        },
+        segment: 1,
+        transport_revision: None,
+        source: SourceSpan::new(96_000, 672_000, rate, 384_000).expect("1.5x consumed span"),
+    };
+    let notes = PhaseNotes {
+        provenance: "synthetic 80 BPM".into(),
+        profile: Percussion::Kick,
+        attacks: (1..=13_u32)
+            .map(|i| (u64::from(i) * 36_000, 32 + i64::from(i)))
+            .collect(),
+    };
+    let slices = BTreeMap::from([(START, interval)]);
+    let attacks = mapped_attacks(&notes, &slices, &grid, &(beats[0]..beats[16]));
+    assert_eq!(attacks.len(), notes.attacks.len());
+    for (attack, &(source, beat)) in attacks.iter().zip(&notes.attacks) {
+        assert_eq!(attack.source, source);
+        assert_eq!(attack.host, START + (beat - 32) * BEAT);
+        assert_eq!(attack.consumed, Some(attack.host));
+    }
+    (beats, attacks)
+}
+
+fn kicks() -> impl Iterator<Item = i64> {
+    (1..=13).map(|i| START + i * BEAT)
+}
+
+#[kithara::test(native)]
+fn real_music_phase_queue_measures_twenty_ms_against_host() {
+    let (beats, attacks) = queue_control();
+    let range = beats[0]..beats[16];
+    let pcm = kick_pcm(&range, kicks());
+    let deck = Deck {
+        profile: Percussion::Kick,
+        pcm: &pcm,
+        attacks: &attacks,
+    };
+    let [aligned, shifted] = measure_with_twin(RATE, range.clone(), &beats, [deck; 2]);
+    assert!(
+        aligned.discriminates_20ms(&shifted),
+        "{aligned:?} {shifted:?}"
+    );
+    let window = &aligned.windows[0];
+    assert_eq!(window.frames, range);
+    assert_eq!(window.verdict, Verdict::Passed);
+    assert_eq!(window.mutual, [0; 13]);
+    let twin = &shifted.windows[0];
+    assert!(!shifted.complete);
+    assert_eq!(twin.verdict, Verdict::Failed);
+    assert_eq!(twin.sides[0].offsets, [0; 13]);
+    assert_eq!(twin.sides[1].offsets, [DELAY; 13]);
+    assert_eq!(twin.mutual, [DELAY; 13]);
+    assert_eq!(twin.mutual_p95, Some(960));
+
+    let late = kick_pcm(&range, kicks().map(|at| at + DELAY));
+    let both = measure_phase(RATE, range, &beats, &[Deck { pcm: &late, ..deck }; 2]);
+    let window = &both.windows[0];
+    assert!(!both.complete);
+    assert_eq!(window.verdict, Verdict::Failed);
+    assert_eq!(window.mutual_p95, Some(0));
+    for side in &window.sides {
+        assert_eq!(side.offsets, [DELAY; 13]);
+    }
+}
+
+#[kithara::test(native)]
+#[case::half_beat(BEAT / 2, BEAT, 13)]
+#[case::one_beat(BEAT, BEAT, 13)]
+#[case::two_beats(2 * BEAT, BEAT, 13)]
+#[case::half_tempo(0, 2 * BEAT, 7)]
+#[case::double_tempo(0, BEAT / 2, 25)]
+fn real_music_phase_queue_rejects_shift_or_octave(
+    #[case] delay: i64,
+    #[case] period: i64,
+    #[case] count: i64,
+) {
+    let (beats, attacks) = queue_control();
+    let range = beats[0]..beats[16];
+    let hits: Vec<_> = (0..count)
+        .map(|i| START + BEAT + delay + i * period)
+        .collect();
+    let outgoing = kick_pcm(&range, kicks());
+    let incoming = kick_pcm(&range, hits.iter().copied());
+    let decks = [&outgoing, &incoming].map(|pcm| Deck {
+        profile: Percussion::Kick,
+        pcm,
+        attacks: &attacks,
+    });
+    let [observed, twin] = measure_with_twin(RATE, range.clone(), &beats, decks);
+    let window = &observed.windows[0];
+    assert_eq!(window.frames, range);
+    assert_eq!(window.sides[0].offsets, [0; 13]);
+    assert_eq!(window.sides[1].annotations.len(), attacks.len());
+    assert_eq!(window.sides[1].candidates, hits);
+    assert!(matches!(window.verdict, Verdict::Indeterminate(_)));
+    assert!(!observed.complete);
+    assert!(!observed.discriminates_20ms(&twin));
 }

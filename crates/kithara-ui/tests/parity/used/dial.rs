@@ -125,8 +125,10 @@ impl Desk {
             let patch = r#"(schema: "kithara.skin", version: 1, id: "dial",
             overrides: {"demo/dial": (bipolar_knob: (step: 0.25),
                 dual_ring_knob: (inner_disc_ratio: 0.9))})"#;
-            let doc = parse_skin_over(builtin::skin_doc(), patch, &origin).unwrap();
-            Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver()).unwrap()
+            let doc = parse_skin_over(builtin::skin_doc(), patch, &origin)
+                .expect("the dial fixture must contain a valid skin override");
+            Skin::resolve(doc, builtin::text_doc(), &origin, &builtin::resolver())
+                .expect("the dial skin must resolve with the built-in assets")
         });
         Self {
             skin: &SKIN,

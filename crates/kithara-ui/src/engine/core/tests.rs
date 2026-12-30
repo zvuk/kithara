@@ -275,7 +275,7 @@ fn departure(
             y -= 10.0;
         }
         let input = hand.input(y, other);
-        let heard = input.is_none_or(|input| lead.admits(input));
+        let heard = input.is_none_or(|input| lead.routes(input));
         let shown = match input {
             Some(mut pointer) if heard => {
                 if *hand == Hand::OtherRelease {

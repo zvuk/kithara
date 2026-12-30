@@ -63,7 +63,7 @@ mod tests {
         traits::BoxedSource,
     };
 
-    #[kithara::test(native)]
+    #[kithara::test(native, platform = [default, android])]
     fn native_wave_preserves_every_float_bit_and_seek_position() {
         let bytes = signal_profile_wav_pcm_f32le_192000_2ch_32bit().bytes();
         let mut source: BoxedSource = Box::new(Cursor::new(bytes));
@@ -115,7 +115,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(native, platform = [default, android])]
     fn native_wave_opens_the_wav_at_the_current_cursor() {
         let suffix = signal_profile_wav_pcm_f32le_192000_2ch_32bit()
             .bytes()

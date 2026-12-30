@@ -138,6 +138,7 @@ fn apply_queue(
         deck_delivery: FrameCount::new(128),
         output: &output,
         deck: &deck,
+        tempo_revision: None,
         planned_tempo: &kithara_play::mock::planned_tempo(),
     };
     let mut scope = rig.ring.scope(rig.scope).expect("queue scope");

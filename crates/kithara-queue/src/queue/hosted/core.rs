@@ -84,11 +84,13 @@ where
                 );
                 if let Some(super::super::types::SeekPosition::Pending {
                     item,
-                    sent: SeekBatch::Deck(caller),
+                    signal_origin,
+                    sent: Some(SeekBatch::Deck(caller)),
                     segment,
                     ..
                 }) = &mut self.held_position
                     && *item == active.item
+                    && *signal_origin == active.signal_origin
                 {
                     match settled {
                         Settled::Rejected { seq: answered, .. } if answered == *caller => {
@@ -601,6 +603,7 @@ where
             && let Err(error) = self.set_host_rate(rate, out)
         {
             self.deck.mixer.output_meter = None;
+            self.deck.mixer.epoch = None;
             warn!(%error, "queue tracks could not adopt the output rate");
             return output;
         }

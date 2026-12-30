@@ -4,7 +4,7 @@ use crate::{Sample, SampleError, SamplePolicy, SampleRepr};
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Truncate;
 
-/// Round float-to-integer ties away from zero and float ties to even.
+/// Round ties away from zero for integer destinations and to even for float destinations.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RoundNearest;
 

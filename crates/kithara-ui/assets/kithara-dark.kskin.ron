@@ -68,6 +68,8 @@
     // colour this skin already names, so an extension dressed in one follows
     // every skin written over this one without restating anything.
     custom: {
+        "two-axis": { "ground": Role(BgInset), "ink": Role(Accent), "center": Role(TextDim) },
+        "two-axis-rect": { "ground": Role(BgInset), "ink": Role(Accent) },
         "level-ladder": {
             "ground": Role(BgInset),
             "ink": Role(TextDim),

@@ -158,8 +158,8 @@ fn a_correction_leaves_a_parked_seek_to_land(#[case] underrun: bool) {
     let waits = SyncStatus::WaitingForGrid { required: parked };
     assert_eq!(deck.snapshot().sync, waits);
     answer(&mut deck, &mut rig, bars(consts::BEAT, 0));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
-    let (landing, _) = *jumps(&control).first().expect("the parked seek lands");
+    let (landing, at) = *jumps(&control).first().expect("the parked seek lands");
+    assert_eq!(deck.snapshot().sync, SyncStatus::Scheduled { at });
     let off = landing.as_secs_f64() - parked.as_secs_f64();
     assert!(off.abs() <= 1.0, "{landing:?}");
 }

@@ -98,7 +98,7 @@ mod tests {
     };
 
     #[kithara::test(native, flash(false))]
-    #[ignore = "requires NVIDIA GPU/runtime and KITHARA_BEAT_CUDA_PROFILE_DIR"]
+    #[ignore = "run: just test run --flash=off --net-backend=none --features embed-small-model,cuda --run-ignored=only '--narrow=binary_id(=kithara-beat) & test(~native_cuda_model_profile_contains_compute_kernels)'"]
     fn native_cuda_model_profile_contains_compute_kernels() {
         let directory = path_from_env("KITHARA_BEAT_CUDA_PROFILE_DIR")
             .expect("explicit profile artifact directory");

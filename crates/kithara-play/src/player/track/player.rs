@@ -1,4 +1,4 @@
-use kithara_command::{Batch, Outcome, Seq, Target, When};
+use kithara_command::{Batch, Outcome, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
     CrossfadeEnvelope, LaneCommand,
@@ -9,12 +9,14 @@ use kithara_sync::SpeedCurve;
 use tracing::warn;
 
 use super::{
-    super::outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    super::{
+        TrackSnapshot,
+        outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    },
     core::PlayerImpl,
     segment::{Adoption, Segment},
     state::{
-        PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackSnapshot,
-        TrackStatus,
+        PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackStatus,
     },
 };
 use crate::PlayError;
@@ -189,7 +191,14 @@ impl Player for PlayerImpl {
     }
 
     fn snapshot(&self) -> TrackSnapshot {
+        let speed = self.consumed_speed();
+        let segment = self.playback_segment().id;
         TrackSnapshot {
+            sync: None,
+            consumed_epoch: self
+                .mark_epoch
+                .filter(|_| speed.is_ok() && self.consumed_mark().is_some()),
+            segment,
             output: self.output,
             item: self.item,
             slot: self.seat.slot(),
@@ -203,9 +212,7 @@ impl Player for PlayerImpl {
                     .map(|action| action == PlaybackAction::Start)
             }),
             controls: self.settings.config().controls(),
-            speed: self
-                .consumed_speed()
-                .unwrap_or_else(|_| self.settings.config().speed()),
+            speed: speed.unwrap_or_else(|_| self.settings.config().speed()),
             position: self.position,
             duration: self.extent.duration,
             cached: self
@@ -214,7 +221,7 @@ impl Player for PlayerImpl {
                 .map_or(Position::ZERO, |playhead| playhead.cached()),
             abr: self.abr.clone(),
             metadata: self.metadata.clone(),
-            mark: self.mark,
+            mark: self.mark.filter(|mark| mark.lane.segment == segment),
             engine_latency: self.engine_latency,
             ring_depth: self.geometry.ring_depth,
             lane_room: self.lane_room(),
@@ -382,7 +389,7 @@ impl PlayerImpl {
             Some(mark) if mark.lane.segment == self.segment.id => mark.position,
             _ => self.raw_position(self.position)?,
         };
-        let parked = (self.segment.id, parked_position);
+        let parked = (self.segment, parked_position);
         let segment = self.issued_segment.next();
         let lane_seq = self.send_lane(
             LaneCommand::Segment {
@@ -501,17 +508,6 @@ impl PlayerImpl {
                 self.status = TrackStatus::Faded { at };
                 self.fading_out = false;
                 self.cancel_speed();
-            }
-            DeckEvent::UnderrunStarted { slot, item, .. }
-            | DeckEvent::UnderrunEnded { slot, item, .. }
-                if Some(slot) == self.seat.slot()
-                    && item == self.item
-                    && self.loading.is_none() =>
-            {
-                self.mark = out
-                    .pass()
-                    .and_then(|pass| pass.deck.slots.get(slot.index()))
-                    .and_then(|slot| slot.mark);
             }
             _ => {}
         }

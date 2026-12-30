@@ -45,6 +45,23 @@ impl HttpTransport for Supplied {
         let index = self.requests.fetch_add(1, Ordering::SeqCst);
         let mut response = Response::builder();
         let body: HttpBody = match request.uri().path() {
+            "/early-eof" | "/capped-resume" if index == 0 => {
+                response = response.header("content-length", "6");
+                Box::pin(stream::iter([Ok(Bytes::from_static(b"abc"))]))
+            }
+            path @ ("/early-eof" | "/capped-resume") if index == 1 => {
+                assert_eq!(request.headers()["range"], "bytes=3-");
+                let (interval, bytes) = if path == "/early-eof" {
+                    ("bytes 3-5/6", Bytes::from_static(b"def"))
+                } else {
+                    ("bytes 3-4/6", Bytes::from_static(b"de"))
+                };
+                response = response
+                    .status(206)
+                    .header("content-range", interval)
+                    .header("content-length", bytes.len());
+                Box::pin(stream::iter([Ok(bytes)]))
+            }
             "/resume-refused" if index == 0 => {
                 response = response.header("content-length", "6");
                 Box::pin(stream::iter([Ok(Bytes::from_static(b"abc"))]).chain(stream::pending()))

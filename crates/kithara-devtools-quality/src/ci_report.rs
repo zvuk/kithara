@@ -139,7 +139,11 @@ fn similarity_report(artifacts: &Path, revision: &str) -> Result<Option<(PathBuf
         (report, false)
     } else {
         let Some(report) = find(artifacts, &|path| {
-            named(path, consts::SIMILARITY_REPORT) && at_revision(path, revision)
+            named(path, consts::SIMILARITY_REPORT)
+                && path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| matches_revision(name, revision))
         })?
         else {
             return Ok(None);
@@ -232,12 +236,18 @@ fn health(artifacts: &Path, report_name: &str) -> Result<String> {
 
 fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
     let Some(report) = find(artifacts, &|path| {
-        named(path, consts::CRAP_REPORT)
-            && parent_named(path, consts::CRAP_DIRECTORY)
-            && at_revision(path, revision)
-            && path
-                .strip_prefix(artifacts)
-                .is_ok_and(|relative| !under(relative, consts::ASSESSMENT_DIRECTORY))
+        let Ok(relative) = path.strip_prefix(artifacts) else {
+            return false;
+        };
+        named(relative, consts::CRAP_REPORT)
+            && parent_named(relative, consts::CRAP_DIRECTORY)
+            && relative
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|name| matches_revision(name, revision))
+            && !under(relative, consts::ASSESSMENT_DIRECTORY)
+            && (relative.starts_with("target/quality-lab") || under(relative, "coverage-risk"))
     })?
     else {
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
@@ -343,13 +353,16 @@ fn under(path: &Path, name: &str) -> bool {
 }
 
 fn at_revision(path: &Path, revision: &str) -> bool {
-    path.components().any(|component| {
-        component.as_os_str().to_str().is_some_and(|name| {
-            name == revision
-                || name.strip_prefix(revision).is_some_and(|tail| {
-                    tail.starts_with("-dirty-") || tail.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-        })
+    path.components()
+        .any(|component| matches_revision(component.as_os_str(), revision))
+}
+
+fn matches_revision(name: &OsStr, revision: &str) -> bool {
+    name.to_str().is_some_and(|name| {
+        name == revision
+            || name.strip_prefix(revision).is_some_and(|tail| {
+                tail.starts_with("-dirty-") || tail.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
     })
 }
 
@@ -477,7 +490,9 @@ mod tests {
             table
         });
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             &rows,
         );
 
@@ -490,7 +505,9 @@ mod tests {
     fn coverage_risk_section_points_at_the_artifact_when_capped() {
         let temp = tempdir().expect("tempdir");
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             "| a |\n| b |\n| c |\n",
         );
 
@@ -524,6 +541,33 @@ mod tests {
     }
 
     #[test]
+    fn merged_coverage_requires_the_standalone_report_for_the_requested_revision() {
+        let temp = tempdir().expect("directory");
+        let root = temp.path();
+        let revision = "abc123def456";
+        let report = "quality-lab/abc123def4567890/cargo-crap/report.md";
+        write(&root.join(report), "assessment copy");
+        write(
+            &root.join("target/quality-lab/abc123def457/cargo-crap/report.md"),
+            "other commit",
+        );
+        let missing = coverage_risk(root, usize::MAX, revision).expect("missing coverage");
+        assert!(missing.contains("No `coverage-risk` artifact"), "{missing}");
+
+        write(&root.join("target").join(report), "standalone risk");
+        let section = coverage_risk(root, usize::MAX, revision).expect("merged coverage");
+        assert!(section.contains("standalone risk"), "{section}");
+        assert!(!section.contains("assessment copy"), "{section}");
+
+        write(
+            &root.join("coverage-risk-run").join(report),
+            "second standalone risk",
+        );
+        let error = coverage_risk(root, usize::MAX, revision).expect_err("duplicate risk reports");
+        assert!(error.to_string().contains("ambiguous report artifacts"));
+    }
+
+    #[test]
     fn coverage_risk_section_reads_only_the_crap_report() {
         let temp = tempdir().expect("tempdir");
         write(&temp.path().join("similarity/report.md"), "duplication\n");
@@ -538,7 +582,7 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let artifacts = temp.path().join("quality-assessment-review/artifacts");
         write(
-            &artifacts.join("quality-lab/rev/cargo-crap/report.md"),
+            &artifacts.join("target/quality-lab/rev/cargo-crap/report.md"),
             "| parse | 12 |\n",
         );
 
@@ -640,7 +684,9 @@ mod tests {
         }"#,
         );
         write(
-            &temp.path().join("quality-lab/rev/cargo-crap/report.md"),
+            &temp
+                .path()
+                .join("target/quality-lab/rev/cargo-crap/report.md"),
             "| function | CRAP |\n| parse | 12 |\n",
         );
         let report = render(temp.path(), &ProjectConfig::default(), "rev").expect("report");
@@ -797,6 +843,34 @@ mod tests {
         let report = duplication(temp.path(), 10, "abc1234").expect("duplication section");
 
         assert!(report.contains("Candidates: 42"), "{report}");
+    }
+
+    #[test]
+    fn merged_reports_select_similarity_at_the_revision_root() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        write(&root.join("abc1234def/report.md"), &similarity_report(1, 1));
+        write(
+            &root.join("quality-lab/abc1234def/cargo-crap/report.md"),
+            "coverage risk\n",
+        );
+
+        let pairs = duplication(root, usize::MAX, "abc1234").expect("duplication section");
+        let chains = parallel_chains(root, usize::MAX, "abc1234").expect("parallel chains");
+
+        assert!(pairs.contains("| pair 0 |"), "{pairs}");
+        assert!(chains.contains("- Chains: 1"), "{chains}");
+    }
+
+    #[test]
+    fn duplicate_flattened_similarity_reports_are_ambiguous() {
+        let temp = tempdir().expect("tempdir");
+        for path in ["one/abc1234/report.md", "two/abc1234/report.md"] {
+            write(&temp.path().join(path), &similarity_report(1, 1));
+        }
+
+        let error = duplication(temp.path(), usize::MAX, "abc1234").expect_err("duplicate reports");
+        assert!(error.to_string().contains("ambiguous report artifacts"));
     }
 
     #[test]

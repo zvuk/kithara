@@ -1,6 +1,9 @@
-use std::fs;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kithara_devtools::test::PR_TESTS_ENV;
 use reqwest::{Method, Url};
@@ -10,13 +13,14 @@ use tracing::warn;
 use super::{
     super::{
         command::BridgeConfig,
-        ledger::Repeat,
+        ledger::{LedgerEntry, Repeat},
         model::{
-            PipelineObservation, PullRequest, Scope, pipeline_observation, simple_repository,
-            validate_sha,
+            PipelineObservation, PullRequest, Scope, dispatcher, pipeline_finished,
+            pipeline_observation, simple_repository, validate_sha,
         },
+        placement::{Cancellation, Execution, Placement, StopReport},
     },
-    http::{Api, Payload, paginated},
+    http::{Api, Payload, dispatch_rejection, paginated},
     sources::pull_request,
 };
 use crate::{
@@ -31,6 +35,8 @@ pub(in crate::ci::bridge) struct Github {
 }
 
 impl Github {
+    pub(in crate::ci::bridge) const CI_WORKFLOW_PATH: &'static str = ".github/workflows/ci.yml";
+
     pub(in crate::ci::bridge) fn new(config: &BridgeConfig) -> Result<Self> {
         let token = read_secret(&config.github_token_file, "GitHub token")?;
         Ok(Self {
@@ -125,6 +131,47 @@ impl Github {
         )
     }
 
+    pub(in crate::ci::bridge) fn dispatch_placement<F>(
+        &self,
+        placement: &Placement,
+        mut record: F,
+    ) -> Result<()>
+    where
+        F: FnMut(Result<Option<u64>, u16>) -> Result<()>,
+    {
+        let plan = &placement.plan;
+        let repository = &plan.request.identity.repository;
+        let branch = &placement.branch;
+        let expected_sha = &plan.request.identity.head;
+        check_dispatch_head(
+            DispatchTarget {
+                repository,
+                branch,
+                expected_sha,
+            },
+            &self.branch_head(repository, branch)?,
+        )?;
+        let mut body = dispatch_payload(branch, expected_sha);
+        body["inputs"]["plan-request"] = serde_json::to_string(&plan.request)?.into();
+        body["inputs"]["plan-policy"] = plan.policy.clone().into();
+        let projection = plan.github.as_deref().context("missing projection")?;
+        body["inputs"]["plan"] = projection.into();
+        body["return_run_details"] = true.into();
+        record(Ok(None))?;
+        let response = self.request(
+            &Method::POST,
+            &format!("/repos/{repository}/actions/workflows/ci.yml/dispatches"),
+            Some(&body),
+        );
+        if let Err(error) = &response
+            && let Some(code) = dispatch_rejection(error)
+        {
+            record(Err(code))?;
+        }
+        let id = response?["workflow_run_id"].as_u64().filter(|id| *id != 0);
+        record(Ok(Some(id.context("missing GitHub run receipt")?)))
+    }
+
     fn branch_head(&self, repository: &str, branch: &str) -> Result<String> {
         if !simple_repository(repository) || !safe_branch_path(branch) {
             bail!("invalid GitHub branch reference {repository}:{branch}");
@@ -135,6 +182,32 @@ impl Github {
             None,
         )?;
         string_field(&response, &["object", "sha"], "GitHub branch head SHA")
+    }
+
+    pub(in crate::ci::bridge) fn job_runner(
+        &self,
+        run: &Execution,
+        check: &Value,
+    ) -> Result<Option<u64>> {
+        let repo = &run.placement.plan.request.identity.repository;
+        let id = run.github_run.context("missing run")?;
+        let prefix = format!("https://github.com/{repo}/actions/runs/{id}/job/");
+        let Some(job) = check["html_url"]
+            .as_str()
+            .and_then(|url| url.strip_prefix(&prefix)?.parse::<u64>().ok())
+        else {
+            return Ok(None);
+        };
+        let path = format!("/repos/{repo}/actions/jobs/{job}");
+        let receipt = self.request(&Method::GET, &path, None)?;
+        Ok(receipt["runner_id"].as_u64().filter(|_| {
+            receipt["run_id"] == id
+                && receipt["run_attempt"] == 1
+                && receipt["id"] == job
+                && check["url"].is_string()
+                && receipt["check_run_url"] == check["url"]
+                && receipt["conclusion"] == "success"
+        }))
     }
 
     fn workflow_dispatch_runs(&self, repository: &str, branch: &str) -> Result<Vec<Value>> {
@@ -153,6 +226,46 @@ impl Github {
             None,
         )
         .map(drop)
+    }
+
+    pub(in crate::ci::bridge) fn stop_placement(
+        &self,
+        run: &Execution,
+    ) -> Result<Option<Cancellation>> {
+        if !run.github_requested || run.github_cancellation == Some(Cancellation::Observed) {
+            return Ok(run.github_cancellation);
+        }
+        let id = run.github_run.context("no hosted run receipt to cancel")?;
+        let identity = &run.placement.plan.request.identity;
+        let repository = &identity.repository;
+        ensure!(simple_repository(repository), "invalid hosted repository");
+        let workflow = self.request(
+            &Method::GET,
+            &format!("/repos/{repository}/actions/runs/{id}"),
+            None,
+        )?;
+        if workflow["run_attempt"]
+            .as_u64()
+            .is_some_and(|attempt| attempt > 1)
+        {
+            let original = self.request(
+                &Method::GET,
+                &format!("/repos/{repository}/actions/runs/{id}/attempts/1"),
+                None,
+            )?;
+            ensure!(
+                hosted_finished(run, &original)?,
+                "original hosted attempt is not terminal"
+            );
+            return Ok(Some(Cancellation::Observed));
+        }
+        if hosted_finished(run, &workflow)? {
+            return Ok(Some(Cancellation::Observed));
+        }
+        if run.github_cancellation.is_none() {
+            self.cancel_workflow_run(repository, id)?;
+        }
+        Ok(Some(Cancellation::Requested))
     }
 
     pub(in crate::ci::bridge) fn git_header(&self) -> String {
@@ -325,13 +438,230 @@ impl Gitlab {
         Ok(())
     }
 
+    pub(in crate::ci::bridge) fn recover_placement(
+        &self,
+        placement: &Placement,
+        attempt: u64,
+        recorded: Option<u64>,
+    ) -> Result<u64> {
+        let reference = placement.reference(attempt);
+        let identity = &placement.plan.request.identity;
+        let candidates = if recorded.is_none() {
+            self.verification_pipelines(&reference, &identity.head, &identity.base)?
+        } else {
+            Vec::new()
+        };
+        let parent = placement_parent(recorded, &candidates)?;
+        ensure!(
+            self.check_placement(placement, attempt, parent)?,
+            "unowned placement parent"
+        );
+        Ok(parent)
+    }
+
+    pub(in crate::ci::bridge) fn cancel_placement<F>(
+        &self,
+        entry: &LedgerEntry,
+        bind: F,
+    ) -> Result<StopReport>
+    where
+        F: FnOnce(u64, Option<u64>) -> Result<()>,
+    {
+        let run = entry.execution.as_ref().context("missing execution")?;
+        if !run.gitlab_requested {
+            return Ok(StopReport::Terminal(vec![]));
+        }
+        let placement = &run.placement;
+        let reference = placement.reference(entry.attempt);
+        let parent = self.recover_placement(placement, entry.attempt, entry.pipeline_id)?;
+        let bridges = self.pipeline_bridges(parent)?;
+        ensure!(bridges.len() <= 1, "ambiguous placement downstream");
+        let parent_receipt = self.pipeline(parent)?;
+        ensure!(
+            parent_receipt["id"] == parent,
+            "wrong placement parent response"
+        );
+        let mut pipelines = vec![parent_receipt];
+        for bridge in &bridges {
+            ensure!(
+                bridge["name"] == dispatcher(placement.scope().kind()),
+                "wrong placement dispatcher"
+            );
+            if !bridge["downstream_pipeline"].is_null() {
+                ensure!(
+                    bridge["downstream_pipeline"]["project_id"] == self.config.gitlab_project_id,
+                    "wrong child project"
+                );
+            }
+        }
+        let observed = bridges
+            .first()
+            .and_then(|bridge| bridge["downstream_pipeline"]["id"].as_u64());
+        let child = placement_child(run.gitlab_child, observed)?;
+        if let Some(id) = child {
+            let receipt = self.pipeline(id)?;
+            ensure!(
+                receipt["id"] == id
+                    && receipt["project_id"] == self.config.gitlab_project_id
+                    && receipt["ref"] == reference
+                    && receipt["sha"] == placement.merge_commit
+                    && receipt["source"] == "parent_pipeline",
+                "unowned placement child"
+            );
+            pipelines.push(receipt);
+        }
+        bind(parent, child)?;
+        let mut requested = false;
+        for pipeline in &pipelines {
+            let state = pipeline["status"]
+                .as_str()
+                .context("missing pipeline status")?;
+            if !pipeline_finished(state) || state == "manual" {
+                let id = pipeline["id"].as_u64().context("missing pipeline ID")?;
+                self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+                requested = true;
+            }
+        }
+        if requested {
+            return Ok(StopReport::Requested);
+        }
+        ensure!(
+            termination_graph(&pipelines[0], &bridges),
+            "incomplete terminal placement graph"
+        );
+        ensure!(
+            self.pipeline_bridges(parent)? == bridges,
+            "placement graph changed while confirming stop"
+        );
+        for pipeline in &pipelines {
+            let id = pipeline["id"].as_u64().context("missing pipeline ID")?;
+            let current = self.pipeline(id)?;
+            ensure!(
+                ["id", "status", "sha", "ref", "source", "project_id"]
+                    .iter()
+                    .all(|field| current[*field] == pipeline[*field]),
+                "placement termination changed"
+            );
+        }
+        Ok(StopReport::Terminal(vec![parent]))
+    }
+
     /// Pipeline variables GitLab stored for `pipeline_id`.
     pub(in crate::ci::bridge) fn pipeline_variables(&self, pipeline_id: u64) -> Result<Value> {
-        self.request(
-            &Method::GET,
-            &format!("pipelines/{pipeline_id}/variables"),
-            None,
-        )
+        let mut keys = BTreeSet::new();
+        let mut variables = Vec::new();
+        let mut page = 1_u64;
+        loop {
+            let url = self.project_url(&format!(
+                "pipelines/{pipeline_id}/variables?per_page=100&page={page}"
+            ))?;
+            let response = self.api.gitlab_get(&url, &self.token)?;
+            let next = response
+                .headers()
+                .get("x-next-page")
+                .map(|value| value.to_str().map(str::to_owned))
+                .transpose()?;
+            let entries: Vec<Value> = response.json()?;
+            for variable in &entries {
+                let key = variable["key"].as_str().context("missing variable name")?;
+                ensure!(
+                    keys.insert(key.to_owned()),
+                    "duplicate GitLab variable {key}"
+                );
+            }
+            let count = entries.len();
+            variables.extend(entries);
+            match next.as_deref() {
+                Some("") => break,
+                Some(number) => ensure!(
+                    count != 0 && number.parse::<u64>()? == page + 1,
+                    "invalid GitLab variable pagination"
+                ),
+                None if count != 100 => break,
+                None => {}
+            }
+            page += 1;
+        }
+        Ok(Value::Array(variables))
+    }
+
+    pub(in crate::ci::bridge) fn check_review_ref(&self, reference: &str, sha: &str) -> Result<()> {
+        let branch = reference.replace('/', "%2F");
+        let value = self.request(&Method::GET, &format!("repository/branches/{branch}"), None)?;
+        ensure!(
+            value["name"] == reference
+                && value["commit"]["id"] == sha
+                && value["protected"] == false,
+            "GitLab must run the exact review commit on an unprotected ref"
+        );
+        Ok(())
+    }
+
+    pub(in crate::ci::bridge) fn report(&self, id: u64, file: &str) -> Result<String> {
+        let url = self.project_url(&format!("jobs/{id}/artifacts/.ci-artifacts/junit/{file}"))?;
+        Ok(String::from_utf8(
+            self.api.gitlab_get(&url, &self.token)?.bytes()?.to_vec(),
+        )?)
+    }
+
+    pub(in crate::ci::bridge) fn create_placement(
+        &self,
+        placement: &Placement,
+        attempt: u64,
+    ) -> Result<u64> {
+        let variables = placement
+            .variables(attempt)?
+            .into_iter()
+            .map(|(key, value)| serde_json::json!({"key": key, "value": value, "raw": true}))
+            .collect::<Vec<_>>();
+        let body = serde_json::json!({"ref": placement.reference(attempt), "variables": variables});
+        let response = self.request(&Method::POST, "pipeline", Some(&Payload::Json(&body)))?;
+        response["id"]
+            .as_u64()
+            .filter(|id| *id != 0)
+            .context("missing pipeline id")
+    }
+
+    pub(in crate::ci::bridge) fn check_placement(
+        &self,
+        placement: &Placement,
+        attempt: u64,
+        pipeline_id: u64,
+    ) -> Result<bool> {
+        let pipeline = self.pipeline(pipeline_id)?;
+        if pipeline["id"] != pipeline_id
+            || pipeline["project_id"] != self.config.gitlab_project_id
+            || pipeline["ref"] != placement.reference(attempt)
+            || pipeline["sha"] != placement.merge_commit
+            || pipeline["source"] != "api"
+        {
+            return Ok(false);
+        }
+        let variables = self.pipeline_variables(pipeline_id)?;
+        Ok(check_variables(&placement.variables(attempt)?, &variables).is_ok())
+    }
+
+    pub(in crate::ci::bridge) fn placement_pipelines(
+        &self,
+        reference: &str,
+        source: &str,
+    ) -> Result<Vec<Value>> {
+        let mut url = self.project_url("pipelines")?;
+        url.query_pairs_mut()
+            .append_pair("ref", reference)
+            .append_pair("source", source)
+            .append_pair("per_page", "2");
+        let pipelines =
+            self.api
+                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
+        let entries = pipelines
+            .as_array()
+            .context("missing placement pipeline list")?;
+        ensure!(
+            entries.iter().all(|pipeline| pipeline["ref"] == reference),
+            "unexpected placement ref"
+        );
+        Ok(entries.clone())
     }
 
     delegate::delegate! {
@@ -410,7 +740,7 @@ impl Gitlab {
         let parent_status = parent["status"]
             .as_str()
             .context("GitLab pipeline response has no status")?;
-        if !finished(parent_status) {
+        if !pipeline_finished(parent_status) {
             return Ok(PipelineObservation::Running);
         }
         if parent_status != "success" {
@@ -522,7 +852,7 @@ fn cancel_ref_pipelines(
         let status = pipeline["status"]
             .as_str()
             .context("GitLab pipeline list entry has no status")?;
-        if !finished(status) {
+        if !pipeline_finished(status) {
             let id = pipeline["id"]
                 .as_u64()
                 .context("GitLab pipeline list entry has no numeric id")?;
@@ -587,20 +917,25 @@ fn pipeline_form(
     run: Run<'_>,
     answered: &[String],
 ) -> Vec<(String, String)> {
-    let mut form = vec![
-        ("ref".into(), reference.into()),
-        ("variables[][key]".into(), "KITHARA_QUARANTINE_SHA".into()),
-        ("variables[][value]".into(), head_sha.into()),
-        (
-            "variables[][key]".into(),
-            "KITHARA_QUARANTINE_BASE_SHA".into(),
-        ),
-        ("variables[][value]".into(), base_sha.into()),
-    ];
-    let mut variable = |key: &str, value: &str| {
+    let mut form = vec![("ref".into(), reference.into())];
+    pipeline_controls(head_sha, base_sha, run, answered, |key, value| {
         form.push(("variables[][key]".into(), key.into()));
         form.push(("variables[][value]".into(), value.into()));
-    };
+    });
+    form
+}
+
+pub(in crate::ci::bridge) fn pipeline_controls<F>(
+    head_sha: &str,
+    base_sha: &str,
+    run: Run<'_>,
+    answered: &[String],
+    mut variable: F,
+) where
+    F: FnMut(&str, &str),
+{
+    variable("KITHARA_QUARANTINE_SHA", head_sha);
+    variable("KITHARA_QUARANTINE_BASE_SHA", base_sha);
     match run.scope {
         Scope::Draft => {
             variable("KITHARA_QUARANTINE_DRAFT", "1");
@@ -627,7 +962,21 @@ fn pipeline_form(
             variable(consts::QUARANTINE_JOBS_ENV, "");
         }
     }
-    form
+}
+
+fn check_variables(expected: &BTreeMap<String, String>, variables: &Value) -> Result<()> {
+    let stored = variables.as_array().context("invalid pipeline variables")?;
+    ensure!(
+        stored.len() == expected.len(),
+        "unexpected placement variable count"
+    );
+    for (name, value) in expected {
+        ensure!(
+            optional_variable(stored, name)? == Some(value.as_str()),
+            "incorrect placement variable {name}"
+        );
+    }
+    Ok(())
 }
 
 fn read_secret(path: &std::path::Path, label: &str) -> Result<String> {
@@ -664,13 +1013,6 @@ fn merged_pull_number(
             .then(|| pull.get("number").and_then(Value::as_u64))
             .flatten()
     }))
-}
-
-fn finished(status: &str) -> bool {
-    matches!(
-        status,
-        "success" | "failed" | "canceled" | "skipped" | "manual"
-    )
 }
 
 fn verification_variables(value: &Value, head_sha: &str, base_sha: &str) -> Result<()> {
@@ -759,7 +1101,7 @@ fn require_present<'a>(variables: &'a [Value], key: &str) -> Result<&'a str> {
 }
 
 /// Parse a stored Draft job selector with the existing job-list owner.
-fn rest_selector_jobs(selector: &str) -> Result<std::collections::BTreeSet<String>> {
+fn rest_selector_jobs(selector: &str) -> Result<BTreeSet<String>> {
     partial::draft_jobs_in(&|key| {
         (key == consts::QUARANTINE_DRAFT_JOBS_ENV).then(|| std::ffi::OsString::from(selector))
     })?
@@ -942,13 +1284,59 @@ fn cancel_mismatched_runs(
     Ok(cancelled)
 }
 
-fn dispatch_verified_ci(
-    target: DispatchTarget<'_>,
-    mut read_head: impl FnMut() -> Result<String>,
-    dispatch: impl FnOnce(&Value) -> Result<()>,
-    mut list_runs: impl FnMut() -> Result<Vec<Value>>,
-    mut cancel_run: impl FnMut(u64) -> Result<()>,
-) -> Result<()> {
+fn placement_child(recorded: Option<u64>, observed: Option<u64>) -> Result<Option<u64>> {
+    ensure!(
+        recorded
+            .zip(observed)
+            .is_none_or(|(bound, current)| bound == current),
+        "placement child changed"
+    );
+    let child = recorded.or(observed);
+    ensure!(child.is_none_or(|id| id > 0), "invalid placement child");
+    Ok(child)
+}
+
+fn termination_graph(parent: &Value, bridges: &[Value]) -> bool {
+    let status = parent["status"].as_str().unwrap_or_default();
+    pipeline_finished(status)
+        && status != "manual"
+        && (status != "success"
+            || matches!(bridges,
+        [bridge] if bridge["downstream_pipeline"]["id"].as_u64().is_some_and(|id| id > 0)))
+}
+
+fn placement_parent(recorded: Option<u64>, candidates: &[u64]) -> Result<u64> {
+    let id = match (recorded, candidates) {
+        (Some(id), _) => id,
+        (None, [id]) => *id,
+        (None, _) => bail!("unresolved placement parent receipt"),
+    };
+    ensure!(id > 0, "missing placement parent receipt");
+    Ok(id)
+}
+
+fn hosted_finished(run: &Execution, workflow: &Value) -> Result<bool> {
+    check_placement_run(run, workflow)?;
+    Ok(workflow["status"] == "completed")
+}
+
+fn check_placement_run(run: &Execution, workflow: &Value) -> Result<()> {
+    let identity = &run.placement.plan.request.identity;
+    ensure!(
+        workflow["id"].as_u64() == run.github_run
+            && run.github_run.is_some()
+            && workflow["run_attempt"] == 1
+            && workflow["event"] == "workflow_dispatch"
+            && workflow["path"] == Github::CI_WORKFLOW_PATH
+            && workflow["head_sha"] == identity.head
+            && workflow["head_branch"] == run.placement.branch
+            && workflow["head_repository"]["full_name"] == identity.repository,
+        "hosted run does not belong to this placement"
+    );
+    Ok(())
+}
+
+fn check_dispatch_head(target: DispatchTarget<'_>, actual: &str) -> Result<()> {
     if !simple_repository(target.repository)
         || !safe_branch_path(target.branch)
         || !validate_sha(target.expected_sha)
@@ -960,16 +1348,32 @@ fn dispatch_verified_ci(
             target.expected_sha
         );
     }
-    let before_sha = read_head()?;
-    if before_sha != target.expected_sha {
+    if actual != target.expected_sha {
         bail!(
             "GitHub branch {}:{} moved from verified head {} to {} before dispatch",
             target.repository,
             target.branch,
             target.expected_sha,
-            before_sha
+            actual
         );
     }
+    Ok(())
+}
+
+fn dispatch_verified_ci<H, D, L, C>(
+    target: DispatchTarget<'_>,
+    mut read_head: H,
+    dispatch: D,
+    mut list_runs: L,
+    mut cancel_run: C,
+) -> Result<()>
+where
+    H: FnMut() -> Result<String>,
+    D: FnOnce(&Value) -> Result<()>,
+    L: FnMut() -> Result<Vec<Value>>,
+    C: FnMut(u64) -> Result<()>,
+{
+    check_dispatch_head(target, &read_head()?)?;
     let pre_cancelled = cancel_mismatched_runs(list_runs()?, target.expected_sha, &mut cancel_run)?;
     if !pre_cancelled.is_empty() {
         bail!(
@@ -1015,6 +1419,97 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn terminal_success_requires_a_child_and_early_cancellation_does_not() {
+        let success = json!({"status":"success"});
+        assert!(!termination_graph(&success, &[]));
+        assert!(!termination_graph(
+            &success,
+            &[json!({"downstream_pipeline":null})]
+        ));
+        assert!(termination_graph(
+            &success,
+            &[json!({"downstream_pipeline":{"id":12}})]
+        ));
+        assert!(termination_graph(&json!({"status":"canceled"}), &[]));
+        assert!(termination_graph(&json!({"status":"failed"}), &[]));
+        assert!(!termination_graph(&json!({"status":"running"}), &[]));
+    }
+
+    #[test]
+    fn placement_cancellation_selects_only_the_recorded_or_unique_parent() {
+        assert_eq!(placement_parent(Some(11), &[11, 99]).unwrap(), 11);
+        assert_eq!(placement_parent(None, &[11]).unwrap(), 11);
+        assert!(placement_parent(None, &[]).is_err());
+        assert!(placement_parent(None, &[11, 99]).is_err());
+        assert!(placement_parent(Some(0), &[11]).is_err());
+    }
+
+    #[test]
+    fn cancellation_keeps_the_bound_child_when_discovery_disappears() {
+        assert_eq!(placement_child(Some(12), None).unwrap(), Some(12));
+        assert_eq!(placement_child(None, Some(12)).unwrap(), Some(12));
+        assert!(placement_child(Some(12), Some(13)).is_err());
+        assert!(placement_child(None, Some(0)).is_err());
+    }
+
+    #[test]
+    fn hosted_cancellation_requires_the_recorded_run_identity() {
+        let mut placement = crate::ci::bridge::placement::tests::fixture();
+        placement.branch = "topic".into();
+        let mut run = Execution::new(placement).unwrap();
+        run.github_run = Some(5);
+        let workflow = json!({
+            "id":5, "run_attempt":1, "event":"workflow_dispatch",
+            "status":"completed",
+            "path":Github::CI_WORKFLOW_PATH, "head_sha":run.placement.plan.request.identity.head,
+            "head_branch":"topic", "head_repository":{"full_name":run.placement.plan.request.identity.repository},
+        });
+        check_placement_run(&run, &workflow).unwrap();
+        assert!(hosted_finished(&run, &workflow).unwrap());
+        let mut active = workflow.clone();
+        active["status"] = json!("in_progress");
+        assert!(!hosted_finished(&run, &active).unwrap());
+        active["run_attempt"] = json!(2);
+        assert!(hosted_finished(&run, &active).is_err());
+        for (field, wrong) in [
+            ("id", json!(6)),
+            ("run_attempt", json!(2)),
+            ("event", json!("push")),
+            ("path", json!(".github/workflows/other.yml")),
+            ("head_sha", json!("f".repeat(40))),
+            ("head_branch", json!("other")),
+            ("head_repository", json!({"full_name":"another/repository"})),
+        ] {
+            let mut observed = workflow.clone();
+            observed[field] = wrong;
+            assert!(check_placement_run(&run, &observed).is_err(), "{field}");
+        }
+        run.github_run = None;
+        assert!(check_placement_run(&run, &workflow).is_err());
+    }
+
+    #[test]
+    fn placement_recovery_requires_all_frozen_controls_exactly_once() {
+        let expected = BTreeMap::from([
+            ("KITHARA_PLAN_ATTEMPT".to_owned(), "2".to_owned()),
+            ("KITHARA_CACHE_TRUST".to_owned(), "quarantine".to_owned()),
+        ]);
+        let current = json!([
+            {"key":"KITHARA_PLAN_ATTEMPT", "value":"2"},
+            {"key":"KITHARA_CACHE_TRUST", "value":"quarantine"}
+        ]);
+        check_variables(&expected, &current).unwrap();
+        let mut changed = current.clone();
+        changed[0]["value"] = "1".into();
+        assert!(check_variables(&expected, &changed).is_err());
+        changed[0] = current[1].clone();
+        assert!(check_variables(&expected, &changed).is_err());
+        changed[0] = current[0].clone();
+        changed[1]["value"] = "trusted".into();
+        assert!(check_variables(&expected, &changed).is_err());
+    }
 
     #[test]
     fn cancelling_a_ref_stops_pending_and_running_but_never_another_ref() {

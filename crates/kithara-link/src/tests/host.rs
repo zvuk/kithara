@@ -192,7 +192,8 @@ fn registration_projects_the_canonical_member_grid() {
     ));
     assert!(control.commands().is_empty());
     probe.read(|observation| {
-        assert_eq!(observation.snapshot.sync, SyncStatus::On);
+        let at = SessionFrame::new(96_128);
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at });
         assert_eq!(
             (
                 observation.snapshot.as_ref().item,
@@ -206,7 +207,9 @@ fn registration_projects_the_canonical_member_grid() {
 }
 
 #[kithara::test]
-fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupported() {
+#[case::held(false)]
+#[case::toggled_off(true)]
+fn a_refused_grid_keeps_sync_intent_until_toggled(#[case] toggle: bool) {
     let (mut host, clock) = host();
     let (deck, control, _, _) = sounding();
     let (id, probe) = register(&mut host, deck, &control);
@@ -220,6 +223,14 @@ fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupporte
     })
     .expect("the provisional grid reaches its owner");
     probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::Unsyncable));
+    assert!(probe.requested());
+    if toggle {
+        host.apply(LinkedHostCommand::ToggleSync { deck: id })
+            .expect("off");
+        assert!(!probe.requested());
+        probe.read(|view| assert_eq!(view.snapshot.sync, SyncStatus::Off));
+        return;
+    }
     assert!(control.commands().is_empty());
     probe.clear();
 
@@ -265,7 +276,9 @@ fn a_later_grid_recovers_sync_at_the_tempo_changed_while_the_grid_was_unsupporte
         (1.0 - f64::from(LinkConfig::default().epsilon())..1.0).contains(&reached),
         "recovery must start slowing toward 110/120 after the held frame: {reached}"
     );
-    probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::On));
+    probe.read(|observation| {
+        assert_eq!(observation.snapshot.sync, SyncStatus::Scheduled { at: *at });
+    });
     host.with_deck(id, &mut |member, _, _| {
         let LinkedHostDeck::Linked(deck) = member else {
             panic!("the registered deck stays linked");
@@ -333,11 +346,10 @@ fn tempo_retargets_a_waiting_start_and_obsolete_receipts_do_not_start_it() {
             observation.snapshot.as_ref().status,
             kithara_play::TrackStatus::Loaded
         );
+        assert_eq!(observation.snapshot.sync, SyncStatus::Preparing);
         assert_eq!(
-            observation.snapshot.sync,
-            SyncStatus::WaitingForGrid {
-                required: position(0)
-            }
+            observation.snapshot.as_ref().sync.expect("linked").accepted,
+            None
         );
     });
     settle_deck(&mut host, id, commands[0].0, 0);
@@ -392,7 +404,7 @@ fn refused_tempo_preserves_committed_mode_and_trajectory() {
     probe.read(|observation| {
         assert!(matches!(
             observation.snapshot.sync,
-            SyncStatus::On | SyncStatus::Correcting { .. }
+            SyncStatus::Scheduled { .. }
         ));
     });
 }
@@ -616,6 +628,23 @@ fn host_retime_reaches_on_decks_but_not_off_decks() {
 }
 
 #[kithara::test]
+fn toggles_follow_explicit_sync_on_a_playing_track() {
+    let (mut host, _) = host();
+    let (deck, control, _, _) = sounding();
+    let (id, probe) = register(&mut host, deck, &control);
+    for on in [false, true, true] {
+        host.apply(LinkedHostCommand::Sync { deck: id, on })
+            .expect("sync");
+        assert_eq!(probe.requested(), on);
+    }
+    for expected in [false, true] {
+        host.apply(LinkedHostCommand::ToggleSync { deck: id })
+            .expect("toggle");
+        assert_eq!(probe.requested(), expected);
+    }
+}
+
+#[kithara::test]
 fn route_restart_preserves_modes_and_media_grids_on_a_new_rate() {
     let (mut host, clock) = host();
     let (on, on_control, _, _) = sounding();
@@ -632,7 +661,7 @@ fn route_restart_preserves_modes_and_media_grids_on_a_new_rate() {
     on_probe.read(|observation| {
         assert!(matches!(
             observation.snapshot.sync,
-            SyncStatus::On | SyncStatus::Correcting { .. }
+            SyncStatus::Scheduled { .. }
         ));
     });
     off_probe.read(|observation| assert_eq!(observation.snapshot.sync, SyncStatus::Off));
@@ -1049,6 +1078,7 @@ fn addressed_link_commands_refuse_ordinary_and_missing_members_without_retiming(
     for id in [ordinary_id, missing] {
         let commands = [
             ("sync", LinkedHostCommand::Sync { deck: id, on: true }),
+            ("sync", LinkedHostCommand::ToggleSync { deck: id }),
             (
                 "grid",
                 LinkedHostCommand::Grid {

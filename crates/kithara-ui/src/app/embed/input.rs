@@ -5,9 +5,9 @@ use masonry::{
     core::{CursorIcon, Handled, PointerEvent, TextEvent, WindowEvent},
 };
 
-use super::{super::pointer::Pointers, App, Ctx, Ui, UiEvent, mount::logical_viewport};
+use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
 use crate::{
-    interact::{Input, PointerInput, masonry::masonry_text_event},
+    interact::{Input, MOUSE, PointerInput, masonry::masonry_text_event},
     render::{OsFileEvent, ScrollPosition},
 };
 
@@ -85,11 +85,13 @@ where
             return Handled::No;
         }
         if self.root.take_pointer_reset() {
-            self.pointers = Pointers::default();
+            self.pointers.retire();
         }
         let handled = match input {
             Input::Pointer(pointer) if self.scroll_pointer(pointer) => {
-                self.pointers.locate(pointer, self.scale);
+                if pointer.id == MOUSE {
+                    self.pointers.locate(pointer, self.scale);
+                }
                 Handled::Yes
             }
             Input::Pointer(pointer) => self

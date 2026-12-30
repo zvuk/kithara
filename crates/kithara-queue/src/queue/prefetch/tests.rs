@@ -7,21 +7,24 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{FutureExt, StreamExt, future, stream};
 use http::{Request, Response, StatusCode};
-use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
+use kithara_assets::{AcquisitionResult, AssetStore, ResourceKey, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
 use kithara_platform::{
+    CancelToken,
+    sync::{Arc, Mutex, Notify},
     time::{Duration, sleep, timeout},
     tokio::{runtime::Handle, sync::watch},
 };
+use kithara_play::ResourceConfig;
 use kithara_stream::StreamType;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
 };
 
-use super::*;
+use super::{PrefetchCoordinator, PrefetchTarget, Taken};
 use crate::queue::{WorkerOwner, worker_owner};
 
 const PREFIX: &[u8] = b"prefetched-prefix";
@@ -71,13 +74,11 @@ impl HttpTransport for Endpoint {
             return future::pending().await;
         }
         let prefix_len = PREFIX.len() as u64;
-        let total = prefix_len + TAIL.len() as u64;
-        if (matches!(
-            self.mode,
-            EndpointMode::Unknown | EndpointMode::UnknownClean
-        ) && from == total)
-            || (matches!(self.mode, EndpointMode::UnknownExact) && from == prefix_len)
-        {
+        let total = match self.mode {
+            EndpointMode::UnknownExact | EndpointMode::Complete | EndpointMode::Gated => prefix_len,
+            _ => prefix_len + TAIL.len() as u64,
+        };
+        if from >= total {
             return Err(NetError::Status {
                 status: NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
@@ -106,46 +107,25 @@ impl HttpTransport for Endpoint {
         } else {
             Box::pin(stream::once(async move { Ok(Bytes::from_static(bytes)) }))
         };
-        let mut response = Response::builder();
-        if !matches!(
-            self.mode,
-            EndpointMode::Unknown
-                | EndpointMode::UnknownExact
-                | EndpointMode::UnknownClean
-                | EndpointMode::ChunkedFull
-        ) {
-            let length = if matches!(self.mode, EndpointMode::Complete | EndpointMode::Gated) {
-                prefix_len
-            } else {
-                total - from
-            };
-            response = response.header("content-length", length);
-        }
+        let mut response = Response::builder().header("content-type", "audio/mpeg");
         if matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.header("transfer-encoding", "chunked");
+        } else if from > 0 {
+            response = response
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(
+                    "content-range",
+                    format!("bytes {from}-{}/{total}", total - 1),
+                )
+                .header("content-length", total - from);
+        } else if matches!(
+            self.mode,
+            EndpointMode::Stalled | EndpointMode::Complete | EndpointMode::Gated
+        ) {
+            response = response.header("content-length", total);
         }
         if matches!(self.mode, EndpointMode::Stalled) {
             response = response.header("accept-ranges", "bytes");
-        }
-        response = response.header("content-type", "audio/mpeg");
-        if from > 0 && !matches!(self.mode, EndpointMode::ChunkedFull) {
-            response = response.status(StatusCode::PARTIAL_CONTENT).header(
-                "content-range",
-                format!(
-                    "bytes {from}-{}/{}",
-                    total - 1,
-                    if matches!(
-                        self.mode,
-                        EndpointMode::Unknown
-                            | EndpointMode::UnknownExact
-                            | EndpointMode::UnknownClean
-                    ) {
-                        "*".to_owned()
-                    } else {
-                        total.to_string()
-                    }
-                ),
-            );
         }
         Ok(response.body(body).expect("mock HTTP response"))
     }
@@ -199,7 +179,6 @@ impl Fixture {
             .build()
     }
 
-    /// The file transport playback opens once the source's protocol is known.
     fn playback(&self, path: &str) -> FileConfig<TestPools> {
         let kithara_play::ResourceSrc::Url(url) = Self::source(path) else {
             panic!("test URL");
@@ -367,8 +346,6 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
             panic!("fresh resource must be pending");
         };
         let (_, lease, writer) = attachment.into();
-        // The earlier writer saw the origin serve byte ranges, so the prefetch
-        // resumes at the retained prefix instead of reading from zero.
         lease.note_serves_ranges();
         let writer = writer.expect("prefix writer");
         writer
@@ -401,14 +378,11 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
         .iter()
         .map(|(_, from)| *from)
         .collect();
-    let mut expected = if matches!(mode, EndpointMode::Unknown) {
+    let expected = if matches!(mode, EndpointMode::Unknown) {
         vec![0, PREFIX.len() as u64]
     } else {
         vec![PREFIX.len() as u64]
     };
-    if !exact {
-        expected.push((PREFIX.len() + TAIL.len()) as u64);
-    }
     assert_eq!(offsets, expected);
     assert_eq!(
         fixture.store.final_len(&key),
@@ -644,8 +618,6 @@ async fn parent_shutdown_settles_a_stalled_job_and_empty_targets_never_spawn() {
     .expect("parent cancellation releases the stalled job");
 }
 
-/// The worker starts one speculative prefetch at a time.
-/// A takeover moves a stalled probe out of the worker until release.
 #[kithara::test(tokio)]
 #[kithara::hang_watchdog]
 async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {
@@ -745,8 +717,6 @@ async fn releasing_a_taken_target_keeps_identical_updates_live() {
     );
 }
 
-/// Selection after the request reaches the server must keep the unanswered
-/// probe alive. Playback joins that request instead of issuing another GET.
 #[kithara::test(tokio)]
 async fn takeover_before_headers_preserves_the_initial_request() {
     let fixture = Fixture::new(EndpointMode::Gated);
@@ -769,8 +739,6 @@ async fn takeover_before_headers_preserves_the_initial_request() {
     drop(lease);
 }
 
-/// A released transfer can finish after a later handoff of the same key.
-/// Its empty result must not discard the later handoff's retained lease.
 #[kithara::test(tokio)]
 async fn a_retired_transfer_cannot_replace_a_later_handoff_lease() {
     let fixture = Fixture::new(EndpointMode::Complete);
