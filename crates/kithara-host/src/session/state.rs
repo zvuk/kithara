@@ -306,6 +306,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) settled: Vec<HostSettled>,
     /// Queued root edits without a published final outcome.
     pub(crate) unsettled: Vec<Seq>,
+    pub(crate) edit_base: u64,
+    pub(crate) last_edit: u64,
     pub(crate) output_device: crate::OutputDeviceSnapshot,
     pub(crate) pending_route_change: Option<PendingRouteChange>,
     pub(crate) pending_fallback: bool,
@@ -423,6 +425,8 @@ impl<T, S> SessionState<T, S> {
             reserved_session_grid: Some(generation),
             settled: Vec::new(),
             unsettled: Vec::new(),
+            edit_base: 0,
+            last_edit: 0,
             iteration_clock: None,
             delivery_delay: None,
             deck_nodes: Vec::new(),
@@ -610,9 +614,16 @@ impl<T, S> SessionState<T, S> {
         }
     }
 
+    pub(crate) fn edit_seq(&self, batch: Seq) -> Seq {
+        batch
+            .checked_add(self.edit_base)
+            .expect("invariant: Host edit sequences fit in u64")
+    }
+
     /// Publishes a queued root edit as unsettled before its caller reads the answer.
     pub(crate) fn admit(&mut self, admitted: Admitted) -> Admitted {
         if let Some(seq) = admitted {
+            self.last_edit = self.last_edit.max(seq.get());
             self.unsettled.push(seq);
             self.publish_root();
         }
@@ -623,7 +634,7 @@ impl<T, S> SessionState<T, S> {
     pub(crate) fn take_settled(&mut self) -> Vec<HostSettled> {
         let settled = mem::take(&mut self.settled);
         for answer in &settled {
-            if let HostSettled::Settings { seq, .. } | HostSettled::Batch { seq, .. } = answer {
+            if let HostSettled::Settings { seq, .. } = answer {
                 self.unsettled.retain(|unsettled| unsettled != seq);
             }
         }

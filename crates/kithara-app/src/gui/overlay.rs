@@ -232,8 +232,6 @@ mod tests {
         rig.close().await;
     }
 
-    /// Edit 1 switches the limiter off, 2 and 3 move the ceiling to 0.6 and 0.7.
-    /// The engine publishes the limiter on with the ceiling at 0.4.
     #[kithara::test]
     #[case::none_dispatched(0, &[], false, 0.7)]
     #[case::undispatched_edit_over_an_older_answer(2, &[], true, 0.7)]

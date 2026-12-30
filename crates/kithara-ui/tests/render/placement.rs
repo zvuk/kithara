@@ -188,7 +188,7 @@ fn a_shrink_height_gives_a_width_split_the_height_of_its_cells() {
         ]))"#,
         "overview",
     )
-    .unwrap();
+    .expect("the width split with a fixed-height cell must compile");
     let viewport = Rect {
         x: 0.0,
         y: 0.0,

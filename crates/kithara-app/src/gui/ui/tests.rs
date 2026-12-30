@@ -4271,7 +4271,8 @@ mod stage_visibility {
 
         let mut rig = Rig::offline();
         for layout in LAYOUTS {
-            let ui = compile_ui(layout).unwrap();
+            let ui = compile_ui(layout)
+                .unwrap_or_else(|error| panic!("{layout:?} layout must compile: {error}"));
             rig.ui.ui.cache.set_layout(layout);
             resize(&mut rig, 1280.0);
             let waves = picture(&ui, &rig.ui);
@@ -6187,7 +6188,8 @@ mod size_stability {
             (DeckLayout::Single, 40.0, 21.0),
             (DeckLayout::Dual, 82.0, 0.0),
         ] {
-            let ui = compile_ui(layout).unwrap();
+            let ui = compile_ui(layout)
+                .unwrap_or_else(|error| panic!("{layout:?} layout must compile: {error}"));
             let view = ViewState::new();
             let lay_out = |instance, bounds| {
                 let reads = LiveReads::compact();
@@ -6214,7 +6216,8 @@ mod size_stability {
         let bounds = Size::new(1177.0, 82.0);
         let box_at = |x, y, w, h| Rect { x, y, w, h };
         for layout in LAYOUTS {
-            let ui = compile_ui(layout).unwrap();
+            let ui = compile_ui(layout)
+                .unwrap_or_else(|error| panic!("{layout:?} layout must compile: {error}"));
             let view = ViewState::new();
             let [idle, limiting] = [LiveReads::compact(), LiveReads::wide()].map(|reads| {
                 let front = "master";
@@ -6245,7 +6248,6 @@ mod size_stability {
         }
     }
 
-    /// Boxes of the reference at 1280, and EQ in every slot at the least width.
     #[::kithara::test(native, tokio, timeout(Long))]
     #[case::sub(1280.0, "sub", &[("sub/dial", 102.0)])]
     #[case::eq(1280.0, "eq", &[("low/dial", 38.0), ("mid/dial", 102.0), ("high/dial", 166.0)])]
@@ -6259,7 +6261,8 @@ mod size_stability {
         #[case] dials: &[(&str, f32)],
     ) {
         let renderer = renderer().await;
-        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let ui = compile_ui(DeckLayout::Dual)
+            .unwrap_or_else(|error| panic!("Dual layout must compile: {error}"));
         let bounds = Size::new(width, 82.0);
         let reads = LiveReads {
             choice,
@@ -6556,6 +6559,7 @@ mod master_unit {
         Hover(&'static str),
         /// Press and move in one window update, optionally releasing in it.
         Sweep(&'static str, bool),
+        Across(Pt),
         /// Presses this far from the centre of a control.
         Down(&'static str, f32, f32),
         /// Moves the pointer up.
@@ -6628,6 +6632,12 @@ mod master_unit {
                     if release {
                         ui.input(pointer(PointerPhase::Up, at));
                     }
+                }
+                Act::Across(from) => {
+                    ui.input(pointer(PointerPhase::Move, from));
+                    ui.input(pointer(PointerPhase::Down, from));
+                    ui.input(pointer(PointerPhase::Move, at));
+                    ui.input(pointer(PointerPhase::Up, at));
                 }
                 Act::Down(path, right, down) => {
                     let centre = centre(ui, path);
@@ -6709,6 +6719,11 @@ mod master_unit {
                 Act::Hover(_) => vec![moved],
                 Act::Sweep(_, true) => vec![down, moved, up],
                 Act::Sweep(_, false) => vec![down, moved],
+                Act::Across(from) => {
+                    let position = Point::new(from.x, from.y);
+                    let first = Event::Mouse(mouse::Event::CursorMoved { position });
+                    vec![first, down, moved, up]
+                }
                 Act::Down(..) => vec![moved, down],
                 Act::Rise(_) => vec![moved],
                 Act::Up => vec![up],
@@ -6729,7 +6744,7 @@ mod master_unit {
                     vec![moved]
                 }
             };
-            let batch = if matches!(act, Act::Sweep(..)) {
+            let batch = if matches!(act, Act::Sweep(..) | Act::Across(_)) {
                 events.len()
             } else {
                 1
@@ -6813,6 +6828,29 @@ mod master_unit {
         assert_eq!(drawn.0, enabled, "{drawn:?}, {gestures:?}, {commands:?}");
         assert_eq!(Some(drawn), expected);
         assert_eq!(commands.len(), 1);
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn iced_routes_a_popover_batch_from_the_point_of_press() {
+        let snapshots = session();
+        let click = Act::Click("slot-2/number");
+        let mut rig = Rig::mastering();
+        rig.frame();
+        studio_over(
+            Vec::new(),
+            WINDOW,
+            Arc::clone(&snapshots),
+            ("", true),
+            |ui| {
+                let mut trace = play(ui, &snapshots, &[click]);
+                let from = centre(ui, "band/front/master/body/fx/choices-2/sub/name");
+                let to = centre(ui, "band/front/master/body/fx/choices-2/empty/name");
+                trace.push(to);
+                replay(&mut rig, &[click, Act::Across(from)], &trace);
+            },
+        );
+        assert_eq!(slots(&rig)[1], "SUB off 0.683");
+        assert!(!rig.ui.ui.view().flag("master-slot-2"));
     }
 
     #[kithara::test(native, timeout(Long))]
@@ -6983,7 +7021,6 @@ mod master_unit {
                 let (first, last) = (row("sub"), row("empty"));
                 assert!(first.y > picker.y + picker.h, "{first:?} below {picker:?}");
                 assert!(last.y > picker.y + 82.0, "{last:?} below the band");
-                // The frame overhangs the column. Its inner edge aligns with the picker.
                 let left = first.x - 10.0 - 6.0 - 8.0;
                 let right = first.x + first.w + 10.0;
                 assert_eq!(right - left + 2.0, 120.0);
@@ -6994,7 +7031,7 @@ mod master_unit {
                 };
                 assert!(
                     offset.abs() < 0.5,
-                    "list {slot}: {first:?} on {picker:?} {name:?}"
+                    "list {slot} must align its inner edge with the picker: {first:?} {picker:?} {name:?}"
                 );
                 press(ui, FX);
             }

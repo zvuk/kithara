@@ -115,9 +115,9 @@ pub(in crate::host) struct SessionRoot {
 }
 
 impl<S, O: HostOwner<S>> Host<S, O> {
-    /// Posts an owner command and waits for its answer; the command names
-    /// itself if no answer comes. A queued edit answers its sequence, which
-    /// [`Self::unsettled`] holds until the edit has a final outcome.
+    /// Posts an owner command and waits for its answer.
+    /// Queued root settings and FX edits return a Host sequence.
+    /// [`Self::unsettled`] holds it until the edit has a final outcome.
     ///
     /// # Errors
     /// Returns the owner's refusal, or [`PlayError::SessionGone`] if the owner

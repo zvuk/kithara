@@ -56,7 +56,7 @@ pub(crate) type StartStreamFn<T> = Box<
         + Send
         + 'static,
 >;
-/// The sequence of an admitted edit; `None` when nothing awaits a receipt.
+/// A queued root settings or FX edit. Other admissions return `None`.
 pub(crate) type Admitted = Option<Seq>;
 pub(crate) type HostPostbox<C> = Postbox<C, PlayError, Admitted>;
 pub(crate) type HostMailbox<C> = Mailbox<C, PlayError, Admitted>;

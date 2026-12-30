@@ -77,7 +77,8 @@ fn a_metronome_change_in_flight_at_an_idle_teardown_sounds_in_the_next_stream() 
     let edit = ask_for_seq(&mut state, configure(MetronomeConfigChange::Enabled(true)))
         .expect("the Host accepts the change")
         .expect("a render graph carries the change");
-    assert_eq!(state.root_view.unsettled(), [edit]);
+    let held = state.root_view.unsettled();
+    assert_eq!(held, [edit]);
     assert!(
         !state.settings.config().metronome().enabled(),
         "the change waits for a block that never renders"
@@ -104,6 +105,13 @@ fn a_metronome_change_in_flight_at_an_idle_teardown_sounds_in_the_next_stream() 
     assert!(state.root_view.unsettled().is_empty());
 
     insert(&mut state);
+    let second = ask_for_seq(&mut state, configure(MetronomeConfigChange::Level(0.75)))
+        .expect("the next context accepts the change")
+        .expect("the new graph queues the change");
+    assert_ne!(second, edit);
+    assert_eq!(state.root_view.unsettled(), [second]);
+    assert!(!held.contains(&second));
+    assert!(!state.root_view.unsettled().contains(&edit));
     let block = render_block(&mut state, 0);
     assert!(
         block.iter().any(|sample| sample.abs() > 0.1),

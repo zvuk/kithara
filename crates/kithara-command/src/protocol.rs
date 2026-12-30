@@ -16,6 +16,12 @@ impl Seq {
         self.0.get()
     }
 
+    /// Adds an offset without wrapping the sequence.
+    #[must_use]
+    pub fn checked_add(self, offset: u64) -> Option<Self> {
+        self.0.checked_add(offset).map(Self)
+    }
+
     pub(crate) fn next(self) -> Self {
         Self(self.0.saturating_add(1))
     }

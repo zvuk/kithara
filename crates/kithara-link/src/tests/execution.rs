@@ -237,10 +237,11 @@ fn a_receipt_reaches_the_nested_group_that_issued_it() {
     let (mut host, clock) = host();
     let (deck, control, _, _) = loaded(grid(24_000, 0, Some((4, 0)), 960_000));
     let (id, probe) = register(&mut host, deck, &control);
-    let prepared = host
-        .apply(LinkedHostCommand::Sync { deck: id, on: true })
-        .expect("sync")
-        .expect("prepared segment");
+    assert!(matches!(
+        host.apply(LinkedHostCommand::Sync { deck: id, on: true }),
+        Ok(None)
+    ));
+    let prepared = control.commands()[0].0;
     let outcome = Outcome::Applied {
         at: SessionFrame::new(0),
         data: (),

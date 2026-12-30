@@ -220,6 +220,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         self.root.flush(shell);
+        let cursor = self.root.event_cursor(event, cursor);
         let Some((cursor, before)) = self.root.dispatch(event, cursor, false) else {
             shell.capture_event();
             return;

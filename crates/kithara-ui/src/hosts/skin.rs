@@ -256,18 +256,32 @@ mod tests {
     }
 
     #[kithara::test]
-    fn the_effect_unit_roles_carry_their_design_type() {
-        let skin = builtin::skin();
-
-        for (style, size, spacing, color) in [
-            (TextStyle::KnobCaption, 6.0, 0.1, ColorRole::Muted),
-            (TextStyle::Picker, 8.0, 0.08, ColorRole::TextDim),
-            (TextStyle::State, 7.0, 0.04, ColorRole::Disabled),
+    fn effect_unit_roles_dispatch_to_their_skin_fields() {
+        const SPACING: f32 = 0.37;
+        const KNOB_CAPTION: f32 = 31.0;
+        const PICKER: f32 = 37.0;
+        const STATE: f32 = 43.0;
+        let mut skin = builtin::skin().clone();
+        let sentinel = |size| TextRoleSkin {
+            color: ColorRole::Accent,
+            font: FontFamily::Mono,
+            weight: FontWeight::Normal,
+            size,
+            spacing: SPACING,
+            case: TextCase::Upper,
+            elide: None,
+        };
+        skin.text.knob_caption = sentinel(KNOB_CAPTION);
+        skin.text.picker = sentinel(PICKER);
+        skin.text.state = sentinel(STATE);
+        for (style, expected) in [
+            (TextStyle::KnobCaption, skin.text.knob_caption),
+            (TextStyle::Picker, skin.text.picker),
+            (TextStyle::State, skin.text.state),
         ] {
-            let role = skin.text_role(style, None, None, false);
             assert_eq!(
-                (role.font, role.weight, role.size, role.spacing, role.color),
-                (FontFamily::Mono, FontWeight::Normal, size, spacing, color),
+                skin.text_role(style, None, None, false),
+                expected,
                 "{style:?}"
             );
         }
