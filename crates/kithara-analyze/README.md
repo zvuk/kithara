@@ -63,8 +63,8 @@ completed file.
 
 ### Pop mixing baseline
 
-The [pop mixing guide](docs/pop-mixing.md) describes the public controls,
-private corpus, and independent scoring receipts.
+The [pop mixing guide](../kithara-analyze/docs/pop-mixing.md) describes the public
+controls, private corpus, and independent scoring receipts.
 
 ## Key Types
 

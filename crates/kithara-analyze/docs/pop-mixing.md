@@ -38,16 +38,17 @@ ordered array of ID strings in compact UTF-8 JSON without a final newline.
 Never derive this value from the submitted corpus. The audit records this
 digest and the digest of the complete corpus separately.
 
-Use `tracks` for all original and additional entries with these fields.
+Use `tracks` for all original and added entries with these fields.
 
 - `id` is a positive decimal Zvuk ID string without leading zeros.
   `sha256` is the lowercase digest of the delivered MP3. Both must be unique.
 - `split` is `dev` or `heldout`. The 48 original IDs use the listening-audited
   `class` value `techno` or `pop`. New recordings use `dance`, `backbeat`,
   `halftime`, `kickless` or `syncopated`. Each new class needs at least four
-  recordings and both splits. The additions span 80 through 150 BPM.
-  Include both endpoints in each split to schedule both directions.
-  If a split lacks either endpoint, its `extreme_pair` reports `not run`.
+  recordings and both splits.
+- The additions span 80 through 150 BPM. Include both endpoints in each split
+  to schedule both directions. If a split lacks either endpoint, its
+  `extreme_pair` reports `not run`.
 - `reference` contains independent `bpm`, nullable `beats_per_bar`, and sorted
   `beats_s`, `downbeats_s`, `backbeats_s` arrays in media seconds. Use null
   for a reference with no provable meter. Never derive labels from CLI output.
@@ -115,7 +116,8 @@ The deck uses a crossfader gain of 0.25 for headroom. The harness repeats
 each captured transition with the outgoing slot muted before the overlap.
 Both passes must have the same timing, consumed source mapping and speed
 measurements. Neither pass can apply limiter reduction.
-For a verified replay, the capture binds two private files by digest.
+
+For a checked replay, the capture binds two private files by digest.
 `<mapping_sha256>.mapping.json` contains both consumed source traces.
 `<incoming_sha256>.incoming.f32le` contains the isolated incoming overlap.
 An unavailable replay leaves phase indeterminate.
@@ -134,14 +136,17 @@ Each entry names `from`, `to`, `mode` (`next` or `natural`), and the exact
 alone. Otherwise supply two objects in outgoing and incoming order.
 Each object contains a nonempty `provenance`, a `profile` of `Kick` or
 `Backbeat`, and sorted `attacks` as pairs of media frame and planned
-absolute Host frame. Use 48 kHz on both axes. Include only Host beats in
-the overlap. At 120 BPM each Host beat is a multiple of 24,000 frames.
+absolute Host frame.
+
+Use 48 kHz on both axes. Include only Host beats in the overlap.
+At 120 BPM every Host beat lands on the 24,000-frame grid.
 Do not submit consumed positions, offsets, windows or verdicts.
 
 The scorer checks both digests. It subtracts the incoming overlap from
 the recorded Master and maps each attack through the consumed source spans.
 An attack needs a unique mapping. The native oracle measures both channels
 of each deck. Each candidate needs one consumed owner in the search radius.
+
 Shared annotations and offsets must agree across overlapping windows.
 The scorer subtracts the decoded origin frame from the recorded raw extent.
 It rescales this exclusive endpoint to the oracle rate with ceiling division.
@@ -178,9 +183,11 @@ Use `[]` to record absent receipts for a split.
 capture digests and denominators. It scores the original receipts again.
 It writes `<before>.<after>.comparison.json` once. Each split keeps the
 input digests, counts, track metrics, Host outcomes, oracle verdicts,
-listening IDs and clash counts. Deltas subtract the old value from the new one.
-Missing measurements produce null deltas. Phase deltas need complete window
-evidence on both sides. A lower p95 cannot override a failed window.
+listening IDs and clash counts.
+
+Deltas subtract the old value from the new one. Missing measurements produce
+null deltas. Phase deltas need complete window evidence on both sides.
+A lower p95 cannot override a failed window.
 
 `new_final` marks a change to a complete final grid. `new_candidate` marks
 new local eligibility. Both fields are null if either analysis did not run
