@@ -197,6 +197,21 @@ where
         let store = self.scope.store().clone();
         store
             .with_resource_transaction(key, || async {
+                if let Some(bytes) = self.try_cached(key, url).await? {
+                    match validate(&bytes) {
+                        Ok(value) if cacheable(&value) => return Ok(value),
+                        Ok(_) => self.invalidate(key).await?,
+                        Err(error) => {
+                            warn!(
+                                url = %RedactedUrl::new(url),
+                                error = %error,
+                                resource_kind = R::KIND,
+                                "kithara-hls: cached atomic resource is invalid; removing it before refetch"
+                            );
+                            self.invalidate(key).await?;
+                        }
+                    }
+                }
                 self.fetch_validated_in_transaction(key, url, headers, validate, cacheable)
                     .await
             })
@@ -215,22 +230,6 @@ where
         F: Fn(&[u8]) -> HlsResult<T>,
         C: Fn(&T) -> bool,
     {
-        if let Some(bytes) = self.try_cached(key, url).await? {
-            match validate(&bytes) {
-                Ok(value) if cacheable(&value) => return Ok(value),
-                Ok(_) => self.invalidate(key).await?,
-                Err(error) => {
-                    warn!(
-                        url = %RedactedUrl::new(url),
-                        error = %error,
-                        resource_kind = R::KIND,
-                        "kithara-hls: cached atomic resource is invalid; removing it before refetch"
-                    );
-                    self.invalidate(key).await?;
-                }
-            }
-        }
-
         let bytes = self.download(key, url, headers).await?;
         let value = validate(&bytes)?;
         if cacheable(&value)
