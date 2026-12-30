@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use firewheel::node::NodeID;
+use firewheel::{FirewheelConfig, node::NodeID};
 use kithara_bufpool::PoolRegion;
 use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
 use kithara_config::Configure;
@@ -911,8 +911,8 @@ fn live_frames(graph: &mut GraphSession<RingBackend>, clock: u64, frames: u32) {
 #[kithara::test(native)]
 fn multi_bus_outputs_isolate_pcm_sum_on_master_and_count_callbacks() {
     for (buses, values) in [
-        (5, &[0.25, 0.125, 0.5, 0.0625, 0.03125][..]),
-        (3, &[0.25, 0.125, 0.5][..]),
+        (5, &[0.125, 0.0625, 0.25, 0.03125, 0.015_625][..]),
+        (3, &[0.125, 0.0625, 0.25][..]),
     ] {
         let sum: f32 = values.iter().sum();
         let sampler = bus_bank(buses, values);
@@ -1075,10 +1075,15 @@ fn exhausted_bus_pool_refuses_without_leaking_or_leaving_a_node() {
             .build(),
     )
     .expect("offline");
+    let probe_warm = probe
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("probe warm");
+    render(&mut probe, 0..64);
+    remove(&mut probe, &probe_warm);
     let fitted = probe
         .insert_sampler(bus_bank(2, &[0.25, 0.125]))
         .expect("two buses");
-    render(&mut probe, 0..64);
+    render(&mut probe, 64..128);
     let two_bus_render_budget = offline_measure.stats().allocated_bytes;
     remove(&mut probe, &fitted);
     drop(probe);
@@ -1342,17 +1347,18 @@ fn bounded_graph_credits_preserve_rollback_reservation_without_callbacks() {
     let zero_limiter = LimiterConfig::builder()
         .lookahead_ms(LookaheadMs::try_from(0.0).expect("delay"))
         .build();
-    let (mut graph, mut reader) =
-        live_graph_with(64, rate(), zero_limiter, pools(), crate::consts::MAX_DECKS);
+    let capacity = FirewheelConfig::default().channel_capacity;
+    let max_decks = NonZeroU16::new(128).expect("scopes");
+    let (mut graph, mut reader) = live_graph_with(64, rate(), zero_limiter, pools(), max_decks);
     live_frames(&mut graph, 0, 64);
     let _ = reader.drain(64);
     live_frames(&mut graph, 64, 64);
     let _ = reader.drain(64);
     assert!(graph.ctx_mut().expect("ctx").quiescent());
 
-    for _ in 0..3 {
+    for _ in 0..capacity - 1 {
         let (reg, _) = device_bank(graph.root.id(), rate());
-        install_sampler(&mut graph, reg).expect("within four-credit queue");
+        install_sampler(&mut graph, reg).expect("within bounded credit queue");
     }
     assert!(!graph.ctx_mut().expect("ctx").quiescent());
 

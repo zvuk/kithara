@@ -742,14 +742,17 @@ fn run_pool_case(rate: NonZeroU32, buses: usize, voices: usize, check_storage: b
     let session_pools = pools();
     let mut host = offline_host(session_pools.clone(), rate, 64);
     let mut capture = Capture::default();
+    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
+    host.attach_outputs(Tap::Master, attach_group(&master))
+        .expect("master");
+    let anchor = host
+        .insert_sampler(make_sampler(clip.clip.clone(), 1, 1))
+        .expect("anchor");
     let mut sampler = make_sampler(clip.clip.clone(), buses, voices);
     let ids = bus_ids(&mut sampler, buses);
     let taps: Vec<_> = (0..buses)
         .map(|_| LockFreeStereoTap::with_frames(TAP_FRAMES))
         .collect();
-    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
-    host.attach_outputs(Tap::Master, attach_group(&master))
-        .expect("master");
     let before_insert = session_pools.stats().allocated_bytes;
     let outputs = attach_buses(&ids, &taps);
     let mut control = host
@@ -841,6 +844,7 @@ fn run_pool_case(rate: NonZeroU32, buses: usize, voices: usize, check_storage: b
         assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
         retire(&mut host, &again);
     }
+    retire(&mut host, &anchor);
 }
 
 fn run_live_pool_case(rate: NonZeroU32) {
@@ -850,14 +854,17 @@ fn run_live_pool_case(rate: NonZeroU32) {
     let clip = stereo_clip(&clip_pools, rate, 128);
     let session_pools = pools();
     let mut host = live_host(session_pools.clone(), rate);
+    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
+    host.attach_outputs(Tap::Master, attach_group(&master))
+        .expect("master");
+    let mut anchor = host
+        .insert_sampler(make_sampler(clip.clip.clone(), 1, 1))
+        .expect("anchor");
     let mut sampler = make_sampler(clip.clip.clone(), BUSES, VOICES);
     let ids = bus_ids(&mut sampler, BUSES);
     let taps: Vec<_> = (0..BUSES)
         .map(|_| LockFreeStereoTap::with_frames(TAP_FRAMES))
         .collect();
-    let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
-    host.attach_outputs(Tap::Master, attach_group(&master))
-        .expect("master");
     let before_insert = session_pools.stats().allocated_bytes;
     let outputs = attach_buses(&ids, &taps);
     let mut control = host
@@ -923,7 +930,6 @@ fn run_live_pool_case(rate: NonZeroU32) {
     assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
     assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
     retire(&mut host, &control);
-    drop(host);
 
     let bus_total_frames = taps[0].frames();
     assert!(bus_total_frames >= needed_bus_frames);
@@ -968,20 +974,29 @@ fn run_live_pool_case(rate: NonZeroU32) {
             .all(|&sample| sample == 0.0)
     );
 
-    let mut reuse_host = live_host(session_pools.clone(), rate);
+    let mut reclaim_target = None;
+    wait_until_blocking(Duration::from_secs(2), "reclaim live schedule", || {
+        let Ok(snapshot) = anchor.snapshot() else {
+            return false;
+        };
+        let target = *reclaim_target.get_or_insert_with(|| snapshot.processed_blocks() + 3);
+        snapshot.processed_blocks() >= target
+    })
+    .expect("reclaim live schedule");
     let reuse_taps: Vec<_> = (0..BUSES)
         .map(|_| LockFreeStereoTap::with_frames(1_024))
         .collect();
     let mut replacement = make_sampler(clip.clip, BUSES, VOICES);
     let replacement_ids = bus_ids(&mut replacement, BUSES);
     let replacement_outputs = attach_buses(&replacement_ids, &reuse_taps);
-    let again = reuse_host
+    let again = host
         .insert_sampler_with_outputs(replacement, replacement_outputs)
         .expect("reuse reclaimed live storage");
     assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
     assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
-    retire(&mut reuse_host, &again);
-    drop(reuse_host);
+    retire(&mut host, &again);
+    retire(&mut host, &anchor);
+    drop(host);
 }
 
 fn run_offline_pool_partition(
