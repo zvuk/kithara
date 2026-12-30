@@ -2,7 +2,6 @@ pub(crate) mod blanket;
 mod controls;
 mod controls_secondary;
 mod custom;
-mod dial;
 mod document;
 mod palette;
 mod panels;

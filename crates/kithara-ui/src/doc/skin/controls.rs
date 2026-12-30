@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::controls_secondary::*;
-pub use super::dial::{KnobPatch, KnobSkin};
 use super::{
     palette::ColorRole,
     primitives::{FaceSkin, FrameSkin, StateColors, TextRoleSkin, TickSkin, ToneColors},
