@@ -2,7 +2,9 @@ mod command;
 mod handle;
 mod start;
 
-pub use command::{Command, Direction, Refusal, Scheduled, SlotId, VoiceId, Voices, ZeroRateMode};
+pub use command::{
+    BusId, Command, Direction, Refusal, Scheduled, SlotId, VoiceId, Voices, ZeroRateMode,
+};
 pub use handle::{
     AppliedVoice, BatchBuilder, SamplerControl, SamplerOutcome, SamplerReceipt, SubmitError,
 };
