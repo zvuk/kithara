@@ -127,7 +127,12 @@ impl RouteComponent {
             (Some(amount), Some(next)) => Some(amount.reconcile(next)),
             (_, next) => next,
         };
-        self.menu = self.menu.reconcile(next.menu);
+        // A dial that changed its selector starts its list over.
+        self.menu = if self.route.selector == next.route.selector {
+            self.menu.reconcile(next.menu)
+        } else {
+            next.menu
+        };
         self.path = next.path;
         self.route = next.route;
         self

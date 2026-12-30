@@ -291,3 +291,90 @@ fn routing_off_keeps_the_amount_until_the_mode_changes() {
         check(control, 3, &[Touch, Press, Release, END, ENTER, Wheel], &[]);
     }
 }
+
+#[kithara::test]
+fn routing_step_that_replaced_a_menu_selects_at_once() {
+    const MENU: &str = r#"DualRingKnob(id: "dial", read: Model(id: "fixture.dial"),
+        write: Parameter(id: "fixture.dial"), mode: Model(id: "fixture.mode"),
+        write_mode: Command(id: "fixture.mode"), items: ["OFF", "SND", "INS"], selector: Menu)"#;
+    let step = MENU.replace("selector: Menu", "selector: Step");
+    for module in MODULES {
+        let resolver = adaptive(module, MENU, &step);
+        let acts = [
+            Press,
+            Release,
+            DOWN,
+            WIDE,
+            Travel(8.0, 0.0),
+            Press,
+            Release,
+            ENTER,
+        ];
+        for (host, events) in published(&resolver, Desk::styled(0.5), DIAL, &acts) {
+            assert_eq!(
+                events,
+                [
+                    write("fixture.mode", Index(1)),
+                    write("fixture.mode", Index(2))
+                ],
+                "{module} {host}"
+            );
+        }
+    }
+}
+
+#[kithara::test]
+fn routing_a_dial_that_writes_elsewhere_ends_the_gesture() {
+    const STEP: &str = r#"DualRingKnob(id: "dial", read: Model(id: "fixture.dial"),
+        write: Parameter(id: "fixture.dial"), mode: Model(id: "fixture.mode"),
+        write_mode: Command(id: "fixture.mode"), items: ["OFF", "SND", "INS"], selector: Step)"#;
+    let amount = STEP.replace(
+        "write: Parameter(id: \"fixture.dial\")",
+        "write: Parameter(id: \"fixture.gain\")",
+    );
+    let mode = STEP.replace(
+        "write_mode: Command(id: \"fixture.mode\")",
+        "write_mode: Command(id: \"fixture.select\")",
+    );
+    let tap = [Finger(Down, 0.0), WIDE, Finger(Up, 0.0)];
+    let cases: [(&String, &[Act], &[UiEvent]); 3] = [
+        (
+            &amount,
+            &[
+                RING,
+                Press,
+                Travel(0.0, 14.0),
+                WIDE,
+                Travel(0.0, 14.0),
+                Release,
+            ],
+            &[write("fixture.dial", Scalar(0.6))],
+        ),
+        (&amount, &tap, &[]),
+        (&mode, &tap, &[]),
+    ];
+    for (moved, acts, expected) in cases {
+        for module in MODULES {
+            let resolver = adaptive(module, STEP, moved);
+            for (host, events) in published(&resolver, Desk::styled(0.5), DIAL, acts) {
+                assert_eq!(events.len(), expected.len(), "{module} {host}");
+                for (event, wanted) in events.iter().zip(expected) {
+                    let UiEvent::Write { key, value } = event else {
+                        panic!("{module} {host}: unexpected {event:?}");
+                    };
+                    let matches = match (key.as_str(), value, wanted) {
+                        (
+                            "fixture.dial",
+                            Scalar(v),
+                            UiEvent::Write {
+                                value: Scalar(w), ..
+                            },
+                        ) => (v - w).abs() < 1e-5,
+                        _ => event == wanted,
+                    };
+                    assert!(matches, "{module} {host}: {event:?} expected {wanted:?}");
+                }
+            }
+        }
+    }
+}

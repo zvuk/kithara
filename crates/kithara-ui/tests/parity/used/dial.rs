@@ -210,6 +210,7 @@ fn endpoints() -> MapEndpoints {
     }
     add(Model, "fixture.mode", ValueKind::Scalar);
     add(Command, "fixture.mode", ValueKind::Index);
+    add(Command, "fixture.select", ValueKind::Index);
     add(Model, "fixture.title", ValueKind::Text);
     add(Parameter, "ui.preset", ValueKind::Text);
     endpoints

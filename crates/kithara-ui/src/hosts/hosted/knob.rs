@@ -10,7 +10,7 @@ use crate::{
     interact::Hit,
     module::DualRingSelector,
     mount::scalar::knob::host::sample,
-    render::{ReadValue, Skin, document::Ctx},
+    render::{ControlAction, ReadValue, Skin, document::Ctx},
     shaping::TextContext,
 };
 
@@ -318,6 +318,16 @@ impl KnobPlan {
                     mode: route
                         .as_ref()
                         .map(|plan| ctx.ui.resolve(plan.read.key).to_owned()),
+                    write: ctx
+                        .ui
+                        .views()
+                        .endpoint(path, ControlAction::SetScalar(0.0))
+                        .map(str::to_owned),
+                    write_mode: ctx
+                        .ui
+                        .views()
+                        .endpoint(path, ControlAction::SelectIndex(0))
+                        .map(str::to_owned),
                 }),
             inert: Cell::new(false),
             input: Cell::new(input),

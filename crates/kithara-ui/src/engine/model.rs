@@ -115,11 +115,13 @@ pub(crate) enum Press {
     Select { owner: String, index: usize },
 }
 
-/// The read bindings that identify a dial across document rebuilds.
+/// The bindings that identify a dial across document rebuilds.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct KnobOwner {
     pub(crate) amount: String,
     pub(crate) mode: Option<String>,
+    pub(crate) write: Option<String>,
+    pub(crate) write_mode: Option<String>,
 }
 
 pub(crate) enum Descriptor {
