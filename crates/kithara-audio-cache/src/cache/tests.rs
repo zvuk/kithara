@@ -1173,8 +1173,8 @@ mod native {
             fs::remove_dir_all(p).unwrap();
             fs::write(p, b).unwrap();
         };
-        let pf0 = |p: &Path, b, k| open_disk(p, b, QuotaLru).prefetch(k, [0]);
-        let v1 = |p: &Path, k| page_file(p, k, "v1-000000.raw");
+        let pf0 = |p: &Path, b, k: &MaterializationKey| open_disk(p, b, QuotaLru).prefetch(k, [0]);
+        let v1 = |p: &Path, k: &MaterializationKey| page_file(p, k, "v1-000000.raw");
         let idx_of = |p: &Path| p.join("audio-pages-v2/_index");
         let wr = |c: &mut AudioCache<Pools>, k: &MaterializationKey, pol, n: usize| {
             let g = Some(geometry(u64::try_from(n).unwrap()));
