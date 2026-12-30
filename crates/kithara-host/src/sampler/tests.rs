@@ -1,0 +1,798 @@
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::{
+    num::{NonZeroU16, NonZeroU32, NonZeroUsize},
+    ops::Range,
+};
+
+use kithara_command::{Outcome, Rejection, Seq, Ticket, When};
+use kithara_config::Configure;
+use kithara_effects::{LimiterConfig, LookaheadMs};
+use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
+use kithara_platform::{
+    CancelScope,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use kithara_sampler::{
+    Clip, Command, Refusal, Sampler, SamplerConfig, SlotId, Start, SubmitError, VoiceId,
+};
+use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer, SessionFrame};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
+
+use super::{
+    control::{HostedSampler, SamplerTarget},
+    registration::{SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState},
+};
+use crate::{
+    DeckId, Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
+    PlayError,
+    api::Tempo,
+    session::{
+        graph::install_sampler,
+        state::{OutputPhase, ensure_ctx},
+        tests::{
+            graph::GraphSession,
+            ring::{MasterRing, RingBackend, RingBackendConfig, RingLayout, RingReader},
+        },
+        transport::observe_commits,
+    },
+};
+
+fn rate() -> NonZeroU32 {
+    NonZeroU32::new(48_000).expect("fixture rate")
+}
+
+fn bank(rate: NonZeroU32, data: &[f32], horizon: usize) -> Sampler {
+    let mut buffer =
+        PlanarBuffer::new(&pools(), AudioSpec::mono(rate), FrameCount::new(data.len()))
+            .expect("bank");
+    buffer.channel_mut(0).expect("mono").copy_from_slice(data);
+    let clip = Clip::try_new(Arc::new(buffer)).expect("resident clip");
+    Sampler::new(
+        SamplerConfig::builder()
+            .initial_slots(vec![Some(clip.into())])
+            .horizon(NonZeroUsize::new(horizon).expect("nonzero horizon"))
+            .build(),
+    )
+    .expect("sampler")
+}
+
+fn offline(block: u32, lookahead: f32) -> Host<TestPools> {
+    Host::new(
+        HostConfig::offline(pools())
+            .max_block_frames(NonZeroU32::new(block).expect("block"))
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .limiter(
+                LimiterConfig::builder()
+                    .lookahead_ms(LookaheadMs::try_from(lookahead).expect("delay"))
+                    .build(),
+            )
+            .build(),
+    )
+    .expect("offline")
+}
+
+#[derive(Default)]
+struct Capture(Vec<f32>);
+
+impl RenderSink for Capture {
+    fn write(&mut self, samples: &[f32]) -> Result<(), RenderSinkError> {
+        self.0.extend_from_slice(samples);
+        Ok(())
+    }
+}
+
+fn render(host: &mut Host<TestPools>, frames: Range<u64>) -> Vec<f32> {
+    let rate = NonZeroU32::new(host.output_sample_rate().output()).expect("rate");
+    let request = OfflineRenderRequest::builder()
+        .spec(AudioSpec::stereo(rate))
+        .frames(frames)
+        .build();
+    let mut capture = Capture::default();
+    host.render(&request, &CancelScope::new(None).token(), &mut capture)
+        .expect("render");
+    capture.0
+}
+
+fn start(
+    control: &mut HostedSampler,
+    plan: &SamplerSnapshot,
+    at: i64,
+) -> Result<(VoiceId, SamplerTarget), SamplerError> {
+    let mut batch = control.batch();
+    let voice = batch.start(Start::new(SlotId(0)))?;
+    Ok((voice, batch.submit_at(plan, SessionFrame::new(at))?))
+}
+
+fn immediate(control: &mut HostedSampler) -> Result<Seq, SamplerError> {
+    let mut batch = control.batch();
+    batch.start(Start::new(SlotId(0)))?;
+    batch.submit_next()
+}
+
+fn wait_for(ticket: Ticket<PlayError>) {
+    assert!(matches!(
+        ticket.wait_until(Instant::now() + Duration::from_secs(2)),
+        Ok(Ok(()))
+    ));
+}
+
+fn remove(host: &mut Host<TestPools>, control: &HostedSampler) {
+    wait_for(host.remove_sampler(control).expect("post release"));
+}
+
+fn fixture() -> (Host<TestPools>, HostedSampler) {
+    let mut host = offline(64, 0.0);
+    let mut control = host
+        .insert_sampler(bank(rate(), &[0.25; 512], 448))
+        .expect("attach");
+    assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+    assert_eq!(render(&mut host, 0..64), [0.0; 128]);
+    (host, control)
+}
+
+#[kithara::test(native)]
+fn sampler_host_retirement_closes_the_producer_before_the_first_pull() {
+    let mut host = offline(64, 0.0);
+    let sampler = Sampler::new(SamplerConfig::builder().build()).expect("resident sampler");
+    let (mut control, ticket) = host.post_sampler(sampler).expect("post sampler");
+    wait_for(ticket);
+    assert!(!host.is_empty());
+    remove(&mut host, &control);
+    assert!(host.is_empty());
+    assert!(matches!(control.resume(), Err(SamplerError::Retired)));
+}
+
+#[kithara::test(native)]
+fn rejected_banks_and_full_sessions_preserve_the_existing_registration() {
+    let mut host = Host::new(
+        HostConfig::offline(pools())
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .max_decks(NonZeroU16::MIN)
+            .build(),
+    )
+    .expect("offline");
+    let wrong = bank(NonZeroU32::new(44_100).expect("other rate"), &[0.25], 448);
+    let mut pending = bank(rate(), &[0.25], 448);
+    pending.control_mut().unbind(SlotId(0)).expect("queued");
+    let mut used = bank(rate(), &[0.25], 448);
+    used.control_mut()
+        .batch()
+        .start(Start::new(SlotId(0)))
+        .expect("mint");
+    assert!(
+        matches!(host.insert_sampler(wrong), Err(SamplerError::Geometry(required)) if required == rate())
+    );
+    let mut left = bank(rate(), &[0.25], 448);
+    let mut right = bank(rate(), &[0.125], 448);
+    std::mem::swap(left.control_mut(), right.control_mut());
+    for rejected in [left, right, pending, used] {
+        assert!(matches!(
+            host.insert_sampler(rejected),
+            Err(SamplerError::Incompatible)
+        ));
+        assert!(host.is_empty());
+    }
+    let mut first = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("attach");
+    render(&mut host, 0..64);
+    assert!(matches!(
+        host.insert_sampler(bank(rate(), &[0.125], 448)),
+        Err(SamplerError::Host(_))
+    ));
+    assert!(matches!(
+        first.batch().push(Command::Bind {
+            slot: SlotId(0),
+            backing: None
+        }),
+        Err(SubmitError::Bank(_))
+    ));
+    immediate(&mut first).expect("still live");
+    assert_eq!(render(&mut host, 64..68), [0.25; 8]);
+    remove(&mut host, &first);
+    let fresh = host
+        .insert_sampler(bank(rate(), &[0.125], 448))
+        .expect("reclaim scope");
+    remove(&mut host, &fresh);
+}
+
+#[kithara::test(native)]
+fn retired_voice_cannot_address_the_first_voice_in_a_new_registration() {
+    let (mut host, mut old) = fixture();
+    let mut batch = old.batch();
+    let stale = batch.start(Start::new(SlotId(0))).expect("mint");
+    batch.submit_next().expect("attack");
+    render(&mut host, 64..68);
+    remove(&mut host, &old);
+    let mut fresh = host
+        .insert_sampler(bank(rate(), &[0.125; 64], 448))
+        .expect("fresh bank");
+    render(&mut host, 68..72);
+    let mut batch = fresh.batch();
+    let live = batch.start(Start::new(SlotId(0))).expect("mint");
+    assert_ne!(stale, live);
+    batch.submit_next().expect("attack");
+    for action in [
+        Command::Stop(stale),
+        Command::Release(stale),
+        Command::Gain {
+            voice: stale,
+            gain: 0.0,
+        },
+    ] {
+        assert!(matches!(
+            fresh.batch().push(action),
+            Err(SubmitError::Foreign(_))
+        ));
+    }
+    assert_eq!(render(&mut host, 72..76), [0.125; 8]);
+}
+
+#[kithara::test(native)]
+fn realtime_null_output_keeps_the_sampler_clock_after_queue_removal() {
+    use kithara_play::{PlayWorker, PlayWorkerConfig, ResourcePrep};
+    use kithara_queue::{Queue, QueueConfig};
+    use kithara_test_utils::wait_until_blocking;
+
+    use crate::RealtimeOutput;
+
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+    let mut host = Host::new(
+        HostConfig::builder(worker.pools().clone())
+            .output(RealtimeOutput::Null)
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .build(),
+    )
+    .expect("null output");
+    let queue = || {
+        let prep = ResourcePrep::builder().worker(worker.clone()).build();
+        Queue::new(QueueConfig::builder().prep(prep).build())
+    };
+    let deck = host.insert(queue()).expect("queue");
+    let mut control = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("sampler");
+    host.remove(&deck).expect("remove player");
+    wait_until_blocking(Duration::from_secs(2), "sampler clock", || {
+        control.snapshot().is_ok()
+    })
+    .expect("clock");
+    let seq = immediate(&mut control).expect("start");
+    wait_until_blocking(Duration::from_secs(2), "sampler receipt", || {
+        control.receipts().any(|receipt| {
+            receipt.seq() == seq && matches!(receipt.outcome(), Outcome::Applied { .. })
+        })
+    })
+    .expect("applied");
+    let id = control.release_id().expect("registered");
+    remove(&mut host, &control);
+    assert!(host.is_empty());
+    let deck = Box::new(queue());
+    wait_for(
+        host.send(HostCommand::Register { id, deck })
+            .expect("reused ID"),
+    );
+    assert!(matches!(
+        host.remove_sampler(&control),
+        Err(PlayError::Closed)
+    ));
+    assert!(!host.is_empty());
+}
+
+#[kithara::test(native)]
+fn interruption_between_two_callbacks_fences_the_previous_plan_and_voices() {
+    let (mut host, mut control) = fixture();
+    let old = control.snapshot().expect("clock");
+    immediate(&mut control).expect("queued");
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Began))
+            .expect("post begin"),
+    );
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Ended {
+            should_resume: true,
+        }))
+        .expect("post end"),
+    );
+    assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
+    assert_eq!(render(&mut host, 64..68), [0.0; 8]);
+    assert_eq!(
+        control.snapshot().expect("recovery").state(),
+        SamplerState::Interrupted
+    );
+    assert!(matches!(
+        control.receipts().next().expect("refused").outcome(),
+        Outcome::Rejected(Rejection::Refused(Refusal::Inactive))
+    ));
+    control.resume().expect("resume");
+    assert_eq!(render(&mut host, 68..72), [0.0; 8]);
+    assert!(matches!(
+        start(&mut control, &old, 256),
+        Err(SamplerError::Revision)
+    ));
+}
+
+#[kithara::test(native)]
+fn exact_interval_delayed_receipts_and_empty_interval() {
+    let (mut host, mut control) = fixture();
+    let plan = control.snapshot().expect("clock");
+    assert_eq!(plan.applied().sample_rate(), rate());
+    assert_eq!(plan.applied().output_frames().end, SessionFrame::new(64));
+    assert_eq!(plan.delivery().get(), 64);
+    assert_eq!(plan.horizon().get(), 448);
+    assert_eq!(
+        plan.interval(),
+        &(SessionFrame::new(128)..SessionFrame::new(512))
+    );
+    assert!(matches!(
+        start(&mut control, &plan, 127),
+        Err(SamplerError::MissedDeadline { .. })
+    ));
+    let (_, first) = start(&mut control, &plan, 128).expect("inclusive");
+    start(&mut control, &plan, 511).expect("last");
+    assert!(matches!(
+        start(&mut control, &plan, 512),
+        Err(SamplerError::Submit(SubmitError::Horizon { .. }))
+    ));
+    let pcm = render(&mut host, 64..512);
+    assert_eq!(&pcm[..128], &[0.0; 128]);
+    assert_eq!(&pcm[128..894], &[0.25; 766]);
+    assert_eq!(&pcm[894..], &[0.5; 2]);
+    assert!(matches!(
+        control.cancel(first),
+        Err(SamplerError::Committed)
+    ));
+    let receipts: Vec<_> = control.receipts().collect();
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[0].seq(), first.seq());
+    assert!(
+        matches!(receipts[0].outcome(), Outcome::Applied { at, .. } if *at == SessionFrame::new(128))
+    );
+    assert!(matches!(
+        start(&mut control, &plan, 512),
+        Err(SamplerError::MissedDeadline { .. })
+    ));
+    let mut short = host
+        .insert_sampler(bank(rate(), &[0.25], 32))
+        .expect("second");
+    render(&mut host, 512..576);
+    let empty = short.snapshot().expect("clock");
+    assert!(empty.interval().is_empty());
+    assert!(start(&mut short, &empty, 640).is_err());
+    assert!(matches!(
+        start(&mut short, &plan, 640),
+        Err(SamplerError::Foreign)
+    ));
+}
+
+#[kithara::test(native)]
+fn pause_resume_stop_and_interruption_are_applied_on_the_graph() {
+    let (mut host, mut control) = fixture();
+    let first = immediate(&mut control).expect("next");
+    assert_eq!(render(&mut host, 64..68), [0.25; 8]);
+    let receipt = control.receipts().next().expect("applied");
+    assert_eq!(receipt.seq(), first);
+    assert!(
+        matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == SessionFrame::new(64))
+    );
+    control.pause().expect("pause");
+    assert!(control.snapshot().expect("clock").pending());
+    assert!(matches!(control.resume(), Err(SamplerError::Pending)));
+    assert_eq!(render(&mut host, 68..72), [0.0; 8]);
+    let paused = control.snapshot().expect("clock");
+    assert_eq!(paused.changed_at(), SessionFrame::new(68));
+    assert_eq!(paused.state(), SamplerState::Paused);
+    control.resume().expect("resume");
+    assert_eq!(render(&mut host, 72..76), [0.25; 8]);
+    let plan = control.snapshot().expect("clock");
+    assert_eq!(plan.state(), SamplerState::Running);
+    start(&mut control, &plan, 150).expect("future");
+    immediate(&mut control).expect("queued");
+    control.stop().expect("stop");
+    assert_eq!(render(&mut host, 76..80), [0.0; 8]);
+    assert_eq!(
+        control.snapshot().expect("clock").state(),
+        SamplerState::Stopped
+    );
+    assert_eq!(
+        control
+            .receipts()
+            .filter(|receipt| matches!(
+                receipt.outcome(),
+                Outcome::Rejected(Rejection::Refused(Refusal::Inactive))
+            ))
+            .count(),
+        2
+    );
+    control.resume().expect("resume empty");
+    assert_eq!(render(&mut host, 80..160), [0.0; 160]);
+    immediate(&mut control).expect("new work");
+    assert_eq!(render(&mut host, 160..164), [0.25; 8]);
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(InterruptionKind::Began))
+            .expect("post interruption"),
+    );
+    assert!(matches!(control.resume(), Err(SamplerError::Interrupted)));
+    assert_eq!(render(&mut host, 164..168), [0.0; 8]);
+    let ended = InterruptionKind::Ended {
+        should_resume: true,
+    };
+    wait_for(
+        host.send(HostCommand::SamplerInterruption(ended))
+            .expect("post recovery"),
+    );
+    assert_eq!(render(&mut host, 168..172), [0.0; 8]);
+    let recovered = control.snapshot().expect("clock");
+    assert_eq!(recovered.state(), SamplerState::Interrupted);
+    assert_eq!(recovered.interruption(), Some(ended));
+    control.resume().expect("application resume");
+    assert_eq!(render(&mut host, 172..176), [0.0; 8]);
+    immediate(&mut control).expect("new work");
+    assert_eq!(render(&mut host, 176..180), [0.25; 8]);
+    drop(host);
+    assert!(matches!(
+        immediate(&mut control),
+        Err(SamplerError::Retired)
+    ));
+}
+
+#[kithara::test(native)]
+fn restart_fences_immediate_and_timed_work_and_requires_rate_preparation() {
+    let (mut host, mut control) = fixture();
+    let old = control.snapshot().expect("clock");
+    immediate(&mut control).expect("queued");
+    start(&mut control, &old, 256).expect("future");
+    host.invalidate_audio_route("restart").expect("restart");
+    assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
+    assert_eq!(render(&mut host, 64..128), [0.0; 128]);
+    let new = control.snapshot().expect("new axis");
+    assert_ne!(new.applied().session_epoch(), old.applied().session_epoch());
+    assert!(matches!(
+        start(&mut control, &old, 256),
+        Err(SamplerError::Epoch)
+    ));
+    assert_eq!(
+        control
+            .receipts()
+            .filter(|r| matches!(
+                r.outcome(),
+                Outcome::Rejected(Rejection::Refused(Refusal::Epoch))
+            ))
+            .count(),
+        2
+    );
+    control.resume().expect("resume on new axis");
+    render(&mut host, 128..192);
+    let plan = control.snapshot().expect("recovered");
+    start(&mut control, &plan, i64::from(plan.interval().start)).expect("new attack");
+    let pcm = render(&mut host, 192..260);
+    assert_eq!(&pcm[..128], &[0.0; 128]);
+    assert_eq!(&pcm[128..], &[0.25; 8]);
+    let changed = NonZeroU32::new(44_100).expect("new rate");
+    host.configure(HostSettingsChange::SampleRate(changed), When::Next)
+        .expect("rate change");
+    assert_eq!(render(&mut host, 260..324), [0.0; 128]);
+    assert!(matches!(control.resume(), Err(SamplerError::Incompatible)));
+    remove(&mut host, &control);
+    assert!(matches!(control.snapshot(), Err(SamplerError::Retired)));
+    let mut fresh = host
+        .insert_sampler(bank(changed, &[0.125; 64], 448))
+        .expect("prepared bank");
+    render(&mut host, 324..388);
+    immediate(&mut fresh).expect("attack");
+    assert_eq!(render(&mut host, 388..392), [0.125; 8]);
+}
+
+#[kithara::test(native)]
+fn cancellation_cannot_target_another_registrations_first_batch() {
+    let (mut host, mut a) = fixture();
+    let mut b = host
+        .insert_sampler(bank(rate(), &[0.125; 64], 448))
+        .expect("second bank");
+    render(&mut host, 64..128);
+    let left = a.snapshot().expect("left clock");
+    let right = b.snapshot().expect("right clock");
+    let (_, first) = start(&mut a, &left, 256).expect("left attack");
+    let (_, second) = start(&mut b, &right, 256).expect("right attack");
+    assert_eq!(first.seq(), second.seq());
+    assert!(matches!(b.cancel(first), Err(SamplerError::Foreign)));
+    a.cancel(first).expect("own batch");
+    let pcm = render(&mut host, 128..260);
+    assert_eq!(&pcm[..256], &[0.0; 256]);
+    assert_eq!(&pcm[256..], &[0.125; 8]);
+    let receipt = b.receipts().next().expect("right attack");
+    assert_eq!(receipt.seq(), second.seq());
+    assert!(matches!(receipt.outcome(), Outcome::Applied { .. }));
+}
+
+#[kithara::test(native)]
+fn accepted_tempo_moves_projection_before_application_and_cancellation_prevents_duplicates() {
+    let (mut host, mut control) = fixture();
+    let old = control.snapshot().expect("clock");
+    let frame = SessionFrame::new(352);
+    let beat = old.trajectory().beat_at(frame);
+    let (_, target) = start(&mut control, &old, 352).expect("planned");
+    host.configure(
+        HostSettingsChange::Tempo(Tempo::new(180.0).expect("tempo")),
+        When::At(SessionFrame::new(160)),
+    )
+    .expect("accepted");
+    let plan = control.snapshot().expect("accepted projection");
+    assert_ne!(old.revision(), plan.revision());
+    assert_eq!(old.applied(), plan.applied());
+    assert_eq!(
+        plan.revision().expect("revision").0,
+        plan.applied().session_epoch()
+    );
+    let moved = plan.trajectory().try_frame_at(beat).expect("project beat");
+    assert!(moved < frame);
+    assert_eq!(
+        plan.trajectory()
+            .try_frame_at(plan.trajectory().beat_at(moved)),
+        Some(moved)
+    );
+    assert!(matches!(
+        start(&mut control, &old, 352),
+        Err(SamplerError::Revision)
+    ));
+    control.resume().expect("already running");
+    assert!(!control.snapshot().expect("unchanged").pending());
+    control.cancel(target).expect("mutable");
+    render(&mut host, 64..128);
+    assert!(
+        control
+            .receipts()
+            .any(|receipt| receipt.seq() == target.seq()
+                && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale)))
+    );
+    start(&mut control, &plan, i64::from(moved)).expect("replacement");
+    let pcm = render(&mut host, 128..384);
+    let attack = usize::try_from(i64::from(moved) - 128).expect("future") * 2;
+    assert!(pcm[..attack].iter().all(|sample| *sample == 0.0));
+    assert!(pcm[attack..].iter().all(|sample| *sample == 0.25));
+}
+
+#[kithara::test(native)]
+fn master_impulse_accounts_for_limiter_once() {
+    let mut host = offline(64, 10.0 / 48.0);
+    let mut control = host
+        .insert_sampler(bank(rate(), &[0.25], 448))
+        .expect("attach");
+    render(&mut host, 0..64);
+    let plan = control.snapshot().expect("clock");
+    assert_eq!(plan.graph_delay().get(), 10);
+    start(&mut control, &plan, 128).expect("onset");
+    let pcm = render(&mut host, 64..192);
+    let mut expected = [0.0; 256];
+    expected[148..150].fill(0.25);
+    assert_eq!(pcm, expected);
+}
+
+fn schedule(control: &mut HostedSampler) {
+    let plan = control.snapshot().expect("clock");
+    let (a, _) = start(control, &plan, 128).expect("voice A");
+    let (b, _) = start(control, &plan, 132).expect("voice B");
+    for (at, command) in [
+        (
+            136,
+            Command::Gain {
+                voice: b,
+                gain: 0.5,
+            },
+        ),
+        (140, Command::Stop(a)),
+        (144, Command::Stop(b)),
+    ] {
+        let mut batch = control.batch();
+        batch.push(command).expect("voice command");
+        batch
+            .submit_at(&plan, SessionFrame::new(at))
+            .expect("timed");
+    }
+}
+
+fn device_graph(block: u32, requested: NonZeroU32) -> (GraphSession<RingBackend>, RingReader) {
+    let (writer, reader) = MasterRing::open(block, 16);
+    let mut config = Some(RingBackendConfig::new(rate(), RingLayout::Stereo, writer));
+    let mut graph = GraphSession::with_sample_rate(requested, move |ctx, _, _| {
+        let mut backend = RingBackend::start(ctx, config.take().expect("first start"))
+            .map_err(|error| error.to_string())?;
+        backend.arm();
+        Ok(backend)
+    });
+    ensure_ctx(&mut graph).expect("session");
+    (graph, reader)
+}
+
+fn device_bank(id: DeckId, hz: NonZeroU32) -> (SamplerRegistration, HostedSampler) {
+    let deck = DeckId::allocate().expect("deck");
+    SamplerRegistration::prepare(id, deck, bank(hz, &[0.25; 64], 448)).expect("prepared")
+}
+
+fn device_block(graph: &mut GraphSession<RingBackend>, frame: u64) {
+    let ring = graph.stream_mut().expect("ring");
+    ring.render_block(frame).expect("callback");
+}
+
+#[kithara::test(native)]
+fn registration_uses_the_negotiated_rate_after_opening_the_device() {
+    let requested = NonZeroU32::new(44_100).expect("requested rate");
+    let (mut graph, _reader) = device_graph(64, requested);
+    let (wrong, mut rejected) = device_bank(graph.root.id(), requested);
+    assert!(matches!(rejected.release_id(), Err(PlayError::NotReady)));
+    assert!(install_sampler(&mut graph, wrong).is_err());
+    assert!(matches!(rejected.release_id(), Err(PlayError::Closed)));
+    assert!(
+        matches!(rejected.snapshot(), Err(SamplerError::Geometry(required)) if required == rate())
+    );
+    let (fresh, mut control) = device_bank(graph.root.id(), rate());
+    install_sampler(&mut graph, fresh).expect("reprepared");
+    graph.tick().expect("owner pass");
+    graph.begin_iteration();
+    device_block(&mut graph, 0);
+    observe_commits(&mut graph);
+    graph.publish_root();
+    assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+    assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
+    graph.tick().expect("observed");
+    graph.publish_root();
+    let plan = control.snapshot().expect("clock");
+    assert_eq!(plan.applied().sample_rate(), rate());
+    assert_eq!(plan.trajectory().sample_rate(), rate());
+}
+
+#[kithara::test(native)]
+fn rejected_tempo_invalidates_the_projection_in_the_same_epoch() {
+    let (mut graph, _reader) = device_graph(64, rate());
+    let (registration, mut control) = device_bank(graph.root.id(), rate());
+    install_sampler(&mut graph, registration).expect("install");
+    graph.tick().expect("owner pass");
+    device_block(&mut graph, 0);
+    graph.tick().expect("observed");
+    graph
+        .configure(
+            HostSettingsChange::Tempo(Tempo::new(180.0).expect("tempo")),
+            When::At(SessionFrame::new(160)),
+        )
+        .expect("accepted");
+    let old = control.snapshot().expect("accepted projection");
+    graph
+        .timeline
+        .settle(old.revision().expect("revision").1, false)
+        .expect("withdraw");
+    graph.publish_root();
+    let current = control.snapshot().expect("replanned");
+    assert_eq!(old.applied(), current.applied());
+    assert_ne!(old.projection_revision(), current.projection_revision());
+    assert!(matches!(
+        start(&mut control, &old, 256),
+        Err(SamplerError::Revision)
+    ));
+    start(&mut control, &current, 256).expect("current projection");
+}
+
+fn device_pcm(block: u32) -> Vec<f32> {
+    let (mut graph, mut reader) = device_graph(block, rate());
+    let (registration, mut control) = device_bank(graph.root.id(), rate());
+    install_sampler(&mut graph, registration).expect("install");
+    for frame in (0..192).step_by(block as usize) {
+        graph.tick().expect("owner pass");
+        graph.publish_root();
+        if frame == 64 {
+            graph.output_phase = OutputPhase::Suspended;
+            graph.publish_root();
+            assert!(matches!(control.snapshot(), Err(SamplerError::Unavailable)));
+            assert!(matches!(control.resume(), Err(SamplerError::Unavailable)));
+            graph.output_phase = OutputPhase::Running;
+            graph.publish_root();
+            schedule(&mut control);
+        }
+        device_block(&mut graph, frame);
+    }
+    assert_eq!(control.receipts().count(), 5);
+    reader.drain(192)
+}
+
+#[kithara::test(native)]
+fn sampler_host_matches_independent_stereo_oracle_across_partitions() {
+    let mut expected = [0.0; 384];
+    for (frames, gain) in [
+        (128..132, 0.25),
+        (132..136, 0.5),
+        (136..140, 0.375),
+        (140..144, 0.125),
+    ] {
+        expected[frames.start * 2..frames.end * 2].fill(gain);
+    }
+    for block in [16, 32, 64] {
+        let mut host = offline(block, 0.0);
+        let mut control = host
+            .insert_sampler(bank(rate(), &[0.25; 64], 448))
+            .expect("attach");
+        let mut offline_pcm = render(&mut host, 0..64);
+        schedule(&mut control);
+        for span in [64..129, 129..135, 135..141, 141..192] {
+            offline_pcm.extend(render(&mut host, span));
+        }
+        assert_eq!(offline_pcm, expected);
+        assert_eq!(device_pcm(block), expected);
+    }
+}
+
+#[kithara::test(native)]
+fn removal_fences_old_work_without_stopping_other_decks() {
+    let (mut host, mut control) = fixture();
+    let mut second = host
+        .insert_sampler(bank(rate(), &[0.125; 512], 448))
+        .expect("second");
+    let old = control.snapshot().expect("clock");
+    immediate(&mut control).expect("next");
+    start(&mut control, &old, 128).expect("pending");
+    assert_eq!(render(&mut host, 64..68), [0.25; 8]);
+    immediate(&mut second).expect("survivor");
+    remove(&mut host, &control);
+    assert!(!host.is_empty());
+    assert!(matches!(
+        immediate(&mut control),
+        Err(SamplerError::Retired)
+    ));
+    assert!(matches!(
+        start(&mut control, &old, 190),
+        Err(SamplerError::Retired)
+    ));
+    assert_eq!(render(&mut host, 68..196), [0.125; 256]);
+    remove(&mut host, &second);
+    assert!(host.is_empty());
+}
+
+#[kithara::test(native)]
+fn an_abandoned_producer_retires_its_registration_and_frees_its_slot() {
+    use kithara_test_utils::wait_until_blocking;
+
+    use crate::Tap;
+
+    let mut host = Host::new(
+        HostConfig::offline(pools())
+            .settings(HostSettings::builder().sample_rate(rate()).build())
+            .max_decks(NonZeroU16::MIN)
+            .build(),
+    )
+    .expect("offline");
+    let control = host
+        .insert_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("attach");
+    assert!(!host.is_empty());
+    drop(control);
+    host.detach_outputs(Tap::Master).expect("owner pass");
+    wait_until_blocking(Duration::from_secs(2), "abandoned retirement", || {
+        host.is_empty()
+    })
+    .expect("retired");
+    let fresh = host
+        .insert_sampler(bank(rate(), &[0.125; 64], 448))
+        .expect("reclaimed slot");
+    assert!(!host.is_empty());
+    remove(&mut host, &fresh);
+    assert!(host.is_empty());
+}
+
+#[kithara::test(native)]
+fn a_producer_dropped_during_registration_retires_at_the_next_pass() {
+    use kithara_test_utils::wait_until_blocking;
+
+    let mut host = offline(64, 0.0);
+    let (control, ticket) = host
+        .post_sampler(bank(rate(), &[0.25; 64], 448))
+        .expect("post sampler");
+    drop(control);
+    wait_for(ticket);
+    wait_until_blocking(Duration::from_secs(2), "abandoned registration", || {
+        host.is_empty()
+    })
+    .expect("retired");
+}

@@ -21,40 +21,52 @@ pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
     owner.apply(command)
 }
 
-#[derive(Default)]
-pub(crate) struct OwnerPosts {
+#[derive_where::derive_where(Default)]
+pub(crate) struct OwnerPosts<C> {
     closing: Vec<(DeckId, Answer<PlayError>)>,
+    deferred: Vec<Post<C, PlayError>>,
 }
 
-impl OwnerPosts {
+impl<C> OwnerPosts<C> {
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub(crate) fn drain<S, O: HostOwner<S>>(
+    pub(crate) fn drain<S, O: HostOwner<S, Command = C>>(
         &mut self,
         owner: &mut O,
-        mailbox: &mut HostMailbox<O::Command>,
+        mailbox: &mut HostMailbox<C>,
     ) {
-        if mailbox.is_empty() {
+        if mailbox.is_empty() && self.deferred.is_empty() {
             return;
         }
-        let std::task::Poll::Ready(preparation) = owner.poll_output() else {
-            return;
-        };
-        for Post { command, answer } in Self::take_posts(mailbox) {
-            let releasing = O::release_id(&command);
-            let outcome = match &preparation {
-                Ok(()) => run_host_cmd(owner, command),
-                Err(error) => Err(error.clone()),
-            };
-            match outcome {
-                Ok(_) if releasing.is_some() => {
-                    if let Some(id) = releasing {
-                        self.closing.push((id, answer));
+        match owner.poll_output() {
+            std::task::Poll::Pending => {
+                for Post { command, answer } in mailbox.drain() {
+                    match O::release_id(&command).and_then(|id| owner.blocked_release(id)) {
+                        Some(error) => answer.answer(Err(error)),
+                        None => self.deferred.push(Post { command, answer }),
                     }
                 }
-                outcome => answer.answer(outcome.map(|_| ())),
+            }
+            std::task::Poll::Ready(preparation) => {
+                let mut posts = std::mem::take(&mut self.deferred);
+                posts.extend(mailbox.drain());
+                for Post { command, answer } in posts {
+                    let releasing = O::release_id(&command);
+                    let outcome = match &preparation {
+                        Ok(()) => run_host_cmd(owner, command),
+                        Err(error) => Err(error.clone()),
+                    };
+                    match outcome {
+                        Ok(_) if releasing.is_some() => {
+                            if let Some(id) = releasing {
+                                self.closing.push((id, answer));
+                            }
+                        }
+                        outcome => answer.answer(outcome.map(|_| ())),
+                    }
+                }
             }
         }
     }
@@ -90,10 +102,6 @@ impl OwnerPosts {
                 HostSettled::Settings { .. } | HostSettled::Batch { .. } => {}
             }
         }
-    }
-
-    fn take_posts<C>(mailbox: &mut HostMailbox<C>) -> Vec<Post<C, PlayError>> {
-        mailbox.drain().collect()
     }
 }
 

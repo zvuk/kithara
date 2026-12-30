@@ -16,8 +16,9 @@ use super::{
     transport::TransportState,
 };
 use crate::{
-    DeckId,
+    DeckId, SamplerRegistration,
     rt::{PlayerNode, TapNode},
+    sampler::SamplerPort,
     session::context::SessionGraph,
 };
 
@@ -35,9 +36,6 @@ where
         return Err(SessionError::DeckAttached(id));
     }
     ensure_ctx(state)?;
-    let master = state
-        .session_output_node_id
-        .ok_or(SessionError::NoContext)?;
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     #[cfg(feature = "offline")]
     let (player, offline) = if matches!(state.stream, Some(super::state::SessionStream::Offline(_)))
@@ -53,41 +51,74 @@ where
     let player = PlayerNode::<S, TransportState>::new(inputs, pools);
     let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
     let node = add_graph_node(ctx, player)?;
-    let installed = PlayerNode::<S, TransportState>::prepare_at(ctx, node, shape)
-        .map_err(|error| SessionError::Graph(error.to_string()))
-        .and_then(|()| connect_stereo(ctx, node, master, "connect deck mixer to master"))
-        .and_then(|()| connect_sends(ctx, node, &state.session_send_node_ids))
-        .and_then(|()| {
-            ctx.cycle_detected()
-                .map_err(|error| SessionError::Graph(error.to_string()))
-        })
-        .and_then(|()| {
-            ctx.update()
-                .map_err(|error| SessionError::Graph(format!("{error:?}")))
-        });
-    if let Err(error) = installed {
-        if let Err(remove_error) = ctx.remove_node(node) {
-            warn!(?remove_error, "failed to remove the rejected deck node");
-        }
-        state.retired_decks.push(RetiredDeck {
-            deck: DeckNode {
-                id,
-                node,
-                bus,
-                #[cfg(feature = "offline")]
-                offline,
-            },
-            staged: true,
-        });
-        return Err(error);
-    }
-    state.deck_nodes.push(DeckNode {
+    let prepared = PlayerNode::<S, TransportState>::prepare_at(ctx, node, shape)
+        .map_err(|error| SessionError::Graph(error.to_string()));
+    let deck = DeckNode {
         id,
         node,
         bus,
+        sampler: None,
         #[cfg(feature = "offline")]
         offline,
+    };
+    connect_deck(state, deck, prepared, None)
+}
+
+pub(crate) fn install_sampler<T, S>(
+    state: &mut SessionState<T, S>,
+    registration: SamplerRegistration,
+) -> Result<(), SessionError> {
+    let id = registration.id;
+    let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
+    let shape = ctx.negotiated_shape().ok_or(SessionError::NoContext)?;
+    let (sampler, port) = registration.attach(shape.sample_rate)?;
+    let node = add_graph_node(ctx, sampler)?;
+    let deck = DeckNode {
+        id,
+        node,
+        bus: None,
+        sampler: None,
+        #[cfg(feature = "offline")]
+        offline: None,
+    };
+    connect_deck(state, deck, Ok(()), Some(port))
+}
+
+fn connect_deck<T, S>(
+    state: &mut SessionState<T, S>,
+    mut deck: DeckNode,
+    prepared: Result<(), SessionError>,
+    sampler: Option<SamplerPort>,
+) -> Result<(), SessionError> {
+    let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
+    let node = deck.node;
+    let installed = prepared.and_then(|()| {
+        let master = state
+            .session_output_node_id
+            .ok_or(SessionError::NoContext)?;
+        connect_stereo(ctx, node, master, "connect deck mixer to master")?;
+        if sampler.is_none() {
+            connect_sends(ctx, node, &state.session_send_node_ids)?;
+        }
+        ctx.cycle_detected()
+            .map_err(|error| SessionError::Graph(error.to_string()))?;
+        ctx.update()
+            .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
+        if let Some(port) = sampler {
+            let channel = state.channel.as_mut().ok_or(SessionError::NoContext)?;
+            let scope = channel
+                .open(0)
+                .map_err(|error| SessionError::Graph(error.to_string()))?;
+            deck.sampler = Some(port.bind(scope, state.sampler_interruption));
+        }
+        Ok(())
     });
+    if let Err(error) = installed {
+        let staged = ctx.remove_node(node).is_ok();
+        state.retired_decks.push(RetiredDeck { deck, staged });
+        return Err(error);
+    }
+    state.deck_nodes.push(deck);
     Ok(())
 }
 
