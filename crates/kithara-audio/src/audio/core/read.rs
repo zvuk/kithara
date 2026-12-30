@@ -1,6 +1,8 @@
 use std::{num::NonZeroUsize, ops::ControlFlow};
 
+use kithara_audio_cache::PacketTimeline;
 use kithara_decode::DecodeError;
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunkInfo, SourceSpan};
 use kithara_test_utils::kithara;
 
@@ -13,9 +15,24 @@ use super::{
 };
 use crate::{
     AudioEvent, AudioReadError, ChunkOutcome, FailureSource, Fetch, PendingReason, ReadOutcome,
-    SeekLifecycleStage, SegmentLocation, SourceEnd, TrackFailureKind, TrackStep,
+    SeekLifecycleStage, SegmentLocation, SourceEnd, SourceRead, TrackFailureKind, TrackStep,
     map_decode_error_kind,
 };
+
+impl AudioEvent {
+    pub(crate) fn seek_committed(position: Duration, packet: Option<&AudioChunkInfo>) -> [Self; 2] {
+        let location = packet.map_or_else(SegmentLocation::default, |meta| {
+            SegmentLocation::new(meta.variant_index, meta.segment_index, None, None)
+        });
+        [
+            Self::SeekLifecycle {
+                location,
+                stage: SeekLifecycleStage::OutputCommitted,
+            },
+            Self::SeekComplete { position },
+        ]
+    }
+}
 
 impl<S, C: ReadChunk> Audio<S, C> {
     pub(super) fn admit(&mut self, step: TrackStep<C>) -> TrackStep<C> {
@@ -45,13 +62,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
     pub(super) fn commit_read(&mut self, meta: AudioChunkInfo) {
         self.release_seek_lock();
         if std::mem::take(&mut self.seek_pending) {
-            self.emit.enqueue(AudioEvent::SeekLifecycle {
-                stage: SeekLifecycleStage::OutputCommitted,
-                location: SegmentLocation::new(meta.variant_index, meta.segment_index, None, None),
-            });
-            self.emit.enqueue(AudioEvent::SeekComplete {
-                position: meta.timestamp,
-            });
+            for event in AudioEvent::seek_committed(meta.timestamp, Some(&meta)) {
+                self.emit.enqueue(event);
+            }
         }
     }
 
@@ -249,18 +262,21 @@ impl<S, C: ReadChunk> Audio<S, C> {
     /// # Errors
     /// Returns invalid buffer geometry or a source failure.
     pub fn read(&mut self, output: &mut [C::Element]) -> Result<ReadOutcome, AudioReadError> {
-        self.read_into(ReadBuffer::Interleaved(output))
+        self.read_into(ReadBuffer::Interleaved(output), false)
+            .map(|(read, _)| read)
     }
 
     #[kithara::hang_watchdog]
-    fn read_into(
+    pub(super) fn read_into(
         &mut self,
         mut output: ReadBuffer<'_, '_, C::Element>,
-    ) -> Result<ReadOutcome, AudioReadError> {
+        preserve_timeline: bool,
+    ) -> Result<SourceRead, AudioReadError> {
         let capacity = output.capacity()?;
         let mut written = 0usize;
         let mut source_span: Option<SourceSpan> = None;
         let mut source_meta: Option<AudioChunkInfo> = None;
+        let mut packet = None;
         let mut output_frames = 0u64;
         let mut eof = false;
         while written < capacity {
@@ -280,11 +296,18 @@ impl<S, C: ReadChunk> Audio<S, C> {
             let span = Some(chunk.geometry()?);
             let meta = chunk.info();
             if written > 0
-                && !read_geometry_coalesces(source_meta, &meta, source_span, output_frames, span)
+                && !read_geometry_coalesces(
+                    preserve_timeline,
+                    source_meta,
+                    &meta,
+                    (source_span, output_frames),
+                    span,
+                )
             {
                 break;
             }
             self.cursor.set_spec(meta.spec);
+            let consumed = self.cursor.consumed_frames();
             let copied =
                 self.cursor
                     .copy_into(chunk, span, &mut output, written, self.playhead.as_ref())?;
@@ -292,6 +315,9 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 .commit_source_end(source_end(&meta, self.cursor.consumed_frames())?, meta);
             written += copied.count;
             if copied.count > 0 {
+                if preserve_timeline {
+                    packet.get_or_insert((meta, consumed));
+                }
                 source_meta = Some(meta);
                 self.commit_read(meta);
                 hang_reset!();
@@ -304,7 +330,7 @@ impl<S, C: ReadChunk> Audio<S, C> {
                 break;
             }
         }
-        Ok(self.finish_read(written, source_span, eof))
+        Ok((self.finish_read(written, source_span, eof), packet))
     }
 
     /// Copy samples into equal-length channel planes.
@@ -315,22 +341,30 @@ impl<S, C: ReadChunk> Audio<S, C> {
         &mut self,
         output: &'a mut [&'a mut [C::Element]],
     ) -> Result<ReadOutcome, AudioReadError> {
-        self.read_into(ReadBuffer::Planar(output))
+        self.read_into(ReadBuffer::Planar(output), false)
+            .map(|(read, _)| read)
     }
 }
 
 fn read_geometry_coalesces(
+    preserve_timeline: bool,
     previous_meta: Option<AudioChunkInfo>,
     current_meta: &AudioChunkInfo,
-    previous_span: Option<SourceSpan>,
-    output_frames: u64,
+    (previous_span, output_frames): (Option<SourceSpan>, u64),
     current_span: Option<SourceSpan>,
 ) -> bool {
     let changed = previous_meta.is_some_and(|previous| {
         previous.spec != current_meta.spec
             || previous.source_revision != current_meta.source_revision
+            || previous.variant_index != current_meta.variant_index
             || previous.visible_origin != current_meta.visible_origin
             || previous.media_origin != current_meta.media_origin
+            || (preserve_timeline
+                && !PacketTimeline::is_continuation(
+                    &previous,
+                    u64::from(previous.frames),
+                    current_meta,
+                ))
     });
     !changed
         && source_spans_coalesce(
