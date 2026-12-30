@@ -321,12 +321,12 @@ impl KnobPlan {
                     write: ctx
                         .ui
                         .views()
-                        .endpoint(path, ControlAction::SetScalar(0.0))
+                        .endpoint(path, &ControlAction::SetScalar(0.0))
                         .map(str::to_owned),
                     write_mode: ctx
                         .ui
                         .views()
-                        .endpoint(path, ControlAction::SelectIndex(0))
+                        .endpoint(path, &ControlAction::SelectIndex(0))
                         .map(str::to_owned),
                 }),
             inert: Cell::new(false),

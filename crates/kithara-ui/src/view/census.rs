@@ -102,7 +102,7 @@ impl ViewWrites {
 
     /// The endpoint a gesture of `action` on the control at `path` writes to.
     #[cfg(any(feature = "iced", feature = "masonry"))]
-    pub(crate) fn endpoint(&self, path: &str, action: ControlAction) -> Option<&str> {
+    pub(crate) fn endpoint(&self, path: &str, action: &ControlAction) -> Option<&str> {
         match self.target(path, action.gesture())? {
             Target::Endpoint(declared) => Some(declared.key.as_str()),
             Target::View(..) => None,
