@@ -168,7 +168,9 @@ where
                             chunk_admitted,
                             segment = meta.segment.get(),
                             lane_frame = meta.lane_frame,
-                            frames = u64::from(meta.frames)
+                            frames = u64::from(meta.frames),
+                            source_start = meta.source_geometry().map(SourceSpan::start),
+                            source_end = meta.source_geometry().map(SourceSpan::end)
                         );
                         tracing::trace!(
                             target: "render_refill",

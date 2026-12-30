@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::{
+    num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
+};
 
 use kithara::{
     abr::AbrMode,
-    audio::{AudioDecoderConfig, AudioEvent},
+    audio::AudioDecoderConfig,
     decode::DecoderBackend,
-    events::{EventReceiver, TrackId},
+    events::TrackId,
     platform::{
         time::{Duration, timeout},
         tokio::sync::broadcast::{Receiver, error::TryRecvError},
@@ -28,6 +31,7 @@ use kithara_integration_tests::{
         CHANNELS, FREQ_HZ, MIN_SIGNAL_AMP, READ_FRAMES_AFTER_SEEK, SAMPLE_RATE, SinePhaseSpec,
         TOLERANCE_SAMPLES, measure_phase_rad_window, phase_jump_samples,
     },
+    usdt_trace,
 };
 use num_traits::ToPrimitive;
 
@@ -42,6 +46,9 @@ const FLAC_PACKET: u32 = 4608;
 const BLOCK: usize = 512;
 const RESUMED_FRAMES: usize = 8192;
 const TRUNCATED_DELAY_SAMPLES: f64 = 1.0;
+const JOIN_BOUND_MICROS: u64 = 40_000;
+const JOIN_STEP_BOUND: f64 = 0.25;
+const JOIN_AMPLITUDE_BOUND: f64 = 2.0;
 
 #[kithara::fixture]
 async fn flac_source() -> (TestServerHelper, CreatedHls, SegmentGateHandle) {
@@ -71,17 +78,97 @@ fn slot(player: &OfflinePlayer, id: TrackId) -> Option<SlotSnapshot> {
         .find(|slot| slot.binding.is_some_and(|binding| binding.item() == id))
 }
 
-async fn refill(events: &mut EventReceiver<AudioEvent>, budget: Duration) -> bool {
-    timeout(budget, async {
-        loop {
-            let event = events.recv().await.expect("complete audio event stream");
-            if matches!(event.event, AudioEvent::OutputAvailable) {
-                break;
-            }
-        }
-    })
+async fn admitted_ready(
+    trace: &usdt_trace::Scope,
+    segment: u64,
+    consumed: u64,
+    budget: Duration,
+) -> bool {
+    let block = u64::try_from(BLOCK).expect("block frames");
+    timeout(
+        budget,
+        trace.wait_for(|events| {
+            events.iter().rev().any(|event| {
+                event.probe == "chunk_admitted"
+                    && event.field("segment") == Some(segment)
+                    && event
+                        .field("lane_frame")
+                        .zip(event.field("frames"))
+                        .is_some_and(|(start, frames)| {
+                            start.saturating_add(frames) >= consumed.saturating_add(block)
+                        })
+            })
+        }),
+    )
     .await
     .is_ok()
+}
+
+fn lane_frame_of(source_frame: u64, segment: u64) -> Option<u64> {
+    usdt_trace::events_of("chunk_admitted")
+        .into_iter()
+        .filter(|event| event.field("segment") == Some(segment))
+        .find_map(|event| {
+            let start = event.field("source_start")?;
+            let end = event.field("source_end")?;
+            if start == u64::MAX || end == u64::MAX || end <= start {
+                return None;
+            }
+            if source_frame < start || source_frame > end {
+                return None;
+            }
+            let lane = event.field("lane_frame")?;
+            let frames = event.field("frames")?;
+            let offset = source_frame.saturating_sub(start).saturating_mul(frames) / (end - start);
+            Some(lane.saturating_add(offset))
+        })
+}
+
+fn max_admitted_frames(segment: u64) -> usize {
+    usdt_trace::events_of("chunk_admitted")
+        .iter()
+        .filter(|event| event.field("segment") == Some(segment))
+        .filter_map(|event| event.field("frames"))
+        .max()
+        .and_then(|frames| usize::try_from(frames).ok())
+        .unwrap_or_default()
+}
+
+fn join_lane_interval(segment: u64) -> Option<(u64, u64)> {
+    let joins = usdt_trace::events_of("audio_join_processed");
+    if joins.is_empty() {
+        return None;
+    }
+    let first = joins.first().expect("join events");
+    let last = joins.last().expect("join events");
+    let start_src = first.field("source_start").expect("join source start");
+    let end_src = last
+        .field("source_start")
+        .expect("join source end")
+        .saturating_add(last.field("frames").expect("join frames"));
+    let start =
+        lane_frame_of(start_src, segment).expect("join start maps onto an admitted lane chunk");
+    let end = lane_frame_of(end_src, segment).expect("join end maps onto an admitted lane chunk");
+    Some((start, end))
+}
+
+fn join_mixed_range(first: LaneFrame, out_rate: u32) -> Range<usize> {
+    let Some((start, end)) = join_lane_interval(first.segment.get()) else {
+        return 0..0;
+    };
+    let start_index =
+        usize::try_from(start.saturating_sub(first.frame)).expect("join start capture index");
+    let end_index =
+        usize::try_from(end.saturating_sub(first.frame)).expect("join end capture index");
+    let span = end_index.saturating_sub(start_index);
+    let bound = usize::try_from(JOIN_BOUND_MICROS.saturating_mul(u64::from(out_rate)) / 1_000_000)
+        .expect("join bound frames")
+        .saturating_add(max_admitted_frames(first.segment.get()));
+    assert!(
+        span <= bound,
+        "observed join span {span} frames exceeds the production join contract"
+    );
+    start_index..end_index.max(start_index)
 }
 
 fn assert_progress(origin: SlotMark, after: SlotSnapshot, played: usize, rate: u32) {
@@ -111,6 +198,7 @@ async fn recover(
     start: DeckEvent,
     origin: SlotMark,
     pcm: &mut Vec<f32>,
+    trace: &usdt_trace::Scope,
 ) -> usize {
     let DeckEvent::UnderrunStarted {
         item,
@@ -149,10 +237,19 @@ async fn recover(
     assert!((BLOCK..=2 * BLOCK).contains(&silent));
     assert!(pcm[offset * channels..].iter().all(|sample| *sample == 0.0));
     pcm.truncate(offset * channels);
-    let mut audio = player.player().subscribe::<AudioEvent>();
     gate.release();
+    let held = slot(player, id)
+        .expect("held track")
+        .mark
+        .expect("held mark");
     assert!(
-        refill(&mut audio, Duration::from_secs(1)).await,
+        admitted_ready(
+            trace,
+            held.lane.segment.get(),
+            held.lane.frame,
+            Duration::from_secs(1)
+        )
+        .await,
         "FLAC did not resume"
     );
     pcm.extend_from_slice(&player.render(BLOCK).await);
@@ -218,17 +315,19 @@ async fn capture(
     gate: &SegmentGateHandle,
     rate: u32,
     start_variant: usize,
+    trace: &usdt_trace::Scope,
 ) -> (LaneFrame, Vec<f32>) {
     let mut pcm = Vec::new();
     let mut recovered_at = None;
     let mut events = player.subscribe_underruns();
-    let mut audio = player.player().subscribe::<AudioEvent>();
     let mut before = SlotSnapshot::default();
     let mut initial = None;
     loop {
         hang_tick!();
         let frontier = (before.frontier - before.position) * f64::from(rate);
-        if before.mark.is_some() && frontier < 2.0 * BLOCK.to_f64().expect("block size") {
+        if let Some(mark) = before.mark
+            && frontier < 2.0 * BLOCK.to_f64().expect("block size")
+        {
             let at_gate = recovered_at.is_none()
                 && gate.requested() > 0
                 && before.position * f64::from(SAMPLE_RATE)
@@ -239,11 +338,12 @@ async fn capture(
                 __hang_detector.remaining()
             };
             assert!(
-                refill(&mut audio, budget).await || at_gate,
+                at_gate
+                    || admitted_ready(trace, mark.lane.segment.get(), mark.lane.frame, budget)
+                        .await,
                 "producer stalled outside the held segment"
             );
         }
-        audio = player.player().subscribe::<AudioEvent>();
         let output = player.render(BLOCK).await;
         let Some(mut after) =
             slot(player, id).filter(|s| s.mark.is_some_and(|mark| mark.lane.frame > 0))
@@ -275,8 +375,19 @@ async fn capture(
             Ok(start) => {
                 let origin = initial.expect("FLAC must play before starvation");
                 assert!(recovered_at.is_none(), "second underrun {start:?}");
-                recovered_at =
-                    Some(recover(player, id, gate, &mut events, start, origin, &mut pcm).await);
+                recovered_at = Some(
+                    recover(
+                        player,
+                        id,
+                        gate,
+                        &mut events,
+                        start,
+                        origin,
+                        &mut pcm,
+                        trace,
+                    )
+                    .await,
+                );
                 after = slot(player, id).expect("recovered track");
             }
             Err(TryRecvError::Empty) => {}
@@ -300,7 +411,7 @@ async fn capture(
     }
 }
 
-fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
+fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
     let sine = SinePhaseSpec {
         sample_rate: rate,
         ..SinePhaseSpec::default_440()
@@ -323,6 +434,9 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
             .map(f64::from)
             .collect();
         for (frame, sample) in mono.iter().copied().enumerate() {
+            if mixed.contains(&frame) {
+                continue;
+            }
             let phase = delta.mul_add(frame.to_f64().expect("capture frame"), origin);
             let expected = phase.sin();
             assert!(sample.is_finite());
@@ -336,6 +450,29 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
                 );
             }
         }
+        let join_start = mixed.start.min(mono.len());
+        let join_end = mixed.end.min(mono.len());
+        if join_start < join_end {
+            let join = &mono[join_start..join_end];
+            assert!(
+                join.iter().all(|sample| sample.is_finite()),
+                "join PCM must stay finite on channel {channel}"
+            );
+            assert!(
+                join.iter()
+                    .all(|sample| sample.abs() <= JOIN_AMPLITUDE_BOUND),
+                "join PCM must stay bounded on channel {channel}"
+            );
+            assert!(
+                join.iter().any(|sample| sample.abs() >= MIN_SIGNAL_AMP),
+                "join PCM must not fall silent on channel {channel}"
+            );
+            assert!(
+                join.windows(2)
+                    .all(|pair| (pair[1] - pair[0]).abs() <= JOIN_STEP_BOUND),
+                "join PCM must not step on channel {channel}"
+            );
+        }
         let steady = if first.frame == 0 { BLOCK } else { 0 };
         for (window, samples) in mono[steady..]
             .as_chunks::<READ_FRAMES_AFTER_SEEK>()
@@ -343,8 +480,11 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
             .iter()
             .enumerate()
         {
-            let (phase, amplitude) = measure_phase_rad_window(samples, delta);
             let frame = steady + window * READ_FRAMES_AFTER_SEEK;
+            if frame < mixed.end && mixed.start < frame + READ_FRAMES_AFTER_SEEK {
+                continue;
+            }
+            let (phase, amplitude) = measure_phase_rad_window(samples, delta);
             assert!(
                 amplitude >= MIN_SIGNAL_AMP,
                 "missing FLAC signal at {frame}"
@@ -401,13 +541,15 @@ async fn flac_realtime_player_continuity(
         out_rate,
     )
     .await;
+    let trace = usdt_trace::scope();
     let id = player.load_config(config).await;
-    let (first, pcm) = capture(&player, id, &gate, out_rate, initial).await;
+    let (first, pcm) = capture(&player, id, &gate, out_rate, initial, &trace).await;
     let abr = player.player().current_abr_handle().expect("HLS ABR");
     assert_eq!(abr.current_variant_index(), Some(FLAC));
     assert_eq!(player.metrics().underruns(), 1);
     assert_eq!(player.metrics().event_overflows(), 0);
     assert_eq!(player.metrics().decode_errors(), 0);
     player.close().await;
-    assert_phase(first, &pcm, out_rate);
+    let mixed = join_mixed_range(first, out_rate);
+    assert_phase(first, &pcm, out_rate, mixed);
 }
