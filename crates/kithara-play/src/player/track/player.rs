@@ -1,4 +1,4 @@
-use kithara_command::{Batch, Outcome, Seq, Target, When};
+use kithara_command::{Batch, Outcome, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_render::{
     CrossfadeEnvelope, LaneCommand,
@@ -9,12 +9,14 @@ use kithara_sync::SpeedCurve;
 use tracing::warn;
 
 use super::{
-    super::outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    super::{
+        TrackSnapshot,
+        outbox::{Bound, Outbox, Player, Settled, TrackReceipt},
+    },
     core::PlayerImpl,
     segment::{Adoption, Segment},
     state::{
-        PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackSnapshot,
-        TrackStatus,
+        PlaybackAction, PlaybackOperation, PlaybackQuery, Position, TrackCommand, TrackStatus,
     },
 };
 use crate::PlayError;

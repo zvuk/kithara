@@ -130,3 +130,7 @@ premultiplied opacity with native vertex-colour meshes. Geometry is prepared
 before caching, so unchanged controls reuse it without retessellation.
 
 [Crate contracts](https://github.com/zvuk/kithara/wiki/kithara-ui).
+
+Register `render::custom::TwoAxis` with `CustomKinds::with`. Map `PairAction`
+to host events for a rectangle or semicircle. Drag to preview, release to
+commit. Escape or capture loss cancels. Space switches axes. Arrows step.

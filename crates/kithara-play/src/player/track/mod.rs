@@ -12,7 +12,7 @@ mod transport;
 
 pub use core::PlayerImpl;
 
-pub use state::{Position, SyncObservation, SyncStatus, TrackCommand, TrackSnapshot, TrackStatus};
+pub use state::{Position, TrackCommand, TrackStatus};
 
 #[cfg(test)]
 mod tests;

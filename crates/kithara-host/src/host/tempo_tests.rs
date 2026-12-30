@@ -196,11 +196,7 @@ fn pass_revision(state: &mut TestState<Member>) -> Option<(SessionEpoch, Seq)> {
     seen.expect("deck pass")
 }
 
-fn tempo(
-    state: &mut TestState<Member>,
-    bpm: f64,
-    when: When<SessionFrame>,
-) -> Option<kithara_command::Seq> {
+fn tempo(state: &mut TestState<Member>, bpm: f64, when: When<SessionFrame>) -> Option<Seq> {
     state
         .owner
         .exec_tempo(Tempo::new(bpm).expect("tempo"), when, &mut ())
@@ -700,7 +696,7 @@ fn vote(lanes: &mut [Inbox<LaneProtocol>; 2], refuse: bool) {
     });
 }
 
-fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+fn settled_ok(answers: &[crate::HostSettled], seq: Seq, at: SessionFrame) -> bool {
     answers.iter().any(|answer| {
         matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. }
             if *actual == seq && *frame == at)

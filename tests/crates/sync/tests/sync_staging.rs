@@ -707,7 +707,18 @@ async fn the_sounding_lane_plays_on_while_its_staged_lane_is_superseded(
                 .map(|(snapshot, _)| snapshot)
                 .find(|snapshot| snapshot.track.item == item)
                 .expect("owner reports the successor linked track");
-            assert_eq!(snapshot.sync, SyncStatus::Preparing);
+            let SyncStatus::Scheduled { at } = snapshot.sync else {
+                panic!("expected a scheduled successor, got {:?}", snapshot.sync);
+            };
+            let now =
+                SessionFrame::new(i64::try_from(harness.host.position()).expect("Host cursor"));
+            assert!(at > now, "the successor starts on a future frame");
+            let sync = snapshot.track.sync.expect("linked successor");
+            assert!(sync.requested);
+            assert_eq!(sync.status, SyncStatus::Scheduled { at });
+            assert_eq!(sync.accepted, None);
+            assert_eq!(snapshot.track.consumed_epoch, None);
+            assert_eq!(snapshot.track.pending_playing, Some(true));
             assert!(!snapshot.track.pending_lane, "successor segment is Ready");
             hang_reset!();
             break;

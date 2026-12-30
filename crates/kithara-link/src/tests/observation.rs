@@ -4,8 +4,8 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, deck, grid, load, observation,
-    position, sound, sounding, trajectory,
+    Command, Deck, Rig, Sequence, answer, assert_scheduled, consume, consume_next, deck, grid,
+    load, observation, position, sound, sounding, trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -46,7 +46,7 @@ fn a_grid_answer_and_a_start_receipt_do_not_prove_consumption() {
     control.edit(|script| script.snapshot.consumed_epoch = None);
     assert_scheduled(&deck, at);
     control.edit(|script| script.snapshot.consumed_epoch = Some(later.0));
-    consume(&control, 96_001);
+    consume_next(&control);
     assert_eq!(observation(&deck).accepted, Some(later));
     assert_eq!(observation(&deck).status, SyncStatus::On);
     control.edit(|script| script.snapshot.consumed_epoch = Some(SessionEpoch::new(2)));
@@ -172,10 +172,14 @@ fn a_fade_that_resumes_after_a_pending_stop_keeps_its_revision(#[case] next: boo
         assert_scheduled(&deck, at);
     }
     rig.revision = None;
-    rig.apply(&mut deck, stop, 0);
+    consume(&control, 128);
+    rig.apply(&mut deck, stop, 128);
     rig.apply(&mut deck, start, 128);
     assert_scheduled(&deck, at);
-    consume(&control, 128);
+    rig.now = at + rig.delivery;
+    tick(&mut deck, &mut rig);
+    assert_scheduled(&deck, at);
+    consume_next(&control);
     tick(&mut deck, &mut rig);
     assert_eq!(observation(&deck).accepted, Some(revision));
     assert_eq!(observation(&deck).status, SyncStatus::On);

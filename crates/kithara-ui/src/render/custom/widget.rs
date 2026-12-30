@@ -1,6 +1,6 @@
 use kithara_platform::time::Duration;
 
-use super::{Size2, SizeLimits, TextMeasurer};
+use super::{Axis, AxisValue, Size2, SizeLimits, TextMeasurer};
 use crate::{
     draw::{DrawListBuilder, Rect},
     interact::{Hit, Input, Outcome},
@@ -36,6 +36,11 @@ pub trait CustomWidget: 'static {
         false
     }
 
+    /// Independently addressable readings in focus order.
+    fn axes(&self) -> Option<[AxisValue; 2]> {
+        None
+    }
+
     /// Looks up a device picture painted by this component.
     ///
     /// The retained Vello host borrows this declaration while replaying the
@@ -50,6 +55,9 @@ pub trait CustomWidget: 'static {
         None
     }
 
+    /// Selects the axis that receives keyboard steps.
+    fn focus_axis(&mut self, _axis: Axis) {}
+
     /// Advances retained component state and returns at most one typed action.
     ///
     /// This hook is the egress for actions recognised while drawing or by a
@@ -57,6 +65,11 @@ pub trait CustomWidget: 'static {
     /// it only from its normal animation-frame lifecycle.
     fn frame(&mut self, _elapsed: Duration) -> Option<Self::Action> {
         None
+    }
+
+    /// Whether this point belongs to the widget during retained hit testing.
+    fn hit_test(&self, hit: Hit) -> bool {
+        hit.over()
     }
 
     /// Handles one neutral input event in the component's local hit space.
@@ -81,6 +94,9 @@ pub trait CustomWidget: 'static {
     fn repaint(&self) -> Repaint {
         Repaint::None
     }
+
+    /// Restores the readings of the same control after a remount.
+    fn restore_axes(&mut self, _axes: [AxisValue; 2]) {}
 }
 
 pub(crate) struct MappedCustom<Widget, Map> {
@@ -105,6 +121,10 @@ where
     delegate::delegate! {
         to self.widget {
             fn accepts_text_input(&self) -> bool;
+            fn hit_test(&self, hit: Hit) -> bool;
+            fn axes(&self) -> Option<[AxisValue; 2]>;
+            fn focus_axis(&mut self, axis: Axis);
+            fn restore_axes(&mut self, axes: [AxisValue; 2]);
             #[cfg(feature = "masonry")]
             fn external_image(
                 &self,

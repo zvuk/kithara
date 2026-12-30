@@ -6,7 +6,10 @@ mod column;
 mod custom_frames;
 mod custom_route;
 mod external_image;
+mod mounted_pair;
+mod pair_host;
 mod snap;
+mod two_axis_pager;
 mod viewport;
 
 use std::sync::LazyLock;
@@ -18,12 +21,20 @@ use kithara_ui::{
     builtin,
     draw::Pt,
     ids::SourceUri,
-    interact::{Input, PointerPhase, Scroll, mouse},
+    interact::{Input, Key, Modifiers, PointerPhase, Scroll, mouse},
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
     render::{ReadValue, Reads, Skin, TableCell, TableRow, UiEvent, WriteValue},
     shaping::FontPolicy,
     source::MemResolver,
 };
+
+fn key_press(key: Key<'_>) -> Input<'_> {
+    Input::KeyPressed {
+        key,
+        modifiers: Modifiers::default(),
+        text: None,
+    }
+}
 
 #[derive(Default)]
 struct Editor {

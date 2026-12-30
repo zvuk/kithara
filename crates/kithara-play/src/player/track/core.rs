@@ -6,7 +6,9 @@ use kithara_events::TrackId;
 use kithara_platform::sync::Arc;
 use kithara_render::{
     LaneFrame, LaneProtocol, ServiceClass,
-    bridge::{DeckPart, Fade, Slot, SlotMark, SlotOutputSnapshot, SlotState, TrackClock},
+    bridge::{
+        DeckPart, Fade, Slot, SlotMark, SlotOutputSnapshot, SlotSnapshot, SlotState, TrackClock,
+    },
 };
 use kithara_signal::{AudioChunkInfo, FrameCount, SegmentId, SessionEpoch, SessionFrame};
 use kithara_stream::PlayheadRead;
@@ -242,26 +244,30 @@ impl PlayerImpl {
                 }
                 self.output = slot.output;
             }
-            self.mark = slot.mark.filter(|mark| mark.lane.segment == segment);
-            if let Some(source) = slot.source.filter(|info| info.segment == segment)
-                && !matches!(self.status, TrackStatus::Released)
-            {
-                if slot.state == SlotState::Playing {
-                    self.mark_epoch = slot.binding.map(|binding| binding.epoch());
-                }
-                if self.segment.id == segment && self.segment.origin.is_none() {
-                    self.segment.origin = Some(source.timestamp);
-                }
-                self.observed_source = Some(source);
-                self.extent = Extent::of(Some(source));
+            self.observe_playback(slot, segment);
+        }
+    }
+
+    fn observe_playback(&mut self, slot: &SlotSnapshot, segment: SegmentId) {
+        self.mark = slot.mark.filter(|mark| mark.lane.segment == segment);
+        if let Some(source) = slot.source.filter(|info| info.segment == segment)
+            && !matches!(self.status, TrackStatus::Released)
+        {
+            if slot.state == SlotState::Playing {
+                self.mark_epoch = slot.binding.map(|binding| binding.epoch());
             }
-            if let Some(mark) = self.mark
-                && slot.position.is_finite()
-                && slot.position >= 0.0
-                && let Some(position) = self.content_mark_position(mark)
-            {
-                self.position = position;
+            if self.segment.id == segment && self.segment.origin.is_none() {
+                self.segment.origin = Some(source.timestamp);
             }
+            self.observed_source = Some(source);
+            self.extent = Extent::of(Some(source));
+        }
+        if let Some(mark) = self.mark
+            && slot.position.is_finite()
+            && slot.position >= 0.0
+            && let Some(position) = self.content_mark_position(mark)
+        {
+            self.position = position;
         }
     }
 

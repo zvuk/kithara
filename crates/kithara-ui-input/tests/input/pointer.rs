@@ -1,5 +1,7 @@
 use kithara_test_utils::kithara;
-use kithara_ui_input::{LeadPointer, MOUSE, PointerId, PointerInput, PointerPhase};
+use kithara_ui_input::{
+    LeadPointer, MOUSE, PointerButton, PointerId, PointerInput, PointerPhase, mouse,
+};
 
 fn event(id: PointerId, phase: PointerPhase) -> PointerInput {
     PointerInput::new(id, None, phase, None, 1)
@@ -52,4 +54,43 @@ fn a_lead_at_the_last_finger_numbers_ignores_a_foreign_up(
     assert!(lead.admits(event(owner, PointerPhase::Move)));
     assert!(lead.admits(PointerInput::cancel_every()));
     assert!(lead.admits(event(PointerId::finger(foreign), PointerPhase::Down)));
+}
+
+#[kithara::test]
+fn secondary_release_keeps_the_primary_lead() {
+    let mut lead = LeadPointer::default();
+    let button = |b, phase| PointerInput::new(MOUSE, Some(b), phase, None, 1);
+    assert!(lead.admits(button(PointerButton::Primary, PointerPhase::Down)));
+    assert!(!lead.admits(button(PointerButton::Secondary, PointerPhase::Down)));
+    assert!(!lead.admits(button(PointerButton::Secondary, PointerPhase::Up)));
+    assert!(!lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
+    assert!(lead.admits(button(PointerButton::Primary, PointerPhase::Up)));
+    assert!(lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
+}
+
+#[kithara::test]
+#[case::mouse(PointerPhase::DoubleClick, true, true)]
+#[case::implicit_click(PointerPhase::DoubleClick, true, false)]
+#[case::explicit_click(PointerPhase::DoubleClick, false, true)]
+#[case::implicit_up(PointerPhase::Up, true, false)]
+#[case::explicit_up(PointerPhase::Up, false, true)]
+fn primary_release_admits_a_new_lead(
+    #[case] phase: PointerPhase,
+    #[case] press: bool,
+    #[case] explicit: bool,
+) {
+    let mut lead = LeadPointer::default();
+    let mut down = mouse(PointerPhase::Down, None);
+    down.button = press.then_some(PointerButton::Primary);
+    assert!(lead.admits(down));
+    let mut end = mouse(phase, None);
+    for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
+        assert!(!lead.admits(PointerInput {
+            button: Some(button),
+            ..end
+        }));
+    }
+    end.button = explicit.then_some(PointerButton::Primary);
+    assert!(lead.admits(end));
+    assert!(lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
 }
