@@ -50,7 +50,8 @@ impl BarParts {
     }
 
     /// The bar and the button of each mode, side by side inside the frame. A
-    /// button begins with the line that parts it from what is before it.
+    /// button begins with the line that parts it from what is before it. The
+    /// buttons that do not fit share the width of the frame.
     pub(crate) fn split(&self, bounds: Rect) -> (Rect, Vec<Rect>) {
         let inner = Rect {
             h: (bounds.h - self.line * 2.0).max(0.0),
@@ -58,21 +59,29 @@ impl BarParts {
             x: bounds.x + self.line,
             y: bounds.y + self.line,
         };
+        let wanted: f32 = self.modes.iter().sum();
         let bar = Rect {
-            w: (inner.w - self.modes.iter().sum::<f32>()).max(0.0),
+            w: (inner.w - wanted).max(0.0),
             ..inner
         };
+        let fit = if wanted > inner.w {
+            inner.w / wanted
+        } else {
+            1.0
+        };
+        let right = inner.x + inner.w;
         let mut x = bar.x + bar.w;
         let modes = self
             .modes
             .iter()
             .map(|width| {
-                let mode = Rect {
-                    w: *width,
-                    x,
-                    ..inner
+                let w = if fit < 1.0 {
+                    (*width * fit).min(right - x)
+                } else {
+                    *width
                 };
-                x += width;
+                let mode = Rect { w, x, ..inner };
+                x += w;
                 mode
             })
             .collect();
@@ -187,3 +196,7 @@ impl RouteBar {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/route_bar.rs"]
+mod tests;
