@@ -10,7 +10,7 @@ pub trait PreparedStorage {
     fn storage_bytes(&self) -> usize;
 }
 
-/// Floats use f64 and flush subnormals. Integers use i128 with 16 guard bits
+/// Floats use f64 and flush subnormal arithmetic results. Integers use i128 with 16 guard bits
 /// and 56 fractional coefficient bits. Dot products round ties away from zero.
 /// Coefficient and history magnitudes cannot exceed 8 and 2^88 for integers.
 pub trait StatefulSample: TypedPcm {
@@ -18,6 +18,9 @@ pub trait StatefulSample: TypedPcm {
     type History: Copy;
     #[doc(hidden)]
     const ZERO: Self::History;
+
+    #[doc(hidden)]
+    fn checked_history(value: Self::History) -> Result<Self::History, SampleError>;
 
     #[doc(hidden)]
     fn coefficient(value: f64) -> Result<Self::History, StatefulError>;

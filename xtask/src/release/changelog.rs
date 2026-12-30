@@ -22,7 +22,7 @@ pub(super) fn write(
     tools: &ToolsConfig,
     version: Option<&str>,
 ) -> Result<()> {
-    let text = render(root, cfg, tools, "HEAD", version)?;
+    let text = render(root, cfg, tools, "HEAD", version, None)?;
     let output = root.join(&cfg.output);
     fs::write(&output, text).with_context(|| format!("writing {}", output.display()))
 }
@@ -38,9 +38,10 @@ pub(super) fn render(
     tools: &ToolsConfig,
     head: &str,
     version: Option<&str>,
+    superseded: Option<&str>,
 ) -> Result<String> {
     let listing = git(root, &["tag", "--list", "v[0-9]*", "--contains", &cfg.base])?;
-    let tags = release_tags(&listing, &cfg.base)?;
+    let tags = release_tags(&listing, &cfg.base, superseded)?;
     if let Some(version) = version {
         admit(version, &cfg.base, &tags)?;
     }
@@ -54,18 +55,25 @@ pub(super) fn render(
     let count = sections.len();
     let mut out = String::new();
     for (index, section) in sections.iter().enumerate() {
-        out.push_str(&cliff(root, cfg, tools, section, strip(index, count))?);
+        out.push_str(&cliff(
+            root,
+            cfg,
+            tools,
+            section,
+            strip(index, count),
+            superseded,
+        )?);
     }
     Ok(out)
 }
 
 /// Release tags after `base`, oldest first.
-fn release_tags(listing: &str, base: &str) -> Result<Vec<String>> {
+fn release_tags(listing: &str, base: &str, superseded: Option<&str>) -> Result<Vec<String>> {
     let base_version = tag_version(base)?;
     let mut tags = Vec::new();
     for tag in listing.lines().map(str::trim).filter(|tag| !tag.is_empty()) {
         let version = tag_version(tag)?;
-        if version > base_version {
+        if version > base_version && Some(tag) != superseded {
             tags.push((version, tag.to_string()));
         }
     }
@@ -126,10 +134,16 @@ fn cliff(
     tools: &ToolsConfig,
     section: &Section,
     strip: Option<&str>,
+    superseded: Option<&str>,
 ) -> Result<String> {
     let program = tools.program("git-cliff");
     let mut command = Command::new(program);
     command.current_dir(root).arg("--config").arg(&cfg.config);
+    if let Some(tag) = superseded {
+        command
+            .arg("--ignore-tags")
+            .arg(format!("^{}$", regex::escape(tag)));
+    }
     if let Some(strip) = strip {
         command.args(["--strip", strip]);
     }
@@ -165,16 +179,34 @@ mod tests {
     fn release_tags_follow_the_base_in_version_order() {
         let listing = "v0.0.1-alpha4\nv0.0.1-alpha6\nv0.0.1-alpha5\nv0.0.1\n";
 
-        let tags = release_tags(listing, "v0.0.1-alpha4").unwrap();
+        let tags = release_tags(listing, "v0.0.1-alpha4", None).expect("release tags");
 
         assert_eq!(tags, ["v0.0.1-alpha5", "v0.0.1-alpha6", "v0.0.1"]);
     }
 
     #[test]
     fn a_release_tag_must_be_a_version() {
-        let error = release_tags("v0.0.1-alpha5\nvnext\n", "v0.0.1-alpha4").unwrap_err();
+        let error =
+            release_tags("v0.0.1-alpha5\nvnext\n", "v0.0.1-alpha4", None).expect_err("invalid tag");
 
         assert!(error.to_string().contains("vnext"), "{error}");
+    }
+
+    #[test]
+    fn a_replacement_excludes_only_its_own_tag() -> Result<()> {
+        let listing = "v1.0.0\nv1.0.1\nv1.0.2\n";
+        let tags = release_tags(listing, "v1.0.0", Some("v1.0.2"))?;
+        admit("1.0.2", "v1.0.0", &tags)?;
+        assert_eq!(
+            sections("v1.0.0", &tags, "source", Some("1.0.2")),
+            [
+                section("v1.0.1..source", Some("v1.0.2")),
+                section("v1.0.0..v1.0.1", None),
+            ]
+        );
+        let newer = release_tags(listing, "v1.0.0", Some("v1.0.1"))?;
+        assert!(admit("1.0.1", "v1.0.0", &newer).is_err());
+        Ok(())
     }
 
     #[test]

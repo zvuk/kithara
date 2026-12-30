@@ -738,8 +738,11 @@ pub(super) fn portable(
             (phase, button.button.map(pointer_button), button.state.count)
         }
         PointerEvent::Leave(_) => (PointerPhase::Leave, None, 0),
-        PointerEvent::Cancel(_) => {
+        PointerEvent::Cancel(info) => {
             *double_click = false;
+            if info.pointer_id.is_none() {
+                return Some(Input::Pointer(PointerInput::cancel_every()));
+            }
             (PointerPhase::Cancel, None, 0)
         }
         PointerEvent::Scroll(scroll) => {

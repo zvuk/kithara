@@ -1,5 +1,3 @@
-//! Borrowed contiguous sample slices and atomic checked/saturating block math.
-
 use core::{
     mem::{align_of, size_of},
     ops::{Deref, Range},
@@ -15,11 +13,13 @@ use crate::{
 };
 
 /// Disjoint pair of mutable sample views returned by [`SampleSliceMut::split_at_mut`].
-pub type SplitMut<'a, T, P> = (SampleSliceMut<'a, T, P>, SampleSliceMut<'a, T, P>);
+pub type SplitMut<'buf, T, P> = (SampleSliceMut<'buf, T, P>, SampleSliceMut<'buf, T, P>);
 
 /// Immutable borrowed slice of validated [`Sample`] elements.
 #[derive(Copy, Clone, Debug)]
-pub struct SampleSlice<'a, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(&'a [Sample<T, P>]);
+pub struct SampleSlice<'buf, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
+    &'buf [Sample<T, P>],
+);
 
 impl<T: SampleRepr, P> PartialEq for SampleSlice<'_, T, P>
 where
@@ -43,22 +43,6 @@ impl<T: SampleRepr, P> Deref for SampleSlice<'_, T, P> {
 }
 
 impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
-    /// Wrap an already-validated slice of samples in O(1) without scanning elements.
-    /// # Errors
-    /// Returns [`SliceError::InvalidPolicy`] if `P` is invalid.
-    #[inline]
-    pub fn try_from_samples(samples: &'a [Sample<T, P>]) -> Result<Self, SliceError> {
-        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
-        Ok(Self(samples))
-    }
-
-    /// Borrow a subslice without rescanning elements.
-    #[must_use]
-    #[inline]
-    pub fn subslice(self, range: Range<usize>) -> Option<Self> {
-        self.0.get(range).map(Self)
-    }
-
     /// Split into two disjoint views at `mid` without rescanning.
     #[must_use]
     #[inline]
@@ -68,9 +52,33 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
             (Self(l), Self(r))
         })
     }
+
+    /// Borrow a subslice without rescanning elements.
+    #[must_use]
+    #[inline]
+    pub fn subslice(self, range: Range<usize>) -> Option<Self> {
+        self.0.get(range).map(Self)
+    }
+
+    /// Wrap an already-validated slice of samples in O(1) without scanning elements.
+    /// # Errors
+    /// Returns [`SliceError::InvalidPolicy`] if `P` is invalid.
+    #[inline]
+    pub fn try_from_samples(samples: &'a [Sample<T, P>]) -> Result<Self, SliceError> {
+        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
+        Ok(Self(samples))
+    }
 }
 
 impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
+    #[must_use]
+    #[inline]
+    pub const fn as_raw(self) -> &'a [T::Raw] {
+        // SAFETY: `Sample<T, P>` is `#[repr(transparent)]` over `T::Storage`, and
+        // `RawLayoutRepr` guarantees identical layout and read validity for `T::Raw`.
+        unsafe { slice::from_raw_parts(self.0.as_ptr().cast::<T::Raw>(), self.0.len()) }
+    }
+
     /// Admit a raw slice in O(1) when `T::ALL_RAW_VALID && P::IS_FULL_SCALE_COMPATIBLE`,
     /// otherwise scan once and report the first failing index.
     /// # Errors
@@ -85,20 +93,12 @@ impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSlice<'a, T, P> {
             unsafe { slice::from_raw_parts(raw.as_ptr().cast::<Sample<T, P>>(), raw.len()) };
         Ok(Self(samples))
     }
-
-    #[must_use]
-    #[inline]
-    pub const fn as_raw(self) -> &'a [T::Raw] {
-        // SAFETY: `Sample<T, P>` is `#[repr(transparent)]` over `T::Storage`, and
-        // `RawLayoutRepr` guarantees identical layout and read validity for `T::Raw`.
-        unsafe { slice::from_raw_parts(self.0.as_ptr().cast::<T::Raw>(), self.0.len()) }
-    }
 }
 
 /// Mutable borrowed slice of validated [`Sample`] elements (no safe `&mut [T::Raw]` escape).
 #[derive(Debug)]
-pub struct SampleSliceMut<'a, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
-    &'a mut [Sample<T, P>],
+pub struct SampleSliceMut<'buf, T: SampleRepr, P = <T as SampleRepr>::DefaultPolicy>(
+    &'buf mut [Sample<T, P>],
 );
 
 impl<T: SampleRepr, P> Deref for SampleSliceMut<'_, T, P> {
@@ -111,36 +111,20 @@ impl<T: SampleRepr, P> Deref for SampleSliceMut<'_, T, P> {
 }
 
 impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
-    /// Wrap an already-validated mutable slice of samples in O(1).
-    /// # Errors
-    /// Returns [`SliceError::InvalidPolicy`] if `P` is invalid.
-    #[inline]
-    pub fn try_from_samples_mut(samples: &'a mut [Sample<T, P>]) -> Result<Self, SliceError> {
-        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
-        Ok(Self(samples))
-    }
-
     #[must_use]
     #[inline]
     pub const fn as_slice(&self) -> SampleSlice<'_, T, P> {
         SampleSlice(self.0)
     }
 
-    /// Borrow a mutable subslice without rescanning elements.
-    #[must_use]
+    /// Copy all elements from `src` into `self` without rescanning.
+    /// # Errors
+    /// Returns [`SliceError::LengthMismatch`] if `self.len() != src.len()`.
     #[inline]
-    pub fn subslice_mut(&mut self, range: Range<usize>) -> Option<SampleSliceMut<'_, T, P>> {
-        self.0.get_mut(range).map(SampleSliceMut)
-    }
-
-    /// Split into two disjoint mutable views at `mid` without rescanning.
-    #[must_use]
-    #[inline]
-    pub fn split_at_mut(&mut self, mid: usize) -> Option<SplitMut<'_, T, P>> {
-        (mid <= self.0.len()).then(|| {
-            let (l, r) = self.0.split_at_mut(mid);
-            (SampleSliceMut(l), SampleSliceMut(r))
-        })
+    pub fn copy_from(&mut self, src: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
+        check_equal_len(self.0.len(), src.0.len())?;
+        self.0.copy_from_slice(src.0);
+        Ok(())
     }
 
     #[inline]
@@ -159,16 +143,6 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         Ok(())
     }
 
-    /// Copy all elements from `src` into `self` without rescanning.
-    /// # Errors
-    /// Returns [`SliceError::LengthMismatch`] if `self.len() != src.len()`.
-    #[inline]
-    pub fn copy_from(&mut self, src: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        check_equal_len(self.0.len(), src.0.len())?;
-        self.0.copy_from_slice(src.0);
-        Ok(())
-    }
-
     /// Sanitize `raw` elements into `self` through `T::sanitize_raw` and clip into `P`.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidPolicy`].
@@ -183,9 +157,41 @@ impl<'a, T: SampleRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         }
         Ok(())
     }
+
+    /// Split into two disjoint mutable views at `mid` without rescanning.
+    #[must_use]
+    #[inline]
+    pub fn split_at_mut(&mut self, mid: usize) -> Option<SplitMut<'_, T, P>> {
+        (mid <= self.0.len()).then(|| {
+            let (l, r) = self.0.split_at_mut(mid);
+            (SampleSliceMut(l), SampleSliceMut(r))
+        })
+    }
+
+    /// Borrow a mutable subslice without rescanning elements.
+    #[must_use]
+    #[inline]
+    pub fn subslice_mut(&mut self, range: Range<usize>) -> Option<SampleSliceMut<'_, T, P>> {
+        self.0.get_mut(range).map(SampleSliceMut)
+    }
+
+    /// Wrap an already-validated mutable slice of samples in O(1).
+    /// # Errors
+    /// Returns [`SliceError::InvalidPolicy`] if `P` is invalid.
+    #[inline]
+    pub fn try_from_samples_mut(samples: &'a mut [Sample<T, P>]) -> Result<Self, SliceError> {
+        P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
+        Ok(Self(samples))
+    }
 }
 
 impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
+    #[must_use]
+    #[inline]
+    pub const fn as_raw(&self) -> &[T::Raw] {
+        self.as_slice().as_raw()
+    }
+
     /// Admit a mutable raw slice in O(1) when `T::ALL_RAW_VALID && P::IS_FULL_SCALE_COMPATIBLE`,
     /// otherwise scan once and report the first failing index.
     /// # Errors
@@ -201,12 +207,6 @@ impl<'a, T: RawLayoutRepr, P: SamplePolicy<T>> SampleSliceMut<'a, T, P> {
         };
         Ok(Self(samples))
     }
-
-    #[must_use]
-    #[inline]
-    pub const fn as_raw(&self) -> &[T::Raw] {
-        self.as_slice().as_raw()
-    }
 }
 
 impl<T: SampleMath, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
@@ -215,6 +215,13 @@ impl<T: SampleMath, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
     pub fn checked_add(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
         apply_zip::<true, _, _, _>(self.0, rhs.0, Sample::checked_add)
+    }
+
+    /// Checked domain negation; atomic on error.
+    /// # Errors
+    /// Returns [`SliceError::InvalidElement`] at the first failing element.
+    pub fn checked_neg(&mut self) -> Result<(), SliceError> {
+        apply_map::<true, _, _, _>(self.0, Sample::checked_neg)
     }
 
     /// Checked element-wise subtraction; leaves `self` unchanged on error.
@@ -231,20 +238,6 @@ impl<T: SampleMath, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
         apply_zip::<false, _, _, _>(self.0, rhs.0, Sample::saturating_add)
     }
 
-    /// Saturating element-wise subtraction clamped to `P`.
-    /// # Errors
-    /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
-    pub fn saturating_sub(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
-        apply_zip::<false, _, _, _>(self.0, rhs.0, Sample::saturating_sub)
-    }
-
-    /// Checked domain negation; atomic on error.
-    /// # Errors
-    /// Returns [`SliceError::InvalidElement`] at the first failing element.
-    pub fn checked_neg(&mut self) -> Result<(), SliceError> {
-        apply_map::<true, _, _, _>(self.0, Sample::checked_neg)
-    }
-
     /// Saturating domain negation clamped to `P` in a single pass.
     /// # Errors
     /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
@@ -252,16 +245,16 @@ impl<T: SampleMath, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
         P::validate().map_err(|source| SliceError::InvalidPolicy { source })?;
         apply_map::<false, _, _, _>(self.0, Sample::saturating_neg)
     }
+
+    /// Saturating element-wise subtraction clamped to `P`.
+    /// # Errors
+    /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
+    pub fn saturating_sub(&mut self, rhs: SampleSlice<'_, T, P>) -> Result<(), SliceError> {
+        apply_zip::<false, _, _, _>(self.0, rhs.0, Sample::saturating_sub)
+    }
 }
 
 impl<T: FloatSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
-    /// Checked element-wise scaling `self[i] *= gain`; atomic on error.
-    /// # Errors
-    /// Returns [`SliceError::InvalidElement`] at the first failing index.
-    pub fn checked_scale(&mut self, gain: T) -> Result<(), SliceError> {
-        apply_map::<true, _, _, _>(self.0, |s| s.checked_scale(gain))
-    }
-
     /// Checked fused multiply-add; atomic on error.
     /// # Errors
     /// Returns [`SliceError::LengthMismatch`] or [`SliceError::InvalidElement`].
@@ -273,12 +266,11 @@ impl<T: FloatSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
         apply_zip::<true, _, _, _>(self.0, add.0, |s, a| s.checked_mul_add(gain, a))
     }
 
-    /// Saturating element-wise scaling clamped to `P` in a single pass.
+    /// Checked element-wise scaling `self[i] *= gain`; atomic on error.
     /// # Errors
-    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
-    pub fn saturating_scale(&mut self, gain: T) -> Result<(), SliceError> {
-        validate_saturating_gain::<T, P>(self.0.len(), gain)?;
-        apply_map::<false, _, _, _>(self.0, |s| s.saturating_scale_validated(gain))
+    /// Returns [`SliceError::InvalidElement`] at the first failing index.
+    pub fn checked_scale(&mut self, gain: T) -> Result<(), SliceError> {
+        apply_map::<true, _, _, _>(self.0, |s| s.checked_scale(gain))
     }
 
     /// Saturating fused multiply-add clamped to `P` in a single pass.
@@ -294,6 +286,14 @@ impl<T: FloatSample, P: SamplePolicy<T>> SampleSliceMut<'_, T, P> {
         apply_zip::<false, _, _, _>(self.0, add.0, |s, a| {
             s.saturating_mul_add_validated(gain, a)
         })
+    }
+
+    /// Saturating element-wise scaling clamped to `P` in a single pass.
+    /// # Errors
+    /// Returns [`SliceError::InvalidPolicy`] or [`SliceError::InvalidElement`].
+    pub fn saturating_scale(&mut self, gain: T) -> Result<(), SliceError> {
+        validate_saturating_gain::<T, P>(self.0.len(), gain)?;
+        apply_map::<false, _, _, _>(self.0, |s| s.saturating_scale_validated(gain))
     }
 }
 

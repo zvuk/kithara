@@ -290,6 +290,7 @@ async fn a_nonzero_initial_media_load_reaches_its_raw_source_target_without_reop
             deck_delivery: FrameCount::new(0),
             output,
             deck,
+            tempo_revision: None,
             planned_tempo: &planned_tempo,
         });
         run(&mut out)

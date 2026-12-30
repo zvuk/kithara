@@ -30,8 +30,7 @@ mod worker;
     not(target_os = "ios")
 ))]
 pub use app::{
-    AppQueueFixture, LazyAppQueueFixture, app_drm, app_queue, app_track_source, live_app_queue,
-    prod_document,
+    AppQueueFixture, app_drm, app_queue, app_track_source, live_app_queue, prod_document,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use disk_queue::{DiskQueue, RenderPacing, open_paced_queue};

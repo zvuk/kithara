@@ -54,6 +54,10 @@ impl Probe {
         read(&mut self.0.lock().expect("deck observation lock"))
     }
 
+    pub(super) fn requested(&self) -> bool {
+        self.read(|view| view.snapshot.track.sync.expect("linked").requested)
+    }
+
     pub(super) fn send(&self, command: TrackCommand) {
         self.read(|observation| observation.commands.push(command));
     }
@@ -169,6 +173,10 @@ impl LinkedDeck<TestPools> for ObservedDeck {
         sent
     }
 
+    fn sync_requested(&self) -> bool {
+        LinkedPlayer::sync_requested(&self.inner)
+    }
+
     fn synced(&self) -> bool {
         LinkedPlayer::synced(&self.inner)
     }
@@ -186,6 +194,7 @@ pub(super) struct HostScript {
     pub sent: Vec<(Seq, Tempo, When<SessionFrame>)>,
     pub answers: Vec<HostSettled>,
     pub continuous_output: bool,
+    pub blocked: Option<DeckId>,
 }
 
 #[derive(Clone)]
@@ -209,6 +218,10 @@ impl HostControl {
 
     pub(super) fn at(&self, now: i64) {
         self.edit(|script| script.clock = Some(fixture_clock(now)));
+    }
+
+    pub(super) fn block_release(&self, id: DeckId) {
+        self.edit(|script| script.blocked = Some(id));
     }
 
     pub(super) fn axis(&self, epoch: u64, frame: i64, beat: f64, bpm: f64, sample_rate: u32) {
@@ -424,6 +437,10 @@ impl HostOwner<TestPools> for ScriptedHost {
         None
     }
 
+    fn blocked_release(&mut self, id: DeckId) -> Option<PlayError> {
+        (self.control.edit(|script| script.blocked) == Some(id)).then_some(PlayError::NotReady)
+    }
+
     fn render_offline(
         &mut self,
         _position: u64,
@@ -474,6 +491,7 @@ pub(super) fn host() -> (Host, HostControl) {
         sent: Vec::new(),
         answers: Vec::new(),
         continuous_output: false,
+        blocked: None,
     })));
     (
         LinkedHost::new(

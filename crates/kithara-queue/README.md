@@ -72,6 +72,15 @@ handover it returns `NotReady` until that handover settles.
 `next` starts the prepared automatic successor without waiting for track end.
 An accepted manual target remains the cursor for later `next` calls.
 
+`QueueControl::snapshot()` reads the shown track and the session frame together.
+The track retains its source position, consumed mark and SYNC observation.
+`requested_position` holds the seek preview used by `position_seconds()`.
+`seek_command()` binds the seek to the shown item, receiver and segment.
+`rate()` returns zero until the mixer confirms playback on the current segment.
+
+`sync_default` sets the intent for later tracks. Each track starts without
+confirmed synchronization. With SYNC off, manual speed controls remain active.
+
 For an exact future output frame, use `post(QueueCommand::Next { transition, at: When::At(frame) })`, with `When` from `kithara-command`. The successor must
 already be prepared. A late frame or unavailable successor is refused without
 changing playback or an accepted transition. An accepted exact start never

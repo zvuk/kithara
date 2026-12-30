@@ -1217,7 +1217,18 @@ fn push_geometry(failures: &mut Vec<String>, notes: &mut Vec<String>, capture: &
         failures.push("native phases need both track starts".to_owned());
         return;
     };
-    for span in [outgoing, incoming] {
+    for (span, observed) in [
+        (outgoing, capture.outgoing_on),
+        (incoming, capture.incoming_on),
+    ] {
+        if let Some(frame) = observed
+            && frame <= span.output_start
+        {
+            failures.push(format!(
+                "track {} reported On at {frame} before PCM consumption began at {}",
+                span.track, span.output_start
+            ));
+        }
         if span
             .span
             .source_ratio_at(0)

@@ -44,7 +44,7 @@ fn until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
 )]
 #[case::apple(DecoderBackend::default())]
 #[case::software(DecoderBackend::Symphonia)]
-#[ignore = "requires baked DRM config, a supplied Zvuk account token and CoreAudio output"]
+#[ignore = "run: just test run --flash=off -p kithara-app --lib --features zvuk,keystore --run-ignored=only -E 'test(~baked_configuration_and_coreaudio_play_playlist_rows)'"]
 async fn baked_configuration_and_coreaudio_play_playlist_rows(#[case] backend: DecoderBackend) {
     for name in ["KITHARA_DRM_PROD_KEY", "KITHARA_DRM_PROD_SP_ZV_TOKEN"] {
         assert!(

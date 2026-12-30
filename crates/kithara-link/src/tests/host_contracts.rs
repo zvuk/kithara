@@ -699,3 +699,16 @@ fn a_linked_host_requires_a_continuous_output_clock() {
     let (_host, control) = host();
     assert!(control.edit(|script| script.continuous_output));
 }
+
+#[kithara::test]
+fn a_linked_host_forwards_a_blocked_release_to_its_owner() {
+    let (mut host, control) = host();
+    let blocked = DeckId::allocate().expect("blocked deck identity");
+    let ordinary = DeckId::allocate().expect("ordinary deck identity");
+    control.block_release(blocked);
+    assert!(matches!(
+        host.blocked_release(blocked),
+        Some(PlayError::NotReady)
+    ));
+    assert!(host.blocked_release(ordinary).is_none());
+}

@@ -78,8 +78,9 @@ assert_eq!(u8::from(Share::default()), 100);
 
 ### Events
 
-`Event` implements the event marker for a concrete struct or enum. It refuses
-unions and type, lifetime, or const parameters. `EventSet` accepts a nonempty
+`Event` derives a lowercase topic from the type name. It removes one trailing
+`Event` if a name remains. The kind is the variant name or the struct name.
+It rejects unions and type, lifetime, or const parameters. `EventSet` accepts a nonempty
 concrete enum of tuple variants, each wrapping one event type.
 
 ```rust

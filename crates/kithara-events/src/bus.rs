@@ -9,7 +9,7 @@ use portable_atomic::{AtomicU64, Ordering};
 use smallvec::SmallVec;
 
 use crate::{
-    Envelope, Event, EventMeta, EventReceiver, EventSet, ScopeLabel,
+    Envelope, Event, EventMeta, EventReceiver, EventRecord, EventSet, EventTap, ScopeLabel,
     scope::{BusScope, next_bus_id},
     topic::ScopeTopics,
 };
@@ -27,6 +27,7 @@ pub struct EventBus {
     pub(crate) scope: BusScope,
     pub(crate) label: ScopeLabel,
     next_seq: Arc<AtomicU64>,
+    tap: Option<Arc<dyn EventTap>>,
     topics: SmallVec<[Arc<ScopeTopics>; 4]>,
 }
 
@@ -40,6 +41,16 @@ impl EventBus {
             scope: BusScope::root(next_bus_id()),
             label: ScopeLabel::default(),
             next_seq: Arc::new(AtomicU64::new(0)),
+            tap: None,
+        }
+    }
+
+    /// Create a root bus that shares one tap with all descendants.
+    #[must_use]
+    pub fn with_tap(capacity: usize, tap: Arc<dyn EventTap>) -> Self {
+        Self {
+            tap: Some(tap),
+            ..Self::new(capacity)
         }
     }
 
@@ -62,8 +73,8 @@ impl EventBus {
         Arc::clone(&self.next_seq)
     }
 
-    /// Stamps `event` and sends it to every scope on this bus's path that has a
-    /// subscriber for its type.
+    /// Stamp the event and send it to the tap and subscribed scopes.
+    /// Real-time producers must use [`crate::DeferredBus::enqueue`].
     pub fn publish<S: EventSet>(&self, event: S) {
         let meta = self.meta(self.next_seq.fetch_add(1, Ordering::Relaxed), ts_micros());
         S::publish(self, meta, event);
@@ -71,9 +82,16 @@ impl EventBus {
 
     /// Sends an already-stamped event of one concrete type.
     ///
-    /// This is the seam `EventSet::publish` and [`DeferredBus::flush`] use to
-    /// re-publish an event under a sequence number taken earlier.
+    /// [`EventSet::publish`] and [`crate::DeferredBus::flush`] preserve the original sequence.
     pub fn publish_stamped<E: Event>(&self, meta: EventMeta, event: E) {
+        if let Some(tap) = &self.tap {
+            tap.record(EventRecord {
+                meta: meta.clone(),
+                topic: E::TOPIC,
+                kind: event.kind(),
+                payload: format!("{event:?}"),
+            });
+        }
         let mut targets = self.topics.iter().filter_map(|scope| scope.find::<E>());
         let Some(mut current) = targets.next() else {
             return;
@@ -100,6 +118,7 @@ impl EventBus {
             scope: self.scope.child(next_bus_id()),
             label: self.label.merged_with(label),
             next_seq: Arc::clone(&self.next_seq),
+            tap: self.tap.clone(),
         }
     }
 
@@ -395,14 +414,11 @@ mod typed_tests {
 
     use super::*;
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, Event)]
     struct Ping(u64);
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, Event)]
     struct Pong(u64);
-
-    impl Event for Ping {}
-    impl Event for Pong {}
 
     #[derive(Clone, Debug, PartialEq, Eq, crate::EventSet)]
     enum Probe {

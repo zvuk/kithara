@@ -1,5 +1,3 @@
-//! Transparent scalar [`Sample`] wrapper enforcing representation and policy invariants.
-
 use core::{fmt, marker::PhantomData};
 
 use crate::{error::SampleError, policy::SamplePolicy, repr::SampleRepr};
@@ -35,14 +33,32 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         Ok(Self::from_validated(storage))
     }
 
-    /// Construct physical silence (`T::EQUILIBRIUM`) validated against `P`.
+    /// Convert this sample to policy `Q`, clamping into `Q`'s valid range.
     /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid or rejects `T::EQUILIBRIUM`.
+    /// Returns [`SampleError::InvalidPolicy`] if `Q` is invalid.
     #[inline]
-    pub fn silence() -> Result<Self, SampleError> {
-        P::validate()?;
-        P::check(T::EQUILIBRIUM)?;
-        Ok(Self::from_validated(T::EQUILIBRIUM))
+    pub fn clip_into_policy<Q: SamplePolicy<T>>(self) -> Result<Sample<T, Q>, SampleError> {
+        Q::validate()?;
+        Q::clip(self.value).map(Sample::from_validated)
+    }
+
+    #[inline]
+    pub(crate) const fn from_validated(value: T::Storage) -> Self {
+        Self {
+            value,
+            _policy: PhantomData,
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn get(self) -> T::Raw {
+        T::to_raw(self.value)
+    }
+
+    #[inline]
+    pub(crate) fn into_inner(self) -> T::Storage {
+        self.value
     }
 
     /// Sanitize `raw` through `T::sanitize_raw` and clip into policy `P`.
@@ -54,10 +70,14 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         P::clip(T::sanitize_raw(raw)).map(Self::from_validated)
     }
 
-    #[must_use]
+    /// Construct physical silence (`T::EQUILIBRIUM`) validated against `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] if `P` is invalid or rejects `T::EQUILIBRIUM`.
     #[inline]
-    pub fn get(self) -> T::Raw {
-        T::to_raw(self.value)
+    pub fn silence() -> Result<Self, SampleError> {
+        P::validate()?;
+        P::check(T::EQUILIBRIUM)?;
+        Ok(Self::from_validated(T::EQUILIBRIUM))
     }
 
     /// Strictly convert this sample to policy `Q` without clipping.
@@ -69,28 +89,6 @@ impl<T: SampleRepr, P: SamplePolicy<T>> Sample<T, P> {
         Q::check(self.value)?;
         Ok(Sample::from_validated(self.value))
     }
-
-    /// Convert this sample to policy `Q`, clamping into `Q`'s valid range.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] if `Q` is invalid.
-    #[inline]
-    pub fn clip_into_policy<Q: SamplePolicy<T>>(self) -> Result<Sample<T, Q>, SampleError> {
-        Q::validate()?;
-        Q::clip(self.value).map(Sample::from_validated)
-    }
-
-    #[inline]
-    pub(crate) fn into_inner(self) -> T::Storage {
-        self.value
-    }
-
-    #[inline]
-    pub(crate) const fn from_validated(value: T::Storage) -> Self {
-        Self {
-            value,
-            _policy: PhantomData,
-        }
-    }
 }
 
 /// Domain-dispatched addition and subtraction for [`Sample`] and [`crate::SampleSliceMut`].
@@ -101,6 +99,13 @@ pub trait SampleMath: SampleRepr {
     fn checked_add_storage<P: SamplePolicy<Self>>(
         lhs: Self::Storage,
         rhs: Self::Storage,
+    ) -> Result<Self::Storage, SampleError>;
+
+    /// Checked domain negation.
+    /// # Errors
+    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
+    fn checked_neg_storage<P: SamplePolicy<Self>>(
+        value: Self::Storage,
     ) -> Result<Self::Storage, SampleError>;
 
     /// Checked domain subtraction.
@@ -119,26 +124,19 @@ pub trait SampleMath: SampleRepr {
         rhs: Self::Storage,
     ) -> Result<Self::Storage, SampleError>;
 
+    /// Saturating domain negation clamped to `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
+    fn saturating_neg_storage<P: SamplePolicy<Self>>(
+        value: Self::Storage,
+    ) -> Result<Self::Storage, SampleError>;
+
     /// Saturating domain subtraction clamped to `P`.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
     fn saturating_sub_storage<P: SamplePolicy<Self>>(
         lhs: Self::Storage,
         rhs: Self::Storage,
-    ) -> Result<Self::Storage, SampleError>;
-
-    /// Checked domain negation.
-    /// # Errors
-    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
-    fn checked_neg_storage<P: SamplePolicy<Self>>(
-        value: Self::Storage,
-    ) -> Result<Self::Storage, SampleError>;
-
-    /// Saturating domain negation clamped to `P`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
-    fn saturating_neg_storage<P: SamplePolicy<Self>>(
-        value: Self::Storage,
     ) -> Result<Self::Storage, SampleError>;
 }
 
@@ -149,6 +147,14 @@ impl<T: SampleMath, P: SamplePolicy<T>> Sample<T, P> {
     #[inline]
     pub fn checked_add(self, rhs: Self) -> Result<Self, SampleError> {
         T::checked_add_storage::<P>(self.value, rhs.value).map(Self::from_validated)
+    }
+
+    /// Checked domain negation (`-self` for floats; equilibrium-centered for integers).
+    /// # Errors
+    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
+    #[inline]
+    pub fn checked_neg(self) -> Result<Self, SampleError> {
+        T::checked_neg_storage::<P>(self.value).map(Self::from_validated)
     }
 
     /// Checked domain subtraction (`a - b` for floats; equilibrium-centered for integers).
@@ -167,27 +173,19 @@ impl<T: SampleMath, P: SamplePolicy<T>> Sample<T, P> {
         T::saturating_add_storage::<P>(self.value, rhs.value).map(Self::from_validated)
     }
 
-    /// Saturating domain subtraction clamped to policy `P`.
-    /// # Errors
-    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
-    #[inline]
-    pub fn saturating_sub(self, rhs: Self) -> Result<Self, SampleError> {
-        T::saturating_sub_storage::<P>(self.value, rhs.value).map(Self::from_validated)
-    }
-
-    /// Checked domain negation (`-self` for floats; equilibrium-centered for integers).
-    /// # Errors
-    /// Returns [`SampleError`] on invalid policy, overflow, or out-of-range.
-    #[inline]
-    pub fn checked_neg(self) -> Result<Self, SampleError> {
-        T::checked_neg_storage::<P>(self.value).map(Self::from_validated)
-    }
-
     /// Saturating domain negation clamped to policy `P`.
     /// # Errors
     /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
     #[inline]
     pub fn saturating_neg(self) -> Result<Self, SampleError> {
         T::saturating_neg_storage::<P>(self.value).map(Self::from_validated)
+    }
+
+    /// Saturating domain subtraction clamped to policy `P`.
+    /// # Errors
+    /// Returns [`SampleError::InvalidPolicy`] or [`SampleError::NonFinite`].
+    #[inline]
+    pub fn saturating_sub(self, rhs: Self) -> Result<Self, SampleError> {
+        T::saturating_sub_storage::<P>(self.value, rhs.value).map(Self::from_validated)
     }
 }

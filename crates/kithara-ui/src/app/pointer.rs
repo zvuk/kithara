@@ -22,6 +22,7 @@ pub(super) struct Pointers {
     lead: LeadPointer,
     /// Where the mouse stands. The wheel acts there.
     mouse: PhysicalPosition<f64>,
+    touch: PhysicalPosition<f64>,
 }
 
 impl Pointers {
@@ -30,7 +31,18 @@ impl Pointers {
     /// The pointer leaving the window ends every hover beneath it; without this the control it left
     /// would keep drawing itself lit.
     pub(super) fn event(&mut self, input: PointerInput, scale: f64) -> Option<PointerEvent> {
-        if !self.lead.admits(input) {
+        if matches!(input.button, Some(PointerButton::Other(_)))
+            && matches!(
+                input.phase,
+                PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+            )
+        {
+            return None;
+        }
+        if input.id != MOUSE && input.phase == PointerPhase::Down && input.at.is_none() {
+            return None;
+        }
+        if !self.lead.routes(input) {
             return None;
         }
         let at = self.locate(input, scale);
@@ -73,13 +85,19 @@ impl Pointers {
     }
 
     pub(super) fn locate(&mut self, input: PointerInput, scale: f64) -> PhysicalPosition<f64> {
-        let at = input.at.map_or(self.mouse, |at| {
-            PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale)
-        });
-        if input.id == MOUSE {
-            self.mouse = at;
+        let last = if input.id == MOUSE {
+            &mut self.mouse
+        } else {
+            &mut self.touch
+        };
+        if let Some(at) = input.at {
+            *last = PhysicalPosition::new(f64::from(at.x) * scale, f64::from(at.y) * scale);
         }
-        at
+        *last
+    }
+
+    pub(super) fn retire(&mut self) {
+        self.lead = LeadPointer::default();
     }
 
     /// The wheel, turned where the mouse stands.

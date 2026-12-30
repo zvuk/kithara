@@ -34,7 +34,7 @@ macro_rules! pool_derives {
 #[cfg(feature = "event")]
 macro_rules! event_derives {
     () => {
-        /// Implements the marker trait for a concrete event struct or enum.
+        /// Derives the topic and kind of a concrete event struct or enum.
         #[proc_macro_derive(Event)]
         pub fn event(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             let input = syn::parse_macro_input!(input as syn::DeriveInput);

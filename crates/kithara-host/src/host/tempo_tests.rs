@@ -2,7 +2,7 @@ use std::task::Waker;
 
 use kithara_command::{
     Batch, ChannelConfig, Inbox, Outcome, PublicationGuard, PublicationState, Rejection, Sender,
-    When, channel,
+    Seq, When, channel,
 };
 use kithara_config::{Config, ConfigOwner};
 use kithara_play::{
@@ -10,7 +10,7 @@ use kithara_play::{
     TempoProposal, TrackReceipt,
 };
 use kithara_render::{LaneCommand, LaneFrame, LaneProtocol, LaneTarget, rt::DeckMixerConfig};
-use kithara_signal::{SegmentId, SessionFrame};
+use kithara_signal::{SegmentId, SessionEpoch, SessionFrame};
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -26,6 +26,7 @@ struct Member {
     ready: bool,
     affected: bool,
     guards: Vec<PublicationGuard>,
+    proposed: Option<(SessionEpoch, Seq)>,
 }
 
 impl HostedDeck<TestPools> for Member {
@@ -51,6 +52,7 @@ impl HostedDeck<TestPools> for Member {
         }
         let participant = proposal.participants.pop().ok_or(PlayError::NotReady)?;
         self.guards.push(participant.guard());
+        self.proposed = Some(proposal.revision);
         let at = LaneFrame {
             segment: SegmentId::FIRST,
             frame: u64::try_from(i64::from(proposal.at))
@@ -102,6 +104,7 @@ fn member() -> (Member, Inbox<LaneProtocol>) {
             ready: true,
             affected: true,
             guards: Vec::new(),
+            proposed: None,
         },
         inbox,
     )
@@ -182,11 +185,18 @@ fn accepted_target(state: &TestState<Member>, at: SessionFrame) -> f64 {
     anchor.target_beats_per_second()
 }
 
-fn tempo(
-    state: &mut TestState<Member>,
-    bpm: f64,
-    when: When<SessionFrame>,
-) -> Option<kithara_command::Seq> {
+fn pass_revision(state: &mut TestState<Member>) -> Option<(SessionEpoch, Seq)> {
+    let mut seen = None;
+    state.owner.each_deck(&mut |_, _, _, pass| {
+        if let Some(held) = seen {
+            assert_eq!(pass.tempo_revision, held);
+        }
+        seen = Some(pass.tempo_revision);
+    });
+    seen.expect("deck pass")
+}
+
+fn tempo(state: &mut TestState<Member>, bpm: f64, when: When<SessionFrame>) -> Option<Seq> {
     state
         .owner
         .exec_tempo(Tempo::new(bpm).expect("tempo"), when, &mut ())
@@ -287,6 +297,11 @@ fn an_expired_earliest_tempo_is_placed_again() {
     assert!(state.owner.session.tempo_admission.is_pending());
     let at = ready(&mut lanes);
     state.owner.pass();
+    let revision = pass_revision(&mut state).expect("accepted retry");
+    assert_ne!(revision.1, seq);
+    state.owner.each_deck(&mut |_, member, _, _| {
+        assert_eq!(member.proposed, Some(revision));
+    });
     for lane in &mut lanes {
         let due = lane.next_due(at, 1).expect("replayed native frame");
         due.apply(kithara_render::LaneApplied {
@@ -370,6 +385,7 @@ fn accepted_restart_keeps_asap_identity_and_refuses_exact_axis(#[case] exact: bo
     answers.extend(state.owner.pass());
     assert!(state.owner.transport().expect("new axis").session_epoch() > before);
     if exact {
+        assert_eq!(pass_revision(&mut state), Some((before, seq)));
         assert_eq!(answers.iter().filter(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)).count(), 1);
         assert_eq!(applied_tempo(&state), 120.0);
     } else {
@@ -680,7 +696,7 @@ fn vote(lanes: &mut [Inbox<LaneProtocol>; 2], refuse: bool) {
     });
 }
 
-fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+fn settled_ok(answers: &[crate::HostSettled], seq: Seq, at: SessionFrame) -> bool {
     answers.iter().any(|answer| {
         matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(frame), .. }
             if *actual == seq && *frame == at)
@@ -688,8 +704,12 @@ fn settled_ok(answers: &[crate::HostSettled], seq: kithara_command::Seq, at: Ses
 }
 
 #[kithara::test]
-fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
+#[case::same_pass(false)]
+#[case::fold_first(true)]
+fn a_later_shared_tempo_keeps_the_earlier_independent_tempo(#[case] fold: bool) {
     let (mut state, mut lanes) = pair();
+    let epoch = state.owner.transport().expect("axis").session_epoch();
+    assert_eq!(pass_revision(&mut state), None);
     let (first_at, second_at) = (SessionFrame::new(16_384), SessionFrame::new(32_768));
     let first = tempo(&mut state, 180.0, When::At(first_at)).expect("first root");
     ready(&mut lanes);
@@ -702,7 +722,9 @@ fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
                 .is_some()
         );
     });
+    assert_eq!(pass_revision(&mut state), Some((epoch, first)));
     let second = tempo(&mut state, 150.0, When::At(second_at)).expect("second root");
+    assert_eq!(pass_revision(&mut state), Some((epoch, first)));
     vote(&mut lanes, false);
     state.owner.pass();
     assert_eq!(accepted_target(&state, first_at), 3.0);
@@ -711,7 +733,16 @@ fn a_later_shared_tempo_keeps_the_earlier_independent_tempo() {
         2.5,
         "an independent later tempo is admitted while the earlier one is in flight"
     );
+    assert_eq!(pass_revision(&mut state), Some((epoch, second)));
     apply(&mut lanes, lane_at(16_384));
+    if fold {
+        through(&mut state, 128, 16_512);
+        let answers = state.owner.pass();
+        assert!(settled_ok(&answers, first, first_at));
+        assert_eq!(applied_tempo(&state), 180.0);
+        assert_eq!(pass_revision(&mut state), Some((epoch, second)));
+        return;
+    }
     apply(&mut lanes, lane_at(32_768));
     through(&mut state, 128, 32_896);
     let answers = state.owner.pass();
@@ -891,4 +922,28 @@ fn dropping_the_owner_aborts_an_unaccepted_exact_publication() {
             .all(|guard| guard.state() == PublicationState::Aborted),
         "dropping the owner aborts the unaccepted publication for {seq:?}: {guards:?}"
     );
+}
+
+#[kithara::test]
+fn a_new_channel_restarts_caller_order_and_keeps_the_last_revision_until_acceptance() {
+    let (mut state, _lanes) = pair();
+    let timeline = &mut state.owner.session.timeline;
+    let (posts, _inbox) = kithara_command::mailbox::<(), ()>();
+    let first = posts.post(()).expect("first caller").seq();
+    let later = posts.post(()).expect("later caller").seq();
+    let old = SessionEpoch::new(1);
+    let new = SessionEpoch::new(2);
+    let change = crate::HostSettingsChange::Tempo(Tempo::new(150.0).expect("tempo"));
+    let placement = timeline
+        .plan(None, change, When::Next, true, Some(old), None)
+        .expect("tempo plan")
+        .expect("new tempo");
+    timeline.accept(None, later, change, true, Some(old), &placement);
+    assert!(timeline.settle(later, true).is_some());
+    assert_eq!(timeline.proposed_revision(first, new, first), (old, later));
+    assert_eq!(timeline.abandon().count(), 0);
+    assert_eq!(timeline.tempo_revision(), Some((old, later)));
+    assert_eq!(timeline.proposed_revision(first, new, first), (new, first));
+    timeline.accept(None, first, change, true, Some(new), &placement);
+    assert_eq!(timeline.tempo_revision(), Some((new, first)));
 }

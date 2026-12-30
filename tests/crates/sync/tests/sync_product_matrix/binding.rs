@@ -4182,10 +4182,11 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
         output_rate,
     )
     .expect("Host anchor");
+    let epoch = SessionEpoch::new(0);
     let host_grid = BeatGridSnapshot::session(
         BeatGridId::allocate().expect("Host grid id"),
         BeatGridRevision::first(),
-        SessionEpoch::new(0),
+        epoch,
         host_anchor,
         None,
     );
@@ -4566,8 +4567,15 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
     let (posts, _mailbox) = kithara::command::mailbox::<(), ()>();
     let seq = posts.post(()).expect("real command identity").seq();
     let wrong_seq = posts.post(()).expect("different command identity").seq();
-    let track = kithara::link::LinkedSnapshot {
+    let linked = |status| kithara::link::LinkedSnapshot {
         track: kithara::play::TrackSnapshot {
+            sync: Some(kithara::play::SyncObservation {
+                requested: true,
+                status,
+                accepted: None,
+            }),
+            consumed_epoch: Some(epoch),
+            segment: SegmentId::FIRST,
             controls: kithara::play::WarpControls::default(),
             output: kithara::play::SlotOutputSnapshot::default(),
             item,
@@ -4588,10 +4596,11 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
             attached: true,
             declick: kithara::signal::FrameCount::new(0),
         },
-        sync: kithara::link::SyncStatus::WaitingForGrid {
-            required: Duration::ZERO,
-        },
+        sync: status,
     };
+    let track = linked(kithara::link::SyncStatus::WaitingForGrid {
+        required: Duration::ZERO,
+    });
     let mut observation = LinkObservation {
         loads: vec![(item, seq)],
         owner_inputs: vec![
@@ -4659,17 +4668,13 @@ fn direct_grid_anchor_rejects_a_whole_bar_and_a_wrong_selected_cue() {
         shifted.as_raw().beats.last(),
     ] {
         let required = Duration::from_secs_f64(beat.expect("observed inclusive endpoint").at);
-        observation.sync_requests[0].tracks[0].sync =
-            kithara::link::SyncStatus::WaitingForGrid { required };
+        observation.sync_requests[0].tracks[0] =
+            linked(kithara::link::SyncStatus::WaitingForGrid { required });
         assert!(relocation_count(&observation, item, &shifted, PLAY_SYNC_SEEK, None).is_err());
     }
-    observation.sync_requests[0].tracks[0].sync = kithara::link::SyncStatus::On;
+    observation.sync_requests[0].tracks[0] = linked(kithara::link::SyncStatus::On);
     assert!(relocation_count(&observation, item, &shifted, PLAY_SYNC_SEEK, None).is_err());
-    observation.sync_requests[0].tracks[0].sync = kithara::link::SyncStatus::WaitingForGrid {
-        required: Duration::ZERO,
-    };
     observation.sync_requests[0].seq = Some(seq);
-    observation.sync_requests[0].tracks[0].sync = kithara::link::SyncStatus::On;
     observation.sync_requests[0].placements = 0..1;
     observation.placements[0].input = Some(1);
     assert_eq!(
@@ -4709,6 +4714,9 @@ fn confirmed_targets_and_consumed_laws_have_separate_clocks() {
     };
     let mark = start.mark.expect("consumed mark");
     let before = kithara::play::TrackSnapshot {
+        sync: None,
+        consumed_epoch: None,
+        segment: mark.lane.segment,
         controls: kithara::play::WarpControls::default(),
         output: kithara::play::SlotOutputSnapshot::default(),
         item,

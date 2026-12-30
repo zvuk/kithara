@@ -5,7 +5,7 @@ mod mp3;
 mod mp4;
 #[cfg(symphonia_demuxer)]
 mod probe;
-mod trimmer;
+pub(crate) mod trimmer;
 
 pub use heuristic::GaplessMode;
 pub(crate) use info::DeclaredGapless;

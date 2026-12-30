@@ -39,7 +39,9 @@ pub(super) enum PastEnd {
 pub(super) fn place(grid: &BeatGridModel, cue: Cue, past_end: PastEnd) -> Placement {
     let placed = match cue {
         Cue::Covered(position) if covers(grid.geometry(), position) => Some(position),
-        Cue::Covered(position) | Cue::Beat(position) => boundary(grid.geometry(), position),
+        Cue::Covered(position) | Cue::Beat(position) | Cue::Seek(position) => {
+            boundary(grid.geometry(), position)
+        }
     };
     if let Some(position) = placed {
         return Placement::At(position);

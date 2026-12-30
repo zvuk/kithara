@@ -98,6 +98,7 @@ async fn fixed_variant_on_production_ladder_plays_without_hang(
     serial,
     timeout(Long),
     hang_timeout_secs(5),
+    platform = [default, android],
     tracing("kithara_audio=warn,kithara_hls=warn,symphonia_format_isomp4=warn")
 )]
 #[case::drm(true, mixed_encrypted().await)]

@@ -1,7 +1,7 @@
 use js_sys::Function;
 use kithara::{
     platform::{sync::Arc, tokio::task::spawn},
-    play::{InterruptionKind, PlayError, Position},
+    play::{InterruptionKind, PlayError},
     queue::{QueueCommand, TrackId, Transition},
 };
 use kithara_command::When;
@@ -107,19 +107,13 @@ impl WasmInner {
     }
 
     fn seek_command(&self, seconds: f64) -> Result<QueueCommand<FfiPools>, FfiError> {
-        let seconds = if seconds == f64::INFINITY {
-            self.bridge
-                .queue()
-                .and_then(FfiQueueControl::duration_seconds)
-                .unwrap_or_default()
-        } else {
-            seconds.max(0.0)
-        };
-        let to =
-            Position::try_from_secs_f64(seconds).map_err(|error| FfiError::InvalidArgument {
+        self.bridge
+            .control()?
+            .snapshot()
+            .seek_command(seconds.max(0.0))
+            .map_err(|error| FfiError::InvalidArgument {
                 reason: error.to_string(),
-            })?;
-        Ok(QueueCommand::Seek { to })
+            })
     }
 
     pub(crate) fn seek_ms(&self, position_ms: f64) {

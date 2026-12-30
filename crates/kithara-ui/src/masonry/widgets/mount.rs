@@ -73,6 +73,7 @@ pub(crate) struct Cx<'a> {
     /// names this path.
     pub(crate) skin: &'a Skin,
     pub(crate) path: &'a str,
+    pub(crate) reading_path: &'a str,
     pub(crate) owner: InputOwner,
     pub(crate) plan: Option<&'a HostedControlPlan<MasonryHostedState>>,
     pub(crate) read: Option<&'a Binding>,
@@ -140,10 +141,13 @@ impl NodeControl for Custom {
         A: std::fmt::Debug + Send + 'static,
     {
         let kind = host.ctx.ui.resolve(self.kind);
-        let Some(widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
+        let Some(mut widget) = host.ctx.kinds.and_then(|kinds| kinds.make(kind)) else {
             tracing::error!(kind, path = cx.path, "no registered widget for this kind");
             return MasonryNode::empty(cx.declared);
         };
+        if let Some(axes) = host.previous_axes(cx.reading_path) {
+            widget.restore_axes(axes);
+        }
         let map = Rc::clone(&host.map_event);
         host.custom_leaf(
             Box::new(Respoken::new(widget, move |event| map(event))),

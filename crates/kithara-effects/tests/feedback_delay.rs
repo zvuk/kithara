@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Public feedback-delay contract against an independent scalar loop.
-
 use std::{
     f64::consts::{FRAC_1_SQRT_2, PI},
     num::{NonZeroU32, NonZeroUsize},
@@ -291,7 +289,8 @@ impl Model {
     fn play(settings: Settings, input: &[f32], changes: &[(usize, u32)]) -> Self {
         let mut model = Self::new(settings);
         for (frame, sample) in input.iter().enumerate() {
-            for (_, time) in changes.iter().filter(|(at, _)| *at == frame) {
+            let edits = changes.iter().filter(|(at, _)| *at == frame);
+            for (_, time) in edits {
                 model.ramp = Some((model.time, 0));
                 model.time = frames(*time);
             }
@@ -1089,5 +1088,58 @@ fn feedback_delay_finishes_silent_time_crossfades_before_reporting_exhaustion() 
             owned.each_ref().map(|plane| bits(plane)),
             "block {block}: a mid-crossfade impulse matches with owner-skipped silence"
         );
+    }
+}
+
+#[kithara::test]
+fn working_delay_keeps_integrators_across_rate_and_cutoff_changes() {
+    use kithara_effects::{FxSlot, TypedSlot};
+
+    let cfg = config(settings(32, 32, 0.5, 4000.0));
+    let mut delay = TypedSlot::<f64, _>::new(cfg)
+        .prepare(rate_of(8000), rate_of(96_000), &pools())
+        .unwrap();
+    let mut model = Section::new(4000.0, 48_000);
+    delay.update_sample_rate(rate_of(48_000));
+    let mut expected = [0.0; 32];
+    for frame in 0..96 {
+        if frame == 40 {
+            delay.update_sample_rate(rate_of(96_000));
+            model.coefficients = high_pass(4000.0, 96_000);
+        }
+        if frame == 45 {
+            delay.set(high_pass_change(1000.0));
+            model.coefficients = high_pass(1000.0, 96_000);
+        }
+        let gain = if (32..35).contains(&frame) { 0.0 } else { 0.5 };
+        delay.set(FxParamChange {
+            index: 1,
+            value: gain,
+        });
+        let dry = if frame == 0 { 1.0 } else { 0.0 };
+        let mut wet = [0.0];
+        delay.process([&[dry]; 2], [&mut wet, &mut [0.0]]);
+        let tap = &mut expected[frame % 32];
+        assert!((wet[0] - *tap).abs() < 1e-12);
+        *tap = dry + gain * model.step(*tap);
+    }
+    for (hz, from, to, zeros) in [(48_000, 20.0, 4000.0, 64), (8000, 3000.0, 3000.0, 1)] {
+        let slot = TypedSlot::<f64, _>::new(config(settings(1, 1, 0.0, from)));
+        let mut fx = slot.prepare(rate_of(hz), rate_of(hz), &pools()).unwrap();
+        let mut reference = Section::new(from, hz);
+        fx.process([&[f64::MAX], &[1.0]], [&mut [0.0], &mut [0.0]]);
+        for i in 0..zeros {
+            fx.process([&[0.0]; 2], [&mut [0.0], &mut [0.0]]);
+            reference.step(if i == 0 { 1.0 } else { 0.0 });
+        }
+        fx.set(FxParamChange {
+            index: 1,
+            value: 0.5,
+        });
+        fx.set(high_pass_change(to));
+        reference.coefficients = high_pass(to, hz);
+        let mut right = [0.0; 2];
+        fx.process([&[0.0; 2]; 2], [&mut [0.0; 2], &mut right]);
+        assert!((right[1] - 0.5 * reference.step(0.0)).abs() < 1e-12);
     }
 }

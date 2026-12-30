@@ -282,7 +282,10 @@ fn u64_to_f64(v: u64) -> f64 {
     hi + f64::from(u32::from_be_bytes([e, f, g, h]))
 }
 
-fn quantiles<'a>(entries: impl Iterator<Item = &'a Interval> + Clone) -> TailMetrics {
+fn quantiles<'sample, I>(entries: I) -> TailMetrics
+where
+    I: Iterator<Item = &'sample Interval> + Clone,
+{
     let mut ratios: Vec<f64> = entries.clone().map(|e| e.ratio).collect();
     let mut durs: Vec<u64> = entries.clone().map(|e| e.dur).collect();
     ratios.sort_by(f64::total_cmp);
@@ -374,12 +377,16 @@ pub(super) fn render_markdown(r: &CallbackTailReport) -> String {
     format!("{head}{meta}{tail}")
 }
 
-pub(super) fn run_control_batch(
-    dur: u64,
-    miss: bool,
-    drops: u64,
-    var: bool,
-) -> CallbackTailObservation {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ControlCase {
+    FixedFrames,
+    VariableFrames,
+    FirstDeadlineMiss,
+    RecorderLoss,
+}
+
+pub(super) fn run_control_batch(dur: u64, case: ControlCase) -> CallbackTailObservation {
+    let var = case == ControlCase::VariableFrames;
     let mut c = CallbackTailCollector::new(
         consts::DEFAULT_MAX_INTERVALS,
         consts::DEFAULT_MAX_OPEN_STREAMS,
@@ -401,7 +408,7 @@ pub(super) fn run_control_batch(
             consts::CONTROL_FRAMES
         };
         let end_ts = ts
-            + if miss && seq == 1 {
+            + if case == ControlCase::FirstDeadlineMiss && seq == 1 {
                 consts::CONTROL_MISS_NS
             } else {
                 dur
@@ -417,32 +424,41 @@ pub(super) fn run_control_batch(
             args: [1, seq, frames, sub, 0],
         });
     }
+    let drops = if case == ControlCase::RecorderLoss {
+        consts::CONTROL_RECORDER_DROPS
+    } else {
+        0
+    };
     c.into_observation(drops, &CollectionProvenance::control())
 }
 
 pub(super) fn run_verdict_controls() -> Result<usize> {
-    for (dur, miss, drops, var, exp) in [
-        (consts::CONTROL_FAST_NS, false, 0, true, R::Passed),
-        (
-            consts::CONTROL_LATE_NS,
-            false,
-            0,
-            false,
-            R::P99HeadroomExceeded,
-        ),
-        (consts::CONTROL_FAST_NS, true, 0, false, R::HardDeadlineMiss),
+    for (dur, case, exp) in [
         (
             consts::CONTROL_FAST_NS,
-            false,
-            consts::CONTROL_RECORDER_DROPS,
-            false,
+            ControlCase::VariableFrames,
+            R::Passed,
+        ),
+        (
+            consts::CONTROL_LATE_NS,
+            ControlCase::FixedFrames,
+            R::P99HeadroomExceeded,
+        ),
+        (
+            consts::CONTROL_FAST_NS,
+            ControlCase::FirstDeadlineMiss,
+            R::HardDeadlineMiss,
+        ),
+        (
+            consts::CONTROL_FAST_NS,
+            ControlCase::RecorderLoss,
             R::ObservationIntegrityLoss,
         ),
     ] {
-        let got = run_control_batch(dur, miss, drops, var).verdict.reason;
+        let got = run_control_batch(dur, case).verdict.reason;
         ensure!(got == exp, "expected {exp:?}, got {got:?}");
     }
-    let ok = run_control_batch(consts::CONTROL_FAST_NS, false, 0, true);
+    let ok = run_control_batch(consts::CONTROL_FAST_NS, ControlCase::VariableFrames);
     let (mut tp, mut op) = (
         CollectionProvenance::control(),
         CollectionProvenance::control(),
@@ -472,18 +488,21 @@ pub(super) fn dtrace_script() -> String {
     )
 }
 
-/// Fold a `DTrace` log through the collector and require `expected` complete
-/// intervals without loss. Counts recorder drops from `diagnostics`. An empty
-/// log means a disabled emitter, never a pass.
+/// Require the expected number of complete intervals without loss.
+/// Only a zero-count control accepts an empty log.
 pub(super) fn verify_event_log(log: &str, diagnostics: &str, expected: u64) -> Result<()> {
+    if expected == 0 {
+        ensure!(log.trim().is_empty(), "expected an empty event log");
+    }
     let mut collector = CallbackTailCollector::new(
         consts::DEFAULT_MAX_INTERVALS,
         consts::DEFAULT_MAX_OPEN_STREAMS,
     );
-    for line in log.lines() {
-        if let Some(event) = parse_dtrace_line(line)? {
-            collector.push(event);
-        }
+    let events = log
+        .lines()
+        .filter_map(|line| parse_dtrace_line(line).transpose());
+    for event in events {
+        collector.push(event?);
     }
     let observation = collector.into_observation(
         parse_dtrace_drops(diagnostics),

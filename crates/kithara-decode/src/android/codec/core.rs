@@ -12,15 +12,15 @@ use kithara_android::{
         },
     },
 };
-use kithara_bufpool::SampleBuffer;
+use kithara_bufpool::{PooledVec, SampleBuffer};
 use kithara_platform::time::Duration;
-use kithara_signal::{AudioSpec, ChannelLayout};
+use kithara_signal::{AudioSpec, ChannelLayout, Sample};
 use kithara_stream::AudioCodec;
 
 use crate::{
     android::output_spec,
-    codec::{CodecPriming, FrameCodec},
-    demuxer::TrackInfo,
+    codec::{CodecPriming, DecodedPacket, FrameCodec},
+    demuxer::{Frame, PacketMetadata, TrackInfo},
     error::{DecodeError, DecodeResult},
     gapless::DeclaredGapless,
     types::DecoderTrackInfo,
@@ -73,6 +73,120 @@ pub(crate) struct AndroidCodec {
 }
 
 impl AndroidCodec {
+    fn append_bytes(
+        &mut self,
+        bytes: &[u8],
+        presentation_time_us: i64,
+        end_of_stream: bool,
+        out: &mut impl AndroidOutput,
+    ) -> DecodeResult<()> {
+        let start = out.len();
+        out.append_encoded(self.pcm_encoding, bytes)?;
+        if end_of_stream {
+            self.drain = DrainState::Finished;
+        }
+        if start == 0 && !out.is_empty() {
+            self.decoded_pts = self.quantized_pts(presentation_time_us)?;
+        }
+        Ok(())
+    }
+
+    fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {
+        let spec = output_spec(format, self.input_codec)?;
+        self.track_info.gapless = self
+            .declared_gapless
+            .map(|declaration| declaration.at(spec.sample_rate))
+            .transpose()?;
+        self.spec = spec;
+        self.pcm_encoding = format.pcm_encoding;
+        Ok(())
+    }
+
+    fn await_input_buffer(&mut self, out: &mut impl AndroidOutput) -> DecodeResult<InputBuffer> {
+        let mut waited_us = 0;
+        loop {
+            if let Some(buf) = self
+                .codec
+                .dequeue_input_buffer(consts::INPUT_DEQUEUE_TIMEOUT_US)?
+            {
+                return Ok(buf);
+            }
+            waited_us += consts::INPUT_DEQUEUE_TIMEOUT_US;
+            if waited_us >= consts::INPUT_WAIT_BUDGET_US {
+                return Err(AndroidBackendError::operation(
+                    "codec-input-backpressure",
+                    "input packet was not consumed",
+                )
+                .into());
+            }
+            self.read_output(out, consts::NO_WAIT_US)?;
+        }
+    }
+
+    fn check_drain_timeout(&self, out: &impl AndroidOutput, timeout_us: i64) -> DecodeResult<()> {
+        if matches!(self.drain, DrainState::Draining)
+            && timeout_us != consts::NO_WAIT_US
+            && out.is_empty()
+            && self.queued_output.is_empty()
+        {
+            return Err(AndroidBackendError::operation(
+                "codec-drain",
+                "timed out before end of output",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn decode_into(
+        &mut self,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
+        out: &mut impl AndroidOutput,
+    ) -> DecodeResult<DecodedPacket> {
+        let Frame {
+            data: frame_data,
+            pts,
+            packet_desc: _packet_desc,
+            ..
+        } = frame;
+        out.clear_pcm();
+        if matches!(self.drain, DrainState::Finished) {
+            return Ok(DecodedPacket::new(0, metadata));
+        }
+        if matches!(self.drain, DrainState::Feeding) {
+            let mut buf = self.await_input_buffer(out)?;
+            let dst = buf.data_mut();
+            if frame_data.len() > dst.len() {
+                return Err(DecodeError::InvalidData {
+                    detail: "encoded packet exceeds MediaCodec input capacity",
+                });
+            }
+            dst[..frame_data.len()].copy_from_slice(frame_data);
+            let end_of_stream = frame_data.is_empty();
+            self.codec.queue_input_buffer(QueueInput {
+                index: buf.index,
+                size: frame_data.len(),
+                presentation_time_us: i64::try_from(pts.as_micros()).unwrap_or(i64::MAX),
+                flags: if end_of_stream {
+                    MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM
+                } else {
+                    0
+                },
+            })?;
+            if end_of_stream {
+                self.drain = DrainState::Draining;
+            }
+        }
+        let timeout = if matches!(self.drain, DrainState::Draining) {
+            consts::DRAIN_DEQUEUE_TIMEOUT_US
+        } else {
+            consts::OUTPUT_DEQUEUE_TIMEOUT_US
+        };
+        self.read_output(out, timeout)
+            .map(|frames| DecodedPacket::new(frames, metadata))
+    }
+
     /// Configure a frame codec from the demuxer's track metadata, retaining
     /// its gapless contract for the audio pipeline.
     ///
@@ -138,6 +252,104 @@ impl AndroidCodec {
         })
     }
 
+    fn output_frames(&self, out: &impl AndroidOutput) -> DecodeResult<u32> {
+        u32::try_from(out.len() / usize::from(self.spec.channels())).map_err(DecodeError::backend)
+    }
+
+    fn publish_queued(&mut self, out: &mut impl AndroidOutput) -> DecodeResult<()> {
+        while let Some(event) = self.queued_output.front() {
+            if matches!(event, QueuedOutput::Format(_)) && !out.is_empty() {
+                break;
+            }
+            match self.queued_output.pop_front() {
+                Some(QueuedOutput::Format(format)) => self.apply_output_format(&format)?,
+                Some(QueuedOutput::Pcm {
+                    bytes,
+                    presentation_time_us,
+                    end_of_stream,
+                }) => {
+                    self.append_bytes(&bytes, presentation_time_us, end_of_stream, out)?;
+                }
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn quantized_pts(&self, presentation_time_us: i64) -> DecodeResult<Duration> {
+        let timestamp = Duration::from_micros(
+            u64::try_from(presentation_time_us).map_err(DecodeError::backend)?,
+        );
+        let frame = self
+            .spec
+            .frame_at(timestamp)
+            .map_err(DecodeError::backend)?;
+        self.spec.duration_for(frame).map_err(DecodeError::backend)
+    }
+
+    fn read_output(&mut self, out: &mut impl AndroidOutput, timeout_us: i64) -> DecodeResult<u32> {
+        self.publish_queued(out)?;
+        let staged_eos = matches!(
+            self.queued_output.back(),
+            Some(QueuedOutput::Pcm {
+                end_of_stream: true,
+                ..
+            })
+        );
+        if matches!(self.drain, DrainState::Finished) || staged_eos {
+            return self.output_frames(out);
+        }
+        let mut timeout = timeout_us;
+        loop {
+            match self.codec.dequeue_output_buffer(timeout)? {
+                DequeueOutput::Output(buffer) => {
+                    let end_of_stream = self.take_output_buffer(&buffer, out)?;
+                    if end_of_stream {
+                        break;
+                    }
+                    timeout = consts::NO_WAIT_US;
+                }
+                DequeueOutput::OutputFormatChanged(format) => {
+                    if out.is_empty() && self.queued_output.is_empty() {
+                        self.apply_output_format(&format)?;
+                    } else {
+                        output_spec(&format, self.input_codec)?;
+                        self.queued_output.push_back(QueuedOutput::Format(format));
+                    }
+                }
+                DequeueOutput::TryAgainLater => {
+                    self.check_drain_timeout(out, timeout)?;
+                    break;
+                }
+            }
+        }
+        self.output_frames(out)
+    }
+
+    fn receive_output(
+        &mut self,
+        buffer: &OutputBuffer,
+        out: &mut impl AndroidOutput,
+    ) -> DecodeResult<()> {
+        let result = if self.queued_output.is_empty() {
+            self.append_bytes(
+                buffer.data(),
+                buffer.presentation_time_us,
+                buffer.end_of_stream,
+                out,
+            )
+        } else {
+            self.queued_output.push_back(QueuedOutput::Pcm {
+                bytes: buffer.data().to_vec(),
+                presentation_time_us: buffer.presentation_time_us,
+                end_of_stream: buffer.end_of_stream,
+            });
+            Ok(())
+        };
+        self.codec.release_output_buffer(buffer.index)?;
+        result
+    }
+
     /// Whether `MediaCodec` accepts this codec at the codec layer alone
     /// (that is without an extractor giving per-track metadata).
     ///
@@ -145,56 +357,26 @@ impl AndroidCodec {
     pub(crate) fn supports(codec: AudioCodec) -> bool {
         codec_mime(codec).is_ok()
     }
+
+    fn take_output_buffer(
+        &mut self,
+        buffer: &OutputBuffer,
+        out: &mut impl AndroidOutput,
+    ) -> DecodeResult<bool> {
+        let end_of_stream = buffer.end_of_stream;
+        self.receive_output(buffer, out)?;
+        Ok(end_of_stream)
+    }
 }
 
 impl FrameCodec for AndroidCodec {
     fn decode_frame(
         &mut self,
-        frame: crate::demuxer::Frame<'_>,
-        metadata: crate::demuxer::PacketMetadata,
+        frame: Frame<'_>,
+        metadata: PacketMetadata,
         out: &mut SampleBuffer,
-    ) -> DecodeResult<crate::codec::DecodedPacket> {
-        let crate::demuxer::Frame {
-            data: frame_data,
-            pts,
-            packet_desc: _packet_desc,
-            ..
-        } = frame;
-        out.clear();
-        if matches!(self.drain, DrainState::Finished) {
-            return Ok(crate::codec::DecodedPacket::new(0, metadata));
-        }
-        if matches!(self.drain, DrainState::Feeding) {
-            let mut buf = self.await_input_buffer(out)?;
-            let dst = buf.data_mut();
-            if frame_data.len() > dst.len() {
-                return Err(DecodeError::InvalidData {
-                    detail: "encoded packet exceeds MediaCodec input capacity",
-                });
-            }
-            dst[..frame_data.len()].copy_from_slice(frame_data);
-            let end_of_stream = frame_data.is_empty();
-            self.codec.queue_input_buffer(QueueInput {
-                index: buf.index,
-                size: frame_data.len(),
-                presentation_time_us: i64::try_from(pts.as_micros()).unwrap_or(i64::MAX),
-                flags: if end_of_stream {
-                    MEDIA_CODEC_BUFFER_FLAG_END_OF_STREAM
-                } else {
-                    0
-                },
-            })?;
-            if end_of_stream {
-                self.drain = DrainState::Draining;
-            }
-        }
-        let timeout = if matches!(self.drain, DrainState::Draining) {
-            consts::DRAIN_DEQUEUE_TIMEOUT_US
-        } else {
-            consts::OUTPUT_DEQUEUE_TIMEOUT_US
-        };
-        self.read_output(out, timeout)
-            .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
+    ) -> DecodeResult<DecodedPacket> {
+        self.decode_into(frame, metadata, out)
     }
 
     fn decoded_codec(&self) -> Option<AudioCodec> {
@@ -260,184 +442,6 @@ impl FrameCodec for AndroidCodec {
     }
 }
 
-impl AndroidCodec {
-    fn append_bytes(
-        &mut self,
-        bytes: &[u8],
-        presentation_time_us: i64,
-        end_of_stream: bool,
-        out: &mut SampleBuffer,
-    ) -> DecodeResult<()> {
-        let start = out.len();
-        match self.pcm_encoding {
-            AndroidPcmEncoding::Pcm16 => append_pcm16(bytes, out)?,
-            AndroidPcmEncoding::Float => append_pcm_float(bytes, out)?,
-        }
-        if end_of_stream {
-            self.drain = DrainState::Finished;
-        }
-        if start == 0 && !out.is_empty() {
-            self.decoded_pts = self.quantized_pts(presentation_time_us)?;
-        }
-        Ok(())
-    }
-
-    fn apply_output_format(&mut self, format: &OutputFormat) -> DecodeResult<()> {
-        let spec = output_spec(format, self.input_codec)?;
-        self.track_info.gapless = self
-            .declared_gapless
-            .map(|declaration| declaration.at(spec.sample_rate))
-            .transpose()?;
-        self.spec = spec;
-        self.pcm_encoding = format.pcm_encoding;
-        Ok(())
-    }
-
-    fn await_input_buffer(&mut self, out: &mut SampleBuffer) -> DecodeResult<InputBuffer> {
-        let mut waited_us = 0;
-        loop {
-            if let Some(buf) = self
-                .codec
-                .dequeue_input_buffer(consts::INPUT_DEQUEUE_TIMEOUT_US)?
-            {
-                return Ok(buf);
-            }
-            waited_us += consts::INPUT_DEQUEUE_TIMEOUT_US;
-            if waited_us >= consts::INPUT_WAIT_BUDGET_US {
-                return Err(AndroidBackendError::operation(
-                    "codec-input-backpressure",
-                    "input packet was not consumed",
-                )
-                .into());
-            }
-            self.read_output(out, consts::NO_WAIT_US)?;
-        }
-    }
-
-    fn check_drain_timeout(&self, out: &SampleBuffer, timeout_us: i64) -> DecodeResult<()> {
-        if matches!(self.drain, DrainState::Draining)
-            && timeout_us != consts::NO_WAIT_US
-            && out.is_empty()
-            && self.queued_output.is_empty()
-        {
-            return Err(AndroidBackendError::operation(
-                "codec-drain",
-                "timed out before end of output",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
-    fn output_frames(&self, out: &SampleBuffer) -> DecodeResult<u32> {
-        u32::try_from(out.len() / usize::from(self.spec.channels())).map_err(DecodeError::backend)
-    }
-
-    fn publish_queued(&mut self, out: &mut SampleBuffer) -> DecodeResult<()> {
-        while let Some(event) = self.queued_output.front() {
-            if matches!(event, QueuedOutput::Format(_)) && !out.is_empty() {
-                break;
-            }
-            match self.queued_output.pop_front() {
-                Some(QueuedOutput::Format(format)) => self.apply_output_format(&format)?,
-                Some(QueuedOutput::Pcm {
-                    bytes,
-                    presentation_time_us,
-                    end_of_stream,
-                }) => {
-                    self.append_bytes(&bytes, presentation_time_us, end_of_stream, out)?;
-                }
-                None => break,
-            }
-        }
-        Ok(())
-    }
-
-    fn quantized_pts(&self, presentation_time_us: i64) -> DecodeResult<Duration> {
-        let timestamp = Duration::from_micros(
-            u64::try_from(presentation_time_us).map_err(DecodeError::backend)?,
-        );
-        let frame = self
-            .spec
-            .frame_at(timestamp)
-            .map_err(DecodeError::backend)?;
-        self.spec.duration_for(frame).map_err(DecodeError::backend)
-    }
-
-    fn read_output(&mut self, out: &mut SampleBuffer, timeout_us: i64) -> DecodeResult<u32> {
-        self.publish_queued(out)?;
-        let staged_eos = matches!(
-            self.queued_output.back(),
-            Some(QueuedOutput::Pcm {
-                end_of_stream: true,
-                ..
-            })
-        );
-        if matches!(self.drain, DrainState::Finished) || staged_eos {
-            return self.output_frames(out);
-        }
-        let mut timeout = timeout_us;
-        loop {
-            match self.codec.dequeue_output_buffer(timeout)? {
-                DequeueOutput::Output(buffer) => {
-                    let end_of_stream = self.take_output_buffer(&buffer, out)?;
-                    if end_of_stream {
-                        break;
-                    }
-                    timeout = consts::NO_WAIT_US;
-                }
-                DequeueOutput::OutputFormatChanged(format) => {
-                    if out.is_empty() && self.queued_output.is_empty() {
-                        self.apply_output_format(&format)?;
-                    } else {
-                        output_spec(&format, self.input_codec)?;
-                        self.queued_output.push_back(QueuedOutput::Format(format));
-                    }
-                }
-                DequeueOutput::TryAgainLater => {
-                    self.check_drain_timeout(out, timeout)?;
-                    break;
-                }
-            }
-        }
-        self.output_frames(out)
-    }
-
-    fn receive_output(
-        &mut self,
-        buffer: &OutputBuffer,
-        out: &mut SampleBuffer,
-    ) -> DecodeResult<()> {
-        let result = if self.queued_output.is_empty() {
-            self.append_bytes(
-                buffer.data(),
-                buffer.presentation_time_us,
-                buffer.end_of_stream,
-                out,
-            )
-        } else {
-            self.queued_output.push_back(QueuedOutput::Pcm {
-                bytes: buffer.data().to_vec(),
-                presentation_time_us: buffer.presentation_time_us,
-                end_of_stream: buffer.end_of_stream,
-            });
-            Ok(())
-        };
-        self.codec.release_output_buffer(buffer.index)?;
-        result
-    }
-
-    fn take_output_buffer(
-        &mut self,
-        buffer: &OutputBuffer,
-        out: &mut SampleBuffer,
-    ) -> DecodeResult<bool> {
-        let end_of_stream = buffer.end_of_stream;
-        self.receive_output(buffer, out)?;
-        Ok(end_of_stream)
-    }
-}
-
 fn codec_mime(codec: AudioCodec) -> DecodeResult<&'static std::ffi::CStr> {
     match codec {
         AudioCodec::AacLc | AudioCodec::AacHe | AudioCodec::AacHeV2 => Ok(MIME_AAC),
@@ -484,6 +488,124 @@ fn build_format(
     Ok(format)
 }
 
+/// `MediaCodec` access units with exact signed PCM16 delivery.
+pub struct AndroidPcm16Decoder(AndroidCodec);
+
+impl AndroidPcm16Decoder {
+    /// Configure `MediaCodec` for one source epoch.
+    /// # Errors
+    /// Rejects unsupported codecs or non-PCM16 output.
+    pub fn new(codec: AudioCodec, input: AudioSpec, extra_data: Vec<u8>) -> DecodeResult<Self> {
+        let inner = AndroidCodec::open_with_config(&TrackInfo {
+            codec,
+            packet_tick: Duration::ZERO,
+            duration: None,
+            gapless: None,
+            extra_data,
+            channels: input.channels(),
+            sample_rate: input.sample_rate.get(),
+        })?;
+        if inner.pcm_encoding != AndroidPcmEncoding::Pcm16 {
+            return Err(DecodeError::InvalidData {
+                detail: "MediaCodec cannot prepare PCM16",
+            });
+        }
+        Ok(Self(inner))
+    }
+
+    /// Submit one packet. Empty input drains the codec.
+    /// # Errors
+    /// Returns device, encoding, framing or pool failures.
+    pub fn decode(
+        &mut self,
+        data: &[u8],
+        pts: Duration,
+        out: &mut PooledVec<Sample<i16>, 8>,
+    ) -> DecodeResult<u32> {
+        let frame = Frame {
+            data,
+            pts,
+            packet_desc: &[],
+            duration: Duration::ZERO,
+        };
+        let packet = self
+            .0
+            .decode_into(frame, PacketMetadata::default(), out)
+            .inspect_err(|_| out.clear())?;
+        if !out
+            .len()
+            .is_multiple_of(usize::from(self.0.spec.channels()))
+        {
+            out.clear();
+            return Err(DecodeError::InvalidData {
+                detail: "incomplete MediaCodec PCM16 frame",
+            });
+        }
+        Ok(packet.frames)
+    }
+
+    delegate::delegate! {
+        to self.0 {
+            #[must_use]
+            #[expr(self.0.spec)]
+            pub const fn spec(&self) -> AudioSpec;
+            #[must_use]
+            #[expr(self.0.decoded_pts)]
+            pub const fn decoded_pts(&self) -> Duration;
+            #[must_use]
+            #[expr(self.0.input_codec)]
+            pub const fn codec(&self) -> AudioCodec;
+            #[must_use]
+            #[expr(matches!(self.0.drain, DrainState::Finished))]
+            pub const fn finished(&self) -> bool;
+            /// # Errors
+            /// Returns a `MediaCodec` flush or format failure.
+            #[call(flush)]
+            pub fn reset(&mut self) -> DecodeResult<()>;
+        }
+    }
+}
+
+trait AndroidOutput: crate::codec::FrameBuffer + std::ops::Deref<Target = [Self::Code]> {
+    type Code;
+
+    fn append_encoded(&mut self, encoding: AndroidPcmEncoding, bytes: &[u8]) -> DecodeResult<()>;
+}
+
+impl AndroidOutput for SampleBuffer {
+    type Code = f32;
+
+    fn append_encoded(&mut self, encoding: AndroidPcmEncoding, bytes: &[u8]) -> DecodeResult<()> {
+        match encoding {
+            AndroidPcmEncoding::Pcm16 => append_pcm16(bytes, self),
+            AndroidPcmEncoding::Float => append_pcm_float(bytes, self),
+        }
+    }
+}
+
+impl AndroidOutput for PooledVec<Sample<i16>, 8> {
+    type Code = Sample<i16>;
+
+    fn append_encoded(&mut self, encoding: AndroidPcmEncoding, bytes: &[u8]) -> DecodeResult<()> {
+        if !matches!(encoding, AndroidPcmEncoding::Pcm16) {
+            return Err(DecodeError::InvalidData {
+                detail: "MediaCodec did not deliver native PCM16",
+            });
+        }
+        let (chunks, rest) = bytes.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(DecodeError::InvalidData {
+                detail: "odd PCM16 byte count",
+            });
+        }
+        self.try_reserve(chunks.len())?;
+        for &pair in chunks {
+            self.try_push(Sample::new(i16::from_le_bytes(pair)).map_err(DecodeError::backend)?)?;
+        }
+        Ok(())
+    }
+}
+
 fn append_pcm16(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
     let start = out.len();
     let end = start + bytes.len() / 2;
@@ -522,7 +644,6 @@ mod tests {
 
     use super::*;
     use crate::{
-        demuxer::{Frame, PacketMetadata},
         fmp4::parsing::{parse_init, parse_segment_frames},
         test_pools::pools,
     };

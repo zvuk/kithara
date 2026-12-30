@@ -76,7 +76,7 @@ fn beat_pcm() -> Vec<f32> {
     .backend(BeatBackend::Cuda { device_id: 0 })
     .ort_library_path(ort_library_path())
     .build())]
-#[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
+#[ignore = "run: just test run --flash=off --net-backend=none --features embed-small-model,cuda --run-ignored=only '--narrow=binary_id(=kithara-beat::parity) & test(~cuda_matches_cpu_and_python_small_model)'"]
 fn cuda_matches_cpu_and_python_small_model(beat_pcm: Vec<f32>, #[case] config: BeatConfig) {
     let cpu = BeatThis::builder()
         .mel_model(MEL_MODEL_BYTES)
@@ -153,7 +153,7 @@ fn cuda_matches_cpu_and_python_small_model(beat_pcm: Vec<f32>, #[case] config: B
 }
 
 #[kithara::test(native, flash(false), cfg(feature = "cuda"))]
-#[ignore = "requires native GPU ONNX Runtime and NVIDIA CUDA/cuDNN"]
+#[ignore = "run: just test run --flash=off --net-backend=none --features embed-small-model,cuda --run-ignored=only '--narrow=binary_id(=kithara-beat::parity) & test(~cuda_detectors_reuse_the_runtime_after_sessions_drop)'"]
 fn cuda_detectors_reuse_the_runtime_after_sessions_drop(beat_pcm: Vec<f32>) {
     let config = BeatConfig::builder()
         .backend(BeatBackend::Cuda { device_id: 0 })
@@ -203,7 +203,7 @@ fn cuda_detectors_reuse_the_runtime_after_sessions_drop(beat_pcm: Vec<f32>) {
 }
 
 #[kithara::test(native, flash(false), cfg(feature = "cuda"))]
-#[ignore = "requires native GPU ONNX Runtime"]
+#[ignore = "run: just test run --flash=off --net-backend=none --features embed-small-model,cuda --run-ignored=only '--narrow=binary_id(=kithara-beat::parity) & test(~an_invalid_cuda_device_never_selects_cpu_inference)'"]
 fn an_invalid_cuda_device_never_selects_cpu_inference() {
     let config = BeatConfig::builder()
         .backend(BeatBackend::Cuda {

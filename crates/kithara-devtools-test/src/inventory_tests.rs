@@ -50,7 +50,11 @@ mod native {
     use tempfile::TempDir;
 
     use super::{
-        super::{command::run_lane, tests::synthetic_project},
+        super::{
+            command::{requested_lane, run_lane},
+            inventory::warm_binary,
+            tests::synthetic_project,
+        },
         TestRequest,
     };
 
@@ -146,6 +150,28 @@ esac
 
     fn children(temp: &TempDir) -> String {
         fs::read_to_string(temp.path().join("children")).unwrap_or_default()
+    }
+
+    #[test]
+    fn warm_binary_reads_the_listed_binary_and_rejects_another_identity() {
+        let (temp, test, _) = fixture(&[], b"");
+        let root = temp.path();
+        fs::write(
+            root.join("selected.json"),
+            json!({"rust-binaries": {
+                "demo": {"binary-path": root.join("cargo-nextest")},
+                "demo::other": {"binary-path": root.join("absent")}
+            }})
+            .to_string(),
+        )
+        .expect("binary inventory");
+        let request = TestRequest::parse(&[]).expect("plain request");
+        let lane = requested_lane(&test, "workspace", &request).expect("lane");
+
+        warm_binary(&lane, root, "demo").expect("read the listed binary");
+        warm_binary(&lane, root, "demo::other").expect_err("an unreadable binary is an error");
+        warm_binary(&lane, root, "dem").expect_err("an unknown identity is an error");
+        assert_eq!(children(&temp), "list\nlist\nlist\n");
     }
 
     #[test]

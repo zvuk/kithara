@@ -70,10 +70,49 @@ fn a_lead_lasts_until_its_last_button_lifts() {
         left(PointerPhase::Down),
         right(PointerPhase::Up),
     ] {
-        assert!(lead.admits(input));
+        assert!(lead.routes(input));
     }
     assert_eq!(lead.held(), [PointerButton::Primary]);
     assert!(!lead.admits(finger));
     assert!(lead.admits(left(PointerPhase::Up)));
     assert!(lead.admits(finger));
+}
+
+#[kithara::test]
+fn secondary_release_keeps_the_primary_lead() {
+    let mut lead = LeadPointer::default();
+    let button = |b, phase| PointerInput::new(MOUSE, Some(b), phase, None, 1);
+    assert!(lead.admits(button(PointerButton::Primary, PointerPhase::Down)));
+    assert!(!lead.admits(button(PointerButton::Secondary, PointerPhase::Down)));
+    assert!(!lead.admits(button(PointerButton::Secondary, PointerPhase::Up)));
+    assert!(!lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
+    assert!(lead.admits(button(PointerButton::Primary, PointerPhase::Up)));
+    assert!(lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
+}
+
+#[kithara::test]
+#[case::mouse(PointerPhase::DoubleClick, true, true)]
+#[case::implicit_click(PointerPhase::DoubleClick, true, false)]
+#[case::explicit_click(PointerPhase::DoubleClick, false, true)]
+#[case::implicit_up(PointerPhase::Up, true, false)]
+#[case::explicit_up(PointerPhase::Up, false, true)]
+fn primary_release_admits_a_new_lead(
+    #[case] phase: PointerPhase,
+    #[case] press: bool,
+    #[case] explicit: bool,
+) {
+    let mut lead = LeadPointer::default();
+    let mut down = mouse(PointerPhase::Down, None);
+    down.button = press.then_some(PointerButton::Primary);
+    assert!(lead.admits(down));
+    let mut end = mouse(phase, None);
+    for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
+        assert!(!lead.admits(PointerInput {
+            button: Some(button),
+            ..end
+        }));
+    }
+    end.button = explicit.then_some(PointerButton::Primary);
+    assert!(lead.admits(end));
+    assert!(lead.admits(event(PointerId::finger(1), PointerPhase::Down)));
 }

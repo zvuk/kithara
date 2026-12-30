@@ -1,8 +1,14 @@
 use std::fs;
 
-/// Upper bound on reported threads. A wedged audio process runs a few dozen; a
-/// runaway one must not turn a bounded dump into an unbounded file.
-const MAX_THREADS: usize = 128;
+mod consts {
+    pub(super) const MAX_THREADS: usize = 128;
+
+    pub(super) const MINFLT: usize = 7;
+    pub(super) const MAJFLT: usize = 9;
+    pub(super) const UTIME: usize = 11;
+    pub(super) const STIME: usize = 12;
+    pub(super) const NICE: usize = 16;
+}
 
 /// One line per live thread: name, id, scheduler state, CPU ticks, nice, wait
 /// channel, syscall state, counters, scheduling policy/switches, and blocked PC
@@ -19,14 +25,20 @@ pub(crate) fn snapshot() -> Vec<String> {
         .filter_map(|entry| describe(&entry.file_name().to_string_lossy()))
         .collect();
     lines.sort();
-    lines.truncate(MAX_THREADS);
+    lines.truncate(consts::MAX_THREADS);
     lines
 }
 
 /// Render one thread, or `None` when it exited before its files were read.
 fn describe(tid: &str) -> Option<String> {
     let stat = fs::read_to_string(format!("/proc/self/task/{tid}/stat")).ok()?;
-    let (state, cpu_ticks, nice) = parse_stat(&stat)?;
+    let ThreadStat {
+        state,
+        cpu_ticks,
+        nice,
+        minflt,
+        majflt,
+    } = parse_stat(&stat)?;
     let name = read_trimmed(&format!("/proc/self/task/{tid}/comm"))
         .unwrap_or_else(|| "<unnamed>".to_owned());
     let wchan =
@@ -45,7 +57,7 @@ fn describe(tid: &str) -> Option<String> {
         })
         .unwrap_or_else(|| "-".to_owned());
     Some(format!(
-        "name={name} tid={tid} state={state} cpu_ticks={cpu_ticks} nice={nice} wchan={wchan} schedstat={schedstat:?} syscall={syscall:?} sched={sched:?} pc_map={pc_map:?}"
+        "name={name} tid={tid} state={state} cpu_ticks={cpu_ticks} nice={nice} wchan={wchan} schedstat={schedstat:?} syscall={syscall:?} sched={sched:?} pc_map={pc_map:?} minflt={minflt} majflt={majflt}"
     ))
 }
 
@@ -113,24 +125,34 @@ fn read_trimmed(path: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-/// Pull the scheduler state, CPU time and nice value out of a `stat` line.
-///
-/// The comm field is parenthesised and can contain spaces and parentheses.
-/// Fixed-position fields count from the LAST `)`: state first, then `utime`
-/// and `stime` eleven and twelve fields later.
-fn parse_stat(stat: &str) -> Option<(String, u64, i32)> {
+#[derive(Debug, Eq, PartialEq)]
+struct ThreadStat<'stat> {
+    state: &'stat str,
+    cpu_ticks: u64,
+    nice: i32,
+    minflt: u64,
+    majflt: u64,
+}
+
+/// Linux stat fields start at field 3 after the last parenthesis in comm.
+fn parse_stat(stat: &str) -> Option<ThreadStat<'_>> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let fields: Vec<&str> = after_comm.split_whitespace().collect();
-    let state = (*fields.first()?).to_owned();
-    let utime: u64 = fields.get(11)?.parse().ok()?;
-    let stime: u64 = fields.get(12)?.parse().ok()?;
-    let nice: i32 = fields.get(16)?.parse().ok()?;
-    Some((state, utime + stime, nice))
+    let utime: u64 = fields.get(consts::UTIME)?.parse().ok()?;
+    let stime: u64 = fields.get(consts::STIME)?.parse().ok()?;
+    Some(ThreadStat {
+        state: fields.first()?,
+        cpu_ticks: utime + stime,
+        nice: fields.get(consts::NICE)?.parse().ok()?,
+        minflt: fields.get(consts::MINFLT)?.parse().ok()?,
+        majflt: fields.get(consts::MAJFLT)?.parse().ok()?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fault_pc, map_containing, parse_sched, parse_stat, snapshot};
+    use super::{ThreadStat, fault_pc, map_containing, parse_sched, parse_stat, snapshot};
+    use crate::kithara;
 
     #[test]
     fn a_fault_pc_resolves_to_the_mapping_whose_half_open_range_holds_it() {
@@ -169,8 +191,17 @@ mod tests {
 
     #[test]
     fn stat_fields_are_counted_from_the_last_paren() {
-        let stat = "7 (audio (worker) rt) S 1 7 7 0 -1 4194304 11 0 0 0 42 17 0 0 20 -16";
-        assert_eq!(parse_stat(stat), Some(("S".to_owned(), 59, -16)));
+        let stat = "7 (audio (worker) rt) S 1 7 7 0 -1 4194304 11 23 5 31 42 17 0 0 20 -16";
+        assert_eq!(
+            parse_stat(stat),
+            Some(ThreadStat {
+                state: "S",
+                cpu_ticks: 59,
+                nice: -16,
+                minflt: 11,
+                majflt: 5,
+            })
+        );
     }
 
     #[test]
@@ -193,9 +224,16 @@ mod tests {
                 && line.contains(" schedstat=")
                 && line.contains(" syscall=")
                 && line.contains(" sched=")
-                && line.contains(" pc_map=")),
+                && line.contains(" pc_map=")
+                && line.contains(" minflt=")
+                && line.contains(" majflt=")),
             "every line carries the full reading: {lines:?}"
         );
+    }
+
+    #[kithara::test(native, platform = android)]
+    fn snapshot_names_every_live_thread() {
+        the_snapshot_names_every_live_thread();
     }
 
     #[test]

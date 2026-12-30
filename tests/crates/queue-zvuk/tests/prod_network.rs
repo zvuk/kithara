@@ -26,11 +26,8 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::TestTempDir;
 
-/// Production zvuk DRM track URL - same one `zvuk_prod_drm_e2e.rs`
-/// runs end-to-end. HE-AAC v2 fragments behind AES-128 + per-segment
-/// X-Encrypted-Key signing; pinned because this is what the user
-/// catches the seek bugs on manually.
-const PROD_DRM_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
+pub(super) const PROD_DRM_TRACK: &str =
+    "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
 /// Second prod DRM track - exercises the same provider but a
 /// different track id, in case the bug is content-specific. URL
 /// shape sourced from `app.yaml` playlist.

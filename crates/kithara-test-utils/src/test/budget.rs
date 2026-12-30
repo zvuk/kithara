@@ -174,7 +174,7 @@ mod tests {
     use super::{Duration, TestBudget, TimeoutError, timeout_for_clock, within_budget};
     use crate::kithara;
 
-    #[kithara::test]
+    #[kithara::test(platform = [default, android])]
     fn budgets_are_available_in_constants() {
         const REAL: Duration = TestBudget::Long.timeout(false);
         const FLASH: Duration = TestBudget::Long.timeout(true);
@@ -201,7 +201,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(platform = [default, android])]
     fn every_budget_keeps_its_mode_contract() {
         let floor = 1;
         for (budget, real, instrumented, miri) in [
@@ -269,7 +269,7 @@ mod tests {
     /// An environment override can raise an instrumented budget but never lower
     /// it below the headroom `timeout` documents for that mode. Every other
     /// mode takes the override as given.
-    #[kithara::test]
+    #[kithara::test(platform = [default, android])]
     fn an_override_never_lowers_an_instrumented_budget_below_its_allowance() {
         let instrumented = cfg!(any(coverage, rtsan, target_os = "android"));
         for budget in [
@@ -304,7 +304,7 @@ mod tests {
     }
 
     /// The headroom `timeout` documents for an instrumented `Quick` budget.
-    #[kithara::test]
+    #[kithara::test(platform = [default, android])]
     fn an_instrumented_quick_budget_keeps_its_ten_second_floor() {
         if !cfg!(any(coverage, rtsan, target_os = "android")) {
             return;

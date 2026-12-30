@@ -47,25 +47,25 @@ fn sync_soft_fail_matched_panic_passes() {
 }
 
 #[kithara::test(native, timeout(Quick))]
-#[ignore]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=sync_body_failures_report_a_failed_status)'"]
 fn sync_non_send_err_is_a_failure() -> Result<(), Box<dyn std::error::Error>> {
     Err(std::io::Error::other("expected failure").into())
 }
 
 #[kithara::test(native, serial, timeout(Quick))]
-#[ignore]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=sync_body_failures_report_a_failed_status)'"]
 fn sync_serial_err_is_a_failure() -> Result<(), Box<dyn std::error::Error>> {
     Err(std::io::Error::other("expected failure").into())
 }
 
 #[kithara::test(native, soft_fail("failure"), timeout(Quick))]
-#[ignore]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=sync_body_failures_report_a_failed_status)'"]
 fn sync_soft_fail_result_err_is_a_failure() -> Result<(), Box<dyn std::error::Error>> {
     Err(std::io::Error::other("matching body failure").into())
 }
 
 #[kithara::test(native, soft_fail("expected"), timeout(Quick))]
-#[ignore]
+#[ignore = "run: just test run --lane=harness '--narrow=package(=kithara-test-utils) & test(=sync_body_failures_report_a_failed_status)'"]
 fn sync_soft_fail_unexpected_panic_fails() {
     panic!("boom");
 }

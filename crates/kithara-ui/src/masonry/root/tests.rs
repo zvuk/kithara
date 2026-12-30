@@ -30,9 +30,10 @@ use crate::{
     },
     ids::SourceUri,
     interact::{Hit, Input, Outcome, PointerOwnership, PointerPhase},
+    layout::{Fit, Insets, Viewport as DesignViewport},
     masonry::{
-        retained::{MasonryControl, MasonryNode, custom::HostAction},
-        widgets::mount::{NodeLayout, Viewport},
+        retained::{MasonryControl, MasonryNode, custom::HostAction, node::Node},
+        widgets::mount::{Design, NodeLayout, Viewport},
     },
     render::Skin,
     shaping::FontPolicy,
@@ -203,4 +204,39 @@ fn cancel_reads_the_previous_box_before_it_moves(#[case] keyboard: bool) {
     assert_eq!(root.take_actions(), [original]);
     assert!(bounds.get().y0 < original.y0);
     assert!(root.root.pointer_capture_target().is_none());
+}
+
+#[kithara::test(timeout(Long))]
+fn stashing_a_captured_leaf_submits_its_cancel_action() {
+    let capture = Rc::new(Capture::default());
+    let mut target =
+        MasonryNode::control_leaf(Rc::clone(&capture), Size::new(Length::Fill, Length::Fill));
+    let id = target.widget_id();
+    let bounds = target.geometry();
+    capture
+        .bounds
+        .set(Rc::clone(&bounds))
+        .expect("install bounds");
+    let design = Design {
+        viewport: DesignViewport::new((100.0, 100.0), Fit::Contain, Insets::default()),
+        fit: None,
+    };
+    let mut root = mounted(MasonryNode::document(
+        NodeLayout::Design(design),
+        Size::new(Length::Fill, Length::Fill),
+        vec![target],
+        false,
+        None,
+        None,
+    ));
+    root.root.handle_pointer_event(PointerEvent::Down(press()));
+    assert_eq!(root.root.pointer_capture_target(), Some(id));
+    let original = bounds.get();
+    root.root.edit_base_layer(|mut base| {
+        let mut node = base.downcast::<Node>();
+        node.widget.set_design(design);
+        node.ctx.request_layout();
+    });
+    root.sync().expect("drain actions");
+    assert_eq!(root.take_actions(), [original]);
 }

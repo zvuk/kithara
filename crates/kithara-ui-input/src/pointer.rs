@@ -41,8 +41,22 @@ pub struct LeadPointer {
 }
 
 impl LeadPointer {
-    /// Whether the document hears this event.
+    /// Whether the event belongs to the leading press.
     pub fn admits(&mut self, input: PointerInput) -> bool {
+        self.held
+            .first()
+            .is_none_or(|&button| input.matches_button(button))
+            && self.routes(input)
+    }
+
+    /// The buttons that the lead holds down.
+    #[must_use]
+    pub fn held(&self) -> &[PointerButton] {
+        &self.held
+    }
+
+    /// Whether the document hears this pointer.
+    pub fn routes(&mut self, input: PointerInput) -> bool {
         if self
             .id
             .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
@@ -68,12 +82,6 @@ impl LeadPointer {
             | PointerPhase::MoveLongPress => {}
         }
         true
-    }
-
-    /// The buttons that the lead holds down.
-    #[must_use]
-    pub fn held(&self) -> &[PointerButton] {
-        &self.held
     }
 }
 
@@ -166,6 +174,21 @@ impl PointerInput {
         !matches!(self.button, Some(PointerButton::Primary) | None)
     }
 
+    fn matches_button(self, button: PointerButton) -> bool {
+        !matches!(
+            self.phase,
+            PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+        ) || self.button.unwrap_or(PointerButton::Primary) == button
+    }
+
+    /// Whether a press owns this event. Motion has no button.
+    #[must_use]
+    pub fn owns(self, event: Self) -> bool {
+        event.id == PointerId::EVERY
+            || (event.id == self.id
+                && event.matches_button(self.button.unwrap_or(PointerButton::Primary)))
+    }
+
     /// Whether this event presses the primary button. A host that reports no
     /// button presses the primary one.
     #[must_use]
@@ -177,7 +200,10 @@ impl PointerInput {
 
 #[must_use]
 pub const fn mouse(phase: PointerPhase, at: Option<Pt>) -> PointerInput {
-    let button = if matches!(phase, PointerPhase::Down | PointerPhase::Up) {
+    let button = if matches!(
+        phase,
+        PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+    ) {
         Some(PointerButton::Primary)
     } else {
         None

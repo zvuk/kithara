@@ -45,6 +45,10 @@ impl<F> LinkedFactory<F> {
 impl<F: TrackFactory> TrackFactory for LinkedFactory<F> {
     type Track = Linked<F::Track>;
 
+    fn sync_default(&self) -> Option<bool> {
+        Some(self.synced)
+    }
+
     fn observe_tempo(&mut self, trajectory: &TempoTrajectory) {
         self.host.clone_from(trajectory);
     }

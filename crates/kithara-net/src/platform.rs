@@ -5,7 +5,7 @@ mod target {
     use bytes::Bytes;
     use futures::{Stream, future::BoxFuture};
 
-    use crate::{error::NetError, resumable::Resumed};
+    use crate::{ByteStream, RangeSpec, error::NetError};
 
     /// HTTP response body after the transport's native decoding.
     ///
@@ -13,12 +13,8 @@ mod target {
     /// multi-threaded tokio runtime.
     pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>> + Send>>;
 
-    /// Re-issue the fetch resuming from `consumed` absolute body bytes. The
-    /// caller closes over url/range/headers and inner `Net`, maps `consumed` to
-    /// `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
-    /// from status.
     pub(crate) type Refetch =
-        Box<dyn Fn(u64) -> BoxFuture<'static, Result<Resumed, NetError>> + Send + Sync>;
+        Box<dyn Fn(RangeSpec) -> BoxFuture<'static, Result<ByteStream, NetError>> + Send + Sync>;
 
     pub(crate) mod consts {
         /// Native backends decode the body themselves and drop the coding they
@@ -34,19 +30,15 @@ mod target {
     use bytes::Bytes;
     use futures::{Stream, future::LocalBoxFuture};
 
-    use crate::{error::NetError, resumable::Resumed};
+    use crate::{ByteStream, RangeSpec, error::NetError};
 
     /// HTTP response body after the transport's native decoding.
     ///
     /// Carries no `Send` bound: `JsValue`-based browser streams are `!Send`.
     pub type HttpBody = Pin<Box<dyn Stream<Item = Result<Bytes, NetError>>>>;
 
-    /// Re-issue the fetch resuming from `consumed` absolute body bytes. The
-    /// caller closes over url/range/headers and inner `Net`, maps `consumed` to
-    /// `RangeSpec { start: orig_start + consumed, .. }`, and computes `skip`
-    /// from status.
     pub(crate) type Refetch =
-        Box<dyn Fn(u64) -> LocalBoxFuture<'static, Result<Resumed, NetError>>>;
+        Box<dyn Fn(RangeSpec) -> LocalBoxFuture<'static, Result<ByteStream, NetError>>>;
 
     pub(crate) mod consts {
         /// The browser decodes the body and keeps the `content-encoding` header,

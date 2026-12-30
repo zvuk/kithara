@@ -43,16 +43,19 @@ pub(super) fn render_control<'a>(
     placed: Placed,
 ) -> Rendered<'a> {
     let value = read.and_then(|binding| ctx.read(binding));
+    let route = ctx.ui.route(path);
+    let path = ctx.ui.resolve(path);
     let cx = Cx {
         stretch: placed.stretch
             && matches!(spec, ControlSpec::Text { .. } | ControlSpec::Scalar { .. }),
         owner: placed.owner,
         takes_focus: spec.takes_focus(),
         transform: placed.transform,
-        path: ctx.ui.route(path),
+        path: route,
+        slot_path: path,
         ctx,
         scope: ctx.scope(read),
-        skin: skin.at(ctx.ui.resolve(path)),
+        skin: skin.at(path),
         value: value.as_ref(),
     };
     let rendered = mount::controls!(host: spec, Mount { cx: &cx });

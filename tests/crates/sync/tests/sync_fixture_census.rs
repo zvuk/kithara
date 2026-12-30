@@ -3,8 +3,8 @@
 use std::{panic::AssertUnwindSafe, path::Path};
 
 use futures::FutureExt;
-use kithara_integration_tests::{TestServerHelper, kithara};
-use kithara_test_utils::kithara_platform::time::Duration;
+use kithara::platform::time::Duration;
+use kithara_integration_tests::TestServerHelper;
 
 use super::providers::{Provider, sources};
 

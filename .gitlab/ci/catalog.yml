@@ -81,7 +81,6 @@
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-msrv([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_PIPELINE_KIND == "platforms"', interruptible: true}
-    - {if: '$KITHARA_PIPELINE_KIND == "main"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
@@ -159,7 +158,7 @@
           - "xtask/src/wasm/**/*"
           - ".cargo/config.toml"
     - {if: '$KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
-    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, allow_failure: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
 .catalog-apple-test:
   rules:
@@ -199,7 +198,6 @@
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-test-flash-off([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_PIPELINE_KIND == "platforms"', interruptible: true}
-    - {if: '$KITHARA_PIPELINE_KIND == "main"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
 
 .catalog-apple-test-flash-off-build:
@@ -211,7 +209,6 @@
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])apple-test-flash-off([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_PIPELINE_KIND == "platforms"', interruptible: true}
-    - {if: '$KITHARA_PIPELINE_KIND == "main"', interruptible: true}
     - {if: '$KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
 
 .catalog-apple-xcframework:

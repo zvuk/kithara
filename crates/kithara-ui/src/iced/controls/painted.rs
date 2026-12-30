@@ -26,7 +26,7 @@ use crate::{
         painter::{ControlPainter, IndexedVisual},
         picture::illustrated::Illustrated,
     },
-    backends::{layer_ranges, replay_slice_ordered_in},
+    backends::{layer_ranges, rect_rectangle, replay_slice_ordered_in},
     draw::{DrawBuffers, DrawList, DrawListBuilder, Rect, Transform, ink, union},
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
@@ -408,30 +408,6 @@ where
         self
     }
 
-    /// Where this control can draw, in the coordinates of its box.
-    ///
-    /// Unmoved controls clip to their box. Controls moved, turned, or scaled by
-    /// an object clip to the transformed box. This matches the retained host so
-    /// moving controls stay visible on both hosts.
-    fn region(&self, size: IcedSize, list: &DrawList) -> Rectangle {
-        let box_local = Rect {
-            h: size.height,
-            w: size.width,
-            x: 0.0,
-            y: 0.0,
-        };
-        if self.transform.is_identity() {
-            return Rectangle::with_size(size);
-        }
-        let region = ink(list).map_or(box_local, |ink| union(box_local, ink));
-        Rectangle {
-            height: region.h,
-            width: region.w,
-            x: region.x,
-            y: region.y,
-        }
-    }
-
     fn replay_into(
         &self,
         state: &ControlState<Painter>,
@@ -441,7 +417,7 @@ where
         state.replay(
             renderer,
             bounds,
-            |list| self.region(bounds.size(), list),
+            |list| paint_region(self.transform, bounds.size(), list),
             self.text_resources,
         );
     }
@@ -449,6 +425,20 @@ where
     pub(crate) fn view(self) -> Element<'skin, Published> {
         Element::new(self)
     }
+}
+
+/// The replay clip includes posed ink outside the allocation.
+pub(crate) fn paint_region(transform: Transform, size: IcedSize, list: &DrawList) -> Rectangle {
+    let local = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: size.width,
+        h: size.height,
+    };
+    if transform.is_identity() {
+        return Rectangle::with_size(size);
+    }
+    rect_rectangle(ink(list).map_or(local, |ink| union(local, ink)))
 }
 
 /// Pointer state for a painter mounted without a gesture. Engine-driven
