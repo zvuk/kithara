@@ -1208,55 +1208,38 @@ mod native {
         seed(&mut c2, &k2);
         let pools = c2.pools().clone();
         drop(c2);
-        let (v2, p2) = (
-            r2.path().join("audio-pages-v2"),
-            page_file(r2.path(), &k2, "v1-000000.raw"),
-        );
-        let (idx2, dir2) = (v2.join("_index"), p2.parent().unwrap().to_path_buf());
-        let q2 = idx2.join("quarantine.v1");
-        let _ = (chmod(&p2, 0o444), chmod(&dir2, 0o555), chmod(&q2, 0o444));
-        let _ = (chmod(&idx2, 0o555).unwrap(), chmod(&v2, 0o555).unwrap());
-        if fs::OpenOptions::new().write(true).open(&q2).is_err() {
-            let root = r2.path().into();
-            let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root });
-            let cfg = b.max_bytes(300).max_assets(8).cancel(tok()).into_config();
-            assert!(matches!(AudioDisk::open(cfg, QuotaLru), Err(DiskPage)));
-            let mut ram = make_cache(1024 * 1024);
-            let rk = key(&ram, 1, 0, 0);
-            assert!(
-                ram.materialize(&rk, 8, &mut ramp)
-                    .unwrap()
-                    .view(0)
-                    .is_some()
-            );
-        }
-        let _ = (chmod(&v2, 0o755), chmod(&idx2, 0o755), chmod(&dir2, 0o755));
-        let _ = (chmod(&q2, 0o644), chmod(&p2, 0o644));
+        let v2 = r2.path().join("audio-pages-v2");
+        let (q2, m2) = (v2.join("_index/quarantine.v1"), v2.join(".quarantine"));
+        fs::remove_file(&q2).unwrap();
+        fs::create_dir_all(q2.join("pin")).unwrap();
+        fs::create_dir_all(m2.join("pin")).unwrap();
+        let b = AssetStore::builder(pools).backend(StorageBackend::Disk {
+            root: r2.path().into(),
+        });
+        let cfg = b.max_bytes(300).max_assets(8).cancel(tok()).into_config();
+        assert!(matches!(AudioDisk::open(cfg, QuotaLru), Err(DiskPage)));
+        let mut ram = make_cache(1024 * 1024);
+        let rk = key(&ram, 1, 0, 0);
+        let mem = ram.materialize(&rk, 8, &mut ramp).unwrap();
+        assert!(mem.view(0).is_some());
         let (r3, mut c3) = boot(600, QuotaLru);
         let [ka, kb] = [1, 2].map(|id| key(&c3, id, 0, 0));
         let mut saved = Vec::new();
         for k in [&ka, &kb] {
             let w = scan_writer(&mut c3, k);
-            assert_eq!(
-                w.write(&mut c3, 0, 3, Some(geometry(3)), &mut ramp),
-                Ok(STORED)
-            );
+            let ws = w.write(&mut c3, 0, 3, Some(geometry(3)), &mut ramp);
+            assert_eq!(ws, Ok(STORED));
             let p = page_file(r3.path(), k, "v1-000000.raw");
             saved.push((p.clone(), fs::read(&p).unwrap()));
-            let _ = (
-                fs::remove_file(&p).unwrap(),
-                fs::create_dir_all(p.join("pin")).unwrap(),
-            );
+            fs::remove_file(&p).unwrap();
+            fs::create_dir_all(p.join("pin")).unwrap();
             let pw = c3.writer(k, Playback).unwrap();
             let res = pw.write(&mut c3, 0, 8, Some(geometry(8)), &mut ramp);
             assert_eq!(res, Ok(WriteStatus::Resident));
         }
         drop(c3);
-        for (p, bytes) in saved {
-            let _ = (
-                fs::remove_dir_all(&p).unwrap(),
-                fs::write(&p, bytes).unwrap(),
-            );
+        for (p, bytes) in &saved {
+            let _ = (fs::remove_dir_all(p).unwrap(), fs::write(p, bytes).unwrap());
         }
         let q3 = r3.path().join("audio-pages-v2/_index/quarantine.v1");
         let raw = fs::read_to_string(&q3).unwrap();
@@ -1267,6 +1250,16 @@ mod native {
             let mut ro = open_disk(r3.path(), 600, QuotaLru);
             assert!(ro.prefetch(&ka, [0]) == Ok(0) && ro.prefetch(&kb, [0]) == Ok(0));
         }
+        fs::write(&q3, &raw).unwrap();
+        chmod(&q3, 0o000).unwrap();
+        assert_eq!(
+            open_disk(r3.path(), 600, QuotaLru).prefetch(&ka, [0]),
+            Ok(0)
+        );
+        assert_eq!(
+            open_disk(r3.path(), 600, QuotaLru).prefetch(&ka, [0]),
+            Ok(0)
+        );
     }
 
     #[kithara::test]

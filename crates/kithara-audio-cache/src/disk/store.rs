@@ -41,23 +41,26 @@ fn resource_path(root: &Path, res: &ResourceKey) -> Option<PathBuf> {
     Some(root.join(res.asset_root()?).join(res.rel_path()?))
 }
 
+#[cfg(unix)]
 fn sync_dir(dir: &Path) -> Result<(), CacheError> {
-    if let Ok(handle) = File::open(dir) {
-        dp(handle.sync_all())?;
-    }
-    Ok(())
+    dp(File::open(dir).and_then(|handle| handle.sync_all()))
 }
-
+#[cfg(not(unix))]
+fn sync_dir(dir: &Path) -> Result<(), CacheError> {
+    dp(fs::metadata(dir))?
+        .is_dir()
+        .then_some(())
+        .ok_or(CacheError::DiskPage)
+}
 fn quarantine_footer(body: &str, count: usize) -> String {
     let mut h = LayoutHasher::new(b"audio-page-quarantine-v1");
     h.update_len(count);
     h.update_field(body.as_bytes());
     format!("END {count} {}\n", h.finish())
 }
-
 fn parse_clean_quarantine(raw: &str) -> Option<&str> {
-    let (head_and_rows, footer) = raw.strip_suffix('\n')?.rsplit_once('\n')?;
-    let body = format!("{head_and_rows}\n");
+    let split = raw.strip_suffix('\n')?.rfind('\n')?;
+    let (body, footer) = raw.split_at(split + 1);
     let rows_str = body.strip_prefix("CLEAN\n")?;
     let mut count = 0;
     for line in rows_str.lines() {
@@ -67,29 +70,28 @@ fn parse_clean_quarantine(raw: &str) -> Option<&str> {
         }
         count += 1;
     }
-    (format!("{footer}\n") == quarantine_footer(&body, count)).then_some(rows_str)
+    (footer == quarantine_footer(body, count)).then_some(rows_str)
 }
-
 fn mark_dirty(root: &Path, qpath: &Path, mark: &Path, has_assets: bool) -> bool {
     let idx = root.join("_index");
     let trunc = OpenOptions::new().write(true).truncate(true).open(qpath);
-    trunc.and_then(|f| f.sync_all()).is_ok()
+    (trunc.and_then(|f| f.sync_all()).is_ok() && sync_dir(&idx).is_ok())
         || (has_assets && fs::remove_file(qpath).is_ok() && sync_dir(&idx).is_ok())
         || (File::create(mark).and_then(|f| f.sync_all()).is_ok() && sync_dir(root).is_ok())
 }
-
 fn write_quarantine(
     root: &Path,
     clean: bool,
     set: &HashSet<ResourceKey>,
 ) -> Result<(), CacheError> {
+    let err = CacheError::DiskPage;
     let mut rows = Vec::<String>::with_capacity(set.len());
     for r in set {
-        let dir = r.asset_root().ok_or(CacheError::DiskPage)?;
-        let rel = r.rel_path().ok_or(CacheError::DiskPage)?;
-        let name = rel
-            .strip_prefix("audio-pages/")
-            .ok_or(CacheError::DiskPage)?;
+        let dir = r.asset_root().ok_or(err)?;
+        let name = r
+            .rel_path()
+            .and_then(|p| p.strip_prefix("audio-pages/"))
+            .ok_or(err)?;
         rows.push(format!("{dir}\t{name}\n"));
     }
     rows.sort_unstable();
@@ -491,7 +493,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
             roots: Arc::new(CondvarGate::default()),
             quarantined: HashSet::new(),
             verified: HashSet::new(),
-            uncertain: false,
+            uncertain: true,
         };
         let root = disk.store.root_dir().to_path_buf();
         disk.recover_quarantine(&root)?;
@@ -512,23 +514,21 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
         };
         let mark = root.join(".quarantine");
         match fs::symlink_metadata(&mark) {
-            Ok(m) if m.is_file() => {
-                self.uncertain = true;
-                return Ok(());
-            }
+            Ok(m) if m.is_file() => return Ok(()),
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(CacheError::DiskPage),
             Ok(_) | Err(_) => {}
         }
         let qpath = root.join("_index/quarantine.v1");
+        let mut clean_ok = false;
         match fs::read_to_string(&qpath) {
             Ok(raw) => {
                 let Some(rows) = parse_clean_quarantine(&raw) else {
-                    self.uncertain = true;
                     return Ok(());
                 };
+                clean_ok = true;
                 for line in rows.lines() {
                     let Some((dir, name)) = line.split_once('\t') else {
-                        self.uncertain = true;
+                        clean_ok = false;
                         break;
                     };
                     let res = AssetResource::Named {
@@ -539,7 +539,7 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
                         path: root.join(dir),
                     };
                     let Ok(key) = self.store.scope::<Self>(&src).and_then(|s| s.key(&res)) else {
-                        self.uncertain = true;
+                        clean_ok = false;
                         break;
                     };
                     if self.store.remove_resource(&key).is_err() {
@@ -547,17 +547,19 @@ impl<S: HasPool<u8> + Send + Sync + 'static> AudioDisk<S> {
                     }
                 }
             }
-            Err(e) if e.kind() == ErrorKind::NotFound && !has_assets => {}
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => {
-                self.uncertain = true;
-                return Ok(());
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if has_assets {
+                    return Ok(());
+                }
+                clean_ok = true;
             }
+            Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(()),
             Err(_) => {}
         }
-        if !self.uncertain && write_quarantine(root, false, &self.quarantined).is_ok() {
+        if clean_ok && write_quarantine(root, false, &self.quarantined).is_ok() {
+            self.uncertain = false;
             return Ok(());
         }
-        self.uncertain = true;
         mark_dirty(root, &qpath, &mark, has_assets)
             .then_some(())
             .ok_or(CacheError::DiskPage)
