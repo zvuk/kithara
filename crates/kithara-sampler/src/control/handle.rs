@@ -10,7 +10,8 @@ use kithara_signal::{FrameCount, OutputContext, SessionEpoch, SessionFrame};
 
 use super::Scheduled;
 use crate::{
-    Command, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices, engine::RetirementRx,
+    Command, SampleBacking, SlotConfig, SlotId, Start, VoiceId, Voices,
+    engine::{RetirementOps, RetirementRx},
 };
 
 /// Off-thread producer and retirement owner.

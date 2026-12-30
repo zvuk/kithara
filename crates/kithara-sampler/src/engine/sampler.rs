@@ -12,7 +12,7 @@ use kithara_platform::sync::Arc;
 use kithara_signal::{AudioSpec, FrameCount, OutputContext, SessionFrame};
 
 use super::{
-    pool::{DfdPool, dfd_channel},
+    pool::{DfdPool, DfdPoolOps, dfd_channel},
     state::State,
 };
 use crate::{
