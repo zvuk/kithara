@@ -202,7 +202,7 @@ fn check_capture(enabled: &Capture, disabled: &Capture) {
         enabled_checksum, disabled_checksum,
         "enabled output differs from the silent control"
     );
-    drop(black_box(enabled_checksum));
+    let _ = black_box(enabled_checksum);
     admit_click_idle(&enabled.pcm, enabled_channels);
 }
 

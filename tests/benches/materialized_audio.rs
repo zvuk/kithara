@@ -127,7 +127,7 @@ fn wrap_cached(audio: Bare, scope: &CancelScope) -> Cached {
         .expect("wrapped reader")
 }
 
-fn record_seek_event(trace: &mut SeekTrace, event: AudioEvent) {
+fn record_seek_event(trace: &mut SeekTrace, event: &AudioEvent) {
     match event {
         AudioEvent::SeekLifecycle {
             stage: SeekLifecycleStage::SeekRequest,
@@ -158,7 +158,7 @@ fn drain_seek_trace(events: &mut EventReceiver<AudioEvent>) -> SeekTrace {
     };
     loop {
         match events.try_recv() {
-            Ok(envelope) => record_seek_event(&mut trace, envelope.event),
+            Ok(envelope) => record_seek_event(&mut trace, &envelope.event),
             Err(TryRecvError::Empty) => break,
             Err(error) => panic!("seek event drain failed: {error:?}"),
         }
@@ -198,7 +198,11 @@ struct BareWork {
 
 impl BareWork {
     fn run(&mut self) {
-        drain_planar(&mut self.audio, &mut self.planes);
+        assert_eq!(
+            drain_planar(&mut self.audio, &mut self.planes),
+            consts::WINDOW_FRAMES,
+            "bare decode fills the window"
+        );
         black_box(&self.planes);
     }
 }
@@ -247,7 +251,11 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                 (audio, planes)
             },
             |(audio, planes)| {
-                drain_planar(audio, planes);
+                assert_eq!(
+                    drain_planar(audio, planes),
+                    consts::WINDOW_FRAMES,
+                    "bare decode fills the window"
+                );
                 black_box(planes);
             },
             BatchSize::PerIteration,
@@ -264,7 +272,11 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                 (reader, planes)
             },
             |(reader, planes)| {
-                drain_planar(reader, planes);
+                assert_eq!(
+                    drain_planar(reader, planes),
+                    consts::WINDOW_FRAMES,
+                    "cached publish fills the window"
+                );
                 black_box(planes);
             },
             BatchSize::PerIteration,
@@ -287,12 +299,17 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
             },
             |(pinned, out)| {
                 for (channel, plane) in out.iter_mut().enumerate() {
-                    black_box(
-                        pinned
-                            .reader()
-                            .read_rt(channel, 0, plane)
-                            .expect("cached window read"),
+                    let outcome = pinned
+                        .reader()
+                        .read_rt(channel, 0, plane)
+                        .expect("cached window read");
+                    assert_eq!(
+                        outcome.frames,
+                        consts::WINDOW_FRAMES,
+                        "pinned read fills the window"
                     );
+                    assert!(outcome.miss.is_none(), "pinned read stays miss-free");
+                    black_box(outcome);
                 }
                 black_box(out);
             },
@@ -313,7 +330,11 @@ fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime)
             },
             |(audio, planes)| {
                 issue_seek(audio, Duration::ZERO);
-                drain_planar(audio, planes);
+                assert_eq!(
+                    drain_planar(audio, planes),
+                    consts::WINDOW_FRAMES,
+                    "bare reverse fills the window"
+                );
                 reverse_planes(planes);
                 black_box(planes);
             },
@@ -335,9 +356,14 @@ fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime)
             |(reader, planes)| {
                 {
                     let mut targets = channel_targets(planes, 0);
-                    reader
+                    let frames = reader
                         .read_reverse_planar(consts::WINDOW_FRAMES, &mut targets)
                         .expect("cached reverse");
+                    assert_eq!(
+                        frames,
+                        consts::WINDOW_FRAMES,
+                        "cached reverse fills the window"
+                    );
                 }
                 black_box(planes);
             },
@@ -358,7 +384,11 @@ fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtim
             },
             |(audio, planes)| {
                 issue_seek(audio, Duration::ZERO);
-                drain_planar(audio, planes);
+                assert_eq!(
+                    drain_planar(audio, planes),
+                    consts::WINDOW_FRAMES,
+                    "bare seek-back fills the window"
+                );
                 black_box(planes);
             },
             BatchSize::PerIteration,
@@ -377,8 +407,19 @@ fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtim
                 (reader, planes)
             },
             |(reader, planes)| {
-                issue_seek(reader, Duration::ZERO);
-                drain_planar(reader, planes);
+                match issue_seek(reader, Duration::ZERO) {
+                    SeekOutcome::Landed { landed_at, .. } => {
+                        assert_eq!(landed_at, Duration::ZERO, "cached seek-back lands at zero");
+                    }
+                    SeekOutcome::Pending { .. } | SeekOutcome::PastEof { .. } => {
+                        panic!("cached seek-back missed the resident window");
+                    }
+                }
+                assert_eq!(
+                    drain_planar(reader, planes),
+                    consts::WINDOW_FRAMES,
+                    "cached seek-back fills the window"
+                );
                 black_box(planes);
             },
             BatchSize::PerIteration,

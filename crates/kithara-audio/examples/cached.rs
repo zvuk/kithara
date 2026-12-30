@@ -14,6 +14,9 @@ struct Pools {
     graph: PoolSlot<f32>,
 }
 
+type CachedReader = CachedAudioReader<Audio<(), AudioChunk>, Pools>;
+type CachedReaderResult = Result<CachedReader, Box<dyn std::error::Error>>;
+
 fn scripted_steps(
     pools: &PoolRegion<Pools>,
     spec: AudioSpec,
@@ -49,9 +52,7 @@ fn scripted_steps(
     Ok(steps)
 }
 
-fn open_reader(
-    scope: &CancelScope,
-) -> Result<CachedAudioReader<Audio<(), AudioChunk>, Pools>, Box<dyn std::error::Error>> {
+fn open_reader(scope: &CancelScope) -> CachedReaderResult {
     let cfg = PoolConfig::builder().max_buffers(8).build();
     let pools = Pools::builder(OverallBudget(1 << 16)).graph(cfg).build()?;
     let hz = NonZeroU32::new(48_000).ok_or(CacheError::Configuration)?;
@@ -64,9 +65,7 @@ fn open_reader(
     Ok(cache.wrap_reader(src, TrackScope::new(1))?)
 }
 
-fn verify_forward_reads(
-    reader: &mut CachedAudioReader<Audio<(), AudioChunk>, Pools>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn verify_forward_reads(reader: &mut CachedReader) -> Result<(), Box<dyn std::error::Error>> {
     let mut first = [0.; 8];
     match reader.read(&mut first)? {
         ReadOutcome::Frames { count, .. }
@@ -118,7 +117,7 @@ fn verify_pinned_pages(pinned: &MaterializedAudio) -> Result<(), Box<dyn std::er
 }
 
 fn verify_reverse_and_miss(
-    reader: &mut CachedAudioReader<Audio<(), AudioChunk>, Pools>,
+    reader: &mut CachedReader,
     pinned: &MaterializedAudio,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut reverse = [0.; 16];

@@ -642,17 +642,21 @@ fn prepare_reverse_case(_: ()) -> CopyCase {
     AUDIO_CACHE_RT_GUARD,
     "audio_cache",
     "rt_guard",
-    gungraun_setup = prepare_guard_case
+    gungraun_setup = prepare_guard_case,
+    gungraun_teardown = inspect_guard_case
 )]
 #[bench::mono_48k(())]
 fn guard_case(mut prepared: GuardCase) -> GuardCase {
     run_guard(&mut prepared);
-    inspect_guard(&prepared);
     prepared
 }
 
 fn prepare_guard_case(_: ()) -> GuardCase {
     prepare_guard()
+}
+
+fn inspect_guard_case(case: GuardCase) {
+    inspect_guard(&case);
 }
 
 fn copy_bytes() -> Throughput {
