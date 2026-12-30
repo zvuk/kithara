@@ -218,6 +218,9 @@ mod tests {
     #[case::small(KnobStyle::Small)]
     #[case::large(KnobStyle::Large)]
     fn a_centered_knob_starts_its_arc_inside_the_travel(#[case] style: KnobStyle) {
+        const WIDTH: f32 = 28.0;
+        const HEIGHT: f32 = 39.0;
+        const MIDDLE: f32 = 0.5;
         let origin = SourceUri("knob.kskin.ron".to_owned());
         for line in [
             "start_angle: 10000000.0, sweep_angle: 3.4",
@@ -231,8 +234,8 @@ mod tests {
             let low = skin.knob.start_angle;
             let high = low + skin.knob.sweep_angle;
             let knob = Knob::new(style, KnobOrigin::Center, &skin);
-            for value in [0.0, 0.5, 1.0] {
-                for (start, end) in arcs(&painted(&knob, &at(value), 28.0, 39.0)) {
+            for value in [0.0, MIDDLE, 1.0] {
+                for (start, end) in arcs(&painted(&knob, &at(value), WIDTH, HEIGHT)) {
                     assert!(
                         start.is_finite() && end.is_finite(),
                         "{line} {style:?} {value}: {start} {end}"
