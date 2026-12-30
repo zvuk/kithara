@@ -143,20 +143,17 @@ mod tests {
         rig.ui.refresh();
     }
 
-    /// The ceiling the window draws and the one the engine published.
     fn ceilings(rig: &Rig) -> [f32; 2] {
         [&rig.ui.snapshot, &*rig.snapshots.load()]
             .map(|snapshot| snapshot.host_settings.limiter_ceiling().into())
     }
 
-    /// One engine tick; no block renders.
     fn tick(rig: &mut Rig) {
         rig.engine.tick();
         rig.engine.publish();
         rig.frame();
     }
 
-    /// Renders enough blocks for the session to answer every edit in flight.
     fn settle(rig: &mut Rig) {
         crate::mock::render_rig(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
         tick(rig);
@@ -278,8 +275,6 @@ mod tests {
         }
     }
 
-    /// What stands in the first and the second master slot: the processor, its
-    /// first knob and its switch.
     fn standing(rack: &FxRackSnapshot) -> [(Option<MasterFx>, Vec<f64>); 2] {
         [0, 1].map(|index| {
             let slot = rack.slot(FxSlotAddress::Master(index)).expect("a slot");
@@ -290,8 +285,6 @@ mod tests {
         })
     }
 
-    /// Batch 1 fills slot 1 with a turned DRIVE, switches it on and clears slot
-    /// 2. Batch 2 switches slot 2 on and batch 3 fills it with GLUE.
     #[kithara::test]
     #[case::the_mixed_batch_waits(&[1, 2, 3], (Some(MasterFx::Drive), &[0.75, 1.0]), (Some(MasterFx::Glue), &[1.0 / 3.0, 0.0]))]
     #[case::the_mixed_batch_is_refused(&[2, 3], (Some(MasterFx::Sub), &[120.0, 0.0]), (Some(MasterFx::Glue), &[1.0 / 3.0, 1.0]))]

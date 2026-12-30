@@ -2761,7 +2761,6 @@ mod answered {
         );
     }
 
-    /// The setting one limiter write asks the Host for.
     fn limiter(rig: &mut Rig, key: &str, value: WriteValue) -> Option<HostSettingsChange> {
         let event = UiEvent::Write {
             value,
@@ -2849,7 +2848,6 @@ mod answered {
             rig.frame();
         }
 
-        /// The volume the bar draws and the one the Host applied.
         fn volumes(rig: &mut Rig) -> [f32; 2] {
             let applied = mock::host(rig).master_volume();
             let root = ReadRoot::new(&rig.ui);
@@ -3164,7 +3162,6 @@ mod strip_geometry {
 
     use super::*;
 
-    /// The band stands in place of the overview.
     const OVERVIEW_HIDDEN: &str = "ui.module.hidden@module=ov";
 
     struct StripReads {
@@ -4215,7 +4212,6 @@ mod stage_visibility {
     #[derive(Debug, PartialEq)]
     struct Picture<'a> {
         modules: Vec<(&'a str, Rect)>,
-        /// The path, the read and the write of each control.
         controls: Vec<[&'a str; 3]>,
     }
 
@@ -5160,7 +5156,6 @@ mod size_stability {
         transpose: &'static str,
         gain: f64,
         front: &'static str,
-        /// The choice that stands in every master slot.
         choice: &'static str,
         limiter: Limiter,
     }
@@ -6554,26 +6549,20 @@ mod master_unit {
 
     #[derive(Clone, Copy)]
     enum Act {
-        /// Presses and releases a control of the FX block.
         Click(&'static str),
         Hover(&'static str),
-        /// Press and move in one window update, optionally releasing in it.
         Sweep(&'static str, bool),
         Across(Pt),
-        /// Presses this far from the centre of a control.
         Down(&'static str, f32, f32),
-        /// Moves the pointer up.
         Rise(f32),
         Up,
         Enter,
         Escape,
         Hide,
         Show,
-        /// The session answers with EQ in slot 3 and MID at its end.
         Replace,
     }
 
-    /// A session that holds the master slots the app ships.
     fn session() -> Snapshots {
         let fx = master_rack();
         let shown = EngineSnapshot {
@@ -6600,9 +6589,7 @@ mod master_unit {
         snapshots.store(Arc::new(shown));
     }
 
-    /// Plays `acts` on the retained host and returns each pointer position.
     fn play(ui: &mut Ui<'_, Studio>, snapshots: &Snapshots, acts: &[Act]) -> Vec<Pt> {
-        /// Too low for the band.
         const LOW: (u32, u32) = (1440, 480);
 
         press(ui, "band/rail/master");
@@ -6697,8 +6684,6 @@ mod master_unit {
         ]
     }
 
-    /// Plays `acts` on the immediate host along `trace` and returns the paths
-    /// that published a gesture.
     fn replay(rig: &mut Rig, acts: &[Act], trace: &[Pt]) -> Vec<String> {
         load_once().expect("toolkit fonts load");
         let renderer = Renderer::new(SANS, 14.0.into(), Some("tiny-skia"));
@@ -6885,7 +6870,6 @@ mod master_unit {
         "DRIVE off 0.250",
     ];
 
-    /// What MASTER draws in one slot: its name, its switch and its pointers.
     fn slot(reads: &dyn Reads, number: u8) -> String {
         const KNOBS: [(&str, u8); 4] = [("sub", 1), ("eq", 3), ("glue", 1), ("drive", 1)];
         let read = |name: &str, scope: String| {
@@ -6920,19 +6904,16 @@ mod master_unit {
         [1, 2, 3, 4].map(|number| slot(&Walk::new(&root), number))
     }
 
-    /// What a write to one slot endpoint asks for.
     fn asked(rig: &mut Rig, key: &str, value: WriteValue) -> Option<Message> {
         let key = format!("master.slot.{key}");
         translate(&mut rig.ui, UiEvent::Write { key, value })
     }
 
-    /// Writes one slot endpoint the way its control does.
     fn ask(rig: &mut Rig, key: &str, value: WriteValue) {
         let message = asked(rig, key, value).expect("the write asks for a slot edit");
         rig.message(message);
     }
 
-    /// Renders enough blocks for the session to answer every edit in flight.
     fn answer(rig: &mut Rig) {
         mock::render(rig, 4 * u64::from(Rig::DEVICE_BLOCK_FRAMES.get()));
         rig.engine.publish();

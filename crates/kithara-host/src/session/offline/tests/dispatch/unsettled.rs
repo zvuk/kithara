@@ -2,14 +2,17 @@ use kithara_command::{Rejection, Seq};
 use kithara_effects::Ceiling;
 use kithara_signal::SessionFrame;
 
-use super::*;
+use super::mock::{
+    RouteLossProbe, TestState, change_route_to, insert, render_left, route_loss,
+    start_route_loss_stream, test_state,
+};
+use super::{HostCommand, HostSettingsChange, PlayError, When, kithara};
 use crate::HostSettled;
 
 fn ceiling(value: f32) -> HostSettingsChange {
     HostSettingsChange::LimiterCeiling(Ceiling::try_from(value).expect("a ceiling in range"))
 }
 
-/// Applies `change` for the next block; the edit waits for the next pass.
 fn admit(state: &mut TestState, change: HostSettingsChange) -> Seq {
     state.owner.begin_pass();
     state
