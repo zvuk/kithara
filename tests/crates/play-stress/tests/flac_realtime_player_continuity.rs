@@ -325,7 +325,9 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
         }
         let steady = if first.frame == 0 { BLOCK } else { 0 };
         for (window, samples) in mono[steady..]
-            .chunks_exact(READ_FRAMES_AFTER_SEEK)
+            .as_chunks::<READ_FRAMES_AFTER_SEEK>()
+            .0
+            .iter()
             .enumerate()
         {
             let (phase, amplitude) = measure_phase_rad_window(samples, delta);
