@@ -110,16 +110,6 @@ impl State {
         }
     }
 
-    pub(super) fn sweep_finished(&mut self) {
-        let finished = self
-            .voices
-            .iter_mut()
-            .filter_map(|entry| entry.take_if(|voice| voice.envelope.is_done())?.dfd);
-        for stream in finished {
-            self.dfd_busy[stream] = None;
-        }
-    }
-
     fn set_rate(&mut self, id: VoiceId, next: f64) -> Result<(), Refusal> {
         let v = self.live_mut(id)?;
         let (mode, streamed, current) = (v.zero_rate, v.dfd.is_some(), v.drone);
@@ -246,6 +236,16 @@ impl State {
             _ => {}
         }
         Ok(())
+    }
+
+    pub(super) fn sweep_finished(&mut self) {
+        let finished = self
+            .voices
+            .iter_mut()
+            .filter_map(|entry| entry.take_if(|voice| voice.envelope.is_done())?.dfd);
+        for stream in finished {
+            self.dfd_busy[stream] = None;
+        }
     }
 
     pub(super) fn validate_slot(

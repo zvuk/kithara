@@ -173,10 +173,6 @@ impl SessionGraph {
         }
     }
 
-    pub(crate) const fn restore_reservation(&mut self, reserved: bool) {
-        self.reserved = reserved;
-    }
-
     pub(crate) fn reserve(&mut self) -> Result<bool, GraphError> {
         self.observe();
         let prior = self.reserved;
@@ -185,6 +181,10 @@ impl SessionGraph {
         }
         self.reserved = true;
         Ok(prior)
+    }
+
+    pub(crate) const fn restore_reservation(&mut self, reserved: bool) {
+        self.reserved = reserved;
     }
 
     /// Compiles reserved structural edits; Host settings use their scoped command channel.

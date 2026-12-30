@@ -11,7 +11,6 @@ use tracing::{debug, warn};
 
 use super::{
     SessionError,
-    context::GraphError,
     queue::settle_root_receipts,
     state::{
         DeckNode, OutputPhase, RetiredDeck, SessionState, TapSlot, add_graph_node, ensure_ctx,
@@ -22,7 +21,7 @@ use crate::{
     DeckId, SamplerRegistration,
     consts::{STEREO_CHANNELS, STEREO_PORTS},
     rt::{PlayerNode, TapNode},
-    sampler::SamplerNode,
+    sampler::{SamplerNode, SamplerWiring},
     session::context::SessionGraph,
 };
 
@@ -90,7 +89,7 @@ where
             .map_err(|error| SessionError::Graph(error.to_string()))?;
         (shape, prior_reserved)
     };
-    let (sampler, port, bus_outputs) = match registration.attach(shape, &state.output.pools) {
+    let attached = match registration.attach(shape, &state.output.pools) {
         Ok(attached) => attached,
         Err(error) => {
             if let Some(ctx) = state.ctx.as_mut() {
@@ -116,7 +115,7 @@ where
             return Err(error);
         }
     };
-    let link = port.bind(scope, state.sampler_interruption);
+    let (sampler, link, wiring) = attached.into_parts(scope, state.sampler_interruption);
     let node = match state
         .ctx
         .as_mut()
@@ -142,7 +141,7 @@ where
         #[cfg(feature = "offline")]
         offline: None,
     };
-    connect_deck(state, deck, Ok(()), Some((buses, bus_outputs)))
+    connect_deck(state, deck, Ok(()), Some(wiring))
 }
 
 fn validate_sampler_graph(
@@ -166,8 +165,9 @@ fn validate_sampler_graph(
     }
     ctx.cycle_detected()
         .map_err(|error| SessionError::Graph(error.to_string()))?;
-    ctx.output_ready()
-        .map_err(|error| SessionError::Graph(format!("{error:?}")))?;
+    if let Some(error) = ctx.output_error() {
+        return Err(SessionError::Graph(format!("{error:?}")));
+    }
     Ok(())
 }
 
@@ -185,7 +185,7 @@ fn connect_deck<T, S>(
     state: &mut SessionState<T, S>,
     mut deck: DeckNode,
     prepared: Result<(), SessionError>,
-    mut sampler: Option<(usize, Box<[(usize, OutputGroup)]>)>,
+    mut sampler: Option<SamplerWiring>,
 ) -> Result<(), SessionError> {
     let ctx = state.ctx.as_mut().ok_or(SessionError::NoContext)?;
     let node = deck.node;
@@ -193,15 +193,8 @@ fn connect_deck<T, S>(
         let master = state
             .session_output_node_id
             .ok_or(SessionError::NoContext)?;
-        if let Some((buses, bus_outputs)) = sampler.as_mut() {
-            connect_sampler_buses(
-                ctx,
-                node,
-                master,
-                *buses,
-                std::mem::take(bus_outputs),
-                &mut deck.bus_taps,
-            )?;
+        if let Some(wiring) = sampler.take() {
+            connect_sampler_buses(ctx, node, master, wiring, &mut deck.bus_taps)?;
         } else {
             connect_stereo(ctx, node, master, "connect deck mixer to master")?;
             connect_sends(ctx, node, &state.session_send_node_ids)?;
@@ -235,14 +228,13 @@ fn connect_sampler_buses(
     ctx: &mut SessionGraph,
     node: NodeID,
     master: NodeID,
-    buses: usize,
-    bus_outputs: Box<[(usize, OutputGroup)]>,
+    wiring: SamplerWiring,
     taps: &mut Vec<NodeID>,
 ) -> Result<(), SessionError> {
-    for (bus_index, output_group) in bus_outputs {
-        let tap_id = add_graph_node(ctx, TapNode::new(output_group))?;
+    for route in wiring.bus_outputs {
+        let tap_id = add_graph_node(ctx, TapNode::new(route.outputs))?;
         taps.push(tap_id);
-        let index = u32::try_from(bus_index).unwrap_or(u32::MAX);
+        let index = u32::try_from(route.bus_index).unwrap_or(u32::MAX);
         let base = index.saturating_mul(STEREO_PORTS);
         ctx.connect(
             node,
@@ -252,7 +244,7 @@ fn connect_sampler_buses(
         )
         .map_err(|err| SessionError::Graph(format!("connect sampler bus tap failed: {err}")))?;
     }
-    let ports: SmallVec<[(u32, u32); 64]> = (0..buses)
+    let ports: SmallVec<[(u32, u32); 64]> = (0..wiring.buses)
         .flat_map(|bus| {
             let index = u32::try_from(bus).unwrap_or(u32::MAX);
             let base = index.saturating_mul(STEREO_PORTS);

@@ -29,6 +29,7 @@ use kithara_test_utils::{
     bufpool::{Pools, TestPools, pools},
     wait_until_blocking,
 };
+use num_traits::AsPrimitive;
 
 const TAP_FRAMES: usize = 196_608;
 const CLIP_LEFT: [f32; 8] = [0.5, 0.25, 0.5, 0.25, 0.5, 0.25, 0.5, 0.25];
@@ -111,17 +112,6 @@ struct LockFreeStereoTap {
 }
 
 impl LockFreeStereoTap {
-    fn with_frames(frames: usize) -> Self {
-        Self {
-            published: Arc::new(AtomicUsize::new(0)),
-            reconfigured_hz: Arc::new(AtomicU32::new(0)),
-            samples: (0..frames.saturating_mul(2))
-                .map(|_| AtomicU32::new(0.0_f32.to_bits()))
-                .collect::<Vec<_>>()
-                .into(),
-        }
-    }
-
     fn frames(&self) -> usize {
         self.published
             .load(Ordering::Acquire)
@@ -141,6 +131,17 @@ impl LockFreeStereoTap {
         (0..n)
             .map(|index| f32::from_bits(self.samples[index].load(Ordering::Relaxed)))
             .collect()
+    }
+
+    fn with_frames(frames: usize) -> Self {
+        Self {
+            published: Arc::new(AtomicUsize::new(0)),
+            reconfigured_hz: Arc::new(AtomicU32::new(0)),
+            samples: (0..frames.saturating_mul(2))
+                .map(|_| AtomicU32::new(0.0_f32.to_bits()))
+                .collect::<Vec<_>>()
+                .into(),
+        }
     }
 }
 
@@ -304,11 +305,13 @@ fn held_release() -> Adsr {
 }
 
 fn linear_release(step: u64, len: u64, from: f64) -> f32 {
-    let pos = ((step + 1) as f64 / len.max(1) as f64).clamp(0.0, 1.0);
+    let step_f: f64 = step.saturating_add(1).as_();
+    let len_f: f64 = len.max(1).as_();
+    let pos = (step_f / len_f).clamp(0.0, 1.0);
     if pos >= 1.0 {
         0.0
     } else {
-        (from + (0.0 - from) * pos) as f32
+        (from + (0.0 - from) * pos).as_()
     }
 }
 
@@ -350,6 +353,12 @@ fn master_sum(buses: &[Vec<f32>]) -> Vec<f32> {
         }
     }
     master
+}
+
+fn first_nonzero_frame(pcm: &[f32]) -> usize {
+    pcm.chunks_exact(2)
+        .position(|pair| pair[0] != 0.0 || pair[1] != 0.0)
+        .expect("nonzero onset frame")
 }
 
 fn slice_pcm(pcm: &[f32], start: i64, frames: usize) -> &[f32] {
@@ -665,10 +674,13 @@ fn run_live_five(rate: NonZeroU32) {
         assert_eq!(tap.frames(), bus_total_frames);
     }
     let end_frame = bus_origin + i64::try_from(bus_total_frames).expect("bus total");
-    let master_total_frames = master.frames();
-    assert!(master_total_frames >= bus_total_frames);
-    let master_origin = end_frame - i64::try_from(master_total_frames).expect("master total");
+    let master_pcm = master.pcm();
+    let master_onset = i64::try_from(first_nonzero_frame(&master_pcm)).expect("master onset");
+    let master_origin = base - master_onset;
     assert!(master_origin >= 0 && master_origin <= bus_origin);
+    let active_master_frames = usize::try_from(end_frame - master_origin).expect("active master");
+    let master_total_frames = master_pcm.len() / 2;
+    assert!(master_total_frames >= active_master_frames);
 
     let total = usize::try_from(end_frame).expect("end");
     let expected = mix_buses(&five_bus_notes(base, release_frames(rate)), &clip, total, 5);
@@ -681,8 +693,13 @@ fn run_live_five(rate: NonZeroU32) {
     }
     assert_eq!(master.hz(), rate.get());
     assert_eq!(
-        master.pcm().as_slice(),
-        slice_pcm(&expected_master, master_origin, master_total_frames)
+        &master_pcm[..active_master_frames * 2],
+        slice_pcm(&expected_master, master_origin, active_master_frames)
+    );
+    assert!(
+        master_pcm[active_master_frames * 2..]
+            .iter()
+            .all(|&sample| sample == 0.0)
     );
 }
 
@@ -915,10 +932,13 @@ fn run_live_pool_case(rate: NonZeroU32) {
         assert_eq!(tap.frames(), bus_total_frames);
     }
     let end_frame = bus_origin + i64::try_from(bus_total_frames).expect("bus total");
-    let master_total_frames = master.frames();
-    assert!(master_total_frames >= bus_total_frames);
-    let master_origin = end_frame - i64::try_from(master_total_frames).expect("master total");
+    let master_pcm = master.pcm();
+    let master_onset = i64::try_from(first_nonzero_frame(&master_pcm)).expect("master onset");
+    let master_origin = base - master_onset;
     assert!(master_origin >= 0 && master_origin <= bus_origin);
+    let active_master_frames = usize::try_from(end_frame - master_origin).expect("active master");
+    let master_total_frames = master_pcm.len() / 2;
+    assert!(master_total_frames >= active_master_frames);
     let total = usize::try_from(end_frame).expect("end");
     let notes: Vec<_> = (0..VOICES)
         .map(|index| Note {
@@ -939,8 +959,13 @@ fn run_live_pool_case(rate: NonZeroU32) {
     }
     assert_eq!(master.hz(), rate.get());
     assert_eq!(
-        master.pcm().as_slice(),
-        slice_pcm(&expected_master, master_origin, master_total_frames)
+        &master_pcm[..active_master_frames * 2],
+        slice_pcm(&expected_master, master_origin, active_master_frames)
+    );
+    assert!(
+        master_pcm[active_master_frames * 2..]
+            .iter()
+            .all(|&sample| sample == 0.0)
     );
 
     let mut reuse_host = live_host(session_pools.clone(), rate);

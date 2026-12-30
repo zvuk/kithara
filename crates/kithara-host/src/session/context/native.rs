@@ -1,4 +1,4 @@
-use firewheel::error::DeactivateError;
+use firewheel::{error::DeactivateError, node::NodeError};
 use kithara_platform::time::{Duration, Instant};
 
 use super::{GraphError, SessionGraph};
@@ -16,8 +16,9 @@ impl SessionGraph {
         Ok(())
     }
 
-    pub(crate) const fn output_ready(&self) -> Result<bool, GraphError> {
-        Ok(true)
+    pub(crate) fn output_error(&self) -> Option<GraphError> {
+        (!self.is_active())
+            .then(|| GraphError::Node(NodeError("session graph stream is inactive".into())))
     }
 }
 

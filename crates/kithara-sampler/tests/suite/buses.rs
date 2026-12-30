@@ -38,6 +38,18 @@ struct BusRig {
 }
 
 impl BusRig {
+    fn bus(&self, index: usize) -> BusId {
+        self.control.bus(index).expect("bus")
+    }
+
+    fn last_outcome(&mut self) -> Outcome<Voices> {
+        self.control.receipts().last().expect("receipt").into()
+    }
+
+    fn next(&mut self, commands: Vec<Command>) {
+        self.control.submit_next(commands).expect("next");
+    }
+
     fn open(config: SamplerConfig, clip: Clip) -> Self {
         let (mut control, render) = Sampler::new(config).expect("sampler").split();
         control
@@ -47,29 +59,10 @@ impl BusRig {
             }])
             .expect("bind");
         Self {
-            applied: output(0, 0, 0),
             control,
             render,
+            applied: output(0, 0, 0),
         }
-    }
-
-    fn bus(&self, index: usize) -> BusId {
-        self.control.bus(index).expect("bus")
-    }
-
-    fn start(&mut self, at: i64, start: Start) -> VoiceId {
-        self.control
-            .trigger_at(&self.applied, SessionFrame::new(at), start)
-            .expect("start")
-            .0
-    }
-
-    fn next(&mut self, commands: Vec<Command>) {
-        self.control.submit_next(commands).expect("next");
-    }
-
-    fn last_outcome(&mut self) -> Outcome<Voices> {
-        self.control.receipts().last().expect("receipt").into()
     }
 
     fn render(&mut self, frames: usize) -> Vec<Vec<f32>> {
@@ -86,9 +79,16 @@ impl BusRig {
         self.applied = block;
         planes
     }
+
+    fn start(&mut self, at: i64, start: Start) -> VoiceId {
+        self.control
+            .trigger_at(&self.applied, SessionFrame::new(at), start)
+            .expect("start")
+            .0
+    }
 }
 
-fn pair<'a>(planes: &'a [Vec<f32>], bus: usize) -> (&'a [f32], &'a [f32]) {
+fn pair(planes: &[Vec<f32>], bus: usize) -> (&[f32], &[f32]) {
     (&planes[bus * 2], &planes[bus * 2 + 1])
 }
 
@@ -318,9 +318,9 @@ fn slot_bus_defaults_start_override_and_foreign_slot_refuse() {
         }])
         .expect("bind");
     let mut rig = BusRig {
-        applied: output(0, 0, 0),
         control,
         render,
+        applied: output(0, 0, 0),
     };
     rig.start(0, Start::new(SlotId(0)));
     let inherited = rig.render(4);
@@ -380,4 +380,47 @@ fn bus_counts_two_five_seven_and_thirty_two_route_and_thirty_three_refuses() {
         .max_channels(1)
         .build();
     assert!(matches!(Sampler::new(config), Err(SamplerError::Channels)));
+}
+
+#[kithara::test]
+fn mix_into_buses_accumulates_active_buses_and_preserves_untouched_sentinels() {
+    let mut rig = BusRig::open(cfg(2, 3), mono_clip(&RAMP16, hz(RATE)));
+    rig.start(0, Start::new(SlotId(0)).with_bus(rig.bus(0)).with_gain(1.0));
+    rig.start(0, Start::new(SlotId(0)).with_bus(rig.bus(2)).with_gain(0.5));
+    let baseline: Vec<Vec<f32>> = (0_u8..6)
+        .map(|plane| {
+            let base = (f32::from(plane) + 1.0) * 100.0;
+            (0_u8..6).map(|frame| base + f32::from(frame)).collect()
+        })
+        .collect();
+    let mut planes = baseline.clone();
+    let block = output(0, 0, 4);
+    {
+        let mut refs: Vec<&mut [f32]> = planes.iter_mut().map(Vec::as_mut_slice).collect();
+        let report = rig.render.mix_into_buses(&block, &mut refs).expect("mix");
+        assert_eq!(report.active_voices(), 2);
+    }
+    for ch in 0..2 {
+        assert_eq!(
+            &planes[ch][..4],
+            &[
+                baseline[ch][0] + 1.0,
+                baseline[ch][1] + 2.0,
+                baseline[ch][2] + 3.0,
+                baseline[ch][3] + 4.0,
+            ]
+        );
+        assert_eq!(&planes[ch][4..], &baseline[ch][4..]);
+        assert_eq!(planes[2 + ch], baseline[2 + ch]);
+        assert_eq!(
+            &planes[4 + ch][..4],
+            &[
+                baseline[4 + ch][0] + 0.5,
+                baseline[4 + ch][1] + 1.0,
+                baseline[4 + ch][2] + 1.5,
+                baseline[4 + ch][3] + 2.0,
+            ]
+        );
+        assert_eq!(&planes[4 + ch][4..], &baseline[4 + ch][4..]);
+    }
 }

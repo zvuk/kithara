@@ -29,6 +29,7 @@ use kithara_test_utils::{
     bufpool::{TestPools, pools, pools_with_budget},
     kithara,
 };
+use num_traits::AsPrimitive;
 use ringbuf::{
     HeapCons, HeapProd, HeapRb,
     traits::{Consumer, Producer, Split},
@@ -1419,8 +1420,8 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
         PlanarBuffer::new(&pools(), AudioSpec::stereo(hz), FrameCount::new(48)).expect("stereo");
     let mut left_src = Vec::with_capacity(48);
     let mut right_src = Vec::with_capacity(48);
-    for idx in 0..48 {
-        let l = ((idx % 8) as f32 + 1.0) * 0.031_25;
+    for idx in 0_u8..48 {
+        let l = (f32::from(idx % 8) + 1.0) * 0.031_25;
         let r = -l * 0.5;
         left_src.push(l);
         right_src.push(r);
@@ -1482,11 +1483,12 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
     rel.submit_at(&plan, SessionFrame::new(150))
         .expect("release at");
 
+    let total_u64 = u64::try_from(TOTAL).expect("total");
     let mut clock = 64_u64;
     let mut step = 0_usize;
     let mut callbacks = 1_u64;
-    while (clock as usize) < TOTAL {
-        let rem = u32::try_from(TOTAL - clock as usize).expect("rem");
+    while clock < total_u64 {
+        let rem = u32::try_from(total_u64 - clock).expect("rem");
         let frames = partitions[step % partitions.len()].min(rem);
         live_frames(&mut graph, clock, frames);
         callbacks += 1;
@@ -1525,8 +1527,10 @@ fn run_controlled_five_bus_live(hz: NonZeroU32, partitions: &[u32]) -> (Vec<Vec<
                     if rel_len == 0 || s >= rel_len {
                         continue;
                     }
-                    let pos = ((s + 1) as f64 / rel_len as f64).clamp(0.0, 1.0);
-                    (1.0 - pos) as f32
+                    let step_f: f64 = s.saturating_add(1).as_();
+                    let len_f: f64 = rel_len.as_();
+                    let pos = (step_f / len_f).clamp(0.0, 1.0);
+                    (1.0 - pos).as_()
                 }
                 _ => 1.0,
             };
@@ -1644,11 +1648,12 @@ fn controlled_live_thirty_four_voices_refuse_overflow_at_both_rates() {
             .expect("mixed at")
             .seq();
 
+        let total_u64 = u64::try_from(TOTAL).expect("total");
         let mut clock = 64_u64;
         let mut step = 0_usize;
         let mut callbacks = 1_u64;
-        while (clock as usize) < TOTAL {
-            let rem = u32::try_from(TOTAL - clock as usize).expect("rem");
+        while clock < total_u64 {
+            let rem = u32::try_from(total_u64 - clock).expect("rem");
             let frames = partitions[step % partitions.len()].min(rem);
             live_frames(&mut graph, clock, frames);
             callbacks += 1;

@@ -215,8 +215,8 @@ impl Processor {
             return ProcessStatus::ClearAllOutputs;
         };
         self.publish.write(Some(Applied {
-            output: output.clone(),
             version: self.version,
+            output: output.clone(),
             state,
             changed_at: self.changed_at,
             serial: self.serial,

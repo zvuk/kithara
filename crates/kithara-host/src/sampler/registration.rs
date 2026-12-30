@@ -273,17 +273,13 @@ pub(super) struct Binding {
     pub(super) interrupted: bool,
 }
 
-pub(crate) struct SamplerPort {
+struct SamplerPort {
     route: Arc<ArcSwap<Route>>,
     binding: Input<Option<Binding>>,
 }
 
 impl SamplerPort {
-    pub(crate) fn bind(
-        mut self,
-        scope: ScopeId,
-        interruption: Option<InterruptionKind>,
-    ) -> SamplerLink {
+    fn bind(mut self, scope: ScopeId, interruption: Option<InterruptionKind>) -> SamplerLink {
         let binding = Binding {
             scope,
             version: 0,
@@ -344,17 +340,51 @@ impl SamplerLink {
     }
 }
 
+pub(crate) struct BusTapRoute {
+    pub(crate) outputs: OutputGroup,
+    pub(crate) bus_index: usize,
+}
+
+pub(crate) struct SamplerWiring {
+    pub(crate) bus_outputs: Box<[BusTapRoute]>,
+    pub(crate) buses: usize,
+}
+
+pub(crate) struct AttachedSampler {
+    bus_outputs: Box<[BusTapRoute]>,
+    node: SamplerNode,
+    port: SamplerPort,
+    buses: usize,
+}
+
+impl AttachedSampler {
+    pub(crate) fn into_parts(
+        self,
+        scope: ScopeId,
+        interruption: Option<InterruptionKind>,
+    ) -> (SamplerNode, SamplerLink, SamplerWiring) {
+        (
+            self.node,
+            self.port.bind(scope, interruption),
+            SamplerWiring {
+                bus_outputs: self.bus_outputs,
+                buses: self.buses,
+            },
+        )
+    }
+}
+
 /// A single transfer from the caller to the session owner.
 #[non_exhaustive]
 pub struct SamplerRegistration {
     pub(crate) id: DeckId,
+    pub(crate) bus_count: usize,
+    bus_outputs: Box<[BusTapRoute]>,
     render: SamplerRender,
     publish: Input<Option<Applied>>,
     requests: Output<Option<Request>>,
     bindings: Output<Option<Binding>>,
     port: SamplerPort,
-    bus_outputs: Box<[(usize, OutputGroup)]>,
-    pub(crate) bus_count: usize,
 }
 
 impl SamplerRegistration {
@@ -362,7 +392,7 @@ impl SamplerRegistration {
         self,
         shape: StreamShape,
         pools: &PoolRegion<S>,
-    ) -> Result<(SamplerNode, SamplerPort, Box<[(usize, OutputGroup)]>), SessionError> {
+    ) -> Result<AttachedSampler, SessionError> {
         if !self.render.supports_stereo(shape.sample_rate) {
             self.port.route.rcu(|current| {
                 if current.terminal() {
@@ -406,11 +436,12 @@ impl SamplerRegistration {
             self.requests,
             self.bindings,
         );
-        Ok((
-            SamplerNode::new(bus_count, processor),
-            self.port,
-            self.bus_outputs,
-        ))
+        Ok(AttachedSampler {
+            bus_outputs: self.bus_outputs,
+            node: SamplerNode::new(bus_count, processor),
+            port: self.port,
+            buses: bus_count,
+        })
     }
 
     pub(super) const fn check_bus_count(requested: usize) -> Result<(), SamplerError> {
@@ -444,10 +475,13 @@ impl SamplerRegistration {
         {
             return Err(SamplerError::Bus(bus));
         }
-        let bus_outputs: Box<[(usize, OutputGroup)]> = outputs
+        let bus_outputs: Box<[BusTapRoute]> = outputs
             .routes
             .into_iter()
-            .map(|(bus, group)| (bus.index(), group))
+            .map(|(bus, outputs)| BusTapRoute {
+                outputs,
+                bus_index: bus.index(),
+            })
             .collect();
         let (control, render) = sampler.split_resident().ok_or(SamplerError::Incompatible)?;
         let bus_count = render.bus_count();
@@ -457,16 +491,16 @@ impl SamplerRegistration {
         let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
         let registration = Self {
             id,
+            bus_count,
+            bus_outputs,
             render,
             publish,
             requests,
             bindings,
             port: SamplerPort {
-                route: Arc::clone(&route),
                 binding,
+                route: Arc::clone(&route),
             },
-            bus_outputs,
-            bus_count,
         };
         Ok((
             registration,

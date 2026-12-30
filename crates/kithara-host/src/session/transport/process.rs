@@ -293,25 +293,6 @@ impl TransportState {
         Ok(anchor)
     }
 
-    pub(super) fn with_abandoned(mut self, abandoned: HeapCons<ScopeId>) -> Self {
-        self.abandoned = Some(abandoned);
-        self
-    }
-
-    fn retire_abandoned(&mut self) {
-        let (Some(inbox), Some(abandoned)) = (&mut self.inbox, &mut self.abandoned) else {
-            return;
-        };
-        while let Some(id) = abandoned.try_pop() {
-            inbox.drain();
-            if let Some(scope) = inbox.scope(id)
-                && scope.is_closing()
-            {
-                scope.retire();
-            }
-        }
-    }
-
     /// Moves the session grid to the restart `target` with the owner's settled settings.
     fn converge_restart(
         &mut self,
@@ -460,6 +441,20 @@ impl TransportState {
         generation
     }
 
+    fn retire_abandoned(&mut self) {
+        let (Some(inbox), Some(abandoned)) = (&mut self.inbox, &mut self.abandoned) else {
+            return;
+        };
+        while let Some(id) = abandoned.try_pop() {
+            inbox.drain();
+            if let Some(scope) = inbox.scope(id)
+                && scope.is_closing()
+            {
+                scope.retire();
+            }
+        }
+    }
+
     pub(crate) fn retire_closing(&mut self) -> Result<(), TransportProcessError> {
         self.acquire_inbox()?;
         self.retire_abandoned();
@@ -551,6 +546,11 @@ impl TransportState {
             return Err(TransportProcessError::FrameDiscontinuity);
         }
         Ok(())
+    }
+
+    pub(super) fn with_abandoned(mut self, abandoned: HeapCons<ScopeId>) -> Self {
+        self.abandoned = Some(abandoned);
+        self
     }
 }
 
