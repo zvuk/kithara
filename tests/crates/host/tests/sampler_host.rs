@@ -857,7 +857,7 @@ fn run_live_pool_case(rate: NonZeroU32) {
     let master = LockFreeStereoTap::with_frames(TAP_FRAMES);
     host.attach_outputs(Tap::Master, attach_group(&master))
         .expect("master");
-    let mut anchor = host
+    let anchor = host
         .insert_sampler(make_sampler(clip.clip.clone(), 1, 1))
         .expect("anchor");
     let mut sampler = make_sampler(clip.clip.clone(), BUSES, VOICES);
@@ -930,6 +930,10 @@ fn run_live_pool_case(rate: NonZeroU32) {
     assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
     assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
     retire(&mut host, &control);
+    wait_until_blocking(Duration::from_secs(2), "retire live bus taps", || {
+        taps.iter().all(|tap| Arc::strong_count(&tap.samples) == 1)
+    })
+    .expect("retire live bus taps");
 
     let bus_total_frames = taps[0].frames();
     assert!(bus_total_frames >= needed_bus_frames);
@@ -974,24 +978,21 @@ fn run_live_pool_case(rate: NonZeroU32) {
             .all(|&sample| sample == 0.0)
     );
 
-    let mut reclaim_target = None;
-    wait_until_blocking(Duration::from_secs(2), "reclaim live schedule", || {
-        let Ok(snapshot) = anchor.snapshot() else {
-            return false;
-        };
-        let target = *reclaim_target.get_or_insert_with(|| snapshot.processed_blocks() + 3);
-        snapshot.processed_blocks() >= target
-    })
-    .expect("reclaim live schedule");
     let reuse_taps: Vec<_> = (0..BUSES)
         .map(|_| LockFreeStereoTap::with_frames(1_024))
         .collect();
     let mut replacement = make_sampler(clip.clip, BUSES, VOICES);
     let replacement_ids = bus_ids(&mut replacement, BUSES);
     let replacement_outputs = attach_buses(&replacement_ids, &reuse_taps);
-    let again = host
+    let mut again = host
         .insert_sampler_with_outputs(replacement, replacement_outputs)
         .expect("reuse reclaimed live storage");
+    wait_until_blocking(Duration::from_secs(2), "replacement callback", || {
+        again
+            .snapshot()
+            .is_ok_and(|snapshot| snapshot.processed_blocks() > 0)
+    })
+    .expect("replacement callback");
     assert_eq!(session_pools.stats().allocated_bytes, steady_allocated);
     assert_eq!(session_pools.stats().peak_allocated_bytes, steady_peak);
     retire(&mut host, &again);
