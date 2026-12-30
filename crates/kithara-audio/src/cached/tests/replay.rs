@@ -281,11 +281,11 @@ fn generated_reader_mock_keeps_the_default_chunk_capability() {
     let s = CancelScope::new(None);
     for ch in [2_u16, 10] {
         let sp = AudioSpec::new(ChannelLayout::unspecified(ch), host());
-        let src = TestPcmReader::with_samples(sp, vec![0.25; usize::from(ch) * 4]);
+        let src = TestPcmReader::with_samples(sp, vec![1., 2., 3., 4.]);
         let (mut r, mut b) = (wrap(cache(&s), src), vec![[0.; 6]; usize::from(ch)]);
         let mut pl: Vec<_> = b.iter_mut().map(<[f32; 6]>::as_mut_slice).collect();
         frames(r.read_planar(&mut pl), 4);
-        assert!(b.iter().all(|p| p == &[0.25, 0.25, 0.25, 0.25, 0., 0.]));
+        assert!(b.iter().all(|p| p == &[1., 2., 3., 4., 0., 0.]));
     }
 }
 #[kithara::test]
@@ -624,8 +624,10 @@ fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     drain(&mut seed, 1);
     let key = seed.key().clone();
     let (_, cache): (_, AudioCache<_>) = seed.into();
-    let mut d2 = Decoder::default();
-    d2.spec = AudioSpec::mono(spec.sample_rate);
+    let d2 = Decoder {
+        spec: AudioSpec::mono(spec.sample_rate),
+        ..Decoder::default()
+    };
     let mut r = wrap(cache, d2);
     frames(r.read(&mut [0.; PAGE]), PAGE);
     (r.inner.spec, r.inner.revision) = (spec, 1);
