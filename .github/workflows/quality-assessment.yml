@@ -19,10 +19,13 @@ concurrency:
 
 jobs:
   assess:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: >-
-      ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-           || vars.KITHARA_RUNNER_LABELS == '') && 'ubuntu-24.04' || fromJSON(vars.KITHARA_RUNNER_LABELS) }}
+    # A repository without runner labels runs nothing: a GitHub-hosted start there fails on a
+    # locked billing account. A fork pull request is untrusted input and never reaches self-hosted runners.
+    if: >-
+      vars.KITHARA_RUNNER_LABELS != ''
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    runs-on: ${{ fromJSON(vars.KITHARA_RUNNER_LABELS) }}
     timeout-minutes: 360
     defaults:
       run:
@@ -88,34 +91,6 @@ jobs:
           path: base
           persist-credentials: false
 
-      - name: Install pinned tools on GitHub-hosted runners
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libdbus-1-dev libavcodec-dev libavformat-dev \
-            libavfilter-dev libavdevice-dev libavutil-dev libswresample-dev libswscale-dev \
-            libpostproc-dev libclang-dev mold pulseaudio libasound2-plugins
-          python3 -I - <<'PY'
-          import os, subprocess, tomllib
-          with open(".config/ci-pins.toml", "rb") as source:
-              pins = tomllib.load(source)
-          stable, nightly = pins["stable_toolchain"], pins["nightly_toolchain"]
-          for channel in (stable, nightly):
-              subprocess.run(["rustup", "toolchain", "install", channel, "--profile", "minimal",
-                              "--component", "rustfmt,clippy,rust-src", "--target", "wasm32-unknown-unknown"], check=True)
-          with open(os.environ["GITHUB_ENV"], "a") as env:
-              print(f"RUSTUP_TOOLCHAIN={stable}", file=env)
-              print(f"KITHARA_NIGHTLY_TOOLCHAIN={nightly}", file=env)
-              print(f"CARGO_TARGET_DIR={os.environ['RUNNER_TEMP']}/quality-target", file=env)
-              print("CARGO_INCREMENTAL=0", file=env)
-              print("CARGO_PROFILE_DEV_DEBUG=0", file=env)
-              print("CARGO_PROFILE_TEST_DEBUG=0", file=env)
-          tools = ("just", "ast-grep", "cargo-modules", "cargo-nextest", "cargo-sort",
-                   "md-formatter", "similarity-rs", "taplo-cli", "tidy-json", "typos-cli")
-          subprocess.run(["cargo", "+" + stable, "install", "--locked",
-                          *(f"{name}@{pins['cargo_tools'][name]}" for name in tools)], check=True)
-          PY
-
       - name: Assess workspace
         id: assess
         env:
@@ -123,10 +98,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
-          command=(cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- quality assess)
-          if [[ "${{ runner.environment }}" == self-hosted ]]; then
-            command=(just ci cache-exec quality-assess "${command[@]}")
-          fi
+          command=(just ci cache-exec quality-assess cargo run --locked --manifest-path "$PWD/Cargo.toml" -p xtask --bin xtask -- quality assess)
           args=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             baseline="$RUNNER_TEMP/baseline/assessment.json"
