@@ -313,10 +313,10 @@ async fn a_response_that_misstates_the_request_fails_before_any_byte(
             if let Some(interval) = interval {
                 response = response.header(header::CONTENT_RANGE, interval);
             }
-            let body = match length {
-                Some(length) => Body::from(vec![b'x'; length]),
-                None => chunked(Bytes::from_static(b"abcd")),
-            };
+            let body = length.map_or_else(
+                || chunked(Bytes::from_static(b"abcd")),
+                |length| Body::from(vec![b'x'; length]),
+            );
             response.body(body).expect("invalid response fixture")
         }),
     );
