@@ -154,12 +154,8 @@ fn a_scan_cannot_relabel_a_protected_playback_page(#[case] n: usize, #[case] chu
         assert!((play.inner.decoder.calls, p.valid_frames()) == (1, PAGE));
         p.channel(0).unwrap()[0]
     } else {
-        let abr = Some(abr_handle(7, scope.token()));
-        let dec = Decoder {
-            abr,
-            offset: 300.,
-            ..Decoder::default()
-        };
+        let mut dec = Decoder::default();
+        (dec.abr, dec.offset) = (Some(abr_handle(7, scope.token())), 300.);
         let mut plain = store.wrap_reader(dec, track).unwrap();
         drain(&mut plain, 1);
         let p = plain.open_rt_reader().page(0).unwrap();

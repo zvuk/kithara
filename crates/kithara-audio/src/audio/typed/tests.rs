@@ -60,14 +60,11 @@ fn adjacent_variants_end_the_current_read_before_the_new_packet() {
     let scope = CancelScope::new(None);
     let span = SourceSpan::new(0, 4, spec().sample_rate, 4).expect("span");
     let packets = [0_u64, 2].map(|start| {
-        let info = AudioChunkInfo {
-            variant_index: Some(usize::try_from(start).expect("variant")),
-            timestamp: span.position_at(start).expect("start"),
-            end_timestamp: span.position_at(start + 2).expect("end"),
-            frame_offset: start,
-            source_span: span.for_output_range(start..start + 2),
-            ..meta(spec(), 2)
-        };
+        let mut info = meta(spec(), 2);
+        info.variant_index = Some(usize::try_from(start).expect("variant"));
+        info.timestamp = span.position_at(start).expect("start");
+        info.end_timestamp = span.position_at(start + 2).expect("end");
+        (info.frame_offset, info.source_span) = (start, span.for_output_range(start..start + 2));
         produced(chunk::<i64>(info, &[1, -1, 2, -2]))
     });
     let mut audio = scripted_chunks(&scope.token(), spec(), packets);
@@ -98,17 +95,12 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
     let scope = CancelScope::new(None);
     let (cache, track) = (typed_cache(&scope, 2), TrackScope::new(7));
     let packet = |variant_index, sample: i64, wait: bool| {
-        let info = AudioChunkInfo {
-            variant_index,
-            ..meta(spec(), 2)
-        };
+        let mut info = meta(spec(), 2);
+        info.variant_index = variant_index;
         let data = chunk::<i64>(info, &[sample, -sample, sample, -sample]);
         let blocked = wait.then_some(TrackStep::Blocked(WaitingReason::OperationPending));
-        scripted_chunks(
-            &scope.token(),
-            spec(),
-            blocked.into_iter().chain([produced(data)]),
-        )
+        let steps = blocked.into_iter().chain([produced(data)]);
+        scripted_chunks(&scope.token(), spec(), steps)
     };
     let scan_at = track.with_policy(CacheWritePolicy::BackgroundScan);
     let mut scan = cache.wrap_reader(packet(None, 1, false), scan_at).unwrap();
@@ -124,11 +116,8 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
         play.preload().unwrap();
     }
     assert!(play.pin_window(0..1).unwrap().view(0).is_none());
-    assert_eq!(
-        play.read_reverse_planar(2, &mut [&mut fill::<i64>(2)])
-            .unwrap(),
-        0
-    );
+    let mut rev = fill::<i64>(2);
+    assert_eq!(play.read_reverse_planar(2, &mut [&mut rev]).unwrap(), 0);
     let ChunkOutcome::Chunk(c) = play.next_chunk().unwrap() else {
         panic!()
     };
@@ -141,15 +130,12 @@ fn a_prior_session_cannot_supply_the_next_variant() {
     let span = SourceSpan::new(0, 4, spec().sample_rate, 4).unwrap();
     for (second, value) in [(0, 2_i64), (1, 9)] {
         let packets = [(0_u64, 0, 1), (2, second, value)].map(|(start, variant, sample)| {
-            let info = AudioChunkInfo {
-                frame_offset: start,
-                lane_frame: start,
-                variant_index: Some(variant),
-                timestamp: span.position_at(start).unwrap(),
-                end_timestamp: span.position_at(start + 2).unwrap(),
-                source_span: span.for_output_range(start..start + 2),
-                ..meta(spec(), 2)
-            };
+            let mut info = meta(spec(), 2);
+            (info.frame_offset, info.lane_frame, info.variant_index) =
+                (start, start, Some(variant));
+            info.timestamp = span.position_at(start).unwrap();
+            info.end_timestamp = span.position_at(start + 2).unwrap();
+            info.source_span = span.for_output_range(start..start + 2);
             produced(chunk::<i64>(info, &[sample, -sample, sample, -sample]))
         });
         let audio = scripted_chunks(&scope.token(), spec(), packets);
@@ -185,22 +171,17 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
     let cache = typed_cache(&scope, 4);
     let span = SourceSpan::new(0, 256, spec().sample_rate, 256).unwrap();
     let packets = (0_u64..256).step_by(2).map(|start| {
-        let s = i64::try_from(start + 1).unwrap();
-        let info = AudioChunkInfo {
-            frame_offset: 100 + start,
-            timestamp: span.position_at(start).unwrap(),
-            end_timestamp: span.position_at(start + 2).unwrap(),
-            source_span: span.for_output_range(start..start + 2),
-            ..meta(spec(), 2)
-        };
+        let (s, mut info) = (i64::try_from(start + 1).unwrap(), meta(spec(), 2));
+        (info.frame_offset, info.source_span) =
+            (100 + start, span.for_output_range(start..start + 2));
+        (info.timestamp, info.end_timestamp) = (
+            span.position_at(start).unwrap(),
+            span.position_at(start + 2).unwrap(),
+        );
         produced(chunk::<i64>(info, &[s, -s, s + 1, -s - 1]))
     });
-    let mut r = cache
-        .wrap_reader(
-            scripted_chunks(&scope.token(), spec(), packets),
-            TrackScope::new(7),
-        )
-        .unwrap();
+    let src = scripted_chunks(&scope.token(), spec(), packets);
+    let mut r = cache.wrap_reader(src, TrackScope::new(7)).unwrap();
     let mut out = fill::<i64>(8);
     for sample in (1..=255).step_by(2) {
         assert!(
@@ -228,18 +209,15 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
 fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
     let scope = CancelScope::new(None);
     let span = SourceSpan::new(0, 4, spec().sample_rate, 4).unwrap();
-    let info = AudioChunkInfo {
-        frame_offset: 100,
-        lane_frame: 500,
-        segment_index: Some(7),
-        source_span: Some(span),
-        ..meta(spec(), 4)
-    };
-    let src = scripted_chunks(
-        &scope.token(),
-        spec(),
-        [produced(chunk::<i64>(info, &[1, -1, 2, -2, 3, -3, 4, -4]))],
-    );
+    let mut info = meta(spec(), 4);
+    (
+        info.frame_offset,
+        info.lane_frame,
+        info.segment_index,
+        info.source_span,
+    ) = (100, 500, Some(7), Some(span));
+    let steps = [produced(chunk::<i64>(info, &[1, -1, 2, -2, 3, -3, 4, -4]))];
+    let src = scripted_chunks(&scope.token(), spec(), steps);
     let mut r = typed_cache(&scope, 2)
         .wrap_reader(src, TrackScope::new(1))
         .unwrap();

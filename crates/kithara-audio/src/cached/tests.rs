@@ -58,17 +58,10 @@ fn chunk(reader: &mut impl AudioRead) -> AudioChunk {
     *c
 }
 fn chunked(end: usize, revision: u64, offset: f32, variant: Option<usize>) -> Chunked {
-    let decoder = Decoder {
-        end,
-        revision,
-        offset,
-        ..Decoder::default()
-    };
-    Chunked {
-        decoder,
-        variant,
-        ..Chunked::default()
-    }
+    let mut c = Chunked::default();
+    (c.decoder.end, c.decoder.revision) = (end, revision);
+    (c.decoder.offset, c.variant) = (offset, variant);
+    c
 }
 fn track99() -> TrackScope {
     TrackScope::new(1).with_revision(99)
@@ -280,13 +273,9 @@ fn same_format_abr_variants_isolate_cross_session_cache() {
     for rate in [None, Some(host())] {
         let mut prior = None;
         for (v, revision, offset) in [(0, 0, 0.0), (1, 0, 1_000.0), (1, 1, 2_000.0)] {
-            let abr = Some(abr_handle(v, scope.token()));
-            let src = Decoder {
-                abr,
-                revision,
-                offset,
-                ..Decoder::default()
-            };
+            let mut src = Decoder::default();
+            (src.abr, src.revision, src.offset) =
+                (Some(abr_handle(v, scope.token())), revision, offset);
             let mut r = cache.wrap_reader(src, track99()).unwrap();
             if let Some(rate) = rate {
                 r.set_host_sample_rate(rate);
@@ -433,10 +422,8 @@ fn chunk_only_generations_survive_identical_host_rate_changes() {
         let scope = CancelScope::new(None);
         let (mut cache, mut previous) = (cache(&scope), None);
         for rev in [1_u16, 2] {
-            let (off, r_id) = (
-                f32::from(rev) * 1_000.,
-                [u64::from(rev), 1][usize::from(variants)],
-            );
+            let off = f32::from(rev) * 1_000.;
+            let r_id = [u64::from(rev), 1][usize::from(variants)];
             let src = chunked(3, r_id, off, variants.then_some(usize::from(rev)));
             let mut r = cache.wrap_reader(src, track99()).unwrap();
             assert!(matches!(r.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
@@ -591,13 +578,9 @@ fn event_only_variants_isolate_sessions_and_retain_canonical_precedence() {
         for v in [1_u16, 2] {
             let abr = canonical.map(|val| abr_handle(val, scope.token()));
             let (event_variant, offset) = (Some(u32::from(v)), f32::from(v) * 1_000.);
-            let src = Decoder {
-                switch: true,
-                event_variant,
-                offset,
-                abr,
-                ..Decoder::default()
-            };
+            let mut src = Decoder::default();
+            (src.switch, src.event_variant, src.offset, src.abr) =
+                (true, event_variant, offset, abr);
             let mut r = wrap(cache, src);
             drain(&mut r, 1);
             let (key, digest) = (r.key().clone(), r.key().params_hash());
@@ -613,10 +596,8 @@ fn event_only_variants_isolate_sessions_and_retain_canonical_precedence() {
             assert!(r.read(&mut out).is_ok());
             let want = [offset + 128., 1_128.][usize::from(canonical.is_some())];
             assert_eq!(out[0], want);
-            assert_eq!(
-                r.inner.calls,
-                [3, 2][usize::from(canonical.is_some() && v == 2)]
-            );
+            let idx = usize::from(canonical.is_some() && v == 2);
+            assert_eq!(r.inner.calls, [3, 2][idx]);
             (_, cache) = r.into();
         }
     }
@@ -651,10 +632,8 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
         let span = SourceSpan::new(0, 128, r.spec().sample_rate, 128).unwrap();
         r.inner.mapping = Some(span);
         r.read(&mut [0.; 64]).unwrap();
-        (r.inner.mapping, r.inner.end) = (
-            Some(span.with_render_revision(1)),
-            [128, 48][usize::from(tail)],
-        );
+        r.inner.mapping = Some(span.with_render_revision(1));
+        r.inner.end = [128, 48][usize::from(tail)];
         let mut out = [0.; 192];
         r.read(&mut out).unwrap();
         assert!(matches!(r.read(&mut out), Ok(ReadOutcome::Eof { .. })));
@@ -666,21 +645,16 @@ fn incompatible_mapping_revisions_discard_only_the_partial_page() {
 #[kithara::test]
 fn a_wider_generation_recalculates_its_window_before_a_resident_seek() {
     let scope = CancelScope::new(None);
-    let d1 = Decoder {
-        revision: 1,
-        cursor: 9 * PAGE,
-        ..Decoder::default()
-    };
+    let mut d1 = Decoder::default();
+    (d1.revision, d1.cursor) = (1, 9 * PAGE);
     let mut seed = wrap(cache(&scope), d1);
     let spec = seed.spec();
     seed.apply_discontinuity(SourceDiscontinuity::new(1, spec))
         .unwrap();
     drain(&mut seed, 1);
     let (key, (_, cache)): (_, (_, AudioCache<_>)) = (seed.key().clone(), seed.into());
-    let d2 = Decoder {
-        spec: AudioSpec::mono(spec.sample_rate),
-        ..Decoder::default()
-    };
+    let mut d2 = Decoder::default();
+    d2.spec = AudioSpec::mono(spec.sample_rate);
     let mut r = wrap(cache, d2);
     frames(r.read(&mut [0.; PAGE]), PAGE);
     (r.inner.spec, r.inner.revision) = (spec, 1);

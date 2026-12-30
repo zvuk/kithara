@@ -74,7 +74,7 @@ impl AudioCacheWriter {
     /// Publish one complete page. An existing page is never mutated.
     ///
     /// # Errors
-    /// Returns an error for cancellation, invalid samples or budget refusal.
+    /// Returns an error for cancellation, invalid samples, budget or disk invalidation failure.
     pub fn write<S, B, P>(
         &self,
         cache: &mut AudioCache<S, B>,

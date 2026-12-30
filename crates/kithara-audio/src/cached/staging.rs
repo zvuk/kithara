@@ -186,8 +186,9 @@ where
         self.clear_pending();
         self.staging = None;
         self.cache.reserve_staging(0, self.scope.policy())?;
+        let count = FrameCount::new(frames);
         self.cache
-            .allocate_output(&self.key, FrameCount::new(frames), self.scope.policy())
+            .allocate_output(&self.key, count, self.scope.policy())
     }
     pub(super) fn append(
         &mut self,
@@ -271,7 +272,6 @@ where
         }
         Ok(Some(range.end))
     }
-
     pub(super) fn clear_pending(&mut self) {
         self.end = 0;
         self.span = None;
@@ -308,9 +308,7 @@ where
         let hash = [scope.revision(), scope.params_hash(), source, variant]
             .into_iter()
             .flat_map(u64::to_le_bytes)
-            .fold(OFFSET, |acc, byte| {
-                (acc ^ u64::from(byte)).wrapping_mul(PRIME)
-            });
+            .fold(OFFSET, |acc, b| (acc ^ u64::from(b)).wrapping_mul(PRIME));
         scope.with_params_hash(hash)
     }
     pub(super) fn into_cache(mut self) -> AudioCache<S, B> {
@@ -358,17 +356,17 @@ where
     }
     fn stage_packet(
         &mut self,
-        offset: usize,
-        packet: AudioChunkInfo,
-        copied: usize,
+        off: usize,
+        pkt: AudioChunkInfo,
+        n: usize,
     ) -> Result<bool, AudioReadError> {
-        let Some(info) = u64::try_from(copied)
+        let Some(info) = u64::try_from(n)
             .ok()
-            .and_then(|n| PacketTimeline::shifted(packet, n))
+            .and_then(|k| PacketTimeline::shifted(pkt, k))
         else {
             return Ok(false);
         };
-        match self.admit(|w| w.cache.stage_packet(&w.writer, offset, info)) {
+        match self.admit(|w| w.cache.stage_packet(&w.writer, off, info)) {
             Ok(()) => Ok(true),
             Err(CacheError::Budget) => Ok(false),
             Err(error) => Err(cache_error(error)),
@@ -383,24 +381,29 @@ where
         let playback = self.scope.policy() == CacheWritePolicy::Playback;
         self.pinned = self.cache.pin(&self.key, 0..0).map_err(cache_error)?;
         let pf = self.cache.page_frames();
-        let mut sample = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
-        let result = if self.chunks {
+        let mut s = |f: usize, ch: usize| Ok(page[ch * pf + f % pf]);
+        let res = if self.chunks {
             self.writer
-                .write_packets(&mut self.cache, index, span, &mut sample)
+                .write_packets(&mut self.cache, index, span, &mut s)
         } else {
             self.writer
-                .write(&mut self.cache, index, frames, Some(span), &mut sample)
+                .write(&mut self.cache, index, frames, Some(span), &mut s)
         };
-        match result {
+        match res {
             Ok(WriteStatus::Resident) if playback => {
                 self.pinned = self.pin(start..end).map_err(cache_error)?;
             }
-            Ok(_) | Err(CacheError::Budget) => {}
+            Err(CacheError::Budget | CacheError::DiskPage) => {
+                self.clear_pending();
+                if playback && start < index {
+                    self.pinned = self.pin(start..index).map_err(cache_error)?;
+                }
+            }
+            Ok(_) => {}
             Err(e) => return Err(cache_error(e)),
         }
         Ok(())
     }
-
     pub(super) fn reset(
         &mut self,
         revision: u64,
@@ -421,7 +424,6 @@ where
         self.slots = 0;
         self.cache.reserve_staging(0, scope.policy())
     }
-
     pub(super) fn reverse(
         &mut self,
         end: usize,
@@ -457,7 +459,6 @@ where
         }
         Ok(written)
     }
-
     pub(super) fn try_new(
         mut cache: AudioCache<S, B>,
         scope: TrackScope,
@@ -470,8 +471,7 @@ where
         let writer = cache.writer(&key, scope.policy())?;
         let pinned = cache.pin(&key, 0..0)?;
         if chunks {
-            let verified = source.is_some() && variant.is_some();
-            let reuse = if verified {
+            let reuse = if source.is_some() && variant.is_some() {
                 ScanReuse::Verified
             } else {
                 ScanReuse::Isolate

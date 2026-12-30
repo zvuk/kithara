@@ -153,11 +153,10 @@ impl AudioRead for Decoder {
         }
         let chs = usize::from(self.spec.channels());
         let frames = (buf.len() / chs).min(self.end.saturating_sub(self.cursor));
-        let eof = ReadOutcome::Eof {
-            position: self.position(),
-        };
         let Some(count) = NonZeroUsize::new(frames * chs) else {
-            return Ok(eof);
+            return Ok(ReadOutcome::Eof {
+                position: self.position(),
+            });
         };
         let start = u64::try_from(self.cursor).unwrap();
         for frame in buf.chunks_exact_mut(chs).take(frames) {
@@ -229,18 +228,10 @@ pub(super) struct Chunked {
     pub(super) variant: Option<usize>,
 }
 pub(super) fn identified(abr: Option<&CancelScope>, offset: f32) -> Chunked {
-    let decoder = Decoder {
-        abr: abr.map(|s| abr_handle(7, s.token())),
-        offset,
-        ..Decoder::default()
-    };
-    let reported = Some(SourceDiscontinuity::new(0, decoder.spec));
-    Chunked {
-        decoder,
-        reported,
-        variant: Some(7),
-        ..Chunked::default()
-    }
+    let mut c = Chunked::default();
+    (c.decoder.abr, c.decoder.offset) = (abr.map(|s| abr_handle(7, s.token())), offset);
+    (c.reported, c.variant) = (Some(SourceDiscontinuity::new(0, c.decoder.spec)), Some(7));
+    c
 }
 impl AudioSession for Chunked {
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
@@ -286,33 +277,24 @@ impl AudioRead for Chunked {
         &mut self,
         out: ReadBuffer<'a, 'a>,
     ) -> Result<SourceRead, AudioReadError> {
-        let (timestamp, frame_offset) =
-            (self.position(), u64::try_from(self.decoder.cursor).unwrap());
-        let (result, _) = self.decoder.read_with_source(out)?;
+        let (ts, off) = (self.position(), u64::try_from(self.decoder.cursor).unwrap());
+        let (res, _) = self.decoder.read_with_source(out)?;
         let ReadOutcome::Frames {
             count,
-            position: end_timestamp,
+            position: end_ts,
             source_span,
-        } = result
+        } = res
         else {
-            return Ok((result, None));
+            return Ok((res, None));
         };
         let frames = u32::try_from(count.get() / 2).unwrap();
-        let lane_frame = if self.restart_lane { 0 } else { frame_offset };
-        let info = AudioChunkInfo {
-            frame_offset,
-            spec: self.spec(),
-            source_span,
-            timestamp,
-            end_timestamp,
-            frames,
-            lane_frame,
-            source_revision: self.decoder.revision,
-            variant_index: self.variant,
-            ..AudioChunkInfo::default()
-        };
-        self.last_packet = Some(info);
-        Ok((result, Some((info, 0))))
+        let mut m = AudioChunkInfo::default();
+        (m.frame_offset, m.spec, m.source_span, m.timestamp) = (off, self.spec(), source_span, ts);
+        (m.end_timestamp, m.frames) = (end_ts, frames);
+        m.lane_frame = if self.restart_lane { 0 } else { off };
+        (m.source_revision, m.variant_index) = (self.decoder.revision, self.variant);
+        self.last_packet = Some(m);
+        Ok((res, Some((m, 0))))
     }
     fn supports_chunks(&self) -> bool {
         true
@@ -362,23 +344,18 @@ pub(super) fn deferred(
     overshoot: usize,
 ) -> (Audio<()>, AbrHandle) {
     let (playhead, abr) = (Arc::new(PlayheadState::new()), abr_handle(1, s.token()));
-    let decoder = Decoder {
-        coarse_back,
-        overshoot,
-        ..Decoder::default()
-    };
-    let spec = decoder.spec;
-    let inner = Chunked {
-        decoder,
-        ..Chunked::default()
-    };
+    let mut inner = Chunked::default();
+    (inner.decoder.coarse_back, inner.decoder.overshoot) = (coarse_back, overshoot);
+    let (spec, tok) = (inner.decoder.spec, s.token());
     let src = Deferred {
         inner,
         playhead: playhead.clone(),
         report,
     };
-    let audio = Audio::with_source(src, spec, playhead, Some(abr.clone()), &s.token());
-    (audio, abr)
+    (
+        Audio::with_source(src, spec, playhead, Some(abr.clone()), &tok),
+        abr,
+    )
 }
 pub(super) fn cache(s: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let cfg = AudioCacheConfig::new(6 * BYTES, PAGE);
