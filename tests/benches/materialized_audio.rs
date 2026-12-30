@@ -14,7 +14,7 @@ use kithara::{
     platform::{
         CancelScope,
         sync::Arc,
-        time::Duration,
+        time::{Duration, Instant},
         tokio::runtime::{Builder, Runtime},
     },
     stream::{Stream, mock::NoopWorkerWake},
@@ -244,44 +244,46 @@ fn release_bare_work(work: BareWork) {
 
 fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) {
     group.bench_function("bare_decode", |b| {
-        b.iter_batched_ref(
-            || {
-                let audio = runtime.block_on(prepared_bare());
-                let planes = planes_for(&audio);
-                (audio, planes)
-            },
-            |(audio, planes)| {
+        b.iter_custom(|iters| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iters {
+                let mut audio = runtime.block_on(prepared_bare());
+                let mut planes = planes_for(&audio);
+                let started = Instant::now();
+                let frames = drain_planar(&mut audio, &mut planes);
+                elapsed += started.elapsed();
                 assert_eq!(
-                    drain_planar(audio, planes),
+                    frames,
                     consts::WINDOW_FRAMES,
                     "bare decode fills the window"
                 );
-                black_box(planes);
-            },
-            BatchSize::PerIteration,
-        );
+                black_box(&planes);
+            }
+            elapsed
+        });
     });
 
     group.bench_function("cached_publish", |b| {
-        b.iter_batched_ref(
-            || {
+        b.iter_custom(|iters| {
+            let mut elapsed = Duration::ZERO;
+            for _ in 0..iters {
                 let audio = runtime.block_on(prepared_bare());
-                let planes = planes_for(&audio);
+                let mut planes = planes_for(&audio);
                 let scope = CancelScope::new(None);
-                let reader = wrap_cached(audio, &scope);
-                (reader, planes)
-            },
-            |(reader, planes)| {
+                let mut reader = wrap_cached(audio, &scope);
+                let started = Instant::now();
+                let frames = drain_planar(&mut reader, &mut planes);
+                elapsed += started.elapsed();
                 assert_eq!(
-                    drain_planar(reader, planes),
+                    frames,
                     consts::WINDOW_FRAMES,
                     "cached publish fills the window"
                 );
-                assert_resident_window(reader);
-                black_box(planes);
-            },
-            BatchSize::PerIteration,
-        );
+                assert_resident_window(&reader);
+                black_box(&planes);
+            }
+            elapsed
+        });
     });
 
     group.bench_function("cached_window_read", |b| {

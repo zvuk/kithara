@@ -13,7 +13,7 @@ use kithara_bufpool::{
     OverallBudget, Pool, PoolConfig, PoolKey, PoolRegion, PoolSlot, SampleBuffer, VecKey,
 };
 use kithara_platform::CancelScope;
-use kithara_sample::Sample;
+use kithara_sample::{Sample, pcm16_to_f32};
 use kithara_signal::AudioSpec;
 use kithara_test_utils::{
     bufpool::{self, TestPools},
@@ -808,6 +808,34 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
         typed.cache.resident_bytes()
     );
 
+    let mut convert = prepare_convert();
+    let converted = convert
+        .cache
+        .prepare::<f32>(&convert.key, 0..1, ConversionPolicy::Exact)
+        .expect("first conversion check");
+    {
+        let page = converted.view(0).expect("converted page");
+        assert_eq!(
+            page.valid_frames(),
+            consts::PAGE,
+            "converted page is complete"
+        );
+        let expected: Vec<f32> = (0..consts::PAGE)
+            .map(|frame| pcm16_to_f32(i16::try_from(frame % 16_384).expect("ramp fits i16")))
+            .collect();
+        assert_eq!(
+            page.channel(0).expect("converted channel"),
+            expected.as_slice(),
+            "converted samples match the scalar reference"
+        );
+    }
+    drop(converted);
+    eprintln!(
+        "typed_first_conversion peak_allocated_bytes={} resident_bytes={}",
+        convert.cache.pools().stats().peak_allocated_bytes,
+        convert.cache.resident_bytes()
+    );
+
     group.bench_function("typed_first_conversion", |b| {
         b.iter_batched_ref(
             prepare_convert,
@@ -819,28 +847,8 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
             BatchSize::PerIteration,
         );
     });
-    let mut convert = prepare_convert();
-    drop(
-        convert
-            .cache
-            .prepare::<f32>(&convert.key, 0..1, ConversionPolicy::Exact)
-            .expect("first conversion check"),
-    );
-    eprintln!(
-        "typed_first_conversion peak_allocated_bytes={} resident_bytes={}",
-        convert.cache.pools().stats().peak_allocated_bytes,
-        convert.cache.resident_bytes()
-    );
 
     let mut second = prepare_second();
-    group.bench_function("typed_second_reader", |b| {
-        b.iter_with_large_drop(|| {
-            second
-                .cache
-                .prepare::<f32>(black_box(&second.key), 0..1, ConversionPolicy::Exact)
-                .expect("second conversion")
-        });
-    });
     let again = second
         .cache
         .prepare::<f32>(&second.key, 0..1, ConversionPolicy::Exact)
@@ -858,9 +866,23 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
             .expect("second page")
             .channel(0)
             .expect("second channel")
-            .as_ptr()
+            .as_ptr(),
+        "second reader reuses the converted page"
     );
-    assert_eq!(second.cache.resident_bytes(), second.resident);
+    assert_eq!(
+        second.cache.resident_bytes(),
+        second.resident,
+        "second reader adds no resident bytes"
+    );
+    drop(again);
+    group.bench_function("typed_second_reader", |b| {
+        b.iter_with_large_drop(|| {
+            second
+                .cache
+                .prepare::<f32>(black_box(&second.key), 0..1, ConversionPolicy::Exact)
+                .expect("second conversion")
+        });
+    });
     eprintln!(
         "typed_second_reader peak_allocated_bytes={} resident_bytes={}",
         second.cache.pools().stats().peak_allocated_bytes,
@@ -891,6 +913,28 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
 
     let prefetch = RefCell::new(prepare_disk());
     seed_disk_ring(&mut prefetch.borrow_mut());
+    {
+        let mut case = prefetch.borrow_mut();
+        let case = &mut *case;
+        evict_resident(case);
+        let index = prefetch_index(case);
+        assert!(!case.cache.contains_page(&case.key, index));
+        assert_eq!(
+            case.cache
+                .prefetch(&case.key, [index])
+                .expect("prefetch check"),
+            1
+        );
+        let loaded = case
+            .cache
+            .pin(&case.key, index..index + 1)
+            .expect("prefetched pin");
+        assert_eq!(
+            lookup_sample(&loaded, index),
+            sample_at(index * consts::PAGE)
+        );
+        drop(loaded);
+    }
     group.bench_function("disk_prefetch", |b| {
         b.iter_batched_ref(
             || {
@@ -915,28 +959,6 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
             BatchSize::PerIteration,
         );
     });
-    {
-        let mut case = prefetch.borrow_mut();
-        let case = &mut *case;
-        evict_resident(case);
-        let index = prefetch_index(case);
-        assert!(!case.cache.contains_page(&case.key, index));
-        assert_eq!(
-            case.cache
-                .prefetch(&case.key, [index])
-                .expect("prefetch check"),
-            1
-        );
-        let loaded = case
-            .cache
-            .pin(&case.key, index..index + 1)
-            .expect("prefetched pin");
-        assert_eq!(
-            lookup_sample(&loaded, index),
-            sample_at(index * consts::PAGE)
-        );
-        drop(loaded);
-    }
     drop(prefetch);
 }
 
