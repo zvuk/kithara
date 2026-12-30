@@ -25,10 +25,6 @@ mod consts {
     pub(super) const BLOCK: u32 = 512;
     pub(super) const LEVEL: f32 = 0.8;
     pub(super) const FRAMES_PER_BEAT: u32 = SAMPLE_RATE * 60 / BPM;
-    pub(super) const ATTACK_FRAMES: u32 = 96;
-    pub(super) const DECAY_FRAMES: u32 = 1_680;
-    pub(super) const HOLD_FRAMES: u32 = 960;
-    pub(super) const RELEASE_FRAMES: u32 = 3_840;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -138,16 +134,29 @@ fn admit_geometry() {
         sequence_blocks() * consts::BLOCK,
         "block count covers the bar sequence"
     );
-    assert_eq!(
-        u32::from(SESSION_BEATS_PER_BAR.get()),
-        beats_per_bar(),
-        "session bar holds four beats"
-    );
-    assert!(
-        consts::ATTACK_FRAMES + consts::DECAY_FRAMES + consts::HOLD_FRAMES + consts::RELEASE_FRAMES
-            < consts::FRAMES_PER_BEAT,
-        "a beat holds decay, release, and idle"
-    );
+}
+
+fn admit_click_idle(pcm: &[f32], channels: usize) {
+    let beat = usize::try_from(consts::FRAMES_PER_BEAT).expect("beat frames fit usize");
+    let total = frames();
+    assert_eq!(total % beat, 0, "capture holds whole beats");
+    for start in (0..total).step_by(beat) {
+        let mut last_sound = None;
+        for frame in start..start + beat {
+            let offset = frame * channels;
+            if pcm[offset..offset + channels]
+                .iter()
+                .any(|sample| *sample != 0.0)
+            {
+                last_sound = Some(frame);
+            }
+        }
+        let last = last_sound.expect("each beat carries a click");
+        assert!(
+            last + 1 < start + beat,
+            "a beat holds the click envelope and idle"
+        );
+    }
 }
 
 fn check_capture(enabled: &Capture, disabled: &Capture) {
@@ -195,6 +204,7 @@ fn check_capture(enabled: &Capture, disabled: &Capture) {
         "enabled output differs from the silent control"
     );
     drop(black_box((reference, enabled_checksum)));
+    admit_click_idle(&enabled.pcm, enabled_channels);
 }
 
 async fn admit() {

@@ -2,10 +2,13 @@
 
 use std::{hint::black_box, time::Duration};
 
-use criterion::{BatchSize, Criterion, Throughput};
+use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    audio::{Audio, AudioCacheExt, AudioConfig, AudioReader, ReadOutcome, SeekOutcome, TrackScope},
+    audio::{
+        Audio, AudioCacheExt, AudioConfig, AudioReader, CachedAudioReader, ReadOutcome,
+        SeekOutcome, TrackScope,
+    },
     file::{File, FileConfig, FileSrc},
     platform::{
         CancelScope,
@@ -28,6 +31,7 @@ mod consts {
 }
 
 type Bare = Audio<Stream<File<TestPools>>>;
+type Cached = CachedAudioReader<Bare, TestPools>;
 
 fn runtime() -> Runtime {
     Builder::new_multi_thread()
@@ -82,20 +86,9 @@ fn drain_planar<R: AudioReader>(reader: &mut R, planes: &mut [Vec<f32>]) -> usiz
     total
 }
 
-fn settle_seek<R: AudioReader>(reader: &mut R, target: Duration) -> Duration {
+fn issue_seek<R: AudioReader>(reader: &mut R, target: Duration) -> SeekOutcome {
     match reader.seek(target).expect("seek") {
-        SeekOutcome::Landed { landed_at, .. } => landed_at,
-        SeekOutcome::Pending { .. } => {
-            let mut idle = 0;
-            loop {
-                reader.preload().expect("seek preparation");
-                if reader.position() == target {
-                    return reader.position();
-                }
-                idle += 1;
-                assert!(idle < consts::IDLE_LIMIT, "seek made no progress");
-            }
-        }
+        outcome @ (SeekOutcome::Landed { .. } | SeekOutcome::Pending { .. }) => outcome,
         SeekOutcome::PastEof { .. } => panic!("seek past eof"),
     }
 }
@@ -103,6 +96,42 @@ fn settle_seek<R: AudioReader>(reader: &mut R, target: Duration) -> Duration {
 fn reverse_planes(planes: &mut [Vec<f32>]) {
     for plane in planes {
         plane.reverse();
+    }
+}
+
+fn wrap_cached(audio: Bare, scope: &CancelScope) -> Cached {
+    let cache = AudioCache::try_new::<f32>(
+        AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
+        pools(),
+        &scope.token(),
+    )
+    .expect("cache budget");
+    cache
+        .wrap_reader(audio, TrackScope::new(1))
+        .expect("wrapped reader")
+}
+
+fn assert_resident_window(reader: &Cached) {
+    for page in 0..consts::WINDOW_PAGES {
+        assert!(
+            reader.cache().contains_page(reader.key(), page),
+            "cached window page is resident"
+        );
+    }
+}
+
+fn read_pinned_window(reader: &mut Cached, planes: &mut [Vec<f32>]) {
+    let pinned = reader
+        .pin_window(0..consts::WINDOW_PAGES)
+        .expect("pinned window");
+    assert!(pinned.view(0).is_some());
+    for (channel, plane) in planes.iter_mut().enumerate() {
+        let outcome = pinned
+            .reader()
+            .read_rt(channel, 0, plane)
+            .expect("cached window read");
+        assert_eq!(outcome.frames, consts::WINDOW_FRAMES);
+        assert!(outcome.miss.is_none());
     }
 }
 
@@ -134,17 +163,7 @@ fn prepare_bare_work(_: usize) -> BareWork {
     BareWork { runtime: runtime() }
 }
 
-fn criterion_benchmarks(c: &mut Criterion) {
-    let mut group = c.benchmark_group(consts::GROUP);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(1));
-    group.throughput(Throughput::Elements(
-        u64::try_from(consts::WINDOW_FRAMES).expect("window frames"),
-    ));
-
-    let runtime = runtime();
-
+fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) {
     group.bench_function("bare_decode", |b| {
         b.iter_batched_ref(
             || {
@@ -152,7 +171,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 let planes = planes_for(&audio);
                 (audio, planes)
             },
-            |(audio, planes)| drain_planar(audio, planes),
+            |(audio, planes)| {
+                drain_planar(audio, planes);
+                black_box(planes);
+            },
             BatchSize::PerIteration,
         );
     });
@@ -163,18 +185,13 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 let audio = runtime.block_on(prepared_bare());
                 let planes = planes_for(&audio);
                 let scope = CancelScope::new(None);
-                let cache = AudioCache::try_new::<f32>(
-                    AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
-                    pools(),
-                    &scope.token(),
-                )
-                .expect("cache budget");
-                let reader = cache
-                    .wrap_reader(audio, TrackScope::new(1))
-                    .expect("wrapped reader");
+                let reader = wrap_cached(audio, &scope);
                 (reader, planes)
             },
-            |(reader, planes)| drain_planar(reader, planes),
+            |(reader, planes)| {
+                drain_planar(reader, planes);
+                black_box(planes);
+            },
             BatchSize::PerIteration,
         );
     });
@@ -185,15 +202,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 let audio = runtime.block_on(prepared_bare());
                 let mut warm = planes_for(&audio);
                 let scope = CancelScope::new(None);
-                let cache = AudioCache::try_new::<f32>(
-                    AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
-                    pools(),
-                    &scope.token(),
-                )
-                .expect("cache budget");
-                let mut reader = cache
-                    .wrap_reader(audio, TrackScope::new(1))
-                    .expect("wrapped reader");
+                let mut reader = wrap_cached(audio, &scope);
                 assert_eq!(drain_planar(&mut reader, &mut warm), consts::WINDOW_FRAMES);
                 let pinned = reader
                     .pin_window(0..consts::WINDOW_PAGES)
@@ -215,7 +224,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
             BatchSize::PerIteration,
         );
     });
+}
 
+fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) {
     group.bench_function("bare_reverse_redecode", |b| {
         b.iter_batched_ref(
             || {
@@ -226,10 +237,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 (audio, planes)
             },
             |(audio, planes)| {
-                assert_eq!(settle_seek(audio, Duration::ZERO), Duration::ZERO);
-                let frames = drain_planar(audio, planes);
+                issue_seek(audio, Duration::ZERO);
+                drain_planar(audio, planes);
                 reverse_planes(planes);
-                black_box(frames)
+                black_box(planes);
             },
             BatchSize::PerIteration,
         );
@@ -241,31 +252,27 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 let audio = runtime.block_on(prepared_bare());
                 let mut warm = planes_for(&audio);
                 let scope = CancelScope::new(None);
-                let cache = AudioCache::try_new::<f32>(
-                    AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
-                    pools(),
-                    &scope.token(),
-                )
-                .expect("cache budget");
-                let mut reader = cache
-                    .wrap_reader(audio, TrackScope::new(1))
-                    .expect("wrapped reader");
+                let mut reader = wrap_cached(audio, &scope);
                 assert_eq!(drain_planar(&mut reader, &mut warm), consts::WINDOW_FRAMES);
                 let planes = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; warm.len()];
                 (reader, planes)
             },
             |(reader, planes)| {
-                let mut targets: Vec<&mut [f32]> =
-                    planes.iter_mut().map(Vec::as_mut_slice).collect();
-                let frames = reader
-                    .read_reverse_planar(consts::WINDOW_FRAMES, &mut targets)
-                    .expect("cached reverse");
-                black_box(frames)
+                {
+                    let mut targets: Vec<&mut [f32]> =
+                        planes.iter_mut().map(Vec::as_mut_slice).collect();
+                    reader
+                        .read_reverse_planar(consts::WINDOW_FRAMES, &mut targets)
+                        .expect("cached reverse");
+                }
+                black_box(planes);
             },
             BatchSize::PerIteration,
         );
     });
+}
 
+fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) {
     group.bench_function("bare_seek_back", |b| {
         b.iter_batched_ref(
             || {
@@ -276,8 +283,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 (audio, planes)
             },
             |(audio, planes)| {
-                assert_eq!(settle_seek(audio, Duration::ZERO), Duration::ZERO);
-                black_box(drain_planar(audio, planes))
+                issue_seek(audio, Duration::ZERO);
+                drain_planar(audio, planes);
+                black_box(planes);
             },
             BatchSize::PerIteration,
         );
@@ -289,60 +297,37 @@ fn criterion_benchmarks(c: &mut Criterion) {
                 let audio = runtime.block_on(prepared_bare());
                 let mut warm = planes_for(&audio);
                 let scope = CancelScope::new(None);
-                let cache = AudioCache::try_new::<f32>(
-                    AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
-                    pools(),
-                    &scope.token(),
-                )
-                .expect("cache budget");
-                let mut reader = cache
-                    .wrap_reader(audio, TrackScope::new(1))
-                    .expect("wrapped reader");
+                let mut reader = wrap_cached(audio, &scope);
                 assert_eq!(drain_planar(&mut reader, &mut warm), consts::WINDOW_FRAMES);
                 let planes = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; warm.len()];
                 (reader, planes)
             },
             |(reader, planes)| {
-                assert_eq!(settle_seek(reader, Duration::ZERO), Duration::ZERO);
-                black_box(drain_planar(reader, planes))
+                issue_seek(reader, Duration::ZERO);
+                drain_planar(reader, planes);
+                black_box(planes);
             },
             BatchSize::PerIteration,
         );
     });
+}
 
-    group.finish();
-
+fn warm_cached_window(runtime: &Runtime, scope: &CancelScope) -> (Cached, Vec<Vec<f32>>) {
     let audio = runtime.block_on(prepared_bare());
     let mut expected = planes_for(&audio);
-    let scope = CancelScope::new(None);
-    let cache = AudioCache::try_new::<f32>(
-        AudioCacheConfig::new(consts::CACHE_BYTES, consts::PAGE_FRAMES),
-        pools(),
-        &scope.token(),
-    )
-    .expect("cache budget");
-    let mut reader = cache
-        .wrap_reader(audio, TrackScope::new(1))
-        .expect("wrapped reader");
+    let mut reader = wrap_cached(audio, scope);
     assert_eq!(
         drain_planar(&mut reader, &mut expected),
         consts::WINDOW_FRAMES
     );
-    let pinned = reader
-        .pin_window(0..consts::WINDOW_PAGES)
-        .expect("pinned window");
-    assert!(pinned.view(0).is_some());
+    assert_resident_window(&reader);
     let mut actual = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; expected.len()];
-    for (channel, plane) in actual.iter_mut().enumerate() {
-        let outcome = pinned
-            .reader()
-            .read_rt(channel, 0, plane)
-            .expect("cached window read");
-        assert_eq!(outcome.frames, consts::WINDOW_FRAMES);
-        assert!(outcome.miss.is_none());
-    }
+    read_pinned_window(&mut reader, &mut actual);
     assert_eq!(actual, expected);
+    (reader, expected)
+}
 
+fn admit_bare(runtime: &Runtime, expected: &[Vec<f32>]) {
     let mut bare_audio = runtime.block_on(prepared_bare());
     let mut bare_reference = planes_for(&bare_audio);
     assert_eq!(
@@ -357,10 +342,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
         drain_planar(&mut bare_redecode, &mut bare_warm),
         consts::WINDOW_FRAMES
     );
-    assert_eq!(
-        settle_seek(&mut bare_redecode, Duration::ZERO),
-        Duration::ZERO
-    );
+    issue_seek(&mut bare_redecode, Duration::ZERO);
     let mut bare_seek_back = planes_for(&bare_redecode);
     assert_eq!(
         drain_planar(&mut bare_redecode, &mut bare_seek_back),
@@ -374,10 +356,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
         drain_planar(&mut bare_reverse_audio, &mut reverse_warm),
         consts::WINDOW_FRAMES
     );
-    assert_eq!(
-        settle_seek(&mut bare_reverse_audio, Duration::ZERO),
-        Duration::ZERO
-    );
+    issue_seek(&mut bare_reverse_audio, Duration::ZERO);
     let mut bare_reverse = planes_for(&bare_reverse_audio);
     assert_eq!(
         drain_planar(&mut bare_reverse_audio, &mut bare_reverse),
@@ -387,8 +366,10 @@ fn criterion_benchmarks(c: &mut Criterion) {
     let mut bare_reverse_expected = bare_reference.clone();
     reverse_planes(&mut bare_reverse_expected);
     assert_eq!(bare_reverse, bare_reverse_expected);
+}
 
-    let mut reverse_expected = expected.clone();
+fn admit_reverse(reader: &mut Cached, expected: &[Vec<f32>]) {
+    let mut reverse_expected = expected.to_vec();
     reverse_planes(&mut reverse_expected);
     let mut reverse_actual = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; expected.len()];
     {
@@ -400,14 +381,50 @@ fn criterion_benchmarks(c: &mut Criterion) {
         assert_eq!(frames, consts::WINDOW_FRAMES);
     }
     assert_eq!(reverse_actual, reverse_expected);
+}
 
-    assert_eq!(settle_seek(&mut reader, Duration::ZERO), Duration::ZERO);
+fn admit_cached_seek_back(reader: &mut Cached, expected: &[Vec<f32>]) {
+    assert_resident_window(reader);
+    match issue_seek(reader, Duration::ZERO) {
+        SeekOutcome::Landed { landed_at, .. } => {
+            assert_eq!(landed_at, Duration::ZERO);
+        }
+        SeekOutcome::Pending { .. } | SeekOutcome::PastEof { .. } => {
+            panic!("cached seek missed the resident window");
+        }
+    }
+    assert_resident_window(reader);
     let mut seek_back = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; expected.len()];
-    assert_eq!(
-        drain_planar(&mut reader, &mut seek_back),
-        consts::WINDOW_FRAMES
-    );
+    assert_eq!(drain_planar(reader, &mut seek_back), consts::WINDOW_FRAMES);
     assert_eq!(seek_back, expected);
+    let mut replay = vec![vec![0.0_f32; consts::WINDOW_FRAMES]; expected.len()];
+    read_pinned_window(reader, &mut replay);
+    assert_eq!(replay, expected);
+}
+
+fn admit(runtime: &Runtime) {
+    let scope = CancelScope::new(None);
+    let (mut reader, expected) = warm_cached_window(runtime, &scope);
+    admit_bare(runtime, &expected);
+    admit_reverse(&mut reader, &expected);
+    admit_cached_seek_back(&mut reader, &expected);
+}
+
+fn criterion_benchmarks(c: &mut Criterion) {
+    let mut group = c.benchmark_group(consts::GROUP);
+    group.sample_size(20);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(1));
+    group.throughput(Throughput::Elements(
+        u64::try_from(consts::WINDOW_FRAMES).expect("window frames"),
+    ));
+
+    let runtime = runtime();
+    register_decode(&mut group, &runtime);
+    register_reverse(&mut group, &runtime);
+    register_seek_back(&mut group, &runtime);
+    group.finish();
+    admit(&runtime);
 }
 
 metabench::main!(

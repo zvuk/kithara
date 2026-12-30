@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, hint::black_box, num::NonZeroU32};
 
-use criterion::{BatchSize, Criterion, Throughput};
+use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_audio_cache::{
     AudioCache, AudioCacheConfig, AudioCacheWriter, AudioDisk, CacheError, CacheWritePolicy,
@@ -114,7 +114,6 @@ struct SecondCase {
 }
 
 struct DiskCase {
-    pin: Option<MaterializedAudio>,
     writer: AudioCacheWriter,
     cache: GraphCache,
     key: MaterializationKey,
@@ -540,7 +539,6 @@ fn prepare_disk() -> DiskCase {
         .writer(&key, CacheWritePolicy::BackgroundScan)
         .expect("scan writer");
     DiskCase {
-        pin: None,
         writer,
         cache,
         key,
@@ -560,7 +558,6 @@ fn spill_page(case: &mut DiskCase) {
 }
 
 fn evict_resident(case: &mut DiskCase) {
-    case.pin = None;
     case.cache.collect();
     let ram = case.cache.ram_bytes();
     case.cache
@@ -662,12 +659,7 @@ fn copy_bytes() -> Throughput {
     Throughput::Bytes(u64::try_from(consts::FRAMES * size_of::<f32>()).expect("copy bytes"))
 }
 
-fn criterion_benchmarks(c: &mut Criterion) {
-    let mut group = c.benchmark_group(consts::GROUP);
-    group.sample_size(20);
-    group.warm_up_time(Duration::from_secs(1));
-    group.measurement_time(Duration::from_secs(1));
-
+fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
     let mut lookup = prepare_resident();
     group.throughput(Throughput::Elements(1));
     group.bench_function("resident_lookup/mono_48k", |b| {
@@ -719,14 +711,18 @@ fn criterion_benchmarks(c: &mut Criterion) {
         b.iter(|| run_guard(&mut guard));
     });
     inspect_guard(&guard);
+}
 
+fn bench_eviction(group: &mut BenchmarkGroup<'_, WallTime>) {
     let mut evict = prepare_evict();
     group.throughput(Throughput::Elements(1));
     group.bench_function("pin_evict_15mb", |b| {
         b.iter(|| publish_page(&mut evict));
     });
     finish_evict(evict);
+}
 
+fn bench_admission(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.bench_function("content_invalidation", |b| {
         b.iter_batched_ref(
             prepare_keys,
@@ -743,7 +739,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
     assert_ne!(channel0(&admitted[1], 0)[0], channel0(&keys.stale, 0)[0]);
     assert_ne!(keys.keys[0], keys.keys[1]);
     drop(keys.cache);
+}
 
+fn bench_lru_undo(group: &mut BenchmarkGroup<'_, WallTime>) {
     let mut undo = prepare_undo();
     group.bench_function("lru_undo_hit", |b| {
         b.iter_with_large_drop(|| {
@@ -757,7 +755,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
         .materialize(&undo.key, consts::PAGE, &mut refuse_f32)
         .expect("undo check");
     assert_eq!(channel0(&undo_audio, 0), undo.expected.as_slice());
+}
 
+fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
     let mut typed = prepare_typed();
     group.bench_function("typed_identity", |b| {
         b.iter_with_large_drop(|| {
@@ -850,7 +850,9 @@ fn criterion_benchmarks(c: &mut Criterion) {
         second.cache.pools().stats().peak_allocated_bytes,
         second.cache.resident_bytes()
     );
+}
 
+fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
     let spill = RefCell::new(prepare_disk());
     group.bench_function("disk_spill", |b| {
         b.iter_batched_ref(
@@ -920,7 +922,19 @@ fn criterion_benchmarks(c: &mut Criterion) {
         drop(loaded);
     }
     drop(prefetch);
+}
 
+fn criterion_benchmarks(c: &mut Criterion) {
+    let mut group = c.benchmark_group(consts::GROUP);
+    group.sample_size(20);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(1));
+    bench_resident_reads(&mut group);
+    bench_eviction(&mut group);
+    bench_admission(&mut group);
+    bench_lru_undo(&mut group);
+    bench_typed_conversion(&mut group);
+    bench_disk(&mut group);
     group.finish();
 }
 
