@@ -405,15 +405,10 @@ fn direct_plan(
 }
 
 fn architecture_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<StagePlan> {
-    let mut command = vec![
-        "cargo".to_owned(),
-        "xtask".to_owned(),
-        "viz".to_owned(),
-        "--semantic".to_owned(),
-        "off".to_owned(),
-        "--runtime".to_owned(),
-        "off".to_owned(),
-    ];
+    let mut command = vec!["cargo".to_owned(), "xtask".to_owned(), "viz".to_owned()];
+    if args.depth == AssessmentDepth::Standard {
+        command.extend(["--semantic", "off", "--runtime", "off"].map(str::to_owned));
+    }
     push_viz_scope(args, &mut command)?;
     Ok(assessment_stage_plan(
         ctx,
@@ -887,7 +882,7 @@ fn push_viz_scope(args: &AssessArgs, command: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn include_default_excluded(args: &AssessArgs) -> bool {
+pub(super) fn include_default_excluded(args: &AssessArgs) -> bool {
     args.profile == AssessmentProfile::Complete || args.krate.is_some() || args.module.is_some()
 }
 
