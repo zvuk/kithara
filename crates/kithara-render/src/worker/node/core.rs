@@ -169,8 +169,7 @@ where
                             segment = meta.segment.get(),
                             lane_frame = meta.lane_frame,
                             frames = u64::from(meta.frames),
-                            source_start = meta.source_geometry().map(SourceSpan::start),
-                            source_end = meta.source_geometry().map(SourceSpan::end)
+                            frame_offset = meta.frame_offset
                         );
                         tracing::trace!(
                             target: "render_refill",
