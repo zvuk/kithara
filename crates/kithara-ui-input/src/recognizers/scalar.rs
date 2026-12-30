@@ -300,7 +300,6 @@ impl Scalar {
         moved(&mut value, next)
     }
 
-    /// An edit under an active vertical drag counts the travel from here on.
     fn rebase(&self, state: &mut ScalarState, next: f32) {
         if state.active && matches!(self.track, Track::RelativeVertical { .. }) {
             state.arm(state.position, next);

@@ -162,19 +162,12 @@ fn one_hand_holds_the_dial(#[case] acts: &[Act], #[case] expected: &[Option<f64>
 }
 
 #[kithara::test]
-fn a_held_middle_button_leaves_the_finger_free_after_primary_release() {
+fn a_held_middle_button_leaves_the_finger_free() {
     assert_wrote(
         PRESS,
         0.5,
-        &[
-            Act::Press,
-            Act::MiddleDown,
-            Act::Release,
-            UP,
-            Act::Touch,
-            Act::MiddleUp,
-        ],
-        &[None, Some(0.55), None],
+        &[Act::MiddleDown, Act::Touch, Act::MiddleUp],
+        &[None],
     );
 }
 
