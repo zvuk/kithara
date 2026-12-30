@@ -25,7 +25,9 @@ The backend is part of the type at the call site (`B: ResamplerBackend`);
 nothing picks a default or substitutes another backend at run time. Hot paths
 use caller buffers or scratch from the caller's `PoolRegion`.
 
-## Native formats and response
+## Usage
+
+### Native formats and response
 
 | Backend | PCM input and output | Rate control | Reported delay at 48 to 24 kHz |
 | --- | --- | --- | --- |
@@ -35,7 +37,7 @@ use caller buffers or scratch from the caller's `PoolRegion`.
 | Glide | Raw f32 or typed float and integer PCM | Fixed, variable and glide | 0 buffered frames |
 
 Each binding accepts one representation. Apple rejects f64. Apple and
-Rubato reject integer PCM and variable rates. Neither backend provides
+Rubato reject integer PCM and variable rates. Neither backend gives
 integer dither or an implicit precision conversion. Use an explicit
 conversion at the caller when a format change is acceptable.
 
@@ -53,8 +55,6 @@ The heap checks measure Rust allocations during conversion. They exclude
 native AudioConverter allocations. The Glide read benchmarks compare the
 same positions in f32 and typed f64 windows. The separate weighted sinc
 cases measure DSP kernels. They do not measure Warp playback.
-
-## Usage
 
 Enable the backend feature you instantiate (`resample-glide` for `GlideBackend`,
 or `resample-rubato` for `RubatoBackend`).
