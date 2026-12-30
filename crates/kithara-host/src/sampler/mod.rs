@@ -5,5 +5,8 @@ mod registration;
 mod tests;
 
 pub use control::{HostedSampler, SamplerBatch, SamplerTarget};
-pub use registration::{SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState};
-pub(crate) use registration::{SamplerLink, SamplerPort};
+pub(crate) use node::SamplerNode;
+pub use registration::{
+    SamplerError, SamplerOutputs, SamplerRegistration, SamplerSnapshot, SamplerState,
+};
+pub(crate) use registration::{SamplerLink, SamplerWiring};

@@ -2,7 +2,7 @@ use arc_swap::ArcSwap;
 use kithara_command::Seq;
 use kithara_platform::sync::Arc;
 use kithara_sampler::{
-    AppliedVoice, BatchBuilder, Command, SamplerControl, SamplerReceipt, Start, SubmitError,
+    AppliedVoice, BatchBuilder, BusId, Command, SamplerControl, SamplerReceipt, Start, SubmitError,
     VoiceId,
 };
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
@@ -25,6 +25,7 @@ impl Observation {
         let plan = match &**route {
             Route::Retired | Route::Abandoned => return Err(SamplerError::Retired),
             Route::Geometry(rate) => return Err(SamplerError::Geometry(*rate)),
+            Route::Pool => return Err(SamplerError::Pool),
             Route::Unbound | Route::Unavailable => return Err(SamplerError::Unavailable),
             Route::Interrupted => return Err(SamplerError::Interrupted),
             Route::Ready(plan) => plan,
@@ -57,6 +58,7 @@ impl Observation {
             state: observed.state,
             changed_at: observed.changed_at,
             pending: self.serial != observed.serial,
+            processed_blocks: observed.processed_blocks,
             interruption: plan.interruption,
             revision: plan.revision,
             projection_revision: plan.projection_revision,
@@ -138,8 +140,20 @@ impl HostedSampler {
     pub(super) fn release_id(&self) -> Result<DeckId, PlayError> {
         match **self.observation.route.load() {
             Route::Unbound => Err(PlayError::NotReady),
-            Route::Retired | Route::Abandoned | Route::Geometry(_) => Err(PlayError::Closed),
+            Route::Retired | Route::Abandoned | Route::Geometry(_) | Route::Pool => {
+                Err(PlayError::Closed)
+            }
             _ => Ok(self.observation.id),
+        }
+    }
+
+    delegate::delegate! {
+        to self.control {
+            #[must_use]
+            pub fn buses(&self) -> &[BusId];
+
+            #[must_use]
+            pub fn bus(&self, index: usize) -> Option<BusId>;
         }
     }
 

@@ -84,40 +84,41 @@ Stopping at frame 4 gives `[0,0,3,4,0,0]`. Reverse gives `[0,0,6,5,4,3]`.
 
 Use `Sampler::split` to move only the render half to the callback.
 Use `mix_into` for additive output and `render` to clear the block first.
+Set `SamplerConfig::builder().buses(...)` to 1 through 32 stereo buses (default 1).
+`SamplerControl::buses` lists `BusId` values. `Start::with_bus` selects one bus.
+`render_buses` and `mix_into_buses` take `2 * bus_count` planes.
+
 `set_slot` preserves live voices when the backing and range stay the same.
 `bind` and `unbind` stop voices on the target slot.
 
 Drain `SamplerControl::receipts` off-RT to recover batch credits.
-Batches hold at most `slots + voices + dfd_streams` commands. Capacity refusals never steal voices.
-Call `reclaim_dfd` before or after receipts. It keeps unread outcomes. Call `DfdDispatcher::release` for each lane, and retry returned lanes.
+A batch holds at most `slots + voices + dfd_streams` commands.
+Call `reclaim_dfd` before or after receipts. Call `DfdDispatcher::release` for each returned lane.
 
 Unbuffered entries support forward playback and loops within one resident head.
-They refuse reverse, scrub and zero rate. Missing tail frames emit silence as the cursor advances.
+They refuse reverse, scrub, and zero rate. Missing tail frames emit silence.
 
-`DronePad` uses `SpectralSustain` at zero rate. Use `Sampler::with_drones(config, capacity, &pools)` for spectral voices.
+`DronePad` uses `SpectralSustain` at zero rate. Use `Sampler::with_drones` for spectral voices.
 `Sampler::new` allocates no spectral buffers. Set `max_channels` to 1 through 8 (default 2).
 
 Each channel uses a 256-frame FFT with a 128-frame hop.
-Scrub updates the cursor at the target frame. The next hop reads the new window and keeps overlap history.
+Scrub updates the cursor at the target frame. The next hop reads the new window.
 A 64-frame equal-power fade retains the slot until fade-out ends.
 
 ### Shared DFD slices
 
 Call `DfdLoad::open_many` off-RT with one reader and a resident frame budget.
 Set each start in source time and each loop span in slice frames.
-The loader counts overlapping attack and loop frames once and skips gaps.
-The returned `DfdClip` holds a `DfdSlice` per request in input order.
-Call `step` for nonblocking progress or await `finish()`. Bind each slice to its own slot.
+Overlapping attack and loop frames count once. `DfdClip` holds one `DfdSlice`
+per request; call `step` or await `finish()`, then bind each slice to a slot.
 
-Both head accessors return `Slice` views. Use `region()` to index the shared clip.
-For each streamed voice, open a separate receiver on the same asset.
-Packet offsets use source frames. The first tail frame follows the attack at
+Head accessors return `Slice` views (`region()` indexes the shared clip).
+Open a separate receiver per streamed voice; the first tail frame starts at
 `source_start() + attack_head().region().len()`.
 
 ### Session attachment
 
-Prepare resident slots at the output rate and transfer the fresh `Sampler`
-to `kithara_host::Host::insert_sampler`. Host owns the render half until
-scope retirement. Its `HostedSampler` accepts voice batches against the
-session clock. The bank stays fixed for the registration. Prepare a new
-bank off the callback after an incompatible rate change.
+Prepare resident slots at the output rate and pass the `Sampler` to
+`kithara_host::Host::insert_sampler` or `insert_sampler_with_outputs`.
+Host owns the render half until scope retirement. `HostedSampler` schedules
+voice batches on the session clock; prepare a fresh bank after a rate change.

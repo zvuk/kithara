@@ -5,6 +5,7 @@ use std::{
 };
 
 use kithara_abr::{Abr, AbrController, AbrSettings, AbrState};
+use kithara_audio_cache::{AudioCache, AudioCacheConfig, TrackScope};
 use kithara_decode::TrackMetadata;
 use kithara_events::{DeferredBus, EventBus};
 use kithara_platform::{CancelScope, sync::Arc, time::Duration};
@@ -15,14 +16,15 @@ use kithara_test_utils::kithara;
 
 use super::{audio::Audio, context::AudioContext, read::source_end};
 use crate::{
-    AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome, SourceSpan, TrackStep,
-    WaitingReason,
+    AudioCacheExt, AudioRead, AudioSession, AudioSource, Fetch, ReadOutcome, SeekOutcome,
+    SourceDiscontinuity, SourceSpan, TrackStep, WaitingReason,
     test_pools::{Pools, pools, sample_buffer},
 };
 
 struct StagedSource {
     chunks: VecDeque<AudioChunk>,
     spec: AudioSpec,
+    reported: Option<SourceDiscontinuity>,
     failure: Option<crate::TrackFailureKind>,
     pending_seek: bool,
     preparations: Option<Arc<AtomicU64>>,
@@ -30,6 +32,10 @@ struct StagedSource {
 
 impl AudioSource for StagedSource {
     type Chunk = AudioChunk;
+
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        self.reported
+    }
 
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(self.spec.sample_rate)
@@ -66,19 +72,29 @@ impl AudioSource for StagedSource {
         if let Some(failure) = self.failure.take() {
             return TrackStep::Failed(failure);
         }
-        self.chunks
-            .pop_front()
-            .map_or(TrackStep::Blocked(WaitingReason::Waiting), |chunk| {
-                TrackStep::Produced(Fetch::data(chunk))
-            })
+        let Some(chunk) = self.chunks.pop_front() else {
+            return TrackStep::Blocked(WaitingReason::Waiting);
+        };
+        if self.reported.is_some() {
+            let m = &chunk.meta;
+            self.reported = Some(SourceDiscontinuity::new(m.source_revision, m.spec));
+        }
+        TrackStep::Produced(Fetch::data(chunk))
     }
 }
 
+type OptDisc = Option<SourceDiscontinuity>;
+
 fn fixture(spec: AudioSpec, chunks: Vec<AudioChunk>) -> Audio<()> {
+    staged(spec, chunks, None)
+}
+
+fn staged(spec: AudioSpec, chunks: Vec<AudioChunk>, reported: OptDisc) -> Audio<()> {
     Audio::new(
         Box::new(StagedSource {
             chunks: chunks.into(),
             spec,
+            reported,
             failure: None,
             pending_seek: false,
             preparations: None,
@@ -287,6 +303,7 @@ fn seek_owns_one_abr_lock_until_post_seek_consumption(
             Box::new(StagedSource {
                 chunks: VecDeque::new(),
                 spec,
+                reported: None,
                 failure: (completion == 5).then_some(crate::TrackFailureKind::SourceCancelled),
                 pending_seek,
                 preparations: Some(preparations.clone()),
@@ -629,6 +646,7 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
         Box::new(StagedSource {
             chunks: VecDeque::new(),
             spec,
+            reported: None,
             failure: None,
             pending_seek: false,
             preparations: None,
@@ -673,4 +691,66 @@ fn audio_cache_read_view_follows_the_source_coverage_and_duration() {
     playhead.set_cached(CachedSpan::Duration(Duration::from_secs(240)));
     assert_eq!(AudioRead::cached_span(&audio), Duration::from_secs(187));
     assert_eq!(view.cached(), Duration::from_secs(187));
+}
+
+#[kithara::test]
+#[case::packet_only(false)]
+#[case::read_ahead(true)]
+fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report: bool) {
+    let (pools, ms) = (pools(), Duration::from_millis);
+    let rate = NonZeroU32::new(1_000).unwrap();
+    let (mono, stereo) = (AudioSpec::mono(rate), AudioSpec::stereo(rate));
+    let mut first = timed_chunk(&pools, &[1., 2., 3.], mono, 3, Duration::ZERO, ms(3));
+    let mut second = timed_chunk(&pools, &[4., -4., 5., -5.], stereo, 2, ms(3), ms(5));
+    (first.meta.source_revision, second.meta.source_revision) = (1, 2);
+    let (s1, s2) = (first.meta.source_geometry(), second.meta.source_geometry());
+    let scope = CancelScope::new(None);
+    let cfg = AudioCacheConfig::new(1_024, 64);
+    let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap();
+    let disc = report.then(|| SourceDiscontinuity::new(1, mono));
+    let src = staged(mono, vec![first, second], disc);
+    let mut r = cache.wrap_reader(src, TrackScope::new(1)).unwrap();
+    let mut out = [0.; 8];
+    assert!(
+        matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 3 && position == ms(3) && source_span == s1)
+    );
+    assert!(out[..3] == [1., 2., 3.] && r.spec() == mono);
+    let want_disc = Some(SourceDiscontinuity::new(2, stereo));
+    assert!(!report || r.source_discontinuity() == want_disc);
+    assert!(
+        matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, position, source_span }) if count.get() == 4 && position == ms(5) && source_span == s2)
+    );
+    assert!(r.spec() == stereo && out[..4] == [4., -4., 5., -5.]);
+}
+
+#[kithara::test]
+fn buffered_generation_change_publishes_the_first_verified_page() {
+    let (pools, ms) = (pools(), Duration::from_millis);
+    let spec = AudioSpec::stereo(NonZeroU32::new(1_000).unwrap());
+    let chunks = [(1, 0, 1.), (2, 64, 2.)].map(|(revision, start, value)| {
+        let mut c = timed_chunk(&pools, &[value; 128], spec, 64, ms(start), ms(start + 64));
+        (c.meta.source_revision, c.meta.frame_offset) = (revision, start);
+        c
+    });
+    let source = staged(spec, chunks.into(), Some(SourceDiscontinuity::new(1, spec)));
+    let (scope, cfg) = (CancelScope::new(None), AudioCacheConfig::new(4_096, 64));
+    let cache = AudioCache::try_new::<f32>(cfg, pools, &scope.token()).unwrap();
+    let mut r = cache.wrap_reader(source, TrackScope::new(1)).unwrap();
+    for value in [1., 2.] {
+        let mut out = [0.; 128];
+        r.read(&mut out).unwrap();
+        assert_eq!(out, [value; 128]);
+    }
+    assert!(r.open_rt_reader().page(1).is_ok());
+    let mut tail = [0.; 2];
+    let rev = r.read_reverse_planar(128, &mut [&mut tail]).unwrap();
+    assert_eq!((rev, tail), (2, [2.; 2]));
+    let mut events = r.event_bus().subscribe::<crate::AudioEvent>();
+    crate::AudioControl::seek(&mut r, ms(65)).unwrap();
+    assert!(seek_completions(&mut events).is_empty());
+    let crate::ChunkOutcome::Chunk(c) = r.next_chunk().unwrap() else {
+        panic!()
+    };
+    assert!((c.meta.source_revision, c.meta.frame_offset) == (2, 65));
+    assert_eq!(seek_completions(&mut events), [ms(65)]);
 }

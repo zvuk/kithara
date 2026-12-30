@@ -1,10 +1,13 @@
 use std::{num::NonZeroU32, ops::Range};
 
 use arc_swap::ArcSwap;
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{ScopeId, Seq, Ticket};
 use kithara_config::ConfigOwner;
+use kithara_output::OutputGroup;
 use kithara_platform::sync::Arc;
-use kithara_sampler::{Sampler, SamplerRender, SubmitError};
+use kithara_play::StreamShape;
+use kithara_sampler::{BusId, Sampler, SamplerRender, SubmitError};
 use kithara_signal::{FrameCount, OutputContext, SessionEpoch, SessionFrame};
 use kithara_sync::TempoTrajectory;
 use kithara_warp::{BeatGrid, MapAxis};
@@ -16,12 +19,39 @@ use super::{
 };
 use crate::{
     DeckId, Host, HostCommand, HostOwner, InterruptionKind, PlayError,
+    consts::{MAX_SAMPLER_BUSES, STEREO_CHANNELS},
     session::{
         SessionError,
         context::OutputReadiness,
         state::{OutputPhase, SessionState},
     },
 };
+
+/// Per-bus stereo output consumers attached with one sampler registration.
+#[derive(Default)]
+#[non_exhaustive]
+pub struct SamplerOutputs {
+    pub(super) routes: Vec<(BusId, OutputGroup)>,
+}
+
+impl SamplerOutputs {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { routes: Vec::new() }
+    }
+
+    /// Attaches `outputs` to `bus`.
+    ///
+    /// # Errors
+    /// Refuses a duplicate attachment for `bus`.
+    pub fn attach(&mut self, bus: BusId, outputs: OutputGroup) -> Result<(), SamplerError> {
+        if self.routes.iter().any(|(existing, _)| *existing == bus) {
+            return Err(SamplerError::Bus(bus));
+        }
+        self.routes.push((bus, outputs));
+        Ok(())
+    }
+}
 
 /// Playback as applied by the session processor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +91,8 @@ pub struct SamplerSnapshot {
     #[field(get, copy)]
     pub(super) pending: bool,
     #[field(get, copy)]
+    pub(super) processed_blocks: u64,
+    #[field(get, copy)]
     pub(super) interruption: Option<InterruptionKind>,
     #[field(get, copy)]
     pub(super) revision: Option<(SessionEpoch, Seq)>,
@@ -89,6 +121,12 @@ pub enum SamplerError {
     Incompatible,
     #[error("the bank must support stereo output at {0} Hz")]
     Geometry(NonZeroU32),
+    #[error("bus {0:?} does not belong to this sampler or is already attached")]
+    Bus(BusId),
+    #[error("sampler requests {requested} stereo buses; graph limit is {max}")]
+    Buses { requested: usize, max: usize },
+    #[error("the session buffer pool cannot reserve sampler bus storage")]
+    Pool,
     #[error("the output is interrupted")]
     Interrupted,
     #[error("the sampler is {0:?}")]
@@ -129,6 +167,7 @@ pub(super) struct Applied {
     pub(super) state: SamplerState,
     pub(super) changed_at: SessionFrame,
     pub(super) serial: u64,
+    pub(super) processed_blocks: u64,
 }
 
 pub(super) enum Route {
@@ -137,6 +176,7 @@ pub(super) enum Route {
     /// The producer dropped its handle. The owner retires the registration.
     Abandoned,
     Geometry(NonZeroU32),
+    Pool,
     Unavailable,
     Interrupted,
     Ready(Plan),
@@ -207,7 +247,9 @@ impl Route {
             return true;
         }
         match (self, next) {
-            (Self::Unavailable, Self::Unavailable) | (Self::Interrupted, Self::Interrupted) => true,
+            (Self::Unavailable, Self::Unavailable)
+            | (Self::Interrupted, Self::Interrupted)
+            | (Self::Pool, Self::Pool) => true,
             (Self::Ready(old), Self::Ready(new)) => {
                 old.version == new.version
                     && old.epoch == new.epoch
@@ -231,17 +273,13 @@ pub(super) struct Binding {
     pub(super) interrupted: bool,
 }
 
-pub(crate) struct SamplerPort {
+struct SamplerPort {
     route: Arc<ArcSwap<Route>>,
     binding: Input<Option<Binding>>,
 }
 
 impl SamplerPort {
-    pub(crate) fn bind(
-        mut self,
-        scope: ScopeId,
-        interruption: Option<InterruptionKind>,
-    ) -> SamplerLink {
+    fn bind(mut self, scope: ScopeId, interruption: Option<InterruptionKind>) -> SamplerLink {
         let binding = Binding {
             scope,
             version: 0,
@@ -302,10 +340,46 @@ impl SamplerLink {
     }
 }
 
+pub(crate) struct BusTapRoute {
+    pub(crate) outputs: OutputGroup,
+    pub(crate) bus_index: usize,
+}
+
+pub(crate) struct SamplerWiring {
+    pub(crate) bus_outputs: Box<[BusTapRoute]>,
+    pub(crate) buses: usize,
+}
+
+pub(crate) struct AttachedSampler {
+    bus_outputs: Box<[BusTapRoute]>,
+    node: SamplerNode,
+    port: SamplerPort,
+    buses: usize,
+}
+
+impl AttachedSampler {
+    pub(crate) fn into_parts(
+        self,
+        scope: ScopeId,
+        interruption: Option<InterruptionKind>,
+    ) -> (SamplerNode, SamplerLink, SamplerWiring) {
+        (
+            self.node,
+            self.port.bind(scope, interruption),
+            SamplerWiring {
+                bus_outputs: self.bus_outputs,
+                buses: self.buses,
+            },
+        )
+    }
+}
+
 /// A single transfer from the caller to the session owner.
 #[non_exhaustive]
 pub struct SamplerRegistration {
     pub(crate) id: DeckId,
+    pub(crate) bus_count: usize,
+    bus_outputs: Box<[BusTapRoute]>,
     render: SamplerRender,
     publish: Input<Option<Applied>>,
     requests: Output<Option<Request>>,
@@ -314,45 +388,118 @@ pub struct SamplerRegistration {
 }
 
 impl SamplerRegistration {
-    pub(crate) fn attach(
+    pub(crate) fn attach<S: HasPool<f32>>(
         self,
-        rate: NonZeroU32,
-    ) -> Result<(SamplerNode, SamplerPort), SessionError> {
-        if !self.render.supports_stereo(rate) {
-            self.port.route.store(Arc::new(Route::Geometry(rate)));
+        shape: StreamShape,
+        pools: &PoolRegion<S>,
+    ) -> Result<AttachedSampler, SessionError> {
+        if !self.render.supports_stereo(shape.sample_rate) {
+            self.port.route.rcu(|current| {
+                if current.terminal() {
+                    Arc::clone(current)
+                } else {
+                    Arc::new(Route::Geometry(shape.sample_rate))
+                }
+            });
             return Err(SessionError::Graph(
-                SamplerError::Geometry(rate).to_string(),
+                SamplerError::Geometry(shape.sample_rate).to_string(),
             ));
         }
+        let bus_count = self.render.bus_count();
+        let max_block_frames = usize::try_from(shape.max_block_frames.get())
+            .map_err(|_| SessionError::Graph("block size overflow".into()))?;
+        let samples_per_bus = max_block_frames
+            .checked_mul(STEREO_CHANNELS)
+            .ok_or_else(|| SessionError::Graph("bus buffer size overflow".into()))?;
+        let bus_planes = match (0..bus_count)
+            .map(|_| pools.get_with_len::<f32>(samples_per_bus))
+            .collect::<Result<Box<[_]>, _>>()
+        {
+            Ok(planes) => planes,
+            Err(error) => {
+                self.port.route.rcu(|current| {
+                    if current.terminal() {
+                        Arc::clone(current)
+                    } else {
+                        Arc::new(Route::Pool)
+                    }
+                });
+                return Err(SessionError::Graph(error.to_string()));
+            }
+        };
         let processor = Processor::new(
-            rate,
+            shape.sample_rate,
+            max_block_frames,
             self.render,
+            bus_planes,
             self.publish,
             self.requests,
             self.bindings,
         );
-        Ok((SamplerNode::new(processor), self.port))
+        Ok(AttachedSampler {
+            bus_outputs: self.bus_outputs,
+            node: SamplerNode::new(bus_count, processor),
+            port: self.port,
+            buses: bus_count,
+        })
+    }
+
+    pub(super) const fn check_bus_count(requested: usize) -> Result<(), SamplerError> {
+        if requested > MAX_SAMPLER_BUSES {
+            return Err(SamplerError::Buses {
+                requested,
+                max: MAX_SAMPLER_BUSES,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn prepare(
         host: DeckId,
         id: DeckId,
         sampler: Sampler,
+        outputs: SamplerOutputs,
     ) -> Result<(Self, HostedSampler), SamplerError> {
+        Self::check_bus_count(sampler.buses().len())?;
+        if let Some(bus) = outputs
+            .routes
+            .iter()
+            .enumerate()
+            .find_map(|(idx, &(bus, _))| {
+                (sampler.bus(bus.index()) != Some(bus)
+                    || outputs.routes[..idx]
+                        .iter()
+                        .any(|(earlier, _)| earlier.index() == bus.index()))
+                .then_some(bus)
+            })
+        {
+            return Err(SamplerError::Bus(bus));
+        }
+        let bus_outputs: Box<[BusTapRoute]> = outputs
+            .routes
+            .into_iter()
+            .map(|(bus, outputs)| BusTapRoute {
+                outputs,
+                bus_index: bus.index(),
+            })
+            .collect();
         let (control, render) = sampler.split_resident().ok_or(SamplerError::Incompatible)?;
+        let bus_count = render.bus_count();
         let (publish, applied) = triple_buffer(&None);
         let (request, requests) = triple_buffer(&None);
         let (binding, bindings) = triple_buffer(&None);
         let route = Arc::new(ArcSwap::from_pointee(Route::Unbound));
         let registration = Self {
             id,
+            bus_count,
+            bus_outputs,
             render,
             publish,
             requests,
             bindings,
             port: SamplerPort {
-                route: Arc::clone(&route),
                 binding,
+                route: Arc::clone(&route),
             },
         };
         Ok((
@@ -373,13 +520,32 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Refuses incompatible banks, pending work, and Host registration failures.
     pub fn insert_sampler(&mut self, sampler: Sampler) -> Result<HostedSampler, SamplerError> {
+        self.insert_sampler_with_outputs(sampler, SamplerOutputs::new())
+    }
+
+    /// Attaches one prepared bank with per-bus stereo consumers and answers
+    /// after the owner applies it.
+    ///
+    /// # Errors
+    /// Refuses incompatible banks, invalid buses, pool exhaustion, and Host failures.
+    pub fn insert_sampler_with_outputs(
+        &mut self,
+        sampler: Sampler,
+        outputs: SamplerOutputs,
+    ) -> Result<HostedSampler, SamplerError> {
         if !self.dispatcher.can_wait_for_owner() {
             return Err(SamplerError::Host(PlayError::NotReady));
         }
-        let (mut handle, ticket) = self.post_sampler(sampler)?;
+        let (mut handle, ticket) = if outputs.routes.is_empty() {
+            self.post_sampler(sampler)?
+        } else {
+            self.post_sampler_with_outputs(sampler, outputs)?
+        };
         if let Err(error) = crate::session::protocol::settle(ticket) {
-            if let Err(geometry @ SamplerError::Geometry(_)) = handle.snapshot() {
-                return Err(geometry);
+            if let Err(reason @ (SamplerError::Geometry(_) | SamplerError::Pool)) =
+                handle.snapshot()
+            {
+                return Err(reason);
             }
             return Err(PlayError::from(error).into());
         }
@@ -398,8 +564,20 @@ impl<S: Send + Sync + 'static, O: HostOwner<S>> Host<S, O> {
         &mut self,
         sampler: Sampler,
     ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
+        self.post_sampler_with_outputs(sampler, SamplerOutputs::new())
+    }
+
+    /// Posts a bank and per-bus outputs without blocking the owner.
+    ///
+    /// # Errors
+    /// Refuses unprepared banks, invalid buses, and posts that the owner cannot take.
+    pub fn post_sampler_with_outputs(
+        &mut self,
+        sampler: Sampler,
+        outputs: SamplerOutputs,
+    ) -> Result<(HostedSampler, Ticket<PlayError>), SamplerError> {
         let (registration, handle) =
-            SamplerRegistration::prepare(self.id(), self.deck_id()?, sampler)?;
+            SamplerRegistration::prepare(self.id(), self.deck_id()?, sampler, outputs)?;
         let ticket = self.send(HostCommand::RegisterSampler(Box::new(registration)).into())?;
         Ok((handle, ticket))
     }

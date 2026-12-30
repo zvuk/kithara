@@ -5112,6 +5112,7 @@ dependencies = [
  "kithara-abr",
  "kithara-assets",
  "kithara-audio",
+ "kithara-audio-cache",
  "kithara-bufpool",
  "kithara-config",
  "kithara-decode",

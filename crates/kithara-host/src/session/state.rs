@@ -7,7 +7,7 @@ use firewheel::{
     node::{AudioNode, NodeID},
 };
 use kithara_bufpool::HasPool;
-use kithara_command::{Live, ScopedConfig, ScopedSender, Seq, When};
+use kithara_command::{Live, ScopeId, ScopedConfig, ScopedSender, Seq, When};
 use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
@@ -21,6 +21,7 @@ use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
     BeatGridId, BeatGridRevision, BeatGridSnapshot, BeatGridStamp, MapAxis, SessionAxis,
 };
+use ringbuf::HeapProd;
 use tracing::{debug, warn};
 use triple_buffer::Output;
 
@@ -268,6 +269,7 @@ pub(crate) struct DeckNode {
     pub(crate) id: DeckId,
     pub(crate) node: NodeID,
     pub(crate) bus: Option<EventBus>,
+    pub(crate) bus_taps: Vec<NodeID>,
     #[cfg(feature = "offline")]
     pub(crate) offline: Option<kithara_render::OfflineDeck<super::transport::TransportState>>,
 }
@@ -323,6 +325,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) session_output_node_id: Option<NodeID>,
     pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
+    pub(crate) abandoned_scopes: Option<HeapProd<ScopeId>>,
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
     pub(crate) transport_observation: Option<Output<TransportObservation>>,
     pub(crate) root_view: RootView,
@@ -400,6 +403,7 @@ impl<T, S> SessionState<T, S> {
             ctx: None,
             retired_contexts: Vec::new(),
             stream: None,
+            abandoned_scopes: None,
             channel: None,
             transport_observation: None,
             taps: Taps::default(),
@@ -711,7 +715,7 @@ fn create_firewheel_context<T, S: 'static>(
     let session_grid = state
         .reserved_session_grid
         .ok_or_else(|| SessionError::Graph("session grid generation is missing".to_owned()))?;
-    let (channel, transport_observation) = match install(
+    let (channel, transport_observation, abandoned_scopes) = match install(
         &mut ctx,
         session_grid,
         *state.settings.config(),
@@ -744,6 +748,7 @@ fn create_firewheel_context<T, S: 'static>(
     };
     state.ctx = Some(ctx);
     state.stream = Some(stream);
+    state.abandoned_scopes = Some(abandoned_scopes);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
     state.sync_activated_fx();
