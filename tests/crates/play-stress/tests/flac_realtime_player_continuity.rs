@@ -521,6 +521,193 @@ async fn capture(
     }
 }
 
+struct JoinView<'a> {
+    combined: &'a [f64],
+    base: usize,
+    plan: &'a JoinPlan,
+    first: LaneFrame,
+    channel: usize,
+    delta: f64,
+    sine: SinePhaseSpec,
+    behind: f64,
+    ahead: f64,
+}
+
+struct JoinPhase<'a> {
+    join: &'a [f64],
+    view: &'a JoinView<'a>,
+    out_phase: f64,
+    out_amp: f64,
+    in_phase: f64,
+    in_amp: f64,
+    window: i128,
+    half: i128,
+}
+
+fn assert_join_phase(phase: &JoinPhase<'_>) {
+    let JoinPhase {
+        join,
+        view,
+        out_phase,
+        out_amp,
+        in_phase,
+        in_amp,
+        window,
+        half,
+    } = *phase;
+    let channel = view.channel;
+    let delta = view.delta;
+    let sine = view.sine;
+    let behind = view.behind;
+    let ahead = view.ahead;
+    let frames_f64 = view.plan.frames.to_f64().expect("join frames fit f64");
+    let half_f64 = half.to_f64().expect("half window fits f64");
+    let window_f64 = window.to_f64().expect("fit window fits f64");
+    let windows = join.as_chunks::<READ_FRAMES_AFTER_SEEK>().0;
+    let check = |offset: usize| {
+        let end = offset + READ_FRAMES_AFTER_SEEK;
+        let (actual_phase, amplitude) = measure_phase_rad_window(&join[offset..end], delta);
+        assert!(
+            amplitude >= MIN_SIGNAL_AMP,
+            "join PCM must keep the fitted fundamental at {offset} on channel {channel}"
+        );
+        let position = i128::try_from(offset).expect("window offset") + half;
+        let position_f64 = position.to_f64().expect("window position fits f64");
+        let weight = position_f64 / frames_f64;
+        let out_shift = position_f64 + window_f64;
+        let in_shift = position_f64 - frames_f64;
+        let phi_out = delta.mul_add(out_shift, out_phase);
+        let phi_in = delta.mul_add(in_shift, in_phase);
+        let out_re = (1.0 - weight) * (out_amp * phi_out.cos());
+        let in_re = weight * (in_amp * phi_in.cos());
+        let re = out_re + in_re;
+        let out_im = (1.0 - weight) * (out_amp * phi_out.sin());
+        let in_im = weight * (in_amp * phi_in.sin());
+        let im = out_im + in_im;
+        let reference_amp = re.hypot(im);
+        if reference_amp >= MIN_SIGNAL_AMP {
+            let back_shift = delta * half_f64;
+            let reference_phase = im.atan2(re) - back_shift;
+            let jump = phase_jump_samples((0.0, reference_phase), (0.0, actual_phase), sine);
+            assert!(
+                (-behind..=ahead).contains(&jump),
+                "mixed phase error of {jump} samples at {offset} on channel {channel}"
+            );
+        }
+    };
+    for window in 0..windows.len() {
+        check(window * READ_FRAMES_AFTER_SEEK);
+    }
+    if !windows.is_empty() {
+        check(join.len() - READ_FRAMES_AFTER_SEEK);
+    }
+}
+
+fn assert_join(view: &JoinView<'_>) {
+    let JoinView {
+        combined,
+        base,
+        plan,
+        first,
+        channel,
+        delta,
+        sine,
+        behind,
+        ahead,
+    } = *view;
+    let displacement = i128::from(plan.start_lane) - i128::from(first.frame);
+    let frames = i128::from(plan.frames);
+    let window = i128::try_from(READ_FRAMES_AFTER_SEEK).expect("fit window");
+    let half = i128::try_from(READ_FRAMES_AFTER_SEEK / 2).expect("half window");
+    let at = |relative: i128| -> usize {
+        let index = relative + i128::try_from(base).expect("history base");
+        assert!(
+            index >= 0,
+            "the retained history must cover the join on channel {channel}"
+        );
+        usize::try_from(index).expect("combined index")
+    };
+    let out_from = at(displacement - window);
+    let join_from = at(displacement);
+    let join_to = at(displacement + frames);
+    let in_to = at(displacement + frames + window);
+    assert!(
+        out_from < join_from,
+        "the outgoing window must precede the join on channel {channel}"
+    );
+    assert!(
+        join_from < join_to,
+        "the observed join must span output frames on channel {channel}"
+    );
+    assert!(
+        join_from >= 1,
+        "the retained history must precede the join on channel {channel}"
+    );
+    assert!(
+        join_to <= combined.len(),
+        "the retained history must cover the join on channel {channel}"
+    );
+    assert!(
+        in_to <= combined.len(),
+        "the capture must retain a pure window after the join on channel {channel}"
+    );
+    let join = &combined[join_from..join_to];
+    assert!(
+        join.iter().all(|sample| sample.is_finite()),
+        "join PCM must stay finite on channel {channel}"
+    );
+    assert!(
+        join.iter()
+            .all(|sample| sample.abs() <= JOIN_AMPLITUDE_BOUND),
+        "join PCM must stay bounded on channel {channel}"
+    );
+    let windows = join.as_chunks::<READ_FRAMES_AFTER_SEEK>().0;
+    for window in windows {
+        let (_, amplitude) = measure_phase_rad_window(window, delta);
+        assert!(
+            amplitude >= MIN_SIGNAL_AMP,
+            "join PCM must keep the fitted fundamental on channel {channel}"
+        );
+    }
+    if windows.is_empty() {
+        assert!(
+            join.iter().any(|sample| sample.abs() >= MIN_SIGNAL_AMP),
+            "join PCM must not fall silent on channel {channel}"
+        );
+    } else {
+        let tail = &join[join.len() - READ_FRAMES_AFTER_SEEK..];
+        let (_, amplitude) = measure_phase_rad_window(tail, delta);
+        assert!(
+            amplitude >= MIN_SIGNAL_AMP,
+            "join PCM must keep the fitted fundamental at its end on channel {channel}"
+        );
+    }
+    let mut steps: Vec<f64> = join
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .collect();
+    steps.push((combined[join_from] - combined[join_from - 1]).abs());
+    if join_to < combined.len() {
+        steps.push((combined[join_to] - combined[join_to - 1]).abs());
+    }
+    assert!(
+        steps.iter().all(|step| *step <= JOIN_STEP_BOUND),
+        "join PCM must not step on channel {channel}"
+    );
+    let (out_phase, out_amp) = measure_phase_rad_window(&combined[out_from..join_from], delta);
+    let (in_phase, in_amp) = measure_phase_rad_window(&combined[join_to..in_to], delta);
+    assert_join_phase(&JoinPhase {
+        join,
+        view,
+        out_phase,
+        out_amp,
+        in_phase,
+        in_amp,
+        window,
+        half,
+    });
+}
+
 fn assert_phase(
     first: LaneFrame,
     pcm: &[f32],
@@ -578,122 +765,23 @@ fn assert_phase(
         let join_start = plan.map_or(0, |plan| plan.mixed.start.min(mono.len()));
         let join_end = plan.map_or(0, |plan| plan.mixed.end.min(mono.len()));
         let joined = join_start < join_end;
-        if let Some(plan) = plan
-            && joined
-        {
-            let base = pre_mono.len();
+        if let Some(plan) = plan {
             let combined: Vec<f64> = pre_mono
                 .iter()
                 .copied()
                 .chain(mono.iter().copied())
                 .collect();
-            let displacement = i128::from(plan.start_lane) - i128::from(first.frame);
-            let frames = i128::from(plan.frames);
-            let window = i128::try_from(READ_FRAMES_AFTER_SEEK).expect("fit window");
-            let half = i128::try_from(READ_FRAMES_AFTER_SEEK / 2).expect("half window");
-            let at = |relative: i128| -> usize {
-                let index = relative + i128::try_from(base).expect("history base");
-                assert!(
-                    index >= 0,
-                    "the retained history must cover the join on channel {channel}"
-                );
-                usize::try_from(index).expect("combined index")
-            };
-            let join_from = at(displacement);
-            let join_to = at(displacement + frames);
-            let join = &combined[join_from..join_to];
-            assert!(
-                join.iter().all(|sample| sample.is_finite()),
-                "join PCM must stay finite on channel {channel}"
-            );
-            assert!(
-                join.iter()
-                    .all(|sample| sample.abs() <= JOIN_AMPLITUDE_BOUND),
-                "join PCM must stay bounded on channel {channel}"
-            );
-            let windows = join.as_chunks::<READ_FRAMES_AFTER_SEEK>().0;
-            for window in windows {
-                let (_, amplitude) = measure_phase_rad_window(window, delta);
-                assert!(
-                    amplitude >= MIN_SIGNAL_AMP,
-                    "join PCM must keep the fitted fundamental on channel {channel}"
-                );
-            }
-            if windows.is_empty() {
-                assert!(
-                    join.iter().any(|sample| sample.abs() >= MIN_SIGNAL_AMP),
-                    "join PCM must not fall silent on channel {channel}"
-                );
-            } else {
-                let tail = &join[join.len() - READ_FRAMES_AFTER_SEEK..];
-                let (_, amplitude) = measure_phase_rad_window(tail, delta);
-                assert!(
-                    amplitude >= MIN_SIGNAL_AMP,
-                    "join PCM must keep the fitted fundamental at its end on channel {channel}"
-                );
-            }
-            let mut steps: Vec<f64> = join
-                .windows(2)
-                .map(|pair| (pair[1] - pair[0]).abs())
-                .collect();
-            steps.push((combined[join_from] - combined[join_from - 1]).abs());
-            if join_to < combined.len() {
-                steps.push((combined[join_to] - combined[join_to - 1]).abs());
-            }
-            assert!(
-                steps.iter().all(|step| *step <= JOIN_STEP_BOUND),
-                "join PCM must not step on channel {channel}"
-            );
-            let out_from = at(displacement - window);
-            let (out_phase, out_amp) =
-                measure_phase_rad_window(&combined[out_from..join_from], delta);
-            let in_to = at(displacement + frames + window);
-            assert!(
-                in_to <= combined.len(),
-                "the capture must retain a pure window after the join on channel {channel}"
-            );
-            let (in_phase, in_amp) = measure_phase_rad_window(&combined[join_to..in_to], delta);
-            let frames_f64 = plan.frames.to_f64().expect("join frames fit f64");
-            let half_f64 = half.to_f64().expect("half window fits f64");
-            let window_f64 = window.to_f64().expect("fit window fits f64");
-            let check = |offset: usize| {
-                let end = offset + READ_FRAMES_AFTER_SEEK;
-                let (actual_phase, amplitude) = measure_phase_rad_window(&join[offset..end], delta);
-                assert!(
-                    amplitude >= MIN_SIGNAL_AMP,
-                    "join PCM must keep the fitted fundamental at {offset} on channel {channel}"
-                );
-                let position = i128::try_from(offset).expect("window offset") + half;
-                let position_f64 = position.to_f64().expect("window position fits f64");
-                let weight = position_f64 / frames_f64;
-                let out_shift = position_f64 + window_f64;
-                let in_shift = position_f64 - frames_f64;
-                let phi_out = delta.mul_add(out_shift, out_phase);
-                let phi_in = delta.mul_add(in_shift, in_phase);
-                let out_re = (1.0 - weight) * (out_amp * phi_out.cos());
-                let in_re = weight * (in_amp * phi_in.cos());
-                let re = out_re + in_re;
-                let out_im = (1.0 - weight) * (out_amp * phi_out.sin());
-                let in_im = weight * (in_amp * phi_in.sin());
-                let im = out_im + in_im;
-                let reference_amp = re.hypot(im);
-                if reference_amp >= MIN_SIGNAL_AMP {
-                    let back_shift = delta * half_f64;
-                    let reference_phase = im.atan2(re) - back_shift;
-                    let jump =
-                        phase_jump_samples((0.0, reference_phase), (0.0, actual_phase), sine);
-                    assert!(
-                        (-behind..=ahead).contains(&jump),
-                        "mixed phase error of {jump} samples at {offset} on channel {channel}"
-                    );
-                }
-            };
-            for window in 0..windows.len() {
-                check(window * READ_FRAMES_AFTER_SEEK);
-            }
-            if !windows.is_empty() {
-                check(join.len() - READ_FRAMES_AFTER_SEEK);
-            }
+            assert_join(&JoinView {
+                combined: &combined,
+                base: pre_mono.len(),
+                plan,
+                first,
+                channel,
+                delta,
+                sine,
+                behind,
+                ahead,
+            });
         }
         let oracle = |samples: &[f64], frame: usize| {
             let (phase, amplitude) = measure_phase_rad_window(samples, delta);
