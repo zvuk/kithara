@@ -744,6 +744,14 @@ fn drag_survives_extreme_zoom(case @ (end, fade, x, edge, expected): (f64, f64, 
     assert_eq!(editor.replace(editor.accepted(), zoom)?, None);
     assert_commit(&mut editor, area, 0., expected);
 }
+#[case::positive(true)] #[case::negative(false)]
+fn displayed_snap_boundary_matches_offset_grabs(forward: bool) {
+    let pair = oriented(forward); let x = |v| if forward { v } else { 100. - v };
+    for grab in [0., 1.] {
+        let mut e = fade_editor(pair(0., 10.), pair(0., 8.), 0.1)?; e.grid(vec![pair(0.3, 0.3)[0]], 1.)?;
+        assert!(e.press(AREA, point(x(grab)))); assert_commit(&mut e, AREA, x(grab + 4.), pair(3_f64.mul_add(0.1, 0.), 8.));
+    }
+}
 #[case::positive((-1., -112., 16_f32.next_up(), [0., 128.]))] #[case::negative((1., 112., (-16_f32).next_down(), [-128., 0.]))]
 fn drag_rejects_snap_beyond_radius(case @ (grid, press, drag, expected): (f64, f32, f32, Pair)) {
     let (extent, area) = ([-128., 128.], rect(-128., 256., 80.));

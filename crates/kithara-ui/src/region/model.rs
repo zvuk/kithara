@@ -367,53 +367,16 @@ fn sub_limbs(mut a: Limbs, b: &Limbs) -> Limbs {
     a
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum SnapTarget {
-    Point(f32),
-    Offset {
-        origin: f64,
-        at_x: f32,
-        press_x: f32,
-        press_bounds: Rect,
-        press_viewport: [f64; 2],
-    },
-}
-
-impl SnapTarget {
-    /// Scale both distances by the press width and current span before comparison.
-    pub(super) fn distance(&self, axis: Axis, area: Rect, v: f64, radius: f32) -> Option<Limbs> {
-        let (mut dist, mut rad) = (Exact::ZERO, Exact::ZERO);
-        match *self {
-            Self::Point(t) => {
-                let c_x = axis.x(area, v);
-                if !c_x.is_finite() || !t.is_finite() {
-                    return None;
-                }
-                dist.add(true, 1., c_x, 1.);
-                dist.add(false, 1., t, 1.);
-                rad.add(true, 1., radius, 1.);
-            }
-            Self::Offset {
-                origin,
-                at_x,
-                press_x,
-                press_bounds,
-                press_viewport: [a0, b0],
-            } => {
-                let (w, w0, [a, b]) = (area.w, press_bounds.w, axis.viewport);
-                dist.add(true, w, w0, v);
-                dist.add(false, w, w0, a);
-                dist.add(false, w, w0, origin);
-                dist.add(true, w, w0, a0);
-                dist.add_disp(false, w0, area, at_x, [a, b]);
-                dist.add_disp(true, w, press_bounds, press_x, [a0, b0]);
-                rad.add(true, w0, radius, b);
-                rad.add(false, w0, radius, a);
-            }
-        }
-        let (d, r) = (dist.abs(), rad.abs());
-        cmp_limbs(&d, &r).is_le().then_some(d)
+pub(super) fn distance(x: f32, grid: f32, radius: f32) -> Option<Limbs> {
+    if !x.is_finite() || !grid.is_finite() {
+        return None;
     }
+    let (mut dist, mut rad) = (Exact::ZERO, Exact::ZERO);
+    dist.add(true, 1., grid, 1.);
+    dist.add(false, 1., x, 1.);
+    rad.add(true, 1., radius, 1.);
+    let d = dist.abs();
+    cmp_limbs(&d, &rad.pos).is_le().then_some(d)
 }
 
 pub(super) fn find_max_ticks(limit: f64, fits: impl Fn(f64) -> bool) -> f64 {
@@ -436,6 +399,7 @@ pub(super) fn next_tick(k: f64) -> f64 {
     (k + 1.).max(k.next_up())
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Motion {
     Fixed(f64),
     ExactDrag(Axis, Rect, f32, f64),
@@ -443,6 +407,48 @@ pub(super) enum Motion {
 }
 
 impl Motion {
+    /// Round the local grab target once before adding the display origin.
+    pub(super) fn target(&self, x: f32, origin: f64) -> f32 {
+        let Self::OffsetDrag(axis, area, at, old, bounds, press) = *self else {
+            return x;
+        };
+        let (w, w0, [a, b]) = (area.w, bounds.w, axis.viewport);
+        let mut num = Exact::ZERO;
+        num.add(true, w, w0, origin);
+        num.add(false, w, w0, old.viewport[0]);
+        num.add_disp(true, w0, area, at, [a, b]);
+        num.add_disp(false, w, bounds, press, old.viewport);
+        let negative = cmp_limbs(&num.pos, &num.neg).is_lt();
+        let mag = double_limbs(num.abs());
+        let (mut lo, mut hi) = (0, f32::INFINITY.to_bits());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mut split = Exact::ZERO;
+            let next = f32::from_bits(mid + 1);
+            let mut add = |v| {
+                split.add(true, w0, v, b);
+                split.add(false, w0, v, a);
+            };
+            add(f32::from_bits(mid));
+            if next.is_finite() {
+                add(next);
+            } else {
+                add(2_f32.powi(127));
+                add(2_f32.powi(127));
+            }
+            match cmp_limbs(&mag, &split.abs()) {
+                Ordering::Less => hi = mid,
+                Ordering::Greater => lo = mid + 1,
+                Ordering::Equal => {
+                    lo = mid + (mid & 1);
+                    break;
+                }
+            }
+        }
+        let local = f32::from_bits(lo);
+        area.x + if negative { -local } else { local }
+    }
+
     pub(super) fn round(self, min: f64, max: f64, step: f64) -> f64 {
         let mut num = Exact::ZERO;
         let (w1, w2) = match self {

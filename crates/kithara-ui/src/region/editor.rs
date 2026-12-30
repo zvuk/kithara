@@ -2,7 +2,7 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     Axis, Band, Change, Edit, Error, Frame, Handle, Region,
-    model::{Motion, SnapTarget, cmp_limbs, find_max_ticks, next_tick},
+    model::{Motion, cmp_limbs, distance, find_max_ticks, next_tick},
     phase::{Endpoint, phase_jump},
 };
 use crate::{
@@ -28,29 +28,19 @@ struct Capture {
 }
 
 impl Capture {
-    fn motion(&self, axis: Axis, bounds: Rect, x: f32, region: Region) -> (Motion, SnapTarget) {
+    fn motion(&self, axis: Axis, bounds: Rect, x: f32, region: Region) -> (Motion, f32) {
         let origin = region.pair(self.handle.band)[self.handle.index()];
         let (before, old) = (self.press_axis.viewport, self.press_bounds);
         let same = axis.viewport == before && bounds.x == old.x && bounds.w == old.w;
-        let motion = if same && x == self.press_x {
-            Motion::Fixed(0.)
-        } else if self.exact {
+        if same && x == self.press_x {
+            return (Motion::Fixed(0.), axis.x(bounds, origin));
+        }
+        let motion = if self.exact {
             Motion::ExactDrag(axis, bounds, x, origin)
         } else {
             Motion::OffsetDrag(axis, bounds, x, self.press_axis, old, self.press_x)
         };
-        let target = if self.exact {
-            SnapTarget::Point(x)
-        } else {
-            SnapTarget::Offset {
-                origin,
-                at_x: x,
-                press_x: self.press_x,
-                press_bounds: old,
-                press_viewport: before,
-            }
-        };
-        (motion, target)
+        (motion, x)
     }
 }
 
@@ -147,14 +137,7 @@ impl Editor {
             .map(|held| Edit::Cancel(self.accepted.source, held.handle))
     }
 
-    fn change(
-        &self,
-        handle: Handle,
-        linked: bool,
-        motion: Motion,
-        target: SnapTarget,
-        area: Rect,
-    ) -> Change {
+    fn change(&self, handle: Handle, linked: bool, motion: Motion, x: f32, area: Rect) -> Change {
         let region = self.accepted;
         let mut pair = region.pair(handle.band);
         let [lo, hi] = match handle.band {
@@ -166,6 +149,7 @@ impl Editor {
         let opposite = pair[1 - index];
         let step = region.step;
         let (min, max) = tick_limits(region, handle, linked, [lo, hi]);
+        let mut target = None;
         let snapped = self
             .grid
             .iter()
@@ -184,10 +168,9 @@ impl Editor {
                 {
                     return None;
                 }
-                Some((
-                    target.distance(self.axis, area, candidate, self.radius)?,
-                    rounded,
-                ))
+                let t = *target.get_or_insert_with(|| motion.target(x, origin));
+                let d = distance(t, self.axis.x(area, candidate), self.radius)?;
+                Some((d, rounded))
             })
             .min_by(|a, b| cmp_limbs(&a.0, &b.0));
         let ticks = match snapped {
@@ -357,15 +340,9 @@ impl Editor {
                 let origin = pair[handle.index()];
                 let delta = direction * self.accepted.step;
                 let frac = ((origin - a) + delta) / (b - a);
-                let target_x = bounds.x + AsPrimitive::<f32>::as_(frac * f64::from(bounds.w));
+                let x = bounds.x + AsPrimitive::<f32>::as_(frac * f64::from(bounds.w));
                 let linked = self.linked[handle.band as usize];
-                let change = self.change(
-                    handle,
-                    linked,
-                    Motion::Fixed(direction),
-                    SnapTarget::Point(target_x),
-                    bounds,
-                );
+                let change = self.change(handle, linked, Motion::Fixed(direction), x, bounds);
                 if change.pair == pair {
                     Outcome::captured()
                 } else {
