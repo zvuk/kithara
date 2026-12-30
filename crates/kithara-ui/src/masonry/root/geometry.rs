@@ -1,4 +1,5 @@
 use masonry::{
+    accesskit::ActionRequest,
     core::{Handled, WidgetId, WindowEvent},
     dpi::PhysicalSize,
     kurbo::{Affine, Rect as MasonryRect, Size},
@@ -51,22 +52,8 @@ where
         })
     }
 
-    pub(in crate::masonry) fn has_contact(&self) -> bool {
-        self.root.pointer_capture_target().is_some()
-            || self
-                .engines
-                .iter()
-                .any(|entry| entry.item.captures_pointer())
-    }
-
     pub(in crate::masonry) fn contact_owner(&self) -> Option<WidgetId> {
         self.contact.as_ref().map(|contact| contact.owner)
-    }
-
-    pub(in crate::masonry) fn owns_contact(&self, id: PointerId) -> bool {
-        self.contact
-            .as_ref()
-            .is_some_and(|contact| contact.info.pointer_id == masonry_pointer_id(id))
     }
 
     pub(crate) fn design(&self) -> Option<Design> {
@@ -75,6 +62,31 @@ where
             .downcast::<Node>()?
             .inner()
             .design()
+    }
+
+    pub(crate) fn forward_window_event(
+        &mut self,
+        event: WindowEvent,
+    ) -> Result<Handled, MasonryRootError> {
+        let handled = self.root.handle_window_event(event);
+        self.sync_popovers();
+        self.sync()?;
+        Ok(handled)
+    }
+
+    pub(crate) fn handle_access_event(
+        &mut self,
+        request: ActionRequest,
+    ) -> Result<(), MasonryRootError> {
+        if let Some(target) = self.boxes.iter().find(|item| item.node == request.target)
+            && !target.shown().is_zero_area()
+            && !self.surface_shuts_out(Some(target.node), true)
+        {
+            self.root.handle_access_event(request);
+            self.sync_popovers();
+            self.sync()?;
+        }
+        Ok(())
     }
 
     /// Dispatches a window event and reflows positioned layers after resize.
@@ -91,6 +103,20 @@ where
             WindowEvent::Resize(size) => self.resize(size, self.scale),
             other => self.forward_window_event(other),
         }
+    }
+
+    pub(in crate::masonry) fn has_contact(&self) -> bool {
+        self.root.pointer_capture_target().is_some()
+            || self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer())
+    }
+
+    pub(in crate::masonry) fn owns_contact(&self, id: PointerId) -> bool {
+        self.contact
+            .as_ref()
+            .is_some_and(|contact| contact.info.pointer_id == masonry_pointer_id(id))
     }
 
     fn refit(
@@ -169,6 +195,10 @@ where
 
     /// Refreshes engine bounds after Masonry moves a subtree without a widget callback.
     pub(super) fn sync_boxes(&mut self) {
+        if self.contact.is_some() && !self.has_contact() {
+            self.contact = None;
+            self.reset_pointers = true;
+        }
         if self.contact.as_ref().is_some_and(|contact| {
             self.root.get_widget(contact.owner).is_none_or(|widget| {
                 let ctx = widget.ctx();
@@ -179,6 +209,8 @@ where
         }) {
             self.cancel_for_layout();
         }
+        let focused = self.root.focused_widget();
+        let mut pair = None;
         let mut visibility = false;
         let mut changed = false;
         for stood in &self.boxes {
@@ -199,6 +231,15 @@ where
             let area = map.transform_rect_bbox(local);
             visibility |=
                 (stood.area.replace(area) == MasonryRect::ZERO) != (area == MasonryRect::ZERO);
+            if focused == Some(stood.node)
+                && let Some(node) = widget.downcast::<Node>()
+                && node.axes().is_some()
+            {
+                pair = Some(stood);
+            }
+        }
+        if pair.is_some_and(|pad| pad.shown().is_zero_area()) {
+            self.root.focus_on(None);
         }
         if visibility {
             self.stand_engines();
@@ -234,15 +275,5 @@ where
         if opened {
             self.sync_surface_input(opened);
         }
-    }
-
-    pub(crate) fn forward_window_event(
-        &mut self,
-        event: WindowEvent,
-    ) -> Result<Handled, MasonryRootError> {
-        let handled = self.root.handle_window_event(event);
-        self.sync_popovers();
-        self.sync()?;
-        Ok(handled)
     }
 }

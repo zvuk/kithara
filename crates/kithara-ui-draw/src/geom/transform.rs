@@ -134,6 +134,21 @@ impl Transform {
             ..Self::IDENTITY
         }
     }
+
+    /// Maps a displayed point back into local space.
+    #[must_use]
+    pub fn unapply(self, point: Pt) -> Option<Pt> {
+        if !self.is_invertible() {
+            return None;
+        }
+        let x = point.x - self.dx;
+        let y = point.y - self.dy;
+        let det = self.xx.mul_add(self.yy, -(self.xy * self.yx));
+        Some(Pt {
+            x: self.yy.mul_add(x, -(self.xy * y)) / det,
+            y: self.xx.mul_add(y, -(self.yx * x)) / det,
+        })
+    }
 }
 
 impl Default for Transform {

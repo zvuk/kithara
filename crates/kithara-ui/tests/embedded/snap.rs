@@ -29,14 +29,20 @@ fn run(root: &str, snap: ScrollSnap, probe: impl FnOnce(&mut Ui<'_, Board>)) {
     mount(skin(), root, snap, probe);
 }
 
-fn advance(ui: &mut Ui<'_, Board>, ms: u64) -> bool {
+pub(super) fn advance(ui: &mut Ui<'_, Board>, ms: u64) -> bool {
     ui.frame(Duration::from_millis(ms));
     ui.render()
         .unwrap_or_else(|error| panic!("render failed: {error}"));
     ui.complete_frame()
 }
 
-fn touch(ui: &mut Ui<'_, Board>, id: u64, phase: PointerPhase, x: f32, y: f32) -> Handled {
+pub(super) fn touch(
+    ui: &mut Ui<'_, Board>,
+    id: u64,
+    phase: PointerPhase,
+    x: f32,
+    y: f32,
+) -> Handled {
     ui.input(Input::Pointer(PointerInput::new(
         PointerId::finger(id),
         None,
@@ -46,7 +52,7 @@ fn touch(ui: &mut Ui<'_, Board>, id: u64, phase: PointerPhase, x: f32, y: f32) -
     )))
 }
 
-fn selections<'a>(ui: &'a Ui<'_, Board>) -> Vec<(&'a str, u64, ScrollPhase)> {
+pub(super) fn selections<'a>(ui: &'a Ui<'_, Board>) -> Vec<(&'a str, u64, ScrollPhase)> {
     ui.app()
         .events
         .iter()
@@ -172,7 +178,7 @@ fn focused_steps_keep_both_endpoints_and_ignore_a_wheel_past_the_end() {
 const STRIP: &str = r#"Scroll(id: "strip", size: (w: Fill, h: Fill),
     child: Spacer(id: "content", size: Some((w: Fixed(880.0), h: Fill))))"#;
 
-fn horizontal(snap: SnapMode, keys: Vec<u64>) -> ScrollSnap {
+pub(super) fn horizontal(snap: SnapMode, keys: Vec<u64>) -> ScrollSnap {
     ScrollSnap::builder()
         .axis(ScrollAxis::Horizontal)
         .snap(snap)

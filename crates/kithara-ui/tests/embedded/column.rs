@@ -6,7 +6,7 @@ use kithara_ui::{
     builtin,
     interact::ScrollAxis,
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
-    render::{ReadValue, Reads, ScrollSnap, Skin, SnapMode, UiEvent},
+    render::{ReadValue, Reads, ScrollSnap, Skin, SnapMode, UiEvent, custom::CustomKinds},
     source::MemResolver,
 };
 
@@ -74,6 +74,16 @@ pub(crate) fn mount(
     snap: ScrollSnap,
     probe: impl FnOnce(&mut Ui<'_, Board>),
 ) {
+    mount_with(skin, root, snap, &CustomKinds::default(), probe);
+}
+
+pub(super) fn mount_with(
+    skin: &'static Skin,
+    root: &str,
+    snap: ScrollSnap,
+    kinds: &CustomKinds,
+    probe: impl FnOnce(&mut Ui<'_, Board>),
+) {
     let mut registry = MapEndpoints::default();
     for category in [EndpointCategory::Model, EndpointCategory::Parameter] {
         registry.insert(
@@ -118,6 +128,7 @@ pub(crate) fn mount(
         Config::builder()
             .endpoints(&registry)
             .resolver(&resolver)
+            .kinds(kinds)
             .text(builtin::text_doc())
             .build(),
         (240, 160),
