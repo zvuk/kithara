@@ -87,6 +87,8 @@ pub struct KnobPatch {
 impl KnobSkin {
     /// The angle two skin measurements can miss an exact touch by.
     const SLACK: f64 = 1e-4;
+    /// The share of the sweep that parts it into two halves.
+    const MIDDLE: f32 = 0.5;
 
     pub(crate) fn patch(&mut self, patch: KnobPatch) {
         super::patch::patch_field(&mut self.body_border, patch.body_border);
@@ -152,31 +154,34 @@ impl KnobSkin {
         }
         let turn = std::f64::consts::TAU;
         let cutout = std::f64::consts::FRAC_PI_2;
-        let stop = self.start_angle + self.sweep_angle;
-        let span = f64::from(stop - self.start_angle);
-        if span == 0.0 {
-            return Err(bad_metric(
-                "knob.sweep_angle",
-                self.sweep_angle,
-                "must still span an angle at its start",
-                origin,
-            ));
-        }
-        let gap = turn - span;
-        let end = f64::from(self.start_angle) + span;
-        let free = (std::f64::consts::FRAC_PI_4 - end).rem_euclid(turn);
-        let free = if free > turn - Self::SLACK {
-            free - turn
-        } else {
-            free
-        };
-        if free + cutout > gap + Self::SLACK {
-            return Err(bad_metric(
-                "knob.sweep_angle",
-                self.sweep_angle,
-                "must leave the bottom quarter turn of the dial open",
-                origin,
-            ));
+        let edge = std::f64::consts::FRAC_PI_4;
+        for (from, to) in [(0.0, 1.0), (0.0, Self::MIDDLE), (Self::MIDDLE, 1.0)] {
+            let begin = self.start_angle + self.sweep_angle * from;
+            let close = self.start_angle + self.sweep_angle * to;
+            let span = f64::from(close - begin);
+            if span == 0.0 {
+                return Err(bad_metric(
+                    "knob.sweep_angle",
+                    self.sweep_angle,
+                    "must still span an angle at its start",
+                    origin,
+                ));
+            }
+            let end = f64::from(begin) + span;
+            let free = (edge - end).rem_euclid(turn);
+            let free = if free > turn - Self::SLACK {
+                free - turn
+            } else {
+                free
+            };
+            if free + cutout > turn - span + Self::SLACK {
+                return Err(bad_metric(
+                    "knob.sweep_angle",
+                    self.sweep_angle,
+                    "must leave the bottom quarter turn of the dial open",
+                    origin,
+                ));
+            }
         }
         for (field, value) in [
             ("knob.body_ratio", self.body_ratio),

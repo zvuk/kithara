@@ -232,6 +232,8 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::rounded_span("start_angle: 10000012.0, sweep_angle: 3.6", "knob.sweep_angle")]
 #[case::collapsed("start_angle: 134217728.0, sweep_angle: 4.0", "knob.sweep_angle")]
 #[case::past_the_window("start_angle: 0.00007, sweep_angle: 0.78542817", "knob.sweep_angle")]
+#[case::half_arc("start_angle: 2.35614, sweep_angle: 4.7125435", "knob.sweep_angle")]
+#[case::half_arc_beyond("start_angle: 2.8, sweep_angle: 4.2686834", "knob.sweep_angle")]
 #[case::negative_ring("track_width: -2.0", "knob.track_width")]
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
 fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
@@ -340,7 +342,6 @@ fn a_dial_that_clears_its_readout_window_is_accepted() {
     for line in [
         "start_angle: 518.22119140625, sweep_angle: 4.0685834884643555",
         "start_angle: 10000000.0, sweep_angle: 3.4",
-        "start_angle: 2.35614, sweep_angle: 4.7125435",
     ] {
         for text in [
             format!(r#"(schema: "kithara.skin", version: 1, id: "clear", knob: ({line}))"#),
