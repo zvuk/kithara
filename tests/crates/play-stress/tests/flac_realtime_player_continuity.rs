@@ -611,9 +611,7 @@ fn assert_join(view: &JoinView<'_>) {
         first,
         channel,
         delta,
-        sine,
-        behind,
-        ahead,
+        ..
     } = *view;
     let displacement = i128::from(plan.start_lane) - i128::from(first.frame);
     let frames = i128::from(plan.frames);
