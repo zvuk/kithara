@@ -8,7 +8,6 @@ use crate::{
 };
 
 pub(crate) mod wire;
-
 /// Share a scan only after confirming the source revision and variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -16,9 +15,7 @@ pub enum ScanReuse {
     Isolate,
     Verified,
 }
-
 type Times = [Option<Duration>; 4];
-
 struct Run {
     start: usize,
     frame_offset: u64,
@@ -29,7 +26,6 @@ struct Run {
     variant_index: Option<usize>,
     times: Option<Box<Times>>,
 }
-
 impl Run {
     fn packet(&self, spec: AudioSpec) -> AudioChunkInfo {
         let [media_origin, media_end, visible_origin, end] =
@@ -51,7 +47,6 @@ impl Run {
         }
     }
 }
-
 /// Packet boundaries in one page. The page span owns playback timestamps.
 #[derive(Default)]
 #[non_exhaustive]
@@ -60,7 +55,6 @@ pub struct PacketTimeline {
     timed: usize,
     owner: u64,
 }
-
 impl PacketTimeline {
     pub(crate) fn owner(&self) -> Option<u64> {
         (!self.runs.is_empty()).then_some(self.owner)
@@ -135,21 +129,22 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
     ) -> Result<(), CacheError> {
         writer.check_owner(self)?;
         self.clock = self.clock.checked_add(1).ok_or(CacheError::Configuration)?;
-        let owner =
-            if writer.policy == CacheWritePolicy::BackgroundScan && reuse == ScanReuse::Verified {
-                0
-            } else {
-                self.sessions.hash_one(self.clock).max(1)
-            };
+        let is_scan =
+            writer.policy == CacheWritePolicy::BackgroundScan && reuse == ScanReuse::Verified;
+        let owner = if is_scan {
+            0
+        } else {
+            self.sessions.hash_one(self.clock).max(1)
+        };
+        let pending = PacketTimeline::default();
         self.packets = Some(PacketSession {
             key: writer.key.clone(),
             owner,
             reuse,
-            pending: PacketTimeline::default(),
+            pending,
         });
         Ok(())
     }
-
     /// Drop the staging records without changing any published page.
     pub fn clear_packets(&mut self) {
         if let Some(session) = &mut self.packets {
@@ -176,20 +171,16 @@ impl<S: Send + Sync + 'static, B: PlaneStorage> AudioCache<S, B> {
         key: &MaterializationKey,
         frames: usize,
     ) -> Result<PacketTimeline, CacheError> {
-        let s = self
-            .packets
-            .as_mut()
-            .filter(|s| &s.key == key)
-            .ok_or(CacheError::Configuration)?;
+        let err = CacheError::Configuration;
+        let s = self.packets.as_mut().filter(|s| &s.key == key).ok_or(err)?;
         let mut packets = mem::take(&mut s.pending);
         if !packets.covers(frames) {
-            return Err(CacheError::Configuration);
+            return Err(err);
         }
         packets.owner = s.owner;
         Ok(packets)
     }
 }
-
 impl<S, B> AudioCache<S, B>
 where
     S: Send + Sync + 'static,
@@ -207,20 +198,21 @@ where
         packet: AudioChunkInfo,
     ) -> Result<(), CacheError> {
         writer.check_owner(self)?;
-        let session = self
+        let err = CacheError::Configuration;
+        let s = self
             .packets
             .as_mut()
             .filter(|s| s.key == writer.key)
-            .ok_or(CacheError::Configuration)?;
-        let pending = &mut session.pending;
+            .ok_or(err)?;
+        let pending = &mut s.pending;
         if start >= self.config.page_frames || packet.spec != writer.key.spec {
-            return Err(CacheError::Configuration);
+            return Err(err);
         }
         if let Some(last) = pending.runs.last_mut() {
             if start <= last.start {
-                return Err(CacheError::Configuration);
+                return Err(err);
             }
-            let delta = u64::try_from(start - last.start).map_err(|_| CacheError::Configuration)?;
+            let delta = u64::try_from(start - last.start).map_err(|_| err)?;
             if PacketTimeline::is_continuation(&last.packet(packet.spec), delta, &packet) {
                 if let Some([_, _, _, end]) = last.times.as_deref_mut() {
                     *end = packet.end_of_track.then_some(packet.end_timestamp);
@@ -228,27 +220,21 @@ where
                 return Ok(());
             }
         }
+        let eot = packet.end_of_track.then_some(packet.end_timestamp);
         let times = [
             packet.media_origin,
             packet.media_end,
             packet.visible_origin,
-            packet.end_of_track.then_some(packet.end_timestamp),
+            eot,
         ];
         let timed = times.iter().any(Option::is_some);
-        let grow = if pending.runs.len() == pending.runs.capacity() {
-            pending.runs.len().max(1)
-        } else {
-            0
-        };
+        let full = pending.runs.len() == pending.runs.capacity();
+        let grow = if full { pending.runs.len().max(1) } else { 0 };
         let extra = grow * size_of::<Run>()
             + usize::from(timed) * size_of::<Times>()
             + usize::from(pending.runs.is_empty()) * size_of::<PacketTimeline>();
         self.make_room_with(0, extra, writer.policy)?;
-        let pending = &mut self
-            .packets
-            .as_mut()
-            .ok_or(CacheError::Configuration)?
-            .pending;
+        let pending = &mut self.packets.as_mut().ok_or(err)?.pending;
         pending
             .runs
             .try_reserve_exact(grow)

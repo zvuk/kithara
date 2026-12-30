@@ -237,6 +237,14 @@ where
         }
     }
 
+    pub(crate) fn insert_derived(&mut self, id: DerivedId, slot: AnyPage) {
+        if let Some(old) = self.derived.insert(id, slot)
+            && !old.is_unpinned()
+        {
+            self.retired_derived.push(old);
+        }
+    }
+
     /// Mint a content key with the cache representation, layout and geometry.
     ///
     /// # Errors

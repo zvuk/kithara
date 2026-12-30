@@ -417,6 +417,10 @@ fn private_packet_conversions_reject_foreign_sessions_and_preserve_borrows() {
     assert_eq!(wrote2, Ok(WriteStatus::Resident));
     let next = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("next");
     assert_eq!((ch0(&next, 0)[7].get(), ch0(&held, 0)[7].get()), (107., 7.));
+    let bytes = cache.resident_bytes();
+    drop(held);
+    cache.collect();
+    assert!(cache.resident_bytes() < bytes && ch0(&next, 0)[7].get() == 107.);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1168,55 +1172,101 @@ mod native {
     #[cfg(unix)]
     #[kithara::test]
     fn failed_invalidation_quarantine_survives_disk_reopen() {
-        use std::os::unix::fs::PermissionsExt;
-        let chmod = |p: &Path, m| std::fs::set_permissions(p, PermissionsExt::from_mode(m));
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let chmod = |p: &Path, m| fs::set_permissions(p, PermissionsExt::from_mode(m));
         for lock_index in [false, true] {
             let (root, mut cache, k) = bootk(300, QuotaLru);
             let scan = scan_writer(&mut cache, &k);
-            assert_eq!(
-                scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp),
-                Ok(STORED)
-            );
+            let wrote_s = scan.write(&mut cache, 0, 3, Some(geometry(3)), &mut ramp);
+            assert_eq!(wrote_s, Ok(STORED));
             let path = page_file(root.path(), &k, "v1-000000.raw");
-            let dir = path.parent().expect("dir").to_path_buf();
-            let idx = root.path().join("audio-pages-v2/_index");
+            let (dir, idx) = (
+                path.parent().unwrap().to_path_buf(),
+                root.path().join("audio-pages-v2/_index"),
+            );
             let q = idx.join("quarantine.v1");
-            chmod(&path, 0o444).unwrap();
-            chmod(&dir, 0o555).unwrap();
+            let _ = (chmod(&path, 0o444).unwrap(), chmod(&dir, 0o555).unwrap());
             if lock_index {
-                chmod(&q, 0o444).unwrap();
-                chmod(&idx, 0o555).unwrap();
+                let _ = (chmod(&q, 0o444).unwrap(), chmod(&idx, 0o555).unwrap());
             }
-            let play = cache.writer(&k, Playback).expect("playback");
-            let wrote = play.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp);
-            assert_eq!(wrote, Ok(WriteStatus::Resident));
+            let play = cache.writer(&k, Playback).unwrap();
+            let wrote_p = play.write(&mut cache, 0, 8, Some(geometry(8)), &mut ramp);
+            assert_eq!(wrote_p, Ok(WriteStatus::Resident));
             drop((play, scan, cache));
             assert_eq!(
                 open_disk(root.path(), 300, QuotaLru).prefetch(&k, [0]),
                 Ok(0)
             );
-            chmod(&dir, 0o755).unwrap();
-            let _ = chmod(&path, 0o644);
+            let _ = (chmod(&dir, 0o755).unwrap(), chmod(&path, 0o644));
             if lock_index {
-                chmod(&idx, 0o755).unwrap();
-                chmod(&q, 0o644).unwrap();
+                let _ = (chmod(&idx, 0o755).unwrap(), chmod(&q, 0o644).unwrap());
             }
-            let mut reopened = open_disk(root.path(), 300, QuotaLru);
-            assert_eq!(reopened.prefetch(&k, [0]), Ok(0));
-            assert!(reopened.pin(&k, 0..1).unwrap().view(0).is_none());
+            let mut ro = open_disk(root.path(), 300, QuotaLru);
+            assert!(ro.prefetch(&k, [0]) == Ok(0) && ro.pin(&k, 0..1).unwrap().view(0).is_none());
         }
-        let (root, mut cache, k) = bootk(300, QuotaLru);
-        seed(&mut cache, &k);
-        drop(cache);
-        std::fs::write(
-            root.path().join("audio-pages-v2/_index/quarantine.v1"),
-            b"bad",
-        )
-        .unwrap();
-        assert_eq!(
-            open_disk(root.path(), 300, QuotaLru).prefetch(&k, [0]),
-            Ok(0)
+        let (r2, mut c2, k2) = bootk(300, QuotaLru);
+        seed(&mut c2, &k2);
+        let pools = c2.pools().clone();
+        drop(c2);
+        let (v2, p2) = (
+            r2.path().join("audio-pages-v2"),
+            page_file(r2.path(), &k2, "v1-000000.raw"),
         );
+        let (idx2, dir2) = (v2.join("_index"), p2.parent().unwrap().to_path_buf());
+        let q2 = idx2.join("quarantine.v1");
+        let _ = (chmod(&p2, 0o444), chmod(&dir2, 0o555), chmod(&q2, 0o444));
+        let _ = (chmod(&idx2, 0o555).unwrap(), chmod(&v2, 0o555).unwrap());
+        if fs::OpenOptions::new().write(true).open(&q2).is_err() {
+            let root = r2.path().into();
+            let b = AssetStore::builder(pools).backend(StorageBackend::Disk { root });
+            let cfg = b.max_bytes(300).max_assets(8).cancel(tok()).into_config();
+            assert!(matches!(AudioDisk::open(cfg, QuotaLru), Err(DiskPage)));
+            let mut ram = make_cache(1024 * 1024);
+            let rk = key(&ram, 1, 0, 0);
+            assert!(
+                ram.materialize(&rk, 8, &mut ramp)
+                    .unwrap()
+                    .view(0)
+                    .is_some()
+            );
+        }
+        let _ = (chmod(&v2, 0o755), chmod(&idx2, 0o755), chmod(&dir2, 0o755));
+        let _ = (chmod(&q2, 0o644), chmod(&p2, 0o644));
+        let (r3, mut c3) = boot(600, QuotaLru);
+        let [ka, kb] = [1, 2].map(|id| key(&c3, id, 0, 0));
+        let mut saved = Vec::new();
+        for k in [&ka, &kb] {
+            let w = scan_writer(&mut c3, k);
+            assert_eq!(
+                w.write(&mut c3, 0, 3, Some(geometry(3)), &mut ramp),
+                Ok(STORED)
+            );
+            let p = page_file(r3.path(), k, "v1-000000.raw");
+            saved.push((p.clone(), fs::read(&p).unwrap()));
+            let _ = (
+                fs::remove_file(&p).unwrap(),
+                fs::create_dir_all(p.join("pin")).unwrap(),
+            );
+            let pw = c3.writer(k, Playback).unwrap();
+            let res = pw.write(&mut c3, 0, 8, Some(geometry(8)), &mut ramp);
+            assert_eq!(res, Ok(WriteStatus::Resident));
+        }
+        drop(c3);
+        for (p, bytes) in saved {
+            let _ = (
+                fs::remove_dir_all(&p).unwrap(),
+                fs::write(&p, bytes).unwrap(),
+            );
+        }
+        let q3 = r3.path().join("audio-pages-v2/_index/quarantine.v1");
+        let raw = fs::read_to_string(&q3).unwrap();
+        assert!(raw.starts_with("CLEAN\n") && raw.contains("\nEND 2 "));
+        let prefix = format!("{}\n", raw.lines().take(2).collect::<Vec<_>>().join("\n"));
+        for bad in [prefix.as_str(), "CLEAN\n", "bad"] {
+            fs::write(&q3, bad).unwrap();
+            let mut ro = open_disk(r3.path(), 600, QuotaLru);
+            assert!(ro.prefetch(&ka, [0]) == Ok(0) && ro.prefetch(&kb, [0]) == Ok(0));
+        }
     }
 
     #[kithara::test]

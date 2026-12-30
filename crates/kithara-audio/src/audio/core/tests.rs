@@ -733,7 +733,6 @@ fn cached_reads_preserve_a_mono_prefix_before_a_stereo_generation(#[case] report
     );
     assert!(r.spec() == stereo && out[..4] == [4., -4., 5., -5.]);
 }
-
 #[kithara::test]
 fn buffered_generation_change_publishes_the_first_verified_page() {
     let (pools, ms) = (pools(), Duration::from_millis);

@@ -77,12 +77,10 @@ fn linear_range(
     }
     Some(usize::try_from(start).ok()?..end)
 }
-
 pub(super) enum Input<'samples, E> {
     Interleaved(&'samples [E]),
     Planar(&'samples [&'samples mut [E]]),
 }
-
 impl<E: Copy> Output<'_, '_, E> {
     pub(super) fn samples(&self) -> Input<'_, E> {
         match self {
@@ -90,7 +88,6 @@ impl<E: Copy> Output<'_, '_, E> {
             Self::Planar(planes) => Input::Planar(planes),
         }
     }
-
     fn copy_page(
         &mut self,
         page: PageView<'_, E>,
@@ -116,7 +113,6 @@ impl<E: Copy> Output<'_, '_, E> {
         }
         Ok(())
     }
-
     pub(super) fn decode<C: ReadChunk<Element = E>>(
         &mut self,
         reader: &mut impl AudioRead<C>,
@@ -132,7 +128,6 @@ impl<E: Copy> Output<'_, '_, E> {
             }
         }
     }
-
     pub(super) fn trim(&mut self, range: Range<usize>) {
         match self {
             Self::Interleaved(data) => data.copy_within(range, 0),
@@ -144,7 +139,6 @@ impl<E: Copy> Output<'_, '_, E> {
         }
     }
 }
-
 impl<E: Copy> Input<'_, E> {
     fn stage(&self, page: &mut [E], stride: usize, offset: usize, range: Range<usize>) {
         let planes = page.chunks_exact_mut(stride);
@@ -163,7 +157,6 @@ impl<E: Copy> Input<'_, E> {
         }
     }
 }
-
 pub(super) struct Window<S: Send + Sync + 'static, B: PlaneStorage> {
     pub(super) cache: AudioCache<S, B>,
     pub(super) writer: AudioCacheWriter,
@@ -176,7 +169,6 @@ pub(super) struct Window<S: Send + Sync + 'static, B: PlaneStorage> {
     end: usize,
     slots: usize,
 }
-
 impl<S, B> Window<S, B>
 where
     S: Send + Sync + 'static,
@@ -195,7 +187,6 @@ where
             result => result,
         }
     }
-
     pub(super) fn chunk_buffer(&mut self, frames: usize) -> Result<B, CacheError> {
         self.clear_pending();
         self.staging = None;
@@ -203,7 +194,6 @@ where
         self.cache
             .allocate_output(&self.key, FrameCount::new(frames), self.scope.policy())
     }
-
     pub(super) fn append(
         &mut self,
         input: Input<'_, B::Element>,

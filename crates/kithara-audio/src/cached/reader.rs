@@ -253,16 +253,14 @@ where
         Ok((frames > 0).then(|| {
             self.cache()
                 .packet_at(cursor)
-                .map_or(frames, |(_, count)| frames.min(count))
+                .map_or(frames, |(_, c)| frames.min(c))
         }))
     }
-
     /// Borrow the most recent pinned window without allocating.
     #[must_use]
     pub fn open_rt_reader(&self) -> AudioCacheReader<'_, B> {
         self.window.pinned.reader()
     }
-
     /// Pin pages for an independent consumer.
     ///
     /// # Errors
@@ -274,7 +272,6 @@ where
         }
         self.window.pin(pages)
     }
-
     fn preroll(
         &mut self,
         span: Option<SourceSpan>,
@@ -310,7 +307,6 @@ where
         .ok_or_else(seek_error);
         skip.inspect_err(|error| self.fail(error))
     }
-
     fn read_into(
         &mut self,
         mut output: Output<'_, '_, B::Element>,
@@ -327,13 +323,8 @@ where
             return Ok((ReadOutcome::Eof { position }, None));
         }
         if want == 0 {
-            return Ok((
-                ReadOutcome::Pending {
-                    position,
-                    reason: PendingReason::Buffering,
-                },
-                None,
-            ));
+            let reason = PendingReason::Buffering;
+            return Ok((ReadOutcome::Pending { position, reason }, None));
         }
         if let Some(cursor) = self.cache_cursor() {
             if let Some(available) = self.lookup(cursor)? {
@@ -341,18 +332,18 @@ where
                 let count = NonZeroUsize::new(frames * scale)
                     .ok_or_else(|| cache_error(CacheError::Configuration))?;
                 let span = self.window.hit(&mut output, cursor, frames)?;
-                let packet = self.replay_info(cursor, span)?;
-                let next = self.cache_point(cursor + frames)?;
+                let (packet, next) = (
+                    self.replay_info(cursor, span)?,
+                    self.cache_point(cursor + frames)?,
+                );
                 self.commit_seek(position, packet.as_ref());
                 self.replay_position(next);
-                return Ok((
-                    ReadOutcome::Frames {
-                        count,
-                        position: self.position(),
-                        source_span: Some(span),
-                    },
-                    packet.map(|info| (info, 0)),
-                ));
+                let res = ReadOutcome::Frames {
+                    count,
+                    position: self.position(),
+                    source_span: Some(span),
+                };
+                return Ok((res, packet.map(|info| (info, 0))));
             }
             if self.at_end() {
                 return Ok((ReadOutcome::Eof { position }, None));
@@ -467,7 +458,6 @@ where
             return Ok((result, None));
         }
     }
-
     /// Return the available reverse prefix before the first cache miss.
     ///
     /// # Errors
@@ -486,7 +476,6 @@ where
         }
         self.window.reverse(end, output)
     }
-
     fn reconcile_packet(
         &mut self,
         revision: u64,
@@ -524,7 +513,6 @@ where
         }
         Ok(true)
     }
-
     fn reset_generation(
         &mut self,
         source: Option<SourceDiscontinuity>,
@@ -558,7 +546,6 @@ where
         self.variant = variant;
         Ok(())
     }
-
     fn seek_to(&mut self, target: Duration, notify: bool) -> Result<SeekOutcome, AudioReadError> {
         self.sync()?;
         self.window.clear_pending();
@@ -579,7 +566,6 @@ where
         self.seek_pending = notify;
         self.seek_decoder(target)
     }
-
     fn seek_decoder(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         let result = self.inner.resume(target).inspect_err(|e| self.fail(e))?;
         self.sync()?;
@@ -612,7 +598,6 @@ where
         }
         Ok(result)
     }
-
     fn check_failure(&self) -> Result<(), AudioReadError> {
         if let Some(source) = self.failure {
             return Err(AudioReadError::Stream {
@@ -622,12 +607,10 @@ where
         }
         Ok(())
     }
-
     fn sync(&mut self) -> Result<(), AudioReadError> {
         self.sync_generation(None).map_err(cache_error)?;
         self.check_failure()
     }
-
     fn sync_generation(&mut self, delivered: Option<AudioSpec>) -> Result<bool, CacheError> {
         if let Some(failure) = self.terminal_failure() {
             self.failure = Some(failure);
@@ -702,7 +685,6 @@ where
         Ok(changed)
     }
 }
-
 impl<R, S, B, C> AudioSession for CachedAudioReader<R, S, B, C>
 where
     R: AudioReader<C>,
@@ -714,7 +696,6 @@ where
     fn source_discontinuity(&self) -> Option<SourceDiscontinuity> {
         self.inner.source_discontinuity().or(self.observed)
     }
-
     delegate::delegate! {
         to self.inner {
             fn abr_handle(&self) -> Option<kithara_abr::AbrHandle>;
@@ -727,7 +708,6 @@ where
         }
     }
 }
-
 impl<R, S, B, C> AudioRead<C> for CachedAudioReader<R, S, B, C>
 where
     R: AudioReader<C>,
@@ -739,12 +719,10 @@ where
     fn decoded_frontier(&self) -> Duration {
         self.position().max(self.inner.decoded_frontier())
     }
-
     #[cfg(feature = "symphonia")]
     fn pcm_format(&self) -> Option<kithara_decode::PcmFormat> {
         self.inner.pcm_format()
     }
-
     fn next_chunk(&mut self) -> Result<ChunkOutcome<C>, AudioReadError> {
         self.sync()?;
         if !self.inner.supports_chunks() || self.at_end() {
@@ -825,40 +803,33 @@ where
             }
         }
     }
-
     fn position(&self) -> Duration {
         self.cursor
             .position_at(0)
             .expect("invariant: validated cursor has a representable position")
     }
-
     fn read(&mut self, buf: &mut [B::Element]) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(Output::Interleaved(buf))
             .map(|(read, _)| read)
     }
-
     fn read_planar<'a>(
         &mut self,
         output: &'a mut [&'a mut [B::Element]],
     ) -> Result<ReadOutcome, AudioReadError> {
         self.read_into(Output::Planar(output)).map(|(read, _)| read)
     }
-
     fn spec(&self) -> AudioSpec {
         self.key().spec()
     }
-
     fn read_with_source<'a>(
         &mut self,
         output: Output<'a, 'a, B::Element>,
     ) -> Result<SourceRead, AudioReadError> {
         self.read_into(output)
     }
-
     fn terminal_failure(&mut self) -> Option<FailureSource> {
         self.failure.or_else(|| self.inner.terminal_failure())
     }
-
     delegate::delegate! {
         to self.inner {
             fn cached_span(&self) -> Duration;
@@ -867,7 +838,6 @@ where
         }
     }
 }
-
 impl<R, S, B, C> AudioControl for CachedAudioReader<R, S, B, C>
 where
     R: AudioReader<C>,
@@ -880,32 +850,25 @@ where
         self.seek_pending = false;
         self.inner.abort_seek();
     }
-
     fn preload(&mut self) -> Result<(), AudioReadError> {
         self.sync()?;
         self.inner.preload().inspect_err(|e| self.fail(e))?;
         self.sync()
     }
-
     fn resume(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek_to(target, false)
     }
-
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         self.seek_to(target, true)
     }
-
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         if self.failure.is_none() && self.host_rate != Some(rate) {
             self.inner.set_host_sample_rate(rate);
             self.host_rate = Some(rate);
             let current = self.inner.source_discontinuity();
             let spec = current.map_or_else(|| self.inner.spec(), |source| *source.spec());
-            if let Err(error) = self.reset_generation(
-                current.or(self.observed),
-                spec,
-                self.abr_variant().or(self.variant),
-            ) {
+            let variant = self.abr_variant().or(self.variant);
+            if let Err(error) = self.reset_generation(current.or(self.observed), spec, variant) {
                 self.fail(&cache_error(error));
             }
         }

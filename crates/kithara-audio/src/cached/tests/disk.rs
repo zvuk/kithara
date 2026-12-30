@@ -213,15 +213,24 @@ fn packet_scan_requires_the_same_reported_revision(#[case] revision: Option<u64>
 #[cfg(unix)]
 #[kithara::test]
 fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    use std::{fs, path::Path};
     let (root, scope) = (temp_dir(), CancelScope::new(None));
-    let chmod = |p: &Path, m| fs::set_permissions(p, PermissionsExt::from_mode(m));
     let find = |file: &str| {
         fs::read_dir(root.path().join("audio-pages-v2"))
             .unwrap()
-            .filter_map(|e| Some(e.ok()?.path().join("audio-pages")))
-            .find(|dir| dir.join(file).is_file())
-            .expect("pages")
+            .filter_map(|e| Some(e.ok()?.path().join("audio-pages").join(file)))
+            .find(|p| p.is_file())
+            .expect("page")
+    };
+    let pin = |p: &Path| {
+        let bytes = fs::read(p).unwrap();
+        fs::remove_file(p).unwrap();
+        fs::create_dir_all(p.join("pin")).unwrap();
+        bytes
+    };
+    let unpin = |p: &Path, bytes: Vec<u8>| {
+        fs::remove_dir_all(p).unwrap();
+        fs::write(p, bytes).unwrap();
     };
     let track = TrackScope::new(7);
     let mut seed = open(&root, &scope, identified(Some(&scope), 100.), track);
@@ -232,8 +241,8 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
         play.read_reverse_planar(PAGE, &mut [&mut [0.; 4]]).unwrap(),
         0
     );
-    let pages = find("private-000000.raw");
-    chmod(&pages, 0o555).unwrap();
+    let priv0 = find("private-000000.raw");
+    let saved_priv = pin(&priv0);
     let mut out = [0.; 2 * PAGE];
     assert!(
         matches!(play.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 2 * PAGE)
@@ -241,10 +250,10 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     assert!(&out[..4] == [300., -300., 301., -301.] && play.position() == time(play.spec(), PAGE));
     drain(&mut play, 11);
     assert!(!play.cache().contains_page(play.key(), 0));
+    unpin(&priv0, saved_priv);
     play.inner.decoder.offset = 500.;
     play.seek(Duration::ZERO).unwrap();
     play.read(&mut out[..4]).unwrap();
-    chmod(&pages, 0o755).unwrap();
     assert_eq!(out[..4], [500., -500., 501., -501.]);
     drop(play);
     let t8 = TrackScope::new(8);
@@ -265,23 +274,18 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     ));
     assert!(matches!(scan.read(&mut out), Ok(ReadOutcome::Eof { .. })));
     drop(scan);
-    let (v1, idx) = (
+    let (file, tmp) = (
         find("v1-000000.raw"),
-        root.path().join("audio-pages-v2/_index"),
+        root.path().join("audio-pages-v2/_index/quarantine.tmp"),
     );
-    let (file, q) = (v1.join("v1-000000.raw"), idx.join("quarantine.v1"));
-    chmod(&file, 0o000).unwrap();
-    chmod(&v1, 0o555).unwrap();
-    chmod(&q, 0o444).unwrap();
-    chmod(&idx, 0o555).unwrap();
+    fs::create_dir_all(tmp.join("pin")).unwrap();
     let mut repl = open(&root, &scope, dec(1027, 300.), t8);
+    let saved_v1 = pin(&file);
     repl.seek(Duration::ZERO).unwrap();
-    chmod(&file, 0o444).unwrap();
     drain(&mut repl, 1);
     drop(repl);
-    chmod(&v1, 0o755).unwrap();
-    chmod(&idx, 0o755).unwrap();
-    let _ = (chmod(&file, 0o644), chmod(&q, 0o644));
+    fs::remove_dir_all(&tmp).unwrap();
+    unpin(&file, saved_v1);
     let mut after = open(&root, &scope, dec(1027, 600.), t8);
     drain(&mut after, 1);
     let left0 = after.open_rt_reader().page(0).unwrap().channel(0).unwrap()[0];

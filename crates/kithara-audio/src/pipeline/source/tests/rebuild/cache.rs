@@ -23,11 +23,10 @@ async fn stream_cancellation_preempts_cached_audio(route_pcm: RoutePcm) {
     assert!(r.open_rt_reader().page(0).is_ok());
     *fixture.phase.lock() = SourcePhase::Cancelled;
     assert!(!scope.token().is_cancelled());
-    let cancelled = FailureSource::Producer {
-        failure: TrackFailureKind::SourceCancelled,
-    };
+    let failure = TrackFailureKind::SourceCancelled;
+    let err = r.seek(Duration::ZERO);
     assert!(
-        matches!(r.seek(Duration::ZERO), Err(AudioReadError::Stream { source, .. }) if source == cancelled)
+        matches!(err, Err(AudioReadError::Stream { source: FailureSource::Producer { failure: f }, .. }) if f == failure)
     );
     assert!(r.read(&mut [0.; 2]).is_err() && r.pin_window(0..1).is_err());
 }

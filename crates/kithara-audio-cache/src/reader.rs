@@ -308,13 +308,7 @@ where
         for (idx, owner, arc) in staged {
             self.clock = self.clock.saturating_add(1);
             let slot = AnyPage::new(arc, owner, self.clock);
-            if let Some(old) = self
-                .derived
-                .insert((key.clone(), dst_id, provenance.law, idx), slot)
-                && !old.is_unpinned()
-            {
-                self.retired_derived.push(old);
-            }
+            self.insert_derived((key.clone(), dst_id, provenance.law, idx), slot);
         }
         Ok(MaterializedAudio {
             first_page,

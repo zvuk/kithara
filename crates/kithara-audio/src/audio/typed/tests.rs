@@ -96,8 +96,7 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
     #[case] pending: bool,
 ) {
     let scope = CancelScope::new(None);
-    let cache = typed_cache(&scope, 2);
-    let track = TrackScope::new(7);
+    let (cache, track) = (typed_cache(&scope, 2), TrackScope::new(7));
     let packet = |variant_index, sample: i64, wait: bool| {
         let info = AudioChunkInfo {
             variant_index,
@@ -111,10 +110,8 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
             blocked.into_iter().chain([produced(data)]),
         )
     };
-    let scan_track = track.with_policy(CacheWritePolicy::BackgroundScan);
-    let mut scan = cache
-        .wrap_reader(packet(None, 1, false), scan_track)
-        .unwrap();
+    let scan_at = track.with_policy(CacheWritePolicy::BackgroundScan);
+    let mut scan = cache.wrap_reader(packet(None, 1, false), scan_at).unwrap();
     assert!(matches!(scan.next_chunk(), Ok(ChunkOutcome::Chunk(_))));
     assert!(scan.cache().contains_page(scan.key(), 0));
     let (_, cache): (_, AudioCache<_, PooledVec<Sample<i64>, 8>>) = scan.into();
@@ -132,17 +129,11 @@ fn playback_identifies_its_packet_before_reusing_a_scan(
             .unwrap(),
         0
     );
-    let ChunkOutcome::Chunk(chunk) = play.next_chunk().unwrap() else {
+    let ChunkOutcome::Chunk(c) = play.next_chunk().unwrap() else {
         panic!()
     };
-    assert!(
-        (
-            chunk.meta().variant_index,
-            chunk.samples().unwrap()[0].get()
-        ) == (Some(1), 9)
-    );
+    assert!((c.meta().variant_index, c.samples().unwrap()[0].get()) == (Some(1), 9));
 }
-
 #[kithara::test]
 fn a_prior_session_cannot_supply_the_next_variant() {
     let scope = CancelScope::new(None);
@@ -163,8 +154,7 @@ fn a_prior_session_cannot_supply_the_next_variant() {
         });
         let audio = scripted_chunks(&scope.token(), spec(), packets);
         let mut r = cache.wrap_reader(audio, TrackScope::new(7)).unwrap();
-        let mut out = fill::<i64>(8);
-        let n = if second == 0 { 4 } else { 8 };
+        let (mut out, n) = (fill::<i64>(8), if second == 0 { 4 } else { 8 });
         assert!(
             matches!(r.read(&mut out[..n]), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
         );
@@ -189,7 +179,6 @@ fn a_prior_session_cannot_supply_the_next_variant() {
         (_, cache) = r.into();
     }
 }
-
 #[kithara::test]
 fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
     let scope = CancelScope::new(None);
@@ -235,7 +224,6 @@ fn a_cached_page_keeps_packet_boundaries_when_the_lane_restarts() {
         );
     }
 }
-
 #[kithara::test]
 fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
     let scope = CancelScope::new(None);
@@ -247,12 +235,13 @@ fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
         source_span: Some(span),
         ..meta(spec(), 4)
     };
-    let pkt = chunk::<i64>(info, &[1, -1, 2, -2, 3, -3, 4, -4]);
+    let src = scripted_chunks(
+        &scope.token(),
+        spec(),
+        [produced(chunk::<i64>(info, &[1, -1, 2, -2, 3, -3, 4, -4]))],
+    );
     let mut r = typed_cache(&scope, 2)
-        .wrap_reader(
-            scripted_chunks(&scope.token(), spec(), [produced(pkt)]),
-            TrackScope::new(1),
-        )
+        .wrap_reader(src, TrackScope::new(1))
         .unwrap();
     for _ in 0..2 {
         assert!(
@@ -277,24 +266,21 @@ fn mapped_replay_preserves_both_offsets_and_the_unread_packet_tail() {
         r.position() == info.end_timestamp && r.source_discontinuity().unwrap().revision() == 0
     );
 }
-
 #[kithara::test]
 fn ordinary_reads_isolate_packet_variants_without_an_abr_handle() {
     let scope = CancelScope::new(None);
-    let mut cache = typed_cache(&scope, 2);
-    let mut prior = None;
+    let (mut cache, mut prior) = (typed_cache(&scope, 2), None);
     for (variant_index, v) in [(None, 7_i64), (Some(1), 13), (Some(2), 19)] {
         let info = AudioChunkInfo {
             variant_index,
             ..meta(spec(), 2)
         };
-        let pkt = chunk::<i64>(info, &[v, -v, 3, -3]);
-        let mut r = cache
-            .wrap_reader(
-                scripted_chunks(&scope.token(), spec(), [produced(pkt)]),
-                TrackScope::new(7),
-            )
-            .unwrap();
+        let src = scripted_chunks(
+            &scope.token(),
+            spec(),
+            [produced(chunk::<i64>(info, &[v, -v, 3, -3]))],
+        );
+        let mut r = cache.wrap_reader(src, TrackScope::new(7)).unwrap();
         let mut out = fill::<i64>(4);
         assert!(
             matches!(r.read(&mut out), Ok(ReadOutcome::Frames { count, .. }) if count.get() == 4)
@@ -318,17 +304,20 @@ fn ordinary_reads_isolate_packet_variants_without_an_abr_handle() {
         (_, cache) = r.into();
     }
 }
-
 #[kithara::test]
 fn cached_typed_reads_share_exact_samples_and_observe_source_cancellation() {
     let (source, pool) = (CancelScope::new(None), CancelScope::new(None));
     let wide = 0x0123_4567_89ab_cdef_i64;
-    let pkt = chunk::<i64>(meta(spec(), 4), &[wide, -wide, 2, -2, 3, -3, 4, -4]);
+    let src = scripted_chunks(
+        &source.token(),
+        spec(),
+        [produced(chunk::<i64>(
+            meta(spec(), 4),
+            &[wide, -wide, 2, -2, 3, -3, 4, -4],
+        ))],
+    );
     let mut r = typed_cache(&pool, 2)
-        .wrap_reader(
-            scripted_chunks(&source.token(), spec(), [produced(pkt)]),
-            TrackScope::new(1),
-        )
+        .wrap_reader(src, TrackScope::new(1))
         .unwrap();
     let mut out = fill::<i64>(4);
     assert!(
@@ -340,15 +329,14 @@ fn cached_typed_reads_share_exact_samples_and_observe_source_cancellation() {
     };
     assert_eq!(tail.meta().frame_offset, 2);
     let pinned = r.pin_window(0..2).unwrap();
-    assert_eq!(
-        r.open_rt_reader()
-            .page(1)
-            .unwrap()
-            .channel(0)
-            .unwrap()
-            .as_ptr(),
-        pinned.view(1).unwrap().channel(0).unwrap().as_ptr()
-    );
+    let rt1 = r
+        .open_rt_reader()
+        .page(1)
+        .unwrap()
+        .channel(0)
+        .unwrap()
+        .as_ptr();
+    assert_eq!(rt1, pinned.view(1).unwrap().channel(0).unwrap().as_ptr());
     let mut rev = fill::<i64>(4);
     assert_eq!(r.read_reverse_planar(4, &mut [&mut rev]).unwrap(), 4);
     assert_eq!(
@@ -675,31 +663,26 @@ mod packets {
         let (abr, _state) = seek_abr(scope.token());
         let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
         let mut control = None;
+        let open = |c| {
+            control = Some(c);
+            wave(32, 2, &data)
+        };
         let audio = Audio::<(), Chunk<f32>>::open(
-            |c| {
-                control = Some(c);
-                wave(32, 2, &data)
-            },
+            open,
             pools(),
             Admission::Exact,
             Some(abr.clone()),
             &scope.token(),
         )
-        .expect("open");
-        let cache: AudioCache<_, PooledVec<Sample<f32>, 8>> = AudioCache::try_new::<Key<f32>>(
-            AudioCacheConfig::new(16_384, 2),
-            pools(),
-            &scope.token(),
-        )
-        .expect("cache");
-        let mut reader = cache
-            .wrap_reader(audio, TrackScope::new(1))
-            .expect("reader");
-        reader.seek(Duration::ZERO).expect("seek");
+        .unwrap();
+        let cfg = AudioCacheConfig::new(16_384, 2);
+        let cache: AudioCache<_, PooledVec<Sample<f32>, 8>> =
+            AudioCache::try_new::<Key<f32>>(cfg, pools(), &scope.token()).unwrap();
+        let mut reader = cache.wrap_reader(audio, TrackScope::new(1)).unwrap();
+        reader.seek(Duration::ZERO).unwrap();
         assert!(abr.is_locked());
-        control.expect("control").cancel();
-        assert!(reader.next_chunk().is_err());
-        assert!(!abr.is_locked());
+        control.unwrap().cancel();
+        assert!(reader.next_chunk().is_err() && !abr.is_locked());
         assert!(reader.read(&mut fill::<f32>(2)).is_err());
     }
 
