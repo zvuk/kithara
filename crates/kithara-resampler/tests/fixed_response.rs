@@ -303,14 +303,12 @@ fn check_rubato() {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
-#[kithara::test(native)]
+#[kithara::test(native, cfg(not(any(target_os = "macos", target_os = "ios"))))]
 fn fixed_native_response_and_heap() {
     check_rubato();
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-#[kithara::test(platform = apple, native)]
+#[kithara::test(platform = apple, native, cfg(any(target_os = "macos", target_os = "ios")))]
 fn fixed_native_response_and_heap() {
     let backend = kithara_resampler::apple::AppleAudioConverterBackend::new();
     assert!(matches!(
