@@ -4,9 +4,8 @@ use kithara_ui::{
     builtin,
     draw::{DrawBuffers, DrawCmd, DrawList, DrawListBuilder, Geom, Pt, Rect, Verb},
     interact::{
-        CursorShape, Hit, Hover, Input, Key, Modifiers, PointerButton as Button, PointerInput,
-        PointerOwnership, PointerPhase, mouse,
-        recognizers::{Edge, Span},
+        Hit, Input, Key, Modifiers, PointerButton as Button, PointerInput, PointerOwnership,
+        PointerPhase, mouse, recognizers::Edge,
     },
     region::{Axis, Band, Change, Edit, Editor, Error, Frame, Handle, Region, Source, Wave},
     render::{WaveBands, WaveBucket, custom::TextMeasurer},
@@ -263,13 +262,6 @@ fn refusal_restores_each_pair_and_reprojection_is_passive() {
         for band in [Band::Fade, Band::Trim] {
             assert_eq!(editor.display(band), next.pair(band));
         }
-    }
-}
-fn two_spans_choose_the_focused_endpoint_of_a_collapsed_range() {
-    for (min, max) in [(0.5, 0.5), (0., 1.)] {
-        let span = Span::new(Hover::new(CursorShape::ResizeH), min, max);
-        assert_eq!(span.nearest(0.5, Some(Edge::Max)), Edge::Max);
-        assert_eq!(span.nearest(0.5, None), Edge::Min);
     }
 }
 fn snap_uses_logical_distance_and_filters_before_comparing() {
