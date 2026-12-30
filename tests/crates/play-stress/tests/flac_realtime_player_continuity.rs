@@ -303,7 +303,6 @@ async fn recover(
     let player = recovery.player;
     let id = recovery.id;
     let gate = recovery.gate;
-    let trace = recovery.trace;
     let DeckEvent::UnderrunStarted {
         item,
         slot: owner,
@@ -348,7 +347,7 @@ async fn recover(
         .expect("held mark");
     assert!(
         admitted_ready(
-            trace,
+            recovery.trace,
             held.lane.segment.get(),
             held.lane.frame,
             Duration::from_secs(1)
