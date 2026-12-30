@@ -389,8 +389,10 @@ impl Editor {
         let painter = Range::new(skin);
         let h = bounds.h / 2.;
         for (band, y) in [(Band::Fade, bounds.y), (Band::Trim, bounds.y + h)] {
-            let pair = self.display(band).map(|p| self.axis.x(bounds, p));
-            painter.paint_at(&mut layer, Rect { h, y, ..bounds }, pair);
+            let pair = self.display(band);
+            let visible = pair.map(|p| (a..=b).contains(&p));
+            let selection = pair.map(|p| self.axis.x(bounds, p.clamp(a, b)));
+            painter.paint_at(&mut layer, Rect { h, y, ..bounds }, selection, visible);
         }
         if let Some(handle) = self.focus {
             let label = handle.name();

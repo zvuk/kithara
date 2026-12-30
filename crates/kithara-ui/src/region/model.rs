@@ -219,6 +219,10 @@ pub struct Frame {
 
 impl Frame {
     pub(super) fn paint_cursor(self, list: &mut DrawListBuilder, skin: &Skin) {
+        let [a, b] = self.axis.viewport;
+        if !(a..=b).contains(&self.axis.position) {
+            return;
+        }
         self.rule(
             list,
             self.axis.cursor(self.bounds),

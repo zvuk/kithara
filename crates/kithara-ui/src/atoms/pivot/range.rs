@@ -31,7 +31,7 @@ impl Range {
     pub(crate) fn paint(&self, list: &mut DrawListBuilder, value: ScalarRange, bounds: Rect) {
         let min_x = bounds.x + value.min.clamp(0.0, 1.0) * bounds.w;
         let max_x = bounds.x + value.max.clamp(0.0, 1.0) * bounds.w;
-        self.paint_at(list, bounds, [min_x, max_x]);
+        self.paint_at(list, bounds, [min_x, max_x], [true, true]);
     }
 
     pub(crate) fn paint_at(
@@ -39,6 +39,7 @@ impl Range {
         list: &mut DrawListBuilder,
         bounds: Rect,
         [min_x, max_x]: [f32; 2],
+        visible: [bool; 2],
     ) {
         let rail = Rect {
             h: self.metrics.rail_height,
@@ -56,7 +57,10 @@ impl Range {
             self.selection,
         );
         let y = bounds.y + (bounds.h - self.metrics.thumb_height) / 2.0;
-        for x in [min_x, max_x] {
+        for (x, show) in [min_x, max_x].into_iter().zip(visible) {
+            if !show {
+                continue;
+            }
             list.fill_rect(
                 Rect {
                     y,

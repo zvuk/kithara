@@ -751,6 +751,19 @@ fn drag_rejects_snap_beyond_radius(case @ (grid, press, drag, expected): (f64, f
     assert!(editor.press(area, point(press)));
     assert_eq!(preview(editor.drag(area, point(drag))).pair, expected);
 }
+fn subnormal_viewport_paints_only_finite_visible_geometry() {
+    let e = fade_on_axis([0., 4.], [1., 3.], 1., Axis::new([0., f64::from_bits(1)], 1.)?)?;
+    let mut context = TextContext::new().expect("invariant: test text context is available");
+    let mut text = TextMeasurer::from(&mut context); let mut list = DrawListBuilder::default();
+    e.paint(&mut list, &mut text, AREA, builtin::skin(), |_, _| Ok(()))?;
+    let drawing = list.finish(); let [DrawCmd::Clip { region, list }] = drawing.commands() else { panic!() };
+    assert_eq!(*region, AREA); assert_eq!(list.commands().len(), 5);
+    for cmd in list.commands() {
+        let DrawCmd::Fill { geom: Geom::Rect(r), .. } = cmd else { panic!() };
+        assert!([r.x, r.y, r.w, r.h].into_iter().all(f32::is_finite));
+    }
+    assert!(matches!(&list.commands()[3], DrawCmd::Fill { geom: Geom::Rect(r), .. } if r.x == AREA.x && r.w == AREA.w));
+}
 #[case::still(0., false)] #[case::moved(50., false)] #[case::zoom(50., true)]
 fn subnormal_capture_preserves_origin(x: f32, zoom: bool) {
     let (area, fade, full) = (bounds(100.), [1., 3.], [0., 4.]);
