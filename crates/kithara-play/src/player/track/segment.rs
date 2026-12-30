@@ -74,7 +74,7 @@ pub(super) struct Adoption {
     pub(super) seq: Seq,
     pub(super) caller: Seq,
     pub(super) segment: SegmentId,
-    pub(super) parked: Option<(SegmentId, Position)>,
+    pub(super) parked: Option<(Segment, Position)>,
     pub(super) cancelled: bool,
 }
 

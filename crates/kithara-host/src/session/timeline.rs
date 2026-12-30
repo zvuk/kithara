@@ -116,6 +116,12 @@ pub(crate) struct Placement {
     pub(crate) shared: bool,
 }
 
+#[derive(Clone, Copy)]
+struct TempoRevision {
+    caller: Option<Seq>,
+    key: (SessionEpoch, Seq),
+}
+
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(crate) struct SessionTimeline {
@@ -124,6 +130,7 @@ pub(crate) struct SessionTimeline {
     trajectory: TempoTrajectory,
     axis: Option<SessionEpoch>,
     entries: Vec<Accepted>,
+    latest_tempo: Option<TempoRevision>,
 }
 
 impl SessionTimeline {
@@ -133,11 +140,34 @@ impl SessionTimeline {
             trajectory,
             axis: None,
             entries: Vec::new(),
+            latest_tempo: None,
         }
+    }
+
+    pub(crate) fn tempo_revision(&self) -> Option<(SessionEpoch, Seq)> {
+        self.latest_tempo.map(|tempo| tempo.key)
+    }
+
+    pub(crate) fn proposed_revision(
+        &self,
+        caller: Seq,
+        epoch: SessionEpoch,
+        root: Seq,
+    ) -> (SessionEpoch, Seq) {
+        self.newer_tempo(caller)
+            .map_or((epoch, root), |held| held.key)
+    }
+
+    fn newer_tempo(&self, caller: Seq) -> Option<TempoRevision> {
+        self.latest_tempo
+            .filter(|held| held.caller.is_some_and(|last| last > caller))
     }
 
     pub(crate) fn abandon(&mut self) -> impl Iterator<Item = HostSettled> + use<> {
         self.trajectory = self.applied.clone();
+        if let Some(tempo) = &mut self.latest_tempo {
+            tempo.caller = None;
+        }
         mem::take(&mut self.entries)
             .into_iter()
             .map(|entry| entry.settled(Err(Rejection::Unanswered)))
@@ -167,8 +197,9 @@ impl SessionTimeline {
         if let (Placed::Next, HostSettingsChange::Tempo(tempo)) = (placed, change) {
             self.applied.initial_tempo(tempo);
         }
+        let named = caller.unwrap_or(batch);
         self.entries.push(Accepted {
-            caller: caller.unwrap_or(batch),
+            caller: named,
             batch,
             change,
             asap,
@@ -176,6 +207,15 @@ impl SessionTimeline {
             superseded: false,
             shared: placement.shared,
         });
+        if matches!(change, HostSettingsChange::Tempo(_))
+            && self.newer_tempo(named).is_none()
+            && let Some(epoch) = epoch.or(self.axis)
+        {
+            self.latest_tempo = Some(TempoRevision {
+                caller: Some(named),
+                key: (epoch, batch),
+            });
+        }
         self.replan();
     }
 

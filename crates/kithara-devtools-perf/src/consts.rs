@@ -1,9 +1,12 @@
+use std::time::Duration;
+
 pub(crate) const fn operation_id(name: &str) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let bytes = name.as_bytes();
-    let (mut hash, mut i) = (0xcbf2_9ce4_8422_2325_u64, 0);
+    let (mut hash, mut i) = (FNV_OFFSET_BASIS, 0);
     while i < bytes.len() {
-        hash = (hash ^ u64::from_le_bytes([bytes[i], 0, 0, 0, 0, 0, 0, 0]))
-            .wrapping_mul(0x0000_0100_0000_01b3);
+        hash = (hash ^ u64::from_le_bytes([bytes[i], 0, 0, 0, 0, 0, 0, 0])).wrapping_mul(FNV_PRIME);
         i += 1;
     }
     hash
@@ -57,3 +60,23 @@ pub(crate) const CONTROL_COMMIT: &str = "000000000000000000000000000000000000000
 pub(crate) const FORMAT_NAMES: [&str; 11] = [
     "unknown", "f32", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f64",
 ];
+
+pub(crate) const RTSAN_TEST_MODULE: &str = "session::native_engine::cpal::tests::";
+pub(crate) const RTSAN_HOST_PACKAGE: &str = "kithara-host";
+pub(crate) const RTSAN_HOST_TARGET_NAME: &str = "kithara_host";
+pub(crate) const RTSAN_HOST_USDT_FEATURE: &str = "kithara-host/usdt";
+pub(crate) const RTSAN_DOF_SECTION: &str = "sectname __dof_kithara";
+pub(crate) const RTSAN_ADMITTED_RATE: u64 = 48_000;
+pub(crate) const RTSAN_ADMITTED_CHANNELS: u64 = 2;
+pub(crate) const RTSAN_FORMAT_F32: u64 = 1;
+pub(crate) const RTSAN_FORMAT_I16: u64 = 3;
+
+pub(crate) const RTSAN_BUILD_TIMEOUT: Duration = Duration::from_secs(1_800);
+pub(crate) const RTSAN_LIST_TIMEOUT: Duration = Duration::from_secs(900);
+pub(crate) const RTSAN_RUN_TIMEOUT: Duration = Duration::from_secs(1_800);
+pub(crate) const RTSAN_PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const RTSAN_COLLECT_TIMEOUT: Duration = Duration::from_secs(900);
+pub(crate) const RTSAN_SILENT_TEST: &str =
+    "a_registered_emitter_publishes_no_record_without_an_invocation";
+pub(crate) const RTSAN_NO_REGISTRATION_TEST: &str =
+    "an_unsupported_pause_disables_pausing_for_the_stream";

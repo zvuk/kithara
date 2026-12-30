@@ -6,7 +6,8 @@ use kithara_sync::SpeedCurve;
 use kithara_test_utils::kithara;
 
 use super::fixtures::{
-    Command, Rig, answer, deck, grid, load, loaded, position, sound, sounding, trajectory,
+    Command, Rig, answer, assert_scheduled, deck, grid, load, loaded, position, sound, sounding,
+    trajectory,
 };
 use crate::{LinkedPlayer, SyncStatus};
 
@@ -67,7 +68,7 @@ fn a_late_audible_alignment_replans_from_the_batch_receipt() {
     assert!(matches!(commands[2].1, Command::Speed(_, When::At(_))));
     assert_eq!(commands[2].0, commands[3].0);
     assert!(matches!(commands[3].1, Command::Jump(_, _)));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     rig.run(|out| deck.tick(SessionFrame::new(0), out));
     assert_eq!(control.commands().len(), 4);
 }
@@ -104,7 +105,7 @@ fn a_seek_completes_the_host_speed_of_a_grid_waiting_sync() {
     );
     assert_eq!(commands[1].0, seq);
     assert!(matches!(commands[1].1, Command::Jump(_, at) if at == SessionFrame::new(128)));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     rig.settle(&mut deck, seq, &Outcome::Rejected(Rejection::Late));
     rig.run(|out| deck.tick(SessionFrame::new(0), out));
     let commands = control.commands();
@@ -137,7 +138,7 @@ fn a_grid_waiting_sync_follows_the_live_source_into_coverage() {
         ] if speed == jump && at == landing),
         "the explicit SYNC resumes as one alignment: {commands:?}"
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
 }
 
 #[kithara::test]
@@ -160,7 +161,7 @@ fn sync_off_with_a_full_deck_scope_holds_the_playing_speed() {
     let (mut deck, control, mut rig, _) = sounding();
     control.edit(|script| script.snapshot.speed = 0.75);
     let before = deck.snapshot();
-    assert_eq!(before.sync, SyncStatus::On);
+    assert_eq!(before.sync, SyncStatus::Preparing);
     assert!(LinkedPlayer::synced(&deck));
     assert!(matches!(
         before.as_ref().status,
@@ -272,7 +273,7 @@ fn sync_on_over_a_stopped_track_before_the_first_beat_cues_that_beat(#[case] gri
             .count(),
         1
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert!(deck.entry(Bound::AtOrAfter(SessionFrame::new(0))).is_some());
 }
 
@@ -291,7 +292,7 @@ fn a_beat_on_the_measured_duration_stays_inside_the_source_extent() {
     sound(&control, &mut rig, 0, 0);
     rig.run(|out| deck.sync(true, out))
         .expect("the source grid holds its last beat");
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     assert_eq!(control.commands().len(), 2);
 }
 
@@ -418,7 +419,7 @@ fn sync_on_inherits_host_speed_and_rejects_manual_speed() {
         )),
         Err(PlayError::InvalidParameter { .. })
     ));
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert!(control.commands().is_empty());
 }
 
@@ -461,7 +462,7 @@ fn explicit_alignment_enters_sync_and_jumps_at_one_future_frame() {
     sound(&control, &mut rig, 0, 6_000);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("alignment");
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     let commands = control.commands();
     assert_eq!(commands.len(), 2);
     assert_eq!(
@@ -606,7 +607,7 @@ fn enable_enters_host_sync_where_tempo_is_inherited() {
     assert!(
         matches!(rig.run(|out| deck.apply(TrackCommand::Configure(TrackSettingsChange::Speed(1.05), When::Next), out)), Err(PlayError::InvalidParameter { name, value }) if name == "speed while synchronized" && value == 1.05)
     );
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert_eq!(deck.snapshot().as_ref().speed, 1.0);
     assert!(control.commands().is_empty());
 }
@@ -671,7 +672,7 @@ fn align_now_enters_host_sync() {
     sound(&control, &mut rig, 0, 0);
     rig.run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("align now");
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_scheduled(&deck, SessionFrame::new(128));
     assert!(LinkedPlayer::synced(&deck));
     assert!(
         matches!(rig.run(|out| deck.apply(TrackCommand::Configure(TrackSettingsChange::Speed(1.05), When::Next), out)), Err(PlayError::InvalidParameter { name, value }) if name == "speed while synchronized" && value == 1.05)
@@ -723,7 +724,7 @@ fn enabling_without_a_parent_withdraws_local_geometry() {
         ]
     );
     rig.apply(&mut deck, seq, 0);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
     assert_eq!(
         deck.entry(Bound::AtOrAfter(SessionFrame::new(0))),
         Some(SessionFrame::new(0))
@@ -761,7 +762,7 @@ fn sync_on_over_a_sounding_synced_deck_sends_nothing() {
     );
 
     assert!(control.commands().is_empty(), "{:?}", control.commands());
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
 }
 
 #[kithara::test]
@@ -903,7 +904,7 @@ fn a_deck_inheriting_its_tempo_reads_it_from_the_live_session_grid() {
     );
     rig.apply(&mut deck, seq, 0);
     assert_eq!(deck.snapshot().as_ref().speed * 96.0, 120.0);
-    assert_eq!(deck.snapshot().sync, SyncStatus::On);
+    assert_eq!(deck.snapshot().sync, SyncStatus::Preparing);
 }
 
 #[kithara::test]
