@@ -49,6 +49,7 @@ const TRUNCATED_DELAY_SAMPLES: f64 = 1.0;
 const JOIN_BOUND_MICROS: u64 = 40_000;
 const JOIN_STEP_BOUND: f64 = 0.25;
 const JOIN_AMPLITUDE_BOUND: f64 = 2.0;
+const PRE_JOIN_FRAMES: usize = 256;
 
 #[kithara::fixture]
 async fn flac_source() -> (TestServerHelper, CreatedHls, SegmentGateHandle) {
@@ -104,23 +105,57 @@ async fn admitted_ready(
     .is_ok()
 }
 
-fn lane_frame_of(output_frame: u64, segment: u64) -> Option<u64> {
-    usdt_trace::events_of("chunk_admitted")
-        .into_iter()
-        .filter(|event| event.field("segment") == Some(segment))
-        .find_map(|event| {
-            let offset = event.field("frame_offset")?;
-            let frames = event.field("frames")?;
-            if frames == 0 || output_frame < offset || output_frame > offset.saturating_add(frames)
-            {
-                return None;
-            }
-            let lane = event.field("lane_frame")?;
-            Some(lane.saturating_add(output_frame.saturating_sub(offset)))
-        })
+struct AdmittedSpan {
+    physical: Range<u64>,
+    lane: Range<u64>,
 }
 
-fn join_lane_interval(segment: u64) -> Option<(u64, u64, u64)> {
+struct JoinPlan {
+    mixed: Range<usize>,
+    start_lane: u64,
+    frames: u64,
+}
+
+fn admitted_spans(segment: u64, out_rate: u32) -> Vec<AdmittedSpan> {
+    let mut pending = None;
+    let mut spans = Vec::new();
+    for event in usdt_trace::events() {
+        match event.probe {
+            "warp_output_mapped" => {
+                assert!(pending.is_none(), "unpaired Warp output");
+                pending = Some(event);
+            }
+            "chunk_admitted" => {
+                let frames = event.field("frames").expect("admitted frames");
+                if frames == 0 {
+                    continue;
+                }
+                let map = pending.take().expect("admission without Warp map");
+                assert_eq!(map.field("published_start"), event.field("frame_offset"));
+                assert_eq!(map.field("frames"), Some(frames));
+                assert_eq!(map.field("sample_rate"), Some(u64::from(out_rate)));
+                assert!(
+                    map.field("unit_geometry").is_some(),
+                    "the admitted map must report its geometry"
+                );
+                if event.field("segment") == Some(segment)
+                    && event.field("variant") == Some(u64::try_from(FLAC).expect("FLAC variant"))
+                {
+                    let physical = map.field("physical_start").expect("physical start");
+                    let lane = event.field("lane_frame").expect("lane start");
+                    spans.push(AdmittedSpan {
+                        physical: physical..physical.checked_add(frames).expect("physical end"),
+                        lane: lane..lane.checked_add(frames).expect("lane end"),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+fn join_bounds(spans: &[AdmittedSpan]) -> Option<(u64, u64, u64)> {
     let joins = usdt_trace::events_of("audio_join_processed");
     if joins.is_empty() {
         return None;
@@ -159,30 +194,56 @@ fn join_lane_interval(segment: u64) -> Option<(u64, u64, u64)> {
         0,
         "the observed join must complete before the pure oracle runs"
     );
-    let start =
-        lane_frame_of(start_out, segment).expect("join start maps onto an admitted lane chunk");
-    let end = lane_frame_of(end_out, segment).expect("join end maps onto an admitted lane chunk");
+    let mut physical_cursor = start_out;
+    let mut start_lane = None;
+    let mut lane_cursor = None;
+    for span in spans {
+        let lo = start_out.max(span.physical.start);
+        let hi = end_out.min(span.physical.end);
+        if lo < hi {
+            let lane_lo = span
+                .lane
+                .start
+                .checked_add(lo - span.physical.start)
+                .expect("join lane start");
+            let lane_hi = span
+                .lane
+                .start
+                .checked_add(hi - span.physical.start)
+                .expect("join lane end");
+            assert_eq!(
+                lo, physical_cursor,
+                "admitted spans must cover the join without gaps"
+            );
+            if let Some(previous) = lane_cursor {
+                assert_eq!(
+                    lane_lo, previous,
+                    "admitted lane spans must stay contiguous across the join"
+                );
+            }
+            start_lane.get_or_insert(lane_lo);
+            physical_cursor = hi;
+            lane_cursor = Some(lane_hi);
+        }
+    }
+    assert_eq!(
+        physical_cursor, end_out,
+        "the observed join must be fully covered by admitted spans"
+    );
+    let start = start_lane.expect("admitted join start");
+    let end = lane_cursor.expect("admitted join end");
+    assert_eq!(
+        end.checked_sub(start),
+        Some(processed),
+        "the mapped join must keep its processed length"
+    );
     Some((start, end, processed))
 }
 
-fn assert_unity_admission() {
-    assert_eq!(
-        usdt_trace::count("rate_applied"),
-        0,
-        "the capture must stay on the unity passthrough so admitted offsets are decoder output coordinates"
-    );
-    assert_eq!(
-        usdt_trace::count("rate_smoothed"),
-        0,
-        "the capture must stay on the unity passthrough so admitted offsets are decoder output coordinates"
-    );
-}
-
-fn join_mixed_range(first: LaneFrame, out_rate: u32) -> Range<usize> {
-    assert_unity_admission();
-    let Some((start, end, processed)) = join_lane_interval(first.segment.get()) else {
-        return 0..0;
-    };
+fn join_plan(first: LaneFrame, out_rate: u32) -> Option<JoinPlan> {
+    let spans = admitted_spans(first.segment.get(), out_rate);
+    assert!(!spans.is_empty(), "missing admitted geometry");
+    let (start, end, processed) = join_bounds(&spans)?;
     assert!(start <= end, "observed join boundaries must be ordered");
     let bound = JOIN_BOUND_MICROS.saturating_mul(u64::from(out_rate)) / 1_000_000;
     assert!(
@@ -193,7 +254,11 @@ fn join_mixed_range(first: LaneFrame, out_rate: u32) -> Range<usize> {
         usize::try_from(start.saturating_sub(first.frame)).expect("join start capture index");
     let end_index =
         usize::try_from(end.saturating_sub(first.frame)).expect("join end capture index");
-    start_index..end_index
+    Some(JoinPlan {
+        mixed: start_index..end_index,
+        start_lane: start,
+        frames: processed,
+    })
 }
 
 fn assert_progress(origin: SlotMark, after: SlotSnapshot, played: usize, rate: u32) {
@@ -349,8 +414,9 @@ async fn capture(
     rate: u32,
     start_variant: usize,
     trace: &usdt_trace::Scope,
-) -> (LaneFrame, Vec<f32>) {
+) -> (LaneFrame, Vec<f32>, Vec<f32>) {
     let mut pcm = Vec::new();
+    let mut tail: Vec<f32> = Vec::new();
     let mut recovered_at = None;
     let mut events = player.subscribe_underruns();
     let mut before = SlotSnapshot::default();
@@ -383,6 +449,14 @@ async fn capture(
             );
         }
         let output = player.render(BLOCK).await;
+        if initial.is_none() {
+            tail.extend_from_slice(&output);
+            let keep = (PRE_JOIN_FRAMES + BLOCK) * usize::from(CHANNELS);
+            if tail.len() > keep {
+                let excess = tail.len() - keep;
+                tail.drain(..excess);
+            }
+        }
         let Some(mut after) =
             slot(player, id).filter(|s| s.mark.is_some_and(|mark| mark.lane.frame > 0))
         else {
@@ -407,7 +481,11 @@ async fn capture(
                     abr.set_mode(AbrMode::manual(FLAC)).expect("switch to FLAC");
                 }
             }
+            let before_len = pcm.len();
             initial = flac_start(after, start_variant, rate, &output, &mut pcm);
+            let appended = pcm.len() - before_len;
+            let keep = tail.len().saturating_sub(appended);
+            tail.truncate(keep);
         }
         match events.try_recv() {
             Ok(start) => {
@@ -423,7 +501,7 @@ async fn capture(
             let played = pcm.len() / usize::from(CHANNELS);
             assert_progress(origin, after, played, rate);
             if recovered_at.is_some_and(|end| played >= end + RESUMED_FRAMES) {
-                return (origin.lane, pcm);
+                return (origin.lane, pcm, tail);
             }
         }
         assert!(
@@ -437,7 +515,13 @@ async fn capture(
     }
 }
 
-fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
+fn assert_phase(
+    first: LaneFrame,
+    pcm: &[f32],
+    rate: u32,
+    plan: Option<&JoinPlan>,
+    pre_join: &[f32],
+) {
     let sine = SinePhaseSpec {
         sample_rate: rate,
         ..SinePhaseSpec::default_440()
@@ -459,8 +543,17 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
             .copied()
             .map(f64::from)
             .collect();
+        let pre_mono: Vec<f64> = pre_join
+            .iter()
+            .skip(channel)
+            .step_by(usize::from(CHANNELS))
+            .copied()
+            .map(f64::from)
+            .collect();
         for (frame, sample) in mono.iter().copied().enumerate() {
-            if mixed.contains(&frame) {
+            if let Some(plan) = plan
+                && plan.mixed.contains(&frame)
+            {
                 continue;
             }
             let phase = delta.mul_add(frame.to_f64().expect("capture frame"), origin);
@@ -476,10 +569,12 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
                 );
             }
         }
-        let join_start = mixed.start.min(mono.len());
-        let join_end = mixed.end.min(mono.len());
+        let join_start = plan.map_or(0, |plan| plan.mixed.start.min(mono.len()));
+        let join_end = plan.map_or(0, |plan| plan.mixed.end.min(mono.len()));
         let joined = join_start < join_end;
-        if joined {
+        if let Some(plan) = plan
+            && joined
+        {
             let join = &mono[join_start..join_end];
             assert!(
                 join.iter().all(|sample| sample.is_finite()),
@@ -517,6 +612,12 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
                 .collect();
             if join_start > 0 {
                 steps.push((mono[join_start] - mono[join_start - 1]).abs());
+            } else {
+                assert!(
+                    pre_mono.len() >= READ_FRAMES_AFTER_SEEK,
+                    "the capture must retain a pure window before the join on channel {channel}"
+                );
+                steps.push((mono[0] - pre_mono[pre_mono.len() - 1]).abs());
             }
             if join_end < mono.len() {
                 steps.push((mono[join_end] - mono[join_end - 1]).abs());
@@ -525,6 +626,71 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
                 steps.iter().all(|step| *step <= JOIN_STEP_BOUND),
                 "join PCM must not step on channel {channel}"
             );
+            let (out_phase, out_amp, out_ref) = if pre_mono.len() >= READ_FRAMES_AFTER_SEEK {
+                let window = &pre_mono[pre_mono.len() - READ_FRAMES_AFTER_SEEK..];
+                let (phase, amplitude) = measure_phase_rad_window(window, delta);
+                (
+                    phase,
+                    amplitude,
+                    first
+                        .frame
+                        .checked_sub(READ_FRAMES_AFTER_SEEK as u64)
+                        .expect("the outgoing window must stay on the lane"),
+                )
+            } else if join_start >= READ_FRAMES_AFTER_SEEK {
+                let window = &mono[join_start - READ_FRAMES_AFTER_SEEK..join_start];
+                let (phase, amplitude) = measure_phase_rad_window(window, delta);
+                (
+                    phase,
+                    amplitude,
+                    first
+                        .frame
+                        .saturating_add((join_start - READ_FRAMES_AFTER_SEEK) as u64),
+                )
+            } else {
+                panic!("the capture must retain a pure window before the join");
+            };
+            let in_end = join_end + READ_FRAMES_AFTER_SEEK;
+            assert!(
+                in_end <= mono.len(),
+                "the capture must retain a pure window after the join on channel {channel}"
+            );
+            let (in_phase, in_amp) = measure_phase_rad_window(&mono[join_end..in_end], delta);
+            let in_ref = first.frame.saturating_add(join_end as u64);
+            let half = (READ_FRAMES_AFTER_SEEK / 2) as u64;
+            let check = |at: usize| {
+                let end = at + READ_FRAMES_AFTER_SEEK;
+                let (actual_phase, amplitude) = measure_phase_rad_window(&join[at..end], delta);
+                assert!(
+                    amplitude >= MIN_SIGNAL_AMP,
+                    "join PCM must keep the fitted fundamental at {at} on channel {channel}"
+                );
+                let centre = first
+                    .frame
+                    .saturating_add((join_start + at) as u64)
+                    .saturating_add(half);
+                let weight = ((centre as f64) - (plan.start_lane as f64)) / (plan.frames as f64);
+                let phi_out = delta * ((centre as f64) - (out_ref as f64)) + out_phase;
+                let phi_in = delta * ((centre as f64) - (in_ref as f64)) + in_phase;
+                let re = (1.0 - weight) * out_amp * phi_out.cos() + weight * in_amp * phi_in.cos();
+                let im = (1.0 - weight) * out_amp * phi_out.sin() + weight * in_amp * phi_in.sin();
+                let reference_amp = re.hypot(im);
+                if reference_amp >= MIN_SIGNAL_AMP {
+                    let reference_phase = im.atan2(re) - delta * (half as f64);
+                    let jump =
+                        phase_jump_samples((0.0, reference_phase), (0.0, actual_phase), sine);
+                    assert!(
+                        (-behind..=ahead).contains(&jump),
+                        "mixed phase error of {jump} samples at {at} on channel {channel}"
+                    );
+                }
+            };
+            for window in 0..windows.len() {
+                check(window * READ_FRAMES_AFTER_SEEK);
+            }
+            if !windows.is_empty() {
+                check(join.len() - READ_FRAMES_AFTER_SEEK);
+            }
         }
         let oracle = |samples: &[f64], frame: usize| {
             let (phase, amplitude) = measure_phase_rad_window(samples, delta);
@@ -543,33 +709,31 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32, mixed: Range<usize>) {
             );
         };
         let steady = if first.frame == 0 { BLOCK } else { 0 };
-        let before_end = if joined { join_start } else { mono.len() };
-        let before_start = steady.min(before_end);
-        let before = &mono[before_start..before_end];
-        let offset = if joined {
-            before.len() % READ_FRAMES_AFTER_SEEK
-        } else {
-            0
-        };
-        for (window, samples) in before[offset..]
+        for (window, samples) in mono[steady..]
             .as_chunks::<READ_FRAMES_AFTER_SEEK>()
             .0
             .iter()
             .enumerate()
         {
-            oracle(
-                samples,
-                before_start + offset + window * READ_FRAMES_AFTER_SEEK,
-            );
+            let start = steady + window * READ_FRAMES_AFTER_SEEK;
+            let end = start + READ_FRAMES_AFTER_SEEK;
+            if !joined || end <= join_start || start >= join_end {
+                oracle(samples, start);
+            }
         }
-        let after_start = if joined { join_end } else { mono.len() };
-        for (window, samples) in mono[after_start..]
-            .as_chunks::<READ_FRAMES_AFTER_SEEK>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            oracle(samples, after_start + window * READ_FRAMES_AFTER_SEEK);
+        if joined {
+            if join_start >= steady + READ_FRAMES_AFTER_SEEK
+                && (join_start - steady) % READ_FRAMES_AFTER_SEEK != 0
+            {
+                let start = join_start - READ_FRAMES_AFTER_SEEK;
+                oracle(&mono[start..join_start], start);
+            }
+            let start = join_end.max(steady);
+            if mono.len() - start >= READ_FRAMES_AFTER_SEEK
+                && (start - steady) % READ_FRAMES_AFTER_SEEK != 0
+            {
+                oracle(&mono[start..start + READ_FRAMES_AFTER_SEEK], start);
+            }
         }
     }
 }
@@ -615,13 +779,13 @@ async fn flac_realtime_player_continuity(
     .await;
     let trace = usdt_trace::scope();
     let id = player.load_config(config).await;
-    let (first, pcm) = capture(&player, id, &gate, out_rate, initial, &trace).await;
+    let (first, pcm, pre_join) = capture(&player, id, &gate, out_rate, initial, &trace).await;
     let abr = player.player().current_abr_handle().expect("HLS ABR");
     assert_eq!(abr.current_variant_index(), Some(FLAC));
     assert_eq!(player.metrics().underruns(), 1);
     assert_eq!(player.metrics().event_overflows(), 0);
     assert_eq!(player.metrics().decode_errors(), 0);
     player.close().await;
-    let mixed = join_mixed_range(first, out_rate);
-    assert_phase(first, &pcm, out_rate, mixed);
+    let plan = join_plan(first, out_rate);
+    assert_phase(first, &pcm, out_rate, plan.as_ref(), &pre_join);
 }
