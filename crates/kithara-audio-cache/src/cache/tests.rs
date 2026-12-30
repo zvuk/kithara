@@ -1245,7 +1245,7 @@ mod native {
             fs::write(&q3, bad).unwrap();
             assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &kb) == Ok(0));
         }
-        let _ = (fs::write(&q3, &raw).unwrap(), chmod(&q3, 0o000).unwrap());
+        let _ = (fs::write(&q3, raw).unwrap(), chmod(&q3, 0o000).unwrap());
         assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
         assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
         let (r4, mut c4, k4) = bootk(300, QuotaLru);
@@ -1264,7 +1264,7 @@ mod native {
         let _ = (unpin(&av4, &ab), pin(&p4));
         assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
         assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 1 "));
-        let _ = (unpin(&p4, &pb), fs::write(&av4, &ab).unwrap());
+        let _ = (unpin(&p4, &pb), fs::write(&av4, ab).unwrap());
         let mut ro4 = open_disk(r4.path(), 300, QuotaLru);
         assert!(ro4.prefetch(&k4, [0]) == Ok(0) && !p4.exists());
         assert_eq!(w_scan(&mut ro4, &k4), Ok(STORED));
@@ -1273,11 +1273,11 @@ mod native {
         let ab5 = fs::read(&av4).unwrap();
         fs::write(&av4, b"broken").unwrap();
         drop(open_disk(r4.path(), 300, QuotaLru));
-        assert!(fs::read_to_string(&q4).unwrap().starts_with("CLEAN\n"));
+        assert!(fs::read_to_string(q4).unwrap().starts_with("CLEAN\n"));
         let mut c5 = open_disk(r4.path(), 300, QuotaLru);
         assert_eq!(w_play(&mut c5, &k4), Ok(WriteStatus::Resident));
         drop(c5);
-        fs::write(&av4, &ab5).unwrap();
+        fs::write(av4, ab5).unwrap();
         assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));
     }
 

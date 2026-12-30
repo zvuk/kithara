@@ -43,7 +43,7 @@ fn find_page(root: &TestTempDir, file: &str) -> PathBuf {
     fs::read_dir(root.path().join("audio-pages-v2"))
         .unwrap()
         .filter_map(|e| Some(e.ok()?.path().join("audio-pages").join(file)))
-        .find(|p| p.is_file())
+        .find(|p| Path::is_file(p))
         .expect("page")
 }
 fn pin_file(p: &Path) -> Vec<u8> {
@@ -244,7 +244,7 @@ fn disk_invalidation_failure_does_not_reuse_a_superseded_private_page() {
     repl.seek(Duration::ZERO).unwrap();
     drain(&mut repl, 1);
     drop(repl);
-    fs::remove_dir_all(&tmp).unwrap();
+    fs::remove_dir_all(tmp).unwrap();
     unpin_file(&file, &saved_v1);
     let mut after = open(&root, &scope, dec(1027, 600.), t8);
     drain(&mut after, 1);

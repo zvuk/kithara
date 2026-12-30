@@ -256,7 +256,7 @@ where
         Ok(true)
     }
 
-    pub(super) fn append(&mut self, i: In<'_, B>, a: AppendArgs, p: OptPkt) -> ReadRes<OptIdx> {
+    pub(super) fn append(&mut self, i: &In<'_, B>, a: AppendArgs, p: OptPkt) -> ReadRes<OptIdx> {
         let (frames, span, pos, admit) = a;
         let Some(range) = linear_range(self.key.spec(), span, frames, pos) else {
             if frames != 0 {
@@ -266,7 +266,7 @@ where
         };
         let ch = usize::from(self.key.spec().channels());
         let pkt = p.and_then(|(meta, skip)| PacketTimeline::shifted(meta, skip));
-        let short = matches!(&i, Input::Planar(pl) if pl.len() < ch);
+        let short = matches!(i, Input::Planar(pl) if pl.len() < ch);
         if !admit || short || (self.chunks && pkt.is_none()) {
             self.clear_pending();
             return Ok(Some(range.end));
@@ -277,7 +277,7 @@ where
         let (pf, mut copied) = (self.cache.page_frames(), 0);
         while copied < frames {
             let end = copied + (pf - (range.start + copied) % pf).min(frames - copied);
-            if !self.append_slice(&i, (span, range.start), copied..end, pkt)? {
+            if !self.append_slice(i, (span, range.start), copied..end, pkt)? {
                 return Ok(Some(range.end));
             }
             copied = end;
@@ -397,7 +397,7 @@ where
         };
         match res {
             Ok(WriteStatus::Resident) if play => {
-                self.pinned = self.pin(start..end).map_err(cache_error)?
+                self.pinned = self.pin(start..end).map_err(cache_error)?;
             }
             Err(CacheError::Budget | CacheError::DiskPage) => {
                 self.clear_pending();

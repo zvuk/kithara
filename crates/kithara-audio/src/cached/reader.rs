@@ -364,7 +364,7 @@ where
     fn finish_frames(&mut self, o: &Buf<'_, '_, B>, f: FinishArgs, p: OptPkt, ok: bool) -> ReadRes {
         let (written, scale, position, span) = f;
         let args = (written, Some(span), position, ok);
-        let end = self.window.append(o.samples(), args, p)?;
+        let end = self.window.append(&o.samples(), args, p)?;
         let count = NonZeroUsize::new(written * scale).ok_or_else(cfg_err)?;
         let s0 = span.position_at(0).ok_or_else(seek_error)?;
         self.commit_seek(s0, p.as_ref().map(|(m, _)| m));
@@ -734,7 +734,7 @@ where
         let end = {
             let s = chunk.interleaved()?;
             self.window
-                .append(Input::Interleaved(&s), args, Some((info, 0)))?
+                .append(&Input::Interleaved(&s), args, Some((info, 0)))?
         };
         if info.frames != 0 {
             self.commit_seek(info.timestamp, Some(&info));

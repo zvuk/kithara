@@ -32,14 +32,14 @@ pub(super) fn seek_events(events: &mut EventReceiver<AudioEvent>) -> (usize, Vec
     (n, pos)
 }
 pub(super) fn frames(read: Result<ReadOutcome, AudioReadError>, n: usize) {
-    assert!(matches!(read, Ok(ReadOutcome::Frames { count, .. }) if count.get() == n));
+    assert!(matches!(read.unwrap(), ReadOutcome::Frames { count, .. } if count.get() == n));
 }
 pub(super) fn span_of(r: Result<ReadOutcome, AudioReadError>, n: usize) -> (Duration, SourceSpan) {
-    let Ok(ReadOutcome::Frames {
+    let ReadOutcome::Frames {
         count,
         position,
         source_span,
-    }) = r
+    } = r.unwrap()
     else {
         panic!()
     };

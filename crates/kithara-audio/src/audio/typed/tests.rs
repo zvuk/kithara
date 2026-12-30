@@ -56,7 +56,7 @@ fn produced<T>(chunk: T) -> TrackStep<T> {
 }
 
 fn frames_ok(res: Result<ReadOutcome, crate::AudioReadError>, n: usize) {
-    assert!(matches!(res, Ok(ReadOutcome::Frames { count, .. }) if count.get() == n));
+    assert!(matches!(res.unwrap(), ReadOutcome::Frames { count, .. } if count.get() == n));
 }
 
 fn next_i64<R: AudioRead<Chunk<i64>>>(r: &mut R) -> Box<Chunk<i64>> {
