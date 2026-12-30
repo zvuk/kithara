@@ -1030,6 +1030,7 @@ reason = "not actionable for this workspace"
 
     #[test]
     fn fresh_static_overview_reports_confirmed_crate_contours_without_gaps() {
+        const CRATE_COUNT: usize = 11;
         let (temp, ctx) = test_workspace(
             r#"[architecture.filters]
 exclude_crates = ["z*", "a*"]
@@ -1051,7 +1052,6 @@ exclude_modules = ["*::z", "*::a"]
             "architecture_complexity_index": 95,
             "contours": {"crates/demo/module": {"architecture_complexity_index": 99}}
         });
-        const CRATE_COUNT: usize = 11;
         for index in 1..=CRATE_COUNT {
             metrics["contours"][format!("crates/example-{index}")] = serde_json::json!({
                 "architecture_complexity_index": index,
