@@ -543,6 +543,20 @@ struct JoinPhase<'a> {
     half: i128,
 }
 
+fn fitted_join_reference(phase: &JoinPhase<'_>, offset: usize) -> f64 {
+    let delta = phase.view.delta;
+    let frames = phase.view.plan.frames.to_f64().expect("join frames");
+    let window = phase.window.to_f64().expect("fit window");
+    let reference: [f64; READ_FRAMES_AFTER_SEEK] = std::array::from_fn(|index| {
+        let position = (offset + index).to_f64().expect("join position");
+        let weight = position / frames;
+        let outgoing = phase.out_amp * delta.mul_add(position + window, phase.out_phase).sin();
+        let incoming = phase.in_amp * delta.mul_add(position - frames, phase.in_phase).sin();
+        (1.0 - weight).mul_add(outgoing, weight * incoming)
+    });
+    measure_phase_rad_window(&reference, delta).0
+}
+
 fn assert_join_phase(phase: &JoinPhase<'_>) {
     let JoinPhase {
         join,
@@ -560,7 +574,6 @@ fn assert_join_phase(phase: &JoinPhase<'_>) {
     let behind = view.behind;
     let ahead = view.ahead;
     let frames_f64 = view.plan.frames.to_f64().expect("join frames fit f64");
-    let half_f64 = half.to_f64().expect("half window fits f64");
     let window_f64 = window.to_f64().expect("fit window fits f64");
     let windows = join.as_chunks::<READ_FRAMES_AFTER_SEEK>().0;
     let check = |offset: usize| {
@@ -585,12 +598,17 @@ fn assert_join_phase(phase: &JoinPhase<'_>) {
         let im = out_im + in_im;
         let reference_amp = re.hypot(im);
         if reference_amp >= MIN_SIGNAL_AMP {
-            let back_shift = delta * half_f64;
-            let reference_phase = im.atan2(re) - back_shift;
+            let reference_phase = fitted_join_reference(phase, offset);
             let jump = phase_jump_samples((0.0, reference_phase), (0.0, actual_phase), sine);
             assert!(
                 (-behind..=ahead).contains(&jump),
-                "mixed phase error of {jump} samples at {offset} on channel {channel}"
+                "mixed phase error of {jump} samples at {offset} on channel {channel}, \
+                 start_lane={}, first={}, frames={}, out=({out_phase}, {out_amp}), \
+                 in=({in_phase}, {in_amp}), actual={actual_phase}, \
+                 reference={reference_phase}, amplitude={amplitude}",
+                view.plan.start_lane,
+                view.first.frame,
+                view.plan.frames,
             );
         }
     };
