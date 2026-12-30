@@ -409,13 +409,19 @@ where
             self.key_peer.invalidate(cache_key).await?;
             return Ok(None);
         }
+        let source = if self.scope.store().ephemeral_cache_capacity().is_some() {
+            KeySource::MemCache
+        } else {
+            KeySource::DiskCache
+        };
         tracing::info!(
             url = %RedactedUrl::new(url),
             bytes = bytes.len(),
-            "drm key: served from disk cache"
+            ?source,
+            "drm key: served from asset cache"
         );
         self.keys.insert(url.clone(), bytes.clone());
-        publish_key_acquired(&self.bus, url, KeySource::DiskCache, bytes.len(), None);
+        publish_key_acquired(&self.bus, url, source, bytes.len(), None);
         Ok(Some(bytes))
     }
 
@@ -1279,6 +1285,70 @@ mod tests {
             event,
             TestEvent::Drm(DrmEvent::KeyAcquired {
                 source: KeySource::Network,
+                ..
+            })
+        )));
+    }
+
+    #[kithara::test(tokio)]
+    async fn shared_memory_store_plain_key_publishes_mem_cache_acquired() {
+        let (server, requests) =
+            spawn_key_server_with_body(Bytes::from_static(consts::VALID_KEY)).await;
+        let url = server.url("/key.bin");
+        let assets = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Memory)
+            .cancel(CancelToken::never())
+            .build();
+        let bus = EventBus::new(TEST_BUS_CAPACITY);
+        let mut events = bus.subscribe();
+        let first = make_store_with_assets(&bus, CancelToken::never(), None, &assets);
+        let second = make_store_with_assets(&bus, CancelToken::never(), None, &assets);
+
+        assert_eq!(
+            first
+                .get_raw_key(&url, None)
+                .await
+                .expect("network key")
+                .as_ref(),
+            consts::VALID_KEY
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let _ = collect_events(&mut events);
+
+        assert_eq!(
+            second
+                .get_raw_key(&url, None)
+                .await
+                .expect("shared memory key")
+                .as_ref(),
+            consts::VALID_KEY
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let events = collect_events(&mut events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    TestEvent::Drm(DrmEvent::KeyAcquired {
+                        source: KeySource::MemCache,
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, TestEvent::Drm(DrmEvent::KeyAcquired { .. })))
+                .count(),
+            1
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            TestEvent::Drm(DrmEvent::KeyAcquired {
+                source: KeySource::DiskCache | KeySource::Network,
                 ..
             })
         )));

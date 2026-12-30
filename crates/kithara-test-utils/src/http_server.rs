@@ -4,7 +4,6 @@ use std::{
     future::{Future, IntoFuture, poll_fn},
     io, net,
     pin::pin,
-    task::Poll,
 };
 
 use axum::{Router, serve::ListenerExt};
@@ -102,7 +101,7 @@ impl TestHttpServer {
             let mut ready_tx = Some(ready_tx);
             poll_fn(|cx| {
                 let poll = server.as_mut().poll(cx);
-                if matches!(poll, Poll::Pending)
+                if poll.is_pending()
                     && let Some(ready_tx) = ready_tx.take()
                 {
                     ready_tx.send(()).ok();
