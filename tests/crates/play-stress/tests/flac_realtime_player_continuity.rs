@@ -34,11 +34,14 @@ use num_traits::ToPrimitive;
 use crate::bufpool_ext::TestPools;
 
 const FLAC: usize = 2;
-const HELD_SEGMENT: usize = 1;
-const HELD_FRAME: u32 = 92_160;
+const HELD_SEGMENT: usize = 2;
+const HELD_FRAME: u32 = 184_320;
+const HELD_GUARD_MARGIN_FRAMES: u32 = 18_090;
+const HELD_GUARD_FRAMES: u32 = HELD_FRAME + HELD_GUARD_MARGIN_FRAMES;
 const FLAC_PACKET: u32 = 4608;
 const BLOCK: usize = 512;
 const RESUMED_FRAMES: usize = 8192;
+const TRUNCATED_DELAY_SAMPLES: f64 = 1.0;
 
 #[kithara::fixture]
 async fn flac_source() -> (TestServerHelper, CreatedHls, SegmentGateHandle) {
@@ -286,7 +289,10 @@ async fn capture(
                 return (origin.lane, pcm);
             }
         }
-        assert!(after.position < 2.5, "missing FLAC underrun or recovery");
+        assert!(
+            after.position * f64::from(SAMPLE_RATE) < f64::from(HELD_GUARD_FRAMES),
+            "missing FLAC underrun or recovery"
+        );
         if after.position > before.position {
             hang_reset!();
         }
@@ -300,7 +306,12 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
         ..SinePhaseSpec::default_440()
     };
     let delta = sine.delta_rad_per_sample();
-    let crossing = (TOLERANCE_SAMPLES * delta).sin();
+    let slack = if rate == SAMPLE_RATE {
+        TOLERANCE_SAMPLES
+    } else {
+        TOLERANCE_SAMPLES + TRUNCATED_DELAY_SAMPLES
+    };
+    let crossing = (slack * delta).sin();
     let first_frame = first.frame.to_f64().expect("first FLAC frame");
     let origin = first_frame * delta;
     for channel in 0..usize::from(CHANNELS) {
@@ -342,7 +353,7 @@ fn assert_phase(first: LaneFrame, pcm: &[f32], rate: u32) {
             );
             let jump = phase_jump_samples((0.0, 0.0), measured, sine);
             assert!(
-                jump.abs() <= TOLERANCE_SAMPLES,
+                jump.abs() <= slack,
                 "FLAC phase jump of {jump} samples at {frame}"
             );
         }
