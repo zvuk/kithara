@@ -411,7 +411,8 @@ fn private_packet_conversions_reject_foreign_sessions_and_preserve_borrows() {
     let next = cache.prepare::<F64Key>(&k, 0..1, Exact).expect("next");
     assert_eq!((ch0(&next, 0)[7].get(), ch0(&held, 0)[7].get()), (107., 7.));
     let bytes = cache.resident_bytes();
-    (drop(held), cache.collect());
+    drop(held);
+    cache.collect();
     assert!(cache.resident_bytes() < bytes && ch0(&next, 0)[7].get() == 107.);
 }
 
@@ -1202,7 +1203,8 @@ mod native {
         }
         let (r2, mut c2, k2) = bootk(300, QuotaLru);
         let (pools, v2) = (c2.pools().clone(), r2.path().join("audio-pages-v2"));
-        (seed(&mut c2, &k2), drop(c2));
+        seed(&mut c2, &k2);
+        drop(c2);
         pin(&v2.join("_index/quarantine.v1"));
         pin(&v2.join(".quarantine"));
         let root = r2.path().into();
@@ -1239,8 +1241,7 @@ mod native {
             assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &kb) == Ok(0));
         }
         let _ = (fs::write(&q3, raw).unwrap(), chmod(&q3, 0o000).unwrap());
-        assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
-        assert_eq!(pf0(r3.path(), 900, &ka), Ok(0));
+        assert!(pf0(r3.path(), 900, &ka) == Ok(0) && pf0(r3.path(), 900, &ka) == Ok(0));
         let (r4, mut c4, k4) = bootk(300, QuotaLru);
         assert_eq!(wr(&mut c4, &k4, BackgroundScan, 3), Ok(STORED));
         drop(c4);
@@ -1250,7 +1251,8 @@ mod native {
         let mut c4 = open_disk(r4.path(), 300, QuotaLru);
         pin(&av4);
         assert_eq!(wr(&mut c4, &k4, Playback, 8), Ok(WriteStatus::Resident));
-        (c4.evict_source(k4.source_id()), drop(c4));
+        c4.evict_source(k4.source_id());
+        drop(c4);
         assert!(fs::read_to_string(&q4).unwrap().contains("\nEND 1 "));
         let _ = (unpin(&av4, &ab), pin(&p4));
         assert_eq!(pf0(r4.path(), 300, &k4), Ok(0));

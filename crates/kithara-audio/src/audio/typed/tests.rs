@@ -575,16 +575,14 @@ mod packets {
     #[kithara::test(native)]
     fn cancelled_cached_seek_releases_the_abr_lock_before_drop() {
         type OpenF32 = Audio<(), Chunk<f32>>;
-        let scope = CancelScope::new(None);
+        let (scope, mut control) = (CancelScope::new(None), None);
         let (abr, _state) = seek_abr(scope.token());
         let data = [0.5_f32, -0.5, 0.25, -0.25].map(f32::to_le_bytes).concat();
-        let mut control = None;
         let open = |c| (control = Some(c), wave(32, 2, &data)).1;
         let (a, tok) = (Some(abr.clone()), scope.token());
         let audio = OpenF32::open(open, pools(), Admission::Exact, a, &tok).unwrap();
         let cfg = AudioCacheConfig::new(16_384, 2);
-        let cache: super::TypedCache<f32> =
-            AudioCache::try_new::<Key<f32>>(cfg, pools(), &tok).unwrap();
+        let cache: TypedCache<f32> = AudioCache::try_new::<Key<f32>>(cfg, pools(), &tok).unwrap();
         let mut reader = cache.wrap_reader(audio, TrackScope::new(1)).unwrap();
         reader.seek(Duration::ZERO).unwrap();
         assert!(abr.is_locked());
