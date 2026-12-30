@@ -573,11 +573,11 @@ fn criterion_benchmarks(c: &mut Criterion) {
     ));
 
     let runtime = runtime();
+    admit(&runtime);
     register_decode(&mut group, &runtime);
     register_reverse(&mut group, &runtime);
     register_seek_back(&mut group, &runtime);
     group.finish();
-    admit(&runtime);
 }
 
 metabench::main!(

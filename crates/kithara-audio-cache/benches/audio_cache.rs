@@ -611,6 +611,12 @@ fn sequential_case(mut prepared: CopyCase) -> CopyCase {
         .reader()
         .read_rt(0, 0, black_box(&mut prepared.output))
         .expect("sequential copy");
+    assert_eq!(
+        read.frames,
+        consts::FRAMES,
+        "sequential copy fills the window"
+    );
+    assert!(read.miss.is_none(), "sequential copy stays miss-free");
     let _ = black_box(read);
     prepared
 }
@@ -657,6 +663,7 @@ fn prepare_guard_case(_: ()) -> GuardCase {
 
 fn inspect_guard_case(case: GuardCase) {
     inspect_guard(&case);
+    drop(case);
 }
 
 fn copy_bytes() -> Throughput {
@@ -678,13 +685,18 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.throughput(copy_bytes());
     group.bench_function("sequential/mono_48k", |b| {
         b.iter(|| {
-            black_box(
-                sequential
-                    .audio
-                    .reader()
-                    .read_rt(0, 0, black_box(&mut sequential.output))
-                    .expect("sequential copy"),
-            )
+            let read = sequential
+                .audio
+                .reader()
+                .read_rt(0, 0, black_box(&mut sequential.output))
+                .expect("sequential copy");
+            assert_eq!(
+                read.frames,
+                consts::FRAMES,
+                "sequential copy fills the window"
+            );
+            assert!(read.miss.is_none(), "sequential copy stays miss-free");
+            black_box(read)
         });
     });
     let read = sequential
@@ -699,10 +711,10 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
     let mut reverse = prepare_reverse();
     group.bench_function("reverse/mono_48k", |b| {
         b.iter(|| {
-            black_box(copy_reverse(
-                black_box(&reverse.audio),
-                black_box(&mut reverse.output),
-            ))
+            assert!(
+                copy_reverse(black_box(&reverse.audio), black_box(&mut reverse.output)),
+                "reverse copy fills the window"
+            );
         });
     });
     assert!(copy_reverse(&reverse.audio, &mut reverse.output));
