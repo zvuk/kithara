@@ -203,6 +203,11 @@ fn both_hosts_move_the_rack_alike_and_keep_its_siblings_fixed() {
             "End after a press outside the rack",
         ),
         (
+            vec![Step::Click(top), Step::Click(below), END, Step::Click(top)],
+            vec![trigger("fixture.page")],
+            "End after a press below the rack",
+        ),
+        (
             vec![rail(list.x + list.w - 2.0), Step::Click(top)],
             vec![trigger("fixture.row0")],
             "the right rail",
@@ -572,25 +577,44 @@ fn a_menu_follows_its_anchor_through_the_rack() {
     });
 }
 
-#[kithara::test]
-fn a_press_outside_a_window_blurs_the_field_inside_it() {
+fn fielded(clipped: bool) -> (MemResolver, [Pt; 3]) {
+    const SEARCH: &str = r#"Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
+        read: Model(id: "fixture.query"), write: Command(id: "fixture.query"))"#;
     const FIELDED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
     Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)),
         read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial")),
     Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
         child: Column(gap: 0.0, pad: 0.0, children: [
-            Search(id: "query", size: (w: Fixed(160.0), h: Fixed(26.0)),
-                read: Model(id: "fixture.query"), write: Command(id: "fixture.query")),
+            {field},
             Spacer(id: "tail", size: Some((w: Fill, h: Fixed(200.0)))),
         ])),
     Pressable(id: "page", press: Command(id: "fixture.page"),
         child: Spacer(id: "page-face", size: Some((w: Fill, h: Fill)))),
 ])"#;
 
-    let resolver = page("page", FIELDED, false);
-    let [field, dial, below] = with_retained(&resolver, Page::default(), |ui| {
+    let field = if clipped {
+        format!("Row(size:(w:Fill,h:Fixed(26.0)),gap:0.0,pad:0.0,children:[{SEARCH}])")
+    } else {
+        SEARCH.to_owned()
+    };
+    let resolver = page("page", &FIELDED.replace("{field}", &field), false);
+    let points = with_retained(&resolver, Page::default(), |ui| {
         ["demo/query", "demo/dial", "demo/page-face"].map(|path| centre(laid(ui, path)))
     });
+    (resolver, points)
+}
+
+#[kithara::test]
+fn a_page_press_takes_the_keys_from_the_dial() {
+    let (resolver, [_, dial, below]) = fielded(false);
+    let steps = [Step::Click(dial), Step::Click(below), END];
+    let expected = [trigger("fixture.page")];
+    assert_both_from(Page::default, &resolver, &steps, &expected, "dial");
+}
+
+#[kithara::test]
+fn a_press_outside_a_window_blurs_the_field_inside_it() {
+    let (resolver, [field, dial, below]) = fielded(false);
     for (outside, pressed) in [(dial, None), (below, Some(trigger("fixture.page")))] {
         let expected: Vec<UiEvent> = std::iter::once(query("a")).chain(pressed).collect();
         assert_both_from(
@@ -606,6 +630,20 @@ fn a_press_outside_a_window_blurs_the_field_inside_it() {
             "a field after a press outside its window",
         );
     }
+}
+
+#[kithara::test]
+fn a_press_above_the_window_blurs_a_scrolled_away_field() {
+    let (resolver, [field, dial, _]) = fielded(true);
+    let steps = [
+        Step::Click(field),
+        Step::Type("a", Code::KeyA),
+        Step::Wheel(field, -1.0),
+        Step::Click(dial),
+        Step::Type("b", Code::KeyB),
+    ];
+    let expected = [query("a")];
+    assert_both_from(Page::default, &resolver, &steps, &expected, "clipped");
 }
 
 /// A rack takes no keys after a press on a control that stands over its

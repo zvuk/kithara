@@ -35,19 +35,16 @@ pub const MOUSE: PointerId = PointerId(Kind::Mouse);
 /// where pointer events enter the document. No control below has to tell two
 /// pointers apart.
 #[derive(Debug, Default)]
-pub struct LeadPointer(Option<PointerId>);
+pub struct LeadPointer(Option<PointerInput>);
 
 impl LeadPointer {
-    /// Whether the document hears this event.
+    /// Whether the event belongs to the leading press.
     pub fn admits(&mut self, input: PointerInput) -> bool {
-        if self
-            .0
-            .is_some_and(|lead| input.id != lead && input.id != PointerId::EVERY)
-        {
+        if self.0.is_some_and(|lead| !lead.owns(input)) {
             return false;
         }
         match input.phase {
-            PointerPhase::Down => self.0 = Some(input.id),
+            PointerPhase::Down => self.0 = Some(input),
             PointerPhase::Up | PointerPhase::DoubleClick | PointerPhase::Cancel => self.0 = None,
             PointerPhase::Move
             | PointerPhase::Leave
@@ -55,6 +52,11 @@ impl LeadPointer {
             | PointerPhase::MoveLongPress => {}
         }
         true
+    }
+
+    /// Route other buttons on the same pointer without changing the leading press.
+    pub fn routes(&mut self, input: PointerInput) -> bool {
+        self.admits(input) || self.0.is_some_and(|lead| lead.id == input.id)
     }
 }
 
@@ -141,6 +143,18 @@ impl PointerInput {
         Self::new(PointerId::EVERY, None, PointerPhase::Cancel, None, 0)
     }
 
+    /// Whether a press owns this event. Motion has no button.
+    #[must_use]
+    pub fn owns(self, event: Self) -> bool {
+        event.id == PointerId::EVERY
+            || (event.id == self.id
+                && (!matches!(
+                    event.phase,
+                    PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+                ) || self.button.unwrap_or(PointerButton::Primary)
+                    == event.button.unwrap_or(PointerButton::Primary)))
+    }
+
     /// Whether this event presses the primary button. A host that reports no
     /// button presses the primary one.
     #[must_use]
@@ -152,7 +166,10 @@ impl PointerInput {
 
 #[must_use]
 pub const fn mouse(phase: PointerPhase, at: Option<Pt>) -> PointerInput {
-    let button = if matches!(phase, PointerPhase::Down | PointerPhase::Up) {
+    let button = if matches!(
+        phase,
+        PointerPhase::Down | PointerPhase::Up | PointerPhase::DoubleClick
+    ) {
         Some(PointerButton::Primary)
     } else {
         None
