@@ -5291,7 +5291,7 @@ mod alias_publication {
                     gate,
                 };
                 let dispatch = Dispatch::new(probes::HlsProbes(move |event: &Event<'_>| {
-                    pause.event(event)
+                    pause.event(event);
                 }));
                 let mut bytes = [0xa5];
                 let pending = tracing::dispatcher::with_default(&dispatch, || {
