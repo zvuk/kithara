@@ -242,7 +242,6 @@ impl Rig {
         Self::offline_on(Vec::new(), configure)
     }
 
-    /// The offline rig with the master slots the app ships.
     pub(crate) fn mastering() -> Self {
         Self::offline_on(production_master_fx(), |_| {})
     }

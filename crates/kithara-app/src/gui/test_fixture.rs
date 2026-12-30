@@ -72,7 +72,6 @@ pub(super) fn config(runtime: &Handle) -> AppConfig {
         .build()
 }
 
-/// The master slots the app ships, as a session publishes them at its start.
 pub(super) fn master_rack() -> FxRackSnapshot {
     let master = production_master_fx::<AppPools>();
     let slots = master
@@ -408,7 +407,6 @@ pub(super) mod retained {
         studio_over(plugins, size, snapshots, (preferences, writable), check);
     }
 
-    /// Mounts the studio over `snapshots`, so a test can publish the next one.
     pub(in crate::gui) fn studio_over(
         plugins: Vec<Registration>,
         size: (u32, u32),

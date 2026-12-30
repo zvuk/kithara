@@ -36,7 +36,6 @@ fn info(frames: usize) -> ProcInfo {
     }
 }
 
-/// The applied settings of one block and the amplitude they ask for.
 fn applied(ducking: SessionDuckingMode, volume: f32) -> (HostSettings, f32) {
     let settings = HostSettings::builder()
         .ducking(ducking)

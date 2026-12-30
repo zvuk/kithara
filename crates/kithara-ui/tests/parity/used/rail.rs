@@ -108,7 +108,6 @@ const AWAY: Act = Act::Travel(50.0, 0.0);
 const BACK: Act = Act::Travel(-50.0, 0.0);
 const COVER: [Act; 2] = [Act::Disable, Act::Enable];
 
-/// A target with an opaque mark at its left edge.
 fn cell(fields: &str) -> String {
     format!(
         r#"Pressable(id: "cell", press: Command(id: "fixture.show1"), {fields}

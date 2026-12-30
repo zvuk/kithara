@@ -216,7 +216,6 @@ impl<'a, A: App> Immediate<'a, A> {
         self.quads_at(Cursor::Unavailable)
     }
 
-    /// The same picture with the pointer at this place.
     pub(crate) fn quads_at(&mut self, cursor: Cursor) -> Vec<(Rectangle, Quad, Background)> {
         self.draw_at(cursor)
             .layers()

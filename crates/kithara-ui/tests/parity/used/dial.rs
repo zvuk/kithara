@@ -316,7 +316,6 @@ fn published(resolver: &MemResolver, desk: Desk, path: &str, acts: &[Act]) -> Ev
     [("retained", kept), ("immediate", rebuilt)]
 }
 
-/// Which of these colours each host paints after these acts, in paint order.
 pub(super) fn painted(
     resolver: &MemResolver,
     path: &str,

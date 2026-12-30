@@ -4,8 +4,9 @@ use super::mock::{
     route_loss, start_route_loss_stream, test_state,
 };
 use super::{
-    Arc, AtomicU64, HostCommand, HostSettingsChange, MetronomeConfigChange, OutputGroup, PlayError,
-    SessionDuckingMode, SessionError, Tap, TapSlot, Tempo, When, add_graph_node, kithara,
+    Arc, AtomicU64, ConfigOwner, HostCommand, HostSettingsChange, HostSettingsExec,
+    MetronomeConfigChange, OutputGroup, PlayError, SessionDuckingMode, SessionError, Tap, TapSlot,
+    Tempo, When, add_graph_node, kithara,
 };
 
 #[kithara::test]
