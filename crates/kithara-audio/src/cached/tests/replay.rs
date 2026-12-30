@@ -87,7 +87,8 @@ fn shared_window_replays_both_directions_then_resumes_on_the_first_miss() {
     assert!(rev == 4 && l == [833., 832., 831., 830.]);
     seek_drain(&mut r, 15 * PAGE);
     assert_eq!((r.inner.calls, r.inner.seeks), (16, 0));
-    let ((), mut tail) = (drop(held), [0.; 16]);
+    drop(held);
+    let mut tail = [0.; 16];
     frames(r.read(&mut tail), 6);
     assert_eq!(&tail[..4], &[1024., -1024., 1025., -1025.]);
     assert!(matches!(r.read(&mut tail), Ok(ReadOutcome::Eof { .. })) && r.inner.seeks == 1);
@@ -396,8 +397,9 @@ fn chunk_metadata_owns_generation_when_session_has_no_accessor() {
             let same = id == prev;
             assert!((r.key() == &key) == same && w.is_cancelled() == !same);
             assert!(same || r.open_rt_reader().page(0).is_err());
-            let (k2, ()) = (r.key().clone(), r.pin_window(0..0).unwrap());
-            assert_eq!(r.key(), &k2);
+            let key = r.key().clone();
+            r.pin_window(0..0).unwrap();
+            assert_eq!(r.key(), &key);
             prev = id;
         }
         is_eof(&mut r);

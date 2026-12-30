@@ -69,7 +69,6 @@ fn coarse_seek_trims_the_resident_predecessor(#[case] chunks: bool) {
 fn cached_seek_supersedes_a_pending_resume_at_the_same_position() {
     let (_scope, mut r) = setup_chunked();
     drain(&mut r, 1);
-    let page_two = time(r.spec(), 2 * PAGE);
     seek_drain(&mut r, 2 * PAGE);
     seek_drain(&mut r, 0);
     r.inner.decoder.pending = true;
