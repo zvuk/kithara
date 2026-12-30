@@ -14,7 +14,7 @@ use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
 use kithara_test_utils::kithara;
 use triple_buffer::{Input, Output};
 
-use super::{Applied, Binding, Request, SamplerState};
+use super::registration::{Applied, Binding, Request, SamplerState};
 use crate::session::transport::TransportState;
 
 pub(crate) struct SamplerNode {

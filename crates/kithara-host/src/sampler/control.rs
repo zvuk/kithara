@@ -8,7 +8,7 @@ use kithara_sampler::{
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use triple_buffer::{Input, Output};
 
-use super::{Applied, Request, Route, SamplerError, SamplerSnapshot, SamplerState};
+use super::registration::{Applied, Request, Route, SamplerError, SamplerSnapshot, SamplerState};
 use crate::{DeckId, PlayError};
 
 struct Observation {

@@ -21,6 +21,7 @@ pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
     owner.apply(command)
 }
 
+#[derive_where::derive_where(Default)]
 pub(crate) struct OwnerPosts<C> {
     closing: Vec<(DeckId, Answer<PlayError>)>,
     deferred: Vec<Post<C, PlayError>>,
@@ -28,10 +29,7 @@ pub(crate) struct OwnerPosts<C> {
 
 impl<C> OwnerPosts<C> {
     pub(crate) fn new() -> Self {
-        Self {
-            closing: Vec::new(),
-            deferred: Vec::new(),
-        }
+        Self::default()
     }
 
     pub(crate) fn drain<S, O: HostOwner<S, Command = C>>(

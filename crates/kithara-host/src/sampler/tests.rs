@@ -24,7 +24,8 @@ use kithara_test_utils::{
 };
 
 use super::{
-    HostedSampler, SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState, SamplerTarget,
+    control::{HostedSampler, SamplerTarget},
+    registration::{SamplerError, SamplerRegistration, SamplerSnapshot, SamplerState},
 };
 use crate::{
     DeckId, Host, HostCommand, HostConfig, HostSettings, HostSettingsChange, InterruptionKind,
