@@ -22,9 +22,9 @@ use super::{
     },
 };
 use crate::{
-    AudioControl, AudioEvent, AudioLaneEvent, AudioRead, AudioReadError, AudioReader, AudioSession,
-    ChunkOutcome, DecoderChangeCause, DecoderEvent, FailureSource, PendingReason, ReadOutcome,
-    SeekOutcome, SourceDiscontinuity, SourceRead, TrackFailureKind,
+    AudioEvent, AudioLaneEvent, AudioRead, AudioReadError, AudioReader, AudioSession, ChunkOutcome,
+    DecoderChangeCause, DecoderEvent, FailureSource, PendingReason, ReadOutcome, SeekOutcome,
+    SourceDiscontinuity, SourceRead, TrackFailureKind,
 };
 
 enum Decoder {
@@ -731,10 +731,11 @@ where
             m.end_timestamp,
             admit,
         );
-        let s = chunk.interleaved()?;
-        let end = self
-            .window
-            .append(Input::Interleaved(&s), args, Some((info, 0)))?;
+        let end = {
+            let s = chunk.interleaved()?;
+            self.window
+                .append(Input::Interleaved(&s), args, Some((info, 0)))?
+        };
         if info.frames != 0 {
             self.commit_seek(info.timestamp, Some(&info));
         }

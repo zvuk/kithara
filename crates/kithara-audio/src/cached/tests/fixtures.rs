@@ -348,12 +348,11 @@ impl AudioSource for Deferred {
 pub(super) fn deferred(s: &CancelScope, r: bool, b: usize, o: usize) -> (Audio<()>, AbrHandle) {
     let (ph, abr) = (Arc::new(PlayheadState::new()), abr_handle(1, s.token()));
     let mut d = Decoder::with(16 * PAGE + 3, 0, 0., None);
+    let sp = d.spec;
     (d.coarse_back, d.overshoot) = (b, o);
     let src = Deferred(Chunked::from_decoder(d, None, None), ph.clone(), r);
-    (
-        Audio::with_source(src, src.0.spec(), ph, Some(abr.clone()), &s.token()),
-        abr,
-    )
+    let audio = Audio::with_source(src, sp, ph, Some(abr.clone()), &s.token());
+    (audio, abr)
 }
 pub(super) fn cache(s: &CancelScope) -> AudioCache<test_pools::TestPools> {
     let cfg = AudioCacheConfig::new(6 * BYTES, PAGE);

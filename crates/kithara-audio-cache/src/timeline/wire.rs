@@ -164,9 +164,9 @@ impl PacketLayout {
         }
         let (timed, owner) = (self.timed, self.owner);
         let packets = PacketTimeline { runs, timed, owner };
+        let cov = self.count == 0 || packets.covers(frames);
         let sorted = packets.runs.is_sorted_by(|l, r| l.start < r.start);
-        let ok =
-            rem == 0 && packets.covers(frames) && sorted && packets.descriptor()? == self.header;
+        let ok = rem == 0 && cov && sorted && packets.descriptor()? == self.header;
         ok.then_some(packets).ok_or(DiskPage)
     }
 }

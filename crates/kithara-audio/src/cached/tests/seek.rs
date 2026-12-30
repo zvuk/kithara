@@ -4,8 +4,8 @@ use kithara_test_utils::kithara;
 
 use super::{
     fixtures::{
-        Chunked, Decoder, PAGE, abr_handle, cache, decoder_change, drain, identified, setup,
-        setup_chunked, setup_deferred, time, wrap,
+        Decoder, PAGE, abr_handle, cache, decoder_change, drain, identified, setup, setup_chunked,
+        setup_deferred, time, wrap,
     },
     replay::{chunk, frames, seek_events, span_of},
 };
