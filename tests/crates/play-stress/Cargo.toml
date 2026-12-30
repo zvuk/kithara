@@ -18,7 +18,7 @@ load = ["kithara-integration-tests/load"]
 no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 
 [dependencies]
-kithara = { workspace = true, features = ["test", "backend-cpal", "download", "mock", "offline", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread"] }
+kithara = { workspace = true, features = ["test", "backend-cpal", "download", "mock", "offline", "resample-rubato", "signal", "stretch-signalsmith", "tokio-net", "tokio-rt-multi-thread", "usdt"] }
 kithara-integration-tests = { workspace = true, features = ["all"] }
 kithara-test-utils = { workspace = true, features = ["test", "hang", "mock", "temp-dir"] }
 

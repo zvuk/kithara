@@ -1,7 +1,8 @@
 use std::{
     mem,
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
@@ -16,7 +17,7 @@ use super::{
     state::State,
 };
 use crate::{
-    Command, Refusal, SampleBacking, SamplerControl, SlotConfig, SlotId, Voices, consts,
+    BusId, Command, Refusal, SampleBacking, SamplerControl, SlotConfig, SlotId, Voices, consts,
     voice::{DronePool, FilterSlot, VoiceRender},
 };
 
@@ -36,6 +37,9 @@ pub struct SamplerConfig {
     /// Maximum concurrent voices; exceeding it refuses without stealing.
     #[config(builder(default = consts::VOICES))]
     pub(crate) voices: NonZeroUsize,
+    /// Stereo output destinations sharing the voice pool (`1..=32`).
+    #[config(builder(default = consts::BUSES))]
+    pub(crate) buses: NonZeroUsize,
     /// Maximum concurrent DFD streaming tails.
     #[config(builder(default = consts::DFD_STREAMS))]
     pub(crate) dfd_streams: usize,
@@ -86,7 +90,19 @@ impl Sampler {
         drones_count: usize,
         drones: DronePool,
     ) -> SamplerResult<Self> {
+        static NEXT_BUS_SCOPE: AtomicU64 = AtomicU64::new(1);
+        let bus_count = config.validate_buses()?;
         let channels = config.channels()?;
+        if bus_count > 1 && channels.get() < consts::DEFAULT_CHANNELS {
+            return Err(SamplerError::Channels);
+        }
+        let bus_scope = NEXT_BUS_SCOPE
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                (current != 0).then(|| current.wrapping_add(1))
+            })
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or(SamplerError::BusScope)?;
         let required = config.initial_slots.len();
         let slots = config
             .slots
@@ -97,7 +113,7 @@ impl Sampler {
                 capacity: slots,
             });
         }
-        let state = State::new(&config, drones_count);
+        let state = State::new(&config, drones_count, bus_scope);
         for (index, slot) in config.initial_slots.iter().enumerate() {
             let Some(slot) = slot else { continue };
             state
@@ -107,13 +123,19 @@ impl Sampler {
                     reason,
                 })?;
         }
-        let scratch = State::new(&config, drones_count);
+        let scratch = State::new(&config, drones_count, bus_scope);
         let (sender, inbox) =
             channel::<Voices>(ChannelConfig::builder().capacity(config.commands).build());
         let (dfd_pool, retired) = dfd_channel(config.dfd_streams, config.commands.get());
         let voices = config.voices.get();
         let mut table = config.initial_slots;
         table.resize_with(slots, || None);
+        let buses: Box<[BusId]> = (0..bus_count)
+            .map(|index| BusId {
+                scope: bus_scope,
+                index,
+            })
+            .collect();
         let control = SamplerControl::new(
             sender,
             FrameCount::new(config.horizon.get()),
@@ -121,6 +143,7 @@ impl Sampler {
             slots
                 .saturating_add(voices)
                 .saturating_add(config.dfd_streams),
+            buses,
         );
         let engine = Engine {
             dfd_pool,
@@ -171,12 +194,21 @@ impl Sampler {
         max_drone_voices: usize,
         pools: &PoolRegion<S>,
     ) -> SamplerResult<Self> {
+        config.validate_buses()?;
+        let channels = config.channels()?;
         let count = max_drone_voices.min(config.voices.get());
-        let drones = DronePool::try_new(count, config.channels()?.get(), pools)?;
+        let drones = DronePool::try_new(count, channels.get(), pools)?;
         Self::prepare(config, count, drones)
     }
 
     delegate::delegate! {
+        to self.control {
+            #[must_use]
+            pub fn buses(&self) -> &[BusId];
+
+            #[must_use]
+            pub fn bus(&self, index: usize) -> Option<BusId>;
+        }
         to self.render {
             #[must_use]
             pub fn active_voices(&self) -> usize;
@@ -200,6 +232,26 @@ impl Sampler {
                 output: &OutputContext,
                 planes: &mut [&mut [f32]],
             ) -> Result<RenderReport, RenderError>;
+
+            /// Clears `2 * bus_count` stereo planes and renders each voice into its bus.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid frame count, bus plane count, or plane length.
+            pub fn render_buses(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
+
+            /// Mixes voices into `2 * bus_count` stereo planes without clearing.
+            ///
+            /// # Errors
+            /// Returns [`RenderError`] for invalid frame count, bus plane count, or plane length.
+            pub fn mix_into_buses(
+                &mut self,
+                output: &OutputContext,
+                planes: &mut [&mut [f32]],
+            ) -> Result<RenderReport, RenderError>;
         }
     }
 }
@@ -209,6 +261,17 @@ impl SamplerConfig {
         NonZeroUsize::new(self.max_channels)
             .filter(|n| n.get() <= consts::MAX_CHANNELS)
             .ok_or(SamplerError::Channels)
+    }
+
+    fn validate_buses(&self) -> SamplerResult<usize> {
+        let requested = self.buses.get();
+        if requested > consts::MAX_BUSES {
+            return Err(SamplerError::Buses {
+                requested,
+                max: consts::MAX_BUSES,
+            });
+        }
+        Ok(requested)
     }
 }
 
@@ -255,6 +318,11 @@ impl SamplerRender {
         self.engine.state.voices.iter().flatten().count()
     }
 
+    #[must_use]
+    pub const fn bus_count(&self) -> usize {
+        self.engine.state.bus_count
+    }
+
     /// Adds voices to existing output.
     /// # Errors
     /// Returns [`RenderError`] for invalid output dimensions.
@@ -272,6 +340,12 @@ impl SamplerRender {
         planes: &mut [&mut [f32]],
         clear: bool,
     ) -> Result<RenderReport, RenderError> {
+        if self.bus_count() > 1 {
+            return Err(RenderError::Buses {
+                buses: self.bus_count(),
+                planes: planes.len(),
+            });
+        }
         let frames = output.frame_count().ok_or(RenderError::Frames)?;
         if !(1..=self.channels.get()).contains(&planes.len()) {
             return Err(RenderError::Channels);
@@ -290,7 +364,13 @@ impl SamplerRender {
         let mut report = RenderReport::default();
         let Self { engine, inbox, .. } = self;
         inbox.run_block(output.output_frames().start, frames, |step| match step {
-            Step::Run(range) => engine.mix(planes, range, output.sample_rate(), &mut report),
+            Step::Run(range) => engine.mix(
+                planes,
+                planes.len(),
+                range,
+                output.sample_rate(),
+                &mut report,
+            ),
             Step::Due(due) => engine.execute(due, output),
         });
         report.active_voices = self.active_voices();
@@ -307,6 +387,74 @@ impl SamplerRender {
         planes: &mut [&mut [f32]],
     ) -> Result<RenderReport, RenderError> {
         self.process(output, planes, true)
+    }
+
+    /// Clears `2 * bus_count` stereo planes and renders each voice into its bus.
+    ///
+    /// # Errors
+    /// Returns [`RenderError`] for invalid frame count, bus plane count, or plane length.
+    pub fn render_buses(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+    ) -> Result<RenderReport, RenderError> {
+        self.process_buses(output, planes, true)
+    }
+
+    /// Mixes voices into `2 * bus_count` stereo planes without clearing.
+    ///
+    /// # Errors
+    /// Returns [`RenderError`] for invalid frame count, bus plane count, or plane length.
+    pub fn mix_into_buses(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+    ) -> Result<RenderReport, RenderError> {
+        self.process_buses(output, planes, false)
+    }
+
+    fn process_buses(
+        &mut self,
+        output: &OutputContext,
+        planes: &mut [&mut [f32]],
+        clear: bool,
+    ) -> Result<RenderReport, RenderError> {
+        let frames = output.frame_count().ok_or(RenderError::Frames)?;
+        if self.channels.get() < consts::DEFAULT_CHANNELS {
+            return Err(RenderError::Channels);
+        }
+        let buses = self.bus_count();
+        if planes.len() != buses.saturating_mul(consts::DEFAULT_CHANNELS) {
+            return Err(RenderError::Buses {
+                buses,
+                planes: planes.len(),
+            });
+        }
+        if let Some(plane) = planes.iter().find(|p| p.len() < frames) {
+            return Err(RenderError::Plane {
+                frames,
+                len: plane.len(),
+            });
+        }
+        if clear {
+            for plane in &mut *planes {
+                plane[..frames].fill(0.0);
+            }
+        }
+        let mut report = RenderReport::default();
+        let Self { engine, inbox, .. } = self;
+        inbox.run_block(output.output_frames().start, frames, |step| match step {
+            Step::Run(range) => engine.mix(
+                planes,
+                consts::DEFAULT_CHANNELS,
+                range,
+                output.sample_rate(),
+                &mut report,
+            ),
+            Step::Due(due) => engine.execute(due, output),
+        });
+        report.active_voices = self.active_voices();
+        Ok(report)
     }
 }
 
@@ -346,6 +494,7 @@ impl Engine {
             }
             self.swap_binding(&mut commands[index]);
         }
+        self.scratch.sweep_finished();
         let changes = self.state.dfd_busy.iter().zip(&self.scratch.dfd_busy);
         let retired = changes
             .enumerate()
@@ -374,6 +523,7 @@ impl Engine {
     fn mix(
         &mut self,
         planes: &mut [&mut [f32]],
+        stride: usize,
         range: Range<usize>,
         rate: NonZeroU32,
         report: &mut RenderReport,
@@ -393,7 +543,9 @@ impl Engine {
                 routes: &self.state.routes[idx],
                 rate,
             };
-            let step = voice.render(&mut ctx, planes, range.clone());
+            let offset = voice.bus * stride;
+            let bus_planes = &mut planes[offset..offset + stride];
+            let step = voice.render(&mut ctx, bus_planes, range.clone());
             report.tail_underruns += step.underruns;
             report.tail_failures += step.failures;
             if !step.live
@@ -424,6 +576,10 @@ pub enum SamplerError {
     Slots { required: usize, capacity: usize },
     #[error("maximum channels must be in 1..=8")]
     Channels,
+    #[error("buses ({requested}) must be in 1..={max}")]
+    Buses { requested: usize, max: usize },
+    #[error("bus scopes exhausted")]
+    BusScope,
     #[error("invalid initial slot {slot:?}: {reason}")]
     Slot { slot: SlotId, reason: Refusal },
     #[error(transparent)]
@@ -442,4 +598,6 @@ pub enum RenderError {
     Channels,
     #[error("output plane holds {len} frames; block requires {frames}")]
     Plane { frames: usize, len: usize },
+    #[error("output has {planes} planes; sampler requires {buses} stereo buses")]
+    Buses { buses: usize, planes: usize },
 }

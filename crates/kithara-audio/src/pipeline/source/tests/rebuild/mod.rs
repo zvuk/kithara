@@ -26,6 +26,7 @@ use crate::{
     traits::AudioSource,
 };
 
+mod cache;
 mod change;
 mod fixtures;
 mod lifecycle;
