@@ -42,20 +42,18 @@ pub struct Args {
     sources: Vec<String>,
 }
 
-impl Args {
-    #[cfg(feature = "symphonia")]
-    pub(crate) fn decoder_backend(&self) -> DecoderBackend {
-        if self.symphonia {
-            DecoderBackend::Symphonia
-        } else {
-            DecoderBackend::default()
-        }
-    }
-
-    #[cfg(not(feature = "symphonia"))]
-    pub(crate) fn decoder_backend(&self) -> DecoderBackend {
+#[cfg(feature = "symphonia")]
+pub(crate) fn decoder_backend(args: &Args) -> DecoderBackend {
+    if args.symphonia {
+        DecoderBackend::Symphonia
+    } else {
         DecoderBackend::default()
     }
+}
+
+#[cfg(not(feature = "symphonia"))]
+pub(crate) fn decoder_backend(_: &Args) -> DecoderBackend {
+    DecoderBackend::default()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]

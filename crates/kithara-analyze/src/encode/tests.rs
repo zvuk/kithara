@@ -21,7 +21,7 @@ use super::{binary, json as encode};
 use crate::{
     Args, Batch,
     analysis::{Engine, jobs},
-    input::Track,
+    input::{self, Track},
 };
 
 fn publication() -> AnalysisProgress {
@@ -317,7 +317,12 @@ async fn silence_has_a_null_key_and_the_key_fingerprint() {
         .expect("engine");
     let result = engine.analyze(&batch.tracks[0]).await;
     let record: Value = serde_json::from_slice(
-        &encode(&batch.tracks[0], &result, batch.args.decoder_backend()).expect("encode"),
+        &encode(
+            &batch.tracks[0],
+            &result,
+            input::decoder_backend(&batch.args),
+        )
+        .expect("encode"),
     )
     .expect("json");
     assert_eq!(record["status"], "complete");

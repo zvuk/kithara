@@ -127,7 +127,7 @@ fn failure(stage: &str) -> Value {
     json!({"status":"failed", "stage":stage})
 }
 
-fn queue_error(error: QueueError) -> Value {
+fn queue_error(error: &QueueError) -> Value {
     let kind = match error {
         QueueError::NotReady(_) => "QueueError::NotReady",
         QueueError::Play(_) => "QueueError::Play",
@@ -143,7 +143,7 @@ fn queue_errors_are_capture_failures() {
         QueueError::Play(kithara::play::PlayError::NotReady),
         QueueError::NoRuntime,
     ] {
-        let report = queue_error(error);
+        let report = queue_error(&error);
         assert_eq!(report["status"], "failed");
         assert_eq!(report["stage"], "queue");
     }
@@ -263,7 +263,7 @@ async fn append(host: &Host, deck: &Deck, path: &Path) -> Result<TrackId, Value>
     let control = deck.control().clone();
     host.run(move || control.append(TrackSource::Config(Box::new(source))))
         .await
-        .map_err(queue_error)
+        .map_err(|error| queue_error(&error))
 }
 
 async fn deliver(
@@ -451,7 +451,7 @@ async fn mute(host: &Host, deck: &Deck, item: TrackId) -> Result<(), Value> {
     let control = deck.control().clone();
     host.run(move || control.gain_program(item, program))
         .await
-        .map_err(queue_error)
+        .map_err(|error| queue_error(&error))
 }
 
 async fn drive(
@@ -497,7 +497,7 @@ async fn drive(
     while host.position() < limit_frames {
         let control = deck.control().clone();
         let (_, _, tick) = host.render_timed(BLOCK, move |_| control.tick()).await;
-        tick.map_err(queue_error)?;
+        tick.map_err(|error| queue_error(&error))?;
         pcm.record(&mut master)?;
         if host.position() == block_frames {
             wait_for_loader_done_event(
@@ -538,7 +538,7 @@ async fn drive(
             let control = deck.control().clone();
             host.run(move || control.next(Transition::Crossfade))
                 .await
-                .map_err(queue_error)?;
+                .map_err(|error| queue_error(&error))?;
             next_frame = Some(host.position());
         }
         if playing == [true, true] {

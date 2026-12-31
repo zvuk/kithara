@@ -119,7 +119,7 @@ impl Engine {
                 .build(),
         );
         Ok(Self {
-            backend: args.decoder_backend(),
+            backend: input::decoder_backend(args),
             worker,
             store,
             cancel,

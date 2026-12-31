@@ -10,9 +10,9 @@ fn decoder_selection_is_local_to_the_batch() {
     use kithara::decode::DecoderBackend;
 
     let pinned = Args::try_parse_from(["analyze", "--symphonia", "-"]).expect("pinned");
-    assert_eq!(pinned.decoder_backend(), DecoderBackend::Symphonia);
+    assert_eq!(super::decoder_backend(&pinned), DecoderBackend::Symphonia);
     let ordinary = Args::try_parse_from(["analyze", "-"]).expect("default");
-    assert_eq!(ordinary.decoder_backend(), DecoderBackend::default());
+    assert_eq!(super::decoder_backend(&ordinary), DecoderBackend::default());
 }
 
 #[kithara::test]

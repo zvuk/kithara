@@ -170,6 +170,10 @@ pub fn fused_seam_stereo() -> Vec<f32> {
     samples(&assets::beat_input_fused_seam_stereo())
 }
 
+/// Returns the pop backbeat recording as stereo frames.
+///
+/// # Panics
+/// Panics if the fixture is unavailable or contains an incomplete stereo frame.
 #[cfg(feature = "rhythm")]
 #[kithara::fixture]
 #[must_use]
@@ -180,6 +184,7 @@ pub fn pop_backbeats() -> Vec<[f32; 2]> {
     frames.to_vec()
 }
 
+/// Returns each pop control with its rhythm class and tempo in BPM.
 #[cfg(feature = "rhythm")]
 #[kithara::fixture]
 #[must_use]
