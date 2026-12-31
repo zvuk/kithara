@@ -324,8 +324,9 @@ symphonia = { workspace = true }
 kithara-test-dylib = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-criterion = { workspace = true }
 kithara-audio-cache = { workspace = true }
+
+criterion = { workspace = true }
 metabench = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]

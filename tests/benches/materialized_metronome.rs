@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{hint::black_box, num::NonZeroU32};
+use std::num::NonZeroU32;
 
 use criterion::{Criterion, Throughput};
 use kithara::{
@@ -123,7 +123,7 @@ async fn measure_enabled(host: &OfflineHostHarness<TestPools>) -> Duration {
     for _ in 0..sequence_blocks() {
         let (elapsed, samples) = host.render_cpu_elapsed(block_frames()).await;
         cpu += elapsed;
-        drop(black_box(samples));
+        drop(std::hint::black_box(samples));
     }
     cpu
 }
@@ -202,7 +202,7 @@ fn check_capture(enabled: &Capture, disabled: &Capture) {
         enabled_checksum, disabled_checksum,
         "enabled output differs from the silent control"
     );
-    let _ = black_box(enabled_checksum);
+    let _ = std::hint::black_box(enabled_checksum);
     admit_click_idle(&enabled.pcm, enabled_channels);
 }
 
@@ -274,7 +274,7 @@ fn close_baseline(baseline: Baseline) {
 )]
 fn baseline_callback(baseline: Baseline) -> Baseline {
     let cpu = baseline.runtime.block_on(measure_enabled(&baseline.host));
-    let _ = black_box(cpu);
+    let _ = std::hint::black_box(cpu);
     baseline
 }
 

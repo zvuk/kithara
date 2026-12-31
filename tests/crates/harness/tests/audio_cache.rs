@@ -138,7 +138,8 @@ fn assert_disk_evicted_miss(cache: &mut AudioCache<TestPools>, key: &Materializa
     assert_eq!(cache.prefetch(key, [0]).expect("resident restore"), 1);
     assert!(cache.contains_page(key, 0));
     assert!(!cache.contains_page(key, 1));
-    let pinned = cache.pin(key, 0..1).expect("resident pin");
+    let pinned = cache.pin(key, 0..2).expect("partially resident window");
+    assert!(pinned.view(1).is_none());
     let mut output = [-1.; 8];
     let resident = callback_at(&pinned, 0, &mut output).expect("resident read");
     assert_eq!(resident.frames, 8);

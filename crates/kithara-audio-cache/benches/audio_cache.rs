@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{cell::RefCell, hint::black_box, num::NonZeroU32};
+use std::{cell::RefCell, num::NonZeroU32};
 
 use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 use kithara_assets::{AssetStore, StorageBackend};
@@ -406,14 +406,14 @@ fn admit_changed_keys(case: &mut KeyCase) -> [MaterializedAudio; 2] {
     [
         case.cache
             .materialize(
-                black_box(&case.keys[1]),
+                std::hint::black_box(&case.keys[1]),
                 consts::PAGE,
                 &mut ramp_bias(1_000),
             )
             .expect("revision content"),
         case.cache
             .materialize(
-                black_box(&case.keys[2]),
+                std::hint::black_box(&case.keys[2]),
                 consts::PAGE,
                 &mut ramp_bias(2_000),
             )
@@ -592,8 +592,11 @@ fn prefetch_index(case: &DiskCase) -> usize {
 fn lookup_case(mut prepared: Resident) -> Resident {
     let index = prepared.cursor % consts::PAGE_COUNT;
     prepared.cursor = prepared.cursor.wrapping_add(1);
-    let sample = lookup_sample(black_box(&prepared.audio), black_box(index));
-    let _ = black_box(sample);
+    let sample = lookup_sample(
+        std::hint::black_box(&prepared.audio),
+        std::hint::black_box(index),
+    );
+    let _ = std::hint::black_box(sample);
     prepared
 }
 
@@ -612,7 +615,7 @@ fn sequential_case(mut prepared: CopyCase) -> CopyCase {
     let read = prepared
         .audio
         .reader()
-        .read_rt(0, 0, black_box(&mut prepared.output))
+        .read_rt(0, 0, std::hint::black_box(&mut prepared.output))
         .expect("sequential copy");
     assert_eq!(
         read.frames,
@@ -620,7 +623,7 @@ fn sequential_case(mut prepared: CopyCase) -> CopyCase {
         "sequential copy fills the window"
     );
     assert!(read.miss.is_none(), "sequential copy stays miss-free");
-    let _ = black_box(read);
+    let _ = std::hint::black_box(read);
     prepared
 }
 
@@ -637,8 +640,8 @@ fn prepare_sequential(_: ()) -> CopyCase {
 #[bench::mono_48k(())]
 fn reverse_case(mut prepared: CopyCase) -> CopyCase {
     assert!(copy_reverse(
-        black_box(&prepared.audio),
-        black_box(&mut prepared.output)
+        std::hint::black_box(&prepared.audio),
+        std::hint::black_box(&mut prepared.output)
     ));
     prepared
 }
@@ -680,7 +683,10 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
         b.iter(|| {
             let index = lookup.cursor % consts::PAGE_COUNT;
             lookup.cursor = lookup.cursor.wrapping_add(1);
-            black_box(lookup_sample(black_box(&lookup.audio), black_box(index)))
+            std::hint::black_box(lookup_sample(
+                std::hint::black_box(&lookup.audio),
+                std::hint::black_box(index),
+            ))
         });
     });
 
@@ -691,7 +697,7 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
             let read = sequential
                 .audio
                 .reader()
-                .read_rt(0, 0, black_box(&mut sequential.output))
+                .read_rt(0, 0, std::hint::black_box(&mut sequential.output))
                 .expect("sequential copy");
             assert_eq!(
                 read.frames,
@@ -699,7 +705,7 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
                 "sequential copy fills the window"
             );
             assert!(read.miss.is_none(), "sequential copy stays miss-free");
-            black_box(read)
+            std::hint::black_box(read)
         });
     });
     let read = sequential
@@ -715,7 +721,10 @@ fn bench_resident_reads(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.bench_function("reverse/mono_48k", |b| {
         b.iter(|| {
             assert!(
-                copy_reverse(black_box(&reverse.audio), black_box(&mut reverse.output)),
+                copy_reverse(
+                    std::hint::black_box(&reverse.audio),
+                    std::hint::black_box(&mut reverse.output)
+                ),
                 "reverse copy fills the window"
             );
         });
@@ -754,7 +763,7 @@ fn bench_admission(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.bench_function("content_invalidation", |b| {
         b.iter_batched_ref(
             prepare_keys,
-            |case| black_box(admit_changed_keys(case)),
+            |case| std::hint::black_box(admit_changed_keys(case)),
             BatchSize::PerIteration,
         );
     });
@@ -765,7 +774,11 @@ fn bench_lru_undo(group: &mut BenchmarkGroup<'_, WallTime>) {
     group.bench_function("lru_undo_hit", |b| {
         b.iter_with_large_drop(|| {
             undo.cache
-                .materialize(black_box(&undo.key), consts::PAGE, &mut refuse_f32)
+                .materialize(
+                    std::hint::black_box(&undo.key),
+                    consts::PAGE,
+                    &mut refuse_f32,
+                )
                 .expect("undo hit")
         });
     });
@@ -782,7 +795,11 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
         b.iter_with_large_drop(|| {
             typed
                 .cache
-                .prepare::<I16Key>(black_box(&typed.key), 0..1, ConversionPolicy::Exact)
+                .prepare::<I16Key>(
+                    std::hint::black_box(&typed.key),
+                    0..1,
+                    ConversionPolicy::Exact,
+                )
                 .expect("typed identity")
         });
     });
@@ -844,7 +861,11 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
             prepare_convert,
             |case| {
                 case.cache
-                    .prepare::<f32>(black_box(&case.key), 0..1, ConversionPolicy::Exact)
+                    .prepare::<f32>(
+                        std::hint::black_box(&case.key),
+                        0..1,
+                        ConversionPolicy::Exact,
+                    )
                     .expect("first conversion")
             },
             BatchSize::PerIteration,
@@ -882,7 +903,11 @@ fn bench_typed_conversion(group: &mut BenchmarkGroup<'_, WallTime>) {
         b.iter_with_large_drop(|| {
             second
                 .cache
-                .prepare::<f32>(black_box(&second.key), 0..1, ConversionPolicy::Exact)
+                .prepare::<f32>(
+                    std::hint::black_box(&second.key),
+                    0..1,
+                    ConversionPolicy::Exact,
+                )
                 .expect("second conversion")
         });
     });
@@ -933,7 +958,10 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
                 let case = &mut *case;
                 let loaded = case
                     .cache
-                    .prefetch(black_box(&case.key), [black_box(*index)])
+                    .prefetch(
+                        std::hint::black_box(&case.key),
+                        [std::hint::black_box(*index)],
+                    )
                     .expect("disk prefetch");
                 assert_eq!(loaded, 1);
                 loaded

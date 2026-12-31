@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::hint::black_box;
-
 use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 use kithara::{
     assets::{AssetStore, StorageBackend},
@@ -204,7 +202,7 @@ impl BareWork {
             consts::WINDOW_FRAMES,
             "bare decode fills the window"
         );
-        black_box(&self.planes);
+        std::hint::black_box(&self.planes);
     }
 }
 
@@ -258,7 +256,7 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                     consts::WINDOW_FRAMES,
                     "bare decode fills the window"
                 );
-                black_box(&planes);
+                std::hint::black_box(&planes);
             }
             elapsed
         });
@@ -281,7 +279,7 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                     "cached publish fills the window"
                 );
                 assert_resident_window(&reader);
-                black_box(&planes);
+                std::hint::black_box(&planes);
             }
             elapsed
         });
@@ -313,9 +311,9 @@ fn register_decode(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime) 
                         "pinned read fills the window"
                     );
                     assert!(outcome.miss.is_none(), "pinned read stays miss-free");
-                    black_box(outcome);
+                    std::hint::black_box(outcome);
                 }
-                black_box(out);
+                std::hint::black_box(out);
             },
             BatchSize::PerIteration,
         );
@@ -340,7 +338,7 @@ fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime)
                     "bare reverse fills the window"
                 );
                 reverse_planes(planes);
-                black_box(planes);
+                std::hint::black_box(planes);
             },
             BatchSize::PerIteration,
         );
@@ -370,7 +368,7 @@ fn register_reverse(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtime)
                         "cached reverse fills the window"
                     );
                 }
-                black_box(planes);
+                std::hint::black_box(planes);
             },
             BatchSize::PerIteration,
         );
@@ -394,7 +392,7 @@ fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtim
                     consts::WINDOW_FRAMES,
                     "bare seek-back fills the window"
                 );
-                black_box(planes);
+                std::hint::black_box(planes);
             },
             BatchSize::PerIteration,
         );
@@ -426,7 +424,7 @@ fn register_seek_back(group: &mut BenchmarkGroup<'_, WallTime>, runtime: &Runtim
                     consts::WINDOW_FRAMES,
                     "cached seek-back fills the window"
                 );
-                black_box(planes);
+                std::hint::black_box(planes);
             },
             BatchSize::PerIteration,
         );
