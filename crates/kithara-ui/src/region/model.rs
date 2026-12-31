@@ -422,6 +422,8 @@ impl Motion {
         num.add(false, w, w0, old.viewport[0]);
         num.add_disp(true, w0, area, at, [a, b]);
         num.add_disp(false, w, bounds, press, old.viewport);
+        num.add(true, w0, area.x, b);
+        num.add(false, w0, area.x, a);
         let negative = cmp_limbs(&num.pos, &num.neg).is_lt();
         let mag = double_limbs(num.abs());
         let (mut lo, mut hi) = (0, f32::INFINITY.to_bits());
@@ -450,7 +452,7 @@ impl Motion {
             }
         }
         let local = f32::from_bits(lo);
-        area.x + if negative { -local } else { local }
+        if negative { -local } else { local }
     }
 
     pub(super) fn round(self, min: f64, max: f64, step: f64) -> f64 {
