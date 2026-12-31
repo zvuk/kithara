@@ -94,3 +94,11 @@ pub(super) fn route_codes() -> Option<[String; 3]> {
 pub(super) const fn centred() -> TextAlign {
     TextAlign::Center
 }
+
+/// The last section of a vertical scroll. The header pins above the moving rows.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScrollSection {
+    pub header: ControlNode,
+    pub rows: ControlNode,
+}

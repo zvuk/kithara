@@ -1,0 +1,9 @@
+(
+    schema: "kithara.skin",
+    version: 1,
+    id: "app",
+    base: "kithara-dark.kskin.ron",
+    overrides: {
+        "mixer/stack": (scroll: (style: Rack)),
+    },
+)

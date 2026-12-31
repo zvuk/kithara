@@ -10,7 +10,7 @@ use std::{
 
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_bufpool::PoolRegion;
-use kithara_command::{Outcome, Receipt, Ticket, When};
+use kithara_command::{Outcome, Receipt, When};
 use kithara_events::TrackId;
 use kithara_platform::{
     time::{Duration, Instant, WallInstant},
@@ -23,7 +23,8 @@ use kithara_play::{
     SourceRequest, StreamShape, TrackReceipt,
 };
 use kithara_queue::{
-    Queue, QueueCommand, QueueConfig, QueueControl, QueueError, TrackSource, Transition,
+    Queue, QueueCommand, QueueConfig, QueueControl, QueueError, QueueTicket, TrackSource,
+    Transition,
 };
 use kithara_render::{Dispatched, DispatcherProtocol};
 use kithara_signal::{FaderValue, FrameCount, SessionFrame};
@@ -345,7 +346,7 @@ struct HeldLoad {
     old: QueueControl<TestPools>,
     next: QueueControl<TestPools>,
     candidate: Option<Queue<TestPools>>,
-    queued: Option<Ticket<QueueError>>,
+    queued: Option<QueueTicket>,
     activation: Option<kithara_play::SourceCompletion>,
     held: Option<Receipt<DispatcherProtocol<ResourceLoad>>>,
     position: u64,
@@ -569,7 +570,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
         let ticket = held.queued.take().expect("the candidate post is held");
         assert!(matches!(
             ticket.wait_until(Instant::now() + Duration::from_secs(2)),
-            Ok(Ok(()))
+            Ok(Ok(Some(_)))
         ));
     })
     .await;

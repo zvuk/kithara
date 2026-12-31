@@ -14,7 +14,7 @@ use super::{
         spec::control_spec,
         structural::{expand_include, walk_child, walk_children},
     },
-    container::{context_zone, expand_column, expand_row},
+    container::{context_zone, expand_column, expand_row, expand_scroll},
     press::pressable_about,
     slot::expand_slot,
 };
@@ -815,24 +815,6 @@ fn intern_magnet(
     })
 }
 
-fn expand_scroll(
-    context: &Context<'_>,
-    id: &NodeId,
-    size: Option<SizeSpec>,
-    child: &ControlNode,
-    depth: usize,
-    machine: &mut Expander<'_, '_>,
-) -> Result<ExpandedNode, UiDocError> {
-    machine.budget.charge(&context.origin)?;
-    Ok(ExpandedNode::Scroll {
-        id: machine
-            .interner
-            .intern(&child_path(&context.prefix, id), &context.origin)?,
-        size,
-        child: Box::new(walk(context, child, depth, machine)?),
-    })
-}
-
 fn expand_stage(
     context: &Context<'_>,
     id: &NodeId,
@@ -870,9 +852,20 @@ pub(in crate::expand) fn walk(
     let result = match node {
         row @ ControlNode::Row { .. } => expand_row(context, row, depth, machine),
         column @ ControlNode::Column { .. } => expand_column(context, column, depth, machine),
-        ControlNode::Scroll { id, size, child } => {
-            expand_scroll(context, id, *size, child, depth, machine)
-        }
+        ControlNode::Scroll {
+            id,
+            size,
+            child,
+            section,
+        } => expand_scroll(
+            context,
+            id,
+            *size,
+            child,
+            section.as_deref(),
+            depth,
+            machine,
+        ),
         ControlNode::Stage { id, size, children } => {
             expand_stage(context, id, *size, children, depth, machine)
         }

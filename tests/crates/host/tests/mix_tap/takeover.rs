@@ -246,7 +246,7 @@ async fn channel_take(channel: DeckParameter, callback: usize) -> Vec<f32> {
             }
             _ => unreachable!("channel case"),
         };
-        q.mix(When::At(at), change)
+        q.mix(When::At(at), change).map(drop)
     })
     .await;
     assert!(
@@ -520,7 +520,7 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
         },
     };
     let (take, before) = capture(&h, callback, 512, takeover, -1, move |q, at| {
-        q.fx(When::At(at), vec![change])
+        q.fx(When::At(at), vec![change]).map(drop)
     })
     .await;
     let prior = before.parameter(ROUTE).expect("route");
@@ -578,7 +578,7 @@ async fn fx_route_take(callback: usize) -> Vec<f32> {
         value: RouteKnob::MAX,
     };
     let (take, before) = capture(&h, callback, 128, takeover, -1, move |q, at| {
-        q.fx(When::At(at), vec![change])
+        q.fx(When::At(at), vec![change]).map(drop)
     })
     .await;
     assert!(before.parameter(ROUTE).expect("route").program().is_some());

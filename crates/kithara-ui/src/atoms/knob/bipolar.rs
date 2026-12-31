@@ -183,8 +183,7 @@ impl BipolarKnob {
     fn percent(&self, position: f32) -> String {
         const PERCENT: f32 = 100.0;
 
-        let floor = self.metrics.floor;
-        let amount = ((position.abs() - floor) / (1.0 - floor)).max(0.0);
+        let amount = self.metrics.amount(position).abs();
         (amount * PERCENT).round().to_string()
     }
 

@@ -3,7 +3,7 @@ use std::num::NonZeroU16;
 use kithara::{
     effects::GainDb,
     host::{HostSettingsChange, OutputDeviceSelection, api::Tempo},
-    play::{CrossfadeLength, PitchStep},
+    play::{CrossfadeLength, FilterKnob, PitchStep, RouteKnob},
     ui::render::{
         ContextRequest, DEFAULT_ZOOM, OpenContext, Scope, UiEvent, WindowCommand, WriteValue, Zoom,
         zoom_in, zoom_out,
@@ -21,7 +21,7 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
-        reads::{CeilingDial, MasterSlot},
+        reads::{CeilingDial, MasterSlot, rack_edit, rack_slot, route_dial},
     },
     mix::MixStrip,
 };
@@ -62,6 +62,17 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         "recording" => recording_write(state, id, &value),
         "clock" => clock_write(id, &value),
         "audio" => audio_write(&state.snapshot, id, &value),
+        "rack" => match (id, value) {
+            ("rack.select", WriteValue::Trigger) => {
+                state.ui.cache.rack_slot = rack_slot(scope)?;
+                None
+            }
+            ("rack.control", WriteValue::Scalar(travel)) => {
+                let edit = rack_edit(&state.snapshot.fx, state.ui.cache.rack_slot, scope, travel)?;
+                Some(Message::AudioOutput(AppCmd::Fx(vec![edit])))
+            }
+            _ => None,
+        },
         "master" => master_write(&state.snapshot, id, scope, &value),
         "library" => {
             library_write(state, id, &value);
@@ -300,17 +311,33 @@ fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) 
         ("mixer.gain", WriteValue::Trigger) => {
             MixCmd::Gain(deck_snapshot(state, scope)?.id, MixStrip::gain_at_knob(0.5))
         }
-        ("mixer.gain", WriteValue::Scalar(knob)) => MixCmd::Gain(
-            deck_snapshot(state, scope)?.id,
-            MixStrip::gain_at_knob(*knob),
-        ),
-        ("mixer.fader", WriteValue::Scalar(fader)) => {
-            MixCmd::Fader(deck_snapshot(state, scope)?.id, fader.clamp(0.0, 1.0).as_())
-        }
+        (_, WriteValue::Scalar(knob)) => strip_write(state, id, scope, *knob)?,
         _ => return None,
     };
 
     Some(Message::Mix(cmd))
+}
+
+fn strip_write(state: &Kithara, id: &str, scope: Scope<'_>, knob: f64) -> Option<MixCmd> {
+    let deck = deck_snapshot(state, scope)?;
+    Some(match id {
+        "mixer.filter" => MixCmd::Filter(deck.id, FilterKnob::checked(knob)?),
+        "mixer.route" if (-1.0..=1.0).contains(&knob) => {
+            let unit = rack_slot(scope)?;
+            deck.routes[unit]?;
+            let metrics = route_dial(state.ui.package.skin(), deck.letter, unit);
+            let position = knob.to_f32()?;
+            MixCmd::Route {
+                deck: deck.id,
+                unit,
+                amount: RouteKnob::checked(metrics.amount(position))?,
+                zero_position: position,
+            }
+        }
+        "mixer.gain" => MixCmd::Gain(deck.id, MixStrip::gain_at_knob(knob)),
+        "mixer.fader" => MixCmd::Fader(deck.id, knob.clamp(0.0, 1.0).as_()),
+        _ => return None,
+    })
 }
 
 pub(super) fn requested_layout(

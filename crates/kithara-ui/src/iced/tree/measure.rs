@@ -708,7 +708,12 @@ impl<'a> Measured<'a> {
     }
 
     fn pick(&self, room: Size) -> usize {
-        let value = match self.plan.axis {
+        let value = match self
+            .plan
+            .measure
+            .axis()
+            .expect("iced resolves model reads during expansion")
+        {
             MeasureAxis::Width => room.width,
             MeasureAxis::Height => room.height,
         };
@@ -893,7 +898,7 @@ pub(super) fn width_switch(
     edge: Length,
 ) -> Element<'_, Published> {
     let plan = Plan {
-        axis: MeasureAxis::Width,
+        measure: MeasureAxis::Width.into(),
         size: crate::size::SizeSpec::FILL,
         steps: vec![threshold],
     };
@@ -1125,7 +1130,7 @@ mod tests {
         Measured::new(
             vec![branch(), branch(), branch()],
             Plan {
-                axis,
+                measure: axis.into(),
                 steps: vec![100.0, 200.0],
                 size: SizeSpec::FILL,
             },

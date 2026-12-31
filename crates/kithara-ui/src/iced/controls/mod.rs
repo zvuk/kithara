@@ -2,6 +2,7 @@ mod chrome;
 mod marks;
 mod painted;
 mod scroll;
+pub(super) mod scroll_layout;
 mod snap;
 mod tree;
 

@@ -263,7 +263,7 @@ impl Fixture {
         let answer = spawn_blocking(move || ticket.wait_until(deadline))
             .await
             .expect("owner admission joins");
-        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
+        assert!(matches!(answer, Ok(Ok(_))), "public Play is admitted");
     }
 
     #[kithara_test_utils::kithara::hang_watchdog]
@@ -281,6 +281,7 @@ impl Fixture {
                     .wait_until(Instant::now() + remaining)
                     .ok()
                     .expect("Queue admission answers")
+                    .map(drop)
             })
             .await
     }

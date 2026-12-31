@@ -6,7 +6,7 @@ use super::{
     clock::ClockNode,
     deck::{DeckNode, DecksNode, EngineNode},
     library::{LibraryNode, SourcesNode},
-    mix::{MasterNode, MixNode, PlayerNode, StripsNode},
+    mix::{MasterNode, MixNode, PlayerNode, RackNode, StripsNode},
     recording::RecordingNode,
     stage::{DeckTempo, TempoNode, VisNode},
     ui::UiNode,
@@ -26,6 +26,7 @@ pub(in crate::gui) struct ReadRoot<'a> {
     master: MasterNode<'a>,
     mix: MixNode<'a>,
     player: PlayerNode<'a>,
+    rack: RackNode,
     mixer: StripsNode<'a>,
     settings: SettingsNode<'a>,
     source: SourcesNode<'a>,
@@ -76,7 +77,8 @@ impl<'a> ReadRoot<'a> {
             recording: RecordingNode::new(&snapshot.recording),
             master: MasterNode::new(snapshot),
             mix: MixNode::new(&snapshot.mix, &cache.crossfade_duration),
-            mixer: StripsNode::new(snapshot),
+            mixer: StripsNode::new(snapshot, state.ui.package.skin()),
+            rack: RackNode::new(snapshot, cache.rack_slot),
             player: PlayerNode::new(
                 &snapshot.mix,
                 &snapshot.decks,
@@ -109,6 +111,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a ReadRoot<'b> {
             "engine" => Box::new(self.engine),
             "master" => Box::new(&self.master),
             "mix" => Box::new(self.mix),
+            "rack" => Box::new(&self.rack),
             "mixer" => Box::new(self.mixer),
             "player" => Box::new(self.player),
             "settings" => Box::new(&self.settings),
@@ -133,7 +136,7 @@ mod tests {
         effects::{Ceiling, GainDb},
         host::HostSettingsChange,
         platform::{time::Duration, tokio::runtime::Handle},
-        play::{AppliedDither, ConversionPreservation, Pitch, TrackSettings},
+        play::{AppliedDither, ConversionPreservation, Pitch, RouteKnob, TrackSettings},
         ui::{
             render::{
                 ReadValue::{self, Bool, Scalar, Stereo, Text},
@@ -246,7 +249,8 @@ mod tests {
                 recording: RecordingNode::new(&shown.recording),
                 master: MasterNode::new(shown),
                 mix: MixNode::new(&self.mix, "1"),
-                mixer: StripsNode::new(shown),
+                mixer: StripsNode::new(shown, ::kithara::ui::builtin::skin()),
+                rack: RackNode::new(shown, 2),
                 player: PlayerNode::new(
                     &self.mix,
                     &shown.decks,
@@ -646,7 +650,8 @@ mod tests {
                 tonic: PitchClass::A,
             });
             shown.decks.iter_mut().for_each(stamp_shared);
-            shown.fx = test_fixture::master_rack();
+            shown.fx = test_fixture::studio_rack();
+            shown.decks[0].routes[2] = Some(RouteKnob::default());
             let root = fixture.root(&shown);
             let walk = Walk::new(&root);
             unowned.retain(|key| walk.get(key).is_none());

@@ -976,9 +976,7 @@ async fn close_waits_for_an_admitted_operation(#[by_ref] worker_owner: &WorkerOw
     assert!(matches!(&operation.command, QueueCommand::Append { id: actual, .. } if *actual == id));
     let result = apply(&mut queue, &mut rig, operation.command);
     assert!(result.is_ok());
-    operation
-        .answer
-        .answer(result.map(|_| ()).map_err(Into::into));
+    operation.answer.answer(result.map_err(Into::into));
     assert_eq!(queue.tracks.records().len(), 1);
     assert!(
         !queue.shutdown.is_cancelled(),
@@ -986,7 +984,7 @@ async fn close_waits_for_an_admitted_operation(#[by_ref] worker_owner: &WorkerOw
     );
     let result = apply(&mut queue, &mut rig, close.command);
     assert!(result.is_ok());
-    close.answer.answer(result.map(|_| ()).map_err(Into::into));
+    close.answer.answer(result.map_err(Into::into));
     assert!(queue.shutdown.is_cancelled());
     assert!(matches!(
         apply(&mut queue, &mut rig, QueueCommand::Tick),

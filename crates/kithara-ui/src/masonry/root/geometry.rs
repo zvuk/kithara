@@ -281,6 +281,20 @@ where
         self.forward_window_event(WindowEvent::Resize(size))
     }
 
+    fn rows_moved(&self, contact: &Contact, map: Affine) -> bool {
+        let before = contact.map.as_coeffs();
+        let after = map.as_coeffs();
+        before[..5] == after[..5]
+            && self.boxes.iter().any(|area| {
+                self.root.get_widget(area.node).is_some_and(|widget| {
+                    widget
+                        .downcast::<Node>()
+                        .is_some_and(|node| node.is_section_rows())
+                        && widget.find_widget_by_id(contact.owner).is_some()
+                })
+            })
+    }
+
     /// Updates host occlusion in logical points.
     ///
     /// # Errors
@@ -317,8 +331,9 @@ where
             self.root.get_widget(contact.owner).is_none_or(|widget| {
                 let ctx = widget.ctx();
                 ctx.is_stashed()
-                    || ctx.window_transform() != contact.map
                     || ctx.size() != contact.size
+                    || (ctx.window_transform() != contact.map
+                        && !self.rows_moved(contact, ctx.window_transform()))
             })
         }) {
             self.cancel_for_layout();

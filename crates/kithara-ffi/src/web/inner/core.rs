@@ -5,7 +5,7 @@ use ::kithara::{
         tokio::task::spawn,
     },
     play::PlayError,
-    queue::{QueueCommand, QueueError},
+    queue::{QueueCommand, QueueTicket},
 };
 use kithara_command::{Refused, Ticket};
 use kithara_test_utils::kithara;
@@ -39,10 +39,7 @@ impl Default for WasmInner {
 pub(crate) type Inner = WasmInner;
 
 impl WasmInner {
-    pub(super) fn post(
-        &self,
-        command: QueueCommand<FfiPools>,
-    ) -> Result<Ticket<QueueError>, FfiError> {
+    pub(super) fn post(&self, command: QueueCommand<FfiPools>) -> Result<QueueTicket, FfiError> {
         if !self.routes.arm() {
             return Err(FfiError::Internal {
                 description: "player event channel unavailable".into(),
@@ -75,10 +72,13 @@ impl WasmInner {
     }
 }
 
-pub(super) async fn answer(ticket: Ticket<QueueError>) -> Result<(), FfiError> {
-    wait(ticket).await.map_err(|error| FfiError::Internal {
-        description: error.to_string(),
-    })
+pub(super) async fn answer(ticket: QueueTicket) -> Result<(), FfiError> {
+    wait(ticket)
+        .await
+        .map(drop)
+        .map_err(|error| FfiError::Internal {
+            description: error.to_string(),
+        })
 }
 
 #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]

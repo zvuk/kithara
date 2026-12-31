@@ -1,7 +1,9 @@
+use super::Host;
 use crate::{
-    expand::Binding,
-    module::MeasureAxis,
-    size::{SizeSpec, stands},
+    expand::{Binding, ExpandedNode, MeasureSpec},
+    layout::Axis,
+    size::{Dim, SizeSpec, Snapshot, effective_size, stands},
+    skin::SkinDoc,
 };
 
 /// The band of room a cell stands in: from this much room on the measured
@@ -68,16 +70,12 @@ pub struct GroupMount<T> {
     pub output: T,
 }
 
-/// Branches whose choice belongs to the layout pass.
-///
-/// The document names a threshold per branch on one axis, and only the pass
-/// that knows the room can say which branch stands. Every branch is mounted;
-/// `steps` is one shorter than the branches, because the first stands below
-/// the first threshold.
+/// Branches selected by available room or a retained model reading.
+/// The base branch stands below the first threshold.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Measured {
-    pub axis: MeasureAxis,
+    pub measure: MeasureSpec,
     pub size: SizeSpec,
     /// The room each branch after the first stands from, in document order.
     pub steps: Vec<f32>,
@@ -92,4 +90,50 @@ impl Measured {
             .rposition(|from| *from <= room)
             .map_or(0, |index| index + 1)
     }
+}
+
+pub(super) fn main_bounds(
+    node: &ExpandedNode,
+    axis: Axis,
+    skin: &SkinDoc,
+    snapshot: &dyn Snapshot,
+) -> (Option<f32>, Option<f32>) {
+    let Some(size) = effective_size(node, skin, snapshot) else {
+        return (None, None);
+    };
+    let dim = match axis {
+        Axis::Horizontal => size.w,
+        Axis::Vertical => size.h,
+    };
+    match dim {
+        Dim::Range { min, max } => (Some(min), max),
+        _ => (None, None),
+    }
+}
+
+pub(super) fn mount_measured_branches<H, T>(
+    host: &mut H,
+    measure: MeasureSpec,
+    size: SizeSpec,
+    base: &T,
+    steps: &[(f32, T)],
+    mut mount: impl FnMut(usize, &T, &mut H) -> H::Output,
+) -> H::Output
+where
+    H: Host,
+{
+    let branches = std::iter::once(base)
+        .chain(steps.iter().map(|(_, step)| step))
+        .enumerate()
+        .map(|(index, child)| mount(index, child, host))
+        .collect();
+    let steps = steps.iter().map(|(from, _)| *from).collect();
+    host.measured(
+        Measured {
+            measure,
+            size,
+            steps,
+        },
+        branches,
+    )
 }

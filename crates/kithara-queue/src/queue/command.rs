@@ -3,10 +3,10 @@ use kithara_command::{Mailbox, Postbox, Seq, When};
 use kithara_config::LiveConfig;
 use kithara_events::TrackId;
 use kithara_play::{
-    DeckEqChange, DeckFxChange, DeckMixSettingsChange, EqBandConfig, GainDb, InterruptionKind,
-    LayoutRevision, Outbox, OutputSnapshot, PitchStep, PlayError, Player, Position, SeekBatch,
-    SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
-    TrackStatus as PlayingStatus, WarpControlsChange,
+    DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, EqBandConfig, FxTarget,
+    GainDb, InterruptionKind, LayoutRevision, Outbox, OutputSnapshot, PitchStep, PlayError, Player,
+    Position, SeekBatch, SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings,
+    TrackSettingsChange, TrackStatus as PlayingStatus, WarpControlsChange,
 };
 use kithara_signal::{SegmentId, SessionFrame};
 
@@ -21,8 +21,11 @@ use crate::{
     QueueSettingsChange, RepeatMode, TrackSource, TrackStatus, loading::LoadReport,
 };
 
-pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError>;
-pub(super) type QueueMailbox<S> = Mailbox<QueueCommand<S>, QueueError>;
+/// The owner answers with the executor sequence, if the command has one.
+pub type QueueTicket = kithara_command::Ticket<QueueError, Option<Seq>>;
+
+pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError, Option<Seq>>;
+pub(crate) type QueueMailbox<S> = Mailbox<QueueCommand<S>, QueueError, Option<Seq>>;
 
 /// Queue commands resolved on the owner, using identities or an explicit ordinal.
 pub enum QueueCommand<S>
@@ -201,7 +204,26 @@ where
             }
             QueueCommand::ConfigureTrack(change, at) => self.configure_tracks(change, at, out),
             QueueCommand::StepPitch(step) => self.step_pitch(step, out),
-            QueueCommand::Fx { at, changes } => out.fx(at, changes).map_err(Into::into),
+            QueueCommand::Fx { at, changes } => {
+                let sent = out.fx(at, &changes)?;
+                if let Some(seq) = sent {
+                    self.deck
+                        .pending
+                        .extend(changes.into_iter().filter_map(|change| {
+                            let DeckFxChange::Route { unit, .. } = change else {
+                                return None;
+                            };
+                            Some((
+                                seq,
+                                DeckParameter::Fx {
+                                    unit,
+                                    target: FxTarget::Route,
+                                },
+                            ))
+                        }));
+                }
+                Ok(sent)
+            }
             QueueCommand::GainProgram { item, program } => {
                 let index = self
                     .active
@@ -333,7 +355,13 @@ where
                 Ok(None)
             }
             QueueCommand::SetRepeat(mode) => self.set_repeat_mode(mode, out),
-            QueueCommand::Mix(change, at) => out.mix(at, change).map(Some).map_err(Into::into),
+            QueueCommand::Mix(change, at) => {
+                let seq = out.mix(at, change)?;
+                if matches!(change, DeckMixSettingsChange::Filter(_)) {
+                    self.deck.pending.push((seq, DeckParameter::Filter));
+                }
+                Ok(Some(seq))
+            }
             QueueCommand::OutputMeter(registration) => {
                 self.register_output_meter(&registration, out);
                 Ok(None)

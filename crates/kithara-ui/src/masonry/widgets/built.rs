@@ -344,11 +344,7 @@ impl Watched {
                     (shown, shown && node.text_size() != before)
                 })
             }),
-            Self::Snapshot { id } => show_node(root, *id, |node| {
-                let before = node.text_size();
-                let shown = node.refresh(ctx);
-                (shown, shown && node.text_size() != before)
-            }),
+            Self::Snapshot { id } => show_node(root, *id, |node| node.refresh(ctx)),
             Self::Spot { id, binding } => ctx
                 .point(Some(binding))
                 .is_some_and(|at| show_node(root, *id, |node| (node.move_spot(at), true))),
@@ -833,34 +829,6 @@ impl<Action> MasonryNode<Action> {
 }
 
 impl<Action> MasonryNode<Action> {
-    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
-        self.registrations.invalid = Some(error);
-    }
-
-    delegate::delegate! {
-        to self.widget.widget {
-            pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
-            pub(crate) fn set_detent(&mut self, detent: Detent);
-            pub(crate) fn set_faces(&mut self, faces: Faces);
-            pub(crate) fn set_hover_fill(&mut self, fill: Rgba);
-            pub(crate) fn set_spot(&mut self, spot: Spot);
-        }
-        to self.layers {
-            #[call(push)]
-            pub(crate) fn add_layer(&mut self, layer: NewWidget<dyn Widget>);
-            #[call(extend)]
-            pub(crate) fn append_layers(&mut self, layers: Vec<NewWidget<dyn Widget>>);
-        }
-        to self.registrations {
-            #[call(extend)]
-            pub(crate) fn append_registrations(&mut self, registrations: Registrations);
-        }
-        to self.native {
-            #[call(extend)]
-            pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
-        }
-    }
-
     pub(crate) fn align_scroll(
         &mut self,
         path: &str,
@@ -917,6 +885,15 @@ impl<Action> MasonryNode<Action> {
         stood
     }
 
+    pub(crate) fn register_vis(&mut self) {
+        let geometry = self.node_box();
+        self.registrations.vis.push(geometry);
+    }
+
+    pub(crate) fn reject_geometry(&mut self, error: GeometryError) {
+        self.registrations.invalid = Some(error);
+    }
+
     pub(crate) fn require_bool(&mut self, binding: &Binding, missing: bool) {
         let state = Rc::new(BlockState::default());
         state.latch(missing);
@@ -934,9 +911,28 @@ impl<Action> MasonryNode<Action> {
         );
     }
 
-    pub(crate) fn register_vis(&mut self) {
-        let geometry = self.node_box();
-        self.registrations.vis.push(geometry);
+    delegate::delegate! {
+        to self.widget.widget {
+            pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>);
+            pub(crate) fn set_detent(&mut self, detent: Detent);
+            pub(crate) fn set_faces(&mut self, faces: Faces);
+            pub(crate) fn set_hover_fill(&mut self, fill: Rgba);
+            pub(crate) fn set_spot(&mut self, spot: Spot);
+        }
+        to self.layers {
+            #[call(push)]
+            pub(crate) fn add_layer(&mut self, layer: NewWidget<dyn Widget>);
+            #[call(extend)]
+            pub(crate) fn append_layers(&mut self, layers: Vec<NewWidget<dyn Widget>>);
+        }
+        to self.registrations {
+            #[call(extend)]
+            pub(crate) fn append_registrations(&mut self, registrations: Registrations);
+        }
+        to self.native {
+            #[call(extend)]
+            pub(crate) fn append_native(&mut self, native: Vec<WidgetId>);
+        }
     }
 }
 

@@ -11,9 +11,8 @@ use kithara::{
         tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
     },
     play::{PlayError, ResourcePrep, wasm as play_wasm},
-    queue::{Queue, QueueCommand, QueueConfig, QueueError, TrackId},
+    queue::{Queue, QueueCommand, QueueConfig, QueueTicket, TrackId},
 };
-use kithara_command::Ticket;
 use wasm_bindgen::JsValue;
 
 use crate::{
@@ -168,7 +167,7 @@ impl QueueBridge {
     pub(in crate::web) fn post(
         &self,
         command: QueueCommand<FfiPools>,
-    ) -> Result<Ticket<QueueError>, FfiError> {
+    ) -> Result<QueueTicket, FfiError> {
         self.queue_control()?
             .post(command)
             .map_err(|error| FfiError::Internal {

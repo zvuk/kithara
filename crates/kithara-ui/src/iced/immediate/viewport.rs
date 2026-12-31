@@ -22,12 +22,15 @@ use iced::{
 
 use crate::{
     backends::{finish, replay_ordered},
-    draw::{DrawListBuilder, Pt, Rect},
+    draw::{DrawListBuilder, Rect},
     hosts::scroll::{Bar, Window},
-    iced::tree::{
-        absorb_shell, blur_skipped,
-        geometry::{Capture, Pick, Picked, PressKind},
-        pending_child,
+    iced::{
+        controls::scroll_layout::{clipped, place, regions},
+        tree::{
+            absorb_shell, blur_skipped,
+            geometry::{Capture, Pick, Picked, PressKind},
+            pending_child,
+        },
     },
     interact::{
         CursorShape, Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase,
@@ -95,13 +98,13 @@ pub(crate) struct Viewport<'a> {
     path: &'a str,
     snap: Option<(&'a str, ScrollSnap)>,
     skin: &'a Skin,
-    child: Element<'a, Published>,
+    children: Vec<Element<'a, Published>>,
     height: Length,
     width: Length,
 }
 
 impl<'a> Viewport<'a> {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         child: Element<'a, Published>,
         width: Length,
         height: Length,
@@ -111,7 +114,7 @@ impl<'a> Viewport<'a> {
             path: "",
             snap: None,
             skin,
-            child,
+            children: vec![child],
             height,
             width,
         }
@@ -146,15 +149,20 @@ impl<'a> Viewport<'a> {
             held.retired = Some(event);
         }
     }
+
+    pub(crate) fn section(mut self, section: Option<[Element<'a, Published>; 2]>) -> Self {
+        self.children.extend(section.into_iter().flatten());
+        self
+    }
 }
 
 impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.child)]
+        self.children.iter().map(Tree::new).collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.child));
+        tree.diff_children(&self.children);
         self.reconcile(tree.state.downcast_mut::<Held>());
     }
 
@@ -172,23 +180,30 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let Some(clip) = bounds.intersection(viewport) else {
             return;
         };
-        let Some(child) = layout.children().next() else {
-            return;
-        };
-        let Some(traversal) = super::draw_viewport(&tree.children[0], child.bounds(), &clip) else {
-            return;
-        };
-        renderer.with_layer(clip, |renderer| {
-            self.child.as_widget().draw(
-                &tree.children[0],
-                renderer,
-                theme,
-                style,
-                child,
-                cursor,
-                &traversal,
-            );
-        });
+        for ((widget, state), (child, region)) in self
+            .children
+            .iter()
+            .zip(&tree.children)
+            .zip(regions(layout))
+        {
+            let Some(area) = region.intersection(&clip) else {
+                continue;
+            };
+            let Some(traversal) = super::draw_viewport(state, child.bounds(), &area) else {
+                continue;
+            };
+            renderer.with_layer(area, |renderer| {
+                widget.as_widget().draw(
+                    state,
+                    renderer,
+                    theme,
+                    style,
+                    child,
+                    clipped(cursor, area),
+                    &traversal,
+                );
+            });
+        }
         let mut list = DrawListBuilder::default();
         tree.state.downcast_ref::<Held>().window.indicate(
             Rect {
@@ -232,22 +247,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             Size::new(size.width, f32::INFINITY)
         };
         let inner = Limits::with_compression(Size::ZERO, limit, Size::new(horizontal, !horizontal));
-        let mut child = self
-            .child
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, &inner);
-        let at = tree.state.downcast_mut::<Held>().window.placement(
-            Pt {
-                x: child.size().width,
-                y: child.size().height,
-            },
-            Pt {
-                x: size.width,
-                y: size.height,
-            },
-        );
-        child.move_to_mut(Point::new(at.x, at.y));
-        Node::with_children(size, vec![child])
+        let mut nodes: Vec<_> = self
+            .children
+            .iter_mut()
+            .zip(&mut tree.children)
+            .map(|(widget, state)| widget.as_widget_mut().layout(state, renderer, &inner))
+            .collect();
+        let window = &mut tree.state.downcast_mut::<Held>().window;
+        place(window, &mut nodes, size);
+        Node::with_children(size, nodes)
     }
 
     fn mouse_interaction(
@@ -264,18 +272,21 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         if shape != CursorShape::None {
             return shape.into();
         }
-        layout
-            .children()
-            .next()
-            .map_or_else(Interaction::default, |child| {
-                self.child.as_widget().mouse_interaction(
-                    &tree.children[0],
+        self.children
+            .iter()
+            .zip(&tree.children)
+            .zip(regions(layout))
+            .map(|((widget, state), (child, region))| {
+                widget.as_widget().mouse_interaction(
+                    state,
                     child,
-                    cursor,
-                    &bounds,
+                    clipped(cursor, region),
+                    &region,
                     renderer,
                 )
             })
+            .max()
+            .unwrap_or_default()
     }
 
     fn operate(
@@ -286,18 +297,23 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         operation: &mut dyn Operation,
     ) {
         let bounds = layout.bounds();
-        let child = layout.children().next();
         if let Some(probe) = Pick::request(operation, bounds) {
             let Some(probe) = probe.within(bounds) else {
                 return;
             };
-            let Some(child) = child else {
-                return;
-            };
             let mut pick = Pick::new(probe);
-            self.child
-                .as_widget_mut()
-                .operate(&mut tree.children[0], child, renderer, &mut pick);
+            for ((widget, state), (child, region)) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(regions(layout))
+            {
+                if probe.within(region).is_some() {
+                    widget
+                        .as_widget_mut()
+                        .operate(state, child, renderer, &mut pick);
+                }
+            }
             if let Some((path, _)) = &self.snap
                 && !pick.vetoed()
                 && tree
@@ -325,7 +341,9 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             match destination.0.as_deref() {
                 Some(path) => {
                     if self.snap.as_ref().is_some_and(|(own, _)| *own == path) {
-                        if held.window.dragging() || held.captured(&tree.children[0]) {
+                        if held.window.dragging()
+                            || tree.children.iter().any(|child| held.captured(child))
+                        {
                             operation.custom(None, bounds, &mut Occupied);
                         } else {
                             operation.custom(None, bounds, held);
@@ -334,13 +352,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
                 }
                 None => operation.custom(None, bounds, held),
             }
-            if let Some(child) = child {
-                self.child.as_widget_mut().operate(
-                    &mut tree.children[0],
-                    child,
-                    renderer,
-                    operation,
-                );
+            for ((widget, state), child) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                widget
+                    .as_widget_mut()
+                    .operate(state, child, renderer, operation);
             }
         });
     }
@@ -357,7 +377,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             return None;
         }
         overlay::from_children(
-            std::slice::from_mut(&mut self.child),
+            &mut self.children,
             tree,
             layout,
             renderer,
@@ -406,13 +426,15 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let bounds = layout.bounds();
         let bar = Bar::new(self.skin);
         let held = tree.state.downcast_mut::<Held>();
-        let captured = held.captured(&tree.children[0]);
+        let captured = tree.children.iter().any(|child| held.captured(child));
         held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
         let Some(cursor) = held.admit(event, input, cursor, bounds, shell, &mut tree.children[0])
         else {
             if matches!(input, Some(Input::Pointer(pointer)) if pointer.presses_primary()) {
-                blur_skipped(&mut tree.children[0], shell);
+                for child in &mut tree.children {
+                    blur_skipped(child, shell);
+                }
             }
             return;
         };
@@ -426,27 +448,29 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let hit = iced_interact::hit(bounds, cursor);
         let taken = input.is_some_and(|input| settle(held.first(input, &hit, bar), shell));
         let within = held.child_cursor(event, cursor, bounds, bar, &hit, taken);
-        let Some(child) = layout.children().next() else {
-            return;
-        };
         let shown = bounds.intersection(viewport);
-        let area = super::input_viewport(
-            &tree.children[0],
-            child.bounds(),
-            shown.unwrap_or_default(),
-            input,
-        );
         let mut deliver = |event: &Event, shell: &mut Shell<'_, Published>| {
-            self.child.as_widget_mut().update(
-                &mut tree.children[0],
-                event,
-                child,
-                within,
-                renderer,
-                clipboard,
-                shell,
-                &area,
-            );
+            for ((widget, state), (child, region)) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(regions(layout))
+            {
+                let area = super::input_viewport(
+                    state,
+                    child.bounds(),
+                    region.intersection(viewport).unwrap_or_default(),
+                    input,
+                );
+                let pointer = if starts_gesture(event) {
+                    clipped(within, region)
+                } else {
+                    within
+                };
+                widget.as_widget_mut().update(
+                    state, event, child, pointer, renderer, clipboard, shell, &area,
+                );
+            }
         };
         if let Some(Input::Pointer(pointer)) = input
             && pointer.presses_primary()
@@ -463,7 +487,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let Some(input) = input else {
             return;
         };
-        if held.captured(&tree.children[0]) {
+        if tree.children.iter().any(|child| held.captured(child)) {
             if matches!(input, Input::Pointer(pointer) if pointer.presses_primary()) {
                 held.window.arrest_coast();
                 held.last_frame = None;
@@ -475,12 +499,6 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
 }
 
 impl Held {
-    fn captured(&self, child: &Tree) -> bool {
-        self.engine_held
-            || super::custom::captured(child)
-            || crate::iced::tree::engine_captured(child)
-    }
-
     fn admit(
         &mut self,
         event: &Event,
@@ -584,6 +602,12 @@ impl Held {
             );
         }
         false
+    }
+
+    fn captured(&self, child: &Tree) -> bool {
+        self.engine_held
+            || super::custom::captured(child)
+            || crate::iced::tree::engine_captured(child)
     }
 
     fn child_cursor(
@@ -938,17 +962,6 @@ const fn starts_gesture(event: &Event) -> bool {
     )
 }
 
-/// The pointer as the children of one box see it: itself while it is inside
-/// that box, and nothing at all while it is outside. A child laid out past
-/// the edge of a viewport is not under a pointer that never entered it.
-/// That holds whatever the child's own layout still says its box is.
-pub(crate) fn clipped(cursor: Cursor, bounds: Rectangle) -> Cursor {
-    match cursor.position() {
-        Some(point) if bounds.contains(point) => cursor,
-        Some(_) | None => Cursor::Unavailable,
-    }
-}
-
 /// Shows what the window did with an input, and answers whether it took it.
 fn settle(outcome: Outcome<f32>, shell: &mut Shell<'_, Published>) -> bool {
     if outcome.is_captured() {
@@ -981,6 +994,7 @@ mod tests {
     use super::*;
     use crate::{
         builtin,
+        draw::Pt,
         iced::testing::headless_renderer,
         interact::{PointerId, ScrollAxis},
         render::{ScrollPhase, SnapMode, UiEvent},

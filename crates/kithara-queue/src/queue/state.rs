@@ -1,6 +1,6 @@
 use kithara_assets::AssetStore;
 use kithara_bufpool::HasPool;
-use kithara_command::mailbox;
+use kithara_command::answering_mailbox;
 use kithara_events::{EventBus, TrackId};
 use kithara_platform::{CancelScope, CancelToken, tokio::runtime::Handle as RuntimeHandle};
 use kithara_play::{
@@ -10,7 +10,7 @@ use kithara_play::{
 use kithara_signal::{FrameCount, SessionFrame};
 
 use super::{
-    command::{QueueMailbox, QueuePostbox},
+    QueueMailbox, QueuePostbox,
     meter::MeterReaders,
     slots::{Role, Slots},
     types::{PendingHandover, SeekPosition, Target},
@@ -83,7 +83,7 @@ where
             .prep
             .as_ref()
             .map_or_else(EventBus::default, |prep| prep.bus.clone());
-        let (postbox, mailbox) = mailbox();
+        let (postbox, mailbox) = answering_mailbox();
         let loader = config.prep.as_ref().map(|prep| {
             let store = config.store.clone().unwrap_or_else(|| {
                 AssetStore::builder(prep.worker.pools().clone())
@@ -372,15 +372,13 @@ pub(crate) mod tests {
     use kithara_test_utils::kithara;
     use kithara_worker::{Worker, WorkerConfig};
 
-    use super::{
-        super::{QueueCommand, types::Placement},
-        *,
-    };
+    use super::*;
     use crate::{
         CrossfadeLength::Seconds,
         QueueError, QueueSettingsChange,
         event::{QueueEvent, QueueRepeatMode, TrackStatus},
         navigation::{ActionAtItemEnd, PlaybackOrder, RepeatMode},
+        queue::{QueueCommand, types::Placement},
         test_pools::{TestPools, pools},
     };
 
@@ -1159,8 +1157,8 @@ pub(crate) mod tests {
 
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
     fn answered(
-        mut ticket: kithara_command::Ticket<QueueError>,
-    ) -> Result<(), kithara_command::Refused<QueueError>> {
+        mut ticket: crate::QueueTicket,
+    ) -> Result<Option<Seq>, kithara_command::Refused<QueueError>> {
         let _real_io = kithara_platform::flash::real_io();
         loop {
             let mut answer = None;
@@ -1180,6 +1178,164 @@ pub(crate) mod tests {
                 None => unreachable!("the watchdog executes its wait closure"),
             }
         }
+    }
+
+    #[kithara::test(native)]
+    fn route_observations_distinguish_absence_and_confirmed_zero(
+        #[by_ref] worker_owner: &WorkerOwner,
+    ) {
+        use kithara_host::{
+            DEFAULT_MAX_SAMPLE_RATE, Host, HostConfig, HostSettingsControl, production_fx_rack,
+        };
+        use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
+        use kithara_play::{DeckFxChange, FxParamChange, ParameterSnapshot, RouteKnob};
+        use kithara_render::bridge::FxSnapshot;
+        use kithara_signal::AudioSpec;
+
+        struct Discard;
+
+        impl RenderSink for Discard {
+            fn write(&mut self, _: &[f32]) -> Result<(), RenderSinkError> {
+                Ok(())
+            }
+        }
+
+        let mut queue = Queue::new(queue_config(&worker_owner.0));
+        let control = queue.control();
+        assert_eq!(control.fx_route(0), None);
+        queue.deck.mixer.fx.push(FxSnapshot::default());
+        queue.publish();
+        assert_eq!(control.fx_route(0), Some(ParameterSnapshot::default()));
+        assert_eq!(control.fx_route(0).and_then(|route| route.value()), None);
+
+        let rack = production_fx_rack(mock::SAMPLE_RATE, DEFAULT_MAX_SAMPLE_RATE);
+        let mut host =
+            Host::new(HostConfig::offline(pools()).fx_rack(rack).build()).expect("offline rack");
+        let deck = host.insert(queue).expect("one deck");
+        let cancel = CancelScope::new(None);
+        let mut render = |frames| {
+            let request = OfflineRenderRequest::builder()
+                .spec(AudioSpec::stereo(host.sample_rate()))
+                .frames(frames)
+                .build();
+            host.render(&request, &cancel.token(), &mut Discard)
+                .expect("offline block");
+        };
+        let observed = || deck.fx_route(0).and_then(|route| route.value());
+        render(0..1024);
+        assert_eq!(observed(), Some(0.0));
+        let param = deck
+            .fx(
+                When::Next,
+                vec![DeckFxChange::Param {
+                    unit: 0,
+                    change: FxParamChange {
+                        index: 0,
+                        value: 0.5,
+                    },
+                }],
+            )
+            .expect("admitted")
+            .expect("parameter batch");
+        assert!(!deck.edit_pending(param));
+        let set = |amount: f32| {
+            deck.fx(
+                When::Next,
+                vec![DeckFxChange::Route {
+                    unit: 0,
+                    value: RouteKnob::checked(amount).expect("route in range"),
+                }],
+            )
+            .expect("admitted")
+        };
+        let first = set(-0.5).expect("rendered route");
+        assert!(deck.edit_pending(first));
+        assert_eq!(observed(), Some(0.0));
+        render(1024..2048);
+        assert_eq!(observed(), Some(-0.5));
+        assert_eq!(
+            deck.fx_route(0).and_then(|route| route.authority()),
+            Some(first)
+        );
+        assert!(!deck.edit_pending(first));
+        let reset = set(0.0).expect("rendered reset");
+        let refused = deck
+            .fx(
+                When::Next,
+                vec![DeckFxChange::Route {
+                    unit: 99,
+                    value: RouteKnob::default(),
+                }],
+            )
+            .expect("the executor checks the unit")
+            .expect("batch");
+        assert!(deck.edit_pending(reset));
+        assert!(deck.edit_pending(refused));
+        assert_eq!(observed(), Some(-0.5));
+        render(2048..3072);
+        assert!(!deck.edit_pending(reset));
+        assert!(!deck.edit_pending(refused));
+        assert_eq!(observed(), Some(0.0));
+    }
+
+    #[kithara::test(native)]
+    #[case::route(false)]
+    #[case::filter(true)]
+    fn deck_edit_answer_names_the_render_receipt(
+        #[by_ref] worker_owner: &WorkerOwner,
+        #[case] filter: bool,
+    ) {
+        use kithara_command::Live;
+        use kithara_play::{DeckFxChange, DeckMixSettingsChange, DeckProtocol};
+        let (mut queue, mut rig) = make_queue(&worker_owner.0);
+        let control = queue.control();
+        let _tick = control.post(QueueCommand::Tick).expect("open queue");
+        let command = if filter {
+            QueueCommand::Mix(
+                DeckMixSettingsChange::Filter(
+                    kithara_play::FilterKnob::checked(-0.45).expect("low pass"),
+                ),
+                When::Next,
+            )
+        } else {
+            QueueCommand::Fx {
+                at: When::Next,
+                changes: vec![DeckFxChange::Route {
+                    unit: 0,
+                    value: kithara_play::RouteKnob::checked(-0.5).expect("send"),
+                }],
+            }
+        };
+        let ticket = control.post(command).expect("open queue");
+        let post = ticket.seq();
+        let mut mix = Live::<_, DeckProtocol>::new(queue.deck.mix).expect("initial mix");
+        let output = mock::output(None).get();
+        let deck = queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: queue.deck.mix,
+            suspended: false,
+            now: SessionFrame::new(0),
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+            tempo_revision: None,
+        };
+        {
+            let mut scope = rig.ring.scope(rig.scope).expect("deck scope");
+            let mut out = Outbox::new(&mut scope, &mut rig.dispatcher)
+                .in_pass(pass)
+                .lend_mix(&mut mix);
+            HostedDeck::drain(&mut queue, pass, &mut out);
+        }
+        let answer = answered(ticket).expect("admitted");
+        let receipts = rig.block(SessionFrame::new(0), 0.0).expect("one block");
+        assert_eq!(receipts.len(), 1);
+        let seq = receipts[0].seq();
+        assert_ne!(post, seq);
+        assert_eq!(answer, Some(seq));
+        assert!(control.edit_pending(seq));
     }
 
     #[kithara::test]
@@ -1308,7 +1464,7 @@ pub(crate) mod tests {
             queue.apply_command(post.command, Some(pass.output), out)
         });
         assert!(result.is_ok());
-        post.answer.answer(result.map(|_| ()));
+        post.answer.answer(result);
         answered(mutation).expect("admitted mutation remains open");
         assert_eq!(queue.tracks.records().len(), 1);
         assert_eq!(queue.tracks.records()[0].id, TrackId(1));
@@ -1342,7 +1498,7 @@ pub(crate) mod tests {
             queue.apply_command(post.command, None, out)
         });
         assert!(result.is_ok());
-        post.answer.answer(result.map(|_| ()));
+        post.answer.answer(result);
         answered(append).expect("append settles");
         assert!(!queue.tracks.records().is_empty());
         assert!(queue.current.is_none());

@@ -723,3 +723,96 @@ fn a_rail_over_a_full_width_field_takes_the_press() {
         );
     }
 }
+
+#[kithara::test]
+fn the_section_header_covers_rows_only_after_it_reaches_the_edge() {
+    let source = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+        child: Pressable(id: "start", press: Command(id: "fixture.row0"),
+            child: Spacer(id: "start-face", size: (w: Fill, h: Fixed(40.0)))),
+        section: Some((
+            header: Pressable(id: "head", press: Command(id: "fixture.shut"),
+                child: Spacer(id: "head-face", size: (w: Fill, h: Fixed(20.0)))),
+            rows: Column(gap: 0.0, pad: 0.0, children: [
+                Pressable(id: "first", press: Command(id: "fixture.row1"),
+                    child: Spacer(id: "first-face", size: (w: Fill, h: Fixed(100.0)))),
+                Pressable(id: "last", press: Command(id: "fixture.row2"),
+                    child: Spacer(id: "last-face", size: (w: Fill, h: Fixed(40.0))))]),
+        ))), Spacer(id: "foot", size: (w: Fill, h: Fill))])"#;
+    let resolver = page("page", source, false);
+    let top = pt(100.0, 10.0);
+    let lower = pt(100.0, 50.0);
+    assert_both(
+        &resolver,
+        &[
+            Step::Click(top),
+            Step::Click(lower),
+            END,
+            Step::Click(top),
+            Step::Click(pt(100.0, 25.0)),
+            Step::Click(lower),
+            HOME,
+            Step::Click(top),
+            Step::Click(lower),
+        ],
+        &[
+            trigger("fixture.row0"),
+            trigger("fixture.shut"),
+            trigger("fixture.shut"),
+            trigger("fixture.row1"),
+            trigger("fixture.row2"),
+            trigger("fixture.row0"),
+            trigger("fixture.shut"),
+        ],
+        "the header takes the covered press and returns to its flow position",
+    );
+}
+
+#[kithara::test]
+fn the_pinned_header_does_not_take_a_held_dial_when_the_dock_collapses() {
+    use super::dial::write;
+    let source = r#"Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
+        Scroll(id: "list", size: (w: Fill, h: Fixed(80.0)),
+            child: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Shrink), children: [
+                Spacer(id: "short", size: (w: Fill, h: Fixed(40.0))),
+                Optional(id: "dock", hidden: Model(id: "fixture.open"),
+                    child: Spacer(id: "tall", size: (w: Fill, h: Fixed(60.0))))]),
+            section: Some((
+                header: Pressable(id: "head", press: Command(id: "fixture.shut"),
+                    child: Spacer(id: "head-face", size: (w: Fill, h: Fixed(20.0)))),
+                rows: Column(gap: 0.0, pad: 0.0, children: [
+                    BipolarKnob(id: "dial", read: Model(id: "fixture.dial"),
+                        write: Parameter(id: "fixture.dial"), press: Command(id: "fixture.burger")),
+                    Spacer(id: "tail", size: (w: Fill, h: Fixed(160.0)))]),
+            ))),
+        Spacer(id: "foot", size: (w: Fill, h: Fill)),
+    ])"#;
+    let resolver = page("page", source, false);
+    let start = [Step::Click(pt(100.0, 10.0)), PAGE_DOWN];
+    let dial = with_retained(&resolver, app(), |ui| {
+        play_retained(ui, &start);
+        centre(laid(ui, "demo/dial"))
+    });
+    let over = pt(dial.x, dial.y - 35.0);
+    let steps = [
+        start.as_slice(),
+        &[
+            Step::Touch(1, PointerPhase::Down, dial),
+            Step::Touch(1, PointerPhase::Move, over),
+            Step::Touch(1, PointerPhase::Cancel, over),
+            Step::Resize((360, 320)),
+            Step::Click(pt(100.0, 10.0)),
+        ],
+    ]
+    .concat();
+    assert_both(
+        &resolver,
+        &steps,
+        &[
+            trigger("fixture.burger"),
+            write("fixture.dial", WriteValue::Scalar(0.75)),
+            write("fixture.dial", WriteValue::Scalar(0.5)),
+            trigger("fixture.shut"),
+        ],
+        "a covered dial keeps its finger until cancellation",
+    );
+}

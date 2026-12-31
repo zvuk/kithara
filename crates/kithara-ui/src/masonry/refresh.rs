@@ -5,7 +5,9 @@ use crate::{
         bar::preset::PresetData,
         deck::summary::Loaded,
         deck_tag::DeckTagData,
-        design::{crossfader::Drawn as CrossfaderDrawn, select::SelectData},
+        design::{
+            crossfader::Drawn as CrossfaderDrawn, select::SelectData, status_dot::StatusDotData,
+        },
         icon::glyph::GlyphData,
         knob::{BipolarKnobData, KnobData},
         painter::ControlPainter,
@@ -20,7 +22,7 @@ use crate::{
     },
     mount::{
         Preset,
-        badge::deck_tag::host::DeckTag,
+        badge::{deck_tag::host::DeckTag, status_dot::host::StatusDot},
         deck::{
             summary::host::{Summary, snapshot},
             wave::host::Wave,
@@ -269,6 +271,21 @@ impl NodeControl for Glyph<'_> {
         }
     }
 }
+
+impl Refresh for StatusDot<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        _binding: Option<&Binding>,
+    ) -> Option<DataRefresh<StatusDotData>> {
+        let active = self.active?.clone();
+        Some(Box::new(move |data, ctx| {
+            replace_if_changed(&mut data.active, ctx.flag(Some(&active)))
+        }))
+    }
+}
+
+refreshing_control!(StatusDot<'_>);
 
 impl Refresh for DeckTag<'_> {
     fn refresh(

@@ -74,6 +74,8 @@ pub enum ExpandedNode {
         children: Vec<Self>,
     },
     Scroll {
+        /// The child is a column of leading content, a header and rows.
+        pinned: bool,
         /// The viewport's document path, which its skin override names.
         id: InternId,
         size: Option<SizeSpec>,
@@ -503,11 +505,13 @@ pub struct BlockSpec {
 
 /// Where the number that picks a branch comes from: the box the node is given,
 /// or a scalar the host answers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, kithara_derive::Mirror)]
+#[mirror(from = MeasureAxis)]
 #[non_exhaustive]
 pub enum MeasureSpec {
     Width,
     Height,
+    #[mirror(skip)]
     Read(Binding),
 }
 
@@ -766,15 +770,6 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
-    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
-        #[cfg(feature = "render")]
-        if self.art.is_some() {
-            return occurrence;
-        }
-        let _ = occurrence;
-        None
-    }
-
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
@@ -802,6 +797,15 @@ impl<'a> ControlSite<'a> {
             shuts: None,
             fills: &[],
         }
+    }
+
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
     }
 }
 

@@ -135,33 +135,6 @@ impl<S> Loader<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    pub(crate) fn source_config(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-    ) -> Result<ResourceConfig<S>, QueueError> {
-        let mut config = match source {
-            TrackSource::Uri(url) => {
-                let src = ResourceSrc::parse(&url)
-                    .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
-                ResourceConfig::for_src(src)
-                    .store(self.store.clone())
-                    .maybe_downloader(self.downloader.clone())
-                    .build()
-            }
-            TrackSource::Config(boxed) => *boxed,
-        };
-        let bus = config
-            .bus()
-            .unwrap_or(&self.prep.bus)
-            .scoped_labeled(ScopeLabel {
-                track: Some(id),
-                ..ScopeLabel::default()
-            });
-        config.set_bus(bus);
-        Ok(config)
-    }
-
     pub(crate) fn prefetch_target(
         &self,
         id: TrackId,
@@ -214,6 +187,33 @@ where
                 Err(error) => warn!(?id, %error, "the track's cover never arrived"),
             }
         }));
+    }
+
+    pub(crate) fn source_config(
+        &self,
+        id: TrackId,
+        source: TrackSource<S>,
+    ) -> Result<ResourceConfig<S>, QueueError> {
+        let mut config = match source {
+            TrackSource::Uri(url) => {
+                let src = ResourceSrc::parse(&url)
+                    .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
+                ResourceConfig::for_src(src)
+                    .store(self.store.clone())
+                    .maybe_downloader(self.downloader.clone())
+                    .build()
+            }
+            TrackSource::Config(boxed) => *boxed,
+        };
+        let bus = config
+            .bus()
+            .unwrap_or(&self.prep.bus)
+            .scoped_labeled(ScopeLabel {
+                track: Some(id),
+                ..ScopeLabel::default()
+            });
+        config.set_bus(bus);
+        Ok(config)
     }
 
     pub(crate) fn start(
@@ -400,7 +400,7 @@ mod tests {
 
     use kithara_assets::StorageBackend;
     use kithara_audio::AudioObserverSlot;
-    use kithara_command::{ChannelConfig, Mailbox, channel, mailbox};
+    use kithara_command::{ChannelConfig, answering_mailbox, channel};
     use kithara_download::RequestId;
     use kithara_net::{Headers, NetError};
     use kithara_platform::time::{Duration, WallInstant, sleep, timeout};
@@ -412,18 +412,13 @@ mod tests {
     use super::*;
     use crate::{
         QueueEvent, TrackStatus,
-        queue::{WorkerOwner, worker_owner},
+        queue::{QueueMailbox, WorkerOwner, worker_owner},
         test_pools::{TestPools, pools},
         track::{TrackRecord, Tracks},
     };
 
-    fn fixture(
-        worker: &Worker,
-    ) -> (
-        Loader<TestPools>,
-        Mailbox<QueueCommand<TestPools>, QueueError>,
-    ) {
-        let (postbox, mailbox) = mailbox();
+    fn fixture(worker: &Worker) -> (Loader<TestPools>, QueueMailbox<TestPools>) {
+        let (postbox, mailbox) = answering_mailbox();
         let prep = ResourcePrep::builder()
             .worker(PlayWorker::new(
                 PlayWorkerConfig::builder(pools())
@@ -592,7 +587,7 @@ mod tests {
         hang_tick!();
         let capacity = 4;
         let bus = EventBus::new(capacity);
-        let (postbox, mut mailbox) = mailbox::<QueueCommand<TestPools>, QueueError>();
+        let (postbox, mut mailbox): (_, QueueMailbox<TestPools>) = answering_mailbox();
         let id = TrackId::allocate();
         let mut tracks: Tracks<TestPools> = Tracks::default();
         tracks.records_mut().push(TrackRecord::new(
@@ -657,7 +652,7 @@ mod tests {
     async fn a_slow_watch_waits_out_a_quiet_bus() {
         let _budget = kithara_test_utils::hang::override_timeout(Duration::from_millis(20));
         let bus = EventBus::new(4);
-        let (postbox, _mailbox) = mailbox::<QueueCommand<TestPools>, QueueError>();
+        let (postbox, _mailbox): (_, QueueMailbox<TestPools>) = answering_mailbox();
         let load = CancelToken::never().child();
         let mut watch = pin!(slow_transfer(
             TrackId::allocate(),
@@ -696,7 +691,7 @@ mod tests {
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     async fn cover_report(
-        mailbox: &mut Mailbox<QueueCommand<TestPools>, QueueError>,
+        mailbox: &mut QueueMailbox<TestPools>,
         tracks: &mut Tracks<TestPools>,
         bus: &EventBus,
     ) -> TrackId {

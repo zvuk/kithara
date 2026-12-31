@@ -78,6 +78,7 @@ kithara-audio = { workspace = true, features = ["mock"] }
 kithara-bufpool = { workspace = true }
 kithara-file = { workspace = true, default-features = false }
 kithara-host = { workspace = true, features = ["offline"] }
+kithara-output = { workspace = true }
 kithara-platform = { workspace = true, features = ["tokio-rt-multi-thread"] }
 kithara-play = { workspace = true, default-features = false, features = ["mock"] }
 kithara-queue = { path = ".", default-features = false, features = ["usdt"] }

@@ -29,8 +29,8 @@ use crate::{
     expand::ExpandedNode,
     hosts::picker::Menu,
     iced::{
-        controls::{blur_artwork, snapped, sync_tree_scroll},
-        immediate::{Pressed, blur_custom, blur_window, clipped, project_capture},
+        controls::{blur_artwork, scroll_layout::clipped, snapped, sync_tree_scroll},
+        immediate::{Pressed, blur_custom, blur_window, project_capture},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
         table::sync_table_scroll,
@@ -1176,6 +1176,7 @@ mod tests {
                         &mut self,
                         id: InternId,
                         child: Self::Output,
+                        section: Option<[Self::Output; 2]>,
                         size: Option<SizeSpec>,
                     ) -> Self::Output;
                     fn slot(

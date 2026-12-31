@@ -1,12 +1,13 @@
 use arc_swap::ArcSwap;
 use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
+use kithara_command::Seq;
 use kithara_events::{EventReceiver, EventSet, TrackId};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, PlayError,
-    Player, PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings,
-    TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
+    DeckMixSettings, DeckMixerConfig, DeckParameter, DeckSnapshot, EngineLoadSnapshot, FxTarget,
+    LayoutRevision, ParameterSnapshot, PlayError, Player, PlayerStatus, Position, SlotSnapshot,
+    Track, TrackFactory, TrackSettings, TrackSnapshot, TrackStatus as PlayingStatus, WarpControls,
 };
 use kithara_signal::SessionFrame;
 
@@ -19,16 +20,18 @@ use crate::{
 
 #[derive(Clone)]
 pub(super) struct DeckObservation {
+    pub(super) pending: Vec<(Seq, DeckParameter)>,
     pub(super) mix: DeckMixSettings,
     pub(super) mixer: DeckSnapshot,
     pub(super) suspended: bool,
-    pub(super) meter_activation: Option<kithara_command::Seq>,
+    pub(super) meter_activation: Option<Seq>,
     pub(super) pending_eq_layout: Option<(LayoutRevision, usize)>,
 }
 
 impl DeckObservation {
     pub(super) fn new(config: DeckMixerConfig) -> Self {
         Self {
+            pending: Vec::new(),
             mix: config.mix(),
             mixer: DeckSnapshot::new(config.slots(), config.eq_bands()),
             suspended: false,
@@ -79,6 +82,25 @@ impl<S> QueueSnapshot<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(super) fn applied_rate(&self) -> f32 {
+        if self.deck.suspended {
+            return 0.0;
+        }
+        self.track
+            .as_ref()
+            .filter(|track| {
+                track.consumed_epoch.is_some()
+                    && matches!(track.status, PlayingStatus::Playing { .. })
+            })
+            .map_or(0.0, |track| track.speed)
+    }
+
+    fn position_seconds(&self) -> Option<f64> {
+        self.requested_position
+            .or_else(|| self.track.as_ref().map(|track| track.position))
+            .map(|position| position.as_secs_f64())
+    }
+
     /// Binds the seek to the voice shown in this snapshot.
     /// # Errors
     /// Returns an error if the media time is out of range or the receiver is absent.
@@ -94,25 +116,6 @@ where
             },
             None => QueueCommand::Seek { to },
         })
-    }
-
-    fn position_seconds(&self) -> Option<f64> {
-        self.requested_position
-            .or_else(|| self.track.as_ref().map(|track| track.position))
-            .map(|position| position.as_secs_f64())
-    }
-
-    pub(super) fn applied_rate(&self) -> f32 {
-        if self.deck.suspended {
-            return 0.0;
-        }
-        self.track
-            .as_ref()
-            .filter(|track| {
-                track.consumed_epoch.is_some()
-                    && matches!(track.status, PlayingStatus::Playing { .. })
-            })
-            .map_or(0.0, |track| track.speed)
     }
 }
 
@@ -357,12 +360,6 @@ where
         snapshot.rows.iter().position(|row| row.entry.id == id)
     }
 
-    /// True while the mixer fades out an outgoing track.
-    #[must_use]
-    pub fn is_crossfading(&self) -> bool {
-        self.view.read().crossfade_active
-    }
-
     /// The current receiver's track and `EventMeta::origin` after handover.
     #[must_use]
     pub fn current_signal_origin(&self) -> Option<(TrackId, u64)> {
@@ -398,10 +395,36 @@ where
             .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
     }
 
+    /// True until the queue publishes a filter or route edit or its refusal.
+    #[must_use]
+    pub fn edit_pending(&self, seq: Seq) -> bool {
+        self.view
+            .read()
+            .deck
+            .pending
+            .iter()
+            .any(|(edit, _)| *edit == seq)
+    }
+
     /// Whether the host's tempo drives the current track; `None` with no track.
     #[must_use]
     pub fn follows_host(&self) -> Option<bool> {
         self.view.read().follows_host
+    }
+
+    /// The observed route, including its value and manual authority, if the unit exists.
+    #[must_use]
+    pub fn fx_route(&self, unit: usize) -> Option<ParameterSnapshot> {
+        self.view.read().deck.mixer.parameter(DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        })
+    }
+
+    /// True while the mixer fades out an outgoing track.
+    #[must_use]
+    pub fn is_crossfading(&self) -> bool {
+        self.view.read().crossfade_active
     }
 
     #[must_use]

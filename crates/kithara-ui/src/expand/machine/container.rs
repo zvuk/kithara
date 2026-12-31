@@ -1,4 +1,4 @@
-use super::expander::{Context, Expander, child_path};
+use super::expander::{Context, Expander, child_path, walk};
 use crate::{
     error::UiDocError,
     expand::{
@@ -10,6 +10,7 @@ use crate::{
     },
     ids::{InternId, Interner, NodeId, SourceUri},
     module::{BindingRef, ColorSource, ContextMenu, ControlNode, RowSide},
+    size::SizeSpec,
 };
 
 mod consts {
@@ -316,5 +317,51 @@ pub(super) fn expand_column(
         background: *background,
         background_alpha: *background_alpha,
         children: walk_children(context, children, depth, machine)?,
+    })
+}
+
+pub(super) fn expand_scroll(
+    context: &Context<'_>,
+    id: &NodeId,
+    size: Option<SizeSpec>,
+    child: &ControlNode,
+    section: Option<&crate::module::ScrollSection>,
+    depth: usize,
+    machine: &mut Expander<'_, '_>,
+) -> Result<ExpandedNode, UiDocError> {
+    machine.budget.charge(&context.origin)?;
+    let content = if let Some(section) = section {
+        machine.budget.charge(&context.origin)?;
+        let parts = [child, &section.header, &section.rows];
+        machine.address.push(0);
+        let children = walk_children(context, parts, depth, machine);
+        machine.address.pop();
+        ExpandedNode::Column {
+            context: None,
+            id: None,
+            size: None,
+            measure: None,
+            gap: Some(0.0),
+            align: crate::module::TextAlign::Start,
+            pad: Some(0.0),
+            pad_x: None,
+            pad_y: None,
+            frame: None,
+            frame_color: None,
+            background: None,
+            background_alpha: None,
+            surface: None,
+            children: children?,
+        }
+    } else {
+        walk(context, child, depth, machine)?
+    };
+    Ok(ExpandedNode::Scroll {
+        pinned: section.is_some(),
+        id: machine
+            .interner
+            .intern(&child_path(&context.prefix, id), &context.origin)?,
+        size,
+        child: Box::new(content),
     })
 }

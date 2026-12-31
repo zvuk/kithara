@@ -388,11 +388,13 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         &mut self,
         id: InternId,
         child: Self::Output,
+        section: Option<[Self::Output; 2]>,
         size: Option<SizeSpec>,
     ) -> Self::Output {
         let (width, height) = content_size(size);
         let path = self.ctx.ui.resolve(id);
         Viewport::new(child, width, height, self.skin.at(path))
+            .section(section)
             .bind(path, self.ctx.scroll(path))
             .into()
     }
@@ -630,7 +632,7 @@ mod tests {
             Rendered::leading(Space::new().into()),
             Some(SizeSpec::new(Dim::Fill, Dim::Fixed(consts::CHILD))),
         );
-        let mut element = host.scroll(id, child, Some(SizeSpec::new(Dim::Fill, Dim::Fill)));
+        let mut element = host.scroll(id, child, None, Some(SizeSpec::new(Dim::Fill, Dim::Fill)));
         let renderer: Renderer =
             FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)));
         let mut tree = Tree::new(element.as_widget());

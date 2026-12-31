@@ -5,13 +5,16 @@ use kithara::{
     host::{DeckId, HostOwned},
     platform::CancelToken,
     play::{
-        Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
+        DeckFxChange, Pitch, PitchStep, PlayError, ResourcePrep, RouteKnob, TrackSettings,
+        TrackSettingsChange, WarpControls,
     },
-    queue::{QueueConfig, QueueConfigPatch, Transition},
+    queue::{QueueConfig, QueueConfigPatch, QueueError, Transition},
 };
 use kithara_app_library::{Playable, ResolvedStream};
+use kithara_command::{Seq, When};
 use kithara_config::Configure;
 use media_seq::MediaSeq;
+use num_traits::ToPrimitive;
 use tracing::{debug, error};
 
 use super::{EqMode, TempoPercent};
@@ -34,12 +37,21 @@ pub struct DeckRecord {
     pub(super) eq_bands: Vec<GainDb>,
     cancel: CancelToken,
     media_seq: MediaSeq,
+    zero_positions: [Option<(Seq, f32)>; 4],
     controller: StateController,
     tempo: TempoPercent,
     synced: bool,
 }
 
 impl DeckRecord {
+    pub(super) fn advance(&self) {
+        if let Err(error) = self.queue().next(Transition::Crossfade) {
+            error!(%error, "advance to next track failed");
+        } else {
+            self.refresh();
+        }
+    }
+
     pub(crate) fn bump_queue_rev(&mut self) {
         media_seq::bump_queue_rev(&mut self.media_seq);
     }
@@ -61,6 +73,14 @@ impl DeckRecord {
             next: next.layout(&gains),
             gains,
         })
+    }
+
+    pub(super) fn is_playing(&self) -> bool {
+        self.queue().is_playing()
+            && !media_seq::is_stopped(
+                &self.media_seq,
+                self.queue().current().map(|track| track.id),
+            )
     }
 
     pub(crate) fn load(
@@ -136,13 +156,42 @@ impl DeckRecord {
             controller,
             catalogue: Catalog::default(),
             media_seq: MediaSeq::default(),
+            zero_positions: [None; 4],
             tempo: TempoPercent::DEFAULT,
             synced: false,
         })
     }
 
+    pub(super) fn pause(&mut self) {
+        self.queue().pause();
+        self.refresh();
+    }
+
+    pub(super) fn play(&mut self) {
+        media_seq::clear_stop(&mut self.media_seq);
+        self.queue().play();
+        self.refresh();
+    }
+
     pub(crate) fn refresh(&self) {
         self.controller.refresh_continuous();
+    }
+
+    pub(crate) fn route(
+        &mut self,
+        unit: usize,
+        value: RouteKnob,
+        zero_position: f32,
+    ) -> Result<Option<Seq>, QueueError> {
+        let admitted = self
+            .queue()
+            .fx(When::Next, vec![DeckFxChange::Route { unit, value }])?;
+        if let Some(position) = self.zero_positions.get_mut(unit)
+            && f32::from(value) == 0.0
+        {
+            *position = admitted.map(|seq| (seq, zero_position));
+        }
+        Ok(admitted)
     }
 
     pub(super) fn seek(&mut self, fraction: f64) {
@@ -167,33 +216,6 @@ impl DeckRecord {
         self.refresh();
         media_seq::bump_seek_seq(&mut self.media_seq);
         true
-    }
-
-    pub(super) fn is_playing(&self) -> bool {
-        self.queue().is_playing()
-            && !media_seq::is_stopped(
-                &self.media_seq,
-                self.queue().current().map(|track| track.id),
-            )
-    }
-
-    pub(super) fn play(&mut self) {
-        media_seq::clear_stop(&mut self.media_seq);
-        self.queue().play();
-        self.refresh();
-    }
-
-    pub(super) fn pause(&mut self) {
-        self.queue().pause();
-        self.refresh();
-    }
-
-    pub(super) fn advance(&self) {
-        if let Err(error) = self.queue().next(Transition::Crossfade) {
-            error!(%error, "advance to next track failed");
-        } else {
-            self.refresh();
-        }
     }
 
     pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
@@ -292,6 +314,18 @@ impl DeckRecord {
                         .and_then(|track| self.catalogue.get(track.id)),
                 )
                 .build();
+            snap.routes = std::array::from_fn(|unit| {
+                let route = queue.fx_route(unit)?;
+                let amount = RouteKnob::checked(route.value()?.to_f32()?)?;
+                if let Some((seq, position)) = self.zero_positions[unit]
+                    && route.authority() == Some(seq)
+                    && f32::from(amount) == 0.0
+                {
+                    snap.zero_positions[unit] = position;
+                }
+                Some(amount)
+            });
+            snap.filter = queue.mix_settings().filter();
             media_seq::attach(&self.media_seq, &mut snap);
             snap
         })

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use arc_swap::ArcSwap;
 use kithara::{
-    host::{HostSettingsChange, HostSettingsControl, api::Tempo},
+    host::{DeckId, HostSettingsChange, HostSettingsControl, OutputDeviceInfo, api::Tempo},
     platform::{
         sync::Arc,
         time::Duration,
@@ -14,7 +14,7 @@ use kithara::{
             task,
         },
     },
-    play::{OfflineDownloadManager, OfflinePinRequest},
+    play::{DeckMixSettingsChange, OfflineDownloadManager, OfflinePinRequest},
     worker::{Worker, WorkerConfig},
 };
 use kithara_command::{Seq, When};
@@ -42,8 +42,8 @@ use crate::{
 pub(crate) struct Engine {
     config: AppConfig,
     offline: OfflineDownloadManager<AppPools>,
-    output_devices: Vec<kithara::host::OutputDeviceInfo>,
-    probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
+    output_devices: Vec<OutputDeviceInfo>,
+    probe_output_devices: fn() -> Vec<OutputDeviceInfo>,
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     snapshot_tx: watch::Sender<Arc<EngineSnapshot>>,
@@ -61,7 +61,7 @@ pub(crate) struct Engine {
     accepted_tempo: Tempo,
     /// The deepest limiter reduction of the last tick, in positive decibels.
     limiter_reduction: f32,
-    unsettled: Vec<(u64, Seq)>,
+    unsettled: Vec<(u64, Option<DeckId>, Seq)>,
 }
 
 impl Engine {
@@ -71,7 +71,7 @@ impl Engine {
         broadcast: Broadcaster,
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
         analysis: AnalysisHandle,
-        probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
+        probe_output_devices: fn() -> Vec<OutputDeviceInfo>,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
         let worker = config
@@ -144,7 +144,9 @@ impl Engine {
             AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
             AppCmd::Configure(change) => self.configure(change, seq),
             AppCmd::Fx(changes) => match self.session.host().fx(When::Next, changes.clone()) {
-                Ok(admitted) => self.unsettled.extend(admitted.map(|edit| (seq, edit))),
+                Ok(admitted) => self
+                    .unsettled
+                    .extend(admitted.map(|edit| (seq, None, edit))),
                 Err(error) => error!(?changes, %error, "FX slot edit refused"),
             },
             AppCmd::StepTempo(steps) => {
@@ -192,6 +194,32 @@ impl Engine {
             MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
             MixCmd::Gain(id, gain) => self.session.set_gain(id, gain),
             MixCmd::Fader(id, fader) => self.session.set_fader(id, fader),
+            MixCmd::Route {
+                deck,
+                unit,
+                amount,
+                zero_position,
+            } => {
+                let Some(record) = self.session.record_mut(deck) else {
+                    return;
+                };
+                record.route(unit, amount, zero_position).map(|admitted| {
+                    self.unsettled
+                        .extend(admitted.map(|edit| (seq, Some(deck), edit)));
+                })
+            }
+            MixCmd::Filter(deck, knob) => {
+                let Some(record) = self.session.record_mut(deck) else {
+                    return;
+                };
+                record
+                    .queue()
+                    .mix(When::Next, DeckMixSettingsChange::Filter(knob))
+                    .map(|admitted| {
+                        self.unsettled
+                            .extend(admitted.map(|edit| (seq, Some(deck), edit)));
+                    })
+            }
             MixCmd::MasterVolume(volume) => {
                 self.configure(HostSettingsChange::MasterVolume(volume), seq);
                 Ok(())
@@ -210,6 +238,16 @@ impl Engine {
         if active { ACTIVE } else { IDLE }
     }
 
+    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
+        let stop = match mode {
+            Some(m) => self.broadcast.set_bind_mode(&mut self.master_outputs, m),
+            None => self.broadcast.toggle(&mut self.master_outputs),
+        };
+        if let Some(stop) = stop {
+            self.drain = Some(spawn_stop(stop.run()));
+        }
+    }
+
     fn complete_stop(&mut self, elapsed: Option<Duration>) {
         self.broadcast.complete_stop();
         if let Some(elapsed) = elapsed {
@@ -217,6 +255,28 @@ impl Engine {
                 elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                 "broadcast stopped"
             );
+        }
+    }
+
+    fn configure(&mut self, change: HostSettingsChange, seq: u64) {
+        match self.session.host().configure(change, When::Next) {
+            Ok(admitted) => self
+                .unsettled
+                .extend(admitted.map(|edit| (seq, None, edit))),
+            Err(error) => {
+                error!(?change, %error, "host setting refused");
+                return;
+            }
+        }
+        if let HostSettingsChange::Tempo(tempo) = change {
+            self.accepted_tempo = tempo;
+        }
+    }
+
+    pub(super) async fn finish_preferences(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(preferences) = &self.config.preferences {
+            preferences.flush().await;
         }
     }
 
@@ -242,26 +302,6 @@ impl Engine {
         }
     }
 
-    pub(super) async fn finish_preferences(&self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(preferences) = &self.config.preferences {
-            preferences.flush().await;
-        }
-    }
-
-    fn configure(&mut self, change: HostSettingsChange, seq: u64) {
-        match self.session.host().configure(change, When::Next) {
-            Ok(admitted) => self.unsettled.extend(admitted.map(|edit| (seq, edit))),
-            Err(error) => {
-                error!(?change, %error, "host setting refused");
-                return;
-            }
-        }
-        if let HostSettingsChange::Tempo(tempo) = change {
-            self.accepted_tempo = tempo;
-        }
-    }
-
     fn shut_down(&mut self) {
         if let Some(stop) = self.broadcast.shut_down(&mut self.master_outputs) {
             self.complete_stop(Some(stop.drain()));
@@ -280,13 +320,22 @@ impl Engine {
     fn snapshot(&mut self) -> EngineSnapshot {
         let (h, wb) = (self.session.host(), self.config.warp.backend());
         let unsettled = h.unsettled();
-        self.unsettled.retain(|(_, edit)| unsettled.contains(edit));
+        self.unsettled.retain(|(_, deck, edit)| match deck {
+            None => unsettled.contains(edit),
+            Some(id) => self
+                .session
+                .records()
+                .iter()
+                .find(|r| r.id() == *id)
+                .is_some_and(|r| r.queue().edit_pending(*edit)),
+        });
         let host_settings = h.settings();
         if !host_settings.limiter_enabled() {
             self.limiter_reduction = 0.0;
         }
         let output_device = h.output_device();
-        let mut sig_out = SignalOutputContext::new(&output_device, h.output_sample_rate(), wb);
+        let rate = h.output_sample_rate();
+        let mut sig_out = SignalOutputContext::new(&output_device, rate, wb);
         sig_out.limiter_active = self.limiter_reduction > 0.0;
         EngineSnapshot {
             output_device,
@@ -303,6 +352,7 @@ impl Engine {
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             host_settings,
+            output_rate: rate.output(),
             fx: h.fx_snapshot(),
             limiter_reduction: self.limiter_reduction,
             offline: self
@@ -315,7 +365,7 @@ impl Engine {
                 })
                 .collect(),
             applied_seq: self.applied_seq,
-            unsettled: self.unsettled.iter().map(|(seq, _)| *seq).collect(),
+            unsettled: self.unsettled.iter().map(|(seq, _, _)| *seq).collect(),
             #[cfg(not(target_arch = "wasm32"))]
             remote_seq: self.remote_seq,
         }
@@ -339,16 +389,6 @@ impl Engine {
         self.finish_recording_drain();
         self.session.records().iter().for_each(DeckRecord::refresh);
         self.limiter_reduction = self.session.host().take_limiter_reduction();
-    }
-
-    fn change_broadcast(&mut self, mode: Option<crate::broadcast::BroadcastBindMode>) {
-        let stop = match mode {
-            Some(m) => self.broadcast.set_bind_mode(&mut self.master_outputs, m),
-            None => self.broadcast.toggle(&mut self.master_outputs),
-        };
-        if let Some(stop) = stop {
-            self.drain = Some(spawn_stop(stop.run()));
-        }
     }
 }
 

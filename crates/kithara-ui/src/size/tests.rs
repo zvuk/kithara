@@ -422,6 +422,7 @@ fn a_scroll_only_offers_its_own_box_but_measures_its_contents_without_one() {
     let viewport = fixed(100.0, 40.0);
     for (size, expected) in [(None, content), (Some(viewport), viewport)] {
         let scroll = ExpandedNode::Scroll {
+            pinned: false,
             id,
             size,
             child: Box::new(control(&mut interner, "list", content)),

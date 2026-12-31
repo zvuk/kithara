@@ -148,6 +148,37 @@ impl Reads for Fixture {
         }
 
         let (base, scope) = Scope::split(endpoint);
+        let deck = scope.get("deck");
+        let unit = scope.get("slot");
+        match base {
+            "rack.slot" => return Some(ReadValue::Scalar(0.0)),
+            "rack.selected" => return Some(ReadValue::Bool(unit == Some("0"))),
+            "rack.caption" => {
+                return Some(ReadValue::Text(match scope.get("param")? {
+                    "0" => "2.5s",
+                    "1" => "40%",
+                    _ => "80%",
+                }));
+            }
+            "deck.eq.bands" => return Some(ReadValue::Scalar(3.0)),
+            "mixer.active" => return Some(ReadValue::Bool(deck == Some("a"))),
+            "mixer.filter" => {
+                return Some(ReadValue::Scalar(if deck == Some("a") {
+                    -0.45
+                } else {
+                    0.0
+                }));
+            }
+            "mixer.route" => {
+                return Some(ReadValue::Scalar(match (deck, unit) {
+                    (Some("a"), Some("0")) => -0.55,
+                    (Some("a"), Some("2")) => 0.37,
+                    (Some("b"), Some("1")) => 0.07,
+                    _ => 0.0,
+                }));
+            }
+            _ => {}
+        }
         if base == "library.page" {
             return self.library.page().map(ReadValue::Text);
         }

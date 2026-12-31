@@ -5,11 +5,11 @@ use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq, When};
 use kithara_events::{SlotId, TrackId};
 use kithara_platform::sync::Arc;
 use kithara_play::{
-    DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
-    HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate, Settled,
-    SourceBinding, SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt,
-    TrackRef, TrackStatus as PlayingStatus,
+    DeckEvent, DeckMixerConfig, DeckParameter, DeckPart, DeckPass, DeckProtocol, DeckRefusal,
+    DispatcherProtocol, HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError,
+    PlayWorker, PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, SessionSampleRate,
+    Settled, SourceBinding, SourceFailure, TempoBounds, Track, TrackCommand, TrackFactory,
+    TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -129,6 +129,11 @@ where
         batch: &mut Batch<DeckProtocol>,
         out: &mut Outbox<'_>,
     ) -> DeckSettlement {
+        self.deck.pending.retain(|(edit, unit)| {
+            *edit != seq
+                || (matches!(unit, DeckParameter::Fx { .. })
+                    && matches!(outcome, Outcome::Applied { .. }))
+        });
         let mut removal_result = None;
         let removal = self.target.and_then(|target| match target.continued {
             Some(Continuation::Removal {
@@ -536,7 +541,7 @@ where
             match self.apply_with_output(post.command, Some(&output), out) {
                 Ok(seq) => {
                     tracing::debug!(?seq, "queue owner admitted command");
-                    post.answer.answer(Ok(()));
+                    post.answer.answer(Ok(seq));
                 }
                 Err(error) => post.answer.answer(Err(error.into())),
             }
@@ -633,6 +638,13 @@ where
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
         self.deck.mixer.clone_from(pass.deck);
+        self.deck.pending.retain(|(seq, unit)| {
+            *unit == DeckParameter::Filter
+                || !pass
+                    .deck
+                    .parameter(*unit)
+                    .is_some_and(|route| route.value().is_some() && route.authority() >= Some(*seq))
+        });
         if pass.deck.sample_rate != rate {
             self.deck.mixer.output_meter = None;
         }

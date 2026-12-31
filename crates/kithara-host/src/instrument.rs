@@ -160,7 +160,7 @@ where
             let applied = match post.command {
                 InstrumentCommand::Mix(at, change) => out.mix(at, change).map(|_| ()),
                 InstrumentCommand::Eq(at, change) => out.eq_at(at, vec![change]).map(|_| ()),
-                InstrumentCommand::Fx(at, changes) => out.fx(at, changes).map(|_| ()),
+                InstrumentCommand::Fx(at, changes) => out.fx(at, &changes).map(|_| ()),
             };
             post.answer.answer(applied);
         }

@@ -28,7 +28,8 @@ use crate::{
         solve,
     },
     iced::{
-        immediate::{clipped, corner_radius, frame_overlay},
+        controls::scroll_layout::pointer_regions,
+        immediate::{corner_radius, frame_overlay},
         skin::IcedSkin,
     },
     interact::{Input, PointerId, PointerInput, iced as iced_interact},
@@ -116,20 +117,6 @@ impl Pick {
         }
     }
 
-    pub(crate) fn request(operation: &mut dyn Operation, bounds: Rectangle) -> Option<Probe> {
-        let mut request = Request(None);
-        operation.custom(None, bounds, &mut request);
-        request.0
-    }
-
-    pub(crate) fn report(operation: &mut dyn Operation, bounds: Rectangle, target: Picked) {
-        operation.custom(None, bounds, &mut Report(Some(target)));
-    }
-
-    pub(crate) fn miss(operation: &mut dyn Operation, bounds: Rectangle, path: &str) {
-        operation.custom(None, bounds, &mut Miss(path.to_owned()));
-    }
-
     pub(crate) fn finish(self, operation: &mut dyn Operation, bounds: Rectangle) {
         for path in self.misses {
             operation.custom(None, bounds, &mut Miss(path));
@@ -137,6 +124,20 @@ impl Pick {
         if let Some(target) = self.target {
             Self::report(operation, bounds, target);
         }
+    }
+
+    pub(crate) fn miss(operation: &mut dyn Operation, bounds: Rectangle, path: &str) {
+        operation.custom(None, bounds, &mut Miss(path.to_owned()));
+    }
+
+    pub(crate) fn report(operation: &mut dyn Operation, bounds: Rectangle, target: Picked) {
+        operation.custom(None, bounds, &mut Report(Some(target)));
+    }
+
+    pub(crate) fn request(operation: &mut dyn Operation, bounds: Rectangle) -> Option<Probe> {
+        let mut request = Request(None);
+        operation.custom(None, bounds, &mut request);
+        request.0
     }
 
     pub(crate) fn vetoed(&self) -> bool {
@@ -335,7 +336,7 @@ pub(super) enum HostedLayout {
         viewport: Option<String>,
         grip: Option<String>,
         rail: f32,
-        child: Box<Self>,
+        children: Vec<Self>,
     },
     Control(Option<HostedControl>),
     SelfMeasuredControl(Option<HostedControl>),
@@ -521,13 +522,22 @@ impl HostedLayout {
                 viewport: None,
                 grip: write.as_ref().map(|_| ctx.ui.route(*path).to_owned()),
                 rail: 0.0,
-                child: Box::new(Self::new(child, ctx, skin)),
+                children: vec![Self::new(child, ctx, skin)],
             },
-            ExpandedNode::Scroll { id, child, .. } => Self::Scroll {
+            ExpandedNode::Scroll {
+                id, child, pinned, ..
+            } => Self::Scroll {
                 viewport: Some(ctx.ui.resolve(*id).to_owned()),
                 grip: None,
                 rail: Bar::new(skin.at(ctx.ui.resolve(*id))).rail(),
-                child: Box::new(Self::new(child, ctx, skin)),
+                children: if *pinned && let ExpandedNode::Column { children, .. } = child.as_ref() {
+                    children
+                        .iter()
+                        .map(|part| Self::new(part, ctx, skin))
+                        .collect()
+                } else {
+                    vec![Self::new(child, ctx, skin)]
+                },
             },
         }
     }
@@ -575,6 +585,7 @@ impl HostedLayout {
         visit(self);
         match self {
             Self::Group { children, .. }
+            | Self::Scroll { children, .. }
             | Self::Measured { children }
             | Self::Slot { children, .. }
             | Self::Stage { children, .. } => {
@@ -582,7 +593,7 @@ impl HostedLayout {
                     child.for_each_layout(visit);
                 }
             }
-            Self::Layer(_, child) | Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
+            Self::Layer(_, child) | Self::Wrapper { child, .. } => {
                 child.for_each_layout(visit);
             }
             Self::Transformed(_, child)
@@ -890,21 +901,14 @@ pub(super) fn append_targets<'a>(
             viewport,
             grip,
             rail,
-            child,
+            children,
         } => {
-            let bounds = layout.bounds();
-            let shown = Rectangle {
-                x: bounds.x + *rail,
-                width: (bounds.width - *rail * 2.0).max(0.0),
-                ..bounds
-            };
-            let cursor = clipped(cursor, shown);
-            let Some(layout) = first_child(layout) else {
-                return;
-            };
             let start = targets.len();
-            targets.extend(native(grip.as_deref(), layout.bounds(), cursor));
-            append_targets(child, layout, cursor, engine, targets, visit, scroll);
+            let regions = pointer_regions(layout, cursor, *rail);
+            for (child, (layout, pointer)) in children.iter().zip(regions) {
+                targets.extend(native(grip.as_deref(), layout.bounds(), pointer));
+                append_targets(child, layout, pointer, engine, targets, visit, scroll);
+            }
             if let Some(path) = viewport {
                 scroll(path.as_str(), start..targets.len());
             }
@@ -929,10 +933,8 @@ pub(super) fn append_targets<'a>(
             if let Some(child) = child {
                 let start = targets.len();
                 append_targets(child, layout, cursor, engine, targets, visit, scroll);
-                for target in &mut targets[start..] {
-                    if target.native {
-                        target.parent.get_or_insert_with(|| plan.path());
-                    }
+                for target in targets[start..].iter_mut().filter(|target| target.native) {
+                    target.parent.get_or_insert_with(|| plan.path());
                 }
             }
         }

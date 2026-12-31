@@ -11,7 +11,7 @@ use crate::{
     atoms::painter::ControlPainter,
     backends::affine,
     draw::{DrawListBuilder, Pt, Rect as DrawRect},
-    expand::{Binding, BindingKind, ControlSpec},
+    expand::{Binding, BindingKind, ControlSpec, MeasureSpec},
     hosts::{
         controls::{Draws, Reading},
         hosted::HostedControlPlan,
@@ -33,7 +33,7 @@ use crate::{
             node::Node,
         },
     },
-    module::{MeasureAxis, TabSide, TextAlign},
+    module::{TabSide, TextAlign},
     mount,
     mount::{
         label::text::host::Text,
@@ -42,6 +42,7 @@ use crate::{
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
+    size::Snapshot,
 };
 
 /// How one built-in control becomes a leaf of the retained tree.
@@ -288,28 +289,49 @@ impl Viewport {
             limit,
             Size::new(horizontal, !horizontal),
         ));
-        let content = children.first_mut().map_or(Pt { x: 0.0, y: 0.0 }, |child| {
+        let measure = |ctx: &mut LayoutCtx<'_>, child: &mut WidgetPod<Node>| {
             Node::set_child_limits(ctx, child, inner);
             let measured = ctx.run_layout(child, &box_constraints(inner));
             Pt {
                 x: measured.width.as_(),
                 y: measured.height.as_(),
             }
-        });
+        };
         let mut view = self.view.borrow_mut();
-        let at = view.placement(
-            content,
-            Pt {
-                x: size.width,
-                y: size.height,
-            },
-        );
-        if let Some(child) = children.first_mut() {
-            if !view.snapping() {
-                let rail = self.bar.rail();
+        if !view.snapping() {
+            let rail = self.bar.rail();
+            for child in children.iter_mut() {
                 Node::set_clear(ctx, child, rail..size.width - rail);
             }
-            ctx.place_child(child, Point::new(at.x.into(), at.y.into()));
+        }
+        match children {
+            [leading, header, rows] => {
+                let before = measure(ctx, leading).y;
+                let height = measure(ctx, header).y;
+                let remaining = measure(ctx, rows).y;
+                let previous = Node::hidden_rows(ctx, rows, None);
+                let total = remaining + previous;
+                let at = view.section([before, height, total], size.height);
+                let hidden = at.clip - at.rows;
+                if hidden != previous {
+                    Node::hidden_rows(ctx, rows, Some(hidden));
+                    ctx.run_layout(rows, &box_constraints(inner));
+                }
+                ctx.place_child(leading, Point::new(0.0, at.leading.into()));
+                ctx.place_child(header, Point::new(0.0, at.header.into()));
+                ctx.place_child(rows, Point::new(0.0, at.clip.into()));
+            }
+            [child] => {
+                let at = view.placement(
+                    measure(ctx, child),
+                    Pt {
+                        x: size.width,
+                        y: size.height,
+                    },
+                );
+                ctx.place_child(child, Point::new(at.x.into(), at.y.into()));
+            }
+            _ => unreachable!("one child and an optional section"),
         }
         ctx.set_clip_path(Rect::from_origin_size(
             Point::ORIGIN,
@@ -375,8 +397,9 @@ pub(crate) enum NodeLayout {
     Design(Design),
     Leaf(Leaf),
     Flex(Flex),
-    Measured(Measured),
+    Measured(Measured, usize),
     Scroll(Viewport),
+    Rows(f32),
     Stack,
     Stage(Rc<StageSize>),
 }
@@ -400,9 +423,10 @@ impl NodeLayout {
             Self::Scroll(viewport) => viewport.indicate(bounds, over, list),
             Self::Flex(_)
             | Self::Leaf(_)
-            | Self::Measured(_)
+            | Self::Measured(..)
             | Self::Design(_)
             | Self::Stage(_)
+            | Self::Rows(_)
             | Self::Stack => {}
         }
     }
@@ -423,9 +447,19 @@ impl NodeLayout {
                 let intrinsic = flex.layout(ctx, children, limits);
                 limits.resolve(declared.width, declared.height, intrinsic)
             }
-            Self::Measured(plan) => measured(plan, ctx, children, limits, declared),
+            Self::Measured(plan, index) => measured(plan, *index, ctx, children, limits, declared),
             Self::Scroll(viewport) => viewport.layout(ctx, children, limits, declared),
             Self::Design(design) => design.layout(ctx, children, limits),
+            Self::Rows(hidden) => {
+                let child = &mut children[0];
+                Node::set_child_limits(ctx, child, limits);
+                let mut size = ctx.run_layout(child, &box_constraints(limits));
+                *hidden = hidden.min(size.height.as_());
+                size.height = (size.height - f64::from(*hidden)).max(0.0);
+                ctx.place_child(child, Point::new(0.0, -f64::from(*hidden)));
+                ctx.set_clip_path(Rect::from_origin_size(Point::ORIGIN, size));
+                Size::new(size.width.as_(), size.height.as_())
+            }
             Self::Stack => stack(ctx, children, limits, declared),
             Self::Stage(size) => stage(ctx, children, size, limits),
         }
@@ -435,10 +469,11 @@ impl NodeLayout {
         match self {
             Self::Leaf(leaf) => Some(leaf),
             Self::Flex(_)
-            | Self::Measured(_)
+            | Self::Measured(..)
             | Self::Scroll(_)
             | Self::Design(_)
             | Self::Stage(_)
+            | Self::Rows(_)
             | Self::Stack => None,
         }
     }
@@ -453,9 +488,10 @@ impl NodeLayout {
             Self::Scroll(viewport) => viewport.input(input, hit),
             Self::Flex(_)
             | Self::Leaf(_)
-            | Self::Measured(_)
+            | Self::Measured(..)
             | Self::Design(_)
             | Self::Stage(_)
+            | Self::Rows(_)
             | Self::Stack => Outcome::IGNORED,
         }
     }
@@ -467,9 +503,10 @@ impl NodeLayout {
             Self::Scroll(viewport) => Some(viewport.animating()),
             Self::Flex(_)
             | Self::Leaf(_)
-            | Self::Measured(_)
+            | Self::Measured(..)
             | Self::Design(_)
             | Self::Stage(_)
+            | Self::Rows(_)
             | Self::Stack => None,
         }
     }
@@ -509,22 +546,32 @@ fn stage(
     size
 }
 
+impl Measured {
+    pub(in crate::masonry) fn selected(&self, ctx: crate::render::document::Ctx<'_, '_>) -> usize {
+        self.measure
+            .binding()
+            .and_then(|binding| ctx.measure(binding))
+            .map_or(0, |value| self.branch(value))
+    }
+}
+
 /// Lays out the branch that fits and stashes all others. Stashed
 /// branches take no box and no input, even when sharing paths with the
 /// active branch.
 fn measured(
     plan: &Measured,
+    index: usize,
     ctx: &mut LayoutCtx<'_>,
     children: &mut [WidgetPod<Node>],
     limits: Limits,
     declared: Size<Length>,
 ) -> Size {
     let inner = normalized(limits.width(declared.width).height(declared.height));
-    let room = match plan.axis {
-        MeasureAxis::Width => inner.max().width,
-        MeasureAxis::Height => inner.max().height,
+    let drawn = match plan.measure {
+        MeasureSpec::Width => plan.branch(inner.max().width),
+        MeasureSpec::Height => plan.branch(inner.max().height),
+        MeasureSpec::Read(_) => index,
     };
-    let drawn = plan.branch(room).min(children.len().saturating_sub(1));
     let loose = inner.loose();
     let mut intrinsic = Size::ZERO;
     for (index, child) in children.iter_mut().enumerate() {

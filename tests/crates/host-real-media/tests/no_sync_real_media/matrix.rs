@@ -1149,12 +1149,14 @@ async fn set_levels(
         .collect();
     host.run(move || {
         players.iter().zip(levels).try_for_each(|(player, level)| {
-            player.mix(
-                When::Next,
-                DeckMixSettingsChange::Crossfader(
-                    CrossfaderGain::checked(level).expect("matrix levels are crossfader gains"),
-                ),
-            )
+            player
+                .mix(
+                    When::Next,
+                    DeckMixSettingsChange::Crossfader(
+                        CrossfaderGain::checked(level).expect("matrix levels are crossfader gains"),
+                    ),
+                )
+                .map(drop)
         })
     })
     .await

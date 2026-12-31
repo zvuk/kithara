@@ -63,12 +63,14 @@ impl NativeInner {
     pub(crate) fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
         self.queue
             .mix(When::Next, DeckMixSettingsChange::Muted(muted))
+            .map(drop)
             .map_err(Into::into)
     }
 
     pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {
         self.queue
             .mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
+            .map(drop)
             .map_err(Into::into)
     }
 

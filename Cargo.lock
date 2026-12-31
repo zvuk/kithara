@@ -6764,6 +6764,7 @@ dependencies = [
  "kithara-file",
  "kithara-host",
  "kithara-net",
+ "kithara-output",
  "kithara-platform",
  "kithara-play",
  "kithara-queue",
