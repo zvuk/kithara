@@ -73,3 +73,15 @@ pub enum LiveRecordingError {
     #[error(transparent)]
     Worker(#[from] TaskError),
 }
+
+impl LiveRecordingError {
+    pub(crate) fn part<E>(part: u64, source: RecordingError<E>) -> Self
+    where
+        E: Error + Send + Sync + 'static,
+    {
+        Self::Part {
+            part,
+            source: Box::new(source),
+        }
+    }
+}

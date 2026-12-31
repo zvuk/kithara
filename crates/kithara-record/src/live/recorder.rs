@@ -1,9 +1,9 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::LiveOutput;
+use kithara_output::{LiveIntakeControl, LiveProducer, LiveSender};
 use kithara_pcm_intake::{
-    FormatChange, LiveIntakeControl, ReconfigurePolicy, STEREO_CHANNELS, stereo_sample_capacities,
+    MarkerWriter, STEREO_CHANNELS, is_stereo_channels, stereo_sample_capacities,
 };
 use kithara_platform::sync::{
     Arc, Mutex,
@@ -11,13 +11,10 @@ use kithara_platform::sync::{
 };
 use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake, Worker};
-use ringbuf::{
-    HeapProd, HeapRb,
-    traits::{Observer, Producer, Split},
-};
+use ringbuf::traits::{Observer, Producer};
 
 use super::task::RecordingTask;
-use crate::{LiveRecordingConfig, LiveRecordingError, PartSinkFactory, consts};
+use crate::{LiveRecordingConfig, LiveRecordingError, PartSinkFactory};
 
 /// Completed live-recording counts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,7 +26,7 @@ pub struct LiveRecordingReport {
     pub parts: u64,
 }
 
-type ResultSlot = Arc<Mutex<Option<Result<LiveRecordingReport, LiveRecordingError>>>>;
+type ResultSlot = Mutex<Option<Result<LiveRecordingReport, LiveRecordingError>>>;
 
 /// One committed, independently playable recording part.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,24 +55,20 @@ pub struct LiveRecordingStatus {
 
 #[derive(Default)]
 pub(super) struct Control {
-    pub(super) cut_at: AtomicU64,
-    pub(super) result: ResultSlot,
-    pub(super) intake: LiveIntakeControl,
     pub(super) overflowed: AtomicBool,
-    written_frames: AtomicU64,
-    pending_cuts: AtomicU64,
-    pre_gain_bits: AtomicU32,
-    clipped: AtomicBool,
     pub(super) sample_rate: AtomicU32,
-    pub(super) parts: AtomicU64,
     pub(super) bytes_written: AtomicU64,
+    pub(super) parts: AtomicU64,
+    pub(super) intake: LiveIntakeControl,
+    pub(super) result: ResultSlot,
+    clipped: AtomicBool,
+    pre_gain_bits: AtomicU32,
+    pending_cuts: AtomicU64,
 }
 
 impl Control {
     fn new(sample_rate: u32) -> Self {
         Self {
-            cut_at: AtomicU64::new(consts::NO_CUT),
-            intake: LiveIntakeControl::new(),
             pre_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
             sample_rate: AtomicU32::new(sample_rate),
             ..Self::default()
@@ -83,124 +76,91 @@ impl Control {
     }
 }
 
-/// RT endpoint copied into the Host master-output group.
-pub struct RecordingOutput {
+/// Real-time recording endpoint. Pressure rejects the whole block.
+pub type RecordingOutput = LiveSender<RecordingFeed>;
+
+/// Record complete blocks with the current gain and pending cuts.
+#[non_exhaustive]
+pub struct RecordingFeed {
     control: Arc<Control>,
-    spec: AudioSpec,
-    formats: HeapProd<FormatChange>,
-    pcm: RingProd<SampleBuffer>,
     wake: Wake,
 }
 
-impl RecordingOutput {
-    fn overflow(&self) {
+impl RecordingFeed {
+    fn overflow(&self) -> usize {
         self.control.overflowed.store(true, Ordering::Release);
-        self.control.intake.stop_accepting();
-        self.wake.defer();
+        self.control.intake.finish();
+        0
     }
 }
 
-impl LiveOutput for RecordingOutput {
-    fn reconfigure(&mut self, spec: AudioSpec) {
-        let Some(spec) = self.control.intake.format_boundary(self.spec, spec) else {
-            return;
-        };
-        let change = FormatChange {
-            spec,
-            frame: self.control.written_frames.load(Ordering::Acquire),
-        };
-        if self.control.intake.reconfigure(
-            &mut self.formats,
-            change,
-            ReconfigurePolicy::StopAccepting,
-        ) {
-            self.spec = spec;
-        }
+impl LiveProducer for RecordingFeed {
+    type Markers = MarkerWriter;
+    type Pcm = RingProd<SampleBuffer>;
+
+    fn defer(&self) {
         self.wake.defer();
     }
 
-    fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let Some(guard) = self.control.intake.try_begin_write(frames) else {
-            return;
-        };
+    fn intake(&self) -> &LiveIntakeControl {
+        &self.control.intake
+    }
+
+    fn queue(markers: &mut Self::Markers, frame: u64, spec: AudioSpec) -> bool {
+        markers.try_format(frame, spec).is_ok()
+    }
+
+    fn send(
+        &self,
+        pcm: &mut Self::Pcm,
+        markers: &mut Self::Markers,
+        frame: u64,
+        frames: usize,
+        left: &[f32],
+        right: &[f32],
+    ) -> usize {
         let Some(samples) = frames.checked_mul(STEREO_CHANNELS) else {
-            drop(guard);
-            self.overflow();
-            return;
+            return self.overflow();
         };
-        if left.len() < frames || right.len() < frames || self.pcm.vacant_len() < samples {
-            drop(guard);
-            self.overflow();
-            return;
+        if u64::try_from(frames)
+            .ok()
+            .and_then(|n| frame.checked_add(n))
+            .is_none()
+        {
+            return self.overflow();
+        }
+        if left.len() < frames || right.len() < frames || pcm.vacant_len() < samples {
+            return self.overflow();
         }
 
         if self.control.pending_cuts.load(Ordering::Acquire) > 0 {
-            let at = self.control.written_frames.load(Ordering::Acquire);
-            if self
-                .control
-                .cut_at
-                .compare_exchange(consts::NO_CUT, at, Ordering::Release, Ordering::Relaxed)
-                .is_ok()
-            {
-                self.control.pending_cuts.fetch_sub(1, Ordering::AcqRel);
+            if markers.try_split(frame).is_err() {
+                return self.overflow();
             }
+            self.control.pending_cuts.fetch_sub(1, Ordering::AcqRel);
         }
-
         let gain = f32::from_bits(self.control.pre_gain_bits.load(Ordering::Relaxed));
-        let mut block_clipped = false;
-        let pushed =
-            self.pcm
-                .push_iter(left[..frames].iter().zip(&right[..frames]).flat_map(
-                    |(&left, &right)| {
-                        let l = left * gain;
-                        let r = right * gain;
-                        block_clipped |= l.abs() >= 1.0 || r.abs() >= 1.0;
-                        [l, r]
-                    },
-                ));
-        if block_clipped {
+        let mut clipped = false;
+        let pushed = pcm.push_iter(left[..frames].iter().zip(&right[..frames]).flat_map(
+            |(&left, &right)| {
+                let l = left * gain;
+                let r = right * gain;
+                clipped |= l.abs() >= 1.0 || r.abs() >= 1.0;
+                [l, r]
+            },
+        ));
+        if clipped {
             self.control.clipped.store(true, Ordering::Release);
         }
         if pushed != samples {
-            drop(guard);
-            self.overflow();
-            return;
+            return self.overflow();
         }
-        let Ok(frames) = u64::try_from(frames) else {
-            drop(guard);
-            self.overflow();
-            return;
-        };
-        let mut written = self.control.written_frames.load(Ordering::Relaxed);
-        loop {
-            let Some(next) = written.checked_add(frames) else {
-                drop(guard);
-                self.overflow();
-                return;
-            };
-            match self.control.written_frames.compare_exchange_weak(
-                written,
-                next,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(current) => written = current,
-            }
-        }
-        drop(guard);
-        self.wake.defer();
-    }
-}
-
-impl Drop for RecordingOutput {
-    fn drop(&mut self) {
-        self.control.intake.finish();
-        self.wake.defer();
+        frames
     }
 }
 
 /// Off-RT recording controls and completion observation.
+#[non_exhaustive]
 pub struct LiveRecordingHandle {
     control: Arc<Control>,
     dispatcher: Dispatcher,
@@ -244,7 +204,7 @@ impl LiveRecordingHandle {
     pub fn status(&self) -> LiveRecordingStatus {
         LiveRecordingStatus {
             is_recording: self.control.intake.is_accepting(),
-            frames: self.control.written_frames.load(Ordering::Acquire),
+            frames: self.control.intake.frames(),
             sample_rate: self.control.sample_rate.load(Ordering::Acquire),
             parts: self.control.parts.load(Ordering::Acquire),
             bytes_written: self.control.bytes_written.load(Ordering::Acquire),
@@ -290,24 +250,16 @@ impl LiveRecorder {
         F: PartSinkFactory,
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        if config.recording.encode().channels != consts::CHANNELS {
-            return Err(LiveRecordingError::ChannelCount(
-                config.recording.encode().channels,
-            ));
+        let channels = config.recording.encode().channels;
+        if !is_stereo_channels(channels) {
+            return Err(LiveRecordingError::ChannelCount(channels));
         }
         let buffer_frames = config.buffer_frames.get();
-        let (buffer_samples, tick_samples) =
-            stereo_sample_capacities(buffer_frames, config.tick_frames.get())
-                .ok_or(LiveRecordingError::CapacityOverflow)?;
-        let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
-        let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
-        let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
+        let sizes = stereo_sample_capacities(buffer_frames, config.tick_frames.get())
+            .ok_or(LiveRecordingError::CapacityOverflow)?;
         let sample_rate = NonZeroU32::new(config.recording.encode().sample_rate)
             .ok_or(LiveRecordingError::InvalidSampleRate)?;
-        let spec = AudioSpec::new(
-            ChannelLayout::unspecified(config.recording.encode().channels),
-            sample_rate,
-        );
+        let spec = AudioSpec::new(ChannelLayout::unspecified(channels), sample_rate);
         let worker = config.worker.clone();
         let dispatcher = worker.dispatcher(
             DispatcherConfig::builder()
@@ -322,29 +274,27 @@ impl LiveRecorder {
         );
         let wake = dispatcher.wake_handle();
         let control = Arc::new(Control::new(sample_rate.get()));
+        let (output, receiver) = RecordingOutput::channel(
+            RecordingFeed {
+                control: Arc::clone(&control),
+                wake: wake.clone(),
+            },
+            spec,
+            sizes,
+            config.generation_capacity,
+            |n| config.pools.ring::<f32>(n),
+            |n| config.pools.get_with_len::<f32>(n),
+            MarkerWriter::channel,
+        )?;
         let task_control = Arc::clone(&control);
         let task = dispatcher.register(
             TaskConfig::new()
                 .with_max_compute_tasks(config.max_compute_tasks)
                 .with_priority(config.priority),
-            move |_| {
-                RecordingTask::new(
-                    config,
-                    pcm_rx,
-                    format_rx,
-                    task_control,
-                    buffer_frames,
-                    scratch,
-                )
+            move |context| {
+                RecordingTask::new(config, receiver, task_control, context.token().clone())
             },
         )?;
-        let output = RecordingOutput {
-            control: Arc::clone(&control),
-            spec,
-            formats: format_tx,
-            pcm: pcm_tx,
-            wake: wake.clone(),
-        };
         let handle = LiveRecordingHandle {
             control,
             dispatcher,
