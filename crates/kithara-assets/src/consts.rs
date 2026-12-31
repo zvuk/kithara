@@ -41,3 +41,10 @@ pub(crate) const MISSING_OFFLINE_PAYLOAD: &str = "missing committed payload on r
 /// Asset root the unit tests file their resources under.
 #[cfg(test)]
 pub(crate) const TEST_ASSET_ROOT: &str = "test_asset";
+
+#[cfg(test)]
+pub(crate) const TEST_LOCAL_PATH: &str = if cfg!(windows) {
+    r"C:\music\track.mp3"
+} else {
+    "/music/track.mp3"
+};
