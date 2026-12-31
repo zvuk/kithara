@@ -3,7 +3,6 @@ mod binding;
 mod color;
 mod doc;
 mod hit;
-mod interaction;
 mod measure;
 mod motion;
 mod node;
@@ -11,13 +10,13 @@ mod node_access;
 mod node_parts;
 mod style;
 
+pub(crate) use self::style::text_roles;
 pub use self::{
     art::{ArtRef, ArtState, Segment, SegmentHit, StateArt},
     binding::{BindingRef, HintSource, ViewSet},
     color::ColorSource,
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
     hit::HitRegion,
-    interaction::{DetentSpec, Interaction, StageSpec},
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, Motion, Pose, Repeat},
     node::ControlNode,
@@ -29,7 +28,5 @@ pub use self::{
         VuVerticalStyle, WaveStyle, WindowControlsStyle,
     },
 };
-pub(crate) use self::{
-    interaction::{Behavior, BoundPress},
-    style::text_roles,
-};
+pub(crate) use super::interaction::{Behavior, BoundPress};
+pub use super::interaction::{DetentSpec, Interaction, StageSpec};

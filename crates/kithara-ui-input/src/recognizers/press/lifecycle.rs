@@ -3,7 +3,11 @@ use kithara_ui_draw::Pt;
 use smallvec::SmallVec;
 use thiserror::Error;
 
-use crate::{Hit, MOUSE, PointerButton, PointerId, PointerInput, PointerOwnership, PointerPhase};
+use crate::{
+    Hit, MOUSE, PointerButton, PointerId, PointerInput,
+    PointerOwnership::{self, Claim, Release, Unchanged},
+    PointerPhase,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepeatStage {
@@ -238,8 +242,6 @@ impl PressState {
         now: Duration,
         mut emit: F,
     ) -> PointerOwnership {
-        use PointerOwnership::{Claim, Release, Unchanged};
-
         self.drain_before(policy, now, &mut emit);
         if pointer == PointerInput::cancel_every() {
             let pressed = self.is_pressed();

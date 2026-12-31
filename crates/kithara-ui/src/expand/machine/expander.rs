@@ -17,8 +17,6 @@ use super::{
     container::{expand_column, expand_row},
     slot::expand_slot,
 };
-#[cfg(feature = "render")]
-use crate::expand::art::presentation;
 use crate::{
     error::UiDocError,
     ids::{Interner, NodeId, SourceUri, control_route},
@@ -35,6 +33,8 @@ use crate::{
     text::TextDoc,
     validate,
 };
+#[cfg(feature = "render")]
+use crate::{expand::art::presentation, ids::InternId};
 
 pub(in crate::expand) struct Context<'a> {
     pub(in crate::expand) set: &'a ModuleSet,
@@ -560,16 +560,15 @@ fn expand_popover(
     let content = content?;
     #[cfg(feature = "render")]
     if dismiss == PopoverDismiss::OnAnyAction {
-        let mut rows = Vec::new();
+        let mut rows: Vec<InternId> = Vec::new();
         let count = content.choice_rows(|path, _| {
             rows.push(path);
             true
         });
         if count.is_some() {
             for path in rows {
-                if let Some(Behavior::Press { choice, .. }) =
-                    machine.interactions.get_mut(machine.interner.route(path))
-                {
+                let behavior = machine.interactions.get_mut(machine.interner.route(path));
+                if let Some(Behavior::Press { choice, .. }) = behavior {
                     *choice = true;
                 }
             }

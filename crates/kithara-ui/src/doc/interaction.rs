@@ -8,7 +8,7 @@ use kithara_ui_input::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{ControlNode, HitRegion};
+use super::module::{ControlNode, HitRegion};
 #[cfg(any(feature = "iced", feature = "masonry"))]
 use crate::compile::CompiledUi;
 use crate::{error::UiDocError, geom::Pt, ids::SourceUri};
