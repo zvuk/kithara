@@ -1,3 +1,6 @@
+use kithara_dsp::param::SmoothedParam;
+use kithara_signal::FaderValue;
+
 use super::{
     A, BLOCK, DeckMixerConfig, GainDb, Outcome, Rejection, Seq, SmootherConfig, TestEnds,
     TestMixer, ToPrimitive, assert_applied_at, at, eq_layout, frame_at, kithara, mixer_with_config,
@@ -9,7 +12,25 @@ use crate::bridge::{
     ProgramVerdict, Returned, Trim,
 };
 
-fn program(
+fn ramp(initial: f32, target: f32) -> SmoothedParam {
+    let mut gain = SmoothedParam::new(
+        initial,
+        crate::consts::GAIN_SPAN,
+        SmootherConfig::default(),
+        shape().sample_rate,
+    );
+    gain.set_value(target);
+    gain
+}
+
+pub(super) fn playing(mix: DeckMixSettings) -> (TestMixer, TestEnds) {
+    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
+    let (mut mixer, mut ends) = mixer_with_config(config, 64);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    (mixer, ends)
+}
+
+pub(super) fn program(
     parameter: DeckParameter,
     start: usize,
     end: usize,
@@ -26,7 +47,19 @@ fn program(
     .expect("native program")
 }
 
-fn part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
+fn schedule(
+    ends: &mut TestEnds,
+    parameter: DeckParameter,
+    start: usize,
+    duration: usize,
+    from: f64,
+    to: f64,
+) -> Seq {
+    let command = part(ends, program(parameter, start, start + duration, from, to));
+    send(ends, at(start), vec![command])
+}
+
+pub(super) fn part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
     let snapshot = ends.deck.snapshot.read();
     DeckPart::Program {
         epoch: snapshot.epoch.expect("live axis"),
@@ -39,9 +72,7 @@ fn part(ends: &mut TestEnds, program: DeckProgram) -> DeckPart {
 
 #[kithara::test]
 fn every_channel_snapshot_reports_the_value_and_owner_of_its_audio_frame() {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     let targets = [
         DeckParameter::Trim,
         DeckParameter::Volume,
@@ -117,11 +148,7 @@ fn layout_revisions_leave_other_program_scopes_running_and_refuse_stale_batches(
         ),
     );
     let eq_seq = send(&mut ends, at(BLOCK), vec![eq]);
-    let crossfader = part(
-        &mut ends,
-        program(DeckParameter::Crossfader, BLOCK, BLOCK + 64, 1.0, 0.5),
-    );
-    let cross_seq = send(&mut ends, at(BLOCK), vec![crossfader]);
+    let cross_seq = schedule(&mut ends, DeckParameter::Crossfader, BLOCK, 64, 1.0, 0.5);
     let stale = part(
         &mut ends,
         program(
@@ -215,18 +242,15 @@ fn layout_revisions_leave_other_program_scopes_running_and_refuse_stale_batches(
 fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
     #[case] parameter: DeckParameter,
 ) {
-    let half_volume = kithara_signal::FaderValue::checked(0.5).expect("half volume");
+    let half_volume = FaderValue::checked(0.5).expect("half volume");
     let half_cross = CrossfaderGain::checked(0.5).expect("half crossfader");
     let mix = DeckMixSettings::builder()
         .volume(half_volume)
         .crossfader(half_cross)
         .build();
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).mix(mix).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(mix);
     let gain = mix.output_gain();
-    let command = part(&mut ends, program(parameter, BLOCK, BLOCK + 8, 0.5, 0.5));
-    let seq = send(&mut ends, at(BLOCK), vec![command]);
+    let seq = schedule(&mut ends, parameter, BLOCK, 8, 0.5, 0.5);
     let before = render_frames(&mut mixer, BLOCK, 10);
     assert!(
         before.iter().all(|value| value.to_bits() == gain.to_bits()),
@@ -242,21 +266,13 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
         Some(seq)
     );
     let change = if parameter == DeckParameter::Volume {
-        DeckMixSettingsChange::Volume(
-            kithara_signal::FaderValue::checked(0.25).expect("manual volume"),
-        )
+        DeckMixSettingsChange::Volume(FaderValue::checked(0.25).expect("manual volume"))
     } else {
         DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(0.25).expect("manual crossfader"))
     };
     let mut target = mix;
     kithara_config::LiveConfig::apply_change(&mut target, change);
-    let mut reference = kithara_dsp::param::SmoothedParam::new(
-        gain,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    reference.set_value(target.output_gain());
+    let mut reference = ramp(gain, target.output_gain());
     let first = reference.next_smoothed();
     send(&mut ends, at(BLOCK + 10), vec![DeckPart::Mix(change)]);
     let after = render_frames(&mut mixer, BLOCK + 10, 1);
@@ -289,15 +305,13 @@ fn output_factor_ownership_is_continuous_from_manual_to_program_held_and_back(
 #[case::ordinary(0.5_f32)]
 #[case::tiny(1.0e-20_f32)]
 fn output_program_entry_snaps_overlapping_manual_ramps_to_remainder_targets(#[case] first: f32) {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     send(
         &mut ends,
         at(BLOCK),
         vec![
             DeckPart::Mix(DeckMixSettingsChange::Volume(
-                kithara_signal::FaderValue::checked(first).expect("volume"),
+                FaderValue::checked(first).expect("volume"),
             )),
             DeckPart::Mix(DeckMixSettingsChange::Crossfader(
                 CrossfaderGain::checked(0.5).expect("crossfader"),
@@ -335,15 +349,9 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
     let mix = DeckMixSettings::builder()
         .crossfader(CrossfaderGain::checked(0.8).expect("manual crossfader"))
         .build();
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).mix(mix).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(mix);
     let held = f64::from(0.7_f32);
-    let command = part(
-        &mut ends,
-        program(DeckParameter::Volume, BLOCK, BLOCK + 2, held, held),
-    );
-    let seq = send(&mut ends, at(BLOCK), vec![command]);
+    let seq = schedule(&mut ends, DeckParameter::Volume, BLOCK, 2, held, held);
     render_frames(&mut mixer, BLOCK, 4);
     assert_eq!(
         ends.deck
@@ -361,13 +369,7 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
             CrossfaderGain::checked(0.3).expect("new manual crossfader"),
         ))],
     );
-    let mut remainder = kithara_dsp::param::SmoothedParam::new(
-        0.8,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    remainder.set_value(0.3);
+    let mut remainder = ramp(0.8, 0.3);
     let expected = [(); 16].map(|()| remainder.next_smoothed() * (0.7_f32 * 0.7));
     let actual = render_frames(&mut mixer, BLOCK + 4, 16);
     assert_eq!(
@@ -379,9 +381,7 @@ fn held_output_factor_stays_outside_later_manual_remainder_ramps() {
 #[kithara::test]
 fn slot_output_automation_renders_curves_inside_the_checked_block() {
     use crate::bridge::SlotGainProgram;
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     let level = render_frames(&mut mixer, BLOCK, 8);
     assert!(
         level
@@ -446,6 +446,26 @@ fn slot_output_automation_renders_curves_inside_the_checked_block() {
     );
 }
 
+fn render_bits(mixer: &mut TestMixer, start: usize, blocks: &[usize]) -> Vec<u32> {
+    let mut pcm = Vec::new();
+    for &frames in blocks {
+        pcm.extend(
+            render_frames(mixer, start + pcm.len(), frames)
+                .into_iter()
+                .map(f32::to_bits),
+        );
+    }
+    pcm
+}
+
+fn channel_value(parameter: DeckParameter, gain: f32) -> f32 {
+    if parameter == DeckParameter::Volume {
+        gain.sqrt()
+    } else {
+        gain
+    }
+}
+
 fn channel_gain(parameter: DeckParameter, native: f32) -> f32 {
     if parameter == DeckParameter::Volume {
         native * native
@@ -456,9 +476,9 @@ fn channel_gain(parameter: DeckParameter, native: f32) -> f32 {
 
 fn channel_mix(parameter: DeckParameter, value: f32) -> DeckPart {
     DeckPart::Mix(match parameter {
-        DeckParameter::Volume => DeckMixSettingsChange::Volume(
-            kithara_signal::FaderValue::checked(value).expect("manual volume"),
-        ),
+        DeckParameter::Volume => {
+            DeckMixSettingsChange::Volume(FaderValue::checked(value).expect("manual volume"))
+        }
         DeckParameter::Trim => DeckMixSettingsChange::Trim(Trim::checked(value).expect("trim")),
         DeckParameter::Crossfader => {
             DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(value).expect("crossfader"))
@@ -473,9 +493,7 @@ fn channel_mix(parameter: DeckParameter, value: f32) -> DeckPart {
 #[case::crossfader(DeckParameter::Crossfader)]
 fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] parameter: DeckParameter) {
     for offset in [0, 2, 8] {
-        let (mut mixer, mut ends) =
-            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
+        let (mut mixer, mut ends) = playing(DeckMixSettings::default());
         let cubic = CurveShape::cubic(0.0, 1.0).expect("S shape");
         let program = DeckProgram::new(
             parameter,
@@ -498,11 +516,7 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
             .read()
             .parameter(parameter)
             .expect("channel");
-        let applied = if parameter == DeckParameter::Volume {
-            after[0].sqrt()
-        } else {
-            after[0]
-        };
+        let applied = channel_value(parameter, after[0]);
         assert_eq!(first.value(), Some(f64::from(applied)));
         assert_ne!(first.value(), Some(0.875));
         after.extend(render_frames(&mut mixer, takeover + 1, 19));
@@ -512,16 +526,7 @@ fn manual_channel_takeover_uses_the_cubic_interior_or_exact_knot(#[case] paramet
             _ => 0.5,
         };
         let origin = channel_gain(parameter, native);
-        let smoother = |initial| {
-            let mut reference = kithara_dsp::param::SmoothedParam::new(
-                initial,
-                crate::consts::GAIN_SPAN,
-                SmootherConfig::default(),
-                shape().sample_rate,
-            );
-            reference.set_value(channel_gain(parameter, 0.875));
-            reference
-        };
+        let smoother = |initial| ramp(initial, channel_gain(parameter, 0.875));
         let mut reference = smoother(origin);
         if let Some(before) = before {
             assert_ne!(
@@ -556,8 +561,7 @@ fn an_older_manual_batch_cannot_overwrite_a_newer_takeover() {
     start_dc(&mut mixer, &mut ends, &[A]);
     let volume = DeckParameter::Volume;
     let trim = DeckParameter::Trim;
-    let running = part(&mut ends, program(volume, BLOCK, BLOCK + 64, 1.0, 0.5));
-    send(&mut ends, at(BLOCK), vec![running]);
+    schedule(&mut ends, volume, BLOCK, 64, 1.0, 0.5);
     let stale = send(
         &mut ends,
         at(BLOCK + 20),
@@ -580,6 +584,16 @@ fn an_older_manual_batch_cannot_overwrite_a_newer_takeover() {
     assert_eq!((trim.value(), trim.authority()), (Some(1.0), None));
 }
 
+fn check_crossfader(ends: &mut TestEnds, held: Seq, owner: Seq) {
+    let snapshot = ends.deck.snapshot.read();
+    let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
+    let cross = snapshot
+        .parameter(DeckParameter::Crossfader)
+        .expect("crossfader");
+    assert_eq!(volume.program(), Some(held));
+    assert_eq!((cross.program(), cross.authority()), (None, Some(owner)));
+}
+
 fn mute_with_held_volume(
     muted: bool,
     level: f64,
@@ -589,14 +603,8 @@ fn mute_with_held_volume(
         .muted(!muted)
         .crossfader(CrossfaderGain::checked(crossfader).expect("crossfader"))
         .build();
-    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
-    let (mut mixer, mut ends) = mixer_with_config(config, 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
-    let volume = part(
-        &mut ends,
-        program(DeckParameter::Volume, BLOCK, BLOCK + 2, level, level),
-    );
-    let held = send(&mut ends, at(BLOCK), vec![volume]);
+    let (mut mixer, mut ends) = playing(mix);
+    let held = schedule(&mut ends, DeckParameter::Volume, BLOCK, 2, level, level);
     render_frames(&mut mixer, BLOCK, 4);
     let start = BLOCK + 4;
     send(
@@ -612,38 +620,20 @@ fn mute_with_held_volume(
 #[case::unmute(false)]
 fn same_frame_crossfader_takeover_preserves_mute_with_held_volume(#[case] muted: bool) {
     let (mut mixer, mut ends, held, start) = mute_with_held_volume(muted, 0.5, 0.5);
-    let smoother = |value| {
-        kithara_dsp::param::SmoothedParam::new(
-            value,
-            crate::consts::GAIN_SPAN,
-            SmootherConfig::default(),
-            shape().sample_rate,
-        )
-    };
-    let mut mute = smoother(if muted { 1.0 } else { 0.0 });
-    mute.set_value(if muted { 0.0 } else { 1.0 });
+    let mut mute = ramp(if muted { 1.0 } else { 0.0 }, if muted { 0.0 } else { 1.0 });
     for sample in render_frames(&mut mixer, start, 8) {
         assert_eq!(sample, mute.next_smoothed() * 0.125);
     }
     let at_write = start + 8;
     let parameter = DeckParameter::Crossfader;
-    let cross = part(
-        &mut ends,
-        program(parameter, at_write, at_write + 32, 0.5, 0.0),
-    );
-    send(&mut ends, at(at_write), vec![cross]);
+    schedule(&mut ends, parameter, at_write, 32, 0.5, 0.0);
     let owner = send(&mut ends, at(at_write), vec![channel_mix(parameter, 1.0)]);
-    let mut manual = smoother(0.5);
-    manual.set_value(1.0);
+    let mut manual = ramp(0.5, 1.0);
     for sample in render_frames(&mut mixer, at_write, 8) {
         let expected = mute.next_smoothed() * 0.25 * manual.next_smoothed();
         assert_eq!(sample.to_bits(), expected.to_bits());
     }
-    let snapshot = ends.deck.snapshot.read();
-    let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
-    let cross = snapshot.parameter(parameter).expect("crossfader");
-    assert_eq!(volume.program(), Some(held));
-    assert_eq!((cross.program(), cross.authority()), (None, Some(owner)));
+    check_crossfader(&mut ends, held, owner);
 }
 
 #[kithara::test]
@@ -653,11 +643,7 @@ fn releasing_held_volume_preserves_unmute_in_either_order(#[case] volume_first: 
     let (mut mixer, mut ends, _, start) = mute_with_held_volume(false, 1.0, 0.5);
     let before = render_frames(&mut mixer, start, 8);
     let takeover = start + 8;
-    let cross = part(
-        &mut ends,
-        program(DeckParameter::Crossfader, takeover, takeover + 32, 0.5, 0.5),
-    );
-    let seq = send(&mut ends, at(takeover), vec![cross]);
+    let seq = schedule(&mut ends, DeckParameter::Crossfader, takeover, 32, 0.5, 0.5);
     let mut manual = vec![
         channel_mix(DeckParameter::Volume, 1.0),
         channel_mix(DeckParameter::Crossfader, 0.5),
@@ -667,13 +653,7 @@ fn releasing_held_volume_preserves_unmute_in_either_order(#[case] volume_first: 
     }
     let owner = send(&mut ends, at(takeover), manual);
     let after = render_frames(&mut mixer, takeover, 8);
-    let mut mute = kithara_dsp::param::SmoothedParam::new(
-        0.0,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    mute.set_value(1.0);
+    let mut mute = ramp(0.0, 1.0);
     for sample in before.into_iter().chain(after) {
         assert_eq!(sample.to_bits(), (mute.next_smoothed() * 0.5).to_bits());
     }
@@ -694,28 +674,14 @@ fn crossfader_takeover_keeps_an_early_settled_mute_gain(#[case] muted: bool) {
     assert_eq!(render_frames(&mut mixer, start + 1, 1), [settled]);
     let takeover = start + 2;
     let parameter = DeckParameter::Crossfader;
-    let cross = part(
-        &mut ends,
-        program(parameter, takeover, takeover + 32, f64::from(low), 0.0),
-    );
-    send(&mut ends, at(takeover), vec![cross]);
+    schedule(&mut ends, parameter, takeover, 32, f64::from(low), 0.0);
     let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, 1.0)]);
-    let mut manual = kithara_dsp::param::SmoothedParam::new(
-        low,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    manual.set_value(1.0);
+    let mut manual = ramp(low, 1.0);
     for sample in render_frames(&mut mixer, takeover, BLOCK) {
         let expected = if muted { 0.0 } else { manual.next_smoothed() };
         assert_eq!(sample.to_bits(), expected.to_bits());
     }
-    let snapshot = ends.deck.snapshot.read();
-    let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
-    let cross = snapshot.parameter(parameter).expect("crossfader");
-    assert_eq!(volume.program(), Some(held));
-    assert_eq!((cross.program(), cross.authority()), (None, Some(owner)));
+    check_crossfader(&mut ends, held, owner);
 }
 
 #[kithara::test]
@@ -725,9 +691,7 @@ fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
         .muted(true)
         .crossfader(CrossfaderGain::checked(low).expect("crossfader"))
         .build();
-    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
-    let (mut mixer, mut ends) = mixer_with_config(config, 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(mix);
     send(
         &mut ends,
         at(BLOCK),
@@ -739,11 +703,7 @@ fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
     let takeover = BLOCK + 2;
     let parameter = DeckParameter::Crossfader;
     let value = f64::from(low);
-    let cross = part(
-        &mut ends,
-        program(parameter, takeover, takeover + 32, value, value),
-    );
-    let seq = send(&mut ends, at(takeover), vec![cross]);
+    let seq = schedule(&mut ends, parameter, takeover, 32, value, value);
     let owner = send(&mut ends, at(takeover), vec![channel_mix(parameter, low)]);
     assert_eq!(render_frames(&mut mixer, takeover, 8), [low; 8]);
     let replies = receipts(&mut ends);
@@ -755,12 +715,10 @@ fn unchanged_crossfader_takeover_keeps_the_settled_manual_volume() {
 fn unmuting_behind_a_closed_crossfader_preserves_the_volume_ramp() {
     let mix = DeckMixSettings::builder()
         .muted(true)
-        .volume(kithara_signal::FaderValue::MIN)
+        .volume(FaderValue::MIN)
         .crossfader(CrossfaderGain::MIN)
         .build();
-    let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
-    let (mut mixer, mut ends) = mixer_with_config(config, 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(mix);
     send(
         &mut ends,
         at(BLOCK),
@@ -772,19 +730,9 @@ fn unmuting_behind_a_closed_crossfader_preserves_the_volume_ramp() {
     assert_eq!(render_frames(&mut mixer, BLOCK, 1), [0.0]);
     let takeover = BLOCK + 1;
     let parameter = DeckParameter::Crossfader;
-    let cross = part(
-        &mut ends,
-        program(parameter, takeover, takeover + 32, 1.0, 1.0),
-    );
-    send(&mut ends, at(takeover), vec![cross]);
+    schedule(&mut ends, parameter, takeover, 32, 1.0, 1.0);
     send(&mut ends, at(takeover), vec![channel_mix(parameter, 1.0)]);
-    let mut volume = kithara_dsp::param::SmoothedParam::new(
-        0.0,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    volume.set_value(1.0);
+    let mut volume = ramp(0.0, 1.0);
     let hidden = volume.next_smoothed();
     let pcm = render_frames(&mut mixer, takeover, 8);
     assert!(hidden < pcm[0] && pcm[0] < 1.0);
@@ -802,14 +750,11 @@ fn entering_program_preserves_the_other_output_glide(
 ) {
     for (manual_first, block) in [(true, 1), (false, 1), (true, 32), (false, 32)] {
         let mix = DeckMixSettings::builder()
-            .volume(kithara_signal::FaderValue::checked(0.5).expect("volume"))
+            .volume(FaderValue::checked(0.5).expect("volume"))
             .crossfader(CrossfaderGain::checked(0.5).expect("crossfader"))
             .build();
-        let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
-        let (mut mixer, mut ends) = mixer_with_config(config, 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
-        let sweep = part(&mut ends, program(taken, BLOCK, BLOCK + 16, 1.0, 0.5));
-        send(&mut ends, at(BLOCK), vec![sweep]);
+        let (mut mixer, mut ends) = playing(mix);
+        schedule(&mut ends, taken, BLOCK, 16, 1.0, 0.5);
         let start = BLOCK + 8;
         let other = part(&mut ends, program(entering, start, start + 32, 0.25, 0.25));
         let manual = channel_mix(taken, 0.125);
@@ -824,13 +769,7 @@ fn entering_program_preserves_the_other_output_glide(
         for offset in (0..32).step_by(block) {
             pcm.extend(render_frames(&mut mixer, BLOCK + offset, block));
         }
-        let mut reference = kithara_dsp::param::SmoothedParam::new(
-            channel_gain(taken, 0.75),
-            crate::consts::GAIN_SPAN,
-            SmootherConfig::default(),
-            shape().sample_rate,
-        );
-        reference.set_value(channel_gain(taken, 0.125));
+        let mut reference = ramp(channel_gain(taken, 0.75), channel_gain(taken, 0.125));
         for &sample in &pcm[8..] {
             let expected = reference.next_smoothed() * channel_gain(entering, 0.25);
             assert_eq!(sample.to_bits(), expected.to_bits());
@@ -858,38 +797,22 @@ fn takeover_settles_on_the_same_sample_in_every_partition(
     #[case] duration: usize,
 ) {
     for block in [1, 2, 8] {
-        let (mut mixer, mut ends) =
-            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
-        let command = part(
-            &mut ends,
-            program(parameter, BLOCK, BLOCK + duration, initial, initial),
-        );
-        send(&mut ends, at(BLOCK), vec![command]);
+        let (mut mixer, mut ends) = playing(DeckMixSettings::default());
+        schedule(&mut ends, parameter, BLOCK, duration, initial, initial);
         let owner = send(&mut ends, at(BLOCK + 8), vec![channel_mix(parameter, 0.0)]);
         render_frames(&mut mixer, BLOCK, 8);
         let mut pcm = Vec::new();
         for offset in (0..8).step_by(block) {
             pcm.extend(render_frames(&mut mixer, BLOCK + 8 + offset, block));
             let sample = *pcm.last().expect("rendered sample");
-            let applied = if parameter == DeckParameter::Volume {
-                sample.sqrt()
-            } else {
-                sample
-            };
+            let applied = channel_value(parameter, sample);
             let snapshot = ends.deck.snapshot.read();
             let field = snapshot.parameter(parameter).expect("channel");
             assert_eq!(field.value(), Some(f64::from(applied)));
             assert_eq!((field.program(), field.authority()), (None, Some(owner)));
         }
         let gain = channel_gain(parameter, initial.to_f32().expect("native gain"));
-        let mut reference = kithara_dsp::param::SmoothedParam::new(
-            gain,
-            crate::consts::GAIN_SPAN,
-            SmootherConfig::default(),
-            shape().sample_rate,
-        );
-        reference.set_value(0.0);
+        let mut reference = ramp(gain, 0.0);
         assert_eq!(pcm[0], reference.next_smoothed());
         assert!(reference.settle());
         assert_eq!(&pcm[1..], &[0.0; 7]);
@@ -905,14 +828,8 @@ fn settled_takeover_rejoins_manual_gain_before_the_next_program(
     #[case] initial: f64,
 ) {
     let render = |blocks: &[usize], manual_first: bool| {
-        let (mut mixer, mut ends) =
-            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
-        let first = part(
-            &mut ends,
-            program(taken, BLOCK, BLOCK + 32, initial, initial),
-        );
-        send(&mut ends, at(BLOCK), vec![first]);
+        let (mut mixer, mut ends) = playing(DeckMixSettings::default());
+        schedule(&mut ends, taken, BLOCK, 32, initial, initial);
         let start = BLOCK + 8;
         send(&mut ends, at(start), vec![channel_mix(taken, 0.0)]);
         let next = start + 2;
@@ -927,12 +844,7 @@ fn settled_takeover_rejoins_manual_gain_before_the_next_program(
             send(&mut ends, at(next), vec![write]);
         }
         render_frames(&mut mixer, BLOCK, 8);
-        let mut pcm = Vec::new();
-        for &frames in blocks {
-            let offset = pcm.len();
-            pcm.extend(render_frames(&mut mixer, start + offset, frames));
-        }
-        pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+        render_bits(&mut mixer, start, blocks)
     };
     let expected = render(&[1, 1, 1], true);
     assert_eq!(expected[1], 0.0_f32.to_bits());
@@ -951,21 +863,13 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
     #[case] moving: DeckParameter,
 ) {
     for (level, next) in [(1.0_f32, 1.0), (0.5, 0.5), (1.0, 0.5), (0.0, 0.5)] {
-        let mut reference = kithara_dsp::param::SmoothedParam::new(
-            1.0,
-            crate::consts::GAIN_SPAN,
-            SmootherConfig::default(),
-            shape().sample_rate,
-        );
-        reference.set_value(0.0);
+        let mut reference = ramp(1.0, 0.0);
         let mut mix = DeckMixSettings::builder().build();
         let DeckPart::Mix(change) = channel_mix(taken, level) else {
             unreachable!("channel mix")
         };
         kithara_config::LiveConfig::apply_change(&mut mix, change);
-        let config = DeckMixerConfig::builder().eq_bands(0).mix(mix).build();
-        let (mut mixer, mut ends) = mixer_with_config(config, 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
+        let (mut mixer, mut ends) = playing(mix);
         let mut writes = vec![channel_mix(moving, 0.0)];
         if next != level {
             writes.insert(0, channel_mix(taken, next));
@@ -977,8 +881,7 @@ fn pending_takeover_preserves_an_existing_manual_ramp(
             [reference.next_smoothed() * channel_gain(taken, level)]
         );
         let start = BLOCK + 1;
-        let command = part(&mut ends, program(taken, start, start + 32, 1.0, 1.0));
-        send(&mut ends, at(start), vec![command]);
+        schedule(&mut ends, taken, start, 32, 1.0, 1.0);
         send(&mut ends, at(start), vec![channel_mix(taken, 1.0)]);
         for sample in render_frames(&mut mixer, start, 8) {
             assert_eq!(sample.to_bits(), reference.next_smoothed().to_bits());
@@ -993,20 +896,11 @@ fn pending_takeover_preserves_the_other_manual_ramp_in_both_orders(
     #[case] taken: DeckParameter,
     #[case] moving: DeckParameter,
 ) {
-    let mut reference = kithara_dsp::param::SmoothedParam::new(
-        1.0,
-        crate::consts::GAIN_SPAN,
-        SmootherConfig::default(),
-        shape().sample_rate,
-    );
-    reference.set_value(0.0);
+    let mut reference = ramp(1.0, 0.0);
     let expected = [(); 8].map(|()| reference.next_smoothed().to_bits());
     for taken_first in [true, false] {
-        let (mut mixer, mut ends) =
-            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
-        let command = part(&mut ends, program(taken, BLOCK, BLOCK + 32, 1.0, 1.0));
-        send(&mut ends, at(BLOCK), vec![command]);
+        let (mut mixer, mut ends) = playing(DeckMixSettings::default());
+        schedule(&mut ends, taken, BLOCK, 32, 1.0, 1.0);
         let mut writes = vec![channel_mix(taken, 1.0), channel_mix(moving, 0.0)];
         if !taken_first {
             writes.reverse();
@@ -1032,16 +926,7 @@ fn small_manual_gain_preserves_the_other_ramp_after_takeover(
     #[case] retarget: bool,
 ) {
     let amplitude = channel_gain(taken, target);
-    let smoother = |value| {
-        kithara_dsp::param::SmoothedParam::new(
-            value,
-            crate::consts::GAIN_SPAN,
-            SmootherConfig::default(),
-            shape().sample_rate,
-        )
-    };
-    let mut glide = smoother(0.0);
-    glide.set_value(amplitude);
+    let mut glide = ramp(0.0, amplitude);
     let first = glide.next_smoothed();
     assert!(glide.settle());
     let second = if retarget {
@@ -1052,8 +937,7 @@ fn small_manual_gain_preserves_the_other_ramp_after_takeover(
     } else {
         amplitude
     };
-    let mut remainder = smoother(1.0);
-    remainder.set_value(0.0);
+    let mut remainder = ramp(1.0, 0.0);
     let expected: [u32; 8] = std::array::from_fn(|frame| {
         let gain = match frame {
             0 => first,
@@ -1063,12 +947,8 @@ fn small_manual_gain_preserves_the_other_ramp_after_takeover(
         (remainder.next_smoothed() * gain).to_bits()
     });
     for blocks in [&[1; 8][..], &[1, 2, 5], &[2; 4], &[8]] {
-        let (mut mixer, mut ends) =
-            mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-        start_dc(&mut mixer, &mut ends, &[A]);
-        let muted = program(taken, BLOCK, BLOCK + 32, 0.0, 0.0);
-        let command = part(&mut ends, muted);
-        send(&mut ends, at(BLOCK), vec![command]);
+        let (mut mixer, mut ends) = playing(DeckMixSettings::default());
+        schedule(&mut ends, taken, BLOCK, 32, 0.0, 0.0);
         let start = BLOCK + 8;
         send(
             &mut ends,
@@ -1079,14 +959,6 @@ fn small_manual_gain_preserves_the_other_ramp_after_takeover(
             send(&mut ends, at(start + 1), vec![channel_mix(taken, 0.0)]);
         }
         render_frames(&mut mixer, BLOCK, 8);
-        let mut pcm = Vec::new();
-        for &frames in blocks {
-            let offset = pcm.len();
-            pcm.extend(render_frames(&mut mixer, start + offset, frames));
-        }
-        assert_eq!(
-            pcm.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(render_bits(&mut mixer, start, blocks), expected);
     }
 }

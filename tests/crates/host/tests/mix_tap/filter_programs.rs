@@ -20,11 +20,11 @@ use kithara_test_fixtures::assets;
 use super::cases::{ROOMY_CAPACITY, SAMPLE_RATE, load_source, render_effect_window};
 use crate::underrun::Underruns;
 
-fn frame(at: u64) -> SessionFrame {
+pub(super) fn frame(at: u64) -> SessionFrame {
     SessionFrame::new(i64::try_from(at).expect("fixture frame"))
 }
 
-fn point(at: u64, value: f64, shape: CurveShape) -> ParameterKnot {
+pub(super) fn point(at: u64, value: f64, shape: CurveShape) -> ParameterKnot {
     ParameterKnot::new(frame(at), value, shape).expect("finite fixture point")
 }
 
@@ -52,6 +52,12 @@ fn s_program(start: u64, frames: u64, left: f64, right: f64) -> DeckProgram {
     .expect("knob program")
 }
 
+pub(super) fn control_glide(from: f64, to: f64, rate: NonZeroU32) -> SmoothedParam64 {
+    let mut glide = SmoothedParam64::new(from, (to - from).abs(), SmootherConfig::default(), rate);
+    glide.set_value(to);
+    glide
+}
+
 fn tick(reference: &mut FilterEffect, input: f32, program: Option<f64>) -> [f32; 2] {
     let (mut left, mut right) = ([input], [input]);
     let planes = &mut [&mut left[..], &mut right[..]];
@@ -63,7 +69,7 @@ fn tick(reference: &mut FilterEffect, input: f32, program: Option<f64>) -> [f32;
     [left[0], right[0]]
 }
 
-fn bits(pcm: &[f32]) -> Vec<u32> {
+pub(super) fn bits(pcm: &[f32]) -> Vec<u32> {
     pcm.iter().map(|sample| sample.to_bits()).collect()
 }
 
@@ -209,23 +215,13 @@ async fn public_knob_turns_programs_and_takeover_reach_the_host(#[case] phase: u
             reference.configure(knob(-0.5));
         }
         if at == manual {
-            let mut glide = SmoothedParam64::new(
-                takeover_knob,
-                (0.25 - takeover_knob).abs(),
-                SmootherConfig::default(),
-                actual_rate,
-            );
-            glide.set_value(0.25);
-            manual_glide = Some(glide);
+            manual_glide = Some(control_glide(takeover_knob, 0.25, actual_rate));
         }
         if at == center {
             let from = manual_glide
                 .take()
                 .map_or_else(|| reference.knob(), |glide| glide.current_value());
-            let mut glide =
-                SmoothedParam64::new(from, from.abs(), SmootherConfig::default(), actual_rate);
-            glide.set_value(0.0);
-            manual_glide = Some(glide);
+            manual_glide = Some(control_glide(from, 0.0, actual_rate));
         }
         let program = if let Some(glide) = &mut manual_glide {
             if !glide.has_settled() {

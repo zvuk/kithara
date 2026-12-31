@@ -1,4 +1,3 @@
-#![cfg(not(target_arch = "wasm32"))]
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara::{
@@ -8,23 +7,22 @@ use kithara::{
         SmoothingFilterCoeff,
     },
     effects::{
-        DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlotParam,
+        FxParamChange,
         eq::{EqConfig, generate_log_spaced_bands},
     },
-    host::{DeckControl, HostOwned},
+    host::HostOwned,
     platform::{
         sync::{Arc, Mutex},
-        tokio::sync::{
-            mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-            oneshot,
-        },
+        tokio::sync::{mpsc::UnboundedSender, oneshot},
     },
     play::{
         CrossfaderGain, CurveShape, DeckEqChange, DeckFxChange, DeckMixSettingsChange,
-        DeckMixerConfig, DeckParameter, DeckPart, DeckPass, DeckProgram, DeckSnapshot,
-        EqBandConfig, FxSlotAddress::Rack, FxSlotChange, FxTarget, GainDb, HostedDeck,
-        LayoutRevision, Outbox, ParameterKnot, PlayError, PlayWorker, ProgramVerdict, Returned,
-        RouteKnob, SlotGainProgram, TrackReceipt, Trim,
+        DeckMixerConfig,
+        DeckParameter::{self, Crossfader, Trim as InputTrim, Volume},
+        DeckProgram, DeckSnapshot, EqBandConfig,
+        FxSlotAddress::Rack,
+        FxSlotChange, FxTarget, GainDb, ParameterKnot, PlayError, ProgramVerdict, RouteKnob,
+        SlotGainProgram, Trim,
     },
     queue::{Queue, QueueConfig, QueueControl, QueueError, Transition},
     signal::{FaderValue, SessionFrame},
@@ -34,14 +32,20 @@ use kithara_integration_tests::{
     bufpool_ext::TestPools,
     memory_asset_store,
     offline::{
-        OfflinePlayer, OfflinePlayerOptions, append_source_loaded, asset_source,
-        fx_slot_with_params, host::ObservedDeck,
+        OfflinePlayer, OfflinePlayerOptions, append_source_loaded, asset_source, host::ObservedDeck,
     },
 };
 use kithara_test_fixtures::assets;
 use num_traits::ToPrimitive;
 
-use super::cases::{SAMPLE_RATE, load_source};
+use super::{
+    cases::{SAMPLE_RATE, load_source},
+    filter_programs::{bits, control_glide, frame, point},
+};
+use crate::{
+    fx_programs::{EqInbox, EqRequest, ProgramReceipts},
+    send_fx::SlotScale,
+};
 
 const CH: usize = 2;
 const IN: f32 = 0.5;
@@ -50,136 +54,8 @@ const FIRST: u64 = 128;
 const TAKE: u64 = 37;
 const GLIDE: usize = 3072;
 
-#[derive(Clone, Copy, Debug)]
-enum Channel {
-    Trim,
-    Volume,
-    Crossfader,
-}
-
-type EqRequest = (
-    When<SessionFrame>,
-    DeckEqChange,
-    oneshot::Sender<Result<(), PlayError>>,
-);
-
-struct TakeoverInbox {
-    queue: Queue<TestPools>,
-    commands: UnboundedReceiver<EqRequest>,
-    returned: UnboundedSender<(DeckParameter, ProgramVerdict)>,
-}
-
-struct GainEffect {
-    parameters: [FxParamDescriptor; 1],
-    gain: f64,
-}
-
-impl GainEffect {
-    fn new() -> Self {
-        Self {
-            parameters: [FxParamDescriptor::checked(
-                0.0..=2.0,
-                FxParamUnit::Ratio,
-                Some(FxParamMapping::Linear),
-            )
-            .expect("gain domain")],
-            gain: 1.0,
-        }
-    }
-}
-
-impl DeckEffect for GainEffect {
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
-    }
-
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
-        for (input, wet) in input.into_iter().zip(wet) {
-            for (sample, out) in input.iter().zip(wet) {
-                *out = (f64::from(*sample) * self.gain).to_f32().expect("wet");
-            }
-        }
-    }
-
-    fn reset(&mut self) {}
-
-    fn set(&mut self, change: FxParamChange) {
-        if change.index == 0 {
-            self.gain = change.value;
-        }
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        true
-    }
-
-    fn update_sample_rate(&mut self, _: NonZeroU32) {}
-}
-
-impl TakeoverInbox {
-    fn apply_eq(&mut self, out: &mut Outbox<'_>) {
-        while let Ok((at, change, reply)) = self.commands.try_recv() {
-            let _ = reply.send(out.eq_at(at, vec![change]).map(|_| ()));
-        }
-    }
-}
-
-impl DeckControl for TakeoverInbox {
-    type Control = QueueControl<TestPools>;
-
-    fn control(&self) -> Self::Control {
-        self.queue.control()
-    }
-}
-
-impl HostedDeck<TestPools> for TakeoverInbox {
-    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.apply_eq(out);
-        self.queue.drain(pass, out);
-    }
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        if let TrackReceipt::Deck { batch, .. } = &receipt {
-            for part in &batch.commands {
-                if let DeckPart::Returned(Returned::Program(program)) = part {
-                    let _ = self.returned.send((program.parameter(), program.verdict()));
-                }
-            }
-        }
-        self.queue.settle(receipt, pass, out);
-    }
-
-    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.apply_eq(out);
-        self.queue.tick(pass, out);
-    }
-
-    delegate::delegate! {
-        to self.queue {
-            fn wants_output(&self) -> bool;
-            fn worker(&self) -> Option<&PlayWorker<TestPools>>;
-            fn mixer_config(&self) -> DeckMixerConfig;
-            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn hold(&mut self, waker: std::task::Waker);
-            fn release(&mut self);
-        }
-    }
-}
-
-fn frame(at: u64) -> SessionFrame {
-    SessionFrame::new(i64::try_from(at).expect("frame"))
-}
-
-fn bits(pcm: &[f32]) -> Vec<u32> {
-    pcm.iter().copied().map(f32::to_bits).collect()
-}
-
 fn rate() -> NonZeroU32 {
     NonZeroU32::new(SAMPLE_RATE).expect("rate")
-}
-
-fn knot(at: u64, value: f64, shape: CurveShape) -> ParameterKnot {
-    ParameterKnot::new(frame(at), value, shape).expect("knot")
 }
 
 fn program(parameter: DeckParameter, knots: Vec<ParameterKnot>) -> DeckProgram {
@@ -211,34 +87,41 @@ fn narrow(value: f64) -> f32 {
     value.to_f32().expect("f32")
 }
 
-fn lin(db: f32) -> f32 {
-    10.0_f32.powf(db / 20.0)
+fn sweep(
+    parameter: DeckParameter,
+    first: u64,
+    length: u64,
+    from: f64,
+    to: f64,
+    curve: CurveShape,
+) -> DeckProgram {
+    let last = point(first + length, to, CurveShape::HOLD);
+    program(parameter, vec![point(first, from, curve), last])
 }
 
-fn mix_of(channel: Channel, value: f32) -> DeckMixSettingsChange {
-    match channel {
-        Channel::Trim => DeckMixSettingsChange::Trim(Trim::checked(value).expect("trim")),
-        Channel::Volume => DeckMixSettingsChange::Volume(FaderValue::checked(value).expect("vol")),
-        Channel::Crossfader => {
-            DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(value).expect("xf"))
+fn check_pcm(take: &[f32], start: u64, exact: bool, mut sample: impl FnMut(u64) -> f32) {
+    assert_eq!(take.len() % CH, 0);
+    for (i, pair) in take.chunks_exact(CH).enumerate() {
+        let expected = sample(start + u64::try_from(i).expect("frame"));
+        for &actual in pair {
+            if exact {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "frame {i}");
+            } else {
+                assert!(
+                    (actual - expected).abs() <= 1e-6,
+                    "frame {i}: {actual} vs {expected}"
+                );
+            }
         }
     }
 }
 
-fn param_of(channel: Channel) -> DeckParameter {
-    match channel {
-        Channel::Trim => DeckParameter::Trim,
-        Channel::Volume => DeckParameter::Volume,
-        Channel::Crossfader => DeckParameter::Crossfader,
-    }
-}
-
-fn gain_of(channel: Channel, native: f32) -> f32 {
-    if matches!(channel, Channel::Volume) {
-        native * native
-    } else {
-        native
-    }
+fn steady(take: &[f32], level: f32) {
+    assert!(
+        take[take.len() - 128..]
+            .iter()
+            .all(|s| s.to_bits() == level.to_bits())
+    );
 }
 
 fn options(callback: usize, layout: Option<Vec<EqBandConfig>>) -> OfflinePlayerOptions {
@@ -273,23 +156,60 @@ async fn render_take(
     take
 }
 
-async fn prepared(callback: usize, layout: Option<Vec<EqBandConfig>>) -> OfflinePlayer {
-    let harness = load_source(
-        OfflinePlayer::with_sample_rate(options(callback, layout), SAMPLE_RATE).await,
+async fn load(h: OfflinePlayer) -> OfflinePlayer {
+    load_source(
+        h,
         asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
     )
-    .await;
-    let warm = render_take(&harness, WARM, callback, None).await;
-    assert!(
-        warm[warm.len() - 128..]
-            .iter()
-            .all(|s| s.to_bits() == IN.to_bits())
-    );
-    assert_eq!(
-        i64::from(harness.deck_snapshot().at),
-        i64::try_from(harness.host().position()).expect("clock")
-    );
-    harness
+    .await
+}
+
+async fn prepared(callback: usize) -> OfflinePlayer {
+    let options = options(callback, Some(Vec::new()));
+    let h = load(OfflinePlayer::with_sample_rate(options, SAMPLE_RATE).await).await;
+    steady(&render_take(&h, WARM, callback, None).await, IN);
+    assert_eq!(h.deck_snapshot().at, frame(h.host().position()));
+    h
+}
+
+async fn schedule(h: &OfflinePlayer, programs: Vec<DeckProgram>) {
+    h.with_queue(move |q| q.deck_programs(programs))
+        .await
+        .expect("programs");
+}
+
+async fn capture(
+    h: &OfflinePlayer,
+    callback: usize,
+    span: usize,
+    takeover: u64,
+    late_offset: i64,
+    write: impl Fn(&QueueControl<TestPools>, SessionFrame) -> Result<(), QueueError>
+    + Copy
+    + Send
+    + 'static,
+) -> (Vec<f32>, DeckSnapshot) {
+    let prefix = usize::try_from(FIRST + 8).expect("prefix");
+    let mut pcm = render_take(h, prefix, callback, None).await;
+    let before = h.deck_snapshot();
+    let late = SessionFrame::new(i64::from(before.at) + late_offset);
+    let refused = h.with_queue(move |q| write(q, late)).await;
+    assert!(matches!(refused, Err(QueueError::Play(PlayError::Late))));
+    assert_eq!(h.deck_snapshot(), before);
+    h.with_queue(move |q| write(q, frame(takeover)))
+        .await
+        .expect("takeover");
+    pcm.extend(render_take(h, span + GLIDE - 8, callback, None).await);
+    assert_eq!(h.metrics().underruns(), 0);
+    (pcm, before)
+}
+
+fn gain_of(channel: DeckParameter, value: f32) -> f32 {
+    if channel == Volume {
+        value * value
+    } else {
+        value
+    }
 }
 
 fn step_f32(control: &mut SmoothedParam) -> f32 {
@@ -302,144 +222,78 @@ fn step_f32(control: &mut SmoothedParam) -> f32 {
     }
 }
 
-fn channel_native(at: u64, first: u64) -> f32 {
-    if at < first {
-        1.0
-    } else if at < first + 128 {
-        narrow(cubic(at, first, 128, 0.75, 0.5))
-    } else if at < first + 256 {
-        narrow(cubic(at, first + 128, 128, 0.5, 0.25))
-    } else {
-        0.25
-    }
-}
-
-fn channel_glide(channel: Channel, origin: f32) -> SmoothedParam {
-    let mut glide = SmoothedParam::new(
-        gain_of(channel, origin),
-        1.0,
-        SmootherConfig::default(),
-        rate(),
-    );
-    glide.set_value(gain_of(channel, 0.875));
-    glide
-}
-
-fn channel_oracle(channel: Channel, start: u64, first: u64, takeover: u64, n: usize) -> Vec<f32> {
-    let mut glide = channel_glide(channel, channel_native(takeover, first));
-    (0..n)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let gain = if at < takeover {
-                gain_of(channel, channel_native(at, first))
-            } else {
-                step_f32(&mut glide)
-            };
-            [IN * gain; CH]
-        })
-        .collect()
-}
-
-fn wrong_channel(channel: Channel, origin: f32) -> f32 {
-    IN * step_f32(&mut channel_glide(channel, origin))
-}
-
-async fn channel_take(channel: Channel, callback: usize) -> Vec<f32> {
-    let harness = prepared(callback, Some(Vec::new())).await;
-    let start = harness.host().position();
+async fn channel_take(channel: DeckParameter, callback: usize) -> Vec<f32> {
+    let h = prepared(callback).await;
+    let start = h.host().position();
     let first = start + FIRST;
     let takeover = first + TAKE;
-    let origin = cubic(takeover, first, 128, 0.75, 0.5);
+    let native = |at| cubic(at, first, 128, 0.75, 0.5);
+    let origin = native(takeover);
     assert_ne!(origin.to_bits(), 0.75_f64.to_bits());
-    assert_ne!(
-        origin.to_bits(),
-        cubic(takeover - 1, first, 128, 0.75, 0.5).to_bits()
-    );
-    harness
-        .with_queue({
-            let p = program(
-                param_of(channel),
-                vec![
-                    knot(first, 0.75, shape()),
-                    knot(first + 128, 0.5, shape()),
-                    knot(first + 256, 0.25, CurveShape::HOLD),
-                ],
-            );
-            move |q| q.deck_programs(vec![p])
-        })
-        .await
-        .expect("program");
-    let into = usize::try_from(FIRST + 8).expect("prefix");
-    let mut take = render_take(&harness, into, callback, None).await;
+    assert_ne!(origin.to_bits(), native(takeover - 1).to_bits());
+    let points = vec![
+        point(first, 0.75, shape()),
+        point(first + 128, 0.5, shape()),
+        point(first + 256, 0.25, CurveShape::HOLD),
+    ];
+    schedule(&h, vec![program(channel, points)]).await;
+    let (take, before) = capture(&h, callback, 256, takeover, -1, move |q, at| {
+        let change = match channel {
+            InputTrim => DeckMixSettingsChange::Trim(Trim::checked(0.875).expect("trim")),
+            Volume => DeckMixSettingsChange::Volume(FaderValue::checked(0.875).expect("volume")),
+            Crossfader => {
+                DeckMixSettingsChange::Crossfader(CrossfaderGain::checked(0.875).expect("cross"))
+            }
+            _ => unreachable!("channel case"),
+        };
+        q.mix(When::At(at), change)
+    })
+    .await;
     assert!(
-        harness
-            .deck_snapshot()
-            .parameter(param_of(channel))
-            .expect("ch")
+        before
+            .parameter(channel)
+            .expect("channel")
             .program()
             .is_some()
     );
-    let frontier = harness.deck_snapshot().at;
-    assert!(matches!(
-        harness
-            .with_queue(move |q| q.mix(
-                When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
-                mix_of(channel, 0.875)
-            ))
-            .await,
-        Err(QueueError::Play(PlayError::Late))
-    ));
-    assert!(
-        harness
-            .deck_snapshot()
-            .parameter(param_of(channel))
-            .expect("ch")
-            .program()
-            .is_some()
-    );
-    harness
-        .with_queue(move |q| q.mix(When::At(frame(takeover)), mix_of(channel, 0.875)))
-        .await
-        .expect("takeover");
-    let rest = usize::try_from(FIRST).expect("first") + 256 + GLIDE - into;
-    take.extend(render_take(&harness, rest, callback, None).await);
-    let sample = take[usize::try_from(takeover - start).expect("to") * CH];
-    assert_ne!(sample.to_bits(), wrong_channel(channel, 0.75).to_bits());
-    assert_ne!(
-        sample.to_bits(),
-        wrong_channel(channel, channel_native(takeover - 1, first)).to_bits()
-    );
-    assert_eq!(
-        bits(&take),
-        bits(&channel_oracle(
-            channel,
-            start,
-            first,
-            takeover,
-            take.len() / CH
-        ))
-    );
-    let field = harness
-        .deck_snapshot()
-        .parameter(param_of(channel))
-        .expect("ch");
+    let smoother = |value| {
+        let gain = gain_of(channel, narrow(value));
+        let mut glide = SmoothedParam::new(gain, 1.0, SmootherConfig::default(), rate());
+        glide.set_value(gain_of(channel, 0.875));
+        glide
+    };
+    let sample = take[usize::try_from(takeover - start).expect("frame") * CH];
+    for wrong in [0.75, native(takeover - 1)] {
+        assert_ne!(
+            sample.to_bits(),
+            (IN * step_f32(&mut smoother(wrong))).to_bits()
+        );
+    }
+    let mut glide = smoother(origin);
+    check_pcm(&take, start, true, |at| {
+        IN * if at < first {
+            1.0
+        } else if at < takeover {
+            gain_of(channel, narrow(native(at)))
+        } else {
+            step_f32(&mut glide)
+        }
+    });
+    let field = h.deck_snapshot().parameter(channel).expect("channel");
     assert_eq!((field.program(), field.authority().is_some()), (None, true));
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    h.close().await;
     take
 }
 
 type HostedFixture = (
-    HostOwned<ObservedDeck<TakeoverInbox>>,
+    HostOwned<ObservedDeck<EqInbox>>,
     Arc<Mutex<DeckSnapshot>>,
     UnboundedSender<EqRequest>,
-    UnboundedReceiver<(DeckParameter, ProgramVerdict)>,
+    ProgramReceipts,
     QueueControl<TestPools>,
 );
 
-async fn hosted(harness: &OfflinePlayer, bands: usize) -> HostedFixture {
-    let (commands, inbox) = unbounded_channel();
-    let (returned, receipts) = unbounded_channel();
+async fn hosted(harness: &OfflinePlayer, bands: usize, callback: usize) -> HostedFixture {
     let queue = Queue::new(
         QueueConfig::builder()
             .store(memory_asset_store())
@@ -447,15 +301,8 @@ async fn hosted(harness: &OfflinePlayer, bands: usize) -> HostedFixture {
             .mixer(DeckMixerConfig::builder().eq_bands(bands).build())
             .build(),
     );
-    let (member, snapshot) = harness
-        .host()
-        .insert_observed(TakeoverInbox {
-            queue,
-            commands: inbox,
-            returned,
-        })
-        .await
-        .expect("hosted");
+    let (inbox, commands, receipts) = EqInbox::new(queue);
+    let (member, snapshot) = harness.host().insert_observed(inbox).await.expect("hosted");
     let control = member.control().clone();
     let id = append_source_loaded(
         harness,
@@ -469,6 +316,11 @@ async fn hosted(harness: &OfflinePlayer, bands: usize) -> HostedFixture {
             q.play();
         })
         .await;
+    steady(
+        &render_take(harness, WARM, callback, Some(&control)).await,
+        IN,
+    );
+    assert_eq!(snapshot.lock().at, frame(harness.host().position()));
     (member, snapshot, commands, receipts, control)
 }
 
@@ -480,7 +332,7 @@ async fn eq_command(
     change: DeckEqChange,
 ) -> Result<(), PlayError> {
     let (reply, result) = oneshot::channel();
-    commands.send((at, change, reply)).expect("inbox");
+    commands.send((at, change, Some(reply))).expect("inbox");
     harness
         .run(control, QueueControl::tick)
         .await
@@ -488,281 +340,132 @@ async fn eq_command(
     result.await.expect("reply")
 }
 
-fn eq_db(at: u64, first: u64) -> f64 {
-    if at < first {
-        0.0
-    } else {
-        cubic(at, first, 128, 0.0, -12.0)
-    }
-}
-
-fn eq_gain(db: f64) -> GainDb {
-    GainDb::from(narrow(db))
-}
-
-fn cut_band(layout: LayoutRevision) -> DeckEqChange {
-    DeckEqChange::Gain {
-        band: 0,
-        layout,
-        gain: GainDb::checked(-3.0).expect("dB"),
-    }
-}
-
-fn eq_lin(db: f64) -> f32 {
-    lin(f32::from(eq_gain(db)))
-}
-
-fn eq_smooth() -> (SmootherConfig, SmoothingFilterCoeff) {
-    let smoothing = EqConfig::builder(kithara_test_utils::bufpool::pools())
-        .build()
-        .smoothing();
-    (
-        smoothing,
-        SmoothingFilterCoeff::new(rate(), smoothing.smooth_seconds, smoothing.settle_ratio),
-    )
-}
-
-fn eq_oracle(start: u64, first: u64, takeover: u64, n: usize) -> Vec<f32> {
-    let (smoothing, coeff) = eq_smooth();
-    let target = lin(f32::from(GainDb::checked(-3.0).expect("dB")));
-    let mut filter = SmoothingFilter::new(eq_lin(eq_db(takeover, first)));
-    (0..n)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let gain = if at < takeover {
-                eq_lin(eq_db(at, first))
-            } else {
-                filter.process(target, coeff);
-                filter.try_settle(target, DEFAULT_GAIN_SPAN, smoothing.settle_ratio);
-                filter.z1
-            };
-            [IN * gain; CH]
-        })
-        .collect()
-}
-
-fn wrong_eq(origin_db: f64) -> f32 {
-    let (smoothing, coeff) = eq_smooth();
-    let target = lin(-3.0);
-    let mut filter = SmoothingFilter::new(eq_lin(origin_db));
-    filter.process(target, coeff);
-    filter.try_settle(target, DEFAULT_GAIN_SPAN, smoothing.settle_ratio);
-    IN * filter.z1
-}
-
 async fn eq_takeover(callback: usize) -> Vec<f32> {
-    let harness = OfflinePlayer::with_sample_rate(options(callback, None), SAMPLE_RATE).await;
-    let (member, snapshot, commands, mut receipts, control) = hosted(&harness, 1).await;
-    let warm = render_take(&harness, WARM, callback, Some(&control)).await;
-    assert!(
-        warm[warm.len() - 128..]
-            .iter()
-            .all(|s| s.to_bits() == IN.to_bits())
-    );
-    let start = harness.host().position();
-    assert_eq!(
-        i64::from(snapshot.lock().at),
-        i64::try_from(start).expect("at")
-    );
+    let h = OfflinePlayer::with_sample_rate(options(callback, None), SAMPLE_RATE).await;
+    let (member, snapshot, commands, mut receipts, control) = hosted(&h, 1, callback).await;
+    let start = h.host().position();
     let first = start + FIRST;
     let takeover = first + TAKE;
     let layout = snapshot.lock().eq.layout().expect("layout");
     let band = DeckParameter::EqBand { band: 0, layout };
-    harness
-        .run(&control, {
-            let p = program(
-                band,
-                vec![
-                    knot(first, 0.0, shape()),
-                    knot(first + 128, -12.0, CurveShape::HOLD),
-                ],
-            );
-            move |q| q.deck_programs(vec![p])
-        })
+    let p = sweep(band, first, 128, 0.0, -12.0, shape());
+    h.run(&control, move |q| q.deck_programs(vec![p]))
         .await
-        .expect("eq program");
-    let into = usize::try_from(FIRST + 8).expect("prefix");
-    let mut take = render_take(&harness, into, callback, Some(&control)).await;
-    assert!(snapshot.lock().eq.program(0).is_some());
-    let frontier = snapshot.lock().at;
-    assert!(matches!(
+        .expect("EQ");
+    let prefix = usize::try_from(FIRST + 8).expect("prefix");
+    let mut take = render_take(&h, prefix, callback, Some(&control)).await;
+    let before = snapshot.lock().clone();
+    assert!(before.eq.program(0).is_some());
+    let gain = GainDb::checked(-3.0).expect("target");
+    let write = |at| {
         eq_command(
-            &harness,
+            &h,
             &control,
             &commands,
-            When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
-            cut_band(layout),
+            When::At(at),
+            DeckEqChange::Gain {
+                band: 0,
+                layout,
+                gain,
+            },
         )
-        .await,
-        Err(PlayError::Late)
-    ));
-    assert!(snapshot.lock().eq.program(0).is_some());
-    eq_command(
-        &harness,
-        &control,
-        &commands,
-        When::At(frame(takeover)),
-        cut_band(layout),
-    )
-    .await
-    .expect("eq takeover");
-    let rest = usize::try_from(FIRST).expect("first") + 128 + GLIDE - into;
-    take.extend(render_take(&harness, rest, callback, Some(&control)).await);
-    let sample = take[usize::try_from(takeover - start).expect("to") * CH];
-    assert_ne!(sample.to_bits(), wrong_eq(0.0).to_bits());
-    assert_ne!(
-        sample.to_bits(),
-        wrong_eq(eq_db(takeover - 1, first)).to_bits()
-    );
-    assert_eq!(
-        bits(&take),
-        bits(&eq_oracle(start, first, takeover, take.len() / CH))
-    );
-    let mut saw = false;
-    while let Ok((parameter, verdict)) = receipts.try_recv() {
-        if parameter == band {
-            assert_eq!(verdict, ProgramVerdict::Superseded);
-            saw = true;
-        }
+    };
+    let late = SessionFrame::new(i64::from(before.at) - 1);
+    assert!(matches!(write(late).await, Err(PlayError::Late)));
+    assert_eq!(*snapshot.lock(), before);
+    write(frame(takeover)).await.expect("takeover");
+    take.extend(render_take(&h, 128 + GLIDE - 8, callback, Some(&control)).await);
+    let smoothing = EqConfig::builder(kithara_test_utils::bufpool::pools())
+        .build()
+        .smoothing();
+    let coeff = SmoothingFilterCoeff::new(rate(), smoothing.smooth_seconds, smoothing.settle_ratio);
+    let lin = |db: GainDb| 10.0_f32.powf(f32::from(db) / 20.0);
+    let value = |at| lin(GainDb::from(narrow(cubic(at, first, 128, 0.0, -12.0))));
+    let step = |filter: &mut SmoothingFilter| {
+        filter.process(lin(gain), coeff);
+        filter.try_settle(lin(gain), DEFAULT_GAIN_SPAN, smoothing.settle_ratio);
+        IN * filter.z1
+    };
+    let sample = take[usize::try_from(takeover - start).expect("frame") * CH];
+    for wrong in [1.0, value(takeover - 1)] {
+        assert_ne!(
+            sample.to_bits(),
+            step(&mut SmoothingFilter::new(wrong)).to_bits()
+        );
     }
-    assert!(saw);
+    let mut filter = SmoothingFilter::new(value(takeover));
+    check_pcm(&take, start, true, |at| {
+        if at < takeover {
+            IN * value(at)
+        } else {
+            step(&mut filter)
+        }
+    });
+    assert_eq!(
+        receipts.try_recv().ok(),
+        Some((band, ProgramVerdict::Superseded))
+    );
+    assert!(receipts.try_recv().is_err());
     assert_eq!(snapshot.lock().eq.program(0), None);
     assert!(snapshot.lock().eq.authority(0).is_some());
     assert_eq!(snapshot.lock().metrics.underruns(), 0);
-    assert_eq!(harness.metrics().underruns(), 0);
+    assert_eq!(h.metrics().underruns(), 0);
     drop(member);
-    harness.close().await;
+    h.close().await;
     take
 }
 
-fn slot_gain(at: u64, first: u64) -> f64 {
-    if at < first {
-        1.0
-    } else {
-        cubic(at, first, 256, 1.0, 0.25)
-    }
-}
-
-fn slot_glide(origin: f64) -> SmoothedParam64 {
-    let mut glide = SmoothedParam64::new(
-        origin,
-        (0.75 - origin).abs(),
-        SmootherConfig::default(),
-        rate(),
-    );
-    glide.set_value(0.75);
-    glide
-}
-
-fn slot_oracle(start: u64, first: u64, takeover: u64, n: usize) -> Vec<f32> {
-    let mut glide = slot_glide(slot_gain(takeover, first));
-    (0..n)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let gain = if at < takeover {
-                slot_gain(at, first)
-            } else {
-                glide.next_smoothed();
-                glide.settle();
-                glide.current_value()
-            };
-            [IN * narrow(gain); CH]
-        })
-        .collect()
-}
-
-fn wrong_slot(origin: f64) -> f32 {
-    let mut glide = slot_glide(origin);
-    glide.next_smoothed();
-    glide.settle();
-    IN * narrow(glide.current_value())
-}
-
 async fn slot_take(callback: usize) -> Vec<f32> {
-    let harness = prepared(callback, Some(Vec::new())).await;
-    let item = harness.with_queue(|q| q.current().expect("item").id).await;
-    let start = harness.host().position();
+    let h = prepared(callback).await;
+    let item = h.with_queue(|q| q.current().expect("item").id).await;
+    let start = h.host().position();
     let first = start + FIRST;
     let takeover = first + 101;
-    harness
-        .with_queue({
-            let p = SlotGainProgram::new(vec![
-                knot(first, 1.0, shape()),
-                knot(first + 256, 0.25, CurveShape::HOLD),
-            ])
-            .expect("slot");
-            move |q| q.gain_program(item, p)
-        })
+    let points = vec![
+        point(first, 1.0, shape()),
+        point(first + 256, 0.25, CurveShape::HOLD),
+    ];
+    let p = SlotGainProgram::new(points).expect("gain");
+    h.with_queue(move |q| q.gain_program(item, p))
         .await
         .expect("slot program");
-    let into = usize::try_from(FIRST + 8).expect("prefix");
-    let mut take = render_take(&harness, into, callback, None).await;
-    assert!(
-        harness
-            .deck_snapshot()
-            .slots
+    let (take, before) = capture(&h, callback, 256, takeover, 12, move |q, at| {
+        q.gain_program(
+            item,
+            SlotGainProgram::manual(at, 0.75).expect("manual gain"),
+        )
+    })
+    .await;
+    let output = |s: &DeckSnapshot| {
+        s.slots
             .iter()
             .find(|s| s.binding.is_some_and(|b| b.item() == item))
             .expect("slot")
             .output
-            .program()
-            .is_some()
-    );
-    let frontier = harness.deck_snapshot().at;
-    assert!(matches!(
-        harness
-            .with_queue({
-                let late =
-                    SlotGainProgram::manual(SessionFrame::new(i64::from(frontier) + 12), 0.75)
-                        .expect("late");
-                move |q| q.gain_program(item, late)
-            })
-            .await,
-        Err(QueueError::Play(PlayError::Late))
-    ));
-    assert!(
-        harness
-            .deck_snapshot()
-            .slots
-            .iter()
-            .find(|s| s.binding.is_some_and(|b| b.item() == item))
-            .expect("slot")
-            .output
-            .program()
-            .is_some()
-    );
-    harness
-        .with_queue({
-            let write = SlotGainProgram::manual(frame(takeover), 0.75).expect("manual");
-            move |q| q.gain_program(item, write)
-        })
-        .await
-        .expect("slot takeover");
-    let rest = usize::try_from(FIRST).expect("first") + 256 + GLIDE - into;
-    take.extend(render_take(&harness, rest, callback, None).await);
-    let sample = take[usize::try_from(takeover - start).expect("to") * CH];
-    assert_ne!(sample.to_bits(), wrong_slot(1.0).to_bits());
-    assert_ne!(
-        sample.to_bits(),
-        wrong_slot(slot_gain(takeover - 1, first)).to_bits()
-    );
-    assert_eq!(
-        bits(&take),
-        bits(&slot_oracle(start, first, takeover, take.len() / CH))
-    );
-    let output = harness
-        .deck_snapshot()
-        .slots
-        .into_iter()
-        .find(|s| s.binding.is_some_and(|b| b.item() == item))
-        .expect("slot")
-        .output;
-    assert_eq!(
-        (output.program(), output.authority().is_some()),
-        (None, true)
-    );
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    };
+    assert!(output(&before).program().is_some());
+    let gain = |at| cubic(at, first, 256, 1.0, 0.25);
+    let step = |glide: &mut SmoothedParam64| {
+        glide.next_smoothed();
+        glide.settle();
+        IN * narrow(glide.current_value())
+    };
+    let sample = take[usize::try_from(takeover - start).expect("frame") * CH];
+    let slot_glide = |origin| control_glide(origin, 0.75, rate());
+    for wrong in [1.0, gain(takeover - 1)] {
+        assert_ne!(sample.to_bits(), step(&mut slot_glide(wrong)).to_bits());
+    }
+    let mut glide = slot_glide(gain(takeover));
+    check_pcm(&take, start, true, |at| {
+        if at < takeover {
+            IN * narrow(gain(at))
+        } else {
+            step(&mut glide)
+        }
+    });
+    let field = output(&h.deck_snapshot());
+    assert_eq!((field.program(), field.authority().is_some()), (None, true));
+    h.close().await;
     take
 }
 
@@ -780,95 +483,35 @@ fn effect_step(glide: &mut SmoothedParam64, from: f64, to: f64) -> f64 {
     sample[0]
 }
 
-fn new_effect() -> SmoothedParam64 {
-    let mut glide = SmoothedParam64::new(0.0, 1.0, SmootherConfig::default(), rate());
-    glide.set_value(1.0);
-    glide
-}
+const ROUTE: DeckParameter = DeckParameter::Fx {
+    unit: 0,
+    target: FxTarget::Route,
+};
+const PARAM: DeckParameter = DeckParameter::Fx {
+    unit: 0,
+    target: FxTarget::Param(0),
+};
 
-async fn fx_player(callback: usize) -> OfflinePlayer {
-    let domain =
-        FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, Some(FxParamMapping::Linear))
-            .expect("domain");
-    load_source(
-        OfflinePlayer::with_fx_rack(
-            vec![fx_slot_with_params(
-                vec![FxSlotParam::checked(domain, 1.0).expect("init")],
-                || Box::new(GainEffect::new()),
-            )],
-            options(callback, Some(Vec::new())),
-            SAMPLE_RATE,
-        )
-        .await,
-        asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
-    )
-    .await
-}
-
-fn route_param(unit: usize, target: FxTarget) -> DeckParameter {
-    DeckParameter::Fx { unit, target }
-}
-
-fn ramp_mix(origin: f32, at: u64, takeover: u64, steps: u64) -> f32 {
-    let step = (at - takeover + 1).min(steps);
-    let step = f32::from(u16::try_from(step).expect("step"));
-    let steps = f32::from(u16::try_from(steps).expect("steps"));
-    origin + (1.0 - origin) * (step / steps)
+async fn fx_player(callback: usize, value: RouteKnob) -> OfflinePlayer {
+    let rack = vec![SlotScale::slot(1.0)];
+    let opts = options(callback, Some(Vec::new()));
+    let h = load(OfflinePlayer::with_fx_rack(rack, opts, SAMPLE_RATE).await).await;
+    let route = DeckFxChange::Route { unit: 0, value };
+    h.with_queue(move |q| q.fx(When::Next, vec![route]))
+        .await
+        .expect("route");
+    h
 }
 
 async fn fx_param_take(callback: usize) -> Vec<f32> {
-    let harness = fx_player(callback).await;
-    harness
-        .with_queue(|q| {
-            q.fx(
-                When::Next,
-                vec![DeckFxChange::Route {
-                    unit: 0,
-                    value: RouteKnob::MAX,
-                }],
-            )
-        })
-        .await
-        .expect("open");
-    let warm = render_take(&harness, WARM, callback, None).await;
-    assert!(
-        warm[warm.len() - 128..]
-            .iter()
-            .all(|s| s.to_bits() == IN.to_bits())
-    );
-    let start = harness.host().position();
+    let h = fx_player(callback, RouteKnob::MAX).await;
+    steady(&render_take(&h, WARM, callback, None).await, IN);
+    let start = h.host().position();
     let first = start + FIRST;
     let takeover = first + 96;
-    harness
-        .with_queue({
-            let route = program(
-                route_param(0, FxTarget::Route),
-                vec![
-                    knot(first, 1.0, CurveShape::LINEAR),
-                    knot(first + 512, 0.5, CurveShape::HOLD),
-                ],
-            );
-            let param = program(
-                route_param(0, FxTarget::Param(0)),
-                vec![
-                    knot(first, 1.0, shape()),
-                    knot(first + 256, 0.25, CurveShape::HOLD),
-                ],
-            );
-            move |q| q.deck_programs(vec![route, param])
-        })
-        .await
-        .expect("fx programs");
-    let into = usize::try_from(FIRST + 8).expect("prefix");
-    let mut take = render_take(&harness, into, callback, None).await;
-    let snap = harness.deck_snapshot();
-    let parameter = route_param(0, FxTarget::Param(0));
-    let route = route_param(0, FxTarget::Route);
-    let active = snap.parameter(parameter).expect("parameter");
-    let prior = snap.parameter(route).expect("route");
-    assert!(active.program().is_some());
-    assert!(prior.program().is_some() && prior.authority().is_some());
-    let frontier = snap.at;
+    let route = sweep(ROUTE, first, 512, 1.0, 0.5, CurveShape::LINEAR);
+    let param = sweep(PARAM, first, 256, 1.0, 0.25, shape());
+    schedule(&h, vec![route, param]).await;
     let change = DeckFxChange::Param {
         unit: 0,
         change: FxParamChange {
@@ -876,216 +519,89 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
             value: 1.5,
         },
     };
-    assert!(matches!(
-        harness
-            .with_queue(move |q| q.fx(
-                When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
-                vec![change],
-            ))
-            .await,
-        Err(QueueError::Play(PlayError::Late))
-    ));
-    let snap = harness.deck_snapshot();
-    assert_eq!(snap.parameter(parameter), Some(active));
-    assert_eq!(snap.parameter(route), Some(prior));
-    harness
-        .with_queue(move |q| q.fx(When::At(frame(takeover)), vec![change]))
-        .await
-        .expect("param takeover");
-    let rest = usize::try_from(FIRST).expect("first") + 512 + GLIDE - into;
-    take.extend(render_take(&harness, rest, callback, None).await);
-    assert_fx_param_pcm(&take, start, first, takeover);
-    let snap = harness.deck_snapshot();
-    let wet = snap.parameter(parameter).expect("parameter");
-    assert_eq!((wet.program(), wet.value()), (None, Some(1.5)));
-    assert!(wet.authority().is_some());
-    let current = snap.parameter(route).expect("route");
+    let (take, before) = capture(&h, callback, 512, takeover, -1, move |q, at| {
+        q.fx(When::At(at), vec![change])
+    })
+    .await;
+    let prior = before.parameter(ROUTE).expect("route");
+    assert!(prior.program().is_some() && prior.authority().is_some());
+    assert!(before.parameter(PARAM).expect("gain").program().is_some());
+    let origin = cubic(takeover, first, 256, 1.0, 0.25);
+    assert_eq!(origin.to_bits(), 0.7626953125_f64.to_bits());
+    let mix = |at| narrow(at_curve(at, first, 512, 1.0, 0.5, CurveShape::LINEAR));
+    let wet = |at, gain| fx_mix(IN, narrow(f64::from(IN) * gain), mix(at));
+    let new_effect = || control_glide(0.0, 1.0, rate());
+    let sample = take[usize::try_from(takeover - start).expect("frame") * CH];
+    for wrong in [1.0, cubic(takeover - 1, first, 256, 1.0, 0.25)] {
+        let gain = effect_step(&mut new_effect(), wrong, 1.5);
+        assert_ne!(sample.to_bits(), wet(takeover, gain).to_bits());
+    }
+    let mut glide = new_effect();
+    check_pcm(&take, start, false, |at| {
+        let gain = if at < takeover {
+            cubic(at, first, 256, 1.0, 0.25)
+        } else {
+            effect_step(&mut glide, origin, 1.5)
+        };
+        wet(at, gain)
+    });
+    let snap = h.deck_snapshot();
+    let gain = snap.parameter(PARAM).expect("parameter");
+    assert_eq!((gain.program(), gain.value()), (None, Some(1.5)));
+    assert!(gain.authority().is_some());
+    let current = snap.parameter(ROUTE).expect("route");
     assert_eq!(
         (current.program(), current.authority()),
         (prior.program(), prior.authority())
     );
-    assert_eq!(current.value().map(f64::to_bits), Some(0.5_f64.to_bits()));
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    assert_eq!(current.value(), Some(0.5));
+    h.close().await;
     take
 }
 
-fn assert_fx_param_pcm(take: &[f32], start: u64, first: u64, takeover: u64) {
-    let origin = cubic(takeover, first, 256, 1.0, 0.25);
-    assert_eq!(origin.to_bits(), 0.7626953125_f64.to_bits());
-    let mut glide = new_effect();
-    let expected: Vec<f32> = (0..take.len() / CH)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let gain = if at < first {
-                1.0
-            } else if at < takeover {
-                cubic(at, first, 256, 1.0, 0.25)
-            } else {
-                effect_step(&mut glide, origin, 1.5)
-            };
-            let mix = if at < first {
-                1.0
-            } else {
-                at_curve(at, first, 512, 1.0, 0.5, CurveShape::LINEAR)
-            };
-            [fx_mix(IN, narrow(f64::from(IN) * gain), narrow(mix)); CH]
-        })
-        .collect();
-    let sample = take[usize::try_from(takeover - start).expect("to") * CH];
-    let mix = narrow(at_curve(takeover, first, 512, 1.0, 0.5, CurveShape::LINEAR));
-    let mut prior = new_effect();
-    let mut prev = new_effect();
-    assert_ne!(
-        sample.to_bits(),
-        fx_mix(
-            IN,
-            narrow(f64::from(IN) * effect_step(&mut prior, 1.0, 1.5)),
-            mix
-        )
-        .to_bits()
-    );
-    assert_ne!(
-        sample.to_bits(),
-        fx_mix(
-            IN,
-            narrow(
-                f64::from(IN)
-                    * effect_step(&mut prev, cubic(takeover - 1, first, 256, 1.0, 0.25), 1.5)
-            ),
-            mix
-        )
-        .to_bits()
-    );
-    for (offset, (&actual, &want)) in take.iter().zip(&expected).enumerate() {
-        assert!(
-            (actual - want).abs() <= 1e-6,
-            "fx param sample {offset}: {actual} vs {want}"
-        );
-    }
-}
-
 async fn fx_route_take(callback: usize) -> Vec<f32> {
-    let harness = fx_player(callback).await;
-    harness
-        .with_queue(|q| {
-            q.fx(
-                When::Next,
-                vec![DeckFxChange::Route {
-                    unit: 0,
-                    value: RouteKnob::checked(0.25).expect("route"),
-                }],
-            )
-        })
-        .await
-        .expect("route");
-    harness
-        .host()
-        .fx(When::Next, vec![FxSlotChange::new(Rack(0), 0, 2.0)])
-        .await
-        .expect("gain");
-    let _ = render_take(&harness, WARM, callback, None).await;
-    let start = harness.host().position();
+    let h = fx_player(callback, RouteKnob::checked(0.25).expect("route")).await;
+    let gain = FxSlotChange::new(Rack(0), 0, 2.0);
+    h.host().fx(When::Next, vec![gain]).await.expect("gain");
+    let _ = render_take(&h, WARM, callback, None).await;
+    let start = h.host().position();
     let first = start + FIRST;
     let takeover = first + 64;
-    harness
-        .with_queue({
-            let p = program(
-                route_param(0, FxTarget::Route),
-                vec![
-                    knot(first, 0.25, CurveShape::LINEAR),
-                    knot(first + 128, 0.75, CurveShape::HOLD),
-                ],
-            );
-            move |q| q.deck_programs(vec![p])
-        })
-        .await
-        .expect("route program");
-    let into = usize::try_from(FIRST + 8).expect("prefix");
-    let mut take = render_take(&harness, into, callback, None).await;
-    assert!(
-        harness
-            .deck_snapshot()
-            .parameter(route_param(0, FxTarget::Route))
-            .expect("r")
-            .program()
-            .is_some()
-    );
-    let frontier = harness.deck_snapshot().at;
-    assert!(matches!(
-        harness
-            .with_queue(move |q| q.fx(
-                When::At(SessionFrame::new(i64::from(frontier).saturating_sub(1))),
-                vec![DeckFxChange::Route {
-                    unit: 0,
-                    value: RouteKnob::MAX
-                }]
-            ))
-            .await,
-        Err(QueueError::Play(PlayError::Late))
-    ));
-    assert!(
-        harness
-            .deck_snapshot()
-            .parameter(route_param(0, FxTarget::Route))
-            .expect("r")
-            .program()
-            .is_some()
-    );
-    harness
-        .with_queue(move |q| {
-            q.fx(
-                When::At(frame(takeover)),
-                vec![DeckFxChange::Route {
-                    unit: 0,
-                    value: RouteKnob::MAX,
-                }],
-            )
-        })
-        .await
-        .expect("route takeover");
-    let rest = usize::try_from(FIRST).expect("first") + 128 + GLIDE - into;
-    take.extend(render_take(&harness, rest, callback, None).await);
+    let route = sweep(ROUTE, first, 128, 0.25, 0.75, CurveShape::LINEAR);
+    schedule(&h, vec![route]).await;
+    let change = DeckFxChange::Route {
+        unit: 0,
+        value: RouteKnob::MAX,
+    };
+    let (take, before) = capture(&h, callback, 128, takeover, -1, move |q, at| {
+        q.fx(When::At(at), vec![change])
+    })
+    .await;
+    assert!(before.parameter(ROUTE).expect("route").program().is_some());
+    let level = |at| at_curve(at, first, 128, 0.25, 0.75, CurveShape::LINEAR);
+    assert_eq!(level(takeover).to_bits(), 0.5_f64.to_bits());
     let steps = (u64::from(SAMPLE_RATE) * 5).div_ceil(1000);
-    let origin = at_curve(takeover, first, 128, 0.25, 0.75, CurveShape::LINEAR);
-    assert_eq!(origin.to_bits(), 0.5_f64.to_bits());
-    let expected: Vec<f32> = (0..take.len() / CH)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let mix = if at < takeover {
-                narrow(if at < first {
-                    0.25
-                } else {
-                    at_curve(at, first, 128, 0.25, 0.75, CurveShape::LINEAR)
-                })
-            } else {
-                ramp_mix(narrow(origin), at, takeover, steps)
-            };
-            [fx_mix(IN, IN * 2.0, mix); CH]
-        })
-        .collect();
-    for (offset, (&actual, &want)) in take.iter().zip(&expected).enumerate() {
-        assert!(
-            (actual - want).abs() <= 1e-6,
-            "fx route sample {offset}: {actual} vs {want}"
-        );
-    }
-    let field = harness
-        .deck_snapshot()
-        .parameter(route_param(0, FxTarget::Route))
-        .expect("r");
+    check_pcm(&take, start, false, |at| {
+        let mix = if at < takeover {
+            narrow(level(at))
+        } else {
+            let step = (at - takeover + 1).min(steps);
+            0.5 + 0.5 * (step.to_f32().expect("step") / steps.to_f32().expect("duration"))
+        };
+        fx_mix(IN, IN * 2.0, mix)
+    });
+    let field = h.deck_snapshot().parameter(ROUTE).expect("route");
     assert_eq!((field.program(), field.authority().is_some()), (None, true));
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    h.close().await;
     take
 }
 
 #[kithara::test(tokio, platform = all)]
-#[case::trim(Channel::Trim)]
-#[case::volume(Channel::Volume)]
-#[case::crossfader(Channel::Crossfader)]
+#[case::trim(InputTrim)]
+#[case::volume(Volume)]
+#[case::crossfader(Crossfader)]
 async fn public_channel_cubic_takeover_starts_from_evaluated_value_across_partitions(
-    #[case] channel: Channel,
+    #[case] channel: DeckParameter,
 ) {
     assert_eq!(
         bits(&channel_take(channel, 64).await),
@@ -1100,75 +616,36 @@ async fn public_eq_cubic_takeover_starts_from_evaluated_value_and_preserves_late
 
 #[kithara::test(tokio, platform = all)]
 async fn public_one_eq_band_takeover_preserves_other_bands_filter_fader_and_slot_gain() {
-    let harness = load_source(
-        OfflinePlayer::with_sample_rate(
-            options(64, Some(generate_log_spaced_bands(2))),
-            SAMPLE_RATE,
-        )
-        .await,
-        asset_source(&assets::fixed_constant_wav_cd_half_44100()).into(),
-    )
-    .await;
-    let _ = render_take(&harness, WARM, 64, None).await;
-    let item = harness.with_queue(|q| q.current().expect("item").id).await;
-    let start = harness.host().position();
-    let first = start + 256;
-    let last = first + 512;
-    let layout = harness.deck_snapshot().eq.layout().expect("layout");
-    harness
-        .with_queue({
-            let programs = vec![
-                program(
-                    DeckParameter::EqBand { band: 0, layout },
-                    vec![
-                        knot(first, 0.0, CurveShape::LINEAR),
-                        knot(last, -6.0, CurveShape::HOLD),
-                    ],
-                ),
-                program(
-                    DeckParameter::EqBand { band: 1, layout },
-                    vec![
-                        knot(first, 0.0, CurveShape::LINEAR),
-                        knot(last, -12.0, CurveShape::HOLD),
-                    ],
-                ),
-                program(
-                    DeckParameter::Filter,
-                    vec![
-                        knot(first, 0.0, CurveShape::LINEAR),
-                        knot(last, -0.5, CurveShape::HOLD),
-                    ],
-                ),
-                program(
-                    DeckParameter::Volume,
-                    vec![
-                        knot(first, 1.0, CurveShape::LINEAR),
-                        knot(last, 0.5, CurveShape::HOLD),
-                    ],
-                ),
-            ];
-            move |q| q.deck_programs(programs)
-        })
-        .await
-        .expect("deck programs");
-    harness
-        .with_queue({
-            let gain = SlotGainProgram::new(vec![
-                knot(first, 1.0, CurveShape::LINEAR),
-                knot(last, 0.5, CurveShape::HOLD),
-            ])
-            .expect("slot");
-            move |q| q.gain_program(item, gain)
-        })
+    let layout = generate_log_spaced_bands(2);
+    let options = options(64, Some(layout));
+    let h = load(OfflinePlayer::with_sample_rate(options, SAMPLE_RATE).await).await;
+    let _ = render_take(&h, WARM, 64, None).await;
+    let item = h.with_queue(|q| q.current().expect("item").id).await;
+    let first = h.host().position() + 256;
+    let layout = h.deck_snapshot().eq.layout().expect("layout");
+    let band = |band| DeckParameter::EqBand { band, layout };
+    let ramp = |field, a, b| sweep(field, first, 512, a, b, CurveShape::LINEAR);
+    let programs = vec![
+        ramp(band(0), 0.0, -6.0),
+        ramp(band(1), 0.0, -12.0),
+        ramp(DeckParameter::Filter, 0.0, -0.5),
+        ramp(Volume, 1.0, 0.5),
+    ];
+    schedule(&h, programs).await;
+    let points = vec![
+        point(first, 1.0, CurveShape::LINEAR),
+        point(first + 512, 0.5, CurveShape::HOLD),
+    ];
+    let gain = SlotGainProgram::new(points).expect("gain");
+    h.with_queue(move |q| q.gain_program(item, gain))
         .await
         .expect("slot program");
-    let _ = render_take(&harness, 320, 64, None).await;
-    harness
-        .with_queue(|q| q.set_eq_gain(0, -3.0))
+    let _ = render_take(&h, 320, 64, None).await;
+    h.with_queue(|q| q.set_eq_gain(0, -3.0))
         .await
         .expect("band takeover");
-    let _ = render_take(&harness, 512 + GLIDE, 64, None).await;
-    let snap = harness.deck_snapshot();
+    let _ = render_take(&h, 512 + GLIDE, 64, None).await;
+    let snap = h.deck_snapshot();
     assert_eq!(snap.eq.program(0), None);
     assert!(snap.eq.authority(0).is_some());
     assert_eq!(snap.eq.gain(0), GainDb::checked(-3.0));
@@ -1176,7 +653,7 @@ async fn public_one_eq_band_takeover_preserves_other_bands_filter_fader_and_slot
     assert_eq!(snap.eq.gain(1), GainDb::checked(-12.0));
     assert!(snap.filter.program().is_some() && snap.filter.authority().is_none());
     assert_eq!(snap.filter.knob().to_bits(), (-0.5_f64).to_bits());
-    let volume = snap.parameter(DeckParameter::Volume).expect("vol");
+    let volume = snap.parameter(Volume).expect("vol");
     assert!(volume.program().is_some() && volume.authority().is_none());
     assert_eq!(volume.value().map(f64::to_bits), Some(0.5_f64.to_bits()));
     let output = snap
@@ -1187,8 +664,8 @@ async fn public_one_eq_band_takeover_preserves_other_bands_filter_fader_and_slot
         .output;
     assert!(output.program().is_some() && output.authority().is_none());
     assert_eq!(output.gain().to_bits(), 0.5_f64.to_bits());
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    assert_eq!(h.metrics().underruns(), 0);
+    h.close().await;
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -1210,132 +687,63 @@ async fn public_slot_gain_cubic_takeover_and_late_refusal_across_partitions() {
 
 #[kithara::test(tokio, platform = all)]
 async fn public_same_frame_knot_and_manual_write_keeps_manual_owner_and_delayed_receipt_contract() {
-    let harness = OfflinePlayer::with_sample_rate(options(64, Some(Vec::new())), SAMPLE_RATE).await;
-    let (member, snapshot, _commands, mut receipts, control) = hosted(&harness, 0).await;
-    let warm = render_take(&harness, WARM, 64, Some(&control)).await;
-    assert!(
-        warm[warm.len() - 128..]
-            .iter()
-            .all(|s| s.to_bits() == IN.to_bits())
-    );
-    let start = harness.host().position();
-    assert_eq!(
-        i64::from(snapshot.lock().at),
-        i64::try_from(start).expect("at")
-    );
+    let h = OfflinePlayer::with_sample_rate(options(64, Some(Vec::new())), SAMPLE_RATE).await;
+
+    let (member, snapshot, _, mut receipts, control) = hosted(&h, 0, 64).await;
+    let start = h.host().position();
     let first = start + FIRST;
     let mid = first + 64;
-    harness
-        .run(&control, {
-            let volume = program(
-                DeckParameter::Volume,
-                vec![
-                    knot(first, 1.0, CurveShape::LINEAR),
-                    knot(mid, 0.5, CurveShape::LINEAR),
-                    knot(first + 192, 0.25, CurveShape::HOLD),
-                ],
-            );
-            let cross = program(
-                DeckParameter::Crossfader,
-                vec![
-                    knot(first, 1.0, CurveShape::LINEAR),
-                    knot(first + 384, 0.5, CurveShape::HOLD),
-                ],
-            );
-            move |q| q.deck_programs(vec![volume, cross])
-        })
+    let linear = CurveShape::LINEAR;
+    let knots = vec![
+        point(first, 1.0, linear),
+        point(mid, 0.5, linear),
+        point(first + 192, 0.25, CurveShape::HOLD),
+    ];
+    let volume = program(Volume, knots);
+    let cross = sweep(Crossfader, first, 384, 1.0, 0.5, linear);
+    h.run(&control, move |q| q.deck_programs(vec![volume, cross]))
         .await
         .expect("batch");
-    harness
-        .run(&control, move |q| {
-            q.mix(
-                When::At(frame(mid)),
-                DeckMixSettingsChange::Volume(FaderValue::checked(0.75).expect("vol")),
-            )
-        })
+    let write = DeckMixSettingsChange::Volume(FaderValue::checked(0.75).expect("volume"));
+    h.run(&control, move |q| q.mix(When::At(frame(mid)), write))
         .await
         .expect("knot write");
     let early_n = usize::try_from(FIRST + 200).expect("early");
-    let early = render_take(&harness, early_n, 64, Some(&control)).await;
+    let early = render_take(&h, early_n, 64, Some(&control)).await;
     let mut glide = SmoothedParam::new(0.25, 1.0, SmootherConfig::default(), rate());
     glide.set_value(0.5625);
-    let expected: Vec<f32> = (0..early_n)
-        .flat_map(|i| {
-            let at = start + u64::try_from(i).expect("i");
-            let volume = if at < first {
-                1.0
-            } else if at < mid {
-                let n = narrow(at_curve(at, first, 64, 1.0, 0.5, CurveShape::LINEAR));
-                n * n
-            } else {
-                step_f32(&mut glide)
-            };
-            let cross = if at < first {
-                1.0
-            } else {
-                narrow(at_curve(at, first, 384, 1.0, 0.5, CurveShape::LINEAR))
-            };
-            [IN * (volume * cross); CH]
-        })
-        .collect();
-    assert_eq!(bits(&early), bits(&expected));
-    let dropped = IN
-        * (0.0625
-            * narrow(at_curve(
-                first + 192,
-                first,
-                384,
-                1.0,
-                0.5,
-                CurveShape::LINEAR,
-            )));
-    assert_ne!(
-        early[usize::try_from(FIRST + 192).expect("hold") * CH].to_bits(),
-        dropped.to_bits()
-    );
-    let vol = snapshot
-        .lock()
-        .parameter(DeckParameter::Volume)
-        .expect("vol");
+    let cross = |at| narrow(at_curve(at, first, 384, 1.0, 0.5, linear));
+    check_pcm(&early, start, true, |at| {
+        let volume = if at < mid {
+            let n = narrow(at_curve(at, first, 64, 1.0, 0.5, linear));
+            n * n
+        } else {
+            step_f32(&mut glide)
+        };
+        IN * (volume * cross(at))
+    });
+    let dropped = IN * (0.0625 * cross(first + 192));
+    let sample = early[usize::try_from(FIRST + 192).expect("hold") * CH];
+    assert_ne!(sample.to_bits(), dropped.to_bits());
+    let field = |parameter| snapshot.lock().parameter(parameter).expect("channel");
+    let vol = field(Volume);
     assert_eq!(vol.program(), None);
     let manual_auth = vol.authority().expect("manual owner");
     assert!(receipts.try_recv().is_err());
-    let _ = render_take(&harness, 312, 64, Some(&control)).await;
-    let mut saw = [false; 2];
-    while let Ok((parameter, verdict)) = receipts.try_recv() {
-        match parameter {
-            DeckParameter::Volume => {
-                assert_eq!(verdict, ProgramVerdict::Superseded);
-                saw[0] = true;
-            }
-            DeckParameter::Crossfader => {
-                assert_eq!(verdict, ProgramVerdict::Completed);
-                saw[1] = true;
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(saw, [true, true]);
-    let vol = snapshot
-        .lock()
-        .parameter(DeckParameter::Volume)
-        .expect("vol");
+    let _ = render_take(&h, 312, 64, Some(&control)).await;
+    let replies = [(); 2].map(|()| receipts.try_recv().expect("verdict"));
+    assert!(receipts.try_recv().is_err());
+    assert!(replies.contains(&(Volume, ProgramVerdict::Superseded)));
+    assert!(replies.contains(&(Crossfader, ProgramVerdict::Completed)));
+    let vol = field(Volume);
     assert_eq!((vol.authority(), vol.program()), (Some(manual_auth), None));
-    let cross = snapshot
-        .lock()
-        .parameter(DeckParameter::Crossfader)
-        .expect("xf");
+    let cross = field(Crossfader);
     assert!(cross.program().is_some());
-    assert_eq!(cross.value().map(f64::to_bits), Some(0.5_f64.to_bits()));
-    let late = render_take(&harness, GLIDE, 64, Some(&control)).await;
-    let steady = IN * (0.5625 * 0.5);
-    assert!(
-        late[late.len() - 128..]
-            .iter()
-            .all(|s| s.to_bits() == steady.to_bits())
-    );
+    assert_eq!(cross.value(), Some(0.5));
+    let late = render_take(&h, GLIDE, 64, Some(&control)).await;
+    steady(&late, IN * (0.5625 * 0.5));
     assert_eq!(snapshot.lock().metrics.underruns(), 0);
-    assert_eq!(harness.metrics().underruns(), 0);
+    assert_eq!(h.metrics().underruns(), 0);
     drop(member);
-    harness.close().await;
+    h.close().await;
 }

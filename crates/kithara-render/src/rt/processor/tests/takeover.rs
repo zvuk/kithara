@@ -2,15 +2,46 @@ use kithara_command::Target;
 use kithara_dsp::param::SmoothedParam64;
 
 use super::{
-    A, BLOCK, DeckMixerConfig, DeckPart, DeckRefusal, Fade, Outcome, Rejection, Returned,
-    SessionEpoch, SmootherConfig, TestEnds, ToPrimitive, assert_applied_at, at, frame_at, kithara,
-    mixer_with_config, outcome_of, pcm_start, receipts, render_frames, render_frames_in, send,
-    shape, start_dc,
+    A, BLOCK, DeckMixerConfig, DeckPart, DeckRefusal, DeckReply, Fade, Outcome, Rejection,
+    Returned, Seq, SessionEpoch, SmootherConfig, TestEnds, ToPrimitive, assert_applied_at, at,
+    frame_at, kithara, mixer_with_config, outcome_of, pcm_start,
+    programs::{part, playing, program},
+    receipts, render_frames, render_frames_in, send, shape, start_dc,
 };
 use crate::bridge::{
-    CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, ParameterKnot, ProgramVerdict,
-    SlotGainProgram,
+    CurveShape, DeckMixSettings, DeckMixSettingsChange, DeckParameter, ParameterKnot,
+    ProgramVerdict, SlotGainProgram,
 };
+
+fn fade(ends: &mut TestEnds, start: usize, end: usize, shape: CurveShape) -> Seq {
+    let program = SlotGainProgram::new(vec![
+        ParameterKnot::new(frame_at(start), 1.0, shape).expect("start"),
+        ParameterKnot::new(frame_at(end), 0.0, CurveShape::HOLD).expect("end"),
+    ])
+    .expect("slot program");
+    let command = slot_part(ends, program);
+    send(ends, at(start), vec![command])
+}
+
+fn check_gain(replies: &[DeckReply], seq: Seq, expected: ProgramVerdict) {
+    assert!(replies.iter().any(|(answered, _, parts)| {
+        *answered == seq
+            && matches!(parts.as_slice(), [DeckPart::Returned(Returned::GainProgram { slot: A, program, .. })]
+                if program.verdict() == expected)
+    }));
+}
+
+pub(super) fn check_shared_batch(parts: &[DeckPart]) {
+    let [
+        DeckPart::Returned(Returned::Program(first)),
+        DeckPart::Returned(Returned::Program(second)),
+    ] = parts
+    else {
+        panic!("one return for each program")
+    };
+    assert_eq!(first.verdict(), ProgramVerdict::Superseded);
+    assert_eq!(second.verdict(), ProgramVerdict::Completed);
+}
 
 fn slot_part(ends: &mut TestEnds, program: SlotGainProgram) -> DeckPart {
     let observed = ends.deck.snapshot.read().slots[A.index()];
@@ -31,17 +62,9 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
     #[case] manual_first: bool,
     #[case] block: usize,
 ) {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     let cubic = CurveShape::cubic(0.25, 0.75).expect("ordered handles");
-    let program = SlotGainProgram::new(vec![
-        ParameterKnot::new(frame_at(BLOCK), 1.0, cubic).expect("start"),
-        ParameterKnot::new(frame_at(BLOCK + 16), 0.0, CurveShape::HOLD).expect("end"),
-    ])
-    .expect("slot program");
-    let first = slot_part(&mut ends, program);
-    let old = send(&mut ends, at(BLOCK), vec![first]);
+    let old = fade(&mut ends, BLOCK, BLOCK + 16, cubic);
     let write = SlotGainProgram::manual(frame_at(BLOCK + 8), 0.75).expect("manual gain");
     let manual = slot_part(&mut ends, write);
     let replacement = SlotGainProgram::new(vec![
@@ -84,14 +107,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
         outcome_of(&replies, stale_seq),
         Outcome::Rejected(Rejection::Refused(DeckRefusal::Outdated { slot: A }))
     ));
-    let superseded = |id| {
-        replies.iter().any(|(seq, _, parts)| {
-            *seq == id
-                && matches!(parts.as_slice(), [DeckPart::Returned(Returned::GainProgram { program, .. })]
-                    if program.verdict() == ProgramVerdict::Superseded)
-        })
-    };
-    assert!(superseded(old));
+    check_gain(&replies, old, ProgramVerdict::Superseded);
     if manual_first {
         assert!(matches!(
             outcome_of(&replies, replaced),
@@ -99,7 +115,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
         ));
     } else {
         assert_applied_at(outcome_of(&replies, replaced), BLOCK + 8);
-        assert!(superseded(replaced));
+        check_gain(&replies, replaced, ProgramVerdict::Superseded);
     }
     let output = ends.deck.snapshot.read().slots[A.index()].output;
     assert_eq!(output.authority(), Some(owner));
@@ -114,13 +130,7 @@ fn slot_takeover_revokes_knots_and_preserves_manual_authority(
 fn transport_revocation_returns_the_interrupted_gain(#[case] revoke: Option<DeckPart>) {
     let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 64);
     start_dc(&mut mixer, &mut ends, &[A]);
-    let program = SlotGainProgram::new(vec![
-        ParameterKnot::new(frame_at(BLOCK), 1.0, CurveShape::LINEAR).expect("start"),
-        ParameterKnot::new(frame_at(BLOCK + 64), 0.0, CurveShape::HOLD).expect("end"),
-    ])
-    .expect("slot program");
-    let command = slot_part(&mut ends, program);
-    let seq = send(&mut ends, at(BLOCK), vec![command]);
+    let seq = fade(&mut ends, BLOCK, BLOCK + 64, CurveShape::LINEAR);
     render_frames(&mut mixer, BLOCK, 8);
     assert!(receipts(&mut ends).is_empty());
     if let Some(part) = revoke {
@@ -131,12 +141,7 @@ fn transport_revocation_returns_the_interrupted_gain(#[case] revoke: Option<Deck
     }
     let replies = receipts(&mut ends);
     assert_applied_at(outcome_of(&replies, seq), BLOCK);
-    assert!(replies.iter().any(|(answered, _, parts)| {
-        *answered == seq
-            && matches!(parts.as_slice(),
-            [DeckPart::Returned(Returned::GainProgram { slot: A, program, .. })]
-                if program.verdict() == ProgramVerdict::Superseded)
-    }));
+    check_gain(&replies, seq, ProgramVerdict::Superseded);
 }
 
 #[kithara::test]
@@ -150,46 +155,20 @@ fn the_last_rendered_frame_decides_the_gain_verdict_at_eof(
         let (mut mixer, mut ends) = mixer_with_config(DeckMixerConfig::default(), 64);
         send(&mut ends, at(0), pcm_start(&[A], &[1.0; 16], true));
         render_frames(&mut mixer, 0, 1);
-        let program = SlotGainProgram::new(vec![
-            ParameterKnot::new(frame_at(1), 1.0, CurveShape::LINEAR).expect("start"),
-            ParameterKnot::new(frame_at(end), 0.0, CurveShape::HOLD).expect("end"),
-        ])
-        .expect("slot program");
-        let command = slot_part(&mut ends, program);
-        let seq = send(&mut ends, at(1), vec![command]);
+        let seq = fade(&mut ends, 1, end, CurveShape::LINEAR);
         for offset in (1..17).step_by(block) {
             render_frames(&mut mixer, offset, block);
         }
-        let replies = receipts(&mut ends);
-        assert!(replies.iter().any(|(answered, _, parts)| {
-            *answered == seq
-                && matches!(parts.as_slice(),
-                [DeckPart::Returned(Returned::GainProgram { slot: A, program, .. })]
-                    if program.verdict() == expected)
-        }));
+        check_gain(&receipts(&mut ends), seq, expected);
     }
 }
 
 #[kithara::test]
 fn a_delayed_batch_returns_only_the_displaced_parameter_as_superseded() {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
-    let epoch = ends.deck.snapshot.read().epoch.expect("live deck");
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     let parts = [DeckParameter::Volume, DeckParameter::Crossfader]
         .into_iter()
-        .map(|parameter| DeckPart::Program {
-            epoch,
-            authority: None,
-            program: DeckProgram::new(
-                parameter,
-                vec![
-                    ParameterKnot::new(frame_at(BLOCK), 1.0, CurveShape::LINEAR).expect("start"),
-                    ParameterKnot::new(frame_at(BLOCK + 24), 0.5, CurveShape::HOLD).expect("end"),
-                ],
-            )
-            .expect("channel program"),
-        })
+        .map(|target| part(&mut ends, program(target, BLOCK, BLOCK + 24, 1.0, 0.5)))
         .collect();
     let old = send(&mut ends, at(BLOCK), parts);
     let value = kithara_signal::FaderValue::checked(0.25).expect("volume");
@@ -206,18 +185,7 @@ fn a_delayed_batch_returns_only_the_displaced_parameter_as_superseded() {
     let late = receipts(&mut ends);
     assert_eq!(late.len(), 1);
     assert_applied_at(outcome_of(&late, old), BLOCK);
-    let verdicts: Vec<_> = late[0]
-        .2
-        .iter()
-        .filter_map(|part| match part {
-            DeckPart::Returned(Returned::Program(program)) => Some(program.verdict()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        verdicts,
-        [ProgramVerdict::Superseded, ProgramVerdict::Completed]
-    );
+    check_shared_batch(&late[0].2);
     let snapshot = ends.deck.snapshot.read();
     let volume = snapshot.parameter(DeckParameter::Volume).expect("volume");
     assert_eq!((volume.authority(), volume.program()), (Some(owner), None));
@@ -229,16 +197,8 @@ fn a_delayed_batch_returns_only_the_displaced_parameter_as_superseded() {
 
 #[kithara::test]
 fn late_manual_gain_leaves_the_sounding_slot_program_intact() {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
-    let program = SlotGainProgram::new(vec![
-        ParameterKnot::new(frame_at(BLOCK), 1.0, CurveShape::LINEAR).expect("start"),
-        ParameterKnot::new(frame_at(BLOCK + 32), 0.0, CurveShape::HOLD).expect("mute"),
-    ])
-    .expect("slot program");
-    let first = slot_part(&mut ends, program);
-    let owner = send(&mut ends, at(BLOCK), vec![first]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
+    let owner = fade(&mut ends, BLOCK, BLOCK + 32, CurveShape::LINEAR);
     render_frames(&mut mixer, BLOCK, 8);
     let write = SlotGainProgram::manual(frame_at(BLOCK + 7), 1.0).expect("manual gain");
     let command = slot_part(&mut ends, write);
@@ -257,9 +217,7 @@ fn late_manual_gain_leaves_the_sounding_slot_program_intact() {
 
 #[kithara::test]
 fn early_slot_replacement_uses_its_own_first_knot_for_a_later_manual_write() {
-    let (mut mixer, mut ends) =
-        mixer_with_config(DeckMixerConfig::builder().eq_bands(0).build(), 64);
-    start_dc(&mut mixer, &mut ends, &[A]);
+    let (mut mixer, mut ends) = playing(DeckMixSettings::default());
     for (delivery, start, gain) in [(0, 0, 0.75), (8, 16, 0.25)] {
         let program = SlotGainProgram::new(vec![
             ParameterKnot::new(frame_at(BLOCK + start), gain, CurveShape::HOLD).expect("start"),

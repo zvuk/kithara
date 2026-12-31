@@ -116,13 +116,14 @@ impl RenderPass {
             DeckParameter::Volume,
             DeckParameter::Crossfader,
         ] {
-            if let Some(value) = parameter
+            let Some(value) = parameter
                 .fixed()
                 .and_then(|index| programs.values(index, frames))
                 .and_then(<[f64]>::last)
-            {
-                self.seed_channel(parameter, *value);
-            }
+            else {
+                continue;
+            };
+            self.seed_channel(parameter, *value);
         }
         self.eq.advance_gains(programs.eq_values(), frames)?;
         for (index, unit) in self.units.iter_mut().enumerate() {
@@ -240,10 +241,12 @@ impl RenderPass {
                 .expect("stereo planes");
         }
         let separate = self.output_factors.iter().any(OutputFactor::separate);
-        let manual = separate && self.output_factors.iter().any(OutputFactor::manual_factor);
-        if separate {
+        let manual = if separate {
             self.write_output_factors(programs, frames);
-        }
+            self.output_factors.iter().any(OutputFactor::manual_factor)
+        } else {
+            false
+        };
         let state = (!separate).then_some(self.output);
         let [output, volume, crossfader] = &mut self.control_buffers;
         let output = &mut output[..frames];
