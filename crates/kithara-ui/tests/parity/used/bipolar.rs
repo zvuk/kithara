@@ -336,20 +336,16 @@ impl Reads for RebindingPage {
 }
 
 impl App for RebindingPage {
-    fn document(&self) -> &str {
-        self.page.document()
-    }
-
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
     }
 
-    fn skin(&self) -> &Skin {
-        self.page.skin()
-    }
-
-    fn update(&mut self, event: UiEvent) {
-        self.page.update(event);
+    delegate::delegate! {
+        to self.page {
+            fn document(&self) -> &str;
+            fn skin(&self) -> &Skin;
+            fn update(&mut self, event: UiEvent);
+        }
     }
 }
 
