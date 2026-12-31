@@ -97,7 +97,7 @@ wreq = { workspace = true, optional = true, features = [
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-net = { path = ".", default-features = false, features = ["mock"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["hang", "mock", "subscriber", "test", "usdt"] }
 
 futures = { workspace = true }
 wasm-bindgen-test = { workspace = true }

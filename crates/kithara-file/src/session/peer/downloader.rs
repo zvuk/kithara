@@ -1,7 +1,7 @@
 use std::{
     io,
     ops::Range,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll},
 };
 
@@ -12,7 +12,7 @@ use kithara_download::{FetchCmd, Peer, RequestPriority, reject_html_response};
 use kithara_net::{Headers, NetError, RangeSpec};
 use kithara_platform::{
     CancelToken, CancelWakerGuard,
-    sync::{Arc, Mutex, Notify, Weak},
+    sync::{Arc, Mutex, Notify, OnceLock, Weak},
     tokio,
 };
 use kithara_storage::ResourceStatus;
@@ -130,7 +130,7 @@ where
             cancel: fetch_cancel.clone(),
             epoch,
             inner: Arc::downgrade(inner),
-            invalid_response: AtomicBool::new(false),
+            mode: OnceLock::new(),
             offset: AtomicU64::new(start),
         });
         let writer_state = Arc::clone(&fetch);
@@ -157,7 +157,7 @@ where
                             bytes_written: written,
                             error: err,
                             headers,
-                            invalid_response: fetch.invalid_response.load(Ordering::Acquire),
+                            mode: fetch.mode.get().copied().unwrap_or_default(),
                             resume_from: start,
                         },
                     );
@@ -334,7 +334,7 @@ where
             .lock()
             .as_ref()
             .map_or(0, WriterHandle::max_watermark);
-        let total = inner.source.coord.total_bytes();
+        let total = inner.declared_total_bytes();
         let completed = active
             .as_mut()
             .is_some_and(|fetch| fetch.poll(cx, watermark, total).is_ready());
@@ -634,7 +634,7 @@ mod tests {
                 error,
                 headers: None,
                 resume_from,
-                invalid_response: false,
+                mode: ResponseMode::Standard,
             }
         }
 
@@ -692,7 +692,11 @@ mod tests {
         }
     }
 
-    use std::{num::NonZeroU16, sync::atomic::AtomicU64, task::Waker};
+    use std::{
+        num::NonZeroU16,
+        sync::atomic::{AtomicBool, AtomicU64},
+        task::Waker,
+    };
     #[cfg(not(target_arch = "wasm32"))]
     use std::{sync::Barrier, thread};
 
@@ -709,7 +713,10 @@ mod tests {
     use super::*;
     use crate::{
         FileError, FileEvent, FileIoError,
-        session::{FileSource, peer::response::response_contract},
+        session::{
+            FileSource,
+            peer::response::{ResponseMode, response_contract},
+        },
         test_pools::pools,
     };
 
@@ -770,7 +777,7 @@ mod tests {
                 cancel: fetch_cancel.clone(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(0),
             };
             fetch.write(b"done").expect("complete body");
@@ -799,7 +806,7 @@ mod tests {
             inner.complete_fetch(
                 &epoch,
                 FetchCompletion {
-                    invalid_response: true,
+                    mode: ResponseMode::Invalid,
                     ..completion(0, 4, None, Some(&NetError::Cancelled))
                 },
             );
@@ -822,7 +829,7 @@ mod tests {
                 cancel: fetch_cancel.clone(),
                 epoch: epoch.clone(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(0),
             };
 
@@ -1708,7 +1715,7 @@ mod tests {
                 cancel: fetch_cancel,
                 epoch: epoch.clone(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(START),
             });
             writer.on_response(START, Some(END))(&headers);
@@ -1727,6 +1734,67 @@ mod tests {
                 store.resource_state(&key).expect("resource state"),
                 AssetResourceState::Missing
             ));
+        }
+
+        #[kithara::test(native, browser)]
+        #[case::exact(b"b", None, true)]
+        #[case::short(b"", None, false)]
+        #[case::long(b"bc", None, false)]
+        #[case::timeout(b"b", Some(NetError::Timeout), false)]
+        #[case::cancelled(b"b", Some(NetError::Cancelled), false)]
+        fn ignored_backfill_validates_the_full_body_before_commit(
+            #[case] tail: &[u8],
+            #[case] error: Option<NetError>,
+            #[case] committed: bool,
+        ) {
+            let (store, key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let mut partial = Headers::default();
+            partial.insert("content-range", "bytes 1-1/2");
+            partial.insert("content-length", "1");
+            assert!(inner.capture_content_metadata(&partial, 1, None, &epoch));
+            assert!(matches!(
+                epoch.write_at(1, b"x", inner.declared_total_bytes()),
+                WriterOutcome::Current(Ok(()))
+            ));
+
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("missing prefix must fetch");
+            };
+            assert_eq!(plan.start, 0);
+            assert_eq!(plan.end_exclusive, Some(1));
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let headers = Headers::default();
+            fetch.take_on_response().expect("response callback")(&headers);
+            let mut write = fetch.take_writer().expect("body writer");
+            write(b"a").expect("fill gap");
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Active
+            ));
+            let result = write(tail);
+            assert_eq!(result.is_err(), tail.len() > 1);
+            assert_eq!(store.final_len(&key), None);
+            let failure = result
+                .err()
+                .map(|err| NetError::Decode(err.to_string()))
+                .or(error);
+            fetch.take_on_complete().expect("completion callback")(
+                0,
+                Some(&headers),
+                failure.as_ref(),
+            );
+            if committed {
+                assert_ready_bytes(&store, &key, b"ab");
+            } else {
+                assert_eq!(store.final_len(&key), None);
+                assert!(matches!(
+                    inner.asset.reader.status(),
+                    ResourceStatus::Failed(_)
+                ));
+            }
         }
 
         #[kithara::test(native, browser)]
@@ -2215,7 +2283,7 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(TAIL_START),
             };
             fetch.write(&[0; 1024]).expect("tail lands");
@@ -2242,7 +2310,7 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(0),
             };
             fetch.write(&[0; 1024]).expect("prefix lands");
@@ -2307,7 +2375,7 @@ mod tests {
                 cancel: inner.source.cancel.child(),
                 epoch: writer.epoch(),
                 inner: Arc::downgrade(&inner),
-                invalid_response: AtomicBool::new(false),
+                mode: OnceLock::new(),
                 offset: AtomicU64::new(0),
             };
             fetch.write(&[0; 1024]).expect("prefix lands");

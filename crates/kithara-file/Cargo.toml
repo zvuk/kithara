@@ -9,6 +9,10 @@ description = "Progressive download and playback for MP3, AAC, FLAC and more."
 keywords = ["audio", "streaming", "mp3", "aac", "download"]
 categories = ["multimedia::audio", "network-programming"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["client-reqwest"]
+
 [package.metadata.cargo-machete]
 # `serde` is reached only through `#[derive(Patch)]`, whose expansion names
 # `::serde::Deserialize`; no source line in this crate spells the crate out.

@@ -2,7 +2,7 @@ use std::{
     error::Error as StdError,
     io,
     io::Error,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use kithara_assets::{ReadSide, WriterEpoch};
@@ -12,17 +12,29 @@ use kithara_events::EventBus;
 use kithara_net::{Headers, NetError, Retryability};
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 use kithara_stream::MediaInfo;
 
 use crate::{FileError, FileEvent, FileIoError, TotalBytesSource, session::inner::FileInner};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ResponseMode {
+    #[default]
+    Standard,
+    UntilEof,
+    Invalid,
+}
+
+pub(super) fn requires_eof(headers: &Headers) -> bool {
+    headers.get("content-range").is_none() && headers.get("content-length").is_none()
+}
+
 pub(super) struct FetchWriter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) invalid_response: AtomicBool,
+    pub(super) mode: OnceLock<ResponseMode>,
     pub(super) offset: AtomicU64,
     pub(super) cancel: CancelToken,
     pub(super) inner: Weak<FileInner<S>>,
@@ -49,12 +61,20 @@ where
                     !inner.capture_content_metadata(headers, start, end_exclusive, &writer.epoch)
                 },
             );
-            writer.invalid_response.store(invalid, Ordering::Release);
+            let mode = if invalid {
+                ResponseMode::Invalid
+            } else if requires_eof(headers) {
+                ResponseMode::UntilEof
+            } else {
+                ResponseMode::Standard
+            };
+            let _ = writer.mode.set(mode);
         })
     }
 
     pub(super) fn write(&self, chunk: &[u8]) -> io::Result<()> {
-        if self.invalid_response.load(Ordering::Acquire) {
+        let mode = self.mode.get().copied().unwrap_or_default();
+        if mode == ResponseMode::Invalid {
             return Err(Error::other(
                 "bounded response did not identify the requested range",
             ));
@@ -67,9 +87,15 @@ where
             .checked_add(chunk_len)
             .ok_or_else(|| Error::other("file download offset overflow"))?;
         let inner = self.inner.upgrade();
-        let final_len = inner
+        let declared = inner
             .as_ref()
             .and_then(|inner| inner.declared_total_bytes());
+        if mode == ResponseMode::UntilEof && declared.is_some_and(|total| end > total) {
+            return Err(Error::other(
+                "decoded body exceeds the declared file length",
+            ));
+        }
+        let final_len = declared.filter(|_| mode != ResponseMode::UntilEof);
         match self.epoch.write_at(pos, chunk, final_len).current() {
             Some(Ok(())) => {
                 self.offset.store(end, Ordering::Release);
@@ -92,7 +118,7 @@ pub(super) struct FetchCompletion<'a> {
     pub(super) end_exclusive: Option<u64>,
     pub(super) error: Option<&'a NetError>,
     pub(super) headers: Option<&'a Headers>,
-    pub(super) invalid_response: bool,
+    pub(super) mode: ResponseMode,
     pub(super) bytes_written: u64,
     pub(super) resume_from: u64,
 }
@@ -156,7 +182,9 @@ where
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
-        if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
+        if completion.mode == ResponseMode::Invalid
+            && !matches!(completion.error, Some(NetError::Cancelled))
+        {
             self.fail_current_epoch(
                 epoch,
                 FileIoError::from(format!(
@@ -166,26 +194,11 @@ where
             );
             return;
         }
-        let known_total = self.declared_total_bytes();
-        if completion.resume_from == 0
-            && known_total.is_none()
-            && completion.headers.is_some_and(|headers| {
-                headers.get("content-range").is_none() && headers.get("content-length").is_none()
-            })
-        {
-            if completion.error.is_none() {
-                let _ = self.commit_if_complete(epoch, completion.bytes_written);
-            } else {
-                self.finalize_fetch(
-                    epoch,
-                    FetchCompletion {
-                        end_exclusive: None,
-                        ..completion
-                    },
-                );
-            }
+        if completion.mode == ResponseMode::UntilEof {
+            self.complete_full_body(epoch, completion);
             return;
         }
+        let known_total = self.declared_total_bytes();
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if completion.error.is_some_and(is_unsatisfiable)
             && written_offset
@@ -202,6 +215,27 @@ where
         self.finalize_fetch(epoch, completion);
     }
 
+    fn complete_full_body(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        match completion.error {
+            Some(NetError::Cancelled)
+                if self.declared_total_bytes().is_none() || completion.bytes_written == 0 =>
+            {
+                self.settle_cancelled_fetch(epoch);
+            }
+            Some(error) => {
+                self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
+            }
+            None => {
+                if !self.commit_if_complete(epoch, completion.bytes_written) {
+                    self.fail_current_epoch(
+                        epoch,
+                        "decoded body does not match the file extent".into(),
+                    );
+                }
+            }
+        }
+    }
+
     pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: FileIoError) {
         fail_epoch(epoch, &self.source.bus, reason);
     }
@@ -209,7 +243,7 @@ where
     /// Settle a fetch against its writer epoch and current byte coverage.
     /// A timeout can leave a gap that the peer can request again.
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
-        if !completion.invalid_response
+        if completion.mode != ResponseMode::Invalid
             && matches!(completion.error, Some(NetError::Cancelled))
             && self.commit_fetch_if_complete(epoch)
         {

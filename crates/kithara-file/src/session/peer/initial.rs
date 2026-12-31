@@ -8,6 +8,8 @@ use kithara_download::{FetchCmd, InitialResponse, OnCompleteFn, WriterFn, reject
 use kithara_net::NetError;
 use kithara_platform::CancelToken;
 
+use super::response::requires_eof;
+
 /// The ordinary file fetch sinks consuming an already-open response.
 pub(super) struct InitialFetch {
     cancel: CancelToken,
@@ -39,7 +41,7 @@ impl InitialFetch {
         }
     }
 
-    /// Bound each pass to 16 chunks and stop at the current writer watermark.
+    /// Poll up to 16 chunks. At a prior extent, probe for EOF even at the watermark.
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -53,10 +55,15 @@ impl InitialFetch {
             return self.finish();
         }
         for _ in 0..16 {
-            if total.is_some_and(|total| self.written == total) {
+            let at_extent = total == Some(self.written);
+            if at_extent && !requires_eof(&self.response.headers) {
                 return self.finish();
             }
-            let available = watermark.saturating_sub(self.written);
+            let available = if at_extent {
+                1
+            } else {
+                watermark.saturating_sub(self.written)
+            };
             if available == 0 {
                 return Poll::Pending;
             }
@@ -78,6 +85,9 @@ impl InitialFetch {
                     self.written += count as u64;
                     if count < bytes.len() {
                         self.response.prepend(bytes.slice(count..));
+                        if total == Some(self.written) {
+                            continue;
+                        }
                         return Poll::Pending;
                     }
                 }

@@ -5,8 +5,6 @@ use kithara_assets::{
     ResourceKey, ResourceLease,
 };
 use kithara_bufpool::HasPool;
-#[cfg(test)]
-use kithara_download::Downloader;
 use kithara_events::EventBus;
 use kithara_net::NetError;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::sleep, tokio};
@@ -453,12 +451,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
-    use kithara_platform::time::Duration;
-    use tempfile::tempdir;
+    use kithara_assets::{AssetStore, StorageBackend};
 
     use super::*;
-    use crate::test_pools::{TestPools, pools};
+    use crate::test_pools::pools;
 
     fn url(value: &str) -> Url {
         Url::parse(value).expect("valid test URL")
@@ -537,12 +533,15 @@ mod tests {
         assert!(matches!(result, Err(SourceError::InvalidPath(_))));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn remote_config(
-        store: AssetStore<TestPools>,
+        store: AssetStore<crate::test_pools::TestPools>,
         url: Url,
         cancel: CancelToken,
         bus: EventBus,
-    ) -> FileConfig<TestPools> {
+    ) -> FileConfig<crate::test_pools::TestPools> {
+        use kithara_download::Downloader;
+
         let pools = pools();
         FileConfig::for_src(FileSrc::Remote(url))
             .downloader(Downloader::new({
@@ -552,9 +551,7 @@ mod tests {
                         pools,
                         CancelToken::never(),
                     ));
-                #[cfg(not(target_arch = "wasm32"))]
-                let config = config.runtime(tokio::runtime::Handle::current());
-                config.build()
+                config.runtime(tokio::runtime::Handle::current()).build()
             }))
             .store(store)
             .cancel(cancel)
@@ -562,9 +559,11 @@ mod tests {
             .build()
     }
 
-    #[kithara::test(tokio, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn a_source_waits_out_a_writer_of_its_own_store() {
-        let dir = tempdir().expect("test cache directory");
+        use kithara_platform::time::Duration;
+
+        let dir = tempfile::tempdir().expect("test cache directory");
         let store = AssetStore::builder(pools())
             .backend(StorageBackend::Disk {
                 root: dir.path().to_path_buf(),
@@ -587,9 +586,9 @@ mod tests {
         assert!(create.await.is_ok());
     }
 
-    #[kithara::test(tokio, timeout(Long))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn remote_claim_wait_returns_cancelled() {
-        let dir = tempdir().expect("test cache directory");
+        let dir = tempfile::tempdir().expect("test cache directory");
         let backend = StorageBackend::Disk {
             root: dir.path().to_path_buf(),
         };

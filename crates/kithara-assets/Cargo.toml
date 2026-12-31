@@ -10,6 +10,10 @@ description = "Disk cache with lease/pin semantics and LRU eviction."
 keywords = ["cache", "lru", "storage", "audio", "disk"]
 categories = ["caching"]
 
+[package.metadata.kithara.wasm-lib-tests]
+default-features = false
+features = ["client-reqwest"]
+
 [features]
 default = ["client-reqwest", "tls-rustls"]
 usdt = ["kithara-test-utils/usdt"]
