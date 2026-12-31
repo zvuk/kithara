@@ -14,7 +14,7 @@ use super::{
     SessionError,
     context::SessionGraph,
     cycle::{
-        command::{CyclePart, EditHeader, Operation},
+        command::{CyclePart, Operation},
         launch::lead_frames,
     },
     dispatch::invalidate_audio_route,
@@ -48,9 +48,9 @@ impl HostPart {
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
         let epoch = match self {
             Self::TempoProposal { epoch, .. } => Some(epoch),
-            Self::Cycle(CyclePart::Header(EditHeader {
-                operation, epoch, ..
-            })) if operation != Operation::Ack => Some(epoch),
+            Self::Cycle(CyclePart::Header(header, _)) if header.operation != Operation::Ack => {
+                Some(header.epoch)
+            }
             _ => None,
         };
         if epoch.is_some_and(|epoch| epoch != actual) {

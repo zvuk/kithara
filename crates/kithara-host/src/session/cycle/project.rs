@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use kithara_command::LevelInbox;
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
@@ -275,12 +277,11 @@ impl CycleRuntime {
         }
     }
 
-    pub(crate) fn project(
+    pub(super) fn project(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
         spans: &AppliedSpans,
-        start: SessionFrame,
-        end: SessionFrame,
+        frames: Range<SessionFrame>,
         epoch: SessionEpoch,
     ) {
         for output in &mut self.outputs {
@@ -290,11 +291,12 @@ impl CycleRuntime {
         if spans.current.anchor.is_none() {
             return;
         }
+        let Range { start, end } = frames;
         let sealed = self.seal(root, spans, start, end, epoch);
         if self.collect_laws(spans, start) {
             return;
         }
-        self.block = Some((epoch, start..end));
+        self.block = Some((epoch, frames));
         for index in 0..self.slots.len() {
             let fault = sealed.err().or_else(|| {
                 self.verify(index)

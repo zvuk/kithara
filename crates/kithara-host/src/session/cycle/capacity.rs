@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use kithara_sync::Tempo;
 use num_traits::ToPrimitive;
 
-use super::event::{Binding, CycleReject, DestinationId};
+use super::event::{Binding, CycleReject};
 use crate::consts::{
     CYCLE_DESTINATION_EVENTS as EVENTS, CYCLE_DESTINATION_RELEASES as RELEASES,
     CYCLE_MARGIN_FRAMES, CYCLE_MAX_CYCLES as CYCLES, CYCLE_MAX_DESTINATIONS as DESTINATIONS,
@@ -80,8 +80,7 @@ impl CycleLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
-    destination: DestinationId,
-    lead: u32,
+    binding: Binding,
     events: u32,
     cycles: u8,
 }
@@ -124,41 +123,35 @@ impl Reservation {
         let per_block = limits.charge(period, events)?;
         let mut next = *self;
         next.cycles = next.cycles.saturating_add(1);
-        let mut fresh: Vec<Held> = Vec::new();
-        for binding in bindings {
-            let (destination, lead) = (binding.destination, binding.lead);
-            match next
-                .held
-                .iter_mut()
-                .flatten()
-                .find(|held| held.destination == destination)
-            {
-                Some(held) if held.lead != lead => {
-                    return Err(CycleReject::LeadChanged(destination));
-                }
-                Some(held) => {
-                    held.events = held.events.saturating_add(per_block);
-                    held.cycles = held.cycles.saturating_add(1);
-                }
-                None => fresh.push(Held {
-                    destination,
-                    lead,
-                    events: per_block,
-                    cycles: 1,
-                }),
+        let mut destinations = next.held.iter().flatten().count();
+        for &binding in bindings {
+            let destination = binding.destination;
+            let known = next.held.iter().position(|entry| {
+                entry.is_some_and(|held| held.binding.destination == destination)
+            });
+            let Some(index) = known.or_else(|| {
+                destinations += 1;
+                next.held.iter().position(Option::is_none)
+            }) else {
+                continue;
+            };
+            let held = next.held[index].get_or_insert(Held {
+                binding,
+                events: 0,
+                cycles: 0,
+            });
+            if held.binding.lead != binding.lead {
+                return Err(CycleReject::LeadChanged(destination));
             }
+            held.events = held.events.saturating_add(per_block);
+            held.cycles = held.cycles.saturating_add(1);
         }
         let cycles = u32::from(next.cycles);
         if cycles > bound(CYCLES) {
             return Err(over("cycles", cycles, CYCLES));
         }
-        let destinations = next.held.iter().flatten().count() + fresh.len();
         if destinations > DESTINATIONS {
             return Err(over("destinations", bound(destinations), DESTINATIONS));
-        }
-        let free = next.held.iter_mut().filter(|entry| entry.is_none());
-        for (entry, held) in free.zip(fresh) {
-            *entry = Some(held);
         }
         if let Some(excess) = next.held.iter().flatten().find_map(excess) {
             return Err(excess);
@@ -224,7 +217,7 @@ impl Reservation {
         self.held.iter_mut().flatten().filter(move |held| {
             bindings
                 .iter()
-                .any(|binding| binding.destination == held.destination)
+                .any(|binding| binding.destination == held.binding.destination)
         })
     }
 }

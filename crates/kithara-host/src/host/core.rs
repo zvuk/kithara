@@ -523,7 +523,7 @@ where
             }
             HostCommand::Restart => self.restart().map(|()| None),
             HostCommand::Cycle(mut envelope) => match envelope.take::<CycleRequest>() {
-                Some(request) => self.session.apply_cycle(request).map(|_| None),
+                Some(request) => self.session.apply_cycle(request).map(|()| None),
                 None => Err(PlayError::Internal(
                     "the cycle envelope holds a foreign request".to_owned(),
                 )),

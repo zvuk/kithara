@@ -19,6 +19,7 @@ use crate::{
         CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES,
         CYCLE_MAX_DESTINATIONS, CYCLE_MAX_EVENTS, CYCLE_OUTSTANDING_EVENTS,
     },
+    rt::AppliedSpans,
     session::{
         queue::{HostPart, HostProtocol},
         transport::{TransportProcessError, TransportState},
@@ -195,7 +196,17 @@ pub(super) struct Output {
     pub(super) releases: Vec<ReleaseScope>,
 }
 
+type Project = fn(
+    &mut CycleRuntime,
+    &mut LevelInbox<'_, HostProtocol>,
+    &AppliedSpans,
+    Range<SessionFrame>,
+    SessionEpoch,
+);
+
 pub(crate) struct CycleRuntime {
+    /// The first accepted install supplies the projector for this transport.
+    pub(crate) projector: Option<Project>,
     pub(super) slots: Box<[Slot]>,
     pub(super) outputs: Box<[Output]>,
     pub(super) fences: Vec<Fence>,
@@ -312,6 +323,7 @@ impl CycleRuntime {
             })
             .collect();
         Self {
+            projector: None,
             slots: (0..CYCLE_MAX_CYCLES).map(|_| Slot::empty()).collect(),
             outputs,
             fences: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
@@ -336,13 +348,19 @@ impl CycleRuntime {
         if !parts.iter().any(|part| matches!(part, HostPart::Cycle(_))) {
             return Ok(());
         }
-        let Some(header) = decode(parts) else {
-            return Err(TransportProcessError::CycleEdit);
-        };
-        let timed = header.operation != Operation::Ack && header.target < due.at();
-        if header.operation != Operation::Ack && (header.epoch != epoch || timed) {
+        let (header, apply) = decode(parts).ok_or(TransportProcessError::CycleEdit)?;
+        if header.operation != Operation::Ack && (header.epoch != epoch || header.target < due.at())
+        {
             return Err(TransportProcessError::CycleEdit);
         }
+        apply(self, header, parts)
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        header: EditHeader,
+        parts: &[HostPart],
+    ) -> Result<(), TransportProcessError> {
         let index = self.slot_for(header)?;
         if header.operation.carries_snapshot() && !self.has_free_fence() {
             return Err(TransportProcessError::CycleCapacity);
@@ -352,6 +370,7 @@ impl CycleRuntime {
         } else {
             if header.operation == Operation::Install {
                 self.bind_outputs(index, parts)?;
+                self.projector = Some(Self::project);
             }
             self.stage(index, header, parts);
         }
@@ -449,7 +468,7 @@ impl CycleRuntime {
             return;
         }
         root.abort_scheduled(|parts| {
-            decode(parts).is_some_and(|header| header.generation < cutoff.interrupted)
+            decode(parts).is_some_and(|(header, _)| header.generation < cutoff.interrupted)
         });
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];

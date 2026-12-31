@@ -358,14 +358,15 @@ impl TransportState {
             .ok_or(TransportProcessError::InvalidBeatRange)?;
         let (frames, beats) = Self::block_span(anchor, info)?;
         self.boundary = Some(frames.end);
-        if !self.cycles.is_empty() {
+        if let Some(project) = self.cycles.projector
+            && !self.cycles.is_empty()
+        {
             let epoch = self.session_grid.epoch();
             let inbox = self
                 .inbox
                 .as_mut()
                 .ok_or(TransportProcessError::MissingState)?;
-            self.cycles
-                .project(&mut inbox.root(), spans, frames.start, frames.end, epoch);
+            project(&mut self.cycles, &mut inbox.root(), spans, frames, epoch);
         }
         self.snapshot = Some(SessionTransportSnapshot::new(
             beats.end,

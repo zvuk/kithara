@@ -1,13 +1,18 @@
 use kithara_command::Batch;
-use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
+use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
     event::{Binding, CycleId, CycleReject, CycleRevision, PreparedEvent},
+    launch::lead_frames,
+    runtime::CycleRuntime,
     snapshot::CycleSnapshot,
 };
 use crate::{
     consts::{CYCLE_MAX_BINDINGS, CYCLE_MAX_EVENTS},
-    session::queue::{HostPart, HostProtocol},
+    session::{
+        queue::{HostPart, HostProtocol},
+        transport::TransportProcessError,
+    },
 };
 
 /// Generations below `interrupted` stop. Those below `retired` need no acknowledgement.
@@ -71,15 +76,17 @@ impl EditHeader {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+type Apply = fn(&mut CycleRuntime, EditHeader, &[HostPart]) -> Result<(), TransportProcessError>;
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum CyclePart {
-    Header(EditHeader),
+    Header(EditHeader, Apply),
     Event(PreparedEvent),
     Binding(Binding),
 }
 
 pub(crate) fn stage_frame(target: SessionFrame, lead: u32) -> SessionFrame {
-    target - FrameCount::new(usize::try_from(lead).unwrap_or(usize::MAX))
+    target - lead_frames(lead)
 }
 
 pub(crate) fn encode(
@@ -89,30 +96,24 @@ pub(crate) fn encode(
 ) -> Batch<HostProtocol> {
     let snapshot = snapshot.filter(|_| header.operation.carries_snapshot());
     let bindings: &[Binding] = if snapshot.is_some() { bindings } else { &[] };
-    let mut commands: Vec<HostPart> =
-        Vec::with_capacity(1 + snapshot.map_or(0, |s| s.events().len()) + bindings.len());
-    commands.push(HostPart::Cycle(CyclePart::Header(header)));
-    if let Some(snapshot) = snapshot {
-        commands.extend(
-            snapshot
-                .events()
-                .iter()
-                .map(|&event| HostPart::Cycle(CyclePart::Event(event))),
-        );
+    let events: &[PreparedEvent] = snapshot.map_or(&[], CycleSnapshot::events);
+    let mut commands: Vec<HostPart> = Vec::with_capacity(1 + events.len() + bindings.len());
+    let first = CyclePart::Header(header, CycleRuntime::apply);
+    commands.push(HostPart::Cycle(first));
+    for &event in events {
+        commands.push(HostPart::Cycle(CyclePart::Event(event)));
     }
-    commands.extend(
-        bindings
-            .iter()
-            .map(|&binding| HostPart::Cycle(CyclePart::Binding(binding))),
-    );
+    for &binding in bindings {
+        commands.push(HostPart::Cycle(CyclePart::Binding(binding)));
+    }
     Batch {
         commands,
         basis: Vec::new(),
     }
 }
 
-pub(crate) fn decode(parts: &[HostPart]) -> Option<EditHeader> {
-    let [HostPart::Cycle(CyclePart::Header(header)), rest @ ..] = parts else {
+pub(super) fn decode(parts: &[HostPart]) -> Option<(EditHeader, Apply)> {
+    let [HostPart::Cycle(CyclePart::Header(header, apply)), rest @ ..] = parts else {
         return None;
     };
     let events = usize::from(header.events);
@@ -133,5 +134,5 @@ pub(crate) fn decode(parts: &[HostPart]) -> Option<EditHeader> {
         Operation::Replace => events > 0 && bindings == 0,
         _ => events == 0 && bindings == 0,
     };
-    (shaped && counted).then_some(*header)
+    (shaped && counted).then_some((*header, *apply))
 }
