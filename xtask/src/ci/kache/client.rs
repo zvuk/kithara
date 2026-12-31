@@ -203,7 +203,7 @@ pub(crate) fn last_build_summary(
     const LAST_BUILD_SUMMARY_LIMIT: usize = 64 * 1024;
     let mut command = process.command(tools.program("kache"));
     command
-        .args(["stats", "--last-build", "--redact"])
+        .args(["stats", "--full", "--redact"])
         .env("GITHUB_ACTIONS", "")
         .env("GITLAB_CI", "");
     if let Some(format) = format {
@@ -211,7 +211,7 @@ pub(crate) fn last_build_summary(
     }
     process.capture_bounded_command(
         &mut command,
-        "kache last-build summary",
+        "kache job summary",
         Duration::from_secs(15),
         LAST_BUILD_SUMMARY_LIMIT,
     )
@@ -921,5 +921,44 @@ mod tests {
         drop(job);
 
         assert!(!owned.exists());
+    }
+
+    #[test]
+    fn kache_summary_includes_the_job_before_the_last_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = ToolsConfig::default();
+        let job = KacheJob::prepare(directory.path(), None).unwrap();
+        let program = tools.program("kache");
+        let recording = crate::ci::process::Recording::default()
+            .with_reply(&[program, "stats", "--last-build"], "probe")
+            .with_reply(
+                &[program, "stats", "--full", "--redact"],
+                "compile and probe",
+            );
+        let mut process = Process::recording(directory.path(), recording);
+        process.envs(
+            job.environment(&tools)
+                .map(|(key, value)| (key.into(), value)),
+        );
+        for format in [None, Some("github")] {
+            assert_eq!(
+                last_build_summary(&process, &tools, format).unwrap(),
+                "compile and probe"
+            );
+        }
+        let recorded = process.recorded().unwrap();
+        let steps = recorded.steps();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].args, ["stats", "--full", "--redact"]);
+        assert_eq!(
+            steps[1].args,
+            ["stats", "--full", "--redact", "--format", "github"]
+        );
+        for step in steps {
+            assert_eq!(
+                step.env.get("KACHE_RUNTIME_DIR").map(String::as_str),
+                job.directory.path().join("runtime").to_str()
+            );
+        }
     }
 }
