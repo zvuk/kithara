@@ -742,9 +742,17 @@ fn assert_capture_kept(
     let writes = |events: &[UiEvent]| {
         events
             .iter()
-            .filter(|event| matches!(event, UiEvent::Write { key, .. } if key == "fixture.dial"))
-            .count()
+            .filter_map(|event| match event {
+                UiEvent::Write {
+                    key,
+                    value: WriteValue::Scalar(value),
+                } if key == "fixture.dial" => Some(*value),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     };
+    let before = writes(&during[..boundary]);
+    let after = writes(&during[boundary..]);
     assert!(
         !during
             .iter()
@@ -752,12 +760,17 @@ fn assert_capture_kept(
         "{module} {name} moved the window under a captured pointer: {during:?}"
     );
     assert!(
-        writes(&during[..boundary]) >= 1,
+        !before.is_empty(),
         "{module} {name} lost the drag before the repeated press: {during:?}"
     );
     assert!(
-        writes(&during[boundary..]) >= 1,
+        !after.is_empty(),
         "{module} {name} lost the drag after the repeated press: {during:?}"
+    );
+    assert_ne!(
+        before.last(),
+        after.last(),
+        "{module} {name} repeated the same value after the repeated press: {during:?}"
     );
     assert!(
         same[during.len()..]

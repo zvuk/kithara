@@ -575,8 +575,8 @@ impl Routed {
 }
 
 /// The traversal one pre-pass walks.
-struct Walk<'a> {
-    child: &'a mut dyn IcedWidget<Published, Theme, Renderer>,
+struct Walk<'a, 'widget> {
+    child: &'a mut (dyn IcedWidget<Published, Theme, Renderer> + 'widget),
     children: &'a mut [Tree],
     layout: Layout<'a>,
     renderer: &'a Renderer,
@@ -586,7 +586,7 @@ struct Walk<'a> {
 /// Offers the pointer to every window before the document routes it.
 fn admit(
     root: &mut Root,
-    walk: &mut Walk<'_>,
+    walk: &mut Walk<'_, '_>,
     event: &Event,
     cursor: Cursor,
     shell: &mut Shell<'_, Published>,
@@ -632,7 +632,7 @@ fn admit(
 
 /// Picks the destination of a primary press and starts its contact.
 fn pick_and_start(
-    walk: &mut Walk<'_>,
+    walk: &mut Walk<'_, '_>,
     pointer: PointerInput,
     admission: &mut Admission<'_, '_>,
 ) -> Routed {
@@ -671,7 +671,7 @@ fn pick_and_start(
 
 /// Gives a started contact the focus it owns and ends the event.
 fn settle_started(
-    walk: &mut Walk<'_>,
+    walk: &mut Walk<'_, '_>,
     pointer: PointerInput,
     admission: &mut Admission<'_, '_>,
 ) -> Routed {
