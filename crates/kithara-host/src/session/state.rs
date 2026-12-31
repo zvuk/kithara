@@ -726,6 +726,7 @@ fn create_firewheel_context<T, S: 'static>(
         session_grid,
         *state.settings.config(),
         state.channel_config,
+        state.cycles.connect(),
     )
     .and_then(|installed| {
         install_fx(&mut ctx, &state.fx_values, state.channel_config)?;

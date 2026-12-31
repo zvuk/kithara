@@ -12,6 +12,7 @@ use crate::consts::{CYCLE_LAUNCH_POINTS_PER_FRAME, CYCLE_MAX_BINDINGS};
 
 /// A quantized launch resolved on the committed tempo map.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ResolvedLaunch {
     /// The session beat the cycle starts from.
     pub beat: f64,
@@ -34,9 +35,6 @@ pub(crate) fn launch_window(
         ..SessionFrame::new(i64::MAX)
 }
 
-/// The stride of a launch grid: `0.0` when `grid` is `None`, so the launch
-/// is `origin` alone, or the rejection of a grid that is not finite and
-/// positive.
 fn stride(grid: Option<f64>) -> Result<f64, CycleReject> {
     match grid {
         None => Ok(0.0),
@@ -108,8 +106,6 @@ pub fn resolve_launch(
     }
 }
 
-/// Checks the bindings of one cycle against the declared bounds: at least one
-/// binding, no repeated destination, and no lead above `CycleLimits::MAX_LEAD`.
 pub(crate) fn validate_bindings(bindings: &[Binding]) -> Result<(), CycleReject> {
     if bindings.is_empty() {
         return Err(CycleReject::Unbound);
@@ -131,7 +127,6 @@ pub(crate) fn validate_bindings(bindings: &[Binding]) -> Result<(), CycleReject>
     Ok(())
 }
 
-/// The frames a destination's lead takes, as a frame count.
 pub(crate) fn lead_frames(lead: u32) -> FrameCount {
     FrameCount::new(usize::try_from(lead).unwrap_or(usize::MAX))
 }

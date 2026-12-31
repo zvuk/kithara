@@ -1,7 +1,9 @@
 use super::event::{CycleReject, MusicalEvent, NoteId, Pairing, PreparedEvent, TimedEvent};
+use crate::consts::MIDI_MAX;
 
 /// An immutable compiled snapshot of the events of one period.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CycleSnapshot {
     period: f64,
     events: Vec<PreparedEvent>,
@@ -100,9 +102,11 @@ fn validate_offsets(period: f64, events: &[TimedEvent]) -> Result<(), CycleRejec
 fn validate_payloads(events: &[TimedEvent]) -> Result<(), CycleReject> {
     for timed in events {
         let valid = match timed.event {
-            MusicalEvent::NoteOn { note, velocity, .. } => note <= 127 && velocity <= 127,
+            MusicalEvent::NoteOn { note, velocity, .. } => note <= MIDI_MAX && velocity <= MIDI_MAX,
             MusicalEvent::NoteOff { .. } => true,
-            MusicalEvent::ControlChange { controller, value } => controller <= 127 && value <= 127,
+            MusicalEvent::ControlChange { controller, value } => {
+                controller <= MIDI_MAX && value <= MIDI_MAX
+            }
         };
         if !valid {
             return Err(CycleReject::Payload);

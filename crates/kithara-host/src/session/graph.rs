@@ -404,6 +404,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
         return Ok(());
     }
     settle_root_receipts(state);
+    state.end_cycles();
     state.settings.abandon();
     let abandoned = state.timeline.abandon();
     state.settled.extend(abandoned);
@@ -414,6 +415,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state.abandoned_scopes = None;
     state.channel = None;
     state.transport_observation = None;
+    state.cycle_observation = None;
     state.session_output_node_id = None;
     state.session_send_node_ids.clear();
     state.session_limiter_node_id = None;

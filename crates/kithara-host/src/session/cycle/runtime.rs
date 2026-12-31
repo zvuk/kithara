@@ -23,6 +23,7 @@ use crate::{
 };
 
 /// The view of one output block that the transport published for cycles.
+#[non_exhaustive]
 pub struct CycleBlock<'block> {
     runtime: &'block CycleRuntime,
 }
@@ -58,7 +59,6 @@ impl<'block> CycleBlock<'block> {
     }
 }
 
-/// The lifecycle of one slot on the audio thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SlotState {
     Empty,
@@ -69,8 +69,6 @@ pub(super) enum SlotState {
     Faulted,
 }
 
-/// One snapshot bank of a slot. A slot holds two: the active one and the one
-/// an edit stages into.
 #[derive(Debug)]
 pub(super) struct Bank {
     pub(super) events: Vec<PreparedEvent>,
@@ -79,7 +77,6 @@ pub(super) struct Bank {
     pub(super) lead: u32,
 }
 
-/// The cursor of one bank: the next occurrence it projects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Sequence {
     pub(super) bank: usize,
@@ -88,17 +85,14 @@ pub(super) struct Sequence {
     pub(super) frame: SessionFrame,
 }
 
-/// The edit a slot holds until its target frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Staged {
     pub(super) operation: Operation,
     pub(super) bank: usize,
     pub(super) target: SessionFrame,
-    /// The revision the edit installs, or the active one for a lifecycle edit.
     pub(super) revision: CycleRevision,
 }
 
-/// What an occurrence still holds for one destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Readiness {
     None,
@@ -106,7 +100,6 @@ pub(super) enum Readiness {
     Ready(SessionFrame),
 }
 
-/// One projected occurrence that waits for the dispatch frame of each binding.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Occurrence {
     pub(super) target: SessionFrame,
@@ -122,27 +115,22 @@ pub(super) struct Occurrence {
     pub(super) delivered: u8,
 }
 
-/// One revision fence on its way to each bound destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Fence {
     pub(super) scope: ReleaseScope,
     pub(super) bindings: [Binding; CYCLE_MAX_BINDINGS],
     pub(super) count: u8,
     pub(super) delivered: u8,
-    /// Whether the fence leaves on the next block whatever its frame.
     pub(super) immediate: bool,
 }
 
-/// One cycle on the audio thread.
 #[derive(Debug)]
 pub(super) struct Slot {
     pub(super) state: SlotState,
     pub(super) id: CycleId,
     pub(super) generation: u32,
     pub(super) epoch: SessionEpoch,
-    /// The registration order of the cycle, stable across slot reuse.
     pub(super) order: u32,
-    /// Whether the launch frame still needs its check against the applied law.
     pub(super) verify: bool,
     pub(super) period: f64,
     pub(super) origin: f64,
@@ -156,21 +144,15 @@ pub(super) struct Slot {
     pub(super) last_fault: Option<CycleFault>,
 }
 
-/// The occurrences of one destination in the block.
 #[derive(Debug, Default)]
 pub(super) struct Output {
     pub(super) destination: Option<DestinationId>,
-    /// The one lead every binding to this destination declares.
     pub(super) lead: u32,
-    /// Generation of the destination binding. It grows when the destination
-    /// frees and another cycle binds it again.
     pub(super) generation: u32,
     pub(super) scheduled: Vec<ScheduledEvent>,
     pub(super) releases: Vec<ReleaseScope>,
 }
 
-/// The cycles the session transport owns on the audio thread: their staged
-/// snapshots, cursors, fences and the occurrences of the block.
 pub(crate) struct CycleRuntime {
     pub(super) slots: Box<[Slot]>,
     pub(super) outputs: Box<[Output]>,
@@ -179,7 +161,7 @@ pub(crate) struct CycleRuntime {
     pub(super) laws: Vec<(SessionFrame, SessionAnchor)>,
     pub(super) frontier: Frontier,
     pub(super) observation: Option<Input<CycleObservation>>,
-    /// The block the view was last published for, with its epoch.
+    pub(crate) cutoff: Option<triple_buffer::Output<u32>>,
     pub(super) block: Option<(SessionEpoch, Range<SessionFrame>)>,
     pub(super) registrations: u32,
     pub(super) max_lead: u32,
@@ -235,14 +217,12 @@ impl Slot {
         self.state != SlotState::Empty
     }
 
-    /// Whether the slot is the cycle an edit names, on the edit's axis.
     pub(super) fn matches(&self, header: EditHeader) -> bool {
         self.id == header.cycle
             && self.generation == header.generation
             && self.epoch == header.epoch
     }
 
-    /// Clears everything of the previous cycle of the slot but its storage.
     pub(super) fn recycle(&mut self) {
         self.state = SlotState::Empty;
         self.verify = false;
@@ -258,7 +238,6 @@ impl Slot {
         }
     }
 
-    /// The fence that retires the active revision of the slot at `frame`.
     pub(super) fn fence(&self, frame: SessionFrame, immediate: bool) -> Fence {
         let bank = &self.banks[self.active];
         let mut bindings = [Binding::default(); CYCLE_MAX_BINDINGS];
@@ -280,7 +259,6 @@ impl Slot {
         }
     }
 
-    /// The beats from the cycle origin to the next occurrence it projects.
     pub(super) fn phase(&self) -> f64 {
         self.sequence.map_or(0.0, |sequence| {
             f64::from(sequence.iteration) * self.period
@@ -290,8 +268,6 @@ impl Slot {
 }
 
 impl Occurrence {
-    /// What this occurrence still holds for `destination` in the block that
-    /// ends at `end`.
     pub(super) fn readiness(&self, destination: DestinationId, end: SessionFrame) -> Readiness {
         let mut readiness = Readiness::None;
         for index in 0..usize::from(self.bindings) {
@@ -308,7 +284,6 @@ impl Occurrence {
         readiness
     }
 
-    /// Marks the delivery to `destination` in the block that ends at `end`.
     pub(super) fn claim(
         &mut self,
         destination: DestinationId,
@@ -328,8 +303,6 @@ impl Occurrence {
 }
 
 impl CycleRuntime {
-    /// Runtime storage for the declared bounds. `observation` is the owner's
-    /// view of the cycles when the owner reads it.
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
         let slots: Vec<Slot> = (0..CYCLE_MAX_CYCLES)
             .map(|_| {
@@ -362,6 +335,7 @@ impl CycleRuntime {
             laws: Vec::with_capacity(2 * root_capacity.saturating_add(2)),
             frontier: Frontier::new(root_capacity),
             observation,
+            cutoff: None,
             block: None,
             registrations: 0,
             max_lead: 0,
@@ -370,17 +344,16 @@ impl CycleRuntime {
         }
     }
 
-    /// Whether no cycle and no fence holds storage.
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.iter().all(|slot| slot.state == SlotState::Empty) && self.fences.is_empty()
+        !self.published
+            && self.slots.iter().all(|slot| slot.state == SlotState::Empty)
+            && self.fences.is_empty()
     }
 
-    /// Whether the cycles need no output block to advance.
     pub(crate) fn quiescent(&self) -> bool {
         self.active == 0 && self.fences.is_empty()
     }
 
-    /// The published occurrences of the destination of a valid binding.
     fn output(&self, binding: Binding) -> Option<&Output> {
         self.outputs.iter().find(|output| {
             output.destination == Some(binding.destination) && output.lead == binding.lead

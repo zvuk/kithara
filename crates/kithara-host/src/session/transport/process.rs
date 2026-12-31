@@ -52,10 +52,10 @@ pub(crate) struct TransportState {
 
 /// What one due batch leaves behind once every command of it applied.
 #[derive(Clone, Copy)]
-struct Staged {
-    settings: HostSettings,
-    anchor: Option<SessionAnchor>,
-    retargeted: bool,
+pub(crate) struct Staged {
+    pub(crate) settings: HostSettings,
+    pub(crate) anchor: Option<SessionAnchor>,
+    pub(crate) retargeted: bool,
 }
 
 #[derive(Debug)]
@@ -213,13 +213,14 @@ impl TransportState {
             .ok_or(TransportProcessError::MissingState)?
             .root();
         let start = SessionFrame::new(info.clock_samples.0);
+        cycles.interrupt(&mut root, start);
         while let Some(due) = root.next_due(start, info.frames) {
             let valid = due
                 .commands()
                 .iter()
                 .try_for_each(|command| command.validate_epoch(session_grid.epoch()));
             let staged = valid
-                .and_then(|()| Self::stage(&due, current.settings, current.anchor, continuity))
+                .and_then(|()| Self::stage(due.commands(), due.at(), *current, continuity))
                 .and_then(|staged| {
                     if !staged.retargeted {
                         return Ok((staged, *revision, None));
@@ -416,18 +417,20 @@ impl TransportState {
         generation
     }
 
-    fn stage(
-        due: &Due<'_, HostProtocol>,
-        settings: HostSettings,
-        anchor: Option<SessionAnchor>,
+    /// Stages the settings and beat anchor the due batch leaves behind: an
+    /// unchanged tempo stages nothing, and a tempo retargets at `at`.
+    pub(crate) fn stage(
+        commands: &[HostPart],
+        at: SessionFrame,
+        current: Span,
         continuity: Result<(), TransportProcessError>,
     ) -> Result<Staged, TransportProcessError> {
         let mut staged = Staged {
-            settings,
-            anchor,
+            settings: current.settings(),
+            anchor: current.anchor(),
             retargeted: false,
         };
-        for command in due.commands() {
+        for command in commands {
             let Some(change) = command.settings_change() else {
                 continue;
             };
@@ -442,7 +445,7 @@ impl TransportState {
                         staged
                             .anchor
                             .ok_or(TransportProcessError::InvalidBeatRange)?
-                            .retarget_tempo(due.at(), tempo.beats_per_second())
+                            .retarget_tempo(at, tempo.beats_per_second())
                             .map_err(|_| TransportProcessError::InvalidBeatRange)?,
                     );
                     staged.retargeted = true;

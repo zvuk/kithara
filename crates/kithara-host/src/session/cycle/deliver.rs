@@ -7,10 +7,6 @@ use super::{
 };
 use crate::consts::{CYCLE_DESTINATION_EVENTS, CYCLE_DESTINATION_RELEASES, CYCLE_MAX_CYCLES};
 
-/// Appends to `plan` every occurrence that `destination` receives in the
-/// block that ends at `end`, in dispatch order and in registration order on
-/// equal frames. Returns the slot whose occurrence exceeds the destination
-/// bound. The plan never grows past its reserved capacity.
 fn plan_block(
     slots: &[Slot],
     destination: DestinationId,
@@ -49,8 +45,6 @@ fn plan_block(
 }
 
 impl CycleRuntime {
-    /// Plans every destination before it commits anything, so a cycle that
-    /// overflows a destination faults before any destination sees the block.
     pub(super) fn deliver(&mut self, start: SessionFrame, end: SessionFrame) {
         self.plan_all(start, end);
         self.commit(end);
@@ -75,8 +69,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Delivers the fences of the block, then the occurrences of every
-    /// destination in dispatch order.
     fn commit(&mut self, end: SessionFrame) {
         self.release_fences(end);
         for (output, plan) in self.plans.iter().enumerate() {
@@ -108,8 +100,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Delivers every fence whose dispatch frame the block reached. A fence
-    /// leaves on the next block when it is immediate, whatever its frame.
     fn release_fences(&mut self, end: SessionFrame) {
         for index in (0..self.fences.len()).rev() {
             let fence = self.fences[index];

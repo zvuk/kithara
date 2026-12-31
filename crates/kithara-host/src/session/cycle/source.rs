@@ -7,22 +7,19 @@ use super::{
 pub trait EventSource {
     type Event;
 
-    /// The fences and occurrences this source holds for `block`.
     fn events<'block>(&self, block: &CycleBlock<'block>) -> EventBatch<'block, Self::Event>;
 }
 
 /// A bound destination of cycle occurrences.
 pub trait EventSink<E> {
-    /// Consumes one block of occurrences. The fences in the batch retire
-    /// sustained notes before its occurrences apply.
     fn handle_batch(&mut self, batch: EventBatch<'_, E>);
 
-    /// Retires the sustained notes of the named revisions outside a batch.
     fn release_revisions(&mut self, releases: &[ReleaseScope]);
 }
 
 /// One binding of one cycle, read from the view the transport published.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BeatCycle {
     binding: Binding,
 }

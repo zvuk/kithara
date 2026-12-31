@@ -10,7 +10,6 @@ use crate::{
     session::queue::{HostPart, HostProtocol},
 };
 
-/// What one cycle edit does when it reaches the owner or the transport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     Install,
@@ -18,34 +17,22 @@ pub(crate) enum Operation {
     Pause,
     Resume,
     Clear,
-    /// Retires a faulted cycle on the transport. It has no target frame.
     Ack,
-    /// Stops one cycle for an output interruption. It has no target frame.
-    Interrupt,
 }
 
 impl Operation {
-    /// Whether the edit carries a snapshot and its bindings.
     pub(crate) const fn carries_snapshot(self) -> bool {
         matches!(self, Self::Install | Self::Replace)
     }
-
-    /// Whether the edit waits for no target frame.
-    pub(crate) const fn untargeted(self) -> bool {
-        matches!(self, Self::Ack | Self::Interrupt)
-    }
 }
 
-/// The identity, the target and the shape of one cycle edit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EditHeader {
     pub(crate) operation: Operation,
     pub(crate) cycle: CycleId,
     pub(crate) generation: u32,
     pub(crate) epoch: SessionEpoch,
-    /// The revision the edit installs. A lifecycle edit repeats the active one.
     pub(crate) revision: CycleRevision,
-    /// The first target frame the edit owns.
     pub(crate) target: SessionFrame,
     pub(crate) period: f64,
     pub(crate) origin: f64,
@@ -54,10 +41,6 @@ pub(crate) struct EditHeader {
 }
 
 impl EditHeader {
-    /// The header of one edit, or the rejection of a shape above its bounds.
-    /// `shape` holds the period, the origin beat and
-    /// the event and binding counts of a snapshot edit, or `None` for a
-    /// lifecycle edit whose counts stay zero.
     pub(crate) fn try_new(
         operation: Operation,
         (cycle, generation, epoch): (CycleId, u32, SessionEpoch),
@@ -81,7 +64,6 @@ impl EditHeader {
     }
 }
 
-/// One part of the root batch that carries a cycle edit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum CyclePart {
     Header(EditHeader),
@@ -89,14 +71,10 @@ pub(crate) enum CyclePart {
     Binding(Binding),
 }
 
-/// The frame the transport stages an edit at: a leaded dispatch runs `lead`
-/// frames before its target.
 pub(crate) fn stage_frame(target: SessionFrame, lead: u32) -> SessionFrame {
     target - FrameCount::new(usize::try_from(lead).unwrap_or(usize::MAX))
 }
 
-/// One root batch with a cycle edit and nothing else: the header, then the
-/// events, then the bindings.
 pub(crate) fn encode(
     header: EditHeader,
     snapshot: Option<&CycleSnapshot>,
@@ -126,8 +104,6 @@ pub(crate) fn encode(
     }
 }
 
-/// The header of a well-formed cycle batch: one header, the events and the
-/// bindings the header counts, and no other part.
 pub(crate) fn decode(parts: &[HostPart]) -> Option<EditHeader> {
     let [HostPart::Cycle(CyclePart::Header(header)), rest @ ..] = parts else {
         return None;

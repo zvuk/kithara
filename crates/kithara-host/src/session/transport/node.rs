@@ -45,6 +45,7 @@ pub(crate) fn install(
     session_grid: SessionGridGeneration,
     settings: HostSettings,
     config: ScopedConfig,
+    cutoff: Output<u32>,
 ) -> Result<InstalledTransport, &'static str> {
     let initial = TransportObservation::new(None, session_grid);
     let (observation_input, observation_output) = triple_buffer(&initial);
@@ -65,6 +66,7 @@ pub(crate) fn install(
         CycleRuntime::new(Some(cycle_input), root_capacity),
     );
     transport.abandoned = Some(abandoned_rx);
+    transport.cycles.cutoff = Some(cutoff);
     store
         .insert(transport)
         .map_err(|_| "session transport state store slot already exists")?;

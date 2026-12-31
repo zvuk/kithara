@@ -595,7 +595,7 @@ where
         if self.session.stream.is_none()
             && !held
             && !root_pending
-            && self.session.cycles.demand() == 0
+            && !self.session.cycles.retained()
             && let Err(error) = graph::drop_idle_context(&mut self.session)
         {
             tracing::warn!(%error, "empty stopped host context could not retire");

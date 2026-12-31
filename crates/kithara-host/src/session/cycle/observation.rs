@@ -3,7 +3,6 @@ use kithara_signal::{SessionEpoch, SessionFrame};
 use super::event::{CycleId, CycleRevision, CycleState, CycleSummary};
 use crate::consts::CYCLE_MAX_CYCLES;
 
-/// The cycles the transport saw at the end of one block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CycleObservation {
     pub(super) epoch: SessionEpoch,

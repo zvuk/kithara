@@ -4,6 +4,7 @@ use kithara_signal::{SessionEpoch, SessionFrame};
 
 /// Identity of one cycle: its Host and its number inside that Host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct CycleId {
     scope: u64,
     value: u64,
@@ -28,6 +29,7 @@ impl CycleId {
 
 /// Revision of one cycle snapshot. The first snapshot of a cycle is `1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct CycleRevision {
     value: u32,
 }
@@ -55,6 +57,7 @@ impl CycleRevision {
 
 /// Identity of a bound destination, as the registering adapter names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct DestinationId {
     value: u16,
 }
@@ -68,6 +71,7 @@ impl DestinationId {
 
 /// Pairing key of one sustained note inside a snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub struct NoteId {
     value: u16,
 }
@@ -81,9 +85,18 @@ impl NoteId {
 
 /// Where a cycle delivers its occurrences, and how early it dispatches them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Binding {
     pub destination: DestinationId,
     pub lead: u32,
+}
+
+impl Binding {
+    /// Binds a destination with a dispatch lead in frames.
+    #[must_use]
+    pub const fn new(destination: DestinationId, lead: u32) -> Self {
+        Self { destination, lead }
+    }
 }
 
 /// A canonical musical event, MIDI-like and destination neutral.
@@ -97,15 +110,25 @@ pub enum MusicalEvent {
 
 /// One caller input: an event at a beat offset inside the period.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TimedEvent {
     pub offset: f64,
     pub event: MusicalEvent,
+}
+
+impl TimedEvent {
+    /// Places an event at a beat offset inside a period.
+    #[must_use]
+    pub const fn new(offset: f64, event: MusicalEvent) -> Self {
+        Self { offset, event }
+    }
 }
 
 /// The note an occurrence belongs to: `ordinal` is the input ordinal of its
 /// note-on inside the snapshot, and `back` counts the iterations back to that
 /// note-on. A sink pairs a note-off with its note-on by these two values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Pairing {
     pub ordinal: u16,
     pub back: u8,
@@ -113,6 +136,7 @@ pub struct Pairing {
 
 /// One compiled event of a snapshot, ordered by offset inside the period.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PreparedEvent {
     pub(crate) offset: f64,
     pub(crate) event: MusicalEvent,
@@ -159,6 +183,7 @@ impl PreparedEvent {
 
 /// Identity of one projected occurrence on one destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct OccurrenceId {
     pub cycle: CycleId,
     pub revision: CycleRevision,
@@ -170,6 +195,7 @@ pub struct OccurrenceId {
 
 /// One occurrence on its way to one destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScheduledEvent<E = MusicalEvent> {
     pub id: OccurrenceId,
     pub epoch: SessionEpoch,
@@ -181,6 +207,7 @@ pub struct ScheduledEvent<E = MusicalEvent> {
 
 /// A fence that retires one revision of one cycle at a bound destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReleaseScope {
     pub cycle: CycleId,
     pub revision: CycleRevision,
@@ -192,6 +219,7 @@ pub struct ReleaseScope {
 
 /// Borrowed occurrences of one block for one destination.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct EventBatch<'event, E = MusicalEvent> {
     /// Fences that retire sustained notes before the scheduled occurrences.
     pub releases: &'event [ReleaseScope],
@@ -222,6 +250,7 @@ pub enum CycleState {
 
 /// One cycle as the transport observed it at the end of a block.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CycleSummary {
     pub cycle: CycleId,
     pub state: CycleState,
@@ -351,7 +380,7 @@ pub enum CycleEvent {
     /// The owner accepted a request. `seq` is `None` while a launch or a
     /// resume waits for a session clock.
     Admitted { cycle: CycleId, seq: Option<Seq> },
-    /// The owner refused a request. `cycle` is `None` for an unknown cycle.
+    /// The owner refused a request. `cycle` is `None` for an install.
     Refused {
         cycle: Option<CycleId>,
         reason: CycleReject,

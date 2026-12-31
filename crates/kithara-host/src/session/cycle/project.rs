@@ -19,22 +19,17 @@ use crate::{
     },
 };
 
-/// Whether a slot in `state` takes `operation` when no edit waits.
 fn takes(state: SlotState, operation: Operation) -> bool {
     match operation {
         Operation::Replace | Operation::Pause => {
             state == SlotState::Launching || state == SlotState::Running
         }
-        Operation::Clear | Operation::Interrupt => {
-            state != SlotState::Clearing && state != SlotState::Faulted
-        }
+        Operation::Clear => state != SlotState::Clearing && state != SlotState::Faulted,
         Operation::Resume => state == SlotState::Paused,
         Operation::Install | Operation::Ack => false,
     }
 }
 
-/// Appends one tempo law unless the last one is the same law or the storage
-/// is full. The audio thread never grows the storage.
 fn push_law(
     laws: &mut Vec<(SessionFrame, SessionAnchor)>,
     frame: SessionFrame,
@@ -47,7 +42,6 @@ fn push_law(
     laws.push((frame, anchor));
 }
 
-/// Counts one projected occurrence against the work bound of a block.
 fn bounded(work: &mut usize) -> Result<(), CycleFault> {
     *work += 1;
     if *work > CYCLE_OUTSTANDING_EVENTS {
@@ -58,8 +52,6 @@ fn bounded(work: &mut usize) -> Result<(), CycleFault> {
 }
 
 impl CycleRuntime {
-    /// Stages the cycle edit of one due batch. The batch holds one header,
-    /// then the events and the bindings the header counts, and nothing else.
     pub(crate) fn apply_due(
         &mut self,
         due: &Due<'_, HostProtocol>,
@@ -72,7 +64,7 @@ impl CycleRuntime {
         let Some(header) = decode(parts) else {
             return Err(TransportProcessError::CycleEdit);
         };
-        let timed = !header.operation.untargeted() && header.target < due.at();
+        let timed = header.operation != Operation::Ack && header.target < due.at();
         if header.operation != Operation::Ack && (header.epoch != epoch || timed) {
             return Err(TransportProcessError::CycleEdit);
         }
@@ -82,16 +74,12 @@ impl CycleRuntime {
         let index = self.slot_for(header)?;
         match header.operation {
             Operation::Ack => self.slots[index].recycle(),
-            Operation::Interrupt => self.fault(index, CycleFault::Interrupted, due.at()),
             _ if self.holds(parts) => self.stage(index, header, parts),
             _ => return Err(TransportProcessError::CycleEdit),
         }
         Ok(())
     }
 
-    /// The slot an edit of this header names, when that slot takes the edit.
-    /// An install needs a free registration; an ack retires a faulted slot of
-    /// the same identity on any session axis.
     fn slot_for(&self, header: EditHeader) -> Result<usize, TransportProcessError> {
         let index = match header.operation {
             Operation::Install => self
@@ -112,8 +100,6 @@ impl CycleRuntime {
         index.ok_or(TransportProcessError::CycleEdit)
     }
 
-    /// Whether every binding names a destination that keeps this lead, and
-    /// whether each destination without an output has a free one.
     fn holds(&self, parts: &[HostPart]) -> bool {
         let mut fresh = [None; CYCLE_MAX_BINDINGS];
         for part in parts {
@@ -142,8 +128,6 @@ impl CycleRuntime {
         fresh.iter().filter(|entry| entry.is_some()).count() <= free
     }
 
-    /// Copies an edit into the spare bank of its slot. An install starts a
-    /// new cycle in the slot; any other edit waits for its target frame.
     fn stage(&mut self, index: usize, header: EditHeader, parts: &[HostPart]) {
         let spare = 1 - self.slots[index].active;
         let slot = &mut self.slots[index];
@@ -208,7 +192,6 @@ impl CycleRuntime {
         self.refresh_leads();
     }
 
-    /// Gives every destination of the banks of `index` its output.
     fn bind_outputs(&mut self, index: usize) {
         for bank in &self.slots[index].banks {
             for binding in &bank.bindings {
@@ -232,7 +215,6 @@ impl CycleRuntime {
         }
     }
 
-    /// A live slot and a slot with a staged edit count their greatest lead.
     fn refresh_leads(&mut self) {
         self.max_lead = self
             .slots
@@ -247,8 +229,6 @@ impl CycleRuntime {
             .unwrap_or(0);
     }
 
-    /// Keeps a fence for the next delivery. A full fence storage records a
-    /// capacity fault on the cycle that owns the fence.
     fn keep_fence(&mut self, fence: Fence) {
         let owner = self
             .slots
@@ -262,8 +242,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Projects every active cycle once over the block and the lookahead
-    /// window, then delivers the occurrences and observes the cycles.
     pub(crate) fn project(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
@@ -276,10 +254,10 @@ impl CycleRuntime {
             output.scheduled.clear();
             output.releases.clear();
         }
-        let Some(current) = spans.current.anchor else {
+        if spans.current.anchor.is_none() {
             return;
-        };
-        let sealed = self.seal(root, spans, current, start, end, epoch);
+        }
+        let sealed = self.seal(root, spans, start, end, epoch);
         if self.collect_laws(spans, start) {
             return;
         }
@@ -301,13 +279,10 @@ impl CycleRuntime {
         self.observe(end, epoch);
     }
 
-    /// Seals the tempo laws through the lookahead window and compares the
-    /// laws that a step applied inside the block against the seal.
     fn seal(
         &mut self,
         root: &mut LevelInbox<'_, HostProtocol>,
         spans: &AppliedSpans,
-        current: SessionAnchor,
         start: SessionFrame,
         end: SessionFrame,
         epoch: SessionEpoch,
@@ -318,15 +293,13 @@ impl CycleRuntime {
             return Ok(());
         }
         let drifted = self.frontier.drifts_into(spans, start, end);
-        self.frontier.seal(root, current, end, lead, epoch)?;
+        self.frontier.seal(root, spans.current, end, lead, epoch)?;
         if drifted {
             return Err(CycleFault::SealedTempo);
         }
         Ok(())
     }
 
-    /// Collects the tempo laws of the block and of the sealed horizon in
-    /// frame order. Returns whether no law is known.
     fn collect_laws(&mut self, spans: &AppliedSpans, start: SessionFrame) -> bool {
         self.laws.clear();
         let applied = spans
@@ -346,8 +319,6 @@ impl CycleRuntime {
         self.laws.is_empty()
     }
 
-    /// Frees the outputs that no cycle and no fence names any more. A freed
-    /// output keeps its generation.
     fn reclaim(&mut self) {
         let mut released = [false; CYCLE_MAX_DESTINATIONS];
         for (released, output) in released.iter_mut().zip(&self.outputs) {
@@ -366,8 +337,25 @@ impl CycleRuntime {
         }
     }
 
-    /// Ends every cycle of the axis. Each bound destination gets its fence
-    /// on the next block.
+    pub(crate) fn interrupt(&mut self, root: &mut LevelInbox<'_, HostProtocol>, at: SessionFrame) {
+        let Some(cutoff) = self.cutoff.as_mut().map(|output| *output.read()) else {
+            return;
+        };
+        if cutoff == 0 {
+            return;
+        }
+        root.abort_scheduled(|parts| {
+            decode(parts).is_some_and(|header| header.generation < cutoff)
+        });
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            let old = slot.taken() && slot.generation < cutoff && slot.state != SlotState::Clearing;
+            if old {
+                self.fault(index, CycleFault::Interrupted, at);
+            }
+        }
+    }
+
     pub(crate) fn restart(&mut self, at: SessionFrame) {
         self.frontier.reset();
         for index in 0..self.slots.len() {
@@ -403,8 +391,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Advances the cursor of `index` over the block that ends at `end` and
-    /// the lead of its own bank, never past what another cycle's lead sees.
     fn generate(&mut self, index: usize, end: SessionFrame) -> Result<(), CycleFault> {
         let slot = &self.slots[index];
         let limit = end + lead_frames(slot.banks[slot.active].lead);
@@ -426,7 +412,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Captures the occurrences of the live slot `index` up to `limit`.
     fn advance_to(
         &mut self,
         index: usize,
@@ -442,7 +427,6 @@ impl CycleRuntime {
         Ok(())
     }
 
-    /// The target frame of the next occurrence of the sequence of `index`.
     fn next_target(&self, index: usize) -> Result<Option<SessionFrame>, CycleFault> {
         let Some(sequence) = self.slots[index].sequence else {
             return Ok(None);
@@ -453,7 +437,6 @@ impl CycleRuntime {
         self.projected(index, sequence.bank, sequence.iteration, sequence.index)
     }
 
-    /// The target frame of one event of `bank` at `iteration`.
     fn projected(
         &self,
         index: usize,
@@ -478,7 +461,6 @@ impl CycleRuntime {
             .map_err(|_| CycleFault::Timing)
     }
 
-    /// Records the occurrence at `target` for every binding of its bank.
     fn capture(&mut self, index: usize, target: SessionFrame) -> Result<(), CycleFault> {
         let sequence = self.slots[index].sequence.ok_or(CycleFault::Timing)?;
         let next = self.step(index, sequence.bank, (sequence.iteration, sequence.index))?;
@@ -520,7 +502,6 @@ impl CycleRuntime {
         Ok(())
     }
 
-    /// The event after one event of `bank`, wrapping into the next iteration.
     fn step(
         &self,
         index: usize,
@@ -535,7 +516,6 @@ impl CycleRuntime {
         })
     }
 
-    /// The event before one event of `bank`, or `None` before the first.
     fn previous(&self, index: usize, bank: usize, cursor: (u32, usize)) -> Option<(u32, usize)> {
         let len = self.slots[index].banks[bank].events.len();
         if cursor.1 > 0 {
@@ -547,8 +527,6 @@ impl CycleRuntime {
         }
     }
 
-    /// The cursor of `bank` at its first occurrence whose rounded frame is at
-    /// or after `frame`.
     fn cursor_at(
         &self,
         index: usize,
@@ -600,7 +578,6 @@ impl CycleRuntime {
         Ok(cursor)
     }
 
-    /// Applies the staged edit of `index` from its target frame on.
     fn handover(&mut self, index: usize, staged: Staged) {
         let frame = staged.target;
         self.slots[index]
@@ -657,7 +634,7 @@ impl CycleRuntime {
                 None
             }
             Operation::Install | Operation::Replace | Operation::Resume => None,
-            Operation::Ack | Operation::Interrupt => None,
+            Operation::Ack => None,
         };
         if let Some(fence) = fence {
             self.keep_fence(fence);
@@ -665,8 +642,6 @@ impl CycleRuntime {
         self.refresh_leads();
     }
 
-    /// Continues a paused cycle at the anchor. The cycle held its beats while
-    /// it paused, so its next occurrence lands on the resume frame.
     fn resume(&mut self, index: usize, frame: SessionFrame, anchor: Option<SessionAnchor>) {
         let held = anchor.and_then(|anchor| anchor.beat_at(frame).ok());
         self.slots[index].next = None;
@@ -683,8 +658,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Stops one cycle before any further delivery and fences its destinations
-    /// on the next block.
     pub(super) fn fault(&mut self, index: usize, fault: CycleFault, at: SessionFrame) {
         let live = self.slots[index].live();
         if !self.slots[index].taken() || self.slots[index].state == SlotState::Faulted {
@@ -703,8 +676,6 @@ impl CycleRuntime {
         self.refresh_leads();
     }
 
-    /// Retires the occurrences every binding received and the slots that
-    /// cleared, and marks the launches the block reached.
     fn settle_slots(&mut self, start: SessionFrame) {
         for slot in &mut self.slots {
             slot.outstanding
@@ -720,7 +691,6 @@ impl CycleRuntime {
         }
     }
 
-    /// Whether a cycle or a fence still names `destination`.
     fn bound(&self, destination: DestinationId) -> bool {
         let bound = |binding: &Binding| binding.destination == destination;
         self.slots.iter().filter(|slot| slot.taken()).any(|slot| {
@@ -733,16 +703,14 @@ impl CycleRuntime {
             .any(|fence| fence.bindings[..usize::from(fence.count)].iter().any(bound))
     }
 
-    /// Publishes the cycles of the block to the owner. A faulted cycle stays
-    /// in the observation until the owner retires it.
     fn observe(&mut self, end: SessionFrame, epoch: SessionEpoch) {
         let mut observation = CycleObservation::empty();
+        observation.epoch = epoch;
+        observation.frame = end;
         for slot in &self.slots {
             if !slot.taken() {
                 continue;
             }
-            observation.epoch = epoch;
-            observation.frame = end;
             observation.push(CycleSummary {
                 cycle: slot.id,
                 state: match slot.state {

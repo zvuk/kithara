@@ -1,5 +1,5 @@
 use kithara_command::{Rejection, Seq, When};
-use kithara_host::{HostOwner, ResolvedLaunch, api::Tempo};
+use kithara_host::{HostOwner, api::Tempo};
 use kithara_play::{
     Bound, HostedDeck, PlayError, Player, Position, Settled, Track, TrackClock, TrackCommand,
     TrackReceipt, TrackStatus,
@@ -449,17 +449,11 @@ fn phase(host: &TempoTrajectory, source: &SourceGrid, cue: Position, period: f64
 }
 
 fn launched(host: &TempoTrajectory, origin: f64, period: f64, start: SessionFrame) -> SessionFrame {
-    match kithara_host::resolve_launch(
-        host,
-        origin,
-        Some(period),
-        start..SessionFrame::new(i64::MAX),
-    ) {
-        Ok(ResolvedLaunch { frame, .. }) => frame,
-        Err(reject) => panic!("the window admits a launch: {reject}"),
-    }
+    let window = start..SessionFrame::new(i64::MAX);
+    kithara_host::resolve_launch(host, origin, Some(period), window)
+        .unwrap_or_else(|reject| panic!("the window admits a launch: {reject}"))
+        .frame
 }
-
 #[kithara::test]
 fn launch_matches_link_entry() {
     let plain = || source_grid(&grid(24_000, 0, None, 480_000));

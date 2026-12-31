@@ -12,6 +12,7 @@ use crate::consts::{
 
 /// The declared bounds every cycle admission is proven against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CycleLimits {
     sample_rate: u32,
     max_block_frames: u32,
@@ -50,8 +51,6 @@ impl CycleLimits {
         self.occurrences(period, events, CYCLE_MAX_LEAD_FRAMES)
     }
 
-    /// The per-block records of one cycle, or the rejection of its outstanding
-    /// occurrences above the bound.
     fn checked_events(self, period: f64, events: usize) -> Result<u32, CycleReject> {
         let per_block = self.per_block(period, events)?;
         let outstanding = self.outstanding(period, events)?;
@@ -61,9 +60,6 @@ impl CycleLimits {
         Ok(per_block)
     }
 
-    /// Occurrences of one cycle inside a window of the block, two frames of
-    /// margin and `lead` frames, at the greatest tempo a tempo step reaches.
-    /// The window counts one whole period past its last complete one.
     fn occurrences(self, period: f64, events: usize, lead: u32) -> Result<u32, CycleReject> {
         let window = self
             .max_block_frames
@@ -93,7 +89,6 @@ struct Held {
     cycles: u8,
 }
 
-/// The capacity rejection of a destination above its bounds.
 fn excess(held: &Held) -> Option<CycleReject> {
     let releases = u32::from(held.cycles);
     let events =
@@ -103,8 +98,6 @@ fn excess(held: &Held) -> Option<CycleReject> {
     })
 }
 
-/// Output storage that the active cycles reserved. A destination keeps one
-/// lead from its first binding to its last release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reservation {
     cycles: u8,
@@ -124,14 +117,6 @@ fn over(resource: &'static str, required: u32, available: usize) -> CycleReject 
 }
 
 impl Reservation {
-    /// Reserves the storage of one cycle, or refuses it and stays unchanged.
-    /// The bindings name distinct destinations: `validate_bindings` proves it.
-    ///
-    /// # Errors
-    /// Returns [`CycleReject::LeadChanged`] when a destination is bound with
-    /// another lead, and [`CycleReject::Capacity`] when a declared bound is
-    /// exceeded. The checks run in this order: outstanding occurrences,
-    /// cycles, destinations, destination events, destination releases.
     pub(crate) fn reserve(
         &mut self,
         limits: CycleLimits,
@@ -189,9 +174,6 @@ impl Reservation {
         Ok(())
     }
 
-    /// Holds the storage of a replacement snapshot next to the active one
-    /// for `bindings`, or refuses with [`CycleReject::Capacity`] and stays
-    /// unchanged. The bindings are the ones the cycle reserved.
     pub(crate) fn grow(
         &mut self,
         limits: CycleLimits,
@@ -211,7 +193,6 @@ impl Reservation {
         Ok(())
     }
 
-    /// Drops the storage of the `events` events of one snapshot for `bindings`.
     pub(crate) fn shrink(
         &mut self,
         limits: CycleLimits,
@@ -226,7 +207,6 @@ impl Reservation {
         }
     }
 
-    /// Releases the storage of one cycle. An unknown destination changes nothing.
     pub(crate) fn release(
         &mut self,
         limits: CycleLimits,
@@ -247,7 +227,6 @@ impl Reservation {
         }
     }
 
-    /// The held destinations that `bindings` name.
     fn bound_mut<'a>(&'a mut self, bindings: &'a [Binding]) -> impl Iterator<Item = &'a mut Held> {
         self.held.iter_mut().flatten().filter(move |held| {
             bindings

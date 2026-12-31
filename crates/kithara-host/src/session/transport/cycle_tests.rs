@@ -687,6 +687,98 @@ fn midi_only_wakes_and_releases_output() {
     assert!(!running(&mut state));
 }
 
+#[kithara::test]
+#[case::dispatch(4.0)]
+#[case::distant(8.0)]
+fn interrupt_before_install(#[case] origin: f64) {
+    let (mut state, bus, mut events) = ses();
+    let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A], origin));
+    run(&mut state, 1, 199, &[A]);
+    state.interrupt_cycles();
+    blk(&mut state, bf(200));
+    assert!(got(&mut state, bf(200), A).is_empty());
+    assert_eq!(
+        settled_all(&take(&mut events), cycle),
+        [Err(CycleReject::Aborted)]
+    );
+    assert_eq!(state.cycles.demand(), 0);
+    assert!(!running(&mut state));
+}
+
+#[kithara::test]
+#[case::interrupt(false, CycleFault::Interrupted)]
+#[case::clear_race(true, CycleFault::SealedTempo)]
+fn fault_ownership(#[case] clear_first: bool, #[case] expected: CycleFault) {
+    let (mut state, bus, mut events) = ses();
+    let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[A, LEAD], 4.0));
+    run(&mut state, 1, 248, &[A, LEAD]);
+    if clear_first {
+        admit(&mut state, bf(249), clear(cycle, rev(), &bus));
+    }
+    blk(&mut state, bf(249));
+    if clear_first {
+        raw_step(&mut state, 90.0, bf(250) + 1);
+    } else {
+        state.interrupt_cycles();
+    }
+    blk(&mut state, bf(250));
+    let quiet = got(&mut state, bf(250), A).is_empty() && got(&mut state, bf(250), LEAD).is_empty();
+    let mut outcomes = vec![ok(4 * BEAT)];
+    if clear_first {
+        outcomes.push(ok(bf(250) + i64::from(LEAD.1)));
+    }
+    let before = take(&mut events);
+    assert!(quiet);
+    assert_eq!(settled_all(&before, cycle), outcomes);
+    blk(&mut state, bf(251));
+    let after = take(&mut events);
+    let fault = faulted(&before, cycle).or_else(|| faulted(&after, cycle));
+    assert_eq!(fault, Some(expected));
+    assert!(settled_all(&after, cycle).is_empty());
+    assert_eq!(state.cycles.demand(), 0);
+    assert!(!state.cycles.retained());
+    assert!(!running(&mut state));
+}
+
+#[kithara::test]
+#[case::published(false, 90.0)]
+#[case::unchanged(false, 120.0)]
+#[case::shrink(true, 90.0)]
+fn effective_frontier(#[case] shrink: bool, #[case] bpm: f64) {
+    let (mut state, bus, mut events) = ses();
+    let short = (1, 480);
+    let kept = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[short], 4.0));
+    let long = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[LEAD], 4.0));
+    run(&mut state, 1, 245, &[short, LEAD]);
+    let mut decision = proposal(&mut state, bpm, true);
+    decision
+        .publish_when_ready()
+        .expect("invariant: the proposal publishes");
+    run(&mut state, 246, 3, &[short, LEAD]);
+    if shrink {
+        admit(&mut state, bf(249), pause(long, rev(), &bus));
+    }
+    let hits = run(&mut state, 249, 100, &[short, LEAD]);
+    let events = take(&mut events);
+    assert_eq!(decision.state(), PublicationState::Published);
+    assert_eq!(faulted(&events, kept), None);
+    assert_eq!(faulted(&events, long), None);
+    assert!(!hit(&hits, short, kept).is_empty());
+}
+
+#[kithara::test]
+fn same_frame_tempo_steps_match_the_seal() {
+    let (mut state, bus, mut events) = ses();
+    let cycle = launch(&mut state, &mut events, &bus, (1.0, NOTE, &[LEAD], 4.0));
+    run(&mut state, 1, 248, &[LEAD]);
+    blk(&mut state, bf(249));
+    raw_step(&mut state, 150.0, bf(256));
+    raw_step(&mut state, 90.0, bf(256));
+    let hits = run(&mut state, 250, 100, &[LEAD]);
+    assert_eq!(faulted(&take(&mut events), cycle), None);
+    assert_eq!(hit(&hits, LEAD, cycle).len(), 1);
+}
+
 fn header(
     operation: Operation,
     cycle: u64,

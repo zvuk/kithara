@@ -31,6 +31,8 @@ pub(crate) const CYCLE_RELEASE_RECORDS: u32 = 2;
 pub(crate) const CYCLE_MIN_PERIOD_BEATS: f64 = 1.0 / 32.0;
 /// Greatest block size a capacity proof assumes without a stream shape, in frames.
 pub(crate) const CYCLE_MAX_BLOCK_FALLBACK: u32 = 1024;
+/// Greatest data value a MIDI-like event carries.
+pub(crate) const MIDI_MAX: u8 = 127;
 /// Grid points one frame holds at most for a quantized launch.
 pub(crate) const CYCLE_LAUNCH_POINTS_PER_FRAME: f64 = 4096.0;
 
