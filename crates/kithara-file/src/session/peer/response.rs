@@ -102,7 +102,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// Seed size, range support and media hints from a validated response.
-    /// Ranges use `Content-Range`; an ignored initial range uses full-body length.
+    /// An ignored initial range uses the full length or the byte count at clean EOF.
     pub(super) fn capture_content_metadata(
         &self,
         headers: &Headers,
@@ -167,6 +167,25 @@ where
             return;
         }
         let known_total = self.declared_total_bytes();
+        if completion.resume_from == 0
+            && known_total.is_none()
+            && completion.headers.is_some_and(|headers| {
+                headers.get("content-range").is_none() && headers.get("content-length").is_none()
+            })
+        {
+            if completion.error.is_none() {
+                let _ = self.commit_if_complete(epoch, completion.bytes_written);
+            } else {
+                self.finalize_fetch(
+                    epoch,
+                    FetchCompletion {
+                        end_exclusive: None,
+                        ..completion
+                    },
+                );
+            }
+            return;
+        }
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if completion.error.is_some_and(is_unsatisfiable)
             && written_offset
@@ -178,17 +197,6 @@ where
                     "HTTP 416 did not confirm a contiguous prefix".into(),
                 );
             }
-            return;
-        }
-        if completion.error.is_none()
-            && completion.resume_from == 0
-            && completion.end_exclusive.is_none()
-            && known_total.is_none()
-            && completion.headers.is_some_and(|headers| {
-                headers.get("content-range").is_none() && headers.get("content-length").is_none()
-            })
-        {
-            let _ = self.commit_if_complete(epoch, completion.bytes_written);
             return;
         }
         self.finalize_fetch(epoch, completion);
@@ -343,7 +351,6 @@ pub(super) fn response_contract(
     resume_from: u64,
     end_exclusive: Option<u64>,
 ) -> ResponseContract {
-    let range_requested = end_exclusive.is_some() || resume_from > 0;
     let Ok(content_length) = headers
         .get("content-length")
         .map(str::parse::<u64>)
@@ -375,17 +382,9 @@ pub(super) fn response_contract(
         };
     }
 
-    if range_requested {
-        let full_response = resume_from == 0 && content_length.is_some();
-        return ResponseContract {
-            invalid: !full_response,
-            total: content_length.filter(|_| full_response),
-        };
-    }
-
     ResponseContract {
-        invalid: false,
-        total: content_length.and_then(|length| resume_from.checked_add(length)),
+        invalid: resume_from != 0,
+        total: content_length.filter(|_| resume_from == 0),
     }
 }
 

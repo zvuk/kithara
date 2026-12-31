@@ -13,6 +13,7 @@ categories = ["encoding"]
 [package.metadata.kithara.wasm-lib-tests]
 default-features = false
 features = ["runtime", "client-reqwest"]
+tests = ["wasm_main_thread"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -43,9 +44,6 @@ web = ["dep:js-sys", "dep:wasm-bindgen"]
 cli = ["dep:clap"]
 
 [dependencies]
-clap = { workspace = true, optional = true }
-futures = { workspace = true, optional = true }
-hex = { workspace = true, optional = true }
 kithara-abr = { workspace = true, optional = true }
 kithara-assets = { workspace = true, optional = true }
 kithara-bufpool = { workspace = true, optional = true }
@@ -53,24 +51,30 @@ kithara-download = { workspace = true, optional = true }
 kithara-net = { workspace = true, optional = true }
 kithara-platform = { workspace = true, optional = true }
 kithara-storage = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
+
+clap = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
+kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
+
 async-trait = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
-kithara-test-utils = { workspace = true, features = ["test", "subscriber"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-axum = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["http-server"] }
+
+axum = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

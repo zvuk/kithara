@@ -915,24 +915,36 @@ mod tests {
             ));
         }
 
-        #[kithara::test]
-        #[case::empty(b"")]
-        #[case::nonempty(b"chunked body")]
-        fn a_full_chunked_body_commits_at_clean_eof(#[case] bytes: &[u8]) {
-            let (store, key, inner, writer) = fresh_session(None);
+        #[kithara::test(native, browser)]
+        #[case::empty(None, b"")]
+        #[case::nonempty(None, b"chunked body")]
+        #[case::ignored_range_empty(Some(1), b"")]
+        #[case::ignored_range_exact(Some(1), b"a")]
+        #[case::ignored_range_long(Some(1), b"decoded body")]
+        fn a_full_body_without_length_commits_at_clean_eof(
+            #[case] bound: Option<u64>,
+            #[case] bytes: &[u8],
+        ) {
+            let (store, key, inner, writer) = fresh_session(bound);
             let peer = make_peer(&inner, Some(writer));
             let lease = inner.resource_lease.as_ref().expect("remote lease");
             let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
                 panic!("uncached file must fetch");
             };
             assert_eq!(plan.start, 0);
-            assert_eq!(plan.end_exclusive, None);
-            let epoch = plan.epoch.clone();
+            assert_eq!(plan.end_exclusive, bound);
             let mut fetch = peer.build_fetch_cmd(&inner, plan);
             let mut headers = Headers::default();
-            headers.insert("transfer-encoding", "chunked");
-            assert!(inner.capture_content_metadata(&headers, 0, None, &epoch));
+            if bound.is_none() {
+                headers.insert("transfer-encoding", "chunked");
+            }
+            fetch.take_on_response().expect("response callback")(&headers);
             fetch.take_writer().expect("body writer")(bytes).expect("body write");
+            assert_eq!(inner.declared_total_bytes(), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Active
+            ));
             fetch.take_on_complete().expect("completion callback")(
                 bytes.len() as u64,
                 Some(&headers),
@@ -1717,9 +1729,28 @@ mod tests {
             ));
         }
 
-        #[kithara::test]
-        fn bounded_response_without_size_is_invalid() {
-            assert!(response_contract(&Headers::default(), 0, Some(16)).invalid);
+        #[kithara::test(native, browser)]
+        fn ignored_range_without_length_cannot_commit_a_failed_body() {
+            let (store, key, inner, writer) = fresh_session(Some(1));
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("uncached file must fetch");
+            };
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let headers = Headers::default();
+            fetch.take_on_response().expect("response callback")(&headers);
+            fetch.take_writer().expect("body writer")(b"a").expect("body write");
+            fetch.take_on_complete().expect("completion callback")(
+                0,
+                Some(&headers),
+                Some(&NetError::Timeout),
+            );
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
         }
 
         #[kithara::test]

@@ -77,7 +77,8 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-bufpool = { workspace = true }
 kithara-file = { path = ".", default-features = false, features = ["usdt"] }
-kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang"] }
+kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "usdt", "mock", "hang", "subscriber"] }
+
 tempfile = { workspace = true }
 wasm-bindgen-test = { workspace = true }
 
