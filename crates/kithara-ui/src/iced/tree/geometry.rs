@@ -386,7 +386,13 @@ impl HostedLayout {
                 ..
             } if *decorative || hit_region.is_some() => Self::Leaf(ctx.ui.route(*path).to_owned()),
             ExpandedNode::Object { child, .. } => {
-                Self::Transformed(node.object_pose(ctx), Box::new(Self::new(child, ctx, skin)))
+                let child = Self::new(child, ctx, skin);
+                if let Self::Control(Some(c)) | Self::SelfMeasuredControl(Some(c)) = &child
+                    && c.activation_path().is_some()
+                {
+                    return child;
+                }
+                Self::Transformed(node.object_pose(ctx), Box::new(child))
             }
             ExpandedNode::Optional { child, .. } | ExpandedNode::Reveal { child, .. } => {
                 Self::new(child, ctx, skin)
@@ -511,17 +517,7 @@ impl HostedLayout {
                 append_control_descriptors(control, descriptors);
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
-            Self::Leaf(_)
-            | Self::Transformed(..)
-            | Self::Mask(..)
-            | Self::Group { .. }
-            | Self::Measured { .. }
-            | Self::Slot { .. }
-            | Self::Stage { .. }
-            | Self::Scroll { .. }
-            | Self::Wrapper { .. }
-            | Self::Control(None)
-            | Self::SelfMeasuredControl(None) => {}
+            _ => {}
         }
     }
 
@@ -567,12 +563,7 @@ impl HostedLayout {
             | Self::Pressable {
                 child: Some(child), ..
             } => child.for_each_layout(visit),
-            Self::Chrome { .. }
-            | Self::Leaf(_)
-            | Self::Mask(..)
-            | Self::Pressable { child: None, .. }
-            | Self::Control(_)
-            | Self::SelfMeasuredControl(_) => {}
+            _ => {}
         }
     }
 

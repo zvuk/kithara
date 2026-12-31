@@ -116,13 +116,12 @@ impl Root {
             return;
         }
         let at = match event {
-            Event::Window(iced::window::Event::RedrawRequested(at)) => *at,
+            Event::Window(WindowEvent::RedrawRequested(at)) => *at,
             _ => Instant::now(),
         };
-        if let Some(last) = self.last {
-            self.now = self.now.saturating_add(at.saturating_duration_since(last));
-        }
-        self.last = Some(self.last.map_or(at, |last| last.max(at)));
+        let last = self.last.unwrap_or(at);
+        self.now = self.now.saturating_add(at.saturating_duration_since(last));
+        self.last = Some(at.max(last));
     }
 
     fn dispatch(
@@ -177,8 +176,8 @@ impl Root {
         }
     }
 
-    /// Iced sends a batch to overlays first. Each pass tracks the last move
-    /// before each button event.
+    /// Iced sends the batch to overlays before base widgets. Each pass needs
+    /// the last move before the press, independent of the batch's final cursor.
     fn event_cursor(last: &mut Option<Point>, event: &Event, cursor: Cursor) -> Cursor {
         match (event, cursor) {
             (Event::Mouse(mouse::Event::CursorMoved { position }), Cursor::Available(_)) => {

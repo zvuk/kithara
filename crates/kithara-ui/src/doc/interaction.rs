@@ -9,8 +9,8 @@ use kithara_ui_input::{
 use serde::{Deserialize, Serialize};
 
 use super::module::{ControlNode, HitRegion};
-#[cfg(any(feature = "iced", feature = "masonry"))]
-use crate::compile::CompiledUi;
+#[cfg(feature = "render")]
+use crate::{compile::CompiledUi, ids::InternId};
 use crate::{error::UiDocError, geom::Pt, ids::SourceUri};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -141,8 +141,9 @@ impl Interaction {
     }
 }
 
-#[cfg(any(feature = "iced", feature = "masonry"))]
+#[cfg(feature = "render")]
 impl CompiledUi {
+    #[cfg(any(feature = "iced", feature = "masonry"))]
     pub(crate) fn curve(&self, path: &str) -> Option<(CurvedScalar, &Arc<HitRegion>)> {
         match self.interactions.get(path)? {
             Behavior::Curved(spec, region) => Some((*spec, region)),
@@ -150,6 +151,15 @@ impl CompiledUi {
         }
     }
 
+    /// Plain choices share the popover engine for keyboard navigation.
+    pub(crate) fn delegates_input(&self, path: InternId) -> bool {
+        matches!(
+            self.interactions.get(self.route(path)),
+            Some(Behavior::Curved(..) | Behavior::Press { choice: false, .. })
+        )
+    }
+
+    #[cfg(any(feature = "iced", feature = "masonry"))]
     pub(crate) fn press_policy(&self, path: &str) -> Option<BoundPress> {
         match self.interactions.get(path)? {
             Behavior::Press { policy, .. } => Some(Arc::clone(policy)),

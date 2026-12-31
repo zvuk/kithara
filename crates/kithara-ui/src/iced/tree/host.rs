@@ -5634,6 +5634,7 @@ mod tests {
                 reads: &DropReads,
                 at: (f32, f32),
             ) -> Vec<Published> {
+                self.to(ui, reads, at);
                 self.event(
                     ui,
                     reads,

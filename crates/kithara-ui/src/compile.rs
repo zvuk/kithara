@@ -69,8 +69,8 @@ pub struct CompiledUi {
     pub(crate) art: Arc<ArtLibrary>,
 }
 
-#[cfg(feature = "render")]
 impl CompiledUi {
+    #[cfg(feature = "render")]
     /// The admitted images and names if the path identifies one control.
     #[must_use]
     pub fn control_art(&self, path: &str) -> Option<&Arc<ControlArt>> {
@@ -80,20 +80,14 @@ impl CompiledUi {
         }
     }
 
-    /// Plain choices share the popover engine for keyboard navigation.
-    pub(crate) fn delegates_input(&self, path: InternId) -> bool {
-        matches!(
-            self.interactions.get(self.route(path)),
-            Some(Behavior::Curved(..) | Behavior::Press { choice: false, .. })
-        )
-    }
-
     /// Current allocation-reuse counters for this compiled document.
+    #[cfg(feature = "render")]
     #[must_use]
     pub fn draw_pool_stats(&self) -> PoolStats {
         self.draw_buffers.stats()
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn includes_module(
         &self,
         owner: InternId,
@@ -105,9 +99,7 @@ impl CompiledUi {
             .filter(|include| include.owner == owner && address.names(&include.address))
             .any(|include| self.resolve(include.module) == module)
     }
-}
 
-impl CompiledUi {
     /// Refuses a screen missing any of `required`, the writes every screen must declare.
     ///
     /// # Errors

@@ -191,10 +191,10 @@ impl ControlPainter for Illustrated {
     }
 
     fn visual(&self, state: VisualState) -> VisualState {
-        if self.pressed.as_ref().is_some_and(|p| p.get()) {
-            VisualState::Pressed
-        } else {
-            state
+        match self.pressed.as_deref().map(Cell::get) {
+            Some(true) => VisualState::Pressed,
+            Some(false) => VisualState::Idle,
+            None => state,
         }
     }
 }
