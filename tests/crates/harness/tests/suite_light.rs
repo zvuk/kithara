@@ -13,6 +13,8 @@ mod cochlea_continuity_oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod fixture_server;
 mod flash_mode;
+#[cfg(all(rtsan, not(target_arch = "wasm32")))]
+mod negative_control;
 #[cfg(all(not(target_arch = "wasm32"), feature = "no-block"))]
 mod no_block;
 mod offline_harness_smoke;

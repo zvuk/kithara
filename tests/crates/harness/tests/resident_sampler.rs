@@ -2,12 +2,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
+mod negative_control;
 #[path = "../../../../crates/kithara-sampler/tests/fixtures/voices.rs"]
 mod voices;
 
+use std::hint::black_box;
 #[cfg(rtsan)]
 use std::io::Read;
-use std::{hint::black_box, process};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara::{
@@ -19,7 +20,7 @@ use kithara::{
     hls::{AbrMode, Hls, HlsConfig},
     platform::{
         sync::Arc,
-        time::{Duration, sleep},
+        time::{Duration, WallInstant, sleep},
     },
     render::{self, Loaded, PcmPacket, PlayWorker, PlayWorkerConfig, TrackConfig},
     signal::{self, OutputContext, SessionFrame},
@@ -565,15 +566,14 @@ fn resident_sampler_negative_controls_abort() {
         }
         _ => {}
     }
+    let started = WallInstant::now();
     for (case, reason) in [
         ("allocate", "memory allocation of 257 bytes failed"),
         ("destroy", "memory allocation of 259 bytes failed"),
         #[cfg(rtsan)]
         ("block", "unsafe function `read` in real-time context"),
     ] {
-        let mut cmd = process::Command::new(&exe);
-        cmd.args(["--exact", TEST, "--nocapture", "--test-threads=1"]);
-        let out = cmd.env(KEY, case).output().expect("control");
+        let out = negative_control::run(&exe, TEST, KEY, case, started);
         let err = String::from_utf8_lossy(&out.stderr);
         let failed = !out.status.success() && err.contains(reason);
         assert!(failed, "{case}: {err}");

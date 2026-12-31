@@ -182,9 +182,12 @@ fn audio_cache_disk_evicted_page_misses_without_blocking() {
 
 #[cfg(rtsan)]
 mod controls {
-    use std::{env, fs::File, hint::black_box, io::Read, process::Command};
+    use std::{env, fs::File, hint::black_box, io::Read};
 
+    use ::kithara::platform::time::WallInstant;
     use kithara_test_utils::kithara;
+
+    use crate::negative_control;
 
     #[kithara::rtsan_forbid_blocking]
     fn negative(mode: &str, value: &mut Option<Box<u64>>, file: &mut File) {
@@ -197,6 +200,7 @@ mod controls {
 
     #[kithara::test(native, flash(false))]
     fn audio_cache_negative_controls() {
+        const TEST: &str = "audio_cache::controls::audio_cache_negative_controls";
         const VAR: &str = "KITHARA_AUDIO_CACHE_NEGATIVE_CONTROL";
         let exe = env::current_exe().expect("exe");
         if let Ok(mode) = env::var(VAR) {
@@ -204,12 +208,9 @@ mod controls {
             let mut slot = (mode == "drop").then(|| Box::new(1));
             return negative(&mode, black_box(&mut slot), &mut file);
         }
+        let started = WallInstant::now();
         for mode in ["allocation", "blocking", "drop"] {
-            let out = Command::new(&exe)
-                .args(["audio_cache_negative_controls", "--nocapture"])
-                .env(VAR, mode)
-                .output()
-                .expect("run");
+            let out = negative_control::run(&exe, TEST, VAR, mode, started);
             let report = String::from_utf8_lossy(&out.stderr);
             let operation = match mode {
                 "allocation" => [
