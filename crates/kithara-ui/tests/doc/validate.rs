@@ -140,14 +140,10 @@ fn accepted(result: Result<CompiledUi, UiDocError>) {
 fn invalid_declarations_fail_before_mount() {
     use UiDocError::{Curve, InteractionTarget, Press};
     use kithara_ui_input::{CurveError, PressError};
-    let curve = module_root(
-        r#"Fader(id:"level",read:Model(id:"ui.measure"),write:Parameter(id:"player.output.volume")),interactions:{"level":Curved(center:(60.,60.),radius:0.,start_turns:0.,sweep_turns:0.5,clockwise:true,angular:false,top:10.,height:100.,range:(0.,10.),region:Disk(center:(60.,60.),radius:10.))}"#,
-    );
-    let press = module_root(
-        r#"Pressable(id:"pad",press:Command(id:"ui.press"),child:Spacer(id:"face")),interactions:{"pad":Press(hold_ms:0,tolerance:8.)}"#,
-    );
-    assert!(matches!(curve, Err(Curve {source,..}) if source == CurveError::Radius));
-    assert!(matches!(press, Err(Press {source,..}) if source == PressError::Hold));
+    let curve = r#"Fader(id:"level",read:Model(id:"ui.measure"),write:Parameter(id:"player.output.volume")),interactions:{"level":Curved(center:(60.,60.),radius:0.,start_turns:0.,sweep_turns:0.5,clockwise:true,angular:false,top:10.,height:100.,range:(0.,10.),region:Disk(center:(60.,60.),radius:10.))}"#;
+    let press = r#"Pressable(id:"pad",press:Command(id:"ui.press"),child:Spacer(id:"face")),interactions:{"pad":Press(hold_ms:0,tolerance:8.)}"#;
+    assert!(matches!(module_root(curve), Err(Curve {source,..}) if source == CurveError::Radius));
+    assert!(matches!(module_root(press), Err(Press {source,..}) if source == PressError::Hold));
     for id in ["pad", "missing"] {
         let root = format!(r#"Spacer(id:"pad"),interactions:{{"{id}":Press(tolerance:0.)}}"#);
         assert!(matches!(module_root(&root), Err(InteractionTarget { .. })));

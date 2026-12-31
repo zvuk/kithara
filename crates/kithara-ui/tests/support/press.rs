@@ -17,7 +17,7 @@ use kithara_ui::{
 
 pub(crate) struct Fixture {
     endpoints: MapEndpoints,
-    resolver: MemResolver,
+    source: MemResolver,
 }
 
 pub(crate) const FADER: &str = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"level"))"#;
@@ -25,35 +25,31 @@ pub(crate) const FADER: &str = r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),re
 impl Fixture {
     pub(crate) fn new(root: &str, declaration: &str) -> Self {
         let mut endpoints = MapEndpoints::default();
-        for (category, id, kind) in [
-            (Command, "fire", Trigger),
-            (Command, "twice", Trigger),
-            (Model, "active", Bool),
-            (Model, "off", Bool),
-            (Model, "level", Scalar),
-            (Telemetry, "deck.playback.position_normalized", Scalar),
-            (Telemetry, "deck.playback.position_ms", Scalar),
-            (Parameter, "level", Scalar),
-            (Parameter, "gain", Scalar),
-        ] {
-            endpoints.insert(category, id, EndpointDesc::new(kind));
-        }
-        let mut resolver = MemResolver::default();
-        resolver.insert("layout.ron",r#"(schema:"kithara.layout",version:1,id:"panel",resize_edges:false,root:Module(instance:"demo",source:"module.ron",size:(w:Fill,h:Fill)))"#);
-        resolver.insert("module.ron",&format!(r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,root:{root},interactions:{{{declaration}}})"#));
-        resolver.insert("empty.ron", r#"(schema:"kithara.layout",version:1,id:"empty",resize_edges:false,root:Module(instance:"other",source:"empty-module.ron",size:(w:Fill,h:Fill)))"#);
-        resolver.insert("empty-module.ron",r#"(schema:"kithara.module",version:1,id:"blank",chrome:Plain,root:Spacer(id:"blank",size:Some((w:Fill,h:Fill))))"#);
-        Self {
-            endpoints,
-            resolver,
-        }
+        let mut add = |cat, id, kind| endpoints.insert(cat, id, EndpointDesc::new(kind));
+        add(Command, "fire", Trigger);
+        add(Command, "twice", Trigger);
+        add(Model, "active", Bool);
+        add(Model, "off", Bool);
+        add(Model, "level", Scalar);
+        add(Telemetry, "deck.playback.position_normalized", Scalar);
+        add(Telemetry, "deck.playback.position_ms", Scalar);
+        add(Parameter, "level", Scalar);
+        add(Parameter, "gain", Scalar);
+        let mut source = MemResolver::default();
+        source.insert("layout.ron",r#"(schema:"kithara.layout",version:1,id:"panel",resize_edges:false,root:Module(instance:"demo",source:"module.ron",size:(w:Fill,h:Fill)))"#);
+        source.insert("module.ron",&format!(r#"(schema:"kithara.module",version:1,id:"panel",chrome:Plain,root:{root},interactions:{{{declaration}}})"#));
+        source.insert("empty.ron", r#"(schema:"kithara.layout",version:1,id:"empty",resize_edges:false,root:Module(instance:"other",source:"empty-module.ron",size:(w:Fill,h:Fill)))"#);
+        source.insert("empty-module.ron",r#"(schema:"kithara.module",version:1,id:"blank",chrome:Plain,root:Spacer(id:"blank",size:Some((w:Fill,h:Fill))))"#);
+        Self { endpoints, source }
     }
+
     pub(crate) fn compiled(&self) -> CompiledUi {
         let (skin, text) = (builtin::skin_doc(), builtin::text_doc());
-        let (r, e) = (&self.resolver, &self.endpoints);
+        let (r, e) = (&self.source, &self.endpoints);
         let config = UiConfig::default();
         compile("layout.ron", r, e, skin, text, &config, &view::EMPTY).expect("valid input fixture")
     }
+
     pub(crate) fn fader(root: &str, projection: Option<Projection>) -> Self {
         let Some(projection) = projection else {
             return Self::new(root, "");
@@ -64,19 +60,21 @@ impl Fixture {
         );
         Self::new(&root.replace("{fader}", FADER), &curve)
     }
+
     pub(crate) fn mount(&self) -> Ui<'_, Panel> {
         self.mount_panel(1, Panel::default())
     }
+
     pub(crate) fn mount_panel(&self, scale: u32, panel: Panel) -> Ui<'_, Panel> {
         let config = Config::builder()
             .endpoints(&self.endpoints)
-            .resolver(&self.resolver)
+            .resolver(&self.source)
             .text(builtin::text_doc())
             .build();
         let size = (120 * scale, 120 * scale);
-        Ui::new(panel, config, size, f64::from(scale))
-            .unwrap_or_else(|e| panic!("mount input fixture: {e:?}"))
+        Ui::new(panel, config, size, f64::from(scale)).expect("mount input fixture")
     }
+
     pub(crate) fn pad(art: bool, policy: &str) -> Self {
         let labels = r#"label:"Pad",read:Model(id:"active"),disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus),active:Icon(Pause),disabled:Icon(Lock)),"#;
         let image = if art { labels } else { "" };
@@ -124,6 +122,7 @@ impl Reads for Panel {
             _ => None,
         }
     }
+
     fn scroll(&self, _: &str) -> Option<&ScrollSnap> {
         [&self.snap, &self.replacement][usize::from(self.rebound.get())].as_ref()
     }
@@ -133,12 +132,15 @@ impl App for Panel {
     fn document(&self) -> &str {
         ["layout.ron", "empty.ron"][usize::from(self.removed.get())]
     }
+
     fn reads<R>(&self, f: impl FnOnce(&dyn Reads) -> R) -> R {
         f(self)
     }
+
     fn skin(&self) -> &Skin {
         self.skin.as_ref().unwrap_or_else(|| builtin::skin())
     }
+
     fn update(&mut self, event: UiEvent) {
         match &event {
             UiEvent::Press { event: p, .. } if self.disable_on_down && p.kind == Down => {

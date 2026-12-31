@@ -937,33 +937,26 @@ fn direct_root_flushes_cancel_before_the_next_press(#[case] resize: bool) {
     root.handle_pointer_event(PointerEvent::Down(top))
         .expect("top press");
     let events = root.take_actions();
-    let [first, second, third] = events.as_slice() else {
-        panic!("expected Down, Cancel and activation, got {events:?}");
-    };
-    assert!(matches!(first, Published::Host(UiEvent::Press{event,..}) if event.kind == Down));
-    assert!(matches!(second, Published::Host(UiEvent::Press{event,..}) if event.kind == Cancel));
-    assert!(matches!(third, Published::Gesture{path,..} if path == "demo/top"));
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(matches!(&events[0], Published::Host(UiEvent::Press{event:e,..}) if e.kind == Down));
+    assert!(matches!(&events[1], Published::Host(UiEvent::Press{event:e,..}) if e.kind == Cancel));
+    assert!(matches!(&events[2], Published::Gesture{path,..} if path == "demo/top"));
 }
 
 #[kithara::test]
 fn direct_root_advances_stationary_presses() {
     use kithara_ui::interact::PressKind::{Activate, Cancel, LongPress, Repeat};
     let stages = "stages:[(start_ms:300,interval_ms:100)]";
-    for (policy, release, disable, expected) in [
-        ("hold_ms:500", false, None, vec![LongPress]),
-        ("hold_ms:500", false, Some(500), vec![Cancel]),
-        ("hold_ms:500", false, Some(501), vec![LongPress, Cancel]),
-        (stages, false, None, vec![Repeat; 4]),
-        ("double_ms:250", true, None, vec![Activate]),
+    let art = r#"label:"Hold",art:(normal:Outline("ring")),disabled:Model(id:"active"),"#;
+    let double = r#"double:Command(id:"switch"),"#;
+    for (policy, extra, release, disable, expected) in [
+        ("hold_ms:500", "", false, None, &[LongPress][..]),
+        ("hold_ms:500", art, false, Some(500), &[Cancel]),
+        ("hold_ms:500", art, false, Some(501), &[LongPress, Cancel]),
+        (stages, "", false, None, &[Repeat; 4]),
+        ("double_ms:250", double, true, None, &[Activate]),
     ] {
         let mut f = Fixture::new();
-        let extra = if release {
-            r#"double:Command(id:"switch"),"#
-        } else if disable.is_some() {
-            r#"label:"Hold",art:(normal:Outline("ring")),disabled:Model(id:"active"),"#
-        } else {
-            ""
-        };
         f.root(&format!(r#"Pressable(id:"go",press:Command(id:"switch"),{extra}child:Spacer(id:"face",size:Some((w:Fill,h:Fill)))),interactions:{{"go":Press({policy},tolerance:8.)}}"#));
         let doc = f.compile(ArtBackend::Vello).expect("valid timed control");
         let mut root = f.retained(&doc);

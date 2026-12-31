@@ -9,10 +9,7 @@ use crate::{
     self as ui, builtin,
     draw::Pt,
     interact::{Input, PointerId, PointerInput, PointerPhase as P, mouse},
-    render::{
-        ScrollPhase::{self, Motion, Release, Rest},
-        UiEvent,
-    },
+    render::{ScrollPhase, UiEvent},
 };
 
 fn last(board: &Board) -> Option<&ScrollPhase> {
@@ -23,14 +20,13 @@ fn last(board: &Board) -> Option<&ScrollPhase> {
 }
 
 #[kithara::test]
-#[case::coasting(0)]
-#[case::before_release(250)]
-fn native_input_preserves_coast_time(#[case] delay: u64) {
+#[case::coasting(0, 40.)]
+#[case::before_release(250, 80.)]
+fn native_input_preserves_coast_time(#[case] delay: u64, #[case] end: f32) {
     let ms = Duration::from_millis;
     let root = r#"Scroll(id:"strip",size:(w:Fill,h:Fill),child:Spacer(id:"rows",size:Some((w:Fill,h:Fixed(240.)))))"#;
     let finger = PointerId::finger(1);
     mount(builtin::skin(), root, column(), |ui| {
-        let end = if delay == 0 { 40. } else { 80. };
         let touch = |phase, y| {
             let at = Some(Pt { y, x: 90. });
             Input::Pointer(PointerInput::new(finger, None, phase, at, 1))
@@ -40,10 +36,10 @@ fn native_input_preserves_coast_time(#[case] delay: u64) {
         ui.input(touch(P::Move, end));
         ui.advance_input(ms(delay));
         ui.input(touch(P::Up, end));
-        assert!(matches!(last(ui.app()), Some(Release { .. })));
+        assert!(matches!(last(ui.app()), Some(ScrollPhase::Release { .. })));
         if delay > 0 {
             ui.frame(ms(1));
-            assert!(matches!(last(ui.app()), Some(Motion)));
+            assert!(matches!(last(ui.app()), Some(ScrollPhase::Motion)));
             assert_eq!(ui.clock().elapsed, ms(201 + delay));
             return;
         }
@@ -54,6 +50,6 @@ fn native_input_preserves_coast_time(#[case] delay: u64) {
             assert_eq!(ui.clock().elapsed, ms(200 + step * 16));
         }
         let phase = last(ui.app());
-        assert!(matches!(phase, Some(Rest { .. })), "{phase:?}");
+        assert!(matches!(phase, Some(ScrollPhase::Rest { .. })), "{phase:?}");
     });
 }
