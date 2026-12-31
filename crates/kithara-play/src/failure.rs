@@ -443,7 +443,10 @@ impl From<&HlsFailure> for SourceFailure {
 mod tests {
     use std::{io::ErrorKind, num::NonZeroU16};
 
-    use SourceFailureKind::*;
+    use SourceFailureKind::{
+        AuthExpired, Cancelled, DrmKeyRefused, Forbidden, Offline, Other, RateLimited,
+        TransientNetwork, Unavailable, UnsupportedMedia, UnsupportedRange,
+    };
     use kithara_file::FileIoError;
     use kithara_hls::OtherFailure;
     use kithara_stream::AudioCodec;
@@ -624,9 +627,6 @@ mod tests {
         ]);
     }
 
-    /// Registered DRM key fetch keeps HTTP and transport faults as typed
-    /// network causes. Those causes classify from the status and variant.
-    /// Processor failure stays a DRM refusal.
     #[kithara::test]
     fn registered_key_fetch_transient_causes_keep_retry_metadata() {
         assert_kinds([

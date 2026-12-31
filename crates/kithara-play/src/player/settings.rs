@@ -1,5 +1,4 @@
-use kithara_config::Config;
-use kithara_derive::Patch;
+use kithara_config::{Config, Patch};
 use kithara_events::TrackId;
 use kithara_render::{LaneCommand, LaneStart, bridge::Slot};
 use kithara_sync::{MIN_SPEED, SpeedCurve};
@@ -106,8 +105,6 @@ mod tests {
         Live::new(TrackSettings::default()).expect("unity speed is a valid track speed")
     }
 
-    /// Plays the lane at `frame`: applies every batch due there and returns
-    /// their commands.
     fn execute(inbox: &mut Inbox<LaneProtocol>, frame: u64) -> Vec<LaneCommand> {
         inbox.drain();
         let mut commands = Vec::new();

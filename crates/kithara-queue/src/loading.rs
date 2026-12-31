@@ -1,12 +1,21 @@
+#[cfg(feature = "sources")]
 use kithara_analysis::TrackAnalysis;
+#[cfg(feature = "sources")]
 use kithara_beat::BeatGridModel;
+#[cfg(feature = "sources")]
 use kithara_bufpool::HasPool;
+#[cfg(feature = "sources")]
 use kithara_events::TrackId;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::CancelToken;
+#[cfg(feature = "sources")]
+use kithara_platform::sync::Arc;
+#[cfg(feature = "sources")]
 use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig, SourceProtocol};
 
+#[cfg(feature = "sources")]
 use crate::error::QueueError;
 
+#[cfg(feature = "sources")]
 #[doc(hidden)]
 pub enum LoadReport {
     /// The downloader found the load's transfer slow. `watch` ends with the
@@ -40,6 +49,7 @@ pub enum LoadReport {
     },
 }
 
+#[cfg(feature = "sources")]
 pub(crate) struct BeatGridRead<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -51,6 +61,7 @@ where
     pub(crate) source: BeatGridSource,
 }
 
+#[cfg(feature = "sources")]
 pub(crate) struct AnalysisRead<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -62,6 +73,7 @@ where
     pub(crate) request: ArtifactRequest,
 }
 
+#[cfg(feature = "sources")]
 /// A track's hold on one artifact read: the read's token, a child of
 /// the queue's master cancel, and its number. Dropping it cancels the read,
 /// so removing the track or replacing its request ends the read it no longer
@@ -71,6 +83,7 @@ pub(crate) struct ArtifactClaim {
     number: u64,
 }
 
+#[cfg(feature = "sources")]
 impl ArtifactClaim {
     pub(crate) const fn new(token: CancelToken, number: u64) -> Self {
         Self { token, number }
@@ -81,6 +94,7 @@ impl ArtifactClaim {
     }
 }
 
+#[cfg(feature = "sources")]
 impl Drop for ArtifactClaim {
     fn drop(&mut self) {
         self.token.cancel();
@@ -96,14 +110,28 @@ impl Drop for ArtifactClaim {
 pub(crate) struct TrackLoad {
     #[field(get, vis = "pub(crate)")]
     token: CancelToken,
-    #[field(get, vis = "pub(crate)")]
+    #[cfg_attr(feature = "sources", field(get, vis = "pub(crate)"))]
     watch: CancelToken,
+    #[cfg(feature = "sources")]
     #[field(get, vis = "pub(crate)", copy)]
     protocol: Option<SourceProtocol>,
     armed: bool,
 }
 
+impl From<CancelToken> for TrackLoad {
+    fn from(token: CancelToken) -> Self {
+        Self {
+            watch: token.child(),
+            token,
+            #[cfg(feature = "sources")]
+            protocol: None,
+            armed: true,
+        }
+    }
+}
+
 impl TrackLoad {
+    #[cfg(feature = "sources")]
     /// # Errors
     /// [`QueueError::Resource`] when `config` carries no per-track token.
     pub(crate) fn new<S>(config: &ResourceConfig<S>) -> Result<Self, QueueError>
@@ -115,12 +143,9 @@ impl TrackLoad {
                 "resource config missing per-track cancel".to_owned(),
             ));
         };
-        Ok(Self {
-            watch: token.child(),
-            token,
-            protocol: SourceProtocol::initial(config.source()),
-            armed: true,
-        })
+        let mut load = Self::from(token);
+        load.protocol = SourceProtocol::initial(config.source());
+        Ok(load)
     }
 
     /// Give the track's token up to its next owner; dropping then cancels

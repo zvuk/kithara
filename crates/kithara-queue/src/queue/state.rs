@@ -1,8 +1,11 @@
+#[cfg(feature = "sources")]
 use kithara_assets::AssetStore;
 use kithara_bufpool::HasPool;
 use kithara_command::mailbox;
 use kithara_events::{EventBus, TrackId};
-use kithara_platform::{CancelScope, CancelToken, tokio::runtime::Handle as RuntimeHandle};
+#[cfg(feature = "sources")]
+use kithara_platform::tokio::runtime::Handle as RuntimeHandle;
+use kithara_platform::{CancelScope, CancelToken};
 use kithara_play::{
     PlayError, Player, PlayerEvent, PlayerFactory, SeekBatch, Track, TrackFactory,
     TrackStatus as PlayingStatus,
@@ -16,7 +19,9 @@ use super::{
     types::{PendingHandover, SeekPosition, Target},
     view::{DeckObservation, QueueView},
 };
-use crate::{QueueConfig, QueueEvent, loader::Loader, navigation::NavigationState, track::Tracks};
+#[cfg(feature = "sources")]
+use crate::loader::Loader;
+use crate::{QueueConfig, QueueEvent, navigation::NavigationState, track::Tracks};
 
 /// Cloneable command capability and the queue's published state.
 /// Commands answer after the owner accepts and sends them; executor effects
@@ -58,6 +63,7 @@ where
     pub(super) mailbox: QueueMailbox<S>,
     pub(super) view: QueueView<S>,
     pub(super) bus: EventBus,
+    #[cfg(feature = "sources")]
     pub(super) loader: Option<Loader<S>>,
     pub(super) shutdown: CancelToken,
     pub(super) events: Vec<QueueEvent>,
@@ -82,29 +88,30 @@ where
             .as_ref()
             .map_or_else(EventBus::default, |prep| prep.bus.clone());
         let (postbox, mailbox) = mailbox();
-        let loader = config.prep.as_ref().map(|prep| {
-            let store = config.store.clone().unwrap_or_else(|| {
-                AssetStore::builder(prep.worker.pools().clone())
-                    .cancel(shutdown.child())
-                    .build()
-            });
-            Loader::new(
-                prep.clone(),
-                store,
-                config.downloader.clone(),
-                config
-                    .runtime
-                    .clone()
-                    .or_else(|| RuntimeHandle::try_current().ok()),
-                postbox.clone(),
-            )
-        });
         let mut navigation = NavigationState::new(config.max_history_size);
         navigation.set_playback_order(config.playback_order, &[], None);
         let tracks = Tracks::default();
         let deck = DeckObservation::new(config.mixer);
         let view = QueueView::new(&tracks, &navigation, &config, deck.clone());
         Self {
+            #[cfg(feature = "sources")]
+            loader: config.prep.as_ref().map(|prep| {
+                let store = config.store.clone().unwrap_or_else(|| {
+                    AssetStore::builder(prep.worker.pools().clone())
+                        .cancel(shutdown.child())
+                        .build()
+                });
+                Loader::new(
+                    prep.clone(),
+                    store,
+                    config.downloader.clone(),
+                    config
+                        .runtime
+                        .clone()
+                        .or_else(|| RuntimeHandle::try_current().ok()),
+                    postbox.clone(),
+                )
+            }),
             active: Slots::new(config.mixer.slots().get()),
             config,
             tracks,
@@ -117,7 +124,6 @@ where
             mailbox,
             view,
             bus,
-            loader,
             shutdown,
             events: Vec::new(),
             clock: None,
@@ -368,15 +374,13 @@ pub(crate) mod tests {
     use kithara_test_utils::kithara;
     use kithara_worker::{Worker, WorkerConfig};
 
-    use super::{
-        super::{QueueCommand, types::Placement},
-        *,
-    };
+    use super::*;
     use crate::{
         CrossfadeLength::Seconds,
-        QueueError, QueueSettingsChange,
+        QueueCommand, QueueError, QueueSettingsChange,
         event::{QueueEvent, QueueRepeatMode, TrackStatus},
         navigation::{ActionAtItemEnd, PlaybackOrder, RepeatMode},
+        queue::types::Placement,
         test_pools::{TestPools, pools},
     };
 
@@ -587,7 +591,6 @@ pub(crate) mod tests {
         HostedDeck::hold(&mut queue, Waker::from(Arc::new(Wakes(woke_tx))));
 
         let (control, appended) = {
-            // WHY: The append caller is a real thread that Flash does not count as busy.
             let _real_io = kithara_platform::flash::real_io();
             let append = thread::spawn(move || {
                 let appended = control.append("https://example.com/a.mp3");

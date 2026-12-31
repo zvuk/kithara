@@ -1,0 +1,22 @@
+[package]
+name = "queue-external-consumer"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "queue-external-consumer"
+test = true
+harness = false
+
+[dependencies]
+kithara-command = { path = "../../../../kithara-command" }
+kithara-platform = { path = "../../../../kithara-platform" }
+kithara-play = { path = "../../../../kithara-play", default-features = false }
+kithara-queue = { path = "../../..", default-features = false, features = ["symphonia", "client-reqwest", "tls-rustls", "render-identity"] }
+kithara-render = { path = "../../../../kithara-render", default-features = false, features = ["mock"] }
+kithara-signal = { path = "../../../../kithara-signal" }
+kithara-sync = { path = "../../../../kithara-sync", default-features = false }
+kithara-test-utils = { path = "../../../../kithara-test-utils", default-features = false }
+kithara-worker = { path = "../../../../kithara-worker" }

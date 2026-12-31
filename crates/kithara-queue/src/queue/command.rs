@@ -16,9 +16,11 @@ use super::{
     transition::TransitionRequest,
     types::{Placement, SeekPosition, TargetBound},
 };
+#[cfg(feature = "sources")]
+use crate::loading::LoadReport;
 use crate::{
     ActionAtItemEnd, AdvanceReason, PlaybackOrder, QueueError, QueueEvent, QueueRepeatMode,
-    QueueSettingsChange, RepeatMode, TrackSource, TrackStatus, loading::LoadReport,
+    QueueSettingsChange, RepeatMode, TrackSource, TrackStatus,
 };
 
 pub(crate) type QueuePostbox<S> = Postbox<QueueCommand<S>, QueueError>;
@@ -109,6 +111,7 @@ where
     NotifyInterruption(InterruptionKind),
     Tick,
     Close,
+    #[cfg(feature = "sources")]
     #[doc(hidden)]
     Load(LoadReport),
 }
@@ -126,13 +129,17 @@ where
     ) -> Result<Option<Seq>, QueueError> {
         self.validate_command(&command)?;
         match command {
+            #[cfg(feature = "sources")]
+            QueueCommand::Load(report) => {
+                self.tracks.apply_report(report);
+                Ok(None)
+            }
             command @ (QueueCommand::Append { .. }
             | QueueCommand::Insert { .. }
             | QueueCommand::ReplaceAt { .. }
             | QueueCommand::Remove(_)
             | QueueCommand::RemoveAll
             | QueueCommand::SetTracks(_)
-            | QueueCommand::Load(_)
             | QueueCommand::Tick
             | QueueCommand::Close) => self.apply_items(command, output, out),
             command @ (QueueCommand::ConfigureQueue(..)
@@ -294,10 +301,6 @@ where
                     self.insert_entry(id, source, Position::ZERO, Placement::Append);
                 }
                 self.arm_initial_load(output, out);
-                Ok(None)
-            }
-            QueueCommand::Load(report) => {
-                self.tracks.apply_report(report);
                 Ok(None)
             }
             QueueCommand::Tick => {

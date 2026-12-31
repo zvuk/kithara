@@ -44,7 +44,6 @@ where
     Ok(track)
 }
 
-/// Opens an explicit source configuration through the real dispatcher and lane.
 pub fn track_load<T, B, S, L, F>(
     (audio, config): (AudioConfig<T, B>, TrackConfig),
     src: Arc<str>,
@@ -72,7 +71,7 @@ where
     ResourceLoad::from_opener(
         worker,
         config,
-        Some(sample_rate),
+        sample_rate,
         None,
         move |worker, config, position, start, inbox| {
             Box::pin(async move {

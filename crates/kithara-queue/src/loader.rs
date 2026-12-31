@@ -1,23 +1,34 @@
 use std::error::Error as StdError;
 
+#[cfg(feature = "sources")]
 use kithara_analysis::TrackAnalysis;
+#[cfg(feature = "sources")]
 use kithara_assets::AssetStore;
+#[cfg(feature = "sources")]
 use kithara_audio::AudioObserver;
+#[cfg(feature = "sources")]
 use kithara_bufpool::HasPool;
+#[cfg(feature = "sources")]
 use kithara_download::{Downloader, DownloaderEvent};
+#[cfg(feature = "sources")]
 use kithara_events::{Envelope, EventBus, EventReceiver, RecvError, ScopeLabel, TrackId};
+#[cfg(feature = "sources")]
 use kithara_platform::{
     CancelToken,
     sync::Arc,
     tokio,
     tokio::{runtime::Handle as RuntimeHandle, sync::watch, task::spawn_on},
 };
+#[cfg(feature = "sources")]
 use kithara_play::{
-    ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc, SourceFailureKind, SourceProtocol, find_net_cause,
+    ArtifactLoadError, Cover, OutputSnapshot, ResourceConfig, ResourceLoad, ResourcePrep,
+    ResourceSrc, SourceProtocol,
 };
+use kithara_play::{LoadRefusal, SourceFailureKind, find_net_cause};
+#[cfg(feature = "sources")]
 use tracing::{debug, warn};
 
+#[cfg(feature = "sources")]
 use crate::{
     error::QueueError,
     loading::{AnalysisRead, BeatGridRead, LoadReport, TrackLoad},
@@ -25,6 +36,7 @@ use crate::{
     track::TrackSource,
 };
 
+#[cfg(feature = "sources")]
 pub(crate) struct Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -37,6 +49,7 @@ where
     postbox: QueuePostbox<S>,
 }
 
+#[cfg(feature = "sources")]
 impl<S> Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -131,6 +144,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 impl<S> Loader<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -150,6 +164,11 @@ where
                     .build()
             }
             TrackSource::Config(boxed) => *boxed,
+            TrackSource::Opener { .. } => {
+                return Err(QueueError::Resource(
+                    "caller opener has no URL config".into(),
+                ));
+            }
         };
         let bus = config
             .bus()
@@ -167,6 +186,9 @@ where
         id: TrackId,
         source: TrackSource<S>,
     ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
+        if matches!(source, TrackSource::Opener { .. }) {
+            return None;
+        }
         let config = self.source_config(id, source).ok()?;
         let store = config.store().clone();
         let key = config.prefetch_key()?;
@@ -273,6 +295,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 fn report<S>(postbox: &QueuePostbox<S>, report: LoadReport)
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -282,6 +305,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 async fn protocol_resolution<S>(
     id: TrackId,
     watch: CancelToken,
@@ -315,6 +339,7 @@ async fn protocol_resolution<S>(
     }
 }
 
+#[cfg(feature = "sources")]
 /// Report the first [`DownloaderEvent::LoadSlow`] `events` delivers to the
 /// queue, which turns the track [`TrackStatus::Slow`](crate::TrackStatus::Slow),
 /// unless `watch` ends first. A quiet bus is a load still in flight, so the

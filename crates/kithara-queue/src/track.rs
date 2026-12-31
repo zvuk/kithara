@@ -1,30 +1,36 @@
 use std::{collections::BTreeMap, vec};
 
+#[cfg(feature = "sources")]
 use kithara_analysis::TrackAnalysis;
 use kithara_audio::{AudioObserver, AudioObserverSlot};
+#[cfg(feature = "sources")]
 use kithara_beat::BeatGridModel;
 use kithara_bufpool::HasPool;
 use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
-use kithara_platform::{CancelToken, sync::Arc, time::Duration};
+#[cfg(feature = "sources")]
+use kithara_platform::CancelToken;
+use kithara_platform::{maybe_send::BoxFuture, sync::Arc, time::Duration};
+#[cfg(feature = "sources")]
 use kithara_play::{
-    ArtifactRequest, ArtifactState, BeatGridSource, Position, ResourceConfig, ResourceSrc,
-    SourceFailure, SourceProtocol,
+    ArtifactRequest, ArtifactState, BeatGridSource, ResourceConfig, ResourceSrc, SourceProtocol,
 };
+use kithara_play::{OpenRequest, Position, ResourceOpen, SourceFailure};
 use tracing::debug;
 
+#[cfg(feature = "sources")]
+use crate::loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport};
 use crate::{
     error::QueueError,
     event::{QueueEvent, TrackStatus},
-    loading::{AnalysisRead, ArtifactClaim, BeatGridRead, LoadReport, TrackLoad},
+    loading::TrackLoad,
 };
 
 #[derive(Debug, Clone, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 #[non_exhaustive]
 pub struct TrackEntry {
-    /// Canonical source location: a normalized URL or a file path.
-    /// `None` only for a non-UTF-8 file path.
+    /// The URL or path when the source has a UTF-8 location.
     pub url: Option<String>,
     pub name: String,
     pub search_text: String,
@@ -32,15 +38,19 @@ pub struct TrackEntry {
     /// The cover read from the source's artwork becomes its artwork.
     #[field(get)]
     metadata: TrackMetadata,
+    #[cfg(feature = "sources")]
     #[field(get)]
     analysis: ArtifactState<TrackAnalysis>,
+    #[cfg(feature = "sources")]
     #[field(get)]
     beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
+    #[cfg(feature = "sources")]
     pub beat_grid_requested: bool,
     pub id: TrackId,
     pub status: TrackStatus,
     pub source_changing: bool,
     pub source_failed: bool,
+    #[cfg(feature = "sources")]
     pub protocol: Option<SourceProtocol>,
 }
 
@@ -64,21 +74,24 @@ fn search_text(metadata: &TrackMetadata, name: &str) -> String {
     .to_lowercase()
 }
 
-/// Cloneable input to [`QueueControl::append`](crate::QueueControl::append) and [`QueueControl::insert`](crate::QueueControl::insert).
-/// Uri builds from queue templates; Config preserves caller fields such as DRM, headers and format hints.
-/// Cloning lets the queue load a track again each time it plays, without caller reconstruction.
-#[derive(derive_more::From)]
+type Opener<S> = dyn Fn(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + Sync;
+
+/// Each selection can open the same track again.
+#[cfg_attr(feature = "sources", derive(derive_more::From))]
 #[non_exhaustive]
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 pub enum TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Load from URL / path. Queue fills in defaults from `QueueConfig`.
+    Opener {
+        name: Arc<str>,
+        open: Arc<Opener<S>>,
+    },
+    #[cfg(feature = "sources")]
     #[from]
     Uri(String),
-    /// Caller-assembled resource config (for example DRM and headers). Boxed because
-    /// [`ResourceConfig`] is ~100 bytes larger than the `Uri` variant.
+    #[cfg(feature = "sources")]
     #[from]
     Config(Box<ResourceConfig<S>>),
 }
@@ -87,34 +100,52 @@ impl<S> TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
-        match self {
-            Self::Config(config) => config.analysis(),
-            Self::Uri(_) => None,
+    /// Supply a fresh lane for each load, retry, or replay.
+    #[must_use]
+    pub fn opener(
+        name: impl Into<Arc<str>>,
+        open: impl Fn(OpenRequest<S>) -> BoxFuture<'static, ResourceOpen> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Opener {
+            name: name.into(),
+            open: Arc::new(open),
         }
     }
 
+    #[cfg(feature = "sources")]
+    pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
+        match self {
+            Self::Config(config) => config.analysis(),
+            Self::Uri(_) | Self::Opener { .. } => None,
+        }
+    }
+
+    #[cfg(feature = "sources")]
     pub(crate) fn beat_grid(&self) -> Option<&BeatGridSource> {
         match self {
             Self::Config(config) => config.beat_grid(),
-            Self::Uri(_) => None,
+            Self::Uri(_) | Self::Opener { .. } => None,
         }
     }
 
     pub(crate) fn metadata(&self) -> Option<&TrackMetadata> {
         match self {
+            Self::Opener { .. } => None,
+            #[cfg(feature = "sources")]
             Self::Config(config) => config.metadata(),
+            #[cfg(feature = "sources")]
             Self::Uri(_) => None,
         }
     }
 
-    /// Canonical source location: the string for [`TrackSource::Uri`], the
-    /// config's URL or file path for [`TrackSource::Config`]. `None` only
-    /// for a non-UTF-8 file path.
+    /// The URL or path when the source has a UTF-8 location.
     #[must_use]
     pub fn uri(&self) -> Option<&str> {
         match self {
+            Self::Opener { .. } => None,
+            #[cfg(feature = "sources")]
             Self::Uri(s) => Some(s),
+            #[cfg(feature = "sources")]
             Self::Config(cfg) => match cfg.source() {
                 ResourceSrc::Url(url) => Some(url.as_str()),
                 ResourceSrc::Path(path) => path.to_str(),
@@ -123,6 +154,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 impl<S> From<&str> for TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -132,6 +164,7 @@ where
     }
 }
 
+#[cfg(feature = "sources")]
 impl<S> From<ResourceConfig<S>> for TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -152,14 +185,19 @@ where
     pub(crate) name: String,
     search_text: String,
     pub(crate) metadata: TrackMetadata,
+    #[cfg(feature = "sources")]
     analysis: ArtifactState<TrackAnalysis>,
+    #[cfg(feature = "sources")]
     analysis_read: Option<ArtifactClaim>,
+    #[cfg(feature = "sources")]
     beat_grid: Option<Result<Arc<BeatGridModel>, String>>,
+    #[cfg(feature = "sources")]
     beat_grid_read: Option<ArtifactClaim>,
     pub(crate) id: TrackId,
     pub(crate) source: TrackSource<S>,
     source_change: Option<SourceChange<S>>,
     source_failed: bool,
+    #[cfg(feature = "sources")]
     protocol: Option<SourceProtocol>,
     logical_duration: Option<Duration>,
     pub(crate) initial_position: Position,
@@ -184,15 +222,20 @@ where
             name,
             search_text,
             metadata,
+            #[cfg(feature = "sources")]
             analysis: ArtifactState::NotRequested,
+            #[cfg(feature = "sources")]
             analysis_read: None,
+            #[cfg(feature = "sources")]
             beat_grid: None,
+            #[cfg(feature = "sources")]
             beat_grid_read: None,
             url: source.uri().map(str::to_string),
             status: TrackStatus::Pending,
             source,
             source_change: None,
             source_failed: false,
+            #[cfg(feature = "sources")]
             protocol: None,
             logical_duration: None,
             initial_position,
@@ -207,13 +250,17 @@ where
             name: self.name.clone(),
             search_text: self.search_text.clone(),
             metadata: self.metadata.clone(),
+            #[cfg(feature = "sources")]
             analysis: self.analysis.clone(),
+            #[cfg(feature = "sources")]
             beat_grid: self.beat_grid.clone(),
+            #[cfg(feature = "sources")]
             beat_grid_requested: self.source.beat_grid().is_some(),
             url: self.url.clone(),
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
             source_failed: self.source_failed,
+            #[cfg(feature = "sources")]
             protocol: self
                 .source_change
                 .as_ref()
@@ -235,6 +282,7 @@ where
     source: TrackSource<S>,
     position: Position,
     previous_status: TrackStatus,
+    #[cfg(feature = "sources")]
     previous_protocol: Option<SourceProtocol>,
 }
 
@@ -263,6 +311,7 @@ where
 {
     #[field(get, vis = "pub(crate)", copy)]
     revision: u64,
+    #[cfg(feature = "sources")]
     artifact_reads: u64,
     total_nanos: u128,
     durations: BTreeMap<Duration, usize>,
@@ -324,7 +373,13 @@ where
         self.total_nanos = 0;
         self.durations.clear();
     }
+}
 
+#[cfg(feature = "sources")]
+impl<S> Tracks<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     pub(crate) fn apply_report(&mut self, report: LoadReport) {
         match report {
             LoadReport::Slow { id, watch } => {
@@ -374,7 +429,7 @@ where
                 config: (**config).clone(),
                 request: request.clone(),
             }),
-            TrackSource::Uri(_) => None,
+            TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
         };
         let state = match &read {
             Some(read) => {
@@ -415,7 +470,7 @@ where
                 config: (**config).clone(),
                 source: source.clone(),
             }),
-            TrackSource::Uri(_) => None,
+            TrackSource::Uri(_) | TrackSource::Opener { .. } => None,
         };
         if let Some(read) = &read {
             record.beat_grid_read = Some(ArtifactClaim::new(read.token.clone(), number));
@@ -510,16 +565,18 @@ where
         let Some(record) = self.record_mut(id) else {
             return;
         };
-        record.protocol = load.protocol();
+        #[cfg(feature = "sources")]
+        {
+            record.protocol = load.protocol();
+        }
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
         }
     }
 
-    /// Cancel every live load and analysis read: the queue closed, and
-    /// nothing it loads or reads is wanted any more. A track whose read was
-    /// still loading ends failed for its analysis, and that is recorded.
+    /// Cancel grid reads, loads, and analysis reads in event order.
+    #[cfg(feature = "sources")]
     pub(crate) fn cancel_loads(&mut self) {
         let mut grids_changed = false;
         for record in &mut self.records {
@@ -538,15 +595,7 @@ where
         if grids_changed {
             self.revision += 1;
         }
-        let loading: Vec<TrackId> = self
-            .records
-            .iter()
-            .filter(|record| record.load.is_some())
-            .map(|record| record.id)
-            .collect();
-        for id in loading {
-            self.set_status(id, TrackStatus::Cancelled);
-        }
+        self.cancel_pending();
         let reading: Vec<TrackId> = self
             .records
             .iter()
@@ -559,6 +608,23 @@ where
                 record.analysis = ArtifactState::Failed;
             }
             self.events.push(QueueEvent::TrackAnalysisChanged { id });
+        }
+    }
+
+    #[cfg(not(feature = "sources"))]
+    pub(crate) fn cancel_loads(&mut self) {
+        self.cancel_pending();
+    }
+
+    fn cancel_pending(&mut self) {
+        let loading: Vec<TrackId> = self
+            .records
+            .iter()
+            .filter(|record| record.load.is_some())
+            .map(|record| record.id)
+            .collect();
+        for id in loading {
+            self.set_status(id, TrackStatus::Cancelled);
         }
     }
 
@@ -713,7 +779,10 @@ where
             return false;
         };
         drop(record.load.take());
-        record.protocol = change.previous_protocol;
+        #[cfg(feature = "sources")]
+        {
+            record.protocol = change.previous_protocol;
+        }
         self.set_status(id, change.previous_status);
         true
     }
@@ -764,6 +833,7 @@ where
             source,
             position,
             previous_status: record.status.clone(),
+            #[cfg(feature = "sources")]
             previous_protocol: record.protocol,
         });
         record.source_failed = false;

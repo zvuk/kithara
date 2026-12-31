@@ -1,10 +1,11 @@
+use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
-use kithara_events::TrackId;
+use kithara_events::{ScopeLabel, TrackId};
 use kithara_platform::time::Duration;
 use kithara_play::{
-    Outbox, OutputSnapshot, PlayError, Player, PlayerConfig, Position, Slot, Track, TrackCommand,
-    TrackFactory, TrackStatus as PlayingStatus,
+    Outbox, OutputSnapshot, PlayError, Player, PlayerConfig, Position, ResourceLoad, Slot, Track,
+    TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use tracing::warn;
 
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::{
     AdvanceReason, NavigationState, QueueError, QueueEvent, TrackSource, TrackStatus, consts,
-    track::TrackRecord,
+    loading::TrackLoad, track::TrackRecord,
 };
 
 impl<S, F> Queue<S, F>
@@ -45,8 +46,11 @@ where
         };
         self.navigation.insert(id, self.current);
         self.announce(QueueEvent::TrackAdded { id, index });
-        self.read_analysis(id);
-        self.read_beat_grid(id);
+        #[cfg(feature = "sources")]
+        {
+            self.read_analysis(id);
+            self.read_beat_grid(id);
+        }
     }
 
     pub(super) fn arm_initial_load(
@@ -484,17 +488,8 @@ where
             slot,
             settings,
         })?;
-        let loader = self
-            .loader
-            .as_ref()
-            .ok_or_else(|| PlayError::InvalidConfiguration {
-                reason: "a hosted queue requires resource preparation".into(),
-            })?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(id, source.clone()) {
-            loader.prefetch.take_over(&target.key);
-        }
-        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
+        let (item, load, signal_origin) = self.start_load(id, source, observer, output)?;
         let seq = track.apply(TrackCommand::Load { item, position }, out)?;
         self.tracks.begin_load(id, load);
         Ok(Parked {
@@ -511,9 +506,51 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Commit `id`'s staged source. A source with another analysis request
-    /// drops the old read and starts its own; the same request keeps the
-    /// state the track has.
+    fn start_load(
+        &self,
+        id: TrackId,
+        source: TrackSource<S>,
+        observer: Box<dyn AudioObserver>,
+        output: &OutputSnapshot,
+    ) -> Result<(ResourceLoad, TrackLoad, u64), QueueError> {
+        match source {
+            TrackSource::Opener { open, .. } => {
+                let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
+                let bus = prep.bus.scoped_labeled(ScopeLabel {
+                    track: Some(id),
+                    ..ScopeLabel::default()
+                });
+                let origin = bus.id();
+                let (item, token) =
+                    prep.prepare_opener(output, bus, observer, move |request| open(request))?;
+                Ok((item, TrackLoad::from(token), origin))
+            }
+            #[cfg(feature = "sources")]
+            source => {
+                let loader =
+                    self.loader
+                        .as_ref()
+                        .ok_or_else(|| PlayError::InvalidConfiguration {
+                            reason: "a hosted queue requires resource preparation".into(),
+                        })?;
+                if let Some(target) = loader.prefetch_target(id, source.clone()) {
+                    loader.prefetch.take_over(&target.key);
+                }
+                loader.start(id, source, observer, output)
+            }
+        }
+    }
+
+    #[cfg(not(feature = "sources"))]
+    delegate::delegate! {
+        to self.tracks {
+            #[call(commit_source)]
+            pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool;
+        }
+    }
+
+    /// Restart only the reads whose requests changed with the source.
+    #[cfg(feature = "sources")]
     pub(super) fn commit_staged_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
         let request = self.tracks.analysis_request(id);
         let grid = self.tracks.beat_grid_request(id);
@@ -527,6 +564,7 @@ where
         changed
     }
 
+    #[cfg(feature = "sources")]
     pub(super) fn read_analysis(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_analysis(id, &self.shutdown) else {
             return;
@@ -543,6 +581,7 @@ where
         }
     }
 
+    #[cfg(feature = "sources")]
     fn read_beat_grid(&mut self, id: TrackId) {
         let Some(read) = self.tracks.begin_beat_grid(id, &self.shutdown) else {
             return;
@@ -669,6 +708,7 @@ where
         }
     }
 
+    #[cfg(feature = "sources")]
     fn update_prefetch(&mut self) {
         let ids = self.track_ids();
         let mut cursor = self.navigation_cursor();
@@ -715,6 +755,7 @@ where
         if self.shutdown.is_cancelled() || output.is_none() {
             return;
         }
+        #[cfg(feature = "sources")]
         self.update_prefetch();
         while self.active.parked_len() < self.config.max_concurrent_loads.get()
             && out.dispatcher_available() > consts::SELECT_DISPATCH_RESERVE
@@ -762,12 +803,8 @@ where
             .tracks
             .observer(id)
             .ok_or(QueueError::UnknownTrackId(id))?;
-        let loader = self.loader.as_ref().ok_or(PlayError::NotReady)?;
         let output = output.ok_or(PlayError::NotReady)?;
-        if let Some(target) = loader.prefetch_target(id, source.clone()) {
-            loader.prefetch.take_over(&target.key);
-        }
-        let (item, load, signal_origin) = loader.start(id, source, observer, output)?;
+        let (item, load, signal_origin) = self.start_load(id, source, observer, output)?;
         let active = self.active.get_mut(index).ok_or(PlayError::NoActiveSlot)?;
         let seq = active
             .track
@@ -1480,11 +1517,13 @@ mod analysis_tests {
     #[derive(Clone)]
     struct Latch(watch::Sender<bool>);
 
-    impl Latch {
-        fn new() -> Self {
+    impl Default for Latch {
+        fn default() -> Self {
             Self(watch::channel(false).0)
         }
+    }
 
+    impl Latch {
         fn open(&self) {
             self.0.send_replace(true);
         }
@@ -1498,9 +1537,6 @@ mod analysis_tests {
         }
     }
 
-    /// Analysis documents served for the life of the server.
-    /// `/a`, `/b`, and `/c` return revisions 1, 2, and 3 immediately.
-    /// `/held` returns revision 9 once released; `/missing` returns an error.
     struct Served {
         server: TestHttpServer,
         seen: Arc<Mutex<Vec<&'static str>>>,
@@ -1511,7 +1547,7 @@ mod analysis_tests {
     impl Served {
         async fn new() -> Self {
             let seen: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-            let (arrived, release) = (Latch::new(), Latch::new());
+            let (arrived, release) = (Latch::default(), Latch::default());
             let at_once = |name: &'static str, revision: u64| {
                 let seen = Arc::clone(&seen);
                 get(move || {
@@ -1563,10 +1599,6 @@ mod analysis_tests {
                 .iter()
                 .filter(|seen| **seen == name)
                 .count()
-        }
-
-        async fn arrived(&self) {
-            self.arrived.opened().await;
         }
     }
 
@@ -1800,7 +1832,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
         drop(analysis_changes(&mut queue, &mut events));
 
         with_outbox(&mut queue, &mut rig, |queue, _, out| {
@@ -1847,7 +1879,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
         drop(analysis_changes(&mut queue, &mut events));
 
         with_outbox(&mut queue, &mut rig, |queue, _, out| {
@@ -1879,7 +1911,7 @@ mod analysis_tests {
             Position::ZERO,
             Placement::Append,
         );
-        served.arrived().await;
+        served.arrived.opened().await;
 
         queue
             .tracks

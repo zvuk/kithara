@@ -18,14 +18,20 @@ A playlist deck in the style of `AVQueuePlayer`. A `Queue` drives a
 `kithara-play` player and preloads upcoming tracks in the background. It
 supports ordered or shuffled playback, repeat, and crossfades between tracks.
 
-## Features
+## Source assembly
 
-The `sources` feature adds the queue deck, track loader, and prefetch.
-Queue events, settings, and playback order types are available without it.
+Use `TrackSource::opener` to supply a new lane for each load or replay.
+The queue gives each load its own event bus and cancellation token.
+The `sources` feature adds URL and file inputs, artifact reads, and prefetch.
 The default and `stretch-*` profiles include `sources`.
 For native contracts only, disable defaults and select `render-identity`,
 `symphonia`, `client-reqwest`, and `tls-rustls`. The render stack requires
 a decoder and an HTTP backend.
+
+The [external consumer](tests/fixtures/external-consumer) exercises queue
+dispatch, PCM admission and cancellation in a separate workspace.
+Run `cargo test --manifest-path crates/kithara-queue/tests/fixtures/external-consumer/Cargo.toml`
+from the repository root.
 
 ## Usage
 

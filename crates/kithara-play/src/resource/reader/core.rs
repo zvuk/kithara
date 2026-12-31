@@ -6,9 +6,9 @@ use std::{
 
 use delegate::delegate;
 use futures::future::{Either, select};
-use kithara_audio::{AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, SeekOutcome};
 #[cfg(feature = "sources")]
 use kithara_audio::{Audio, AudioObserver, ResamplerBackend};
+use kithara_audio::{AudioReadError, AudioReader, ChunkOutcome, ReadOutcome, SeekOutcome};
 use kithara_bufpool::HasPool;
 #[cfg(feature = "sources")]
 use kithara_bufpool::PoolRegion;
@@ -23,7 +23,9 @@ use kithara_platform::{CancelToken, maybe_send::BoxFuture, sync::Arc, time::Dura
 use kithara_platform::{CancelWakerGuard, tokio::sync::watch};
 #[cfg(feature = "sources")]
 use kithara_render::StreamWake;
-use kithara_render::{LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, TrackConfig};
+use kithara_render::{
+    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, TrackConfig,
+};
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
 
@@ -262,7 +264,7 @@ impl Debug for Resource {
     }
 }
 
-type ResourceOpen = Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal>;
+pub type ResourceOpen = Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal>;
 type LaneChannel = (Sender<LaneProtocol>, Inbox<LaneProtocol>);
 type ResourceOpener =
     dyn FnOnce(Duration, LaneStart, Inbox<LaneProtocol>) -> BoxFuture<'static, ResourceOpen> + Send;
@@ -311,7 +313,7 @@ impl ResourceLoad {
     pub fn from_opener<S, F>(
         worker: PlayWorker<S>,
         track: TrackConfig,
-        rate: Option<NonZeroU32>,
+        rate: NonZeroU32,
         cancel: Option<CancelToken>,
         open: F,
     ) -> Self
@@ -341,14 +343,8 @@ impl ResourceLoad {
         }
     }
 
-    fn config_geometry(
-        track: &TrackConfig,
-        rate: Option<NonZeroU32>,
-    ) -> Result<LaneGeometry, PlayError> {
+    fn config_geometry(track: &TrackConfig, rate: NonZeroU32) -> Result<LaneGeometry, PlayError> {
         let ring_depth = geometry(track.warp(), track.audio_buffer_chunks())?;
-        let rate = rate.ok_or_else(|| {
-            PlayError::Internal("lane geometry requires the prepared host sample rate".into())
-        })?;
         Ok(LaneGeometry {
             ring_depth,
             declick: track.declick_frames(rate),
@@ -375,6 +371,7 @@ impl ResourceLoad {
     #[must_use]
     pub(in crate::resource) fn prepared<S, B>(
         config: ResourceConfig<S, B>,
+        rate: NonZeroU32,
         track: TrackConfig,
         worker: PlayWorker<S>,
         observer: Box<dyn AudioObserver>,
@@ -388,7 +385,7 @@ impl ResourceLoad {
         let mut load = Self::from_opener(
             worker,
             track,
-            config.host_sample_rate,
+            rate,
             config.cancel.clone(),
             move |worker, track, position, start, inbox| {
                 Box::pin(async move {
@@ -479,6 +476,9 @@ impl Open for ResourceLoad {
         start: LaneStart,
         inbox: Inbox<LaneProtocol>,
     ) -> Result<(OpenedTrack, ResourceLane, FrameCount), LoadRefusal> {
+        if self.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Err(LoadRefusal::Cancelled);
+        }
         let open = (self.opener)(position, start, inbox);
         match self.cancel {
             None => open.await,
@@ -618,7 +618,7 @@ mod tests {
         let load = ResourceLoad::from_opener(
             worker,
             TrackConfig::default(),
-            Some(crate::mock::SAMPLE_RATE),
+            crate::mock::SAMPLE_RATE,
             None,
             move |_, _, requested, _, _| {
                 Box::pin(async move {
@@ -676,7 +676,6 @@ mod tests {
                 .build();
         let wake = kithara_worker::Wake::default();
         let resource = {
-            // WHY: The fixture's disk open must consume real time before the watchdog expires.
             let _real_io = kithara_platform::flash::real_io();
             hang_tick!("direct resource awaits its source open".to_owned());
             kithara_platform::time::timeout(
@@ -699,8 +698,6 @@ mod tests {
                     hang_reset!();
                 }
                 ChunkOutcome::Pending { .. } => {
-                    // WHY: the source reads on real threads and wakes the
-                    // reader's owner once the bytes it waits for land.
                     let _real_io = kithara_platform::flash::real_io();
                     let wake = wake.clone();
                     let budget = __hang_detector.remaining();
@@ -1078,7 +1075,6 @@ mod tests {
             .build()
             .lane_start();
         let (opened, lane, _) = {
-            // WHY: The decoder reads the fixture on a real thread outside Flash's task count.
             let _real_io = kithara_platform::flash::real_io();
             hang_tick!(format!("warped fixture {src} awaits its source"));
             let (opened, lane, _latency) = kithara_platform::time::timeout(
@@ -1443,17 +1439,11 @@ mod tests {
         assert_eq!(snapshot.slots[1].state, SlotState::Playing);
     }
 
-    /// Pin (W3 Task 3.3 (b)): dropping `Resource` mid-session cancels the whole
-    /// per-track subtree, not only `Audio`. Both the inner stream (File/Hls) and
-    /// `Audio` config take `T.child()` from the same token `T`.
-    /// So `Audio::Drop` alone leaves the stream-side fetch loops running.
-    /// `Resource::Drop` must cancel `T` to stop the stream subtree
-    /// (modelled here by `stream_sub`).
     #[kithara::test(native)]
     fn drop_cancels_whole_per_track_subtree_not_just_audio() {
         let track = CancelToken::never();
-        let stream_sub = track.child(); // File/Hls subtree F = T.child()
-        let audio_sub = track.child(); // Audio subtree A = T.child()
+        let stream_sub = track.child();
+        let audio_sub = track.child();
 
         let resource = ResourceLane::new(EofReader::default(), Some(track.clone()), None);
 

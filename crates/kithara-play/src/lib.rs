@@ -92,8 +92,8 @@ pub use resource::{
     SourceType,
 };
 pub use resource::{
-    OpenedTrack, PlaybackResamplerBackend, Resource, ResourceLane, ResourceLoad, ResourceMetadata,
-    ResourceOpenError, ResourcePrep, ResourcePrepPatch,
+    OpenRequest, OpenedTrack, PlaybackResamplerBackend, Resource, ResourceLane, ResourceLoad,
+    ResourceMetadata, ResourceOpen, ResourceOpenError, ResourcePrep, ResourcePrepPatch,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 pub use signal_path::{

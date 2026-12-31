@@ -101,7 +101,6 @@ kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
 kithara-decode = { workspace = true, default-features = false }
-kithara-derive = { workspace = true, features = ["built-default", "patch", "ranged"] }
 kithara-download = { workspace = true, optional = true, default-features = false }
 kithara-drm = { workspace = true, optional = true }
 kithara-effects = { workspace = true }
@@ -151,6 +150,7 @@ kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspac
 [dev-dependencies]
 kithara-audio = { workspace = true, features = ["usdt", "mock"] }
 kithara-bufpool = { workspace = true }
+kithara-derive = { workspace = true, features = ["pool"] }
 kithara-dsp = { workspace = true }
 kithara-play = { path = ".", default-features = false, features = ["mock", "usdt"] }
 kithara-test-fixtures = { workspace = true, default-features = false }

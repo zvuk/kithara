@@ -29,8 +29,11 @@ use kithara_worker::Worker;
 pub(crate) use super::fixture::QueueFixture;
 use crate::{Queue, QueueCommand, QueueConfig, TrackSource};
 
-/// Fixtures are seeded into the store under `.invalid` hosts, so no request
-/// has a server to reach and none needs a real HTTP stack.
+mod consts {
+    pub(super) const FIXTURE_FRAMES: u64 = 1_024;
+    pub(super) const FIXTURE_QUANTUM: u64 = 256;
+}
+
 struct NoNetwork;
 
 #[async_trait]
@@ -157,13 +160,9 @@ pub(crate) fn pending_selection(
     (queue, first, second, rig, dir)
 }
 
-const FIXTURE_FRAMES: u64 = 1_024;
-const FIXTURE_QUANTUM: u64 = 256;
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FixtureSource {
     Decoded,
-    /// In-memory PCM with the decoded fixture's first-chunk facts; no decoder or Warp runs.
     Synthetic,
 }
 
@@ -174,14 +173,15 @@ pub(crate) fn fixture_chunk() -> AudioChunkInfo {
     let unit = std::num::NonZeroU128::MIN;
     AudioChunkInfo {
         spec: AudioSpec::stereo(rate),
-        end_timestamp: at(FIXTURE_QUANTUM),
+        end_timestamp: at(consts::FIXTURE_QUANTUM),
         media_origin: Some(Duration::ZERO),
-        media_end: Some(at(FIXTURE_FRAMES)),
+        media_end: Some(at(consts::FIXTURE_FRAMES)),
         visible_origin: Some(Duration::ZERO),
         source_span: Some(
-            SourceSpan::try_from((0, 1, unit, rate, FIXTURE_QUANTUM)).expect("fixture source span"),
+            SourceSpan::try_from((0, 1, unit, rate, consts::FIXTURE_QUANTUM))
+                .expect("fixture source span"),
         ),
-        frames: u32::try_from(FIXTURE_QUANTUM).expect("fixture quantum fits u32"),
+        frames: u32::try_from(consts::FIXTURE_QUANTUM).expect("fixture quantum fits u32"),
         ..AudioChunkInfo::default()
     }
 }
@@ -192,8 +192,8 @@ fn fixture_prep(worker: PlayWorker<TestPools>) -> ResourcePrep<TestPools> {
             .expect("fixture block")
     };
     let warp = WarpConfig::builder()
-        .source_block_frames(block(FIXTURE_FRAMES))
-        .render_quantum_frames(block(FIXTURE_QUANTUM))
+        .source_block_frames(block(consts::FIXTURE_FRAMES))
+        .render_quantum_frames(block(consts::FIXTURE_QUANTUM))
         .build();
     ResourcePrep::builder().worker(worker).warp(warp).build()
 }
@@ -392,6 +392,7 @@ fn load_src(queue: &Queue<TestPools>, seq: Seq) -> String {
     match queue.tracks.load_spec(id).expect("queued track source").0 {
         TrackSource::Uri(uri) => ResourceSrc::parse(&uri).expect("fixture URI").to_string(),
         TrackSource::Config(config) => config.source().to_string(),
+        TrackSource::Opener { name, .. } => name.to_string(),
     }
 }
 

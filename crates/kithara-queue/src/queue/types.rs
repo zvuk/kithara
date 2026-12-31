@@ -1,7 +1,9 @@
 use kithara_bufpool::HasPool;
 use kithara_command::Seq;
 use kithara_events::TrackId;
-use kithara_play::{Bound, CrossfadeSettings, Position, ResourceSrc, SeekBatch, Slot};
+#[cfg(feature = "sources")]
+use kithara_play::ResourceSrc;
+use kithara_play::{Bound, CrossfadeSettings, Position, SeekBatch, Slot};
 use kithara_signal::{SegmentId, SessionFrame};
 
 use crate::{CrossfadeLength::Seconds, event::AdvanceReason, track::TrackSource};
@@ -176,13 +178,16 @@ pub(super) fn extract_track_name<S>(source: &TrackSource<S>) -> String
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    let raw = match source {
-        TrackSource::Uri(s) => s.as_str(),
-        TrackSource::Config(cfg) => return name_from_src(cfg.source()),
-    };
-    name_from_raw(raw)
+    match source {
+        TrackSource::Opener { name, .. } => name.to_string(),
+        #[cfg(feature = "sources")]
+        TrackSource::Uri(s) => name_from_raw(s),
+        #[cfg(feature = "sources")]
+        TrackSource::Config(cfg) => name_from_src(cfg.source()),
+    }
 }
 
+#[cfg(feature = "sources")]
 fn name_from_src(src: &ResourceSrc) -> String {
     match src {
         ResourceSrc::Url(url) => {
@@ -196,6 +201,7 @@ fn name_from_src(src: &ResourceSrc) -> String {
     }
 }
 
+#[cfg(feature = "sources")]
 fn name_from_raw(s: &str) -> String {
     s.rsplit('/')
         .find(|seg| !seg.is_empty())

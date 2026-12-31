@@ -10,6 +10,7 @@ mod lifecycle;
 mod meter;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 pub(crate) mod mock;
+#[cfg(feature = "sources")]
 pub(crate) mod prefetch;
 mod slots;
 mod state;
@@ -19,6 +20,7 @@ mod transition;
 mod types;
 mod view;
 
+#[cfg(feature = "sources")]
 pub(crate) use command::QueuePostbox;
 #[cfg(test)]
 pub(crate) use state::tests::{WorkerOwner, worker_owner};
