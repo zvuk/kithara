@@ -47,6 +47,10 @@ where
         HostedDeck::wants_output(&self.inner)
     }
 
+    fn source_binding(&mut self) -> Option<&mut kithara_play::SourceBinding> {
+        self.inner.source_binding()
+    }
+
     delegate::delegate! {
         to self.inner {
             fn worker(&self) -> Option<&PlayWorker<S>>;

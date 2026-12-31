@@ -70,7 +70,7 @@ pub(crate) struct Deck {
     pub(in crate::rt) evict_frames: usize,
     pub(in crate::rt) render: RenderPass,
     pub(in crate::rt) programs: DeckPrograms,
-    events: HeapProd<DeckEvent>,
+    pub(in crate::rt) events: HeapProd<DeckEvent>,
     pub(in crate::rt) metrics: RtMetrics,
     pub(in crate::rt) sample_rate: NonZeroU32,
     pub(in crate::rt) declick: SmootherConfig,
@@ -542,17 +542,25 @@ impl Deck {
             }
         }
         let (main, rest) = buffers.outputs.split_at_mut(crate::consts::MIN_STEREO);
-        let (sends, bypass) = rest.split_at_mut(self.render.fx_units() * crate::consts::MIN_STEREO);
+        let send_end = (self.render.fx_units() * crate::consts::MIN_STEREO).min(rest.len());
+        let (sends, extra) = rest.split_at_mut(send_end);
         let [out_left, out_right] = main else {
             return Ok(false);
         };
         let mut bus = [&mut out_left[..], &mut out_right[..]];
-        let bypass = bypass
-            .first_chunk_mut::<2>()
-            .map(|pair| [&mut *pair[0], &mut *pair[1]]);
+        let bypass = if self.bypass {
+            extra.first_chunk_mut::<2>()
+        } else {
+            None
+        };
+        let bypass = bypass.map(|pair| {
+            let [bypass_left, bypass_right] = pair;
+            [&mut **bypass_left, &mut **bypass_right]
+        });
+        let [bus_left, bus_right] = &mut bus;
         let sounded = match self.source.as_mut() {
             Some(prepared) => prepared.source.render_stereo(
-                [&mut *bus[0], &mut *bus[1]],
+                [&mut **bus_left, &mut **bus_right],
                 range.clone(),
                 context,
                 bypass,
@@ -563,12 +571,15 @@ impl Deck {
                 level: &mut *level,
                 start,
             }
-            .render_stereo([&mut *bus[0], &mut *bus[1]], range.clone(), context),
+            .render_stereo([&mut **bus_left, &mut **bus_right], range.clone(), context),
         };
         self.finish_range(
             level,
             (start, range.clone()),
-            ([&mut bus[0][range.clone()], &mut bus[1][range]], sends),
+            (
+                [&mut (*bus_left)[range.clone()], &mut (*bus_right)[range]],
+                sends,
+            ),
             (sounded, fx_slots),
         )
     }
@@ -587,6 +598,9 @@ impl Deck {
             FrameCount::for_seconds(self.declick.smooth_seconds, sample_rate).get();
         for (_, track) in self.tracks.iter_mut() {
             track.set_host_sample_rate(sample_rate);
+        }
+        if let Some(prepared) = self.source.as_mut() {
+            prepared.source.set_sample_rate(sample_rate);
         }
         self.render.update_sample_rate(sample_rate);
     }

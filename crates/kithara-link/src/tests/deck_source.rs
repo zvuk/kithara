@@ -10,7 +10,7 @@ use std::{
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::When;
-use kithara_host::DeckId;
+use kithara_host::{DeckId, HostOwner};
 use kithara_play::{
     DeckControl, DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PreparedSource,
     SourceBinding, SourceGeneration, SourceLayout, SourceLifetime, SourceRequest, StreamShape,
@@ -170,7 +170,8 @@ fn gridless_player_does_not_gain_sync_from_shared_routing() {
     let (mut host, _) = host();
     let (mut deck, _control) = deck(trajectory(120.0, 4));
     let mut rig = Rig::new(0);
-    rig.apply(&mut deck, load(&mut deck, &mut rig, 0), 0);
+    let seq = load(&mut deck, &mut rig, 0);
+    rig.apply(&mut deck, seq, 0);
     let _requested = rig
         .run(|out| LinkedPlayer::sync(&mut deck, true, out))
         .expect("request");

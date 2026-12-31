@@ -510,11 +510,13 @@ impl<'a> Outbox<'a> {
             }
             return Ok(());
         }
+        let guard = (self.generation != SourceGeneration::INITIAL)
+            .then_some(DeckPart::SourceGuard(self.generation));
         deck_sent(self.deck.send(
             When::Next,
             Batch {
                 basis: vec![basis],
-                commands: Vec::new(),
+                commands: guard.into_iter().collect(),
             },
         ))
         .map(drop)

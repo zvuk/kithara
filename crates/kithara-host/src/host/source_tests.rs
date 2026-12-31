@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     ops::Range,
     sync::{
         Arc,
@@ -10,9 +11,9 @@ use std::{
 use kithara_bufpool::PoolRegion;
 use kithara_command::When;
 use kithara_play::{
-    DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, HostedDeck, Outbox, PlayError,
-    PlayWorker, PlayWorkerConfig, Position, ResourcePrep, SourceGeneration, StreamShape,
-    TrackReceipt, rt::DeckSource,
+    DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, DeckSource, HostedDeck, Outbox,
+    PlayError, PlayWorker, PlayWorkerConfig, Position, ResourcePrep, SourceGeneration,
+    SourceLayout, StreamShape, TrackReceipt,
 };
 use kithara_queue::{Queue, QueueConfig, QueueControl, QueueError};
 use kithara_signal::{FaderValue, FrameCount, SessionFrame};
@@ -23,7 +24,7 @@ use kithara_test_utils::{
 };
 use kithara_warp::RenderContext;
 
-use crate::{Host, HostConfig, InstrumentDeck, PrepareInstrument, SourceLayout};
+use crate::{Host, HostConfig, InstrumentDeck, PrepareInstrument};
 
 const LEVEL: f32 = 0.25;
 
@@ -120,10 +121,11 @@ impl HostedDeck<TestPools> for Unprepared {
 #[kithara::hang_watchdog]
 async fn instrument_first_preserves_the_player_dispatcher_inbox() {
     let prepared = Arc::new(AtomicUsize::new(0));
+    let staged = Arc::clone(&prepared);
     let host = OffThread::spawn("instrument-first", move || {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
-        let first = host.insert(instrument(SourceLayout::default(), Arc::clone(&prepared)))?;
+        let first = host.insert(instrument(SourceLayout::default(), staged))?;
         let prep = ResourcePrep::builder().worker(worker).build();
         let second = host.insert(player(prep))?;
         Ok::<_, PlayError>((host, first.id(), second.id()))
@@ -142,15 +144,17 @@ async fn instrument_first_preserves_the_player_dispatcher_inbox() {
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
 async fn workerless_audio_requires_a_prepared_stereo_source() {
     let refused = OffThread::spawn("workerless-slots", || {
-        let host = Host::<TestPools>::new(HostConfig::offline(pools()).build())?;
+        let mut host = Host::<TestPools>::new(HostConfig::offline(pools()).build())?;
         Ok::<_, PlayError>(host.insert(Unprepared).err())
     })
     .await
     .expect("the offline host starts");
+    let refused = refused.call(|refused| refused.clone()).await;
     assert!(
         matches!(refused, Some(PlayError::InvalidSource)),
         "{refused:?}"
     );
+    refused.close().await;
 }
 
 #[kithara::test(native)]
@@ -176,6 +180,7 @@ fn replacement_mints_a_new_control_and_retires_all_old_clones() {
 #[kithara::hang_watchdog]
 async fn source_admission_and_application_have_distinct_results() {
     let prepared = Arc::new(AtomicUsize::new(0));
+    let staged = Arc::clone(&prepared);
     let host = OffThread::spawn("source-admission", move || {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
@@ -184,7 +189,7 @@ async fn source_admission_and_application_have_distinct_results() {
             deck.id(),
             SourceGeneration::INITIAL,
             When::Next,
-            instrument(SourceLayout::default(), Arc::clone(&prepared))?,
+            instrument(SourceLayout::default(), staged)?,
         )?;
         Ok::<_, PlayError>((host, handle))
     })
@@ -211,7 +216,8 @@ async fn source_admission_and_application_have_distinct_results() {
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
 async fn stale_expected_generation_does_not_prepare_or_send() {
     let prepared = Arc::new(AtomicUsize::new(0));
-    let (refused, prepared) = OffThread::spawn("stale-generation", move || {
+    let staged = Arc::clone(&prepared);
+    let refused = OffThread::spawn("stale-generation", move || {
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
         let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
         let deck = host.insert(player(ResourcePrep::builder().worker(worker).build()))?;
@@ -223,18 +229,20 @@ async fn stale_expected_generation_does_not_prepare_or_send() {
                 deck.id(),
                 expected,
                 When::Next,
-                instrument(SourceLayout::default(), Arc::clone(&prepared))?,
+                instrument(SourceLayout::default(), staged)?,
             )
             .err();
-        Ok::<_, PlayError>((refused, prepared))
+        Ok::<_, PlayError>(refused)
     })
     .await
     .expect("the offline host starts");
+    let refused = refused.call(|refused| refused.clone()).await;
     assert!(
         matches!(refused, Some(PlayError::StaleGeneration)),
         "{refused:?}"
     );
     assert_eq!(prepared.load(Ordering::SeqCst), 0);
+    refused.close().await;
 }
 
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
@@ -257,10 +265,12 @@ async fn unavailable_latency_and_layout_changes_fail_before_transfer() {
     })
     .await
     .expect("the offline host starts");
+    let refused = refused.call(|refused| refused.clone()).await;
     assert!(
         matches!(refused, Some(PlayError::RouteUnavailable { .. })),
         "{refused:?}"
     );
+    refused.close().await;
 }
 
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
@@ -294,4 +304,185 @@ async fn unsupported_seek_leaves_instrument_mix_and_transport_unchanged() {
     })
     .await;
     host.close().await;
+}
+
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
+#[kithara::hang_watchdog]
+async fn full_lane_and_rejected_swap_preserve_old_control() {
+    let prepared = Arc::new(AtomicUsize::new(0));
+    let staged = Arc::clone(&prepared);
+    let host = OffThread::spawn("full-lane", move || {
+        let capacity = NonZeroUsize::new(1).expect("one batch");
+        let mut host = Host::new(HostConfig::offline(pools()).deck_capacity(capacity).build())?;
+        let deck = host.insert(instrument(
+            SourceLayout::default(),
+            Arc::new(AtomicUsize::new(0)),
+        )?)?;
+        let old = deck.control().clone();
+        let ticket = old
+            .post_mix(
+                When::Next,
+                DeckMixSettingsChange::Volume(FaderValue::from(0.5)),
+            )
+            .expect("the old control posts before the lane fills");
+        crate::session::protocol::settle(ticket).expect("the mix batch fills the deck scope");
+        let refused = host
+            .replace_source(
+                deck.id(),
+                SourceGeneration::INITIAL,
+                When::Next,
+                instrument(SourceLayout::default(), staged)?,
+            )
+            .err();
+        let still_posts = old
+            .post_mix(
+                When::Next,
+                DeckMixSettingsChange::Volume(FaderValue::from(0.5)),
+            )
+            .is_ok();
+        Ok::<_, PlayError>((refused, still_posts))
+    })
+    .await
+    .expect("a full deck scope");
+    host.call(|(refused, still_posts)| {
+        assert!(
+            matches!(refused, Some(PlayError::Full("deck"))),
+            "{refused:?}"
+        );
+        assert!(still_posts, "the old control keeps accepting posts");
+    })
+    .await;
+    assert_eq!(prepared.load(Ordering::SeqCst), 1);
+    host.close().await;
+}
+
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
+#[kithara::hang_watchdog]
+async fn retired_dispatcher_completion_cannot_load_the_new_source() {
+    let rig = OffThread::spawn("retired-dispatcher", || {
+        let mut host = Host::new(HostConfig::offline(pools()).build())?;
+        let deck = host.insert(instrument(
+            SourceLayout::default(),
+            Arc::new(AtomicUsize::new(0)),
+        )?)?;
+        let old = deck.control().clone();
+        let (swap, _) = host.post_replace_source(
+            deck.id(),
+            SourceGeneration::INITIAL,
+            When::Next,
+            instrument(SourceLayout::default(), Arc::new(AtomicUsize::new(0)))?,
+        )?;
+        Ok::<_, PlayError>((Some(host), deck, old, swap))
+    })
+    .await
+    .expect("a pending swap stages");
+    rig.call(|(host, deck, old, _)| {
+        if let Some(host) = host.as_mut() {
+            host.remove(deck).expect("the deck retires");
+        }
+        assert!(old.post_mix(When::Next, mix()).is_err());
+    })
+    .await;
+    rig.call(|(_, _, _, swap)| {
+        let refused = swap.try_activation();
+        assert!(matches!(refused, Err(PlayError::Closed)), "{refused:?}");
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
+#[kithara::hang_watchdog]
+async fn closing_a_pending_swap_returns_all_owners() {
+    let rig = OffThread::spawn("pending-swap-close", || {
+        let mut host = Host::new(HostConfig::offline(pools()).build())?;
+        let deck = host.insert(instrument(
+            SourceLayout::default(),
+            Arc::new(AtomicUsize::new(0)),
+        )?)?;
+        let old = deck.control().clone();
+        let (swap, _) = host.post_replace_source(
+            deck.id(),
+            SourceGeneration::INITIAL,
+            When::Next,
+            instrument(SourceLayout::default(), Arc::new(AtomicUsize::new(0)))?,
+        )?;
+        Ok::<_, PlayError>((Some(host), old, swap))
+    })
+    .await
+    .expect("a pending swap stages");
+    rig.call(|(host, old, swap)| {
+        drop(host.take());
+        let activation = swap.try_activation();
+        assert!(
+            matches!(activation, Err(PlayError::Closed)),
+            "{activation:?}"
+        );
+        assert!(matches!(
+            old.post_mix(When::Next, mix()),
+            Err(PlayError::Closed)
+        ));
+        assert!(matches!(
+            swap.post_mix(When::Next, mix()),
+            Err(PlayError::Closed)
+        ));
+    })
+    .await;
+    rig.close().await;
+}
+
+#[kithara::test(native, tokio, cfg(feature = "offline"))]
+#[kithara::hang_watchdog]
+async fn bypass_and_slot_capacity_changes_fail_before_transfer() {
+    let refused = OffThread::spawn("route-changes-refused", || {
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
+        let stripped = host.insert(instrument(
+            SourceLayout::default(),
+            Arc::new(AtomicUsize::new(0)),
+        )?)?;
+        let seated = host.insert(instrument(
+            SourceLayout::default(),
+            Arc::new(AtomicUsize::new(0)),
+        )?)?;
+        let layout = SourceLayout {
+            bypass: true,
+            ..SourceLayout::default()
+        };
+        let bypass = host
+            .replace_source(
+                stripped.id(),
+                SourceGeneration::INITIAL,
+                When::Next,
+                instrument(layout, Arc::new(AtomicUsize::new(0)))?,
+            )
+            .err();
+        let slots = host
+            .replace_source(
+                seated.id(),
+                SourceGeneration::INITIAL,
+                When::Next,
+                player(ResourcePrep::builder().worker(worker).build()),
+            )
+            .err();
+        Ok::<_, PlayError>((bypass, slots))
+    })
+    .await
+    .expect("the offline host starts");
+    let (bypass, slots) = refused
+        .call(|(bypass, slots)| (bypass.clone(), slots.clone()))
+        .await;
+    assert!(
+        matches!(bypass, Some(PlayError::RouteUnavailable { .. })),
+        "{bypass:?}"
+    );
+    assert!(
+        matches!(slots, Some(PlayError::RouteUnavailable { .. })),
+        "{slots:?}"
+    );
+    refused.close().await;
+}
+
+fn mix() -> DeckMixSettingsChange {
+    DeckMixSettingsChange::Volume(FaderValue::from(0.5))
 }

@@ -1,14 +1,14 @@
 use std::{mem, ops::Range};
 
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
-use kithara_command::{Due, LevelInbox};
+use kithara_command::{Due, LevelInbox, Target};
 use kithara_effects::eq::EqError;
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use kithara_warp::RenderContext;
 
 use super::{Deck, StreamShape};
 use crate::{
-    bridge::{DeckPart, DeckProtocol, Returned, Slot, SlotState},
+    bridge::{DeckProtocol, DeckRefusal, SlotState},
     rt::{
         DeckMixerConfig, TrackSlots,
         command::{Armed, answer_stop, output_curve},
@@ -40,6 +40,9 @@ pub trait DeckSource: Send {
 
     /// Ends every voice of this source at `at` without further dry output.
     fn release_notes(&mut self, at: SessionFrame);
+
+    /// Follows a change of the stream sample rate.
+    fn set_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
 }
 
 /// A source prepared off the audio thread for one deck.
@@ -88,11 +91,11 @@ impl SourceSwap {
 
 /// The per-slot owning arrays of a deck.
 pub(super) struct SlotStorage {
-    tracks: TrackSlots,
-    tails: Vec<SlotTail>,
-    armed: Vec<Option<Armed>>,
-    held: Vec<Option<SegmentId>>,
-    recycle: Vec<usize>,
+    pub(super) tracks: TrackSlots,
+    pub(super) tails: Vec<SlotTail>,
+    pub(super) armed: Vec<Option<Armed>>,
+    pub(super) held: Vec<Option<SegmentId>>,
+    pub(super) recycle: Vec<usize>,
 }
 
 /// Allocates every slot array once, off the audio thread.
@@ -188,7 +191,7 @@ impl TrackSlotsSource<'_, '_> {
         let [left, right] = &mut bus;
         for tail in &mut deck.tails {
             if tail.is_sounding() {
-                tail.mix(left, right, range);
+                tail.mix(left, right, range.clone());
                 sounded = true;
             }
         }
@@ -226,13 +229,18 @@ impl Deck {
 
     /// Exchanges the active source and slot state with `prepared` at the
     /// generation `next`. `stale_armed` holds the parked deferrals of the
-    /// displaced source until the next pass refuses them.
+    /// displaced source until the next pass refuses them. The slot tails of
+    /// `prepared` MUST cover the deck's retained ramp lengths.
     pub(in crate::rt) fn swap_source(
         &mut self,
         due: &mut Due<'_, DeckProtocol>,
         prepared: &mut SourceSwap,
         next: crate::bridge::SourceGeneration,
-    ) {
+    ) -> Result<(), DeckRefusal> {
+        let required = self.declick_frames.max(self.evict_frames);
+        if prepared.tails.iter().any(|tail| tail.capacity() < required) {
+            return Err(DeckRefusal::InvalidSource);
+        }
         let at = due.at();
         self.retire_tracks(due, at);
         if let Some(active) = self.source.as_mut() {
@@ -246,5 +254,6 @@ impl Deck {
         mem::swap(&mut self.held, &mut prepared.held);
         mem::swap(&mut self.recycle, &mut prepared.recycle);
         self.generation = next;
+        Ok(())
     }
 }

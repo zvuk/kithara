@@ -1,10 +1,10 @@
 use std::ops::Deref;
 
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, Ticket, When};
 use kithara_play::{
-    DeckControl, HostedDeck, PlayError, SourceActivation, SourceBinding, SourceCompletion,
-    SourceRequest, TrackReceipt,
+    DeckControl, DeckMixerConfig, HostedDeck, PlayError, PreparedSource, SourceActivation,
+    SourceBinding, SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
 };
 use kithara_render::{
     bridge::{DeckPart, DeckProtocol, DeckRefusal, SourceGeneration},
@@ -51,8 +51,8 @@ impl<D: DeckControl> SourceHandle<D> {
     /// The applied frame once the audio thread activated the replacement.
     ///
     /// # Errors
-    /// Returns `NotReady` before an answer and the refusal of a rejected
-    /// replacement.
+    /// Returns the refusal of a rejected replacement. Before an answer the
+    /// result is `Ok(None)`.
     pub fn try_activation(&mut self) -> Result<Option<SourceActivation>, PlayError> {
         self.activation.try_activation()
     }
@@ -143,23 +143,25 @@ where
         Ok(())
     }
 
-    /// Admits a prepared source onto the stream. A workerless deck MUST carry
-    /// a source when it reserves slots, no source can add uncompensated delay,
-    /// and a replacement MUST keep the bypass layout and fit the slot targets
-    /// of the incumbent.
+    /// Admits a prepared source onto the stream. An instrument MUST be a
+    /// prepared source without track slots; a player MUST hold slots and a
+    /// resource worker. No source can add uncompensated delay, and a
+    /// replacement MUST keep the bypass layout and fit the slot targets of
+    /// the incumbent.
     pub(super) fn validate_source_route(
         &self,
         layout: SourceLayout,
         fit: SourceFit,
         current: Option<&Deck<S, D>>,
     ) -> Result<(), PlayError> {
+        match (fit.sourced, fit.workerless, fit.slots) {
+            (true, _, 0) | (false, false, 1..) => {}
+            _ => return Err(PlayError::InvalidSource),
+        }
         if layout.latency_frames.get() != 0 {
             return Err(PlayError::RouteUnavailable {
                 reason: "the source adds uncompensated latency".into(),
             });
-        }
-        if !fit.sourced && fit.workerless && fit.slots != 0 {
-            return Err(PlayError::InvalidSource);
         }
         let Some(current) = current else {
             return Ok(());
@@ -208,32 +210,29 @@ where
             return Err(PlayError::InvalidSource);
         };
         deck.accept_tempo(self.session.timeline.trajectory());
-        let shape = self.negotiated_shape()?;
-        let pools = deck.worker().map_or_else(
-            || self.session.output.pools.clone(),
-            |worker| worker.pools().clone(),
-        );
-        let config = deck.mixer_config();
-        let source = deck.prepare_source(shape, &pools)?;
-        let layout = source
-            .as_ref()
-            .map_or(SourceLayout::default(), |prepared| prepared.layout);
-        let route = {
-            let current = &self.decks.0[index].1;
-            self.validate_source_route(
-                layout,
-                SourceFit {
-                    sourced: source.is_some(),
-                    workerless: deck.worker().is_none(),
-                    slots: config.slots().get(),
-                },
-                Some(current),
-            )
-        };
-        if let Err(error) = route {
-            let _ = request.completion.send(Err(error.clone()));
-            return Err(error);
+        let workerless = deck.worker().is_none();
+        if self.decks.0[index].1.deck.source_binding().is_none() {
+            let _ = request.completion.send(Err(PlayError::Unsupported));
+            return Err(PlayError::Unsupported);
         }
+        let admitted = self
+            .prepare_source_inner(&mut deck)
+            .and_then(|candidate| self.validate_replacement(index, candidate, workerless));
+        let admitted = match admitted {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                let _ = request.completion.send(Err(error.clone()));
+                return Err(error);
+            }
+        };
+        let RegisteredSource {
+            layout,
+            prepared: source,
+            config,
+            shape,
+            pools,
+            ..
+        } = admitted;
         let prepared = match self
             .prepare_deck_registration(deck.resource_prep(), deck.worker())
             .and_then(|_| {
@@ -345,20 +344,70 @@ where
                 return;
             }
         };
+        let id = self.decks.0[index].0;
+        self.retire_lanes(index);
         let record = &mut self.decks.0[index].1;
         self.retired_dispatches.append(&mut record.dispatches);
-        record.deck.source_binding().map(SourceBinding::retire);
+        if let Some(binding) = record.deck.source_binding() {
+            binding.retire();
+        }
         record.deck.release();
         record.deck = candidate;
         record.generation = next;
         record.layout = layout;
-        let id = self.decks.0[index].0;
+        record.retired_before = Some(seq);
         record.deck.accept_tempo(self.session.timeline.trajectory());
         record
             .deck
             .hold(DeckWake::waker(&self.inbox, DeckMsg::Drain(id)));
         let _ = request.completion.send(Ok(activation));
         let _ = self.with_deck(id, &mut |deck, out, pass| deck.drain(pass, out));
+    }
+
+    /// Closes the incumbent of a settled replacement so its admitted lanes
+    /// release off the audio thread, as a deck closure does.
+    fn retire_lanes(&mut self, index: usize) {
+        let clock = self.clock();
+        let output = self.session.root_view.output.get();
+        let record = &mut self.decks.0[index].1;
+        let Some(mut port) = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope))
+        else {
+            return;
+        };
+        let mut deck = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            clock,
+            &output,
+            &self.session.timeline,
+        );
+        if let Err(error) = deck.deck.close(&mut deck.out) {
+            tracing::warn!(%error, "a replaced source could not close its lanes");
+        }
+    }
+
+    /// Validates a prepared candidate against the incumbent it replaces.
+    fn validate_replacement(
+        &self,
+        index: usize,
+        candidate: RegisteredSource<S>,
+        workerless: bool,
+    ) -> Result<RegisteredSource<S>, PlayError> {
+        self.validate_source_route(
+            candidate.layout,
+            SourceFit {
+                sourced: candidate.prepared.is_some(),
+                workerless,
+                slots: candidate.slots,
+            },
+            Some(&self.decks.0[index].1),
+        )?;
+        Ok(candidate)
     }
 }
 
@@ -376,7 +425,17 @@ fn activation_error(reason: Rejection<DeckRefusal>) -> PlayError {
 /// What a deck with a prepared source asks of its route.
 #[derive(Clone, Copy)]
 pub(super) struct SourceFit {
-    sourced: bool,
-    workerless: bool,
-    slots: usize,
+    pub(super) sourced: bool,
+    pub(super) workerless: bool,
+    pub(super) slots: usize,
+}
+
+/// A deck's prepared source and the geometry it registers with.
+pub(super) struct RegisteredSource<S> {
+    pub(super) layout: SourceLayout,
+    pub(super) slots: usize,
+    pub(super) prepared: Option<PreparedSource>,
+    pub(super) pools: PoolRegion<S>,
+    pub(super) shape: StreamShape,
+    pub(super) config: DeckMixerConfig,
 }

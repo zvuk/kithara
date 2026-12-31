@@ -335,9 +335,19 @@ impl Deck {
         let part = due.commands_mut().remove(0);
         match part {
             DeckPart::SwapSource {
-                next, mut prepared, ..
+                expected,
+                next,
+                mut prepared,
             } => {
-                self.swap_source(&mut due, &mut prepared, next);
+                if let Err(reason) = self.swap_source(&mut due, &mut prepared, next) {
+                    due.commands_mut().push(DeckPart::SwapSource {
+                        expected,
+                        next,
+                        prepared,
+                    });
+                    due.refuse(reason);
+                    return;
+                }
                 due.commands_mut()
                     .push(DeckPart::Returned(Returned::Source(prepared)));
                 due.apply(());

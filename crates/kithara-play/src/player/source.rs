@@ -53,8 +53,8 @@ impl SourceCompletion {
     /// The activation once the audio thread answered it.
     ///
     /// # Errors
-    /// Returns `NotReady` before an answer and the refusal of a rejected
-    /// replacement.
+    /// Returns the refusal of a rejected replacement. Before an answer the
+    /// result is `Ok(None)`.
     pub fn try_activation(&mut self) -> Result<Option<SourceActivation>, PlayError> {
         if let Some(result) = &self.result {
             return result.clone().map(Some);
@@ -88,7 +88,7 @@ impl SourceLifetime {
     /// Returns `StaleGeneration` after its replacement and `Closed` when its
     /// owner dropped without a replacement.
     pub fn check(&self) -> Result<(), PlayError> {
-        let mut retired = self.retired.clone();
+        let retired = self.retired.clone();
         match retired.now_or_never() {
             Some(Ok(())) => Err(PlayError::StaleGeneration),
             Some(Err(_)) => Err(PlayError::Closed),

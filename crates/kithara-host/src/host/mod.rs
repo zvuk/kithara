@@ -28,6 +28,13 @@ mod fx_rack_regressions;
     feature = "mock",
     not(target_arch = "wasm32")
 ))]
+mod source_peers;
+#[cfg(all(
+    test,
+    feature = "offline",
+    feature = "mock",
+    not(target_arch = "wasm32")
+))]
 mod source_tests;
 #[cfg(all(
     test,

@@ -54,7 +54,7 @@ impl DeckSource for FixtureSource {
         bus: [&mut [f32]; 2],
         range: Range<usize>,
         context: Option<&RenderContext<'_>>,
-        bypass: Option<[&mut [f32]; 2]>,
+        mut bypass: Option<[&mut [f32]; 2]>,
     ) -> bool {
         let origin = context.map_or(0, |context| {
             usize::try_from(i64::from(context.output_frames().start)).unwrap_or(0)
@@ -68,7 +68,7 @@ impl DeckSource for FixtureSource {
                 right[index] = self.dry[1];
                 sounded |= self.dry != [0.0; 2];
             }
-            if let Some([bypass_left, bypass_right]) = bypass.as_ref() {
+            if let Some([bypass_left, bypass_right]) = bypass.as_mut() {
                 bypass_left[index] = self.bypass[0];
                 bypass_right[index] = self.bypass[1];
             }
@@ -126,7 +126,10 @@ fn deck(
         )
         .expect("event ring");
     }
-    let inputs = source.map_or(inputs, |source| inputs.with_source(source));
+    let inputs = match source {
+        Some(source) => inputs.with_source(source),
+        None => inputs,
+    };
     let mixer = crate::rt::DeckMixer::new(inputs, shape(), &pools()).expect("mixer pools");
     (
         TestMixer {
@@ -196,7 +199,7 @@ fn strip() -> Vec<DeckPart> {
         route(1, -0.6),
     ]
 }
-fn trim_program(ends: &TestEnds, start: usize, end: usize, right: f64) -> DeckPart {
+fn trim_program(ends: &mut TestEnds, start: usize, end: usize, right: f64) -> DeckPart {
     let snapshot = ends.deck.snapshot.read();
     DeckPart::Program {
         epoch: snapshot.epoch.expect("axis"),
@@ -331,11 +334,8 @@ fn missing_context_advances_strip_without_consuming_player_pcm() {
     let (mut mixer, mut ends) = mixer();
     start_dc(&mut mixer, &mut ends, &[A]);
     let before = mixer.track(A).expect("track").position();
-    send(
-        &mut ends,
-        When::Next,
-        vec![trim_program(&ends, BLOCK, BLOCK + 16, 0.25)],
-    );
+    let program = trim_program(&mut ends, BLOCK, BLOCK + 16, 0.25);
+    send(&mut ends, When::Next, vec![program]);
     let mut left = vec![0.0; BLOCK];
     let mut right = vec![0.0; BLOCK];
     let mut outputs = [&mut left[..], &mut right[..]];
@@ -673,16 +673,10 @@ fn source_swap_preserves_running_strip_programs_and_returns() {
     render(&mut swapped, 0);
     render(&mut held, 0);
     drop((receipts(&mut swapped_ends), receipts(&mut held_ends)));
-    send(
-        &mut swapped_ends,
-        at(BLOCK),
-        vec![trim_program(&swapped_ends, BLOCK, 3 * BLOCK, 0.4)],
-    );
-    send(
-        &mut held_ends,
-        at(BLOCK),
-        vec![trim_program(&held_ends, BLOCK, 3 * BLOCK, 0.4)],
-    );
+    let swapped_program = trim_program(&mut swapped_ends, BLOCK, 3 * BLOCK, 0.4);
+    send(&mut swapped_ends, at(BLOCK), vec![swapped_program]);
+    let held_program = trim_program(&mut held_ends, BLOCK, 3 * BLOCK, 0.4);
+    send(&mut held_ends, at(BLOCK), vec![held_program]);
     send(
         &mut swapped_ends,
         at(BLOCK + 32),
@@ -721,4 +715,49 @@ fn player_replacement_clears_obsolete_slot_snapshots() {
             .iter()
             .all(|slot| *slot == SlotSnapshot::default())
     );
+}
+#[kithara::test]
+fn zero_slot_offline_prepare_runs_without_a_worker() {
+    let config = DeckMixerConfig::builder().slots(0usize).build();
+    let (mut sender, inbox) = kithara_command::scoped_channel(
+        kithara_command::ScopedConfig::builder()
+            .scope(
+                kithara_command::ChannelConfig::builder()
+                    .targets(config.slots().get())
+                    .capacity(NonZeroUsize::new(64).expect("capacity"))
+                    .build(),
+            )
+            .build(),
+    );
+    let scope = sender.open(config.slots().get()).expect("deck scope");
+    let (mut ends, inputs) = MixerInputs::new(scope, config, Vec::new());
+    let (node, mut offline) = PlayerNode::<
+        crate::test_pools::TestPools,
+        crate::mock::TestSessionInbox,
+    >::offline(inputs, pools());
+    let stream = shape();
+    node.prepare_stream(stream).expect("offline stream");
+    let info = firewheel::StreamInfo {
+        sample_rate: stream.sample_rate,
+        max_block_frames: stream.max_block_frames,
+        ..firewheel::StreamInfo::default()
+    };
+    let _processor = node
+        .construct_processor(
+            &EmptyConfig,
+            firewheel::node::ConstructProcessorContext::new(
+                firewheel::node::NodeID::DANGLING,
+                &info,
+                &mut None,
+            ),
+        )
+        .expect("offline processor");
+    let mut inbox = crate::mock::TestSessionInbox(inbox);
+    inbox.0.drain();
+    let frames = 32;
+    let prepared = offline
+        .prepare(&mut inbox, SessionFrame::new(0), frames, stream.sample_rate)
+        .expect("offline preparation");
+    assert_eq!(prepared, frames);
+    assert!(ends.deck.snapshot.read().slots.is_empty());
 }

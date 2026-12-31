@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use kithara_bufpool::HasPool;
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Batch, ChannelConfig, Outcome, Port, Sender, Seq, When, channel};
 use kithara_config::ConfigOwner;
 use kithara_effects::DeckEffect;
@@ -11,12 +11,15 @@ use kithara_play::{
 };
 use kithara_render::{
     Dispatched, DispatcherProtocol, PlayWorker,
-    rt::{SourceLayout, StreamShape},
+    rt::{DeckMixerConfig, SourceLayout, StreamShape},
 };
 use kithara_signal::SessionFrame;
 use kithara_worker::TaskHandle;
 
-use super::{retirement::DeckVisit, source::SourceFit};
+use super::{
+    retirement::DeckVisit,
+    source::{RegisteredSource, SourceFit},
+};
 #[cfg(feature = "offline")]
 use crate::session::state::SessionStream;
 use crate::{
@@ -174,7 +177,7 @@ where
     }
 
     /// Prepares the attaching deck's buffer contract, route notice, and delivery allowance.
-    fn prepare_deck_registration(
+    pub(super) fn prepare_deck_registration(
         &mut self,
         prep: Option<&kithara_play::ResourcePrep<S>>,
         worker: Option<&PlayWorker<S>>,
@@ -197,13 +200,75 @@ where
     }
 
     /// The stream geometry the output negotiated with its graph.
-    fn negotiated_shape(&self) -> Result<StreamShape, PlayError> {
+    pub(super) fn negotiated_shape(&self) -> Result<StreamShape, PlayError> {
         self.session
             .root_view
             .output
             .get()
             .stream_shape
             .ok_or(SessionError::NoContext.into())
+    }
+
+    /// Starts the load dispatcher on the first deck that brings a worker. A
+    /// workerless deck leaves the inbox for that deck.
+    fn start_dispatcher(&mut self, worker: Option<&PlayWorker<S>>) -> Result<(), PlayError> {
+        if let Some(worker) = worker
+            && let Some(inbox) = self.dispatcher_inbox.take()
+        {
+            self.dispatcher_task = Some((
+                worker
+                    .start_dispatcher(inbox)
+                    .map_err(|error| PlayError::Internal(error.to_string()))?,
+                worker.clone(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Prepares the source of `deck` for the negotiated stream and validates
+    /// its route. A failed preparation idles an output left without decks.
+    fn prepare_deck_source(&mut self, deck: &mut Box<D>) -> Result<RegisteredSource<S>, PlayError> {
+        let prepared = self.prepare_source_inner(deck);
+        if let Err(error) = prepared {
+            if let Err(idle) = self.abandon_registration() {
+                tracing::warn!(%idle, "a failed deck preparation could not idle its output");
+            }
+            return Err(error);
+        }
+        prepared
+    }
+
+    fn prepare_source_inner(
+        &mut self,
+        deck: &mut Box<D>,
+    ) -> Result<RegisteredSource<S>, PlayError> {
+        let shape = self.negotiated_shape()?;
+        let pools = deck.worker().map_or_else(
+            || self.session.output.pools.clone(),
+            |worker| worker.pools().clone(),
+        );
+        let config = deck.mixer_config();
+        let prepared = deck.prepare_source(shape, &pools)?;
+        let layout = prepared
+            .as_ref()
+            .map_or(SourceLayout::default(), |prepared| prepared.layout);
+        self.validate_source_route(
+            layout,
+            SourceFit {
+                sourced: prepared.is_some(),
+                workerless: deck.worker().is_none(),
+                slots: config.slots().get(),
+            },
+            None,
+        )?;
+        Ok(RegisteredSource {
+            layout,
+            slots: config.slots().get(),
+            prepared,
+            pools,
+            shape,
+            config,
+        })
     }
 
     fn publish_root(&self) {
@@ -227,48 +292,27 @@ where
         let effects = self.prepare_deck_fx()?;
         crate::session::state::ensure_ctx(&mut self.session)?;
         let bus = self.prepare_deck_registration(deck.resource_prep(), deck.worker())?;
-        let shape = self.negotiated_shape()?;
-        let pools = deck.worker().map_or_else(
-            || self.session.output.pools.clone(),
-            |worker| worker.pools().clone(),
-        );
-        let config = deck.mixer_config();
-        let source = deck.prepare_source(shape, &pools)?;
-        let layout = source
-            .as_ref()
-            .map_or(SourceLayout::default(), |prepared| prepared.layout);
-        if let Err(error) = self.validate_source_route(
+        let RegisteredSource {
             layout,
-            SourceFit {
-                sourced: source.is_some(),
-                workerless: deck.worker().is_none(),
-                slots: config.slots().get(),
-            },
-            None,
-        ) {
-            self.abandon_registration()?;
-            return Err(error);
-        }
-        if let Some(worker) = deck.worker()
-            && let Some(inbox) = self.dispatcher_inbox.take()
-        {
-            self.dispatcher_task = Some((
-                worker
-                    .start_dispatcher(inbox)
-                    .map_err(|error| PlayError::Internal(error.to_string()))?,
-                worker.clone(),
-            ));
-        }
-        let scope = self.open_deck_scope(config.slots().get())?;
+            slots,
+            prepared,
+            pools,
+            ..
+        } = self.prepare_deck_source(&mut deck)?;
+        self.start_dispatcher(deck.worker())?;
+        let scope = self.open_deck_scope(slots)?;
         let (mut record, inputs) = Deck::new(
             deck,
             effects,
             scope,
             DeckWake::waker(&self.inbox, DeckMsg::Admission(id)),
             layout,
-            config.slots().get(),
+            slots,
         );
-        let inputs = source.map_or(inputs, |source| inputs.with_source(source));
+        let inputs = match prepared {
+            Some(prepared) => inputs.with_source(prepared),
+            None => inputs,
+        };
         if let Err(error) = graph::install_deck(&mut self.session, id, inputs, pools, bus) {
             if let Some(channel) = &mut self.session.channel {
                 let _ = channel.close(scope);

@@ -79,7 +79,7 @@ impl<S> HostConfig<S> {
         output_block_frames: Option<NonZeroU32>,
         #[builder(default = consts::MAX_DECKS)] max_decks: NonZeroU16,
         #[builder(default = consts::DECK_CAPACITY)] deck_capacity: NonZeroUsize,
-        #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: SlotCount,
+        #[builder(default = DeckMixerConfig::default().slots(), into)] max_deck_slots: SlotCount,
         #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] master_fx: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,

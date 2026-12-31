@@ -1,3 +1,4 @@
+use kithara_bufpool::HasPool;
 use kithara_command::{Outcome, Port, Rejection, ScopedReceipt, ScopedSender, Sender};
 use kithara_config::ConfigOwner;
 use kithara_play::{
@@ -73,7 +74,10 @@ where
         }
     }
 
-    pub(super) fn route_receipts(&mut self, clock: Option<PassClock>) {
+    pub(super) fn route_receipts(&mut self, clock: Option<PassClock>)
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
         let output = self.session.root_view.output.get();
         let mut moved = Vec::new();
         loop {
@@ -107,6 +111,15 @@ where
                     {
                         self.poll_events();
                         self.settle_source(index, receipt);
+                        continue;
+                    }
+                    if self.decks.0[index]
+                        .1
+                        .retired_before
+                        .is_some_and(|retired| receipt.seq() < retired)
+                    {
+                        let record = &mut self.decks.0[index].1;
+                        record.mix.settle(&receipt);
                         continue;
                     }
                     let record = &mut self.decks.0[index].1;

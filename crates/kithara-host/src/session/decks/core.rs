@@ -32,6 +32,9 @@ pub(crate) struct Deck<S, D: ?Sized> {
     pub(crate) slot_capacity: usize,
     /// A replacement the audio thread holds, waiting for its receipt.
     pub(crate) pending_source: Option<PendingSource<D>>,
+    /// The sequence of the last applied replacement; earlier receipts belong
+    /// to a retired source.
+    pub(crate) retired_before: Option<Seq>,
     marker: std::marker::PhantomData<fn() -> S>,
 }
 
@@ -75,6 +78,7 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
                 layout,
                 slot_capacity,
                 pending_source: None,
+                retired_before: None,
                 marker: std::marker::PhantomData,
             },
             inputs,
