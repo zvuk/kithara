@@ -210,7 +210,6 @@ impl CycleRuntime {
         }
         let slot = &mut self.slots[index];
         slot.next = None;
-        self.active = self.active.saturating_sub(usize::from(slot.live()));
         if staged.operation == Operation::Clear {
             self.fences.push(slot.fence(frame, false));
             slot.sequence = None;
@@ -339,7 +338,6 @@ impl CycleRuntime {
         let slot = &mut self.slots[index];
         slot.origin = f64::from(held) - slot.phase();
         slot.state = SlotState::Running;
-        self.active += 1;
         if let Some(sequence) = slot.sequence.as_mut() {
             sequence.frame = frame;
         }

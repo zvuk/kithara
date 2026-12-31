@@ -279,20 +279,22 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// # Errors
     /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
     pub fn post_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
-        self.send(O::Command::from(HostCommand::Cycle(CycleEnvelope::new(
-            request,
-        ))))
-        .map(drop)
+        let command = HostCommand::<O::Deck>::Cycle(CycleEnvelope::new(request));
+        self.send(command.into()).map(drop)
     }
 
     /// Posts a cycle request and waits until the owner answers it. The bus of
     /// the request reports the admission or the typed refusal.
     ///
     /// # Errors
-    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
+    /// Returns [`PlayError::NotReady`] where the caller cannot wait for the owner,
+    /// or [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn submit_cycle(&self, request: CycleRequest) -> Result<(), PlayError> {
-        self.ask(HostCommand::Cycle(CycleEnvelope::new(request)))
-            .map(drop)
+        let command = HostCommand::<O::Deck>::Cycle(CycleEnvelope::new(request));
+        if !self.dispatcher.can_wait_for_owner() {
+            return Err(PlayError::NotReady);
+        }
+        self.ask(command).map(drop)
     }
 
     pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {

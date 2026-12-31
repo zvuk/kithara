@@ -25,6 +25,12 @@ pub struct PassClock {
     pub deck_delivery: FrameCount,
 }
 
+impl PassClock {
+    pub(crate) fn earliest(self) -> SessionFrame {
+        self.now + self.delivery
+    }
+}
+
 /// What the session thread drives, including decorators over its base owner.
 pub trait HostOwner<S>:
     HostSettingsExec<(), At = When<SessionFrame>, Output = Result<Option<Seq>, PlayError>> + 'static

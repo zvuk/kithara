@@ -473,7 +473,7 @@ impl<T, S> SessionState<T, S> {
             When::Next => Ok(()),
             When::At(frame) => {
                 let clock = self.iteration_clock.ok_or(PlayError::Untimed)?;
-                if frame < clock.now + clock.delivery {
+                if frame < clock.earliest() {
                     Err(PlayError::Late)
                 } else {
                     Ok(())

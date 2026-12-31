@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{array, ops::Range};
 
 use firewheel::node::{ProcInfo, ProcStore};
 use kithara_command::{Due, LevelInbox};
@@ -207,8 +207,8 @@ type Project = fn(
 pub(crate) struct CycleRuntime {
     /// The first accepted install supplies the projector for this transport.
     pub(crate) projector: Option<Project>,
-    pub(super) slots: Box<[Slot]>,
-    pub(super) outputs: Box<[Output]>,
+    pub(super) slots: [Slot; CYCLE_MAX_CYCLES],
+    pub(super) outputs: [Output; CYCLE_MAX_DESTINATIONS],
     pub(super) fences: Vec<Fence>,
     pub(super) laws: Vec<(SessionFrame, SessionAnchor)>,
     pub(super) frontier: Frontier,
@@ -217,7 +217,6 @@ pub(crate) struct CycleRuntime {
     pub(super) block: Option<(SessionEpoch, Range<SessionFrame>)>,
     pub(super) registrations: u32,
     pub(super) max_lead: u32,
-    pub(super) active: usize,
     pub(super) published: bool,
 }
 
@@ -235,7 +234,7 @@ impl Slot {
             frame: SessionFrame::new(0),
             outputs: 0,
             lead: 0,
-            banks: std::array::from_fn(|_| Bank {
+            banks: array::from_fn(|_| Bank {
                 events: Vec::with_capacity(CYCLE_MAX_EVENTS),
                 revision: CycleRevision::first(),
             }),
@@ -314,18 +313,15 @@ fn takes(state: SlotState, operation: Operation) -> bool {
 
 impl CycleRuntime {
     pub(crate) fn new(observation: Option<Input<CycleObservation>>, root_capacity: usize) -> Self {
-        let outputs = (0..CYCLE_MAX_DESTINATIONS)
-            .map(|_| Output {
+        Self {
+            projector: None,
+            slots: array::from_fn(|_| Slot::empty()),
+            outputs: array::from_fn(|_| Output {
                 plan: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
                 scheduled: Vec::with_capacity(CYCLE_DESTINATION_EVENTS),
                 releases: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
                 ..Output::default()
-            })
-            .collect();
-        Self {
-            projector: None,
-            slots: (0..CYCLE_MAX_CYCLES).map(|_| Slot::empty()).collect(),
-            outputs,
+            }),
             fences: Vec::with_capacity(CYCLE_DESTINATION_RELEASES),
             laws: Vec::with_capacity(2 * root_capacity.saturating_add(2)),
             frontier: Frontier::new(root_capacity),
@@ -334,7 +330,6 @@ impl CycleRuntime {
             block: None,
             registrations: 0,
             max_lead: 0,
-            active: 0,
             published: false,
         }
     }
@@ -389,7 +384,7 @@ impl CycleRuntime {
             .map(|slot| slot.outputs)
             .chain(self.fences.iter().map(|fence| fence.pending))
             .fold(0, |used, mask| used | mask);
-        let mut routes = std::array::from_fn::<_, CYCLE_MAX_DESTINATIONS, _>(|i| {
+        let mut routes = array::from_fn::<_, CYCLE_MAX_DESTINATIONS, _>(|i| {
             self.outputs[i].binding.filter(|_| used & (1 << i) != 0)
         });
         let mut mask = 0u8;
@@ -440,7 +435,6 @@ impl CycleRuntime {
         if slot.state != SlotState::Clearing {
             self.fences.push(slot.fence(at, true));
         }
-        self.active = self.active.saturating_sub(usize::from(slot.live()));
         slot.faults = slot.faults.saturating_add(1);
         slot.last_fault = Some(fault);
         slot.sequence = None;
@@ -489,7 +483,12 @@ impl CycleRuntime {
     }
 
     pub(crate) fn quiescent(&self) -> bool {
-        self.active == 0 && self.fences.is_empty()
+        self.projector.is_none()
+            || (self.fences.is_empty()
+                && self
+                    .slots
+                    .iter()
+                    .all(|slot| !slot.live() && slot.outstanding.is_empty()))
     }
 
     pub(super) fn refresh_leads(&mut self) {
@@ -562,7 +561,6 @@ impl CycleRuntime {
                 frame: header.target,
             });
             slot.state = SlotState::Launching;
-            self.active += 1;
         } else {
             slot.next = Some(Staged {
                 operation: header.operation,
