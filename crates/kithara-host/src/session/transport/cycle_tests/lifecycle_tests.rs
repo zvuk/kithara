@@ -6,11 +6,13 @@ use kithara_test_utils::kithara;
 
 use super::{
     A, LEAD, NOTE, Session, Spec, admit, begin_pass_at, bf, bind, clear, faulted, fences, frame,
-    hit, ins, launch, ok, owned_session, proc_info_at, proc_store, process_transport, publish,
-    replace, restart_axis, resume, rev, run, running, scope, ses, settled_all, take,
+    hit, launch, ok, owned_session, proc_info_at, proc_store, process_transport, publish, replace,
+    restart_axis, rev, run, running, scope, ses, settled_all, take, wake_requests,
 };
 use crate::{
-    CycleEvent, CycleId, CycleReject, open_cycle_block,
+    CycleEvent, CycleLimits, CycleReject,
+    api::CycleEnvelope,
+    open_cycle_block,
     session::{graph, queue::settle_root_receipts},
 };
 
@@ -20,16 +22,9 @@ fn failed_wake_reports_each_request() {
     graph::idle(&mut state).expect("the stream stops");
     assert!(state.ctx.is_some() && state.stream.is_none());
     state.start_stream_fn = Box::new(|_, _, _, _, _| Err("offline".to_owned().into()));
-    let id = CycleId::new(1);
-    for (cycle, request) in [
-        (None, ins((1.0, NOTE, &[A], 4.0), &bus)),
-        (Some(id), resume(id, rev(), &bus)),
-    ] {
+    for (refusal, request) in wake_requests(&bus) {
+        let request = CycleEnvelope::new(request).take().expect("cycle request");
         assert!(state.apply_cycle(request).is_err());
-        let refusal = CycleEvent::Refused {
-            cycle,
-            reason: CycleReject::Refused,
-        };
         assert_eq!(take(&mut events), [refusal]);
         assert!(!state.cycles.retained());
     }
@@ -90,7 +85,13 @@ fn rebind_one_output_with_seven_survivors() {
 }
 
 #[kithara::test]
-fn replacement_pressure_reserves_interrupt_releases() {
+#[case::full(8, 5, 3)]
+#[case::single(1, 4, 4)]
+fn replacement_pressure_reserves_interrupt_releases(
+    #[case] count: usize,
+    #[case] rounds: u32,
+    #[case] accepted: u32,
+) {
     let mut state = owned_session();
     state.requested_max_block_frames = NonZeroU32::new(128);
     let bus = EventBus::new(256);
@@ -98,7 +99,7 @@ fn replacement_pressure_reserves_interrupt_releases() {
     short_block(&mut state, 0);
     begin_pass_at(&mut state, 128);
     let spec: Spec<'_> = (1.0, NOTE, &[A, LEAD], 4.0);
-    let ids: Vec<_> = (0..8)
+    let ids: Vec<_> = (0..count)
         .map(|_| launch(&mut state, &mut events, &bus, spec))
         .collect();
     let mut now = 128;
@@ -111,7 +112,7 @@ fn replacement_pressure_reserves_interrupt_releases() {
         assert_eq!(settled_all(&installed, id), [ok(96_000)]);
     }
     let mut revision = rev();
-    for round in 0..5 {
+    for round in 0..rounds {
         begin_pass_at(&mut state, now);
         state.iteration_clock.as_mut().expect("pass clock").delivery = FrameCount::new(128);
         for &id in &ids {
@@ -122,7 +123,7 @@ fn replacement_pressure_reserves_interrupt_releases() {
         short_block(&mut state, now);
         short_block(&mut state, now + 128);
         let events = take(&mut events);
-        let outcome = if round < 3 {
+        let outcome = if round < accepted {
             revision = revision.checked_next().expect("next revision");
             ok(now + 128 + 2048)
         } else {
@@ -143,7 +144,10 @@ fn replacement_pressure_reserves_interrupt_releases() {
     let mut info = proc_info_at(now);
     info.frames = 128;
     let view = open_cycle_block(proc_store(&mut state), &info).expect("release block");
-    for (binding, first) in [(A, 1u32), (LEAD, 4)] {
+    let limits = CycleLimits::new(48_000, 128);
+    let bound = limits.per_block(1.0, 1).expect("one-note cycle");
+    let last = accepted + 1;
+    for (binding, first) in [(A, 1), (LEAD, last)] {
         let batch = view.batch(bind(binding));
         assert!(batch.scheduled.is_empty());
         for &id in &ids {
@@ -154,9 +158,10 @@ fn replacement_pressure_reserves_interrupt_releases() {
                 .map(|r| (r.revision.get(), r.frame))
                 .collect();
             releases.sort_unstable();
+            assert!(releases.len() <= usize::try_from(bound).expect("bound fits"));
             assert_eq!(
                 releases,
-                (first..=4).map(|n| (n, frame(now))).collect::<Vec<_>>()
+                (first..=last).map(|n| (n, frame(now))).collect::<Vec<_>>()
             );
         }
     }

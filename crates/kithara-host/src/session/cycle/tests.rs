@@ -1,7 +1,4 @@
-use std::{
-    num::{NonZeroU16, NonZeroU32},
-    ops::Range,
-};
+use std::num::{NonZeroU16, NonZeroU32};
 
 use kithara_signal::{FrameCount, SessionFrame};
 use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
@@ -21,10 +18,6 @@ const DESTINATION_EVENTS: u32 = 512;
 const MAX_CYCLES: u32 = 8;
 const MAX_EVENTS: usize = 128;
 
-fn all<T>(events: &[PreparedEvent], project: impl Fn(&PreparedEvent) -> T) -> Vec<T> {
-    events.iter().map(project).collect()
-}
-
 pub(crate) fn note_on(offset: f64, note: u8, id: NoteId) -> TimedEvent {
     let event = MusicalEvent::NoteOn {
         note,
@@ -40,10 +33,6 @@ fn note_off(offset: f64, id: NoteId) -> TimedEvent {
 
 fn binding(destination: u16, lead: u32) -> Binding {
     Binding::new(DestinationId::new(destination), lead)
-}
-
-fn whole_session() -> Range<SessionFrame> {
-    SessionFrame::new(0)..SessionFrame::new(i64::MAX)
 }
 
 pub(crate) fn session_trajectory() -> TempoTrajectory {
@@ -68,36 +57,20 @@ fn paired_notes_survive_wrap_and_overlap() {
         note_off(3.5, NoteId::new(1)),
     ];
     let snapshot = CycleSnapshot::compile(4.0, &events).expect("invariant: paired notes compile");
-    let compiled = snapshot.events();
-    let ordinals = |index, back| Pairing {
-        ordinal: index,
-        back,
-    };
+    let compiled: [PreparedEvent; 5] = snapshot.events().try_into().expect("five events");
+    let pairs = [(0, 0), (2, 1), (2, 0), (3, 0), (0, 0)];
+    let expected = pairs.map(|(ordinal, back)| Pairing { ordinal, back });
     assert_eq!(
-        all(compiled, |event| event.offset()),
-        vec![0.0, 0.5, 1.0, 2.0, 3.5]
+        compiled.map(PreparedEvent::offset),
+        [0.0, 0.5, 1.0, 2.0, 3.5]
     );
-    assert_eq!(
-        all(compiled, |event| event.event()),
-        events.map(|timed| timed.event)
-    );
-    assert_eq!(
-        all(compiled, |event| event.attack_iteration(0).is_none()),
-        vec![false, true, false, false, false]
-    );
+    assert_eq!(compiled.map(PreparedEvent::event), events.map(|e| e.event));
+    let skipped = compiled.map(|event| event.attack_iteration(0).is_none());
+    assert_eq!(skipped, [false, true, false, false, false]);
     assert_eq!(compiled[1].attack_iteration(0), None);
     assert_eq!(compiled[1].attack_iteration(7), Some(6));
     assert_eq!((snapshot.len(), snapshot.is_empty()), (5, false));
-    assert_eq!(
-        all(compiled, |event| event.pairing()),
-        vec![
-            ordinals(0, 0),
-            ordinals(2, 1),
-            ordinals(2, 0),
-            ordinals(3, 0),
-            ordinals(0, 0)
-        ]
-    );
+    assert_eq!(compiled.map(PreparedEvent::pairing), expected);
 }
 
 #[kithara::test]
@@ -148,14 +121,11 @@ fn aggregate_bound_includes_fanout_and_releases() {
     let (rate, block) = (48_000.0, 480.0);
     let tempo = Tempo::MAX.beats_per_second();
     let cycles = |window: f64| (window * tempo / rate).ceil() + 1.0;
-    let per_block = limits
-        .per_block(1.0, 32)
-        .expect("invariant: 32 events admit a per-block bound");
-    let pending = limits
-        .outstanding(1.0, 32)
-        .expect("invariant: 32 events admit an outstanding bound");
+    let per_block = limits.charge(1.0, 32).expect("snapshot charge");
+    let pending = limits.outstanding(1.0, 32).expect("outstanding bound");
     let lead = f64::from(CycleLimits::MAX_LEAD);
     assert_eq!(f64::from(per_block), 32.0 * cycles(block + 2.0) + 2.0);
+    assert_eq!(limits.per_block(1.0, 32), Ok(96));
     assert_eq!(f64::from(pending), 32.0 * cycles(block + lead + 2.0));
     let mut fanout = Reservation::default();
     let (two, one, three) = (
@@ -180,15 +150,12 @@ fn aggregate_bound_includes_fanout_and_releases() {
     for _ in 0..MAX_CYCLES {
         assert_eq!(single.reserve(limits, 1.0, 1, &three), Ok(()));
     }
-    let bound = limits
-        .per_block(1.0, 1)
-        .expect("invariant: one event admits a per-block bound");
-    let waiting = limits
-        .outstanding(1.0, 1)
-        .expect("invariant: one event admits an outstanding bound");
+    let bound = limits.charge(1.0, 1).expect("snapshot charge");
+    let waiting = limits.outstanding(1.0, 1).expect("outstanding bound");
     let single_before = single;
     assert!(waiting <= DESTINATION_EVENTS);
     assert_eq!(MAX_CYCLES * bound, 32);
+    assert_eq!(limits.per_block(1.0, 1), Ok(34));
     let mut growth = Reservation::default();
     assert_eq!(growth.reserve(limits, 1.0 / 32.0, 1, &one), Ok(()));
     let before = growth;
@@ -222,13 +189,7 @@ fn launch_and_lead_bounds_are_enforced() {
         Err(CycleReject::Lead(DestinationId::new(3)))
     );
     assert_eq!(validate_bindings(&[]), Err(CycleReject::Unbound));
-    let five = [
-        binding(1, 0),
-        binding(2, 0),
-        binding(3, 0),
-        binding(4, 0),
-        binding(5, 0),
-    ];
+    let five = [1, 2, 3, 4, 5].map(|id| binding(id, 0));
     assert_eq!(validate_bindings(&five), Err(CycleReject::Bindings));
     let twice = [binding(1, 0), binding(1, 0)];
     assert_eq!(
@@ -239,6 +200,7 @@ fn launch_and_lead_bounds_are_enforced() {
     assert_eq!(window, SessionFrame::new(3528)..SessionFrame::new(i64::MAX));
     let trajectory = session_trajectory();
     let resolve = |origin, grid, window| resolve_launch(&trajectory, origin, grid, window);
+    let whole_session = || SessionFrame::new(0)..SessionFrame::new(i64::MAX);
     let grid = Some(4.0);
     let empty = SessionFrame::new(192_001)..SessionFrame::new(192_001);
     assert_eq!(resolve(8.0, grid, empty), Err(CycleReject::Window));

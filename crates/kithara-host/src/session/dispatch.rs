@@ -54,10 +54,9 @@ impl<C> OwnerPosts<C> {
                 posts.extend(mailbox.drain());
                 for Post { command, answer } in posts {
                     let releasing = O::release_id(&command);
-                    let outcome = match &preparation {
-                        Ok(()) => run_host_cmd(owner, command),
-                        Err(error) => Err(error.clone()),
-                    };
+                    let outcome = preparation
+                        .clone()
+                        .and_then(|()| run_host_cmd(owner, command));
                     match outcome {
                         Ok(_) if releasing.is_some() => {
                             if let Some(id) = releasing {

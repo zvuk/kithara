@@ -31,15 +31,15 @@ impl CycleLimits {
         }
     }
 
-    /// Greatest records one cycle writes for one destination in one block,
-    /// its release records included.
+    /// Record bound per block for one cycle at one destination, including all
+    /// pending releases. Count events across revisions with undelivered occurrences.
     ///
     /// # Errors
     /// Returns [`CycleReject::Overflow`] when `period` is not finite and
     /// positive, when the sample rate is zero, or when a bound is not a `u32`.
     pub fn per_block(self, period: f64, events: usize) -> Result<u32, CycleReject> {
         self.occurrences(period, events, 0)?
-            .checked_add(CYCLE_RELEASE_RECORDS)
+            .checked_add(bound(RELEASES))
             .ok_or(CycleReject::Overflow)
     }
 
@@ -51,13 +51,14 @@ impl CycleLimits {
         self.occurrences(period, events, CYCLE_MAX_LEAD_FRAMES)
     }
 
-    fn checked_events(self, period: f64, events: usize) -> Result<u32, CycleReject> {
-        let per_block = self.per_block(period, events)?;
+    pub(super) fn charge(self, period: f64, events: usize) -> Result<u32, CycleReject> {
         let outstanding = self.outstanding(period, events)?;
         if outstanding > bound(OUTSTANDING) {
             return Err(over("outstanding occurrences", outstanding, OUTSTANDING));
         }
-        Ok(per_block)
+        self.occurrences(period, events, 0)?
+            .checked_add(CYCLE_RELEASE_RECORDS)
+            .ok_or(CycleReject::Overflow)
     }
 
     fn occurrences(self, period: f64, events: usize, lead: u32) -> Result<u32, CycleReject> {
@@ -73,11 +74,7 @@ impl CycleLimits {
         let beats = f64::from(window) * Tempo::MAX.beats_per_second() / f64::from(rate.get());
         let events = u32::try_from(events).map_err(|_| CycleReject::Overflow)?;
         let bound = ((beats / period).ceil() + 1.0) * f64::from(events);
-        if bound.is_finite() && bound <= f64::from(u32::MAX) {
-            bound.to_u32().ok_or(CycleReject::Overflow)
-        } else {
-            Err(CycleReject::Overflow)
-        }
+        bound.to_u32().ok_or(CycleReject::Overflow)
     }
 }
 
@@ -112,7 +109,7 @@ fn over(resource: &'static str, required: u32, available: usize) -> CycleReject 
     CycleReject::Capacity {
         resource,
         required,
-        available: u32::try_from(available).unwrap_or(u32::MAX),
+        available: bound(available),
     }
 }
 
@@ -124,7 +121,7 @@ impl Reservation {
         events: usize,
         bindings: &[Binding],
     ) -> Result<(), CycleReject> {
-        let per_block = limits.checked_events(period, events)?;
+        let per_block = limits.charge(period, events)?;
         let mut next = *self;
         next.cycles = next.cycles.saturating_add(1);
         let mut fresh: Vec<Held> = Vec::new();
@@ -159,13 +156,9 @@ impl Reservation {
         if destinations > DESTINATIONS {
             return Err(over("destinations", bound(destinations), DESTINATIONS));
         }
-        for held in fresh {
-            let free = next
-                .held
-                .iter_mut()
-                .find(|held| held.is_none())
-                .ok_or(CycleReject::Overflow)?;
-            *free = Some(held);
+        let free = next.held.iter_mut().filter(|entry| entry.is_none());
+        for (entry, held) in free.zip(fresh) {
+            *entry = Some(held);
         }
         if let Some(excess) = next.held.iter().flatten().find_map(excess) {
             return Err(excess);
@@ -181,7 +174,7 @@ impl Reservation {
         events: usize,
         bindings: &[Binding],
     ) -> Result<(), CycleReject> {
-        let per_block = limits.checked_events(period, events)?;
+        let per_block = limits.charge(period, events)?;
         let mut next = *self;
         for held in next.bound_mut(bindings) {
             held.events = held.events.saturating_add(per_block);
@@ -200,7 +193,7 @@ impl Reservation {
         events: usize,
         bindings: &[Binding],
     ) {
-        if let Ok(per_block) = limits.per_block(period, events) {
+        if let Ok(per_block) = limits.charge(period, events) {
             for held in self.bound_mut(bindings) {
                 held.events = held.events.saturating_sub(per_block);
             }
@@ -214,7 +207,7 @@ impl Reservation {
         events: usize,
         bindings: &[Binding],
     ) {
-        let Ok(per_block) = limits.per_block(period, events) else {
+        let Ok(per_block) = limits.charge(period, events) else {
             return;
         };
         self.cycles = self.cycles.saturating_sub(1);

@@ -73,10 +73,7 @@ fn snap(period: f64, notes: &[(f64, u8, u16)]) -> CycleSnapshot {
 }
 
 fn channel(state: &mut Session) -> &mut ScopedSender<HostProtocol, DeckProtocol> {
-    state
-        .channel
-        .as_mut()
-        .expect("invariant: owner holds the channel")
+    state.channel.as_mut().expect("owner channel")
 }
 
 fn req(edit: CycleEdit, bus: &EventBus) -> CycleRequest {
@@ -103,9 +100,7 @@ fn replace(cycle: CycleId, expected: CycleRevision, period: f64, bus: &EventBus)
 }
 
 fn later() -> CycleRevision {
-    CycleRevision::first()
-        .checked_next()
-        .expect("invariant: a second revision exists")
+    rev().checked_next().expect("second revision")
 }
 
 fn ok(at: i64) -> Result<SessionFrame, CycleReject> {
@@ -158,9 +153,7 @@ fn faulted(events: &[CycleEvent], id: CycleId) -> Option<CycleFault> {
 
 fn admit(state: &mut Session, now: i64, request: CycleRequest) {
     begin_pass_at(state, now);
-    state
-        .apply_cycle(request)
-        .expect("invariant: the owner takes the request");
+    state.apply_cycle(request).expect("owner accepts request");
 }
 
 type Spec<'spec> = (f64, &'spec [(f64, u8, u16)], &'spec [(u16, u32)], f64);
@@ -183,6 +176,18 @@ fn pause(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleReques
 
 fn resume(cycle: CycleId, expected: CycleRevision, bus: &EventBus) -> CycleRequest {
     req(CycleEdit::Resume { cycle, expected }, bus)
+}
+
+pub(in crate::session) fn wake_requests(bus: &EventBus) -> [(CycleEvent, CycleRequest); 2] {
+    let id = CycleId::new(1);
+    let refusal = |cycle| CycleEvent::Refused {
+        cycle,
+        reason: CycleReject::Refused,
+    };
+    [
+        (refusal(None), ins((1.0, NOTE, &[A], 4.0), bus)),
+        (refusal(Some(id)), resume(id, rev(), bus)),
+    ]
 }
 
 fn launch(state: &mut Session, events: &mut Events, bus: &EventBus, spec: Spec<'_>) -> CycleId {
@@ -399,9 +404,7 @@ fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
     };
     let batch = root_batch(vec![part]);
     let queue = channel(state);
-    let (_, reserved) = queue
-        .reserve_root(batch)
-        .expect("invariant: proposal reserved");
+    let (_, reserved) = queue.reserve_root(batch).expect("proposal capacity");
     if staged {
         let vote = votes.into_iter().next().expect("invariant: one vote");
         queue
@@ -414,12 +417,10 @@ fn proposal(state: &mut Session, bpm: f64, staged: bool) -> Publication {
 }
 
 fn raw_step(state: &mut Session, bpm: f64, at: i64) {
-    let part = HostPart::Settings(step(bpm));
-    let batch = root_batch(vec![part]);
-    let queue = channel(state);
-    queue
+    let batch = root_batch(vec![HostPart::Settings(step(bpm))]);
+    channel(state)
         .send(When::At(frame(at)), batch)
-        .expect("invariant: step accepted");
+        .expect("tempo step");
 }
 
 #[kithara::test]
@@ -923,13 +924,10 @@ fn bounded_projection_under_full_load() {
     let snapshot = snap(1.0 / 32.0, &notes.collect::<Vec<_>>());
     let shape = (1.0 / 32.0, 26.0, 128, 1);
     let head = header(Operation::Install, 77, 5, target, shape);
-    let queue = channel(&mut state);
-    queue
-        .send(
-            When::At(frame(target)),
-            encode(head, Some(&snapshot), &[bind(LEAD)]),
-        )
-        .expect("invariant: batch accepted");
+    let batch = encode(head, Some(&snapshot), &[bind(LEAD)]);
+    channel(&mut state)
+        .send(When::At(frame(target)), batch)
+        .expect("install");
     let mut delivered = 0;
     let mut fault = None;
     for index in 1..=201 {
@@ -961,12 +959,8 @@ fn script(cycled: bool, id: BeatGridId) -> Vec<TransportObservation> {
     if cycled {
         let head = header(Operation::Install, 77, 1, 24_000, (1.0, 1.0, 1, 1));
         let batch = encode(head, Some(&snap(1.0, NOTE)), &[bind(A)]);
-        queue
-            .send(When::At(frame(24_000)), batch)
-            .expect("invariant: batch accepted");
-        queue
-            .publish()
-            .expect("invariant: an open channel publishes");
+        queue.send(When::At(frame(24_000)), batch).expect("install");
+        queue.publish().expect("open channel");
     }
     let mut snapshots = Vec::new();
     for index in 0..400 {

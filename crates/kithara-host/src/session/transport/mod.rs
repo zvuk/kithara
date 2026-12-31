@@ -6,7 +6,7 @@ mod node;
 mod process;
 
 #[cfg(test)]
-mod cycle_tests;
+pub(super) mod cycle_tests;
 #[cfg(test)]
 mod tests;
 

@@ -103,7 +103,7 @@ impl CycleRuntime {
         index.ok_or(TransportProcessError::CycleEdit)
     }
 
-    // A slot and its undelivered fences pin their output indices across revisions.
+    /// A slot and its undelivered fences pin their output indices across revisions.
     fn bind_outputs(
         &mut self,
         index: usize,
@@ -203,7 +203,7 @@ impl CycleRuntime {
             .unwrap_or(0);
     }
 
-    // Each live or paused revision owns one fence. A staged replacement owns another.
+    /// Each live or paused revision owns one fence. A staged replacement owns another.
     fn has_free_fence(&self) -> bool {
         let mut reserved = self.fences.len();
         for slot in &self.slots {

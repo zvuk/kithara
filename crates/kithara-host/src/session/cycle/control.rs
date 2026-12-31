@@ -16,6 +16,7 @@ use super::{
 };
 use crate::{
     PassClock,
+    api::CycleEnvelope,
     consts::CYCLE_MAX_BLOCK_FALLBACK,
     session::{
         dispatch,
@@ -72,6 +73,25 @@ impl CycleRequest {
     #[must_use]
     pub fn new(edit: CycleEdit, bus: EventBus) -> Self {
         Self { edit, bus }
+    }
+
+    fn refuse(self) {
+        let cycle = match self.edit {
+            CycleEdit::Install { .. } => None,
+            CycleEdit::Replace { cycle, .. }
+            | CycleEdit::Pause { cycle, .. }
+            | CycleEdit::Resume { cycle, .. }
+            | CycleEdit::Clear { cycle, .. } => Some(cycle),
+        };
+        report(&self.bus, cycle, Err(CycleReject::Refused));
+    }
+}
+
+impl Drop for CycleEnvelope {
+    fn drop(&mut self) {
+        if let Some(request) = self.take::<CycleRequest>() {
+            request.refuse();
+        }
     }
 }
 
@@ -741,18 +761,16 @@ impl<T, S> SessionState<T, S> {
 
 impl<T, S: HasPool<f32> + Send + Sync + 'static> SessionState<T, S> {
     pub(crate) fn apply_cycle(&mut self, request: CycleRequest) -> Result<Option<Seq>, PlayError> {
-        let CycleRequest { edit, bus } = request;
         if self.stream.is_none()
-            && matches!(edit, CycleEdit::Install { .. } | CycleEdit::Resume { .. })
+            && matches!(
+                request.edit,
+                CycleEdit::Install { .. } | CycleEdit::Resume { .. }
+            )
             && let Err(error) = ensure_ctx(self)
         {
-            let cycle = match edit {
-                CycleEdit::Resume { cycle, .. } => Some(cycle),
-                _ => None,
-            };
-            report(&bus, cycle, Err(CycleReject::Refused));
+            request.refuse();
             return Err(error.into());
         }
-        Ok(self.cycle_admit(edit, &bus))
+        Ok(self.cycle_admit(request.edit, &request.bus))
     }
 }

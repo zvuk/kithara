@@ -25,7 +25,7 @@ pub(crate) const CYCLE_DESTINATION_RELEASES: usize = 32;
 pub(crate) const CYCLE_OUTSTANDING_EVENTS: usize = 512;
 /// Frames a capacity window counts past its block.
 pub(crate) const CYCLE_MARGIN_FRAMES: u32 = 2;
-/// Release records the per-block bound adds.
+/// Release headroom charged per snapshot at admission.
 pub(crate) const CYCLE_RELEASE_RECORDS: u32 = 2;
 /// Shortest period one snapshot compiles, in beats.
 pub(crate) const CYCLE_MIN_PERIOD_BEATS: f64 = 1.0 / 32.0;
