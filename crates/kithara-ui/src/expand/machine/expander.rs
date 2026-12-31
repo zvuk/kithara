@@ -101,13 +101,10 @@ pub(crate) struct Expander<'m, 'v> {
     declarations: BTreeMap<String, Option<Interaction>>,
     pub(crate) interactions: BTreeMap<String, Behavior>,
     text: &'m TextDoc,
-    /// The surface whose content expands.
     surface: Option<Surface>,
     max_depth: usize,
 }
 
-/// A surface whose content expands: a popover with its open and close controls,
-/// or a modal.
 enum Surface {
     Popover(BindingRef, PopoverDismiss),
     Modal,
@@ -268,12 +265,11 @@ pub(in crate::expand) fn expand_at<'a>(
         text: machine.text,
         origin: uri.clone(),
     };
-    let mut declarations = BTreeMap::new();
+    let outer = std::mem::take(&mut machine.declarations);
     for (key, value) in &doc.interactions {
         let path = child_path(&context.prefix, &NodeId(key.clone()));
-        declarations.insert(path, Some(value.clone()));
+        machine.declarations.insert(path, Some(value.clone()));
     }
-    let outer = std::mem::replace(&mut machine.declarations, declarations);
     let root = walk(&context, &doc.root, depth, machine)?;
     let checked = std::mem::replace(&mut machine.declarations, outer);
     if let Some((path, _)) = checked.into_iter().find(|(_, value)| value.is_some()) {
@@ -411,15 +407,8 @@ fn expand_control(
     let Some(spec) = control_spec(context, control, &extra, &path, machine)? else {
         return walk(context, control, depth, machine);
     };
-    finish_control(
-        context,
-        control,
-        fields,
-        &path,
-        extra.as_refs(),
-        spec,
-        machine,
-    )
+    let bindings = extra.as_refs();
+    finish_control(context, control, fields, &path, bindings, spec, machine)
 }
 
 fn expand_adaptive(
@@ -507,7 +496,6 @@ fn expand_reveal(
     })
 }
 
-/// Refuses a surface of kind `inner` opening inside the surface being expanded.
 fn refuse_nested(
     context: &Context<'_>,
     path: &str,
@@ -720,7 +708,6 @@ fn intern_button(
     .transpose()
 }
 
-/// Where an object starts, where it ends, and what carries it between them.
 #[derive(Clone, Copy)]
 struct Track<'a> {
     layer: Option<&'a str>,
@@ -782,7 +769,6 @@ fn expand_object(
     })
 }
 
-/// A placement keeps its point, endpoints, and magnet through expansion.
 /// Position resolves per frame, and the owning stage resolves which placements
 /// accept it.
 fn expand_placed(
@@ -934,16 +920,9 @@ pub(in crate::expand) fn walk(
             anchor,
             content,
         } => {
+            let declared = (open, *at, *align, *dismiss);
             let subtrees = (anchor.as_ref(), content.as_ref());
-            expand_popover(
-                context,
-                node,
-                id,
-                (open, *at, *align, *dismiss),
-                subtrees,
-                depth,
-                machine,
-            )
+            expand_popover(context, node, id, declared, subtrees, depth, machine)
         }
         ControlNode::Modal {
             id,

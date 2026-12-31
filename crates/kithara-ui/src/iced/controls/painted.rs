@@ -78,11 +78,7 @@ pub(crate) enum Visual {
     Whole(VisualState),
 }
 
-/// All inputs to [`ControlPainter::draw`]: painter, data, bounds, pointer and
-/// pose. Derived equality covers the arguments themselves rather than a digest,
-/// so newly read data cannot be omitted from the key. Type parameters share one
-/// shape between `PaintKey<&Painter, &Data>` probes and `PaintKey<Painter, Data>`
-/// stored keys; struct-literal conversions require every field.
+/// Borrowed probes and stored keys compare every input to [`ControlPainter::draw`].
 #[derive(PartialEq)]
 pub(crate) struct PaintKey<Painter, Data> {
     data: Data,
@@ -332,10 +328,7 @@ where
         })
     }
 
-    /// The arguments this painter is about to draw from, named whole so that
-    /// the next frame can ask whether any of them moved. Borrowed rather than
-    /// copied: the frame that holds must not pay for what it drew from just to
-    /// learn that it held.
+    /// Borrow the painter and data so a cache hit requires no copies.
     fn key(&self, bounds: Rect, scale: f32, visual: Visual) -> ControlProbe<'_, Painter> {
         PaintKey {
             bounds,
@@ -369,10 +362,6 @@ where
         ))
     }
 
-    /// Replays the painter into the renderer at the box the layout gave it.
-    ///
-    /// The kept geometry is dropped only when the drawn list changed, so a
-    /// control that did not change is not tessellated again.
     fn paint_visual_into(
         &self,
         state: &ControlState<Painter>,
@@ -497,14 +486,12 @@ where
     ) {
         let bounds = layout.bounds();
         let cursor = self.cursor(cursor);
+        let visual = hovered(Painter::READS_POINTER, bounds, cursor);
         self.paint_visual_into(
             tree.state.downcast_ref::<ControlState<Painter>>(),
             renderer,
             bounds,
-            Visual::Whole(
-                self.painter
-                    .visual(hovered(Painter::READS_POINTER, bounds, cursor)),
-            ),
+            Visual::Whole(self.painter.visual(visual)),
         );
     }
 
@@ -638,12 +625,10 @@ where
         }
     }
 
-    fn gripped(&self, hit: Hit) -> Hit {
-        let hit = if self.paint.recording.is_some() {
-            hit
-        } else {
-            hit.unapply(self.paint.transform)
-        };
+    fn gripped(&self, mut hit: Hit) -> Hit {
+        if self.paint.recording.is_none() {
+            hit = hit.unapply(self.paint.transform);
+        }
         self.paint.painter.gripped(&self.paint.data, hit)
     }
 

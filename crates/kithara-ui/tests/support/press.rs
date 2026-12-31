@@ -142,7 +142,7 @@ impl App for Panel {
     fn update(&mut self, event: UiEvent) {
         match &event {
             UiEvent::Press { event: p, .. } if self.disable_on_down && p.kind == Down => {
-                self.off.set(true)
+                self.off.set(true);
             }
             UiEvent::Write {
                 value: WriteValue::Scalar(v),

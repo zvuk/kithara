@@ -9,13 +9,14 @@ use masonry::{
 
 use super::{MasonryRoot, MasonryRootError};
 use crate::{
-    interact::{PointerId, masonry::masonry_pointer_id},
+    interact::{PointerId, PressState, masonry::masonry_pointer_id},
     layout::{GeometryError, Insets},
     masonry::{
         retained::{MasonryState, node::Node, picker},
         scroll::AlignedWindow,
         widgets::{built::Within, mount::Design},
     },
+    module::BoundPress,
     render::presentation::Recording,
 };
 
@@ -140,10 +141,12 @@ where
             next.root.handle_pointer_event(c.press.clone());
         } else if !self.engines.iter().any(|old| {
             old.item.captures_pointer()
-                && next
-                    .engines
-                    .iter()
-                    .any(|new| new.within.shown() && picker::inherit_capture(&new.item, &old.item))
+                && next.engines.iter().any(|new| {
+                    new.within.shown()
+                        && picker::inherit_capture(&new.item, &old.item, |held, target| {
+                            self.slots(held) == next.slots(target)
+                        })
+                })
         }) {
             return None;
         }
@@ -209,8 +212,9 @@ where
         mut next: Self,
         transition: Option<(&MasonryState, &MasonryState)>,
     ) -> Result<(), MasonryRootError> {
+        type TapOwner = (Vec<(String, u64)>, String, Option<Recording>);
         next.set_insets(self.reserved, Insets::default())?;
-        let mut taps = Vec::new();
+        let mut taps: Vec<(TapOwner, BoundPress, PressState)> = Vec::new();
         picker::visit_taps(&self.engines, true, |target, timer| {
             let path = target.plan.path().to_owned();
             let owner = (self.slots(target), path, target.recording.clone());

@@ -355,6 +355,7 @@ impl HostedLayout {
     }
 
     pub(super) fn new(node: &ExpandedNode, ctx: Ctx<'_, '_>, skin: &Skin) -> Self {
+        let recording = |path| ctx.presentation?.recording(ctx.ui.resolve(path));
         let child = match node {
             ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
                 if ctx.ui.delegates_input(*path) =>
@@ -367,8 +368,7 @@ impl HostedLayout {
                 decorative,
                 ..
             } => {
-                let name = ctx.ui.resolve(*path);
-                if ctx.presentation.and_then(|p| p.recording(name)).is_some() {
+                if recording(*path).is_some() {
                     return Self::unposed(node, ctx, skin);
                 }
                 if *decorative || hit_region.is_some() {
@@ -386,8 +386,7 @@ impl HostedLayout {
             _ => Self::unposed(node, ctx, skin),
         };
         if let ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. } = node
-            && let Some(p) = ctx.presentation
-            && let Some(member) = p.recording(ctx.ui.resolve(*path))
+            && let Some(member) = recording(*path)
         {
             return Self::Layer(member, Box::new(child));
         }

@@ -121,16 +121,11 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] projection: Pro
             }
         }
         let edge = Pt { x: 100., ..AT };
-        for (missing, value) in [
-            (true, 0.5),
-            (false, f64::NAN),
-            (false, f64::INFINITY),
-            (false, 0.5),
-        ] {
-            ui.app().missing.set(missing);
-            ui.app().level.set(value);
+        for value in [None, Some(f64::NAN), Some(f64::INFINITY), Some(0.5)] {
+            ui.app().missing.set(value.is_none());
+            ui.app().level.set(value.unwrap_or(0.5));
             ui.frame(Duration::ZERO);
-            let visible = !missing && value.is_finite();
+            let visible = value.is_some_and(f64::is_finite);
             assert_eq!(capture(&mut ui, &mut camera, scale) != blank, visible);
             click(&mut ui, edge);
             assert_eq!(ui.app().events.len(), usize::from(visible));
@@ -339,25 +334,32 @@ fn slotted(key: Option<u64>) -> ScrollSnap {
         .build()
 }
 #[kithara::test]
-#[case::pending(true, 10, vec![Down, Up, Activate])]
-#[case::recycled(false, 20, vec![Down, Cancel])]
-#[case::expired_slot(true, 20, vec![Down, Up])]
-fn remount_taps(#[case] tap: bool, #[case] key: u64, #[case] expected: Vec<PressKind>) {
+#[case::pending(P::Up, 10, vec![Down, Up, Activate])]
+#[case::recycled(P::Down, 20, vec![Down, Cancel])]
+#[case::expired_slot(P::Up, 20, vec![Down, Up])]
+#[case::recognized(P::Move, 20, vec![Down, Repeat, Cancel])]
+#[case::retained(P::Move, 10, vec![Down, Repeat, Repeat, Up])]
+fn remount_presses(#[case] phase: P, #[case] key: u64, #[case] expected: Vec<PressKind>) {
     let art = r#"Optional(id:"holder",hidden:Model(id:"active"),child:Object(id:"card",layer:Some("art"),child:Text(id:"title",label:"Back")))"#;
-    let list = strip(r#"double:Command(id:"twice"),"#);
-    let fixture = Fixture::new(&stage(art, &list), DOUBLE);
+    let pad = r#""pad":Press(double_ms:250,stages:[(start_ms:100,interval_ms:100)],tolerance:8.)"#;
+    let fixture = Fixture::new(&stage(art, &strip(r#"double:Command(id:"twice"),"#)), pad);
     let mut ui = fixture.mount_panel(1, scroll_panel(Some(slotted(Some(key)))));
     let event = |phase| Input::Pointer(mouse(phase, Some(AT)));
     ui.input(event(P::Down));
-    if tap {
+    if phase == P::Up {
         ui.input(event(P::Up));
+    } else if phase == P::Move {
+        ui.frame(MS(100));
+        ui.input(Input::Pointer(mouse(P::Move, Some(Pt { y: 59., ..AT }))));
     }
     ui.app().active.set(true);
     ui.app().rebound.set(true);
-    ui.frame_with_input(MS(100), [event(P::Up)]);
+    ui.frame(MS(50));
+    ui.frame_with_input(MS(75), [event(P::Up)]);
     assert!(ui.take_transition_error().is_none());
     ui.frame(MS(250));
     assert_eq!(kinds(ui.app()), expected);
+    assert_eq!(ui.next_press_deadline(), None);
 }
 #[kithara::test]
 #[case::recycle(false, Some(20), false, 100)]
@@ -366,12 +368,7 @@ fn remount_taps(#[case] tap: bool, #[case] key: u64, #[case] expected: Vec<Press
 #[case::disable(false, Some(10), true, 100)]
 #[case::remove(false, Some(10), false, 250)]
 #[case::expired(false, Some(10), false, 251)]
-fn deferred_press_retires_in_both_hosts(
-    #[case] tap: bool,
-    #[case] key: Option<u64>,
-    #[case] disabled: bool,
-    #[case] retirement: u64,
-) {
+fn retire_tap(#[case] tap: bool, #[case] key: Option<u64>, #[case] off: bool, #[case] at: u64) {
     let attrs = r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),double:Command(id:"twice"),"#;
     let fixture = Fixture::new(&strip(attrs), DOUBLE);
     let compiled = fixture.compiled();
@@ -380,12 +377,11 @@ fn deferred_press_retires_in_both_hosts(
     let mut iced = Immediate::mount(panel(), &compiled, builtin::skin(), (120, 120));
     let mut ui = fixture.mount_panel(1, panel());
     let start = Instant::now() + MS(60_000);
-    let removed = retirement >= 250;
-    for time in [0, 100, 150, retirement.max(250), 300, 401] {
-        let delta = MS(time) - ui.clock().elapsed;
-        if time == retirement {
+    let removed = at >= 250;
+    for time in [0, 100, 150, at.max(250), 300, 401] {
+        if time == at {
             for p in [ui.app(), iced.app()] {
-                p.off.set(disabled);
+                p.off.set(off);
                 p.rebound.set(true);
                 p.removed.set(removed);
             }
@@ -394,20 +390,20 @@ fn deferred_press_retires_in_both_hosts(
                 checked(iced.show(&other));
             }
         }
-        ui.frame(delta);
+        ui.frame(MS(time) - ui.clock().elapsed);
         iced.window_at(AT, RedrawRequested(start + MS(time)));
         if time == 0 || (time == 150 && tap) {
             iced.click_at(AT);
             click(&mut ui, AT);
         }
         let mut expected = [Down, Up].repeat(1 + usize::from(tap && time >= 150));
-        let expired = (tap && time == 401) || (retirement > 250 && time > 250);
+        let expired = (tap && time == 401) || (at > 250 && time > 250);
         expected.extend(expired.then_some(Activate));
         for panel in [ui.app(), iced.app()] {
             assert_eq!(kinds(panel), expected, "at {time}");
         }
     }
-    if retirement > 250 {
+    if at > 250 {
         assert_eq!(ui.app().events, iced.app().events);
         assert!(matches!(iced.app().events.last(), Some(UiEvent::Write{key,..}) if key=="fire"));
     }
@@ -417,14 +413,9 @@ fn deferred_press_retires_in_both_hosts(
 #[case::disable(true, false, 500)]
 #[case::overdue(true, false, 501)]
 #[case::remove(false, true, 500)]
-fn active_retirement_clears_contact_and_face(
-    #[case] disable: bool,
-    #[case] remove: bool,
-    #[case] ms: u64,
-) {
-    let attrs =
-        r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),"#;
-    let f = Fixture::new(&strip(attrs), HOLD);
+fn retire_active_press(#[case] disable: bool, #[case] remove: bool, #[case] ms: u64) {
+    let pad = r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),"#;
+    let f = Fixture::new(&strip(pad), HOLD);
     let doc = f.compiled();
     let other = Fixture::fader(FADER, Some(Vertical)).compiled();
     let make = || scroll_panel(Some(slotted(Some(20))));
@@ -726,15 +717,11 @@ fn only_visible_faders_block_lower_commands(#[case] projection: Option<Projectio
     let fixture = Fixture::fader(&stage(BACK, FADER), projection);
     let mut ui = fixture.mount();
     let edge = Pt { x: 100., ..AT };
-    let states = [
-        (true, 0., "twice"),
-        (false, 0.5, "level"),
-        (false, f64::NAN, "twice"),
-        (true, 0., "twice"),
-    ];
-    for (i, (missing, value, key)) in states.into_iter().enumerate() {
-        ui.app().missing.set(missing);
-        ui.app().level.set(value);
+    let levels = [None, Some(0.5), Some(f64::NAN), None];
+    let keys = ["twice", "level", "twice", "twice"];
+    for (i, (value, key)) in levels.into_iter().zip(keys).enumerate() {
+        ui.app().missing.set(value.is_none());
+        ui.app().level.set(value.unwrap_or_default());
         ui.frame(Duration::ZERO);
         click(&mut ui, edge);
         assert_eq!(ui.app().events.len(), i + 1);

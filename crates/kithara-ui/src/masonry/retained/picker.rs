@@ -266,13 +266,6 @@ impl HostedEngine {
         engine.cursor(&targets)
     }
 
-    pub(crate) fn deadline(&self) -> Option<(Duration, String)> {
-        self.engine
-            .borrow()
-            .deadline()
-            .map(|(at, path)| (at, path.to_owned()))
-    }
-
     pub(crate) fn defers_press(
         &self,
         event: &PointerEvent,
@@ -640,6 +633,10 @@ impl HostedEngine {
     }
 
     delegate::delegate! {
+        to self.engine.borrow() {
+            #[expr($.map(|(at, path)| (at, path.to_owned())))]
+            pub(crate) fn deadline(&self) -> Option<(Duration, String)>;
+        }
         to self.engine.borrow_mut() {
             pub(crate) fn fire_press(&self, path: &str);
             pub(crate) fn set_press_time(&self, now: Duration);
@@ -675,7 +672,11 @@ pub(in crate::masonry) fn visit_taps(
     }
 }
 
-pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngine) -> bool {
+pub(in crate::masonry) fn inherit_capture<F: Fn(&EngineTarget, &EngineTarget) -> bool>(
+    next: &HostedEngine,
+    old: &HostedEngine,
+    same_slots: F,
+) -> bool {
     let Some(held) = old
         .mounted()
         .find(|t| old.engine.borrow().captures(t.plan.path()))
@@ -687,6 +688,7 @@ pub(in crate::masonry) fn inherit_capture(next: &HostedEngine, old: &HostedEngin
             && t.plan.path() == held.plan.path()
             && std::mem::discriminant(&t.plan) == std::mem::discriminant(&held.plan)
             && t.stood.shown() == held.stood.shown()
+            && same_slots(held, t)
     };
     if !next.mounted().any(same) {
         return false;
