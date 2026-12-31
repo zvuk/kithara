@@ -268,24 +268,32 @@ fn play(ui: &mut Ui<'_, Desk>, at: &mut Pt, act: Act) {
     };
     let point = |id, phase, at| Input::Pointer(PointerInput::new(id, button, phase, Some(at), 1));
     match act {
-        Commit(text) => drop(ui.input(Input::InputMethod(InputMethod::Commit(text)))),
+        Commit(text) => {
+            let _ = ui.input(Input::InputMethod(InputMethod::Commit(text)));
+        }
         Blur => ui.blur(),
-        HoldEnter => drop(ui.input(down(Key::Enter))),
+        HoldEnter => {
+            let _ = ui.input(down(Key::Enter));
+        }
         Resize(size) => ui.resize(size, 1.0),
         Press | Act::Secondary | Act::MiddleDown => {
-            drop(ui.input(point(MOUSE, PointerPhase::Down, *at)))
+            let _ = ui.input(point(MOUSE, PointerPhase::Down, *at));
         }
         Travel(across, up) => {
             *at = super::rack::pt(at.x + across, at.y - up);
             ui.input(point(MOUSE, PointerPhase::Move, *at));
         }
         Release | Act::RightUp | Act::MiddleUp => {
-            drop(ui.input(point(MOUSE, PointerPhase::Up, *at)))
+            let _ = ui.input(point(MOUSE, PointerPhase::Up, *at));
         }
-        Wheel => drop(ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)))),
-        Shift(held) => drop(ui.input(Input::ModifiersChanged(Modifiers::new(
-            false, false, false, held,
-        )))),
+        Wheel => {
+            let _ = ui.input(Input::Wheel(kithara_ui::interact::Scroll::lines(-1.0)));
+        }
+        Shift(held) => {
+            let _ = ui.input(Input::ModifiersChanged(Modifiers::new(
+                false, false, false, held,
+            )));
+        }
         Act::Key(key, ..) => {
             ui.input(down(key));
             ui.input(Input::KeyReleased { key, modifiers });
