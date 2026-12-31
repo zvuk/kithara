@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-use std::{cell::RefCell, num::NonZeroU32};
+use std::{
+    cell::RefCell,
+    f64::consts::{PI, TAU},
+    num::NonZeroU32,
+};
 
 use criterion::{BatchSize, BenchmarkGroup, Criterion, Throughput, measurement::WallTime};
 use kithara_assets::{AssetStore, StorageBackend};
@@ -13,8 +17,8 @@ use kithara_bufpool::{
     OverallBudget, Pool, PoolConfig, PoolKey, PoolRegion, PoolSlot, SampleBuffer, VecKey,
 };
 use kithara_platform::CancelScope;
-use kithara_sample::{Sample, pcm16_to_f32};
-use kithara_signal::AudioSpec;
+use kithara_sample::{RoundNearest, Sample, pcm16_to_f32};
+use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_test_utils::{
     bufpool::{self, TestPools},
     kithara_platform::time::Duration,
@@ -41,6 +45,16 @@ mod consts {
     pub(super) const DISK_BATCH: usize = 2_048;
     pub(super) const TYPED_RAM: usize = 1_048_576;
     pub(super) const GROUP: &str = "audio_cache";
+    pub(super) const CLICK_BLOCK: usize = 512;
+    pub(super) const CLICK_LEVEL: f32 = 1.0;
+    pub(super) const CLICK_ATTACK_SECONDS: f64 = 0.002;
+    pub(super) const CLICK_DECAY_SECONDS: f64 = 0.035;
+    pub(super) const CLICK_HOLD_SECONDS: f64 = 0.020;
+    pub(super) const CLICK_RELEASE_SECONDS: f64 = 0.080;
+    pub(super) const CLICK_BEAT_HZ: f64 = 1_760.0;
+    pub(super) const CLICK_DOWNBEAT_HZ: f64 = 2_200.0;
+    pub(super) const CLICK_BEAT_RATIO: f64 = 0.625;
+    pub(super) const CLICK_DEPTH: f64 = 1.0;
 }
 
 type I16Key = VecKey<Sample<i16>, 8>;
@@ -969,6 +983,347 @@ fn bench_disk(group: &mut BenchmarkGroup<'_, WallTime>) {
     disk_prefetch::bench_directional_prefetch(group);
 }
 
+/// A checked `f64 -> f32` narrowing with the production rounding law.
+fn narrow(value: f64) -> f32 {
+    Sample::<f64>::new(value)
+        .and_then(|sample| sample.try_convert::<Sample<f32>, _>(RoundNearest))
+        .expect("a finite click operand fits f32")
+        .get()
+}
+
+fn split(value: f64) -> [f32; 3] {
+    let head = narrow(value);
+    let rest = value - f64::from(head);
+    let middle = narrow(rest);
+    let tail = rest - f64::from(middle);
+    [head, middle, narrow(tail)]
+}
+
+fn join(planes: &[&[f32]; 3], index: usize) -> f64 {
+    let part = |plane: usize| planes[plane].get(index).copied().unwrap_or_default();
+    f64::from(part(0)) + f64::from(part(1)) + f64::from(part(2))
+}
+
+fn elapsed_of(frame: usize) -> f64 {
+    f64::from(u32::try_from(frame).unwrap_or(u32::MAX))
+}
+
+/// The envelope of one click in frames, and the tone and duck it holds at
+/// each elapsed frame.
+struct ClickFrames {
+    attack: f64,
+    decay: f64,
+    hold: f64,
+    release: f64,
+}
+
+impl ClickFrames {
+    fn new(rate: f64) -> Self {
+        Self {
+            attack: (consts::CLICK_ATTACK_SECONDS * rate).round().max(1.0),
+            decay: (consts::CLICK_DECAY_SECONDS * rate).round().max(1.0),
+            hold: (consts::CLICK_HOLD_SECONDS * rate).round(),
+            release: (consts::CLICK_RELEASE_SECONDS * rate).round().max(1.0),
+        }
+    }
+
+    fn total(&self) -> f64 {
+        self.attack + self.decay + self.hold + self.release
+    }
+
+    fn frame_count(&self) -> usize {
+        let mut count = 0;
+        while elapsed_of(count) < self.total() {
+            count += 1;
+        }
+        count
+    }
+
+    fn at(&self, elapsed: f64, from: f64) -> (f64, f64) {
+        let fallen = elapsed - self.attack;
+        let released = fallen - self.decay - self.hold;
+        if elapsed < self.attack {
+            let rise = 0.5 * (1.0 - (PI * elapsed / self.attack).cos());
+            (rise, from.mul_add(1.0 - rise, rise))
+        } else if fallen < self.decay {
+            (0.5 * (1.0 + (PI * fallen / self.decay).cos()), 1.0)
+        } else if released < 0.0 {
+            (0.0, 1.0)
+        } else if released < self.release {
+            (0.0, 0.5 * (1.0 + (PI * released / self.release).cos()))
+        } else {
+            (0.0, 0.0)
+        }
+    }
+}
+
+/// The duck the callback derives from the pinned tone and duck operands.
+fn duck_branch(frames: &ClickFrames, elapsed: f64, tone: f64, duck: f64, from: f64) -> f64 {
+    let fallen = elapsed - frames.attack;
+    let released = fallen - frames.decay - frames.hold;
+    if elapsed < frames.attack {
+        from.mul_add(1.0 - tone, tone)
+    } else if fallen < frames.decay || released < 0.0 {
+        1.0
+    } else if released < frames.release {
+        duck
+    } else {
+        0.0
+    }
+}
+
+fn click_peak(downbeat: bool, level: f32) -> f64 {
+    let peak = f64::from(level);
+    if downbeat {
+        peak
+    } else {
+        peak * consts::CLICK_BEAT_RATIO
+    }
+}
+
+/// The click and the gain of one frame, synthesized per frame.
+fn click_frame(
+    downbeat: bool,
+    elapsed: f64,
+    rate: f64,
+    frames: &ClickFrames,
+    level: f32,
+    from: f64,
+) -> (f32, f32) {
+    let hz = if downbeat {
+        consts::CLICK_DOWNBEAT_HZ
+    } else {
+        consts::CLICK_BEAT_HZ
+    };
+    let sine = (TAU * (elapsed * (hz / rate)).fract()).sin();
+    let (tone, duck) = frames.at(elapsed, from);
+    (
+        narrow(click_peak(downbeat, level) * sine * tone),
+        narrow(1.0 - consts::CLICK_DEPTH * duck),
+    )
+}
+
+struct MaterializedClick {
+    audio: MaterializedAudio,
+    base: Vec<f32>,
+    out: Vec<f32>,
+    downbeat: bool,
+    total: usize,
+}
+
+struct SynthesizedClick {
+    base: Vec<f32>,
+    out: Vec<f32>,
+    downbeat: bool,
+}
+
+fn click_cache(frames: usize) -> GraphCache {
+    let scope = CancelScope::new(None);
+    AudioCache::try_new::<f32>(
+        AudioCacheConfig::new(consts::READ_RAM, frames),
+        bufpool::pools(),
+        &scope.token(),
+    )
+    .expect("click cache")
+}
+
+fn prepare_materialized_click(
+    downbeat: bool,
+    rate: f64,
+    frames: &ClickFrames,
+) -> MaterializedClick {
+    let total = frames.frame_count();
+    let mut cache = click_cache(total);
+    let spec = AudioSpec::new(
+        ChannelLayout::unspecified(12),
+        NonZeroU32::new(consts::RATE_HZ).expect("nonzero 48 kHz"),
+    );
+    let key = cache
+        .key(TrackScope::new(if downbeat { 2 } else { 1 }), spec)
+        .expect("click key");
+    let audio = cache
+        .materialize(&key, total, &mut |frame, channel| {
+            let elapsed = elapsed_of(frame);
+            let operand = match channel / 3 {
+                0 => (TAU * (elapsed * (consts::CLICK_BEAT_HZ / rate)).fract()).sin(),
+                1 => (TAU * (elapsed * (consts::CLICK_DOWNBEAT_HZ / rate)).fract()).sin(),
+                2 => frames.at(elapsed, 0.0).0,
+                _ => frames.at(elapsed, 0.0).1,
+            };
+            Ok(split(operand)[channel % 3])
+        })
+        .expect("materialized click");
+    drop(cache);
+    MaterializedClick {
+        audio,
+        base: vec![0.25; consts::CLICK_BLOCK],
+        out: vec![0.0; consts::CLICK_BLOCK],
+        downbeat,
+        total,
+    }
+}
+
+fn prepare_synthesized_click(downbeat: bool) -> SynthesizedClick {
+    SynthesizedClick {
+        base: vec![0.25; consts::CLICK_BLOCK],
+        out: vec![0.0; consts::CLICK_BLOCK],
+        downbeat,
+    }
+}
+
+fn render_materialized_click(
+    case: &mut MaterializedClick,
+    start: usize,
+    frames: &ClickFrames,
+    level: f32,
+) {
+    let reader = case.audio.reader();
+    let page = reader.page(0).expect("pinned click page");
+    let head = if case.downbeat { 3 } else { 0 };
+    let sine = [
+        page.channel(head).expect("sine head"),
+        page.channel(head + 1).expect("sine middle"),
+        page.channel(head + 2).expect("sine tail"),
+    ];
+    let tone = [
+        page.channel(6).expect("tone head"),
+        page.channel(7).expect("tone middle"),
+        page.channel(8).expect("tone tail"),
+    ];
+    let duck_planes = [
+        page.channel(9).expect("duck head"),
+        page.channel(10).expect("duck middle"),
+        page.channel(11).expect("duck tail"),
+    ];
+    let peak = click_peak(case.downbeat, level);
+    for (index, slot) in case.out.iter_mut().enumerate() {
+        let frame = (start + index) % case.total;
+        let sine = join(&sine, frame);
+        let tone = join(&tone, frame);
+        let duck = duck_branch(
+            frames,
+            elapsed_of(frame),
+            tone,
+            join(&duck_planes, frame),
+            0.0,
+        );
+        *slot = case.base[index].mul_add(
+            narrow(1.0 - consts::CLICK_DEPTH * duck),
+            narrow(peak * sine * tone),
+        );
+    }
+}
+
+fn render_synthesized_click(
+    case: &mut SynthesizedClick,
+    start: usize,
+    total: usize,
+    rate: f64,
+    frames: &ClickFrames,
+    level: f32,
+) {
+    for (index, slot) in case.out.iter_mut().enumerate() {
+        let (click, gain) = click_frame(
+            case.downbeat,
+            elapsed_of((start + index) % total),
+            rate,
+            frames,
+            level,
+            0.0,
+        );
+        *slot = case.base[index].mul_add(gain, click);
+    }
+}
+
+fn bench_materialized_click(group: &mut BenchmarkGroup<'_, WallTime>) {
+    let rate = f64::from(consts::RATE_HZ);
+    let frames = ClickFrames::new(rate);
+    let total = frames.frame_count();
+    group.throughput(Throughput::Elements(
+        u64::try_from(consts::CLICK_BLOCK).expect("block frames"),
+    ));
+    for (label, downbeat) in [("beat", false), ("downbeat", true)] {
+        for level in [consts::CLICK_LEVEL, 0.5] {
+            let mut materialized = prepare_materialized_click(downbeat, rate, &frames);
+            let mut synthesized = prepare_synthesized_click(downbeat);
+            let mut start = 0;
+            while start < total {
+                let span = consts::CLICK_BLOCK.min(total - start);
+                let mut pinned = vec![0.0; span];
+                let mut per_frame = vec![0.0; span];
+                materialized.out.clear();
+                materialized.out.resize(span, 0.0);
+                synthesized.out.clear();
+                synthesized.out.resize(span, 0.0);
+                materialized.base.clear();
+                materialized.base.resize(span, 0.25);
+                synthesized.base.clear();
+                synthesized.base.resize(span, 0.25);
+                assert_no_alloc::assert_no_alloc(|| {
+                    render_materialized_click(&mut materialized, start, &frames, level);
+                    render_synthesized_click(&mut synthesized, start, total, rate, &frames, level);
+                });
+                pinned.copy_from_slice(&materialized.out);
+                per_frame.copy_from_slice(&synthesized.out);
+                assert!(
+                    pinned
+                        .iter()
+                        .zip(&per_frame)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "a materialized {label} click at {level} matches per-frame synthesis"
+                );
+                start += span;
+            }
+            materialized.base.clear();
+            materialized.base.resize(consts::CLICK_BLOCK, 0.25);
+            materialized.out.clear();
+            materialized.out.resize(consts::CLICK_BLOCK, 0.0);
+            synthesized.base.clear();
+            synthesized.base.resize(consts::CLICK_BLOCK, 0.25);
+            synthesized.out.clear();
+            synthesized.out.resize(consts::CLICK_BLOCK, 0.0);
+            let mut pinned_start = 0;
+            group.bench_function(
+                format!("materialized_click/{label}/{level}/materialized"),
+                |b| {
+                    b.iter(|| {
+                        assert_no_alloc::assert_no_alloc(|| {
+                            render_materialized_click(
+                                std::hint::black_box(&mut materialized),
+                                pinned_start,
+                                &frames,
+                                level,
+                            );
+                        });
+                        pinned_start = (pinned_start + 1) % total;
+                        std::hint::black_box(&materialized.out);
+                    });
+                },
+            );
+            let mut per_frame_start = 0;
+            group.bench_function(
+                format!("materialized_click/{label}/{level}/per_frame"),
+                |b| {
+                    b.iter(|| {
+                        assert_no_alloc::assert_no_alloc(|| {
+                            render_synthesized_click(
+                                std::hint::black_box(&mut synthesized),
+                                per_frame_start,
+                                total,
+                                rate,
+                                &frames,
+                                level,
+                            );
+                        });
+                        per_frame_start = (per_frame_start + 1) % total;
+                        std::hint::black_box(&synthesized.out);
+                    });
+                },
+            );
+        }
+    }
+}
+
 fn criterion_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group(consts::GROUP);
     group.sample_size(20);
@@ -980,6 +1335,7 @@ fn criterion_benchmarks(c: &mut Criterion) {
     bench_lru_undo(&mut group);
     bench_typed_conversion(&mut group);
     bench_disk(&mut group);
+    bench_materialized_click(&mut group);
     group.finish();
 }
 

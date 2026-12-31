@@ -12,13 +12,16 @@ use firewheel::{
         NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
     },
 };
-use kithara_bufpool::{HasPool, PoolError, PoolRegion};
+use kithara_audio_cache::{
+    AudioCache, AudioCacheConfig, AudioProducer, CacheError, PageView, ReservedAudio, TrackScope,
+};
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_config::Config;
 use kithara_dsp::delay::DelayLine;
 use kithara_effects::{CeilingGlide, LimiterConfig};
-use kithara_platform::time::Duration;
+use kithara_platform::{CancelScope, time::Duration};
 use kithara_render::rt::read_render_context;
-use kithara_signal::SessionFrame;
+use kithara_signal::{AudioSpec, ChannelLayout, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
@@ -62,6 +65,15 @@ mod consts {
     };
     pub(super) const IDENTITY_GAIN: [f32; DELAY_CHUNK_FRAMES] = [1.0; DELAY_CHUNK_FRAMES];
     pub(super) const IDENTITY_CLICK: [f32; DELAY_CHUNK_FRAMES] = [-0.0; DELAY_CHUNK_FRAMES];
+    /// Planes of one pinned click page. Each operand the callback needs
+    /// travels as its exact `f64` value split into three `f32` parts.
+    pub(super) const PLANE_PARTS: usize = 3;
+    pub(super) const CLICK_PLANES: u16 = 12;
+    pub(super) const BEAT_SINE_HEAD: usize = 0;
+    pub(super) const DOWNBEAT_SINE_HEAD: usize = 3;
+    pub(super) const TONE_HEAD: usize = 6;
+    pub(super) const DUCK_HEAD: usize = 9;
+    pub(super) const CLICK_SOURCE: u64 = 1;
 }
 
 /// How the Host metronome sounds. A click is a sine tone with a 2 ms
@@ -174,6 +186,10 @@ impl Shape {
 /// The limiter's mix trails the session by its lookahead. The metronome
 /// delays its duck and click by the same frames so both align with the
 /// music they were rendered for.
+///
+/// The click and its duck come from pinned [`ReservedAudio`] pages
+/// that the processor renders once off the audio thread. The callback
+/// copies from those pages and runs no trigonometry.
 #[derive_where::derive_where(Clone, Debug)]
 pub(crate) struct MetronomeNode<S> {
     shape: Shape,
@@ -237,63 +253,302 @@ impl Envelope {
     }
 }
 
+/// The exact `f64` value of a duck as three `f32` planes. A page holds only
+/// `f32`, so a duck the callback must reproduce bit for bit travels as its
+/// head, middle and tail. Each step subtracts a value that fits, so the three
+/// parts add back to the original without rounding.
+fn split(value: f64) -> [f32; 3] {
+    let head = value.to_f32().unwrap_or_default();
+    let rest = value - f64::from(head);
+    let middle = rest.to_f32().unwrap_or_default();
+    let tail = rest - f64::from(middle);
+    [head, middle, tail.to_f32().unwrap_or_default()]
+}
+
+fn join(head: f32, middle: f32, tail: f32) -> f64 {
+    f64::from(head) + f64::from(middle) + f64::from(tail)
+}
+
+/// The off-RT producer of one click page. It writes twelve planes: the sine
+/// of each click kind, the tone and the duck, each as three parts. A page
+/// carries no level, so one page serves every level the callback applies.
+///
+/// [`ReservedAudio::refill`] walks frames outside channels. The producer
+/// evaluates each frame once and serves its planes from one memo.
+struct ClickProducer {
+    envelope: Envelope,
+    elapsed: f64,
+    next_frame: usize,
+    cached: Option<usize>,
+    beat_cycles: f64,
+    downbeat_cycles: f64,
+    operands: [[f32; 3]; 4],
+}
+
+impl ClickProducer {
+    fn new(rate: f64, shape: Shape, start: f64) -> Self {
+        Self {
+            envelope: Envelope::new(shape, rate),
+            elapsed: start,
+            next_frame: 0,
+            cached: None,
+            beat_cycles: consts::BEAT_HZ / rate,
+            downbeat_cycles: consts::DOWNBEAT_HZ / rate,
+            operands: [[0.0; 3]; 4],
+        }
+    }
+
+    /// The frames this page holds, counted with the callback's own
+    /// `elapsed += 1.0` sequence.
+    fn frame_count(&self) -> usize {
+        let frames = self.envelope.frames();
+        let mut at = self.elapsed;
+        let mut count = 0;
+        while at < frames {
+            count += 1;
+            at += 1.0;
+        }
+        count
+    }
+
+    fn advance(&mut self) {
+        let elapsed = self.elapsed;
+        let beat = (TAU * (elapsed * self.beat_cycles).fract()).sin();
+        let downbeat = (TAU * (elapsed * self.downbeat_cycles).fract()).sin();
+        let (tone, duck) = self.envelope.at(elapsed, 0.0);
+        self.operands = [split(beat), split(downbeat), split(tone), split(duck)];
+        self.elapsed += 1.0;
+    }
+}
+
+impl AudioProducer<f32> for ClickProducer {
+    fn sample(&mut self, frame: usize, channel: usize) -> Result<f32, CacheError> {
+        if self.cached != Some(frame) {
+            if frame != self.next_frame {
+                return Err(CacheError::Configuration);
+            }
+            self.advance();
+            self.cached = Some(frame);
+            self.next_frame = frame + 1;
+        }
+        self.operands
+            .get(channel / consts::PLANE_PARTS)
+            .and_then(|operand| operand.get(channel % consts::PLANE_PARTS))
+            .copied()
+            .ok_or(CacheError::Configuration)
+    }
+}
+
+/// Borrowed planes of one pinned click page.
+struct Planes<'page> {
+    beat_sine: [&'page [f32]; 3],
+    downbeat_sine: [&'page [f32]; 3],
+    tone: [&'page [f32]; 3],
+    duck: [&'page [f32]; 3],
+}
+
+fn parts<'page>(page: &PageView<'page, f32>, head: usize) -> Option<[&'page [f32]; 3]> {
+    Some([
+        page.channel(head).ok()?,
+        page.channel(head + 1).ok()?,
+        page.channel(head + 2).ok()?,
+    ])
+}
+
+fn parts_at(planes: &[&[f32]; 3], index: usize) -> Option<f64> {
+    Some(join(
+        *planes[0].get(index)?,
+        *planes[1].get(index)?,
+        *planes[2].get(index)?,
+    ))
+}
+
+/// The reserved click pages of one click configuration. Both slots stay
+/// charged to the caller's region from construction on, so a rate change
+/// rewrites them in place and never allocates.
+struct Bank {
+    primary: ReservedAudio,
+    continuation: ReservedAudio,
+    rate: Option<NonZeroU32>,
+}
+
+impl Bank {
+    /// Reserve both slots at the session maximum rate.
+    fn reserve<S>(
+        pools: &PoolRegion<S>,
+        max_rate: NonZeroU32,
+        shape: Shape,
+    ) -> Result<Self, CacheError>
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
+        let frames = Envelope::new(shape, f64::from(max_rate.get()))
+            .frames()
+            .to_usize()
+            .ok_or(CacheError::Configuration)?;
+        Ok(Self {
+            primary: Self::slot(pools, max_rate, shape, frames)?,
+            continuation: Self::slot(pools, max_rate, shape, frames)?,
+            rate: None,
+        })
+    }
+
+    fn slot<S>(
+        pools: &PoolRegion<S>,
+        rate: NonZeroU32,
+        shape: Shape,
+        frames: usize,
+    ) -> Result<ReservedAudio, CacheError>
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
+        let scope = CancelScope::new(None);
+        let mut cache = AudioCache::try_new::<f32>(
+            AudioCacheConfig::new(pools.stats().max_bytes, frames),
+            pools.clone(),
+            &scope.token(),
+        )?;
+        let spec = AudioSpec::new(ChannelLayout::unspecified(consts::CLICK_PLANES), rate);
+        let key = cache.key(
+            TrackScope::new(consts::CLICK_SOURCE).with_params_hash(params(rate, shape, 0.0)),
+            spec,
+        )?;
+        cache.reserve_page(&key)
+    }
+
+    /// Rewrite one reserved slot for `rate` from `start`.
+    fn fill(
+        slot: &mut ReservedAudio,
+        rate: NonZeroU32,
+        shape: Shape,
+        start: f64,
+    ) -> Result<(), CacheError> {
+        let spec = AudioSpec::new(ChannelLayout::unspecified(consts::CLICK_PLANES), rate);
+        let mut producer = ClickProducer::new(f64::from(rate.get()), shape, start);
+        let frames = producer.frame_count();
+        if frames == 0 {
+            return Err(CacheError::Configuration);
+        }
+        slot.refill(spec, frames, &mut producer)
+    }
+
+    fn planes(&self, tail: bool) -> Option<Planes<'_>> {
+        self.rate?;
+        let slot = if tail {
+            &self.continuation
+        } else {
+            &self.primary
+        };
+        let audio = slot.audio()?;
+        let reader = audio.reader();
+        let page = reader.page(0).ok()?;
+        Some(Planes {
+            beat_sine: parts(&page, consts::BEAT_SINE_HEAD)?,
+            downbeat_sine: parts(&page, consts::DOWNBEAT_SINE_HEAD)?,
+            tone: parts(&page, consts::TONE_HEAD)?,
+            duck: parts(&page, consts::DUCK_HEAD)?,
+        })
+    }
+}
+
+fn params(rate: NonZeroU32, shape: Shape, start: f64) -> u64 {
+    [shape.depth, shape.decay, shape.hold, shape.release, start]
+        .into_iter()
+        .fold(u64::from(rate.get()), |hash, value| {
+            hash.rotate_left(7) ^ value.to_bits()
+        })
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Click {
+    /// Frames taken from the pinned page so far.
+    index: usize,
     elapsed: f64,
     rate: f64,
-    hz: f64,
-    peak: f64,
+    /// The level this click sounds at.
+    level: f32,
     from: f64,
     shape: Shape,
+    downbeat: bool,
+    tail: bool,
 }
 
 impl Click {
     fn new(downbeat: bool, sample_rate: NonZeroU32, level: f32, shape: Shape, from: f64) -> Self {
-        let peak = f64::from(level);
-        let (hz, peak) = if downbeat {
-            (consts::DOWNBEAT_HZ, peak)
-        } else {
-            (consts::BEAT_HZ, peak * consts::BEAT_RATIO)
-        };
         Self {
+            index: 0,
             elapsed: 0.0,
             rate: f64::from(sample_rate.get()),
-            hz,
-            peak,
+            level,
             from,
             shape,
+            downbeat,
+            tail: false,
         }
     }
 
-    fn duck(&self) -> f64 {
-        Envelope::new(self.shape, self.rate)
-            .at(self.elapsed, self.from)
-            .1
+    fn peak(&self) -> f64 {
+        let peak = f64::from(self.level);
+        if self.downbeat {
+            peak
+        } else {
+            peak * consts::BEAT_RATIO
+        }
     }
 
-    fn render(&mut self, gain: &mut [f32], click: &mut [f32]) -> bool {
+    /// The duck at `elapsed` from the pinned tone and duck operands.
+    fn duck_at(&self, tone: f64, duck: f64, elapsed: f64) -> f64 {
+        let envelope = Envelope::new(self.shape, self.rate);
+        let fallen = elapsed - envelope.attack;
+        let released = fallen - envelope.decay - envelope.hold;
+        if elapsed < envelope.attack {
+            self.from.mul_add(1.0 - tone, tone)
+        } else if fallen < envelope.decay || released < 0.0 {
+            1.0
+        } else if released < envelope.release {
+            duck
+        } else {
+            0.0
+        }
+    }
+
+    fn duck(&self, planes: &Planes<'_>) -> f64 {
+        let (Some(tone), Some(duck)) = (
+            parts_at(&planes.tone, self.index),
+            parts_at(&planes.duck, self.index),
+        ) else {
+            return 0.0;
+        };
+        self.duck_at(tone, duck, self.elapsed)
+    }
+
+    fn render(&mut self, gain: &mut [f32], click: &mut [f32], planes: &Planes<'_>) -> bool {
         let envelope = Envelope::new(self.shape, self.rate);
         let frames = envelope.frames();
-        let cycles_per_frame = self.hz / self.rate;
+        let peak = self.peak();
+        let sine_planes = if self.downbeat {
+            &planes.downbeat_sine
+        } else {
+            &planes.beat_sine
+        };
         for (gain, click) in gain.iter_mut().zip(click) {
             if self.elapsed >= frames {
                 break;
             }
-            let phase = (self.elapsed * cycles_per_frame).fract();
-            let (tone, duck) = envelope.at(self.elapsed, self.from);
+            let (Some(sine), Some(tone), Some(duck)) = (
+                parts_at(sine_planes, self.index),
+                parts_at(&planes.tone, self.index),
+                parts_at(&planes.duck, self.index),
+            ) else {
+                return false;
+            };
+            let duck = self.duck_at(tone, duck, self.elapsed);
             self.elapsed += 1.0;
             *gain = (1.0 - self.shape.depth * duck).to_f32().unwrap_or_default();
-            *click = (self.peak * (TAU * phase).sin() * tone)
-                .to_f32()
-                .unwrap_or_default();
+            *click = (peak * sine * tone).to_f32().unwrap_or_default();
+            self.index += 1;
         }
         self.elapsed < frames
-    }
-
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        let rate = f64::from(sample_rate.get());
-        self.elapsed *= rate / self.rate;
-        self.rate = rate;
     }
 }
 
@@ -312,11 +567,15 @@ struct Metronome {
 }
 
 impl Metronome {
-    fn continue_click(&mut self, gain: &mut [f32], click: &mut [f32]) {
-        if let Some(sounding) = self.click.as_mut()
-            && !sounding.render(gain, click)
-        {
-            self.click = None;
+    fn continue_click(&mut self, gain: &mut [f32], click: &mut [f32], bank: &Bank) {
+        let Some(mut sounding) = self.click.take() else {
+            return;
+        };
+        let done = bank
+            .planes(sounding.tail)
+            .is_none_or(|planes| !sounding.render(gain, click, &planes));
+        if !done {
+            self.click = Some(sounding);
         }
     }
 
@@ -325,6 +584,7 @@ impl Metronome {
         beats: Option<(SessionAnchor, f32)>,
         start: SessionFrame,
         shape: Shape,
+        bank: &Bank,
         gain: &mut [f32],
         click: &mut [f32],
     ) -> bool {
@@ -369,8 +629,11 @@ impl Metronome {
                 else {
                     break;
                 };
-                self.continue_click(gain_run, click_run);
-                let from = self.click.as_ref().map_or(0.0, Click::duck);
+                self.continue_click(gain_run, click_run, bank);
+                let from = self
+                    .click
+                    .and_then(|click| bank.planes(click.tail).map(|planes| click.duck(&planes)))
+                    .unwrap_or(0.0);
                 self.click = Some(Click::new(
                     beat.rem_euclid(i64::from(SESSION_BEATS_PER_BAR.get())) == 0,
                     anchor.sample_rate(),
@@ -390,15 +653,25 @@ impl Metronome {
         if let (Some(gain_rest), Some(click_rest)) =
             (gain.get_mut(cursor..), click.get_mut(cursor..))
         {
-            self.continue_click(gain_rest, click_rest);
+            self.continue_click(gain_rest, click_rest, bank);
         }
         sounding || started
     }
 
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        if let Some(click) = self.click.as_mut() {
-            click.retune(sample_rate);
+    /// Move a sounding click to `sample_rate` and return it when it still
+    /// has frames to render.
+    fn retune(&mut self, sample_rate: NonZeroU32) -> Option<Click> {
+        let rate = f64::from(sample_rate.get());
+        let mut click = self.click.take()?;
+        click.elapsed *= rate / click.rate;
+        click.rate = rate;
+        click.index = 0;
+        click.tail = true;
+        if click.elapsed < Envelope::new(click.shape, rate).frames() {
+            self.click = Some(click);
+            return Some(click);
         }
+        None
     }
 
     const fn sounding(&self) -> bool {
@@ -424,7 +697,7 @@ where
             self.max_rate,
             &self.pools,
         )
-        .map_err(|error| NodeError(Box::new(error)))
+        .map_err(NodeError::from_boxed)
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
@@ -445,6 +718,8 @@ struct MetronomeProcessor {
     delay: Option<DelayLine>,
     latency: usize,
     unpaid: usize,
+    bank: Bank,
+    max_rate: NonZeroU32,
     /// Set while the stream rate needs more lookahead than the delay holds.
     /// The limiter silences the mix and click until a stream fits, while
     /// the ceiling still follows the session.
@@ -452,13 +727,16 @@ struct MetronomeProcessor {
 }
 
 impl MetronomeProcessor {
-    fn new<S: HasPool<f32>>(
+    fn new<S>(
         shape: Shape,
         limiter: LimiterConfig,
         sample_rate: NonZeroU32,
         max_rate: NonZeroU32,
         pools: &PoolRegion<S>,
-    ) -> Result<Self, PoolError> {
+    ) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
         let delay = NonZeroUsize::new(limiter.latency_frames(max_rate))
             .map(|frames| {
                 DelayLine::new(
@@ -476,9 +754,14 @@ impl MetronomeProcessor {
             limiter,
             latency: 0,
             unpaid: 0,
+            bank: Bank::reserve(pools, max_rate, shape)
+                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?,
+            max_rate,
             muted: false,
         };
-        processor.retune(sample_rate);
+        processor
+            .retune(sample_rate)
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
         Ok(processor)
     }
 
@@ -503,8 +786,20 @@ impl MetronomeProcessor {
         );
     }
 
-    fn retune(&mut self, sample_rate: NonZeroU32) {
-        self.metronome.retune(sample_rate);
+    /// Move to `sample_rate`. An unchanged rate keeps its pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the rate exceeds the session maximum or a
+    /// reserved page cannot be rewritten. A continuation that fails keeps
+    /// the primary page and retires only the click it was for.
+    fn retune(&mut self, sample_rate: NonZeroU32) -> Result<(), CacheError> {
+        let unchanged = self.bank.rate == Some(sample_rate);
+        let tail = if unchanged {
+            None
+        } else {
+            self.metronome.retune(sample_rate)
+        };
         self.ceiling.retune(sample_rate);
         self.ceiling.finish();
         self.latency = self.limiter.latency_frames(sample_rate);
@@ -523,6 +818,32 @@ impl MetronomeProcessor {
                 (0..chunks).try_for_each(|_| delay.write(&identity, 0..consts::DELAY_CHUNK_FRAMES));
             debug_assert!(filled.is_ok(), "a chunk of two planes fits the pair delay");
         }
+        if unchanged {
+            return Ok(());
+        }
+        self.bank.rate = None;
+        self.bank.continuation.clear();
+        if sample_rate > self.max_rate {
+            self.muted = true;
+            return Err(CacheError::Configuration);
+        }
+        if let Err(error) = Bank::fill(&mut self.bank.primary, sample_rate, self.shape, 0.0) {
+            self.muted = true;
+            return Err(error);
+        }
+        self.bank.rate = Some(sample_rate);
+        if let Some(click) = tail
+            && let Err(error) = Bank::fill(
+                &mut self.bank.continuation,
+                sample_rate,
+                self.shape,
+                click.elapsed,
+            )
+        {
+            self.metronome.click = None;
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn follow(
@@ -569,7 +890,7 @@ fn lay(mix: &mut [f32], gain: &[f32], click: &[f32]) {
 
 impl AudioNodeProcessor for MetronomeProcessor {
     fn new_stream(&mut self, stream_info: &StreamInfo, _context: &mut ProcStreamCtx) {
-        self.retune(stream_info.sample_rate);
+        let _ = self.retune(stream_info.sample_rate);
     }
 
     #[kithara::rtsan_forbid_blocking]
@@ -629,10 +950,16 @@ impl AudioNodeProcessor for MetronomeProcessor {
         click.fill(-0.0);
         let start = info.clock_samples.0;
         let ceilings = spans.clone();
+        let bank = &self.bank;
         let touched = match spans {
-            None => self
-                .metronome
-                .render(None, SessionFrame::new(start), self.shape, gain, click),
+            None => self.metronome.render(
+                None,
+                SessionFrame::new(start),
+                self.shape,
+                bank,
+                gain,
+                click,
+            ),
             Some(spans) => {
                 let mut touched = false;
                 for (range, span) in spans {
@@ -646,6 +973,7 @@ impl AudioNodeProcessor for MetronomeProcessor {
                             beats(span),
                             SessionFrame::new(from),
                             self.shape,
+                            bank,
                             gain,
                             click,
                         );
@@ -696,6 +1024,50 @@ mod tests {
         MetronomeConfig::builder().level(level).duck(duck).build()
     }
 
+    fn bank(shape: Shape) -> Bank {
+        let mut bank = Bank::reserve(&pools(), rate(), shape).expect("reserved click pages");
+        Bank::fill(&mut bank.primary, rate(), shape, 0.0).expect("primary page");
+        bank.rate = Some(rate());
+        bank
+    }
+
+    fn click_planes(bank: &Bank) -> Planes<'_> {
+        bank.planes(false).expect("pinned planes")
+    }
+
+    fn reference(
+        downbeat: bool,
+        level: f32,
+        shape: Shape,
+        from: f64,
+        gain: &mut [f32],
+        click: &mut [f32],
+    ) {
+        let sample_rate = f64::from(rate().get());
+        let envelope = Envelope::new(shape, sample_rate);
+        let frames = envelope.frames();
+        let peak = f64::from(level);
+        let (hz, peak) = if downbeat {
+            (consts::DOWNBEAT_HZ, peak)
+        } else {
+            (consts::BEAT_HZ, peak * consts::BEAT_RATIO)
+        };
+        let cycles_per_frame = hz / sample_rate;
+        let mut elapsed = 0.0;
+        for (gain, click) in gain.iter_mut().zip(click) {
+            if elapsed >= frames {
+                break;
+            }
+            let phase = (elapsed * cycles_per_frame).fract();
+            let (tone, duck) = envelope.at(elapsed, from);
+            elapsed += 1.0;
+            *gain = (1.0 - shape.depth * duck).to_f32().unwrap_or_default();
+            *click = (peak * (TAU * phase).sin() * tone)
+                .to_f32()
+                .unwrap_or_default();
+        }
+    }
+
     fn laid<R>(
         left: &mut [f32],
         right: &mut [f32],
@@ -720,13 +1092,16 @@ mod tests {
 
         for (level, duck) in [(1.0, 1.0), (0.8, 0.8)] {
             let shape = Shape::new(config(level, duck));
+            let bank = bank(shape);
             for from in [0.0, 0.5] {
                 for downbeat in [true, false] {
                     for mix in [CEILING, -CEILING] {
                         let mut left = [mix; FRAMES];
                         let mut right = [mix; FRAMES];
+                        let planes = click_planes(&bank);
                         laid(&mut left, &mut right, CEILING, |gain, click| {
-                            Click::new(downbeat, rate(), level, shape, from).render(gain, click)
+                            Click::new(downbeat, rate(), level, shape, from)
+                                .render(gain, click, &planes)
                         });
                         let bound = CEILING * (1.0 + 4.0 * f32::EPSILON);
                         assert!(
@@ -764,15 +1139,18 @@ mod tests {
             (held, sharpest),
         ] {
             let shape = Shape::new(config);
+            let bank = bank(shape);
             for downbeat in [true, false] {
                 let mut left = mix.clone();
                 let mut right = mix.clone();
+                let planes = click_planes(&bank);
                 laid(
                     left.get_mut(ONSET..).expect("onset inside the mix"),
                     right.get_mut(ONSET..).expect("onset inside the mix"),
                     ceiling(),
                     |gain, click| {
-                        Click::new(downbeat, rate(), config.level(), shape, 0.0).render(gain, click)
+                        Click::new(downbeat, rate(), config.level(), shape, 0.0)
+                            .render(gain, click, &planes)
                     },
                 );
                 let peak = reconstructed_peak(&left);
@@ -782,6 +1160,135 @@ mod tests {
                     "a click from {config:?} reconstructs to {peak}, {over_db} dB over the ceiling"
                 );
             }
+        }
+    }
+
+    #[kithara::test]
+    fn a_materialized_click_matches_per_frame_synthesis_bit_for_bit() {
+        const FRAMES: usize = 8_192;
+        for level in [0.05, 0.5, 1.0] {
+            for shape in [
+                Shape::new(MetronomeConfig::default()),
+                Shape::new(config(level, 0.5)),
+            ] {
+                let bank = bank(shape);
+                for downbeat in [true, false] {
+                    let planes = click_planes(&bank);
+                    let (mut gain, mut click) = (vec![1.0; FRAMES], vec![-0.0; FRAMES]);
+                    Click::new(downbeat, rate(), level, shape, 0.0)
+                        .render(&mut gain, &mut click, &planes);
+                    let (mut expected_gain, mut expected_click) =
+                        (vec![1.0; FRAMES], vec![-0.0; FRAMES]);
+                    reference(
+                        downbeat,
+                        level,
+                        shape,
+                        0.0,
+                        &mut expected_gain,
+                        &mut expected_click,
+                    );
+                    let bits = |samples: &[f32], expected: &[f32]| {
+                        samples
+                            .iter()
+                            .zip(expected)
+                            .all(|(sample, expected)| sample.to_bits() == expected.to_bits())
+                    };
+                    assert!(
+                        bits(&gain, &expected_gain),
+                        "a {downbeat} click at {level} ducks exactly as per-frame synthesis does"
+                    );
+                    assert!(
+                        bits(&click, &expected_click),
+                        "a {downbeat} click at {level} sounds exactly as per-frame synthesis does"
+                    );
+                }
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn a_duck_handoff_matches_per_frame_synthesis_bit_for_bit() {
+        const FRAMES: usize = 8_192;
+        for from in [0.0, 0.125, 0.5, 1.0] {
+            let shape = Shape::new(MetronomeConfig::default());
+            let bank = bank(shape);
+            for downbeat in [true, false] {
+                let planes = click_planes(&bank);
+                let (mut gain, mut click) = (vec![1.0; FRAMES], vec![-0.0; FRAMES]);
+                Click::new(downbeat, rate(), consts::DEFAULT_LEVEL, shape, from)
+                    .render(&mut gain, &mut click, &planes);
+                let (mut expected_gain, mut expected_click) =
+                    (vec![1.0; FRAMES], vec![-0.0; FRAMES]);
+                reference(
+                    downbeat,
+                    consts::DEFAULT_LEVEL,
+                    shape,
+                    from,
+                    &mut expected_gain,
+                    &mut expected_click,
+                );
+                assert!(
+                    gain.iter()
+                        .zip(&expected_gain)
+                        .all(|(gain, expected)| gain.to_bits() == expected.to_bits()),
+                    "a click taking the duck over from {from} ducks exactly as synthesis does"
+                );
+                assert!(
+                    click
+                        .iter()
+                        .zip(&expected_click)
+                        .all(|(click, expected)| click.to_bits() == expected.to_bits()),
+                    "a click taking the duck over from {from} sounds exactly as synthesis does"
+                );
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn a_click_reads_its_operands_from_the_pinned_page() {
+        const FRAMES: usize = 8;
+        const SINE: f32 = 0.5;
+        const TONE: f32 = 0.25;
+        let shape = Shape::new(config(1.0, 0.0));
+        let sine = [[SINE; FRAMES], [0.0; FRAMES], [0.0; FRAMES]];
+        let tone = [[TONE; FRAMES], [0.0; FRAMES], [0.0; FRAMES]];
+        let duck = [[0.0; FRAMES], [0.0; FRAMES], [0.0; FRAMES]];
+        let planes = Planes {
+            beat_sine: [&sine[0], &sine[1], &sine[2]],
+            downbeat_sine: [&sine[0], &sine[1], &sine[2]],
+            tone: [&tone[0], &tone[1], &tone[2]],
+            duck: [&duck[0], &duck[1], &duck[2]],
+        };
+        let (mut gain, mut click) = ([1.0; FRAMES], [-0.0; FRAMES]);
+        Click::new(false, rate(), 1.0, shape, 0.0).render(&mut gain, &mut click, &planes);
+        let expected = (consts::BEAT_RATIO * f64::from(SINE) * f64::from(TONE))
+            .to_f32()
+            .unwrap_or_default();
+        assert!(
+            click
+                .iter()
+                .all(|sample| sample.to_bits() == expected.to_bits()),
+            "the callback builds the click from the pinned operands"
+        );
+        assert!(
+            gain.iter()
+                .all(|sample| sample.to_bits() == 1.0_f32.to_bits()),
+            "a duck of zero leaves the mix whole"
+        );
+    }
+
+    #[kithara::test]
+    fn a_split_duck_adds_back_to_itself_exactly() {
+        for (index, value) in [0.0, 0.5, 1.0, 0.1, 1.0 / 3.0, 1e-9, 0.999_999_999]
+            .into_iter()
+            .enumerate()
+        {
+            let [head, middle, tail] = split(value);
+            assert_eq!(
+                join(head, middle, tail).to_bits(),
+                value.to_bits(),
+                "plane {index} of {value} adds back to itself"
+            );
         }
     }
 
@@ -796,7 +1303,7 @@ mod tests {
         .expect("a positive tempo")
     }
 
-    fn past_beat_one(metronome: &mut Metronome, shape: Shape) -> i64 {
+    fn past_beat_one(metronome: &mut Metronome, shape: Shape, bank: &Bank) -> i64 {
         const LEAD: i64 = 256;
         const FRAMES: usize = 8_192;
         let beat_one = 22_050;
@@ -808,6 +1315,7 @@ mod tests {
                 Some((transport(0, 0.0), consts::DEFAULT_LEVEL)),
                 SessionFrame::new(start),
                 shape,
+                bank,
                 gain,
                 click,
             )
@@ -823,8 +1331,9 @@ mod tests {
     fn a_seek_forward_clicks_none_of_the_beats_it_jumps_over() {
         const TARGET: f64 = 40.25;
         let shape = Shape::new(MetronomeConfig::default());
+        let bank = bank(shape);
         let mut metronome = Metronome::default();
-        let seek = past_beat_one(&mut metronome, shape);
+        let seek = past_beat_one(&mut metronome, shape, &bank);
 
         let mut left = [0.0; 1_024];
         let mut right = [0.0; 1_024];
@@ -833,6 +1342,7 @@ mod tests {
                 Some((transport(seek, TARGET), consts::DEFAULT_LEVEL)),
                 SessionFrame::new(seek),
                 shape,
+                &bank,
                 gain,
                 click,
             )
@@ -848,8 +1358,9 @@ mod tests {
     fn a_seek_backward_clicks_the_beats_it_plays_again() {
         const TARGET: f64 = 0.99;
         let shape = Shape::new(MetronomeConfig::default());
+        let bank = bank(shape);
         let mut metronome = Metronome::default();
-        let seek = past_beat_one(&mut metronome, shape);
+        let seek = past_beat_one(&mut metronome, shape, &bank);
         let anchor = transport(seek, TARGET);
         let beat_one = anchor
             .frame_at(SessionBeat::new(1.0).expect("whole beat"))
@@ -863,6 +1374,7 @@ mod tests {
                 Some((anchor, consts::DEFAULT_LEVEL)),
                 SessionFrame::new(seek),
                 shape,
+                &bank,
                 gain,
                 click,
             )
@@ -885,6 +1397,7 @@ mod tests {
             .release(Duration::from_secs(1))
             .build();
         let shape = Shape::new(config);
+        let bank = bank(shape);
         let render = |mix: f32| {
             let mut left = vec![mix; FRAMES];
             let mut right = vec![mix; FRAMES];
@@ -893,6 +1406,7 @@ mod tests {
                     Some((transport(0, 0.0), consts::DEFAULT_LEVEL)),
                     SessionFrame::new(START),
                     shape,
+                    &bank,
                     gain,
                     click,
                 )
@@ -1054,7 +1568,7 @@ mod tests {
             &pools(),
         )
         .expect("delay storage");
-        processor.retune(NonZeroU32::new(96_000).expect("rate"));
+        let _ = processor.retune(NonZeroU32::new(96_000).expect("rate"));
         let low = Ceiling::try_from(0.25).expect("ceiling");
         let info = proc_info_at(0);
         let mut extra = empty_proc_extra(settings_store(&[(
@@ -1073,7 +1587,7 @@ mod tests {
         );
         assert_eq!(status, ProcessStatus::ClearAllOutputs);
 
-        processor.retune(prepared);
+        let _ = processor.retune(prepared);
 
         assert_eq!(
             processor.ceiling.settled(),

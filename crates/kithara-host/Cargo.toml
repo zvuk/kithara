@@ -46,6 +46,7 @@ stretch-identity = ["kithara-play/stretch-identity"]
 usdt = ["kithara-effects/usdt", "kithara-play/usdt", "kithara-test-utils/usdt"]
 
 [dependencies]
+kithara-audio-cache = { workspace = true }
 kithara-bufpool = { workspace = true }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
