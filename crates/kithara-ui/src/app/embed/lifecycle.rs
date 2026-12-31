@@ -29,7 +29,7 @@ pub struct Ui<'config, Application> {
     /// The application this UI is showing.
     #[field(get, vis = "pub")]
     pub(super) app: Application,
-    pub(super) presentation: Presentation,
+    pub(in crate::app) presentation: Presentation,
     rejection: Option<Rejected>,
     failed: Option<(String, u64)>,
     access_tree: bool,
@@ -235,20 +235,16 @@ where
         view.retain(ui.views().named());
         let state = self.state.for_remount();
         state.remember_axes(&self.state, self.root.root());
-        let mut next = mount(
-            &self.app,
-            &self.config,
-            &state,
-            (ui, skin),
-            root_options(self.size, self.scale),
-            self.clock,
-            (&view, &presentation, self.rule()),
-        )?;
+        let options = root_options(self.size, self.scale);
+        let stage = (&view, &presentation, self.rule());
+        let (app, config) = (&self.app, &self.config);
+        let mut next = mount(app, config, &state, (ui, skin), options, self.clock, stage)?;
         next.handle_window_event(WindowEvent::Resize(self.size))?;
         if self.access_tree {
             next.handle_window_event(WindowEvent::EnableAccessTree)?;
         }
-        let transfer = self.rule().is_some().then_some((&self.state, &state));
+        let keep = self.rule().is_some() || (ui.has_layers && !self.replaced());
+        let transfer = keep.then_some((&self.state, &state));
         self.root.replace_with(next, transfer)?;
         if self.root.take_pointer_reset() {
             self.pointers.retire();
@@ -293,15 +289,8 @@ where
         let ui = self.screens.shown();
         let viewport = logical_viewport(self.size, self.scale);
         let remount = self.app.reads(|reads| {
-            let mut ctx = frame_ctx(
-                ui,
-                reads,
-                &self.view,
-                &self.built_from.1,
-                &self.config,
-                self.clock,
-                viewport,
-            );
+            let (skin, config) = (&self.built_from.1, &self.config);
+            let mut ctx = frame_ctx(ui, reads, &self.view, skin, config, self.clock, viewport);
             let rule = self.app.transition().filter(|_| !failed);
             let candidate = (ui.has_layers || rule.is_some() || !self.presentation.matches(""))
                 .then(|| self.presentation.candidate());

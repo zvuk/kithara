@@ -451,14 +451,13 @@ where
         if !self.ui.needs_frame() {
             return;
         }
-        let Ok(frame) = self
+        let frame = self
             .ui
             .render()
-            .inspect_err(|error| tracing::error!(%error, "redraw"))
-        else {
-            return;
-        };
-        if self.present(&frame) && self.ui.complete_frame() {
+            .inspect_err(|error| tracing::error!(%error, "redraw"));
+        if !frame.is_ok_and(|frame| self.present(&frame)) {
+            self.ui.presentation.discard_frame();
+        } else if self.ui.complete_frame() {
             self.request_redraw();
         }
     }

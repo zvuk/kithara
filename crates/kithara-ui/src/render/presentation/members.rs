@@ -19,12 +19,9 @@ impl Presentation {
 
     #[cfg(any(feature = "iced", test))]
     pub(crate) fn clear_immediate(&self) {
-        for other in &self.inner.borrow().others {
-            other.clear_immediate();
-        }
-        for rec in self.inner.borrow().recordings.values() {
-            rec.clear();
-        }
+        let t = self.inner.borrow();
+        t.others.iter().for_each(Self::clear_immediate);
+        t.recordings.values().for_each(Recording::clear);
     }
 
     #[cfg(feature = "masonry")]
@@ -46,20 +43,13 @@ impl Presentation {
     }
 
     pub(crate) fn pointer(&self, pointer: PointerInput, mut probe: impl FnMut(Pt) -> bool) -> bool {
-        if pointer.presses_primary() {
-            if let Some(at) = pointer.at {
-                self.project(at, None, &mut probe);
-            }
-            if self.winner().is_some_and(|(_, nav)| nav) {
-                self.inner.borrow_mut().retire(true);
-            }
-            return true;
-        }
+        let press = pointer.presses_primary();
         if pointer.id == PointerInput::cancel_every().id {
             self.reset_contacts();
         }
         let mut t = self.inner.borrow_mut();
-        let pressed = t.contacts.get(&pointer.id).filter(|(p, _)| p.owns(pointer));
+        let contact = t.contacts.get(&pointer.id);
+        let pressed = contact.filter(|(p, _)| !press && p.owns(pointer));
         let owner = pressed.map(|(_, o)| o.clone());
         if pressed.is_some_and(|(p, _)| {
             pointer.releases(p.button) || pointer.phase == PointerPhase::Cancel
@@ -71,12 +61,15 @@ impl Presentation {
             return false;
         }
         if let Some(at) = pointer.at {
-            self.project(at, owner.as_ref(), &mut |_| true);
+            self.project(at, owner.as_ref(), &mut probe);
+            if press && self.winner().is_some_and(|(_, nav)| nav) {
+                self.inner.borrow_mut().retire(true);
+            }
         }
         true
     }
 
-    fn project(
+    pub(super) fn project(
         &self,
         at: Pt,
         capture: Option<&Contact>,
@@ -112,7 +105,7 @@ impl Presentation {
             };
             if t.backend != ArtBackend::Iced {
                 select(None, Some(t.parent.apply(point)));
-                if probe(at) {
+                if path.is_some() || probe(at) {
                     break;
                 }
                 continue;

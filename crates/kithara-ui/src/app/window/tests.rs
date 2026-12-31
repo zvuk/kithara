@@ -50,10 +50,8 @@ fn idle_has_no_wake_and_delays_use_the_earliest_deadline() {
     let start = WallInstant::now();
     let at = Duration::from_millis;
     assert_eq!(wake_at(start, at(10), None, None), None);
-    assert_eq!(
-        wake_at(start, at(10), Some(at(50)), Some(at(30))),
-        Some(start + at(20))
-    );
+    let wake = wake_at(start, at(10), Some(at(50)), Some(at(30)));
+    assert_eq!(wake, Some(start + at(20)));
     assert_eq!(wake_at(start, at(10), Some(at(5)), None), Some(start));
 }
 

@@ -657,16 +657,13 @@ pub(crate) fn motion_of(node: &ExpandedNode) -> Unprompted {
             child,
             ..
         } => {
-            let own = if to.is_some() && (phase.is_some() || motion.is_some()) {
+            let mut own = if to.is_some() && (phase.is_some() || motion.is_some()) {
                 Unprompted::DRIVEN
             } else {
                 Unprompted::default()
             };
-            Unprompted {
-                keyed: layer.is_some(),
-                ..own
-            }
-            .or(motion_of(child))
+            own.keyed = layer.is_some();
+            own.or(motion_of(child))
         }
         ExpandedNode::Row { children, .. }
         | ExpandedNode::Column { children, .. }
@@ -731,6 +728,15 @@ pub(crate) struct ControlSite<'a> {
 }
 
 impl<'a> ControlSite<'a> {
+    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
+        #[cfg(feature = "render")]
+        if self.art.is_some() {
+            return occurrence;
+        }
+        let _ = occurrence;
+        None
+    }
+
     pub(crate) fn new(control: &'a ControlNode, path: &'a str) -> Self {
         Self {
             control,
@@ -757,16 +763,6 @@ impl<'a> ControlSite<'a> {
             shuts: None,
             fills: &[],
         }
-    }
-
-    #[cfg(feature = "render")]
-    pub(crate) fn art_index(self, occurrence: Option<usize>) -> Option<usize> {
-        self.art.and(occurrence)
-    }
-
-    #[cfg(not(feature = "render"))]
-    pub(crate) const fn art_index(self, _: Option<usize>) -> Option<usize> {
-        None
     }
 }
 

@@ -436,6 +436,14 @@ impl Presentation {
         self.needs_frame()
     }
 
+    #[cfg(any(feature = "masonry", test))]
+    pub(crate) fn discard_frame(&self) {
+        self.prepared.take();
+        for other in &self.inner.borrow().others {
+            other.discard_frame();
+        }
+    }
+
     fn invalidate(&self, t: &mut Timeline) {
         t.stale += usize::from(self.prepared.take().is_some_and(|f| f.viewport.is_some()));
         t.ready = Rc::default();
@@ -543,12 +551,16 @@ impl Presentation {
     pub(crate) fn replacement(&self) -> Self {
         let next = self.candidate();
         for r in next.inner.borrow_mut().recordings.values_mut() {
-            let at = r.point();
-            *r = Recording::default();
-            r.selected.set(at);
+            let old = std::mem::take(r);
+            r.input.set(old.input.get());
         }
         for peer in &mut next.inner.borrow_mut().others {
             *peer = peer.replacement();
+        }
+        for (press, owner) in self.inner.borrow().contacts.values() {
+            if let (Some(at), Contact::Layer(..)) = (press.at, owner) {
+                next.project(at, Some(owner), &mut |_| false);
+            }
         }
         next
     }
@@ -712,11 +724,9 @@ fn plan(
         );
     }
     check_capacity(tracks.len())?;
-    for layer in target {
-        if tracks.iter().all(|m| m.layer.key != layer.key) {
-            return Err(TransitionError::Missing {
-                key: layer.key.clone(),
-            });
+    for Endpoint { key, .. } in target {
+        if tracks.iter().all(|m| m.layer.key != *key) {
+            return Err(TransitionError::Missing { key: key.clone() });
         }
     }
     Ok((tracks, end))
@@ -733,10 +743,9 @@ fn validate_target(target: &[Endpoint]) -> Result<(), TransitionError> {
     check_capacity(target.len())?;
     for (i, layer) in target.iter().enumerate() {
         layer.validate()?;
-        if target[..i].iter().any(|l| l.key == layer.key) {
-            return Err(TransitionError::Duplicate {
-                key: layer.key.clone(),
-            });
+        let key = &layer.key;
+        if target[..i].iter().any(|l| l.key == *key) {
+            return Err(TransitionError::Duplicate { key: key.clone() });
         }
     }
     Ok(())

@@ -25,16 +25,10 @@ use crate::immediate::Immediate;
 mod fixture;
 
 fn document(name: &str, resolver: &MemResolver, endpoints: &MapEndpoints) -> CompiledUi {
-    compile(
-        name,
-        resolver,
-        endpoints,
-        builtin::skin().document(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .expect("compile card stage")
+    let (skin, text) = (builtin::skin().document(), builtin::text_doc());
+    let config = UiConfig::default();
+    compile(name, resolver, endpoints, skin, text, &config, &view::EMPTY)
+        .expect("compile card stage")
 }
 
 fn geometry(scale: u16) -> Geometry {
@@ -129,9 +123,8 @@ fn a_moving_button_only_activates_at_its_displayed_position() {
         iced.app().selected.set(page);
         iced.show(&docs[page]).unwrap();
         iced.clock = ui.clock();
-        camera
-            .shoot(iced.element(), &Theme::Dark, geometry(1))
-            .unwrap();
+        let element = iced.element();
+        camera.shoot(element, &Theme::Dark, geometry(1)).unwrap();
         iced.presentation.try_complete_frame().unwrap();
         let clicks: &[(f32, usize)] = match (page, elapsed) {
             (0, _) => &[(6., 1), (86., 2)],
@@ -169,9 +162,8 @@ fn navigation_and_a_rejected_rebuild_release_the_lead() {
     let mut camera = Photographer::new().unwrap();
     for page in [0, 1] {
         iced.app().selected.set(page);
-        camera
-            .shoot(iced.element(), &Theme::Dark, geometry(1))
-            .unwrap();
+        let element = iced.element();
+        camera.shoot(element, &Theme::Dark, geometry(1)).unwrap();
         iced.presentation.try_complete_frame().unwrap();
     }
     let at = |x| Pt { x, y: 24. };

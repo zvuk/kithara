@@ -49,6 +49,7 @@ struct DragRoot<'a> {
     presentation: Option<Presentation>,
     ticket: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     automatic: bool,
+    skipped: usize,
 }
 
 pub(super) fn drag_root<'a>(
@@ -70,6 +71,7 @@ pub(super) fn frame_root<'a>(
         presentation: presentation.cloned(),
         ticket: presentation.map(Presentation::ready),
         automatic,
+        skipped: 0,
     })
 }
 
@@ -148,10 +150,8 @@ impl Root {
             shell.invalidate_layout();
             shell.request_redraw();
         }
-        if allowed
-            && !independent
-            && let Some(p) = &self.presentation
-        {
+        let presentation = self.presentation.as_ref();
+        if let Some(p) = presentation.filter(|_| allowed && !independent) {
             p.admitted(pointer);
         }
         allowed.then_some((at, before))
@@ -247,6 +247,7 @@ impl Root {
 
 struct DragOverlay<'a> {
     pending: bool,
+    skipped: Option<&'a mut usize>,
     overlay: overlay::Element<'a, Published, Theme, Renderer>,
     root: &'a mut Root,
 }
@@ -270,6 +271,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         Some(overlay::Element::new(Box::new(DragOverlay {
             overlay,
             pending: self.pending,
+            skipped: None,
             root: &mut *self.root,
         })))
     }
@@ -284,6 +286,9 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         shell: &mut Shell<'_, Published>,
     ) {
         if self.pending {
+            if let Some(count) = &mut self.skipped {
+                **count += 1;
+            }
             return;
         }
         self.root.flush(shell);
@@ -340,6 +345,7 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
                 layout: Layout<'_>,
                 cursor: Cursor,
             );
+            #[expr(if self.pending { mouse::Interaction::None } else { $ })]
             fn mouse_interaction(
                 &self,
                 layout: Layout<'_>,
@@ -415,8 +421,12 @@ impl DragRoot<'_> {
         if let Some(id) = presentation.release_retired(&mut root.lead) {
             visit(&mut retire(id));
         }
-        let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
-            return true;
+        let pointer = match iced_interact::input_at(event, cursor) {
+            Some(Input::Pointer(p)) => p,
+            Some(Input::Wheel(_)) => {
+                crate::interact::mouse(PointerPhase::Move, cursor.position().map(Into::into))
+            }
+            _ => return true,
         };
         let accepted = presentation.pointer(pointer, |_| {
             let mut pick = Pick::new(Probe {
@@ -447,12 +457,13 @@ impl DragRoot<'_> {
     fn settle(&self, tree: &mut Tree, shell: &mut Shell<'_, Published>) -> bool {
         let pending = self.pending();
         let root = tree.state.downcast_mut::<Root>();
-        if self.automatic && !root.refused {
+        if self.automatic {
             let frame = self.presentation.as_ref();
-            root.refused = frame.is_none_or(|p| p.try_complete_frame().is_err());
-            if root.refused || (pending && !self.pending()) {
-                shell.publish(Published::Presented(!root.refused));
+            let failed = frame.is_none_or(|p| p.try_complete_frame().is_err());
+            if (failed && !root.refused) || (pending && !self.pending()) {
+                shell.publish(Published::Presented(!failed));
             }
+            root.refused = failed || (root.refused && self.pending());
         }
         if self.pending() {
             if !root.refused {
@@ -474,17 +485,17 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
     }
 
     fn diff(&self, tree: &mut Tree) {
-        if self.automatic && self.ticket.is_none() && tree.state.downcast_ref::<Root>().refused {
-            return;
-        }
+        let refused = tree.state.downcast_ref::<Root>().refused;
         if tree.children.len() > 1 {
             *tree = tree.children.remove(1);
         }
         if self.pending() {
             let widget: &dyn IcedWidget<Published, Theme, Renderer> = self;
-            let staged = Tree::new(widget);
-            let prior = std::mem::replace(tree, staged);
-            tree.children.push(prior);
+            let prior = std::mem::replace(tree, Tree::new(widget));
+            tree.state.downcast_mut::<Root>().refused = refused;
+            if !prior.state.downcast_ref::<Root>().refused {
+                tree.children.push(prior);
+            }
             return;
         }
         let root = tree.state.downcast_mut::<Root>();
@@ -640,6 +651,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         root.overlay_mouse = root.overlay_mouse.or(root.mouse);
         Some(overlay::Element::new(Box::new(DragOverlay {
             pending,
+            skipped: Some(&mut self.skipped),
             overlay,
             root,
         })))
@@ -678,7 +690,8 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         shell: &mut Shell<'_, Published>,
         viewport: &Rectangle,
     ) {
-        let staged = self.pending() || tree.children.len() > 1;
+        let staged = self.pending() || tree.children.len() > 1 || self.skipped > 0;
+        self.skipped = self.skipped.saturating_sub(1);
         if !self.settle(tree, shell) {
             if let Some(prior) = tree.children.get_mut(1)
                 && !matches!(event, Event::Window(RedrawRequested(_)))
@@ -689,6 +702,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             return;
         }
         let mut events = std::mem::take(&mut tree.state.downcast_mut::<Root>().deferred);
+        let remaining = std::mem::take(&mut self.skipped);
         let current = events.len();
         if staged || current > 0 {
             events.push((event.clone(), cursor));
@@ -708,6 +722,7 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
                 );
             }
             if i == current {
+                self.skipped = remaining;
                 shell.merge(local, std::convert::identity);
                 return;
             }

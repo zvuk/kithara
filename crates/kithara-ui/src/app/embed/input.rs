@@ -7,7 +7,8 @@ use masonry::{
 
 use super::{App, Ctx, Ui, UiEvent, mount::logical_viewport};
 use crate::{
-    interact::{Input, MOUSE, PointerInput, masonry::masonry_text_event},
+    interact::{Input, MOUSE, PointerInput, PointerPhase, masonry::masonry_text_event, mouse},
+    masonry::retained::pointer_at,
     render::{OsFileEvent, ScrollPosition},
 };
 
@@ -113,7 +114,13 @@ where
                     Handled::No
                 }
             }
-            Input::Wheel(scroll) => self.pointer_input(self.pointers.wheel(scroll, self.scale)),
+            Input::Wheel(scroll) => {
+                let event = self.pointers.wheel(scroll, self.scale);
+                let motion = mouse(PointerPhase::Move, pointer_at(&event));
+                self.presentation
+                    .pointer(motion, |at| self.root.claim_layer(at));
+                self.pointer_input(event)
+            }
             Input::KeyPressed { .. }
             | Input::KeyReleased { .. }
             | Input::InputMethod(_)

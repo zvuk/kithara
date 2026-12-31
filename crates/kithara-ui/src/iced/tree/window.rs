@@ -186,9 +186,7 @@ pub fn try_present<'a>(
 ) -> Result<Element<'a, Published>, Rejected> {
     presentation.reject_backend();
     presentation.advance(ctx.clock.elapsed);
-    if let Some(error) = ctx.ui.art.assets.iced_refusal {
-        return Err(Rejected::new(transition, error));
-    }
+    admit(ctx.ui).map_err(|e| Rejected::new(transition, e))?;
     presentation.admit(node, ctx, crate::render::ArtBackend::Iced, transition)?;
     presentation.sync_input();
     let automatic = ctx.presentation.is_some();

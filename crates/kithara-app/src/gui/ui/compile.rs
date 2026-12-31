@@ -20,7 +20,7 @@ use super::{
     events::requested_layout,
     modules::{Modules, States},
     package::Package,
-    window::consts::SETTINGS_SIZE_MIN,
+    window,
 };
 use crate::gui::{app::Kithara, message::Message, reads::ReadRoot};
 
@@ -147,8 +147,8 @@ impl AppUi {
             self.single.min.h.min().max(self.dual.min.h.min()),
         );
         Size::new(
-            laid.width.max(SETTINGS_SIZE_MIN.width),
-            laid.height.max(SETTINGS_SIZE_MIN.height),
+            laid.width.max(window::consts::SETTINGS_SIZE_MIN.width),
+            laid.height.max(window::consts::SETTINGS_SIZE_MIN.height),
         )
     }
 }

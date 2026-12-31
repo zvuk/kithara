@@ -95,6 +95,8 @@ impl Presentation {
 fn reverse_skips_the_unpresented_endpoint_and_stops_after_acknowledgement() {
     let p = Presentation::initial(0.);
     let r = p.record(ArtBackend::Vello, 0.);
+    p.draw();
+    p.discard_frame();
     p.request(80., &rule(1)).unwrap();
     p.advance(ms(100));
     p.draw();
@@ -119,17 +121,15 @@ fn reverse_skips_the_unpresented_endpoint_and_stops_after_acknowledgement() {
 #[kithara::test]
 fn delay_arms_one_deadline_and_reveal_keeps_the_anchor() {
     let p = Presentation::new();
-    let mut source = endpoint(0.);
+    let (mut source, mut target) = (endpoint(0.), endpoint(80.));
     source.state.clip = Some(rect(0., 0.));
-    let mut target = endpoint(80.);
     target.state.clip = Some(rect(0., 80.));
     target.state.opacity = 0.5;
     let anchor = Endpoint::new(key("anchor"), state(90.), false);
     let mut request = rule(1);
     request.tracks[0].timing.delay = ms(50);
-    let mut fixed = request.tracks[0].clone();
-    fixed.key = anchor.key.clone();
-    request.tracks.push(fixed);
+    request.tracks.push(request.tracks[0].clone());
+    request.tracks[1].key = anchor.key.clone();
     p.set(vec![anchor.clone(), source], None).unwrap();
     p.show();
     p.submit("main", vec![target, anchor], Some(&request), ms(10))
@@ -246,9 +246,8 @@ fn an_exit_keeps_local_commands_when_the_parent_moves_and_the_destination_repain
     let mut doc = crate::hosts::drop_fixture::compiled();
     let mut list = DrawListBuilder::default();
     let art = Arc::get_mut(&mut doc.art).unwrap();
-    let png = crate::builtin::resolver()
-        .bytes(None, "sprites/spinner.png")
-        .unwrap();
+    let assets = crate::builtin::resolver();
+    let png = assets.bytes(None, "sprites/spinner.png").unwrap();
     let sheet = Arc::new(crate::render::Sheet::cut("x", &png.bytes, 1, 1).unwrap());
     let photo = sheet.frame(0).unwrap();
     let pixels = Arc::downgrade(photo.rgba().unwrap());
