@@ -160,9 +160,7 @@ impl ContinuityOracle {
                 artifacts.push(jump);
             }
             let rms_after = after.rms();
-            let head = !before.has_trend_window()
-                && after.has_trend_window()
-                && future.can_extrapolate(rms_after);
+            let head = !before.has_trend_window() && after.has_trend_window();
             if !head && first.max(second).max(forward.abs()) <= floor {
                 continue;
             }
@@ -172,9 +170,9 @@ impl ContinuityOracle {
             let curvature =
                 consts::DIFFERENCE_RATIO * before.curvature_rms().max(after.curvature_rms());
             let bound = floor.max(level * self.config.envelope_ratio);
-            let pulse = if head {
+            let pulse = if head && future.can_extrapolate(rms_after) {
                 head_residual(&pcm[frame..], &future)
-            } else if forward.abs() <= bound.max(noise) {
+            } else if head || forward.abs() <= bound.max(noise) {
                 0.0
             } else if !after.has_trend_window() && past.can_extrapolate(rms_before) {
                 forward.abs()
@@ -187,15 +185,11 @@ impl ContinuityOracle {
                     let centered = pcm
                         .get(frame + 1)
                         .map_or(0.0, |next| (next - pcm[frame] - delta).abs());
-                    let onset = if steep || centered > second {
-                        frame
-                    } else {
-                        frame - 1
-                    };
+                    let at_step = steep || centered > second;
                     artifacts.push(ContinuityArtifact {
                         channel,
                         duration_ms: self.duration_ms(1),
-                        frame: onset,
+                        frame: if at_step { frame } else { frame - 1 },
                         kind: ContinuityArtifactKind::StepClick,
                         magnitude: first.max(second).max(centered).max(pulse),
                         rms_after,

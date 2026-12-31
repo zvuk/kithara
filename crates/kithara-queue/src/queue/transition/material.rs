@@ -90,13 +90,13 @@ where
         at: When<SessionFrame>,
     ) -> Result<(), PlayError> {
         if let Some(target) = self.active_material()
-            && !target.awaits_seat()
             && self.incoming_index(target.to).is_some()
         {
-            if matches!(at, When::At(_)) {
+            if matches!(at, When::At(_)) && !target.seated() {
                 return Err(PlayError::NotReady);
             }
             if !target.playing
+                && !target.awaits_seat()
                 && (!self.material.is_empty()
                     || !matches!(target.material, Some(MaterialEntry::Unbound)))
             {

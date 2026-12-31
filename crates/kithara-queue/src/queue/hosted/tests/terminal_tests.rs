@@ -1578,26 +1578,15 @@ fn a_seek_binds_to_a_paused_replacement_seat(#[case] submitted: bool) {
     let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
     let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
 
-    let result = queue.seek_to(
-        Duration::from_secs(5),
-        &mut Outbox::new(&mut deck, &mut dispatcher),
-    );
-
+    let to = Duration::from_secs(5);
+    let mut out = Outbox::new(&mut deck, &mut dispatcher);
+    let result = queue.apply_command(QueueCommand::Seek { to }, None, &mut out);
     assert!(matches!(result, Ok(None)), "{result:?}");
-    assert_eq!(
-        (
-            queue.target.and_then(|target| target.material),
-            queue.tracks.is_changing_source(current),
-            queue.incoming_index(current).is_some(),
-            queue.held_position.is_none(),
-        ),
-        (
-            Some(MaterialEntry::Held(Duration::from_secs(5))),
-            true,
-            true,
-            true,
-        ),
-    );
+    let target = queue.target.expect("paused replacement");
+    assert_eq!(target.material, Some(MaterialEntry::Held(to)));
+    assert!(queue.tracks.is_changing_source(current));
+    assert!(queue.incoming_index(current).is_some());
+    assert!(queue.held_position.is_none());
 }
 
 #[kithara::test]

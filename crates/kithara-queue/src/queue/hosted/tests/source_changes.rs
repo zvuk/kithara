@@ -229,6 +229,12 @@ impl Material {
         assert!(matches!(reply, Err(PlayError::Full("material"))));
     }
 
+    fn refuse_exact_play(&mut self) {
+        let at = When::At(self.queue.earliest().unwrap());
+        let play = apply(&mut self.queue, &mut self.deck, Command::Play { at });
+        assert!(matches!(play, Err(PlayError::NotReady)));
+    }
+
     fn pause(&mut self) {
         self.submit(Command::Pause { at: When::Next });
         self.attach();
@@ -471,9 +477,7 @@ async fn reprepare(#[by_ref] worker_owner: &WorkerOwner, #[case] slots: usize, #
         let entry = rig.queue.target.unwrap().material;
         assert_eq!(entry, Some(MaterialEntry::Held(to)));
         assert_eq!(rig.queue.control().position_seconds(), Some(0.01));
-        let at = When::At(SessionFrame::new(2048));
-        let play = apply(&mut rig.queue, &mut rig.deck, Command::Play { at });
-        assert!(matches!(play, Err(PlayError::NotReady)));
+        rig.refuse_exact_play();
     }
     let mut opened = rig.open();
     if sent {
@@ -507,14 +511,18 @@ async fn play_waits_for_a_retried_seat(#[by_ref] worker_owner: &WorkerOwner) {
     rig.deliver_in(1_024);
     let next = TrackId::allocate();
     rig.submit(rig.entry_at(next, "b.wav"));
-    let _opened = rig.open();
+    let mut opened = rig.open();
     let seat = rig.seat();
+    rig.seek(10);
     assert_eq!(rig.submit(Command::Play { at: When::Next }), None);
     rig.queue.clock.as_mut().unwrap().0 = SessionFrame::new(2_048);
     let late = rig.run(0);
     let outcome = late.iter().find(|r| r.seq() == seat).unwrap().outcome();
     assert!(matches!(outcome, Outcome::Rejected(Rejection::Late)));
     rig.settle(late);
+    rig.refuse_exact_play();
+    opened.answer(Some(Position::from_millis(10)));
+    rig.attach();
     let retry = rig.seat();
     with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
         queue.transport(TrackCommand::Supersede, out)

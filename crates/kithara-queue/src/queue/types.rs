@@ -183,11 +183,12 @@ impl Target {
         )
     }
 
+    pub(super) fn seated(&self) -> bool {
+        matches!(self.continued, Some(Continuation::Seat(_)))
+    }
+
     pub(super) fn awaits_seat(&self) -> bool {
-        matches!(
-            self.continued,
-            Some(Continuation::Seat(_) | Continuation::RetrySeat(_))
-        )
+        self.seated() || matches!(self.continued, Some(Continuation::RetrySeat(_)))
     }
 
     pub(super) fn set_playing(&mut self, playing: bool) {
