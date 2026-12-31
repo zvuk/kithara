@@ -5,6 +5,7 @@ use super::{
     crossing::CrossingComponent,
     item::ItemComponent,
     picker::{PickerComponent, PickerSnapshot},
+    route::RouteComponent,
     scalar::ScalarComponent,
     scroll::ScrollComponent,
     segmented::SegmentedComponent,
@@ -59,6 +60,7 @@ pub(crate) enum RetainedComponent {
     Crossing(CrossingComponent),
     Segmented(SegmentedComponent),
     Picker(PickerComponent),
+    Route(Box<RouteComponent>),
     TextInput(TextInputComponent),
     Scroll(ScrollComponent),
     Item(ItemComponent),
@@ -81,6 +83,7 @@ impl RetainedComponent {
             Self::Crossing(component) => component,
             Self::Segmented(component) => component,
             Self::Picker(component) => component,
+            Self::Route(component) => component.as_ref(),
             Self::TextInput(component) => component,
             Self::Scroll(component) => component,
             Self::Item(component) => component,
@@ -95,11 +98,28 @@ impl RetainedComponent {
             Self::Crossing(component) => component,
             Self::Segmented(component) => component,
             Self::Picker(component) => component,
+            Self::Route(component) => component.as_mut(),
             Self::TextInput(component) => component,
             Self::Scroll(component) => component,
             Self::Item(component) => component,
             Self::HeroWave(component) => component,
         }
+    }
+
+    /// Whether this component stands for the control that the descriptor states.
+    /// A change of binding ends the gesture even when the path stays the same.
+    pub(in crate::engine) fn continues(&self, descriptor: &Descriptor) -> bool {
+        self.path() == descriptor.path()
+            && self.kind() == descriptor.kind()
+            && match (self, descriptor) {
+                (Self::Scalar(component), Descriptor::Knob { owner, .. }) => {
+                    component.turns(owner.as_ref())
+                }
+                (Self::Route(component), Descriptor::Route { owner, .. }) => {
+                    component.turns(owner.as_ref())
+                }
+                _ => true,
+            }
     }
 
     pub(in crate::engine) fn cursor(&self, hit: &Hit) -> CursorShape {
@@ -118,7 +138,8 @@ impl RetainedComponent {
         if matches!(
             input,
             Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Cancel | PointerPhase::DoubleClick)
+                if pointer.phase == PointerPhase::Cancel
+                    || (pointer.phase == PointerPhase::DoubleClick && !pointer.is_other_button())
         ) {
             self.cancel_pointer();
         }
@@ -137,6 +158,14 @@ impl RetainedComponent {
         self.component_mut().handle_key(input)
     }
 
+    pub(in crate::engine) fn holds_selection(&self) -> bool {
+        match self {
+            Self::Activation(component) => component.captures_pointer(),
+            Self::Route(component) => component.holds_selection(),
+            _ => false,
+        }
+    }
+
     pub(in crate::engine) fn input_method(&self, area: Rect) -> Option<InputMethodRequest<'_>> {
         if let Self::TextInput(component) = self {
             Some(component.input_method(area))
@@ -146,10 +175,10 @@ impl RetainedComponent {
     }
 
     pub(in crate::engine) fn picker_snapshot(&self) -> Option<PickerSnapshot> {
-        if let Self::Picker(component) = self {
-            Some(component.snapshot())
-        } else {
-            None
+        match self {
+            Self::Picker(component) => Some(component.snapshot()),
+            Self::Route(component) => component.menu_snapshot(),
+            _ => None,
         }
     }
 
@@ -175,6 +204,9 @@ impl RetainedComponent {
             }
             (Self::Picker(component), Self::Picker(next)) => {
                 Self::Picker(component.reconcile(next))
+            }
+            (Self::Route(component), Self::Route(next)) => {
+                Self::Route(Box::new(component.reconcile(*next)))
             }
             (Self::TextInput(component), Self::TextInput(next)) => {
                 Self::TextInput(component.reconcile(next))
@@ -304,7 +336,12 @@ impl From<Descriptor> for RetainedComponent {
                 None,
                 None,
             )),
-            Descriptor::Knob { path, knob } => Self::Scalar(ScalarComponent::knob(path, knob)),
+            Descriptor::Knob { path, knob, owner } => {
+                Self::Scalar(ScalarComponent::knob(path, knob, owner))
+            }
+            Descriptor::Route { path, route, owner } => {
+                Self::Route(Box::new(RouteComponent::new(path, route, owner)))
+            }
             Descriptor::StereoMeter { path } => Self::Scalar(ScalarComponent::new(
                 path,
                 Kind::StereoMeter,

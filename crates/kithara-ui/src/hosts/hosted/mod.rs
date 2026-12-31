@@ -1,3 +1,4 @@
+mod knob;
 mod plan;
 #[cfg(feature = "masonry")]
 mod projected;

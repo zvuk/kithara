@@ -3,6 +3,7 @@ mod crossing;
 pub(crate) mod item;
 mod picker;
 pub(crate) mod retained;
+mod route;
 pub(crate) mod scalar;
 pub(crate) mod scroll;
 mod segmented;

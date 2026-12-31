@@ -394,7 +394,7 @@ fn publish_compiler_cache_summary(
         let markdown = match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
             Ok(output) => output,
             Err(error) => {
-                warn!("kache last-build summary unavailable: {error:#}");
+                warn!("kache job summary unavailable: {error:#}");
                 return None;
             }
         };
@@ -427,7 +427,7 @@ fn publish_compiler_cache_summary(
             }
         }
         Err(error) => {
-            warn!("kache last-build text summary unavailable: {error:#}");
+            warn!("kache job text summary unavailable: {error:#}");
         }
     }
     match crate::ci::kache::last_build_summary(process, tools, Some("github")) {
@@ -436,7 +436,7 @@ fn publish_compiler_cache_summary(
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
         Err(error) => {
-            warn!("kache last-build markdown summary unavailable: {error:#}");
+            warn!("kache job markdown summary unavailable: {error:#}");
             None
         }
     }
@@ -490,28 +490,30 @@ impl CompilerCache {
 fn kache_note(stats: &str) -> (CompilerCache, String) {
     let counts = serde_json::from_str::<serde_json::Value>(stats).ok();
     let count = |name: &str| counts.as_ref()?.get(name)?.as_u64();
-    let (Some(local), Some(prefetched), Some(remote), Some(misses)) = (
+    let (Some(local), Some(prefetched), Some(remote), Some(misses), Some(dups)) = (
         count("local_hits"),
         count("prefetch_hits"),
         count("remote_hits"),
         count("misses"),
+        count("dups"),
     ) else {
         return (
             CompilerCache::Unreadable,
             "kache counted no hits or misses".to_owned(),
         );
     };
-    let remote = remote.saturating_add(prefetched);
-    let event = if local.saturating_add(remote) > 0 {
+    let event = if local > 0 || prefetched > 0 || remote > 0 {
         CompilerCache::Reused
-    } else if misses > 0 {
+    } else if misses > 0 || dups > 0 {
         CompilerCache::Miss
     } else {
         CompilerCache::Idle
     };
     (
         event,
-        format!("{local} local hits, {remote} remote hits, {misses} misses"),
+        format!(
+            "{local} local hits, {remote} remote hits, {prefetched} prefetch hits, {misses} misses, {dups} dups"
+        ),
     )
 }
 
@@ -884,15 +886,16 @@ mod tests {
 
     /// `kache stats --json` as a job's daemon answers it, with the counts of
     /// that job's own events.
-    fn kache_stats(local: u32, remote: u32, misses: u32) -> String {
+    fn kache_stats(local: u32, remote: u32, prefetch: u32, misses: u32, dups: u32) -> String {
         serde_json::json!({
             "schema_version": 1,
             "command": "stats",
             "success": true,
             "local_hits": local,
-            "prefetch_hits": 0,
+            "prefetch_hits": prefetch,
             "remote_hits": remote,
             "misses": misses,
+            "dups": dups,
         })
         .to_string()
     }
@@ -900,14 +903,31 @@ mod tests {
     #[test]
     fn a_lane_says_where_kache_found_what_it_reused() {
         assert_eq!(
-            kache_note(&kache_stats(40, 2, 15)),
+            kache_note(&kache_stats(40, 2, 3, 15, 4)),
             (
                 CompilerCache::Reused,
-                "40 local hits, 2 remote hits, 15 misses".to_owned()
+                "40 local hits, 2 remote hits, 3 prefetch hits, 15 misses, 4 dups".to_owned()
             )
         );
-        assert_eq!(kache_note(&kache_stats(0, 0, 15)).0, CompilerCache::Miss);
-        assert_eq!(kache_note(&kache_stats(0, 0, 0)).0, CompilerCache::Idle);
+        assert_eq!(
+            kache_note(&kache_stats(0, 0, 0, 15, 0)).0,
+            CompilerCache::Miss
+        );
+        assert_eq!(
+            kache_note(&kache_stats(0, 0, 0, 0, 0)).0,
+            CompilerCache::Idle
+        );
+    }
+
+    #[test]
+    fn kache_counts_duplicates_as_compiles_without_regular_misses() {
+        assert_eq!(
+            kache_note(&kache_stats(0, 0, 0, 0, 4)),
+            (
+                CompilerCache::Miss,
+                "0 local hits, 0 remote hits, 0 prefetch hits, 0 misses, 4 dups".to_owned()
+            )
+        );
     }
 
     #[test]

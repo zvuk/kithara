@@ -144,6 +144,30 @@ fn knob_gallery_values_cover_both_sides_of_center() {
 }
 
 #[kithara::test]
+fn a_routing_specimen_turns_alone_and_names_its_press() {
+    let mut hand = Hand::at("routing");
+    let position = |hand: &Hand, name: &str| {
+        let Some(ReadValue::Scalar(position)) = hand
+            .reads
+            .get(&format!("gallery.routing.position@specimen={name}"))
+        else {
+            panic!("{name} must have a position");
+        };
+        position
+    };
+
+    hand.press("routing/controls/off");
+    hand.gesture("routing/controls/off", ControlAction::SetScalar(-0.45));
+
+    assert_eq!(position(&hand, "off"), -0.45);
+    assert_eq!(position(&hand, "live"), -0.65);
+    assert_eq!(
+        hand.reads.get("gallery.routing.pressed"),
+        Some(ReadValue::Text("off"))
+    );
+}
+
+#[kithara::test]
 fn segmented_gallery_selects_an_index() {
     let mut hand = Hand::at("cells");
 
@@ -801,4 +825,25 @@ fn the_stress_waveform_carries_the_bucket_count_it_was_built_with() {
         };
         assert_eq!(view.buckets.len(), usize::from(buckets));
     }
+}
+
+#[kithara::test]
+fn routing_shares_each_specimen_across_the_two_dials_and_the_bar() {
+    let mut hand = Hand::at("routing");
+    for (control, action, field, expected) in [
+        ("step-send", ControlAction::SelectIndex(2), "mode", 2.0),
+        ("menu-send", ControlAction::SetScalar(0.85), "amount", 0.85),
+        ("bar-send", ControlAction::SelectIndex(0), "mode", 0.0),
+    ] {
+        hand.gesture(&format!("routing/controls/{control}"), action);
+        assert_eq!(
+            hand.reads
+                .get(&format!("gallery.routing.{field}@specimen=send")),
+            Some(ReadValue::Scalar(expected))
+        );
+    }
+    assert_eq!(
+        hand.reads.get("gallery.routing.amount@specimen=send"),
+        Some(ReadValue::Scalar(0.85))
+    );
 }
