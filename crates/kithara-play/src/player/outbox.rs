@@ -283,7 +283,8 @@ impl<'a> Outbox<'a> {
         let mix = self.mix.as_mut().ok_or_else(|| {
             PlayError::Internal("deck mix change outside its owner's pass".into())
         })?;
-        mix.send(&mut *self.deck, at, change, DeckPart::Mix)
+        let seq = mix
+            .send(&mut *self.deck, at, change, DeckPart::Mix)
             .map_err(|error| match error {
                 LiveError::Invalid(never) => match never {},
                 LiveError::Send(SendError::Full(_)) => PlayError::Full("deck"),
@@ -291,11 +292,9 @@ impl<'a> Outbox<'a> {
                 LiveError::Send(SendError::Target(_)) => {
                     PlayError::Internal("a deck mix batch names a slot".into())
                 }
-            })
-            .map(|seq| {
-                self.remember_deck(seq);
-                seq
-            })
+            })?;
+        self.remember_deck(seq);
+        Ok(seq)
     }
 
     /// Starts a fresh deck meter window or disables metering on the next block.

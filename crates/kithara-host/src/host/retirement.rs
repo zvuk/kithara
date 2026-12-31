@@ -154,7 +154,7 @@ where
         };
         let record = &mut self.decks.0[index].1;
         record.dispatches.settle(&receipt);
-        if record.fenced() || record.draining() {
+        if !record.owns_dispatches() {
             return;
         }
         let output = self.session.root_view.output.get();
@@ -225,7 +225,7 @@ where
             return;
         };
         if self.decks.0[index].1.answers_swap(receipt.seq()) {
-            self.poll_events();
+            self.drain_events(index);
             self.settle_source(index, receipt);
             return;
         }
@@ -287,6 +287,38 @@ where
             visit.pass,
             &mut visit.out,
         );
+    }
+
+    /// Settles the queued slot events of one deck through the deck its
+    /// record holds now, so a departing source answers its own events.
+    pub(super) fn drain_events(&mut self, index: usize) {
+        let output = self.session.root_view.output.get();
+        let record = &mut self.decks.0[index].1;
+        let Some(mut port) = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope))
+        else {
+            return;
+        };
+        let visit = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            self.session.iteration_clock,
+            &output,
+            &self.session.timeline,
+        );
+        let DeckVisit {
+            deck,
+            receipts,
+            mut out,
+            pass,
+        } = visit;
+        for event in receipts.drain() {
+            deck.settle(TrackReceipt::Event(event), pass, &mut out);
+        }
     }
 
     /// Reclaims the graph node and record of a scope the output closed.
@@ -376,7 +408,6 @@ fn release_lanes(
             Err(SendError::Full(_)) => break,
             Err(SendError::Closed(_)) => {
                 work.lanes.clear();
-                work.pending.clear();
                 break;
             }
             Err(SendError::Target(_)) => {

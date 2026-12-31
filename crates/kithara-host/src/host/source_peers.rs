@@ -41,6 +41,9 @@ const RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
     None => unreachable!(),
 };
 const BLOCK: u64 = 512;
+// A fader close settles at the sixth block after it lands, and an echo that
+// holds per block rings one block more. A window that closes a fader runs
+// six blocks, seven with such an echo, before this tail.
 const TAIL: usize = 4 * BLOCK as usize * 2;
 const PERIOD: usize = 7;
 
@@ -362,7 +365,7 @@ fn three_peer_decks_share_one_master_and_independent_strips() {
             DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
         )
         .expect("the first fader takes its change");
-    let muted = render_pcm(&mut rig.host, 16 * BLOCK..24 * BLOCK);
+    let muted = render_pcm(&mut rig.host, 16 * BLOCK..26 * BLOCK);
     close(flat(&channel(tail(&muted), 0)), 0.12);
     close(flat(&channel(tail(&muted), 1)), 0.24);
 }
@@ -388,7 +391,9 @@ fn fader_window(send: bool) -> (Vec<f32>, Vec<f32>) {
                 }],
             )
             .expect("send admission");
-        crate::session::protocol::settle(ticket).expect("send accepted");
+        crate::session::protocol::settle(ticket)
+            .map_err(PlayError::from)
+            .expect("send accepted");
     }
     let before = render_pcm(&mut rig.host, 0..16 * BLOCK);
     let ticket = rig.strips[1]
@@ -397,8 +402,10 @@ fn fader_window(send: bool) -> (Vec<f32>, Vec<f32>) {
             DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
         )
         .expect("fader admission");
-    crate::session::protocol::settle(ticket).expect("fader accepted");
-    let after = render_pcm(&mut rig.host, 16 * BLOCK..24 * BLOCK);
+    crate::session::protocol::settle(ticket)
+        .map_err(PlayError::from)
+        .expect("fader accepted");
+    let after = render_pcm(&mut rig.host, 16 * BLOCK..27 * BLOCK);
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
     assert!(!rig.host.is_empty());
     (before, after)
@@ -473,8 +480,10 @@ fn bypass_skips_master_fx_but_remains_limited() {
     .expect("the bypass strip registers");
     enable_master_slot(&bypassed.host);
     let limited = render_pcm(&mut bypassed.host, 0..16 * BLOCK);
-    close(flat(&channel(tail(&limited), 0)), 0.2);
-    close(flat(&channel(tail(&limited), 1)), 0.2);
+    // The inter-sample detector reads a DC input a little above its level, so
+    // the limiter holds it just under the ceiling.
+    assert!((0.199..=0.2).contains(&flat(&channel(tail(&limited), 0))));
+    assert!((0.199..=0.2).contains(&flat(&channel(tail(&limited), 1))));
 
     let mut stripped = peers(
         master_zeroing_config(Ceiling::try_from(0.2).expect("a ceiling below the dry level")),
@@ -489,7 +498,7 @@ fn bypass_skips_master_fx_but_remains_limited() {
 }
 
 fn phase_rig(prepared: Arc<AtomicUsize>) -> Peers {
-    let mut rig = peers(
+    let rig = peers(
         dry_config(),
         prepared,
         [
@@ -506,17 +515,19 @@ fn phase_rig(prepared: Arc<AtomicUsize>) -> Peers {
 
 #[kithara::test(native)]
 fn player_seek_and_stop_do_not_restart_instrument_phase() {
-    let prepared = Arc::new(AtomicUsize::new(0));
-    let mut reference = phase_rig(Arc::clone(&prepared));
+    let reference_prepared = Arc::new(AtomicUsize::new(0));
+    let mut reference = phase_rig(Arc::clone(&reference_prepared));
     let _steady = render_pcm(&mut reference.host, 0..8 * BLOCK);
     let uninterrupted = render_pcm(&mut reference.host, 8 * BLOCK..16 * BLOCK);
     assert_ne!(
         uninterrupted[0],
-        uninterrupted[2 * PERIOD],
+        uninterrupted[2 * 3],
         "the instruments carry a phase"
     );
+    assert_eq!(reference_prepared.load(Ordering::SeqCst), 2);
 
-    let mut operated = phase_rig(Arc::clone(&prepared));
+    let operated_prepared = Arc::new(AtomicUsize::new(0));
+    let mut operated = phase_rig(Arc::clone(&operated_prepared));
     let sampler = operated.sampler.control().clone();
     let _track = sampler
         .append("file:///unopened.wav")
@@ -527,7 +538,7 @@ fn player_seek_and_stop_do_not_restart_instrument_phase() {
     sampler.clear().expect("the player releases its track");
     let after = render_pcm(&mut operated.host, 8 * BLOCK..16 * BLOCK);
     assert_eq!(tail(&uninterrupted), tail(&after));
-    assert_eq!(prepared.load(Ordering::SeqCst), 2);
+    assert_eq!(operated_prepared.load(Ordering::SeqCst), 2);
 }
 
 #[kithara::test(native)]
@@ -584,8 +595,10 @@ fn direct_sampler_and_instrument_registration_remain_independent() {
             DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
         )
         .expect("surviving instrument");
-    crate::session::protocol::settle(ticket).expect("surviving fader");
-    let survivor = render_pcm(&mut rig.host, 24 * BLOCK..32 * BLOCK);
+    crate::session::protocol::settle(ticket)
+        .map_err(PlayError::from)
+        .expect("surviving fader");
+    let survivor = render_pcm(&mut rig.host, 24 * BLOCK..34 * BLOCK);
     close(flat(&channel(tail(&survivor), 0)), 0.25);
     close(flat(&channel(tail(&survivor), 1)), 0.25);
     assert_eq!(prepared.load(Ordering::SeqCst), 2);

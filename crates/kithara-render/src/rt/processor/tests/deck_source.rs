@@ -763,5 +763,5 @@ fn zero_slot_offline_prepare_runs_without_a_worker() {
         .prepare(&mut inbox, SessionFrame::new(0), frames, stream.sample_rate)
         .expect("offline preparation");
     assert_eq!(prepared, frames);
-    assert!(ends.deck.snapshot.read().slots.is_empty());
+    assert!(ends.snapshot.read().slots.is_empty());
 }

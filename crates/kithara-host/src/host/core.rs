@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::HasPool;
-use kithara_command::{ChannelConfig, Port, Sender, When, channel};
+use kithara_command::{ChannelConfig, Port, Sender, Seq, When, channel};
 use kithara_config::ConfigOwner;
 use kithara_effects::DeckEffect;
 use kithara_platform::sync::Arc;

@@ -1,5 +1,5 @@
 use std::{
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroUsize,
     ops::Range,
     sync::{
         Arc,
@@ -10,20 +10,18 @@ use std::{
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{Outcome, Receipt, Ticket, When};
-use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
 use kithara_platform::{
-    CancelScope,
     time::{Duration, Instant, WallInstant},
     tokio::task::yield_now,
 };
 use kithara_play::{
     DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, DeckSource, HostedDeck, Outbox,
-    PlayError, PlayWorker, PlayWorkerConfig, Position, ResourcePrep, SourceGeneration,
-    SourceLayout, StreamShape, TrackReceipt,
+    PlayError, PlayWorker, PlayWorkerConfig, Position, ResourceLoad, ResourcePrep,
+    SourceGeneration, SourceLayout, StreamShape, TrackReceipt,
 };
 use kithara_queue::{Queue, QueueConfig, QueueControl, QueueError};
 use kithara_render::{Dispatched, DispatcherProtocol};
-use kithara_signal::{AudioSpec, FaderValue, FrameCount, SessionFrame};
+use kithara_signal::{FaderValue, FrameCount, SessionFrame};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -86,65 +84,6 @@ fn instrument(
 
 fn player(prep: ResourcePrep<TestPools>) -> Queue<TestPools> {
     Queue::new(QueueConfig::builder().prep(prep).build())
-}
-
-struct Discard;
-
-impl RenderSink for Discard {
-    fn write(&mut self, _samples: &[f32]) -> Result<(), RenderSinkError> {
-        Ok(())
-    }
-}
-
-fn advance(host: &mut Host<TestPools>, position: &mut u64) {
-    let rate = host.output_sample_rate().output();
-    let request = OfflineRenderRequest::builder()
-        .spec(AudioSpec::stereo(
-            NonZeroU32::new(rate).expect("the session reports an output rate"),
-        ))
-        .frames(*position..*position + 512)
-        .build();
-    let cancel = CancelScope::new(None);
-    let report = host
-        .render(&request, &cancel.token(), &mut Discard)
-        .expect("the offline session advances");
-    *position += report.frames;
-}
-
-struct Unprepared;
-
-impl DeckControl for Unprepared {
-    type Control = ();
-
-    fn control(&self) {}
-}
-
-impl HostedDeck<TestPools> for Unprepared {
-    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        Ok(())
-    }
-
-    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn hold(&mut self, _waker: Waker) {}
-
-    fn mixer_config(&self) -> DeckMixerConfig {
-        DeckMixerConfig::default()
-    }
-
-    fn release(&mut self) {}
-
-    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
-
-    fn wants_output(&self) -> bool {
-        false
-    }
-
-    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-        None
-    }
 }
 
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
@@ -355,7 +294,9 @@ async fn full_lane_and_rejected_swap_preserve_old_control() {
                 DeckMixSettingsChange::Volume(FaderValue::from(0.5)),
             )
             .expect("the old control posts before the lane fills");
-        crate::session::protocol::settle(ticket).expect("the mix batch fills the deck scope");
+        crate::session::protocol::settle(ticket)
+            .map_err(PlayError::from)
+            .expect("the mix batch fills the deck scope");
         let refused = host
             .replace_source(
                 deck.id(),
@@ -388,13 +329,15 @@ async fn full_lane_and_rejected_swap_preserve_old_control() {
 
 struct HeldLoad {
     state: crate::mock::TestState,
-    directory: kithara_test_utils::TestTempDir,
+    _directory: kithara_test_utils::TestTempDir,
     id: kithara_warp::BeatGridId,
     old: QueueControl<TestPools>,
+    next: QueueControl<TestPools>,
     candidate: Option<Queue<TestPools>>,
     queued: Option<Ticket<QueueError>>,
     activation: Option<kithara_play::SourceCompletion>,
     held: Option<Receipt<DispatcherProtocol<ResourceLoad>>>,
+    position: u64,
 }
 
 fn loaded_lane(receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) -> kithara_render::LaneId {
@@ -419,7 +362,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
         let store = kithara_assets::AssetStore::builder(pools())
             .backend(kithara_assets::StorageBackend::Memory)
             .build();
-        let mut queue = Queue::new(QueueConfig::builder().prep(prep).store(store).build());
+        let queue = Queue::new(QueueConfig::builder().prep(prep).store(store).build());
         let old = queue.control();
         state.owner.register(id, Box::new(queue))?;
         let directory = crate::mock::constant_fixture();
@@ -436,37 +379,40 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
         state.owner.begin_pass();
         state.owner.pass();
         state.owner.begin_pass();
+        let mut commands = Some([
+            kithara_queue::QueueCommand::Append {
+                position: Position::ZERO,
+                id: item,
+                source: kithara_queue::TrackSource::Config(Box::new(config)),
+            },
+            kithara_queue::QueueCommand::Select {
+                id: item,
+                transition: kithara_queue::Transition::None,
+            },
+            kithara_queue::QueueCommand::Play { at: When::Next },
+        ]);
         state.owner.with_deck(id, &mut |deck, out, pass| {
             deck.tick(pass, out);
-            for command in [
-                kithara_queue::QueueCommand::Append {
-                    position: Position::ZERO,
-                    id: item,
-                    source: kithara_queue::TrackSource::Config(Box::new(config)),
-                },
-                kithara_queue::QueueCommand::Select {
-                    id: item,
-                    transition: kithara_queue::Transition::None,
-                },
-                kithara_queue::QueueCommand::Play { at: When::Next },
-            ] {
+            for command in commands.take().expect("one drain") {
                 kithara_play::Player::apply(deck, command, out).expect("fixture queue command");
             }
         })?;
         let prep = ResourcePrep::builder()
             .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
             .build();
-        let mut candidate = Queue::new(QueueConfig::builder().prep(prep).build());
+        let candidate = Queue::new(QueueConfig::builder().prep(prep).build());
         let next = candidate.control();
-        Ok::<_, HeldLoad>(HeldLoad {
+        Ok::<_, PlayError>(HeldLoad {
             state,
-            directory,
+            _directory: directory,
             id,
             old,
+            next,
             candidate: Some(candidate),
             queued: None,
             activation: None,
             held: None,
+            position: 0,
         })
     })
     .await
@@ -474,7 +420,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
 
     let deadline = WallInstant::now() + Duration::from_secs(2);
     loop {
-        kithara_test_utils::hang_tick!();
+        hang_tick!();
         let held = rig
             .call(|held| {
                 if held.held.is_none() {
@@ -506,13 +452,13 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
     let next = SourceGeneration::INITIAL
         .checked_next()
         .expect("the next generation");
-    rig.call(|held| {
+    rig.call(move |held| {
         let (request, activation) =
             kithara_play::SourceRequest::new(SourceGeneration::INITIAL, When::Next);
         held.activation = Some(activation);
         held.queued = Some(
             held.next
-                .post(kithara_queue::QueueCommand::Pause { at: When::Next })
+                .post(kithara_queue::QueueCommand::ResetEq)
                 .expect("the candidate queues a post before activation"),
         );
         let candidate = held.candidate.take().expect("the candidate is held");
@@ -529,9 +475,11 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
     .await;
     let deadline = WallInstant::now() + Duration::from_secs(2);
     loop {
-        kithara_test_utils::hang_tick!();
+        hang_tick!();
         let applied = rig
-            .call(|held| {
+            .call(move |held| {
+                crate::mock::render_block(&mut held.state, held.position);
+                held.position += 512;
                 held.state.owner.pass();
                 matches!(
                     held.activation
@@ -551,32 +499,33 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
         }
         yield_now().await;
     }
-    rig.call(|held| {
-        assert!(
-            matches!(
-                held.old
-                    .post(kithara_queue::QueueCommand::Pause { at: When::Next }),
-                Err(QueueError::Play(PlayError::StaleGeneration))
-            ),
-            "the incumbent control retired with the applied swap"
-        );
-        let receipt = held.held.take().expect("the load receipt is held");
-        held.state.owner.route_dispatch(receipt);
-        held.state.owner.pass();
-        let work = &held.state.owner.decks.0[0].1.dispatches;
-        assert!(!work.owns(load_seq));
-        assert!(
-            work.pending.iter().any(|(_, sent)| *sent == Some(lane)),
-            "the displaced lane has a release"
-        );
-    })
-    .await;
+    let release = rig
+        .call(move |held| {
+            assert!(
+                matches!(
+                    held.old.post(kithara_queue::QueueCommand::ResetEq),
+                    Err(QueueError::Play(PlayError::StaleGeneration))
+                ),
+                "the incumbent control retired with the applied swap"
+            );
+            let receipt = held.held.take().expect("the load receipt is held");
+            held.state.owner.route_dispatch(receipt);
+            held.state.owner.pass();
+            let work = &held.state.owner.decks.0[0].1.dispatches;
+            assert!(!work.owns(load_seq));
+            work.pending
+                .iter()
+                .find_map(|(seq, sent)| (*sent == Some(lane)).then_some(*seq))
+                .expect("the displaced lane has a release")
+        })
+        .await;
+    assert_ne!(release, load_seq);
 
     let deadline = WallInstant::now() + Duration::from_secs(2);
     loop {
-        kithara_test_utils::hang_tick!();
+        hang_tick!();
         let released = rig
-            .call(|held| {
+            .call(move |held| {
                 let Some(receipt) = held.state.owner.dispatcher.receipts().next() else {
                     held.state.owner.pass();
                     return false;
@@ -587,7 +536,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
                         data: Dispatched::Released,
                         ..
                     }
-                );
+                ) && receipt.seq() == release;
                 held.state.owner.route_dispatch(receipt);
                 held.state.owner.pass();
                 released
@@ -602,7 +551,7 @@ async fn retired_dispatcher_completion_cannot_load_the_new_source() {
         }
         yield_now().await;
     }
-    rig.call(|held| {
+    rig.call(move |held| {
         let record = &held.state.owner.decks.0[0].1;
         assert_eq!(record.generation, next);
         assert!(record.pending_source.is_none());
@@ -712,4 +661,40 @@ async fn bypass_and_slot_capacity_changes_fail_before_transfer() {
 
 fn mix() -> DeckMixSettingsChange {
     DeckMixSettingsChange::Volume(FaderValue::from(0.5))
+}
+
+struct Unprepared;
+
+impl DeckControl for Unprepared {
+    type Control = ();
+
+    fn control(&self) {}
+}
+
+impl HostedDeck<TestPools> for Unprepared {
+    fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        Ok(())
+    }
+
+    fn drain(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn hold(&mut self, _waker: Waker) {}
+
+    fn mixer_config(&self) -> DeckMixerConfig {
+        DeckMixerConfig::default()
+    }
+
+    fn release(&mut self) {}
+
+    fn settle(&mut self, _receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {}
+
+    fn wants_output(&self) -> bool {
+        false
+    }
+
+    fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+        None
+    }
 }

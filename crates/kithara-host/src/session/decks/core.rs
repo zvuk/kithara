@@ -179,6 +179,16 @@ impl<S, D: ?Sized> Deck<S, D> {
         self.pending_source.is_some() || self.releasing
     }
 
+    /// Whether the deck in the record still speaks for its own dispatcher
+    /// work: nothing waits, or a swap is pending and not yet applied.
+    pub(crate) fn owns_dispatches(&self) -> bool {
+        !self.releasing
+            && self
+                .pending_source
+                .as_ref()
+                .is_none_or(|pending| matches!(pending.stage, SourceStage::Pending(_)))
+    }
+
     /// Whether the incumbent's dispatcher work is draining before the
     /// candidate takes over.
     pub(crate) fn draining(&self) -> bool {

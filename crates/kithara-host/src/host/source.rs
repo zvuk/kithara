@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
 use kithara_bufpool::{HasPool, PoolRegion};
-use kithara_command::{Batch, Outcome, Receipt, Rejection, SendError, Ticket, When};
+use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, Ticket, When};
 use kithara_play::{
     DeckControl, DeckMixerConfig, HostedDeck, PlayError, PreparedSource, SourceActivation,
     SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
@@ -342,6 +342,14 @@ where
                 other => vec![other],
             })
             .collect();
+        batch.basis = batch
+            .commands
+            .iter()
+            .filter_map(|part| match part {
+                DeckPart::Returned(Returned::Pcm { slot, .. }) => Some((*slot, None)),
+                _ => None,
+            })
+            .collect();
         let output = self.session.root_view.output.get();
         let record = &mut self.decks.0[index].1;
         let Some(mut port) = self
@@ -408,6 +416,7 @@ where
     /// Installs the candidate once the incumbent's dispatcher work ended. The
     /// candidate settles no receipt at or below the incumbent's last sequence.
     pub(super) fn finish_source(&mut self, index: usize) {
+        self.drain_events(index);
         let (id, record) = &mut self.decks.0[index];
         let Some(pending) = record.pending_source.take() else {
             return;

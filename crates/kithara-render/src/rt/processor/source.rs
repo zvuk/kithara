@@ -42,7 +42,7 @@ pub trait DeckSource: Send {
     fn release_notes(&mut self, at: SessionFrame);
 
     /// Follows a change of the stream sample rate.
-    fn set_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
+    fn set_sample_rate(&mut self, _rate: NonZeroU32) {}
 }
 
 /// A source prepared off the audio thread for one deck.
