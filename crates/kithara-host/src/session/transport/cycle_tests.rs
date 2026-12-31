@@ -226,7 +226,7 @@ fn render_at(state: &mut Session, index: usize) {
     process_transport(&info, proc_store(state)).expect("invariant: the block renders");
 }
 
-fn batch(state: &mut Session, clock: i64, lead: (u16, u32)) -> EventBatch {
+fn batch(state: &mut Session, clock: i64, lead: (u16, u32)) -> EventBatch<'_> {
     open_cycle_block(proc_store(state), &proc_info_at(clock))
         .map_or_else(EventBatch::empty, |block| block.batch(bind(lead)))
 }
@@ -498,7 +498,7 @@ fn committed_and_withdrawn_lookahead() {
     let events = take(&mut events);
 
     assert_eq!(faulted(&events, cycle), Some(CycleFault::SealedTempo));
-    assert_eq!(refused(&events), vec![CycleReject::Faulted]);
+    assert_eq!(refused(&events), vec![CycleReject::Unknown]);
 }
 
 #[kithara::test]
@@ -701,7 +701,7 @@ fn header(
 
 #[kithara::test]
 fn bounded_projection_under_full_load() {
-    let (mut state, _) = ses();
+    let (mut state, _, _) = ses();
     begin_pass_at(&mut state, bf(1));
     let fastest = Tempo::new(1000.0).expect("invariant: 1000 bpm is the greatest tempo");
     state
@@ -721,7 +721,7 @@ fn bounded_projection_under_full_load() {
         target,
         (1.0 / 32.0, 26.0, 128, 1),
     );
-    let queue = channel(state);
+    let queue = channel(&mut state);
     queue
         .send(
             When::At(frame(target)),

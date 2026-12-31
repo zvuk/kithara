@@ -167,6 +167,41 @@ pub(crate) struct CycleLedger {
 }
 
 impl CycleLedger {
+    /// Reports state changes and faults once; a faulted cycle stays until its ack settles.
+    fn observe(&mut self, observation: CycleObservation) {
+        for summary in observation.summaries() {
+            let Some(index) = self
+                .records
+                .iter()
+                .position(|record| record.cycle == summary.cycle)
+            else {
+                continue;
+            };
+            let state = (summary.state, summary.revision, summary.pending);
+            let changed = self.records[index].reported != Some(state);
+            if changed {
+                self.records[index].reported = Some(state);
+                self.records[index]
+                    .bus
+                    .publish(CycleEvent::Observed { summary: *summary });
+            }
+            let fault = summary
+                .last_fault
+                .filter(|fault| self.records[index].reported_fault != Some(*fault));
+            let Some(fault) = fault else {
+                continue;
+            };
+            let record = &mut self.records[index];
+            record.reported_fault = Some(fault);
+            record.phase = Phase::Faulted;
+            record.bus.publish(CycleEvent::Faulted {
+                cycle: record.cycle,
+                revision: record.revision,
+                fault,
+            });
+        }
+    }
+
     /// Releases the storage a launch reserved.
     fn unreserve(&mut self, limits: CycleLimits, launch: &Launch) {
         let events = launch.snapshot.events().len();
@@ -363,11 +398,11 @@ impl<T, S> SessionState<T, S> {
             .position(|record| record.cycle == cycle)
             .ok_or(CycleReject::Unknown)?;
         let record = &self.cycles.records[index];
-        if epoch != Some(record.epoch) {
-            return Err(CycleReject::StaleEpoch);
-        }
         if record.reported_fault.is_some() || record.phase == Phase::Faulted {
             return Err(CycleReject::Faulted);
+        }
+        if epoch != Some(record.epoch) {
+            return Err(CycleReject::StaleEpoch);
         }
         if record.revision != expected {
             return Err(CycleReject::StaleRevision);
@@ -795,7 +830,7 @@ impl<T, S> SessionState<T, S> {
     /// admission or the typed refusal.
     pub(crate) fn pump_cycles(&mut self) {
         if let Some(output) = self.cycle_observation.as_mut() {
-            self.cycle_observe(*output.read());
+            self.cycles.observe(*output.read());
         }
         self.post_retirements();
         if self.iteration_clock.is_some() && !self.cycles.deferred.is_empty() {
@@ -829,41 +864,6 @@ impl<T, S> SessionState<T, S> {
             }
         };
         report(&bus, Some(cycle), outcome);
-    }
-
-    fn cycle_observe(&mut self, observation: CycleObservation) {
-        for summary in observation.summaries() {
-            let Some(index) = self
-                .cycles
-                .records
-                .iter()
-                .position(|record| record.cycle == summary.cycle)
-            else {
-                continue;
-            };
-            let state = (summary.state, summary.revision, summary.pending);
-            let changed = self.cycles.records[index].reported != Some(state);
-            if changed {
-                self.cycles.records[index].reported = Some(state);
-                self.cycles.records[index]
-                    .bus
-                    .publish(CycleEvent::Observed { summary: *summary });
-            }
-            let fault = summary
-                .last_fault
-                .filter(|fault| self.cycles.records[index].reported_fault != Some(*fault));
-            let Some(fault) = fault else {
-                continue;
-            };
-            let record = &mut self.cycles.records[index];
-            record.reported_fault = Some(fault);
-            record.phase = Phase::Faulted;
-            record.bus.publish(CycleEvent::Faulted {
-                cycle: record.cycle,
-                revision: record.revision,
-                fault,
-            });
-        }
     }
 }
 

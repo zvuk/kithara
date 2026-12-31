@@ -6,8 +6,9 @@ use kithara_sync::SessionAnchor;
 
 use super::{event::CycleFault, launch::lead_frames};
 use crate::{
+    HostSettingsChange,
     rt::AppliedSpans,
-    session::queue::{HostPart, HostProtocol, HostSettingsChange},
+    session::queue::{HostPart, HostProtocol},
 };
 
 /// The committed tempo laws that follow the block. The transport seals them

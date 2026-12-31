@@ -656,7 +656,8 @@ impl CycleRuntime {
                 }
                 None
             }
-            Operation::Install | Operation::Replace | Operation::Resume | Operation::Ack => None,
+            Operation::Install | Operation::Replace | Operation::Resume => None,
+            Operation::Ack | Operation::Interrupt => None,
         };
         if let Some(fence) = fence {
             self.keep_fence(fence);
