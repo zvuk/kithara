@@ -311,13 +311,16 @@ impl HostedEngine {
             .filter(|id| *id != self.owner)
     }
 
-    pub(crate) fn focus_choices(&self, root: &RenderRoot) -> bool {
+    pub(crate) fn focus_choices(&self, root: &RenderRoot, count: usize) -> bool {
         self.standing().any(|target| {
             root.get_widget(target.stood.node)
                 .and_then(|widget| widget.downcast::<Node>())
                 .and_then(|node| node.inner().button.as_ref()?.pressed)
                 == Some(true)
-                && self.engine.borrow_mut().focus_choices(target.plan.path())
+                && self
+                    .engine
+                    .borrow_mut()
+                    .focus_choices(target.plan.path(), count)
         })
     }
 

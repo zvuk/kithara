@@ -669,16 +669,17 @@ where
 {
     let anchor = expanded(node.anchor, &address.child(0), branch, ctx, host);
     let content = address.child(1);
+    let open = ctx.flag(Some(node.open));
     let popover = Popover {
-        content: node.content,
+        choices: super::popover::Choices::detect(node.content, ctx, open),
         path: node.path,
         at: node.at,
         align: node.align,
-        open: ctx.flag(Some(node.open)),
+        open,
         flag: node.open,
         size: node.size,
     };
-    if popover.choices().is_some() {
+    if popover.choices.is_some() {
         branch.input_owner = InputOwner::Engine;
     }
     host.popover(popover, anchor, &mut |host| {

@@ -770,6 +770,24 @@ fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f6
 }
 
 #[kithara::test]
+#[case::unfocused(&[DOWN, ENTER], 0)]
+#[case::reset(&[Press, Release, ENTER, UP, SPACE], 3)]
+fn mixed_popover_keeps_command_focus(#[case] acts: &[Act], #[case] resets: usize) {
+    let menu = r#"Popover(id: "menu", open: Model(id: "fixture.front0"), align: Start,
+        anchor: Spacer(id: "anchor", size: Some((w: Fixed(20.0), h: Fixed(20.0)))),
+        content: Column(size: (w: Fixed(80.0), h: Shrink), gap: 0.0, children: [
+            Pressable(id: "a", press: Command(id: "fixture.show0"), button: (name: "A", active: Model(id: "fixture.front0")), child: Spacer(id: "first", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "b", press: Command(id: "fixture.show1"), button: (name: "B", active: Model(id: "fixture.front1")), child: Spacer(id: "second", size: Some((w: Fill, h: Fixed(24.0))))),
+            Pressable(id: "reset", press: Command(id: "fixture.reset"), button: (name: "Reset"), child: Spacer(id: "face", size: Some((w: Fill, h: Fixed(24.0))))),
+        ]))"#;
+    for module in MODULES {
+        let doc = row(module, 0.0, 10.0, menu);
+        let expected = vec![trigger("fixture.reset"); resets];
+        check(&doc, "demo/face", acts, &expected);
+    }
+}
+
+#[kithara::test]
 #[case(true, false)]
 #[case(false, false)]
 #[case(true, true)]

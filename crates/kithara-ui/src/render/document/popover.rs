@@ -1,3 +1,4 @@
+use super::Ctx;
 use crate::{
     expand::{Binding, BindingKind, ExpandedNode},
     ids::InternId,
@@ -9,7 +10,7 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Popover<'a> {
-    pub(super) content: &'a ExpandedNode,
+    pub(crate) choices: Option<Choices>,
     pub(super) flag: &'a Binding,
     pub(super) path: InternId,
     pub(super) size: Option<SizeSpec>,
@@ -18,25 +19,51 @@ pub struct Popover<'a> {
     pub(super) open: bool,
 }
 
-impl<'a> Popover<'a> {
-    pub(crate) fn choices(&self) -> Option<impl Iterator<Item = (InternId, &'a Binding)>> {
-        let ExpandedNode::Column { children, .. } = self.content else {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Choices {
+    pub(crate) count: usize,
+    pub(crate) selected: Option<InternId>,
+}
+
+impl Choices {
+    pub(super) fn detect(content: &ExpandedNode, ctx: Ctx<'_, '_>, open: bool) -> Option<Self> {
+        let ExpandedNode::Column { children, .. } = content else {
             return None;
         };
-        let rows = children.iter().filter_map(|row| match row {
-            ExpandedNode::Pressable {
+        let mut group = None;
+        let mut rows = Self::default();
+        for child in children {
+            let ExpandedNode::Pressable {
                 path,
                 press,
-                button: Some(button),
-                art: None,
+                button,
+                art,
                 ..
-            } if press.kind == BindingKind::Command => Some((*path, button.active.as_ref()?)),
-            _ => None,
-        });
-        rows.clone().nth(1)?;
-        Some(rows)
+            } = child
+            else {
+                continue;
+            };
+            let active = button.as_ref()?.active.as_ref()?;
+            let pair = (press.id, active.id);
+            if art.is_some()
+                || press.kind != BindingKind::Command
+                || press.with.is_empty()
+                || press.with != active.with
+                || *group.get_or_insert(pair) != pair
+                || !ctx.ui.views().closes_on_press(ctx.ui.route(*path))
+            {
+                return None;
+            }
+            rows.count += 1;
+            if open && rows.selected.is_none() && ctx.flag(Some(active)) {
+                rows.selected = Some(*path);
+            }
+        }
+        (rows.count > 1).then_some(rows)
     }
+}
 
+impl<'a> Popover<'a> {
     /// Edge alignment against the opening geometry.
     #[must_use]
     pub const fn align(&self) -> PopoverAlign {

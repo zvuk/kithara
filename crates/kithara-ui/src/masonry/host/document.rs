@@ -799,7 +799,7 @@ where
         let surface = (
             popover.path(),
             popover.is_open(),
-            SurfaceKind::popover(popover.choices().is_some()),
+            SurfaceKind::popover(popover.choices.map(|rows| rows.count)),
             popover.flag(),
         );
         let (at, align, skin) = (popover.at(), popover.align(), self.skin);

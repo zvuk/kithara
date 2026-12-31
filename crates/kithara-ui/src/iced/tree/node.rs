@@ -281,13 +281,9 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             ),
             self.skin,
         );
-        if popover.is_open()
-            && let Some(mut rows) = popover.choices()
-        {
-            element.selected = rows.find_map(|(path, flag)| {
-                self.ctx.flag(Some(flag)).then(|| self.ctx.ui.route(path))
-            });
-        }
+        element.selected = popover
+            .choices
+            .and_then(|rows| rows.selected.map(|id| (self.ctx.ui.route(id), rows.count)));
         apply_size(Rendered::leading(element.into()), popover.size())
     }
 

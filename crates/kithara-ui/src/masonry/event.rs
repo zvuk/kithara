@@ -59,13 +59,13 @@ where
             .iter()
             .rev()
             .find(|p| p.item.state.standing().is_some())
-            && matches!(
-                top.item.state.kind(),
-                SurfaceKind::Popover { choices: true, .. }
-            )
+            && let SurfaceKind::Popover {
+                choices: Some(count),
+                ..
+            } = top.item.state.kind()
             && let [owner] = top.item.controls.as_slice()
             && let Some(engine) = self.engines.iter().find(|e| e.item.owner() == *owner)
-            && engine.item.focus_choices(&self.root)
+            && engine.item.focus_choices(&self.root, *count)
             && self.root.focused_widget() != Some(*owner)
         {
             self.root.focus_on(Some(*owner));

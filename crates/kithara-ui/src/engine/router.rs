@@ -19,7 +19,7 @@ fn pointer_down(input: Input<'_>) -> bool {
 #[derive(Default)]
 pub(crate) struct Router {
     focus: Option<String>,
-    choices: bool,
+    choices: Option<usize>,
     /// The focused component handled a key since the last press.
     keyed: bool,
     /// Each press and each active gesture receives the current modifiers.
@@ -41,7 +41,7 @@ impl Router {
     pub(crate) fn clear_focus(&mut self, components: &mut [RetainedComponent]) {
         self.blur(components);
         self.focus = None;
-        self.choices = false;
+        self.choices = None;
     }
 
     pub(super) fn cursor(components: &[RetainedComponent], targets: &[Target<'_>]) -> CursorShape {
@@ -73,11 +73,9 @@ impl Router {
         self.focus = Some(path.to_owned());
     }
 
-    pub(crate) fn focus_choices(&mut self, selected: &str) {
-        if !self.choices {
-            self.focus(selected);
-            self.choices = true;
-        }
+    pub(crate) fn focus_choices(&mut self, selected: &str, count: usize) {
+        self.focus.get_or_insert_with(|| selected.to_owned());
+        self.choices = Some(count);
     }
 
     fn focus_on_press(
@@ -202,7 +200,7 @@ impl Router {
         input: Input<'_>,
     ) -> Option<Emission> {
         let path = self.focus.as_deref()?;
-        if self.choices
+        if self.choices == Some(components.len())
             && let Input::KeyPressed { key, modifiers, .. } = input
             && modifiers == Modifiers::default()
             && matches!(key, Key::ArrowUp | Key::ArrowDown)
@@ -238,7 +236,7 @@ impl Router {
         });
         if missing {
             self.focus = None;
-            self.choices = false;
+            self.choices = None;
         }
     }
 }

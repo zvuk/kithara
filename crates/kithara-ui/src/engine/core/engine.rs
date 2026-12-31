@@ -44,16 +44,17 @@ impl Engine {
         Router::cursor(&self.components, targets)
     }
 
-    pub(crate) fn focus_choices(&mut self, selected: &str) -> bool {
+    pub(crate) fn focus_choices(&mut self, selected: &str, count: usize) -> bool {
         let rows = &self.components;
-        if !rows
-            .iter()
-            .all(|row| row.kind() == Kind::Activation && row.focusable())
+        if rows.len() != count
+            || !rows
+                .iter()
+                .all(|row| row.kind() == Kind::Activation && row.focusable())
             || !rows.iter().any(|row| row.path() == selected)
         {
             return false;
         }
-        self.router.focus_choices(selected);
+        self.router.focus_choices(selected, count);
         true
     }
 

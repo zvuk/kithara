@@ -123,7 +123,7 @@ impl CompiledUi {
         to self.arena {
             #[must_use]
             pub fn resolve(&self, id: InternId) -> &str;
-            #[cfg(any(feature = "iced", feature = "masonry"))]
+            #[cfg(feature = "render")]
             pub(crate) fn route(&self, id: InternId) -> &str;
         }
     }
