@@ -78,10 +78,8 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] projection: Pro
     doc.fader.handle_color = ColorRole::Danger;
     let src = SourceUri("probe.ron".into());
     let (text, resolver) = (builtin::text_doc(), builtin::resolver());
-    let policy = FontPolicy::Embedded;
-    let skin = checked(Skin::resolve_with_font_policy(
-        doc, text, &src, &resolver, policy,
-    ));
+    let resolve = Skin::resolve_with_font_policy;
+    let skin = checked(resolve(doc, text, &src, &resolver, FontPolicy::Embedded));
     let mut photo = checked(Photographer::new());
     for scale in [1, 2] {
         let side = 120 * scale;
@@ -338,10 +336,9 @@ fn scrolled(p: &Panel) -> bool {
 }
 
 fn scroll_panel(replacement: Option<ScrollSnap>) -> Panel {
-    let snap = Some(slotted(Some(10)));
     Panel {
         replacement,
-        snap,
+        snap: Some(slotted(Some(10))),
         ..Panel::default()
     }
 }
@@ -581,7 +578,11 @@ fn trace(panel: &Panel) -> Vec<(PressKind, u128)> {
 
 #[kithara::test]
 fn secondary_click_preserves_primary_scroll_takeover() {
-    let fixture = Fixture::new(&strip(""), r#""pad":Press(hold_ms:500,tolerance:40.)"#);
+    let list = strip("");
+    let root = format!(
+        r#"Row(size:(w:Fill,h:Fill),gap:0.,pad:0.,children:[{list},BipolarKnob(id:"dial",size:(w:Fixed(40.),h:Fill),read:Model(id:"level"),write:Parameter(id:"level"))])"#
+    );
+    let fixture = Fixture::new(&root, r#""pad":Press(hold_ms:500,tolerance:40.)"#);
     let compiled = fixture.compiled();
     let mut iced = Immediate::mount(scroll_panel(None), &compiled, builtin::skin(), (120, 120));
     let mut ui = fixture.mount_panel(1, scroll_panel(None));
@@ -610,6 +611,14 @@ fn secondary_click_preserves_primary_scroll_takeover() {
         assert_eq!(trace(panel), [(Down, 0), (Cancel, 100)]);
         assert!(scrolled(panel));
     }
+    for (phase, y) in [(P::Down, 60.), (P::Move, 95.), (P::Up, 95.)] {
+        let at = Pt { x: 100., y };
+        iced.finger_at(1, phase, at);
+        let finger = PointerInput::new(PointerId::finger(1), None, phase, Some(at), 1);
+        ui.input(Input::Pointer(finger));
+    }
+    assert_ne!(iced.app().level.get(), 0.);
+    assert_eq!(iced.app().level.get(), ui.app().level.get());
 }
 
 #[kithara::test]
@@ -706,10 +715,6 @@ fn replacement_settles_expired_view_writes(#[case] ms: u64) {
 
 #[kithara::test]
 fn overlapping_layers_respect_masks_and_press_order() {
-    let doc = Fixture::new(&stage(BACK, HELD), HOLD).compiled();
-    let mut iced = immediate(&doc);
-    iced.click_at(AT);
-    assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
     let nested = format!(r#"Pressable(id:"pad",press:Command(id:"fire"),child:{FADER})"#);
     let narrow = nested.replace("w:Fill", "w:Fixed(90.)");
     let translated = format!(r#"Object(id:"cover",transform:(position:(30.,0.)),child:{narrow})"#);
@@ -717,10 +722,12 @@ fn overlapping_layers_respect_masks_and_press_order() {
         "child:Fader",
         r#"child:Object(id:"inner",transform:(position:(-30.,0.)),child:Fader"#,
     ) + ")";
-    let doc = Fixture::new(&stage(BACK, &counter), HOLD).compiled();
-    let mut iced = immediate(&doc);
-    iced.click_at(Pt { x: 110., ..AT });
-    assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
+    for (pad, at) in [(HELD, AT), (&counter, Pt { x: 110., ..AT })] {
+        let doc = Fixture::new(&stage(BACK, pad), HOLD).compiled();
+        let mut iced = immediate(&doc);
+        iced.click_at(at);
+        assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
+    }
     for (pad, x) in [(nested, 100.), (translated, 110.)] {
         let doc = Fixture::new(&stage(BACK, &pad), HOLD).compiled();
         let mut iced = immediate(&doc);

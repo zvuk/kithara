@@ -10,7 +10,7 @@ mod panel;
 mod table;
 mod window;
 
-pub(super) use drag::drain;
+pub(super) use drag::publish as publish_presses;
 pub(crate) use event::{
     Widget, activate, drag, engine, index, publish, scalar, scalar_child, step, window,
 };

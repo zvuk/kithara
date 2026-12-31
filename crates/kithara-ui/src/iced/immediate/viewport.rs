@@ -505,7 +505,7 @@ impl Held {
                 && let Some(engine) = pending_child(tree)
             {
                 engine.cancel_pending_press();
-                crate::iced::tree::drain(engine, shell);
+                crate::iced::tree::publish_presses(engine.take_presses(), shell);
             }
             shell.merge(local, std::convert::identity);
             if captured {
@@ -748,13 +748,10 @@ impl Held {
         }
     }
 
-    fn watch_child(&mut self, pointer: PointerInput, bounds: Rectangle, tree: &mut Tree) {
-        if let Some(engine) = pending_child(tree)
-            && let Some(slot) = self
-                .window
-                .slot(|path| Some(path) == engine.pending_press())
+    fn watch_child(&mut self, mut local: PointerInput, bounds: Rectangle, tree: &mut Tree) {
+        if let Some(path) = pending_child(tree).and_then(|e| e.pending_press())
+            && let Some(slot) = self.window.slot(|slot| slot == path)
         {
-            let mut local = pointer;
             if let Some(at) = &mut local.at {
                 at.x -= bounds.x;
                 at.y -= bounds.y;

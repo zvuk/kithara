@@ -40,7 +40,8 @@ use crate::{
     },
     interact::{
         Input, LeadPointer, MOUSE, PointerButton, PointerInput, PointerPhase, PressEvent,
-        PressKind, iced as iced_interact,
+        PressKind::{Cancel, Down, Up},
+        iced as iced_interact,
     },
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
@@ -76,17 +77,10 @@ pub(super) fn timed_root<'a>(
     })
 }
 
-pub(in crate::iced) fn drain(engine: &mut Engine, shell: &mut Shell<'_, Published>) {
-    publish(engine.take_presses(), shell);
-}
-
-fn publish(mut events: Vec<(String, PressEvent)>, shell: &mut Shell<'_, Published>) {
+pub(crate) fn publish(mut events: Vec<(String, PressEvent)>, shell: &mut Shell<'_, Published>) {
     events.sort_by(|(a, x), (b, y)| (x.at, a).cmp(&(y.at, b)));
     for (key, event) in events {
-        if matches!(
-            event.kind,
-            PressKind::Down | PressKind::Up | PressKind::Cancel
-        ) {
+        if matches!(event.kind, Down | Up | Cancel) {
             shell.request_redraw();
         }
         press_events(key, event, |e| shell.publish(e));
@@ -247,6 +241,12 @@ impl Root {
             {
                 self.lead.admits(PointerInput::cancel_every());
             }
+            if let Published::Host(UiEvent::Press { event: p, .. }) = &event
+                && p.kind == Cancel
+            {
+                let up = PointerInput::new(p.contact, Some(p.button), PointerPhase::Up, None, 1);
+                self.lead.routes(up);
+            }
             if !matches!(event, Published::Carry { .. }) {
                 shell.publish(event);
                 continue;
@@ -297,14 +297,11 @@ impl Root {
         };
         operate(&mut timers);
         publish(timers.events, shell);
-        if after
-            && let Some(at) = timers.next
-            && let Some(wake) = self
-                .last
-                .unwrap_or_else(Instant::now)
-                .checked_add(at.saturating_sub(self.now))
-        {
-            shell.request_redraw_at(RedrawRequest::At(wake));
+        if after && let Some(at) = timers.next {
+            let base = self.last.unwrap_or_else(Instant::now);
+            if let Some(wake) = base.checked_add(at.saturating_sub(self.now)) {
+                shell.request_redraw_at(RedrawRequest::At(wake));
+            }
         }
     }
 }
