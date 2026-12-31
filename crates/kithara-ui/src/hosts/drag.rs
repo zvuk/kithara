@@ -18,6 +18,11 @@ pub(crate) struct DragSession {
 }
 
 impl DragSession {
+    pub(crate) fn cancel(&mut self) -> bool {
+        self.over = None;
+        self.carried.take().is_some()
+    }
+
     pub(crate) fn follow(
         &mut self,
         event: &Published,

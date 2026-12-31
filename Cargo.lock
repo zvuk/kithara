@@ -7366,6 +7366,7 @@ dependencies = [
  "kithara-ui-draw",
  "masonry",
  "num-traits",
+ "smallvec",
 ]
 
 [[package]]
