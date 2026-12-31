@@ -560,14 +560,16 @@ where
     }
 }
 
-impl<Action> Host for MasonryHost<'_, Action>
-where
-    Action: std::fmt::Debug + Send + 'static,
-{
+impl<Action: std::fmt::Debug + Send + 'static> Host for MasonryHost<'_, Action> {
     type Output = MasonryNode<Action>;
 
     /// Hidden blocks can return without a rebuild.
     const MOUNTS_HIDDEN: bool = true;
+
+    fn composite(&mut self, id: InternId, count: usize) -> Option<(usize, Self::Output)> {
+        let p = self.ctx.presentation?.stage(self.ctx.ui.resolve(id))?;
+        Some((p.slot(count), MasonryNode::composite(&p)))
+    }
 
     fn control(
         &mut self,
@@ -619,6 +621,7 @@ where
             || cx.mount(self, spec),
             |widget| self.installed(widget, path, declared),
         );
+        output.record(ctx, path);
         output.place(transform);
         if self.ctx.ui.driven {
             output.watch_placement(path_id);
@@ -708,6 +711,7 @@ where
             .interactive(grip, route, Rc::clone(&self.map_event), event)
             .refreshing(refresh::illustrated(name.to_owned()));
         let mut output = MasonryNode::control_leaf(leaf, declared);
+        output.record(self.ctx, name);
         output.place(transform);
         output.watch_snapshot();
         if self.ctx.ui.driven {
@@ -719,6 +723,11 @@ where
 
     fn invalid_geometry(&mut self, mut child: Self::Output, error: GeometryError) -> Self::Output {
         child.reject_geometry(error);
+        child
+    }
+
+    fn layer(&mut self, mut child: Self::Output, path: &str) -> Self::Output {
+        child.set_layer(self.ctx.presentation.and_then(|p| p.recording(path)));
         child
     }
 
@@ -826,15 +835,11 @@ where
         let declared = size.map_or_else(|| child.declared(), declared);
         let mut output =
             MasonryNode::document(NodeLayout::Stack, declared, vec![child], false, None, None);
-        self.state
-            .tag_path(self.ctx.ui.resolve(path), output.widget_id());
-        output.add_engine_control(
-            HostedControlPlan::Activation {
-                path: self.ctx.ui.route(path).to_owned(),
-                presses,
-            },
-            true,
-        );
+        let name = self.ctx.ui.resolve(path);
+        output.record(self.ctx, name);
+        self.state.tag_path(name, output.widget_id());
+        let path = self.ctx.ui.route(path).to_owned();
+        output.add_engine_control(HostedControlPlan::Activation { path, presses }, true);
         if owner == InputOwner::Leaf {
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }
@@ -865,8 +870,8 @@ where
         output.hide_overflow(if snap.is_some() { 0.0 } else { bar.rail() });
         if snap.is_some() {
             output.align_scroll(path, self.state.clone(), view, Rc::clone(&self.map_event));
-            self.state.tag_path(path, output.widget_id());
         }
+        self.state.tag_path(path, output.widget_id());
         if snap.is_some() || bar.rack() {
             output.hold_keys();
         }

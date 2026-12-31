@@ -1,12 +1,15 @@
 use std::convert::Infallible;
 
-use iced::{Element, Task, Theme, theme, window, window::Id};
+use iced::{Element, Rectangle, Task, Theme, theme, widget, window, window::Id};
 use kithara_platform::time::Duration;
 use kithara_ui::{
     builtin,
     compile::{CompiledUi, compile},
     registry::EndpointRegistry,
-    render::{Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds, tree},
+    render::{
+        Clock, Ctx, Published, Skin, UiEvent, WindowCommand, custom::CustomKinds,
+        presentation::Presentation, tree,
+    },
     skin::SkinDoc,
     view::{Screens, ViewState},
 };
@@ -29,6 +32,8 @@ pub enum Message {
 
 pub struct Gallery {
     pub clock: Clock,
+    presentation: Presentation,
+    staged: Option<(Screens, ViewState, Option<UiEvent>)>,
     pub kinds: CustomKinds,
     pub reads: DemoReads,
     pub step: Duration,
@@ -91,6 +96,8 @@ impl Gallery {
             ),
             window_id: Id::unique(),
             clock: Clock::default(),
+            presentation: Presentation::new(),
+            staged: None,
             step: Duration::from_millis(consts::STRESS_TICK_MS),
             reads: DemoReads::default(),
             kinds: crate::custom::kinds(),
@@ -122,14 +129,31 @@ impl Gallery {
     }
 
     fn settle(&mut self, published: Published) -> Task<Message> {
-        let Self {
-            screens,
-            reads,
-            view,
-            ..
-        } = self;
-        let event = screens.shown().views().settle(published, &*reads, view);
-        self.turn();
+        let event = if let Published::Presented(accepted) = published {
+            let Some((screens, view, event)) = self.staged.take().filter(|_| accepted) else {
+                return Task::none();
+            };
+            self.screens = screens;
+            self.view = view;
+            self.show_page();
+            event
+        } else {
+            let mut view = self.view.clone();
+            let views = self.compiled().views();
+            let event = views.settle(published, &self.reads, &mut view);
+            if view != self.view {
+                let mut screens = self.screens.clone();
+                Self::prepare(&mut screens, &view, self.skin().document());
+                if screens.shown().has_layers {
+                    self.staged = Some((screens, view, event));
+                    return Task::none();
+                }
+                self.view = view;
+                self.screens = screens;
+                self.show_page();
+            }
+            event
+        };
         match event {
             Some(UiEvent::Write { key, value }) => {
                 let was = self.reads.active_skin();
@@ -155,22 +179,24 @@ impl Gallery {
     }
 
     fn turn(&mut self) {
-        let Self {
-            reads,
-            screens,
-            view,
-            ..
-        } = self;
-        let skin = reads.skin().document();
+        let skin = self.skin().document();
+        Self::prepare(&mut self.screens, &self.view, skin);
+        self.show_page();
+    }
+
+    fn prepare(screens: &mut Screens, view: &ViewState, skin: &SkinDoc) {
         screens
             .show(view, || {
                 let endpoints = crate::demo::registry();
                 Ok::<_, Infallible>(compiled(&resolver(), &endpoints, skin, view))
             })
             .unwrap_or_else(|never| match never {});
-        let page = screens.shown().views().standing(view, sections::PAGE);
+    }
+
+    fn show_page(&mut self) {
+        let page = self.compiled().views().standing(&self.view, sections::PAGE);
         if let Some(page) = page.and_then(sections::named) {
-            reads.show(page);
+            self.reads.show(page);
         }
     }
 
@@ -202,23 +228,17 @@ pub fn update(state: &mut Gallery, message: Message) -> Task<Message> {
 
 #[must_use]
 pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
-    iced::widget::responsive(move |size| {
+    widget::responsive(move |size| {
+        let (ui, view) = match &state.staged {
+            Some((screens, view, _)) => (screens.shown(), view),
+            None => (state.compiled(), &state.view),
+        };
         tree::render(
-            &state.compiled().root,
-            Ctx::new(
-                state.compiled(),
-                &state.reads,
-                &state.view,
-                state.skin().document(),
-                state.clock,
-            )
-            .with_kinds(&state.kinds)
-            .with_viewport(Some(kithara_ui::geom::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: size.width,
-                h: size.height,
-            })),
+            &ui.root,
+            Ctx::new(ui, &state.reads, view, state.skin().document(), state.clock)
+                .with_kinds(&state.kinds)
+                .with_presentation(&state.presentation)
+                .with_viewport(Some(Rectangle::with_size(size).into())),
             state.skin(),
         )
         .map(Message::Ui)

@@ -1933,8 +1933,9 @@ fn the_layouts_head_opens_and_folds_the_layouts_block() {
 
 #[kithara::test]
 fn each_deck_toggles_its_own_signal_path_popover() {
+    let pkg = test_fixture::package(None).expect("embedded package");
     for layout in LAYOUTS {
-        let (ui, mut view) = (compile_ui(layout).expect("ui"), ViewState::new());
+        let (ui, mut view) = (compile_package(&pkg, layout).expect("ui"), ViewState::new());
         for &l in layout.letters() {
             let cell = format!("deck-{l}/signal-path/cell");
             let flag = format!("deck-{l}/signal-path");
@@ -1948,7 +1949,6 @@ fn each_deck_toggles_its_own_signal_path_popover() {
             assert!(!view.flag(&flag));
         }
     }
-    let pkg = test_fixture::package(None).expect("embedded package");
     let title = pkg.text().get("deck.signal_path.title");
     assert_eq!(title, Some("SIGNAL PATH"));
 }

@@ -485,6 +485,20 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "masonry")]
+    pub(crate) fn inherit_contact(&mut self, old: &Self) -> bool {
+        let (Some(next), Some(mut previous)) = (&mut self.snap, old.snap.clone()) else {
+            return false;
+        };
+        if !previous.accepts(&next.path, &next.binding) {
+            return false;
+        }
+        next.motion = previous.motion;
+        next.anchor = previous.anchor;
+        self.offset = old.offset;
+        true
+    }
+
     pub(crate) fn has_contact(&self, id: PointerId) -> bool {
         self.contact() == Some(id)
     }

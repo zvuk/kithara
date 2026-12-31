@@ -18,7 +18,7 @@ enum Stands {
 /// States scope to their module instance, so two includes keep
 /// separate states automatically. Missing entries are unwritten: flags
 /// read false, and page states use their initial `Tabs` page.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ViewState {
     stands: BTreeMap<String, Stands>,
 }

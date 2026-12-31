@@ -1,4 +1,4 @@
-use kithara_platform::sync::Arc;
+use kithara_platform::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 use crate::{
@@ -6,7 +6,11 @@ use crate::{
     layout::GeometryError,
     masonry::retained::MasonryRootError,
     registry::EndpointRegistry,
-    render::{Reads, Skin, UiEvent, custom::CustomKinds},
+    render::{
+        Reads, Skin, UiEvent,
+        custom::CustomKinds,
+        presentation::{Rejected, Transition},
+    },
     source::{SourceResolver, UiConfig},
     text::TextDoc,
     view::ViewState,
@@ -19,6 +23,11 @@ use crate::{
 pub trait App {
     /// The layout entry to compile for the state the application is in now.
     fn document(&self) -> &str;
+
+    /// Absolute deadline on the UI clock. Zero requests the next frame.
+    fn next_wake(&self) -> Option<Duration> {
+        None
+    }
 
     /// Hands the host the values the document binds to, for as long as the
     /// call lasts.
@@ -48,6 +57,11 @@ pub trait App {
 
     /// Advances anything that moves on its own. Called once per frame.
     fn tick(&mut self) {}
+
+    /// Request for the current document revision.
+    fn transition(&self) -> Option<&Transition> {
+        None
+    }
 
     /// Told what the document turned for itself, after every turn.
     ///
@@ -102,6 +116,8 @@ pub struct Config<'a> {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RunError {
+    #[error(transparent)]
+    Transition(#[from] Box<Rejected>),
     #[error(transparent)]
     Geometry(#[from] GeometryError),
     /// The document did not compile.

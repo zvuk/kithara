@@ -392,3 +392,15 @@ fn the_frame_count_does_not_reach_the_document() {
     let elapsed = Duration::from_millis(1500);
     assert_eq!(at(Clock::new(90, elapsed)), at(Clock::new(37, elapsed)));
 }
+
+#[kithara::test]
+fn keyed_stage_keeps_the_object_pose_and_local_bounds() {
+    let ui = document(
+        r#"Stage(id:"deck",children:[Object(id:"cover",layer:Some("art"),layer_clip:Some((x:0.,y:0.,w:40.,h:32.)),layer_opacity:Some(0.5),transform:(position:(20.,0.)),child:Text(id:"leaf"))])"#,
+    );
+    let skin = builtin::skin();
+    let reads = Phase(None);
+    let ctx = Ctx::new(&ui, &reads, &view::EMPTY, skin.document(), Clock::default());
+    let objects = render(&ui.root, ctx, Spy { ui: &ui });
+    assert_eq!(objects[0].transform.dx, 20.);
+}

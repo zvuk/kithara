@@ -14,23 +14,21 @@
 
 # kithara-ui
 
-Typed RON documents compile to a shared UI tree.
+RON layouts compile to `CompiledUi`.
 
-- RON documents carry a schema and version. `*.klayout.ron` defines a module
-  tree, `*.kmodule.ron` defines controls, includes, slots and bindings, and
-  `*.kskin.ron` defines palette, typography, geometry and control metrics.
-- Typed `ControlNode` variants specify style and format. The registry resolves
-  namespaced engine bindings at load time.
-- `compile` takes the skin document, resolves includes with cycle detection and
-  limits, and substitutes `$parameters`. It validates the graph and returns
-  `CompiledUi`, or a typed error with the document path.
-- The toolkit-independent default supports wasm. `render` adds iced colors,
-  shared fonts, icons, events and read models. `assets/` holds presets and the default skin.
-- A skin can register its own TrueType/OpenType faces with
-  `fonts: {Sans: ["fonts/regular.ttf", "fonts/bold.ttf"]}`. Paths are relative to
-  the declaring skin; a variable font can supply all weights in one file. The
-  declared families use these bytes for both measurement and painting without
-  replacing another skin's embedded fonts.
+- An `Object` in a `Stage` can set `layer: Some("card")`, `layer_clip` and
+  `layer_opacity`. Visible keys must be unique per stage. Tracks paint in
+  list order. Clips use parent coordinates. Groups apply opacity once.
+- Keep visible keys adjacent. Use the full stage path as scope. Increase
+  the revision per request. Tracks block input by default. For inverse hit
+  testing, use `InputPolicy::Destination`. Check `Ui::take_transition_error`.
+- Use `render::tree::try_present` or `App::transition`. With no rule or zero
+  duration, the target appears at once. Advance time. End each frame with
+  `Presentation::try_complete_frame` or `Ui::complete_frame`.
+  Arm the earliest deadline. Wait for events when idle.
+- Register TrueType/OpenType fonts with `fonts: {Sans: ["sans.ttf"]}`.
+  Paths are relative to the skin. One variable font can supply all weights.
+  Each skin measures and paints with its own fonts.
 - A `Scroll` viewport draws a fading thumb (`Plain`) or side ticks (`Rack`).
   Set one skin override with
   `overrides: {"gallery/page": (scroll: (style: Rack))}`.
@@ -100,7 +98,7 @@ fn main() -> Result<(), kithara_ui::error::UiDocError> {
 
 ## Integration
 
-A skin supplies caller-owned Lottie JSON through its ordinary resolver:
+Map caller-owned Lottie JSON.
 
 ```ron
 (schema: "kithara.skin", version: 1, id: "caller",
@@ -111,12 +109,14 @@ Overlays keep asset origins. Pass `skin.document()` to `compile` to reuse
 decoded sheets and animations. `Skin::artwork` returns an `Option`.
 With `render`, unknown Lottie names give `UiDocError::UnknownArtwork`.
 
-Use `Skin::resolve_for_layout` to validate the first layout and skin together.
-It reports the control path, state and backend for invalid control images.
-Standalone `Skin::resolve` checks all declarations without layout context.
+`Skin::resolve_for_layout` reports the control path, state and backend for
+invalid control images. `Skin::resolve` checks all declarations without a layout.
 
-Set `UiConfig.art_backend` before compilation. Iced's `tree::try_render`
-returns `Unsupported` before mount for incompatible images.
+Set `UiConfig.art_backend` before compilation. Use WGPU for keyed layers.
+Without a presentation, `try_render` rejects them with
+`AdmissionError::Image(Unsupported::Group)`. If the plan or device rejects
+a group, the error is `AdmissionError::Plan(TransitionError::Unsupported)`.
+
 Use a label and `art: (normal: Icon(Play), active: Icon(Pause))`.
 Priority is disabled, pressed, active, normal. `Segmented` writes keys
 for images and indices for strings.

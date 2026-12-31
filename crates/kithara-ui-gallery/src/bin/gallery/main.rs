@@ -130,12 +130,10 @@ fn mount(args: &Args) -> (Gallery, Task<Message>) {
     } else {
         Task::none()
     };
-    let gallery = Gallery {
-        window_id,
-        capture,
-        step: args.step(),
-        ..Gallery::mounted()
-    };
+    let mut gallery = Gallery::mounted();
+    gallery.window_id = window_id;
+    gallery.capture = capture;
+    gallery.step = args.step();
     (gallery, open.discard().chain(start))
 }
 

@@ -66,6 +66,11 @@ pub trait Host {
     /// them like out-of-room children.
     const MOUNTS_HIDDEN: bool = false;
 
+    /// Inserts the isolated paint pass at the last participating slot.
+    fn composite(&mut self, _id: InternId, _count: usize) -> Option<(usize, Self::Output)> {
+        None
+    }
+
     /// Mounts one compiled control leaf.
     ///
     /// `transform` folds every enclosing object pose into this control's
@@ -123,6 +128,11 @@ pub trait Host {
         _transform: Transform,
     ) -> Option<Self::Output> {
         None
+    }
+
+    /// Routes each keyed subtree through its displayed pose.
+    fn layer(&mut self, child: Self::Output, _path: &str) -> Self::Output {
+        child
     }
 
     /// Mounts the branches of a node that draws whichever one fits its room.

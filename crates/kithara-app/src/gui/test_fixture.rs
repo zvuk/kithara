@@ -151,19 +151,20 @@ pub(super) fn mount(
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
     let preferences = TempDir::new().expect("a private preferences directory");
+    let ui_wake = super::wake::UiWake::new();
     let boot = Boot {
         ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
         library,
         #[cfg(not(target_arch = "wasm32"))]
-        picker: super::library::Explorer::registered(None, runtime.clone()).1,
+        picker: super::library::Explorer::registered(None, runtime.clone(), ui_wake.clone()).1,
         palette: Palette::default(),
         settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
         ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
-        ui_wake: super::wake::UiWake::default(),
+        ui_wake,
     };
     Kithara::mounted(boot, Id::unique())
 }
