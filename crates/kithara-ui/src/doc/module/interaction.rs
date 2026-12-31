@@ -76,7 +76,7 @@ impl Interaction {
                     radius,
                     start_turns,
                     sweep_turns,
-                    clockwise,
+                    clockwise: cw,
                     angular,
                     top,
                     height,
@@ -86,17 +86,10 @@ impl Interaction {
                 },
                 ControlNode::Fader { .. },
             ) => {
-                let direction = if *clockwise {
-                    Clockwise
-                } else {
-                    Counterclockwise
-                };
+                let direction = if *cw { Clockwise } else { Counterclockwise };
                 let projection = if *angular { Angular } else { Vertical };
-                let detent = detent.map(|d| Detent {
-                    value: d.value,
-                    low: d.low,
-                    high: d.high,
-                });
+                let detent =
+                    detent.map(|DetentSpec { value, low, high }| Detent { value, low, high });
                 let center = Pt { x: *x, y: *y };
                 let arc = Curve::new(center, *radius, *start_turns, *sweep_turns, direction);
                 let spec = arc
@@ -123,6 +116,7 @@ impl Interaction {
                 ControlNode::Pressable { double, .. },
             ) if double.is_some() == double_ms.is_some() => {
                 let ms = Duration::from_millis;
+                let (hold, window) = (hold_ms.map(ms), double_ms.map(ms));
                 let stage = |s: &StageSpec| RepeatStage {
                     start: ms(s.start_ms),
                     interval: ms(s.interval_ms),
@@ -131,9 +125,7 @@ impl Interaction {
                     .as_ref()
                     .map(|list| RepeatPolicy::new(list.iter().map(stage).collect()))
                     .transpose()
-                    .and_then(|repeat| {
-                        PressPolicy::new(hold_ms.map(ms), repeat, double_ms.map(ms), *tolerance)
-                    })
+                    .and_then(|repeat| PressPolicy::new(hold, repeat, window, *tolerance))
                     .map(|policy| Behavior::Press {
                         policy: Arc::new(policy),
                         choice: false,
@@ -144,10 +136,7 @@ impl Interaction {
                         source,
                     })
             }
-            _ => Err(UiDocError::InteractionTarget {
-                origin: origin.clone(),
-                path: path.to_owned(),
-            }),
+            _ => Err(UiDocError::interaction_target(origin, path.to_owned())),
         }
     }
 }

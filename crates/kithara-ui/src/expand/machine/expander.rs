@@ -217,15 +217,9 @@ impl<'m, 'v> Expander<'m, 'v> {
         };
         let occurrence = (self.visitor)(ControlSite { shuts, ..site }, origin)?;
         if let Some(declaration) = self.declarations.get_mut(site.path) {
-            let invalid = || UiDocError::InteractionTarget {
-                origin: origin.clone(),
-                path: site.path.to_owned(),
-            };
-            let behavior =
-                declaration
-                    .take()
-                    .ok_or_else(invalid)?
-                    .bind(site.control, origin, site.path)?;
+            let invalid = || UiDocError::interaction_target(origin, site.path.to_owned());
+            let interaction = declaration.take().ok_or_else(invalid)?;
+            let behavior = interaction.bind(site.control, origin, site.path)?;
             let route = control_route(site.path, occurrence.unwrap_or_default());
             if self.interactions.insert(route, behavior).is_some() {
                 return Err(invalid());
@@ -283,10 +277,7 @@ pub(in crate::expand) fn expand_at<'a>(
     let root = walk(&context, &doc.root, depth, machine)?;
     let checked = std::mem::replace(&mut machine.declarations, outer);
     if let Some((path, _)) = checked.into_iter().find(|(_, value)| value.is_some()) {
-        return Err(UiDocError::InteractionTarget {
-            origin: uri.clone(),
-            path,
-        });
+        return Err(UiDocError::interaction_target(uri, path));
     }
     Ok(root)
 }

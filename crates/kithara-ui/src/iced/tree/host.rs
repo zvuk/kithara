@@ -508,29 +508,12 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 .engine
                 .set_scroll_viewport(target.path, target.hit.area());
         }
-        sync_scrolls(
-            &mut self.child,
-            &mut tree.children[0],
-            child_layout,
-            renderer,
-            &state.engine,
-            &targets,
-        );
-        sync_pickers(
-            &mut self.child,
-            &mut tree.children[0],
-            child_layout,
-            renderer,
-            &self.layout,
-            &state.engine,
-        );
-        sync_text_inputs(
-            &mut self.child,
-            &mut tree.children[0],
-            child_layout,
-            renderer,
-            &state.engine,
-        );
+        let engine = &state.engine;
+        let child = &mut self.child;
+        let subtree = &mut tree.children[0];
+        sync_scrolls(child, subtree, child_layout, renderer, engine, &targets);
+        sync_pickers(child, subtree, child_layout, renderer, &self.layout, engine);
+        sync_text_inputs(child, subtree, child_layout, renderer, engine);
         node
     }
 
@@ -545,12 +528,11 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         if !self.admits(layout, cursor) {
             return mouse::Interaction::None;
         }
-        let interaction = interaction(
-            &tree.state.downcast_ref::<State>().engine,
-            &self.layout,
-            layout,
-            cursor,
-        );
+        let engine = &tree.state.downcast_ref::<State>().engine;
+        let targets = self
+            .layout
+            .targets_with_engine(layout, cursor, Some(engine));
+        let interaction = engine.cursor(&targets).into();
         if interaction == mouse::Interaction::None {
             self.child.as_widget().mouse_interaction(
                 &tree.children[0],
@@ -600,17 +582,14 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         self.child
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, &mut child);
-        let misses = std::mem::take(&mut child.misses);
-        let found = child.target.take();
         child.target = super::geometry::press_target(
             &self.layout,
             layout,
             probe.cursor(),
             &state.engine,
-            found,
-            &misses,
+            child.target.take(),
+            &child.misses,
         );
-        child.misses = misses;
         child.finish(operation, bounds);
     }
 
@@ -895,17 +874,6 @@ fn sync_text_inputs(
             .as_widget_mut()
             .operate(tree, layout, renderer, &mut sync);
     }
-}
-
-fn interaction(
-    engine: &Engine,
-    layout_tree: &HostedLayout,
-    layout: Layout<'_>,
-    cursor: Cursor,
-) -> mouse::Interaction {
-    engine
-        .cursor(&layout_tree.targets_with_engine(layout, cursor, Some(engine)))
-        .into()
 }
 
 fn hovered_control<'a>(targets: &[Target<'a>]) -> Option<&'a str> {

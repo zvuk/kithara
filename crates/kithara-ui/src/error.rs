@@ -454,3 +454,10 @@ pub enum UiDocError {
         reason: String,
     },
 }
+
+impl UiDocError {
+    pub(crate) fn interaction_target(origin: &SourceUri, path: String) -> Self {
+        let origin = origin.clone();
+        Self::InteractionTarget { origin, path }
+    }
+}

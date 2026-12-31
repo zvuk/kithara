@@ -43,13 +43,13 @@ impl ExpandedNode {
         &self,
         mut accept: F,
     ) -> Option<usize> {
-        let ExpandedNode::Column { children, .. } = self else {
+        let Self::Column { children, .. } = self else {
             return None;
         };
         let mut group = None;
         let mut count = 0;
         for child in children {
-            let ExpandedNode::Pressable {
+            let Self::Pressable {
                 path,
                 press,
                 button,

@@ -17,6 +17,7 @@ use super::{
     host::ModuleHost,
 };
 use crate::{
+    backends::rect_rectangle,
     consts,
     draw::Transform,
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
@@ -33,7 +34,7 @@ use crate::{
     },
     interact::{PointerId, PointerInput, iced as iced_interact},
     layout::{FrameCorners, FrameSides},
-    module::ChromeStyle,
+    module::{ChromeStyle, HitRegion},
     render::{Published, Skin, document::Ctx},
     size::{SizeSpec, Snapshot, branch, floats, is_hidden},
     skin::ColorRole,
@@ -90,16 +91,7 @@ impl Probe {
     }
 
     pub(crate) fn within(self, bounds: Rectangle) -> Option<Self> {
-        let x = self.clip.x.max(bounds.x);
-        let y = self.clip.y.max(bounds.y);
-        let right = (self.clip.x + self.clip.width).min(bounds.x + bounds.width);
-        let bottom = (self.clip.y + self.clip.height).min(bounds.y + bounds.height);
-        let clip = Rectangle {
-            x,
-            y,
-            width: (right - x).max(0.0),
-            height: (bottom - y).max(0.0),
-        };
+        let clip = self.clip.intersection(&bounds)?;
         self.cursor().is_over(clip).then_some(Self { clip, ..self })
     }
 }
@@ -312,11 +304,7 @@ pub(super) fn apply_box<'a>(
 pub(super) enum HostedLayout {
     Leaf(String),
     Transformed(Transform, Box<Self>),
-    Mask(
-        Transform,
-        Option<Box<crate::module::HitRegion>>,
-        Option<Box<Self>>,
-    ),
+    Mask(Transform, Option<Box<HitRegion>>, Option<Box<Self>>),
     Chrome {
         drop: Option<HostedControlPlan<()>>,
         header: Option<String>,
@@ -561,20 +549,8 @@ impl HostedLayout {
             let area = anchor.hit.area();
             targets.push(anchor);
             for region in picker_hits(area, item_height, item_count) {
-                let bounds = region.area();
-                targets.push(Target::item(
-                    path,
-                    iced_interact::hit(
-                        Rectangle {
-                            x: bounds.x,
-                            y: bounds.y,
-                            width: bounds.w,
-                            height: bounds.h,
-                        },
-                        cursor,
-                    ),
-                    *region.action(),
-                ));
+                let hit = iced_interact::hit(rect_rectangle(region.area()), cursor);
+                targets.push(Target::item(path, hit, *region.action()));
             }
         }
     }
@@ -851,34 +827,21 @@ pub(super) fn append_targets<'a>(
             header,
             collapsed,
         } => {
-            let shell = if let Some(plan) = drop {
+            if let Some(plan) = drop {
                 targets.push(Target::new(
                     plan.path(),
                     iced_interact::hit(layout.bounds(), cursor),
                 ));
-                let Some(shell) = first_child(layout) else {
-                    return;
-                };
-                shell
-            } else {
-                layout
-            };
+            }
             let Some(path) = header else {
                 return;
             };
-            let Some(body) = first_child(shell) else {
+            let Some(header) = inner_layout(layout, drop.is_some())
+                .and_then(first_child)
+                .and_then(first_child)
+                .and_then(|content| inner_layout(content, !*collapsed))
+            else {
                 return;
-            };
-            let Some(content) = first_child(body) else {
-                return;
-            };
-            let header = if *collapsed {
-                content
-            } else {
-                let Some(header) = first_child(content) else {
-                    return;
-                };
-                header
             };
             targets.push(Target::new(
                 path,
@@ -902,7 +865,7 @@ pub(super) fn append_targets<'a>(
             }
         }
         HostedLayout::Slot { sized, children } => {
-            let Some(layout) = slot_children(layout, *sized) else {
+            let Some(layout) = inner_layout(layout, *sized).and_then(first_child) else {
                 return;
             };
             for (child, layout) in children.iter().zip(layout.children()) {
@@ -917,7 +880,7 @@ pub(super) fn append_targets<'a>(
             }
         }
         HostedLayout::Wrapper { sized, child } => {
-            if let Some(layout) = sized_child(layout, *sized) {
+            if let Some(layout) = inner_layout(layout, *sized) {
                 append_targets(child, layout, cursor, engine, targets, visit, scroll);
             }
         }
@@ -960,7 +923,7 @@ pub(super) fn append_targets<'a>(
             child,
             transform,
         } => {
-            let Some(layout) = sized_child(layout, *sized) else {
+            let Some(layout) = inner_layout(layout, *sized) else {
                 return;
             };
             let layer = targets.len();
@@ -983,9 +946,8 @@ pub(super) fn append_targets<'a>(
             targets.push(target);
         }
         HostedLayout::Transformed(pose, child) | HostedLayout::Mask(pose, _, Some(child)) => {
-            let at = iced_interact::hit(layout.bounds(), cursor)
-                .unapply(*pose)
-                .at();
+            let hit = iced_interact::hit(layout.bounds(), cursor);
+            let at = hit.unapply(*pose).at();
             let local = at.map_or(Cursor::Unavailable, |p| Cursor::Available(p.into()));
             append_targets(child, layout, local, engine, targets, visit, scroll);
         }
@@ -1014,27 +976,16 @@ pub(super) fn group_children(
     surfaced: bool,
     framed: bool,
 ) -> Option<Layout<'_>> {
-    if sized {
-        layout = first_child(layout)?;
-    }
-    if surfaced {
-        layout = first_child(layout)?;
-    }
+    layout = inner_layout(layout, sized)?;
+    layout = inner_layout(layout, surfaced)?;
     if framed {
         layout = first_child(first_child(layout)?)?;
     }
     first_child(layout)
 }
 
-pub(super) fn slot_children(mut layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
-    if sized {
-        layout = first_child(layout)?;
-    }
-    first_child(layout)
-}
-
-fn sized_child(layout: Layout<'_>, sized: bool) -> Option<Layout<'_>> {
-    if sized {
+fn inner_layout(layout: Layout<'_>, wrapped: bool) -> Option<Layout<'_>> {
+    if wrapped {
         first_child(layout)
     } else {
         Some(layout)

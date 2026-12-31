@@ -1,9 +1,6 @@
 use iced::{
     Event, Point, Theme,
-    keyboard::{
-        Key,
-        key::{Code, Named},
-    },
+    keyboard::key::{Code, Named},
     mouse::{Button, Event as MouseEvent},
     time::Instant,
     window::{self, Event::RedrawRequested},
@@ -155,12 +152,7 @@ fn masked_down_and_captured_travel_agree(
     let taps = [(P::Down, hole), (P::Up, hole)];
     let drag = [(P::Down, edge), (P::Move, end), (P::Up, end)];
     for (i, (phase, at)) in taps.into_iter().chain(drag).enumerate() {
-        match phase {
-            P::Down => iced.press_at(at),
-            P::Move => iced.hover_at(at),
-            _ => iced.release_at(at),
-        };
-        ui.input(Input::Pointer(mouse(phase, Some(at))));
+        ui.input(mouse_step(&mut iced, phase, at));
         assert_eq!(iced.app().events, ui.app().events, "{phase:?} {at:?}");
         if i < 2 {
             assert!(ui.app().events.is_empty());
@@ -179,6 +171,16 @@ fn click(ui: &mut Ui<'_, Panel>, at: Pt) {
     ui.input(Input::Pointer(mouse(P::Up, Some(at))));
 }
 
+fn mouse_step(iced: &mut Immediate<'_, Panel>, phase: P, at: Pt) -> Input<'static> {
+    match phase {
+        P::Down => iced.press_at(at),
+        P::Move => iced.hover_at(at),
+        P::Up => iced.release_at(at),
+        _ => panic!("unsupported mouse step {phase:?}"),
+    };
+    Input::Pointer(mouse(phase, Some(at)))
+}
+
 fn immediate(doc: &kithara_ui::compile::CompiledUi) -> Immediate<'_, Panel> {
     Immediate::mount(Panel::default(), doc, builtin::skin(), (120, 120))
 }
@@ -194,15 +196,13 @@ fn active_and_disabled_refresh_preserve_exclusive_actions(#[case] art: bool) {
     let at = Pt { x: 40., y: 40. };
     let idle = capture(&mut ui, &mut camera, 1);
     begin(&mut iced, at);
-    iced.press_at(at);
-    ui.input(Input::Pointer(mouse(P::Down, Some(at))));
+    ui.input(mouse_step(&mut iced, P::Down, at));
     let down = capture(&mut ui, &mut camera, 1);
     assert_eq!(idle != down, art);
     ui.app().active.set(true);
     iced.app().active.set(true);
     ui.frame(Duration::ZERO);
-    iced.release_at(at);
-    ui.input(Input::Pointer(mouse(P::Up, Some(at))));
+    ui.input(mouse_step(&mut iced, P::Up, at));
     assert_eq!(ui.app().events, iced.app().events);
     assert!(matches!(&ui.app().events[2],UiEvent::Press{event,..} if event.kind==Activate));
     let active = capture(&mut ui, &mut camera, 1);
@@ -243,13 +243,11 @@ fn column_arbitrates_before_recognition(#[case] art: &str) {
             (500, 50., vec![Down, LongPress, Up]),
             (500, 54., vec![Down, Cancel]),
         ] {
-            let panel = || {
-                let mut next = slotted(Some(10));
-                next.threshold = 8.;
-                scroll_panel(Some(next))
-            };
-            let mut iced = Immediate::mount(panel(), &doc, builtin::skin(), (120, 120));
-            let mut ui = fixture.mount_panel(1, panel());
+            let mut next = slotted(Some(10));
+            next.threshold = 8.;
+            let panel = scroll_panel(Some(next.clone()));
+            let mut iced = Immediate::mount(panel, &doc, builtin::skin(), (120, 120));
+            let mut ui = fixture.mount_panel(1, scroll_panel(Some(next)));
             let finger = |phase, y| {
                 let at = Some(Pt { y, ..AT });
                 Input::Pointer(PointerInput::new(PointerId::finger(3), None, phase, at, 1))
@@ -371,8 +369,7 @@ fn deferred_press_retires_in_both_hosts(
     let policy = r#""pad":Press(double_ms:250,tolerance:8.)"#;
     let fixture = Fixture::new(&strip(attrs), policy);
     let compiled = fixture.compiled();
-    let swapped = strip(attrs).replace("fire", "twice");
-    let other = Fixture::new(&swapped, policy).compiled();
+    let other = Fixture::new(&strip(attrs).replace("fire", "twice"), policy).compiled();
     let panel = || scroll_panel(Some(slotted(key)));
     let mut iced = Immediate::mount(panel(), &compiled, builtin::skin(), (120, 120));
     let mut ui = fixture.mount_panel(1, panel());
@@ -431,8 +428,7 @@ fn active_retirement_clears_contact_and_face(
     let mut camera = checked(Offscreen::new(120, 120));
     let idle = capture(&mut ui, &mut camera, 1);
     let start = begin(&mut iced, AT);
-    iced.press_at(AT);
-    ui.input(Input::Pointer(mouse(P::Down, Some(AT))));
+    ui.input(mouse_step(&mut iced, P::Down, AT));
     assert_ne!(idle, capture(&mut ui, &mut camera, 1));
     for panel in [ui.app(), iced.app()] {
         panel.off.set(disable);
@@ -468,15 +464,8 @@ fn double_release_only_writes_twice(#[case] ms: u64) {
     let start = begin(&mut iced, AT);
     for (t, phase) in [(0, P::Down), (0, P::Up), (100, P::Down), (ms, P::Up)] {
         iced.clock = Clock::new(1, MS(t));
-        if phase == P::Down {
-            iced.press_at(AT);
-        } else {
-            iced.release_at(AT);
-        }
-        ui.frame_with_input(
-            MS(t) - ui.clock().elapsed,
-            [Input::Pointer(mouse(phase, Some(AT)))],
-        );
+        let step = MS(t) - ui.clock().elapsed;
+        ui.frame_with_input(step, [mouse_step(&mut iced, phase, AT)]);
     }
     ui.frame(MS(500));
     iced.window_at(AT, RedrawRequested(start + MS(750)));
@@ -494,7 +483,7 @@ fn timed_button_keeps_focus_across_rebuilds() {
     begin(&mut iced, AT);
     iced.click_at(AT);
     for (key, code) in [(Named::Enter, Code::Enter), (Named::Space, Code::Space)] {
-        assert!(iced.key_at(AT, Key::Named(key), code));
+        assert!(iced.key_at(AT, iced::keyboard::Key::Named(key), code));
     }
     let commands = &iced.app().events[3..];
     let fire = |e: &UiEvent| matches!(e,UiEvent::Write{key,..} if key=="fire");
@@ -546,8 +535,7 @@ fn playback_changes_do_not_advance_press_deadlines() {
     let doc = fixture.compiled();
     let (mut iced, mut ui) = (immediate(&doc), fixture.mount());
     let now = begin(&mut iced, AT);
-    iced.press_at(AT);
-    ui.input(Input::Pointer(mouse(P::Down, Some(AT))));
+    ui.input(mouse_step(&mut iced, P::Down, AT));
     for ms in [20_000., 95_000., 10_000., 60_000., 0.] {
         for panel in [ui.app(), iced.app()] {
             panel.playback_ms.set(ms);
@@ -588,8 +576,7 @@ fn secondary_click_preserves_primary_scroll_takeover() {
     let mut ui = fixture.mount_panel(1, scroll_panel(None));
     let now = begin(&mut iced, AT);
     ui.frame(Duration::ZERO);
-    iced.press_at(AT);
-    ui.input(Input::Pointer(mouse(P::Down, Some(AT))));
+    ui.input(mouse_step(&mut iced, P::Down, AT));
     let down = MouseEvent::ButtonPressed(Button::Right);
     let up = MouseEvent::ButtonReleased(Button::Right);
     for (phase, event) in [(P::Down, down), (P::Up, up)] {
@@ -601,8 +588,7 @@ fn secondary_click_preserves_primary_scroll_takeover() {
     let moved = Pt { y: 40., ..AT };
     ui.frame(MS(100));
     iced.window_at(AT, RedrawRequested(now + MS(100)));
-    iced.hover_at(moved);
-    ui.input(Input::Pointer(mouse(P::Move, Some(moved))));
+    ui.input(mouse_step(&mut iced, P::Move, moved));
     ui.frame(Duration::from_secs(1));
     iced.window_at(moved, RedrawRequested(now + Duration::from_secs(1)));
     assert!(matches!(redraw(&iced), window::RedrawRequest::Wait));
@@ -906,9 +892,8 @@ fn batched_mouse_motion_disarms_press(#[case] separate: bool) {
     let doc = Fixture::pad(false, "hold_ms:500").compiled();
     let mut iced = immediate(&doc);
     let moved = |position| Event::Mouse(MouseEvent::CursorMoved { position });
-    let away = moved(Point::new(80., 60.));
     let up = Event::Mouse(MouseEvent::ButtonReleased(Button::Left));
-    let mut batch = vec![away, moved(AT.into()), up];
+    let mut batch = vec![moved(Point::new(80., 60.)), moved(AT.into()), up];
     if separate {
         iced.press_at(AT);
     } else {
