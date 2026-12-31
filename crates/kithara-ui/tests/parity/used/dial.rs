@@ -110,6 +110,7 @@ impl Reads for Desk {
             "ui.preset" => Some(ReadValue::Text(builtin::MICRO_PRESET)),
             "fixture.range" => Some(ReadValue::Range(ScalarRange { min: 0.2, max: 0.8 })),
             "fixture.span" => Some(ReadValue::Range(ScalarRange { min: 0.4, max: 0.6 })),
+            "fixture.point" => Some(ReadValue::Range(ScalarRange { min: 0.5, max: 0.5 })),
             "fixture.gain" => Some(ReadValue::Scalar(0.5)),
             "fixture.dial" => (!self.gone.get()).then_some(ReadValue::Scalar(self.value)),
             "fixture.disabled" => Some(ReadValue::Bool(self.disabled.get())),
@@ -164,6 +165,7 @@ fn endpoints() -> MapEndpoints {
         add(cat, "fixture.at", ValueKind::Point);
         add(cat, "fixture.range", ValueKind::Range);
         add(cat, "fixture.span", ValueKind::Range);
+        add(cat, "fixture.point", ValueKind::Range);
         add(cat, "fixture.gain", ValueKind::Scalar);
         add(cat, "fixture.dial", ValueKind::Scalar);
     }
@@ -699,9 +701,9 @@ pub(super) fn write(key: &str, value: WriteValue) -> UiEvent {
     }
 }
 
-fn range(event: Option<&UiEvent>, low: f64, high: f64) -> bool {
-    matches!(event, Some(UiEvent::Write {key,value:WriteValue::Range(a,b)})
-        if key=="fixture.range" && (a-low).abs()<1.0e-5 && (b-high).abs()<1.0e-5)
+fn range(event: Option<&UiEvent>, key: &str, low: f64, high: f64) -> bool {
+    matches!(event, Some(UiEvent::Write {key: id, value: WriteValue::Range(a,b)})
+        if id == key && (a-low).abs()<1.0e-5 && (b-high).abs()<1.0e-5)
 }
 
 const DRAG: &[Act] = &[GRAB, Press, Travel(10.0, 4.0), Release];
@@ -727,7 +729,8 @@ fn range_drag(#[case] doc: MemResolver, #[case] acts: &[Act], #[case] lows: &[f6
     for (host, events) in published(&doc, Desk::at(0.5), "demo/span", acts) {
         assert_eq!(events.len(), lows.len(), "{host}: {events:?}");
         for (event, low) in events.iter().zip(lows) {
-            assert!(range(Some(event), *low, 0.8), "{host}: {events:?}");
+            let wrote = range(Some(event), "fixture.range", *low, 0.8);
+            assert!(wrote, "{host}: {events:?}");
         }
     }
 }
@@ -991,22 +994,25 @@ fn identical_knob_branches_share_their_write() {
 }
 
 #[kithara::test]
-fn two_ranges_keep_the_grabbed_row_across_the_shared_edge() {
-    let doc = swappable_range();
-    for (target, key, x, y, low, high) in [
-        ("demo/span", "fixture.range", -30., -24., 0.2, 0.8),
-        ("demo/b", "fixture.span", -10., 24., 0.4, 0.6),
-    ] {
-        let acts = [Travel(x, 0.), Press, Travel(10., y), Release];
-        for (host, events) in published(&doc, Desk::at(0.5), target, &acts) {
-            assert_eq!(events.len(), 2, "{host}: {events:?}");
-            for (event, expected) in events.iter().zip([low, low + 0.1]) {
-                assert!(
-                    matches!(event,UiEvent::Write{key:id,value:WriteValue::Range(a,b)}
-                    if id==key && (a-expected).abs()<1.0e-5 && (b-high).abs()<1.0e-5),
-                    "{host}: {event:?}"
-                );
-            }
+#[case::shared_top(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., -24.), &[(0.2, 0.8), (0.3, 0.8)])]
+#[case::shared_bottom(swappable_range(), ("demo/b", "fixture.span"), (-10., 10., 24.), &[(0.4, 0.6), (0.5, 0.6)])]
+#[case::stretch(swappable_range(), ("demo/b", "fixture.span"), (-2., 10., 0.), &[(0.48, 0.6), (0.58, 0.6)])]
+#[case::cross(swappable_range(), ("demo/b", "fixture.span"), (2., -17., 0.), &[(0.4, 0.52), (0.4, 0.35)])]
+#[case::point(row("page", 0.0, 0.0, &SPAN.replace("fixture.range", "fixture.point")), ("demo/span", "fixture.point"), (0., 10., 0.), &[(0.5, 0.5), (0.6, 0.5)])]
+#[case::removed(swappable_range(), ("demo/span", "fixture.range"), (-30., 10., 0.), &[(0.2, 0.8)])]
+fn two_ranges_keep_the_grabbed_row_and_show_what_the_shared_span_lacks(
+    #[case] doc: MemResolver,
+    #[case] at: (&str, &str),
+    #[case] drag: (f32, f32, f32),
+    #[case] writes: &[(f64, f64)],
+) {
+    let mut acts = vec![Travel(drag.0, 0.), Press];
+    acts.extend((writes.len() == 1).then_some(Disable));
+    acts.extend([Travel(drag.1, drag.2), Release, LEFT]);
+    for (host, events) in published(&doc, Desk::at(0.5), at.0, &acts) {
+        assert_eq!(events.len(), writes.len(), "{host}: {events:?}");
+        for (event, (low, high)) in events.iter().zip(writes) {
+            assert!(range(Some(event), at.1, *low, *high), "{host}: {events:?}");
         }
     }
 }
