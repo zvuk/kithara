@@ -8,19 +8,23 @@ use std::{
 };
 
 use kithara_bufpool::PoolRegion;
-use kithara_command::When;
+use kithara_command::{Outcome, When};
 use kithara_effects::{
     Ceiling, DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, LimiterConfig,
     MasterFx, MasterSlot,
 };
 use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
-use kithara_platform::CancelScope;
+use kithara_platform::{
+    CancelScope,
+    time::{Duration, Instant},
+};
 use kithara_play::{
     DeckFxChange, DeckMixSettingsChange, DeckMixerConfig, DeckSource, FxSlotAddress, FxSlotChange,
-    PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob, SourceLayout, StreamShape,
+    FxSlotEdit, PlayError, PlayWorker, PlayWorkerConfig, ResourcePrep, RouteKnob, SourceLayout,
+    StreamShape,
 };
 use kithara_queue::{Queue, QueueConfig};
-use kithara_sampler::{Clip, Sampler, SamplerConfig};
+use kithara_sampler::{Clip, Sampler, SamplerConfig, SlotId, Start};
 use kithara_signal::{AudioSpec, FaderValue, FrameCount, PlanarBuffer, SessionFrame};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -38,7 +42,7 @@ const RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
 };
 const BLOCK: u64 = 512;
 const TAIL: usize = 4 * BLOCK as usize * 2;
-const ENABLED: usize = 1;
+const PERIOD: usize = 7;
 
 #[derive(Clone, Copy)]
 enum Tone {
@@ -50,15 +54,16 @@ enum Tone {
 struct Signal {
     level: [f32; 2],
     tone: Tone,
+    phase: usize,
 }
 
 impl Signal {
-    fn sample(&self, frame: u64, channel: usize) -> f32 {
+    fn sample(&self, channel: usize) -> f32 {
         match self.tone {
             Tone::Dc => self.level[channel],
-            Tone::Impulse if frame == 0 => self.level[channel],
+            Tone::Impulse if self.phase == 0 => self.level[channel],
             Tone::Impulse => 0.0,
-            Tone::Square if frame % 2 == 0 => self.level[channel],
+            Tone::Square if self.phase % PERIOD < 3 => self.level[channel],
             Tone::Square => -self.level[channel],
         }
     }
@@ -69,23 +74,19 @@ impl DeckSource for Signal {
         &mut self,
         bus: [&mut [f32]; 2],
         range: Range<usize>,
-        context: Option<&RenderContext<'_>>,
-        bypass: Option<[&mut [f32]; 2]>,
+        _context: Option<&RenderContext<'_>>,
+        mut bypass: Option<[&mut [f32]; 2]>,
     ) -> bool {
-        let origin = context.map_or(0, |context| {
-            u64::try_from(i64::from(context.output_frames().start)).unwrap_or(0)
-        });
-        for index in range.clone() {
-            let frame = origin.saturating_add(u64::try_from(index).unwrap_or(0));
-            bus[0][index] = self.sample(frame, 0);
-            bus[1][index] = self.sample(frame, 1);
-        }
-        if let Some([left, right]) = bypass {
-            for index in range {
-                let frame = origin.saturating_add(u64::try_from(index).unwrap_or(0));
-                left[index] = self.sample(frame, 0);
-                right[index] = self.sample(frame, 1);
+        for index in range {
+            let left = self.sample(0);
+            let right = self.sample(1);
+            bus[0][index] = left;
+            bus[1][index] = right;
+            if let Some(pair) = &mut bypass {
+                pair[0][index] = left;
+                pair[1][index] = right;
             }
+            self.phase = self.phase.wrapping_add(1);
         }
         self.level != [0.0; 2]
     }
@@ -114,6 +115,7 @@ impl PrepareInstrument<TestPools, ()> for Strip {
             Signal {
                 level: self.level,
                 tone: self.tone,
+                phase: 0,
             },
             self.layout,
         ))
@@ -229,7 +231,10 @@ fn peak(samples: &[f32]) -> f32 {
 fn enable_master_slot(host: &Host<TestPools>) {
     host.fx(
         When::Next,
-        vec![FxSlotChange::new(FxSlotAddress::Master(0), ENABLED, 1.0)],
+        vec![FxSlotChange {
+            slot: FxSlotAddress::Master(0),
+            edit: FxSlotEdit::Switch(true),
+        }],
     )
     .expect("the master slot enables");
 }
@@ -362,50 +367,63 @@ fn three_peer_decks_share_one_master_and_independent_strips() {
     close(flat(&channel(tail(&muted), 1)), 0.24);
 }
 
-#[kithara::test(native)]
-fn closing_one_fader_preserves_shared_tails_and_other_dry_signals() {
+fn fader_window(send: bool) -> (Vec<f32>, Vec<f32>) {
     let prepared = Arc::new(AtomicUsize::new(0));
     let mut rig = peers(
         echo_config(),
         Arc::clone(&prepared),
         [dc([0.24, 0.12]), dc([0.12, 0.24])],
     )
-    .expect("the sampler and two instrument strips register");
+    .expect("the peers register");
     rig.host
         .set_limiter_enabled(false)
         .expect("the limiter leaves the dry sums alone");
-    let _open = rig.strips[1]
-        .post_fx(
-            When::Next,
-            vec![DeckFxChange::Route {
-                unit: 0,
-                value: RouteKnob::checked(-1.0).expect("a send that leaves the main pair alone"),
-            }],
-        )
-        .expect("the second strip opens its send");
-    let _ringing = render_pcm(&mut rig.host, 0..8 * BLOCK);
-    let before = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
-    assert!(
-        flat(&channel(tail(&before), 0)) > 0.36 + 1e-6,
-        "the shared return adds its tail above the dry sum"
-    );
-
-    let _closed = rig.strips[1]
+    if send {
+        let ticket = rig.strips[1]
+            .post_fx(
+                When::Next,
+                vec![DeckFxChange::Route {
+                    unit: 0,
+                    value: RouteKnob::checked(-1.0).expect("unity send"),
+                }],
+            )
+            .expect("send admission");
+        crate::session::protocol::settle(ticket).expect("send accepted");
+    }
+    let before = render_pcm(&mut rig.host, 0..16 * BLOCK);
+    let ticket = rig.strips[1]
         .post_mix(
             When::Next,
             DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
         )
-        .expect("the second fader takes its change");
+        .expect("fader admission");
+    crate::session::protocol::settle(ticket).expect("fader accepted");
     let after = render_pcm(&mut rig.host, 16 * BLOCK..24 * BLOCK);
-    let first_block = channel(&after[..2 * BLOCK as usize], 0);
-    assert!(
-        first_block.iter().any(|sample| *sample > 0.24 + 1e-6),
-        "the admitted tail keeps ringing after its fader closes"
-    );
-    close(flat(&channel(tail(&after), 0)), 0.24);
-    close(flat(&channel(tail(&after), 1)), 0.12);
-    assert!(!rig.host.is_empty());
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
+    assert!(!rig.host.is_empty());
+    (before, after)
+}
+
+#[kithara::test(native)]
+fn closing_one_fader_preserves_shared_tails_and_other_dry_signals() {
+    let (dry_before, dry_after) = fader_window(false);
+    let (wet_before, wet_after) = fader_window(true);
+    close(flat(&channel(tail(&dry_before), 0)), 0.36);
+    assert!(
+        flat(&channel(tail(&wet_before), 0)) > 0.36 + 1e-6,
+        "the shared return adds its tail above the dry sum"
+    );
+    let first = 2 * BLOCK as usize;
+    assert!(
+        wet_after[..first]
+            .iter()
+            .zip(&dry_after[..first])
+            .any(|(wet, dry)| wet - dry > 1e-6),
+        "the admitted tail rings after its fader closes"
+    );
+    close(flat(&channel(tail(&wet_after), 0)), 0.24);
+    close(flat(&channel(tail(&wet_after), 1)), 0.12);
+    assert_eq!(tail(&wet_after), tail(&dry_after));
 }
 
 #[kithara::test(native)]
@@ -470,12 +488,10 @@ fn bypass_skips_master_fx_but_remains_limited() {
     close(flat(&channel(tail(&silenced), 1)), 0.0);
 }
 
-#[kithara::test(native)]
-fn player_seek_and_stop_do_not_restart_instrument_phase() {
-    let prepared = Arc::new(AtomicUsize::new(0));
+fn phase_rig(prepared: Arc<AtomicUsize>) -> Peers {
     let mut rig = peers(
         dry_config(),
-        Arc::clone(&prepared),
+        prepared,
         [
             ([0.25, 0.25], Tone::Square, SourceLayout::default()),
             ([0.25, 0.25], Tone::Square, SourceLayout::default()),
@@ -485,20 +501,32 @@ fn player_seek_and_stop_do_not_restart_instrument_phase() {
     rig.host
         .set_limiter_enabled(false)
         .expect("the limiter leaves the phase alone");
-    let sampler = rig.sampler.control().clone();
-    let _track = sampler
-        .append("file:///unopened.wav")
-        .expect("the sampler admits its own track");
-    let steady = render_pcm(&mut rig.host, 0..8 * BLOCK);
-    let _ = sampler.seek(1.0);
-    sampler.pause();
-    let after = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
+    rig
+}
+
+#[kithara::test(native)]
+fn player_seek_and_stop_do_not_restart_instrument_phase() {
+    let prepared = Arc::new(AtomicUsize::new(0));
+    let mut reference = phase_rig(Arc::clone(&prepared));
+    let _steady = render_pcm(&mut reference.host, 0..8 * BLOCK);
+    let uninterrupted = render_pcm(&mut reference.host, 8 * BLOCK..16 * BLOCK);
     assert_ne!(
-        tail(&steady)[0],
-        tail(&steady)[2],
+        uninterrupted[0],
+        uninterrupted[2 * PERIOD],
         "the instruments carry a phase"
     );
-    assert_eq!(tail(&steady), tail(&after));
+
+    let mut operated = phase_rig(Arc::clone(&prepared));
+    let sampler = operated.sampler.control().clone();
+    let _track = sampler
+        .append("file:///unopened.wav")
+        .expect("the player admits its own track");
+    let _steady = render_pcm(&mut operated.host, 0..8 * BLOCK);
+    let _ = sampler.seek(1.0);
+    sampler.pause();
+    sampler.clear().expect("the player releases its track");
+    let after = render_pcm(&mut operated.host, 8 * BLOCK..16 * BLOCK);
+    assert_eq!(tail(&uninterrupted), tail(&after));
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
 }
 
@@ -515,30 +543,50 @@ fn direct_sampler_and_instrument_registration_remain_independent() {
         .set_limiter_enabled(false)
         .expect("the limiter leaves the dry sums alone");
     let mut buffer =
-        PlanarBuffer::new(&pools(), AudioSpec::mono(RATE), FrameCount::new(64)).expect("bank");
-    buffer
-        .channel_mut(0)
-        .expect("mono")
-        .copy_from_slice(&[0.125; 64]);
+        PlanarBuffer::new(&pools(), AudioSpec::mono(RATE), FrameCount::new(16_384)).expect("bank");
+    buffer.channel_mut(0).expect("mono").fill(0.125);
     let clip = Clip::try_new(Arc::new(buffer)).expect("resident clip");
     let sampler = Sampler::new(
         SamplerConfig::builder()
             .initial_slots(vec![Some(clip.into())])
-            .horizon(NonZeroUsize::new(448).expect("nonzero horizon"))
+            .horizon(NonZeroUsize::new(448).expect("horizon"))
             .build(),
     )
     .expect("sampler");
-    let direct = rig
+    let mut direct = rig
         .host
         .insert_sampler(sampler)
-        .expect("the direct sampler registers beside the instruments");
-    let before = render_pcm(&mut rig.host, 0..8 * BLOCK);
-    close(flat(&channel(tail(&before), 0)), 0.5);
-    rig.host
-        .remove_sampler(&direct)
-        .expect("the direct sampler leaves");
-    let after = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
-    assert_eq!(tail(&before), tail(&after));
-    assert!(!rig.host.is_empty(), "the instruments stay mounted alone");
+        .expect("direct sampler registration");
+    let baseline = render_pcm(&mut rig.host, 0..8 * BLOCK);
+    close(flat(&channel(tail(&baseline), 0)), 0.5);
+
+    let mut batch = direct.batch();
+    batch.start(Start::new(SlotId(0))).expect("resident voice");
+    let seq = batch.submit_next().expect("voice admission");
+    let sounding = render_pcm(&mut rig.host, 8 * BLOCK..16 * BLOCK);
+    assert!(direct.receipts().any(|receipt| {
+        receipt.seq() == seq && matches!(receipt.outcome(), Outcome::Applied { .. })
+    }));
+    assert!(peak(&channel(tail(&sounding), 0)) > 0.5 + 1e-6);
+
+    let ticket = rig.host.remove_sampler(&direct).expect("release");
+    assert!(matches!(
+        ticket.wait_until(Instant::now() + Duration::from_secs(2)),
+        Ok(Ok(()))
+    ));
+    assert!(matches!(direct.resume(), Err(crate::SamplerError::Retired)));
+
+    let after = render_pcm(&mut rig.host, 16 * BLOCK..24 * BLOCK);
+    assert_eq!(tail(&baseline), tail(&after));
+    let ticket = rig.strips[0]
+        .post_mix(
+            When::Next,
+            DeckMixSettingsChange::Volume(FaderValue::from(0.0)),
+        )
+        .expect("surviving instrument");
+    crate::session::protocol::settle(ticket).expect("surviving fader");
+    let survivor = render_pcm(&mut rig.host, 24 * BLOCK..32 * BLOCK);
+    close(flat(&channel(tail(&survivor), 0)), 0.25);
+    close(flat(&channel(tail(&survivor), 1)), 0.25);
     assert_eq!(prepared.load(Ordering::SeqCst), 2);
 }

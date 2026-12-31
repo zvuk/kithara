@@ -69,10 +69,11 @@ pub struct Outbox<'a> {
     dispatcher: &'a mut Sender<DispatcherProtocol<ResourceLoad>>,
     group: Option<Group>,
     pass: Option<DeckPass<'a>>,
-    dispatches: Option<&'a mut Vec<Seq>>,
+    dispatches: Option<&'a mut Vec<(Seq, Option<LaneId>)>>,
     mix: Option<&'a mut Live<DeckMixSettings, DeckProtocol>>,
     session: Option<(&'a mut Option<u64>, &'a kithara_events::EventBus, u64)>,
     generation: SourceGeneration,
+    last_sent: Option<&'a mut Option<Seq>>,
 }
 
 struct Group {
@@ -99,6 +100,7 @@ impl<'a> Outbox<'a> {
             mix: None,
             session: None,
             generation: SourceGeneration::INITIAL,
+            last_sent: None,
         }
     }
 
@@ -156,13 +158,37 @@ impl<'a> Outbox<'a> {
         self
     }
 
-    pub fn track_dispatches(mut self, dispatches: &'a mut Vec<Seq>) -> Self {
+    /// Tracks every dispatcher operation this outbox admits and the last deck
+    /// sequence it sent, so an owner retires each of them exactly once.
+    #[must_use]
+    pub fn track_dispatches(
+        mut self,
+        dispatches: &'a mut Vec<(Seq, Option<LaneId>)>,
+        last_sent: &'a mut Option<Seq>,
+    ) -> Self {
         self.dispatches = Some(dispatches);
+        self.last_sent = Some(last_sent);
         self
     }
 }
 
 impl<'a> Outbox<'a> {
+    fn remember_deck(&mut self, seq: Seq) {
+        if let Some(last) = &mut self.last_sent {
+            **last = Some(seq);
+        }
+    }
+
+    fn send_deck(
+        &mut self,
+        when: When<SessionFrame>,
+        batch: Batch<DeckProtocol>,
+    ) -> Result<Seq, SendError<DeckProtocol>> {
+        let seq = self.deck.send(when, batch)?;
+        self.remember_deck(seq);
+        Ok(seq)
+    }
+
     /// Sends channel programs as one atomic batch on the observed mixer axis.
     /// # Errors
     /// Refuses unavailable parameters or output axes, late starts and full delivery.
@@ -266,6 +292,10 @@ impl<'a> Outbox<'a> {
                     PlayError::Internal("a deck mix batch names a slot".into())
                 }
             })
+            .map(|seq| {
+                self.remember_deck(seq);
+                seq
+            })
     }
 
     /// Starts a fresh deck meter window or disables metering on the next block.
@@ -273,7 +303,7 @@ impl<'a> Outbox<'a> {
     /// # Errors
     /// Returns the deck channel's admission refusal.
     pub fn set_output_meter_enabled(&mut self, enabled: bool) -> Result<Seq, PlayError> {
-        deck_sent(self.deck.send(
+        deck_sent(self.send_deck(
             When::Next,
             Batch {
                 basis: Vec::new(),
@@ -389,7 +419,7 @@ impl<'a> Outbox<'a> {
                 basis.push((slot, projected(slot)));
             }
         }
-        deck_sent_owned(self.deck.send(
+        deck_sent_owned(self.send_deck(
             at,
             Batch {
                 basis,
@@ -413,7 +443,7 @@ impl<'a> Outbox<'a> {
                 basis.push((slot, self.deck.basis(slot, When::Deferred)));
             }
         }
-        deck_sent(self.deck.send(
+        deck_sent(self.send_deck(
             When::Deferred,
             Batch {
                 basis,
@@ -423,6 +453,10 @@ impl<'a> Outbox<'a> {
     }
 
     fn dispatch(&mut self, command: DispatcherCommand<ResourceLoad>) -> Result<Seq, PlayError> {
+        let release = match &command {
+            DispatcherCommand::Release(lane) => Some(*lane),
+            _ => None,
+        };
         let batch = Batch {
             basis: Vec::new(),
             commands: vec![command],
@@ -435,7 +469,7 @@ impl<'a> Outbox<'a> {
                 SendError::Target(_) | SendError::Closed(_) => PlayError::Closed,
             })?;
         if let Some(dispatches) = &mut self.dispatches {
-            dispatches.push(seq);
+            dispatches.push((seq, release));
         }
         Ok(seq)
     }
@@ -520,7 +554,7 @@ impl<'a> Outbox<'a> {
         }
         let guard = (self.generation != SourceGeneration::INITIAL)
             .then_some(DeckPart::SourceGuard(self.generation));
-        deck_sent(self.deck.send(
+        deck_sent(self.send_deck(
             When::Next,
             Batch {
                 basis: vec![basis],
@@ -585,7 +619,7 @@ impl<'a> Outbox<'a> {
             return Ok((value, None));
         };
         guard_source(&mut parts, self.generation);
-        let seq = deck_sent_owned(self.deck.send(
+        let seq = deck_sent_owned(self.send_deck(
             at,
             Batch {
                 basis,

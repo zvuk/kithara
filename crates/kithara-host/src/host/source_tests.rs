@@ -9,15 +9,20 @@ use std::{
 };
 
 use kithara_bufpool::PoolRegion;
-use kithara_command::When;
+use kithara_command::{Outcome, Receipt, Ticket, When};
 use kithara_output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError};
-use kithara_platform::CancelScope;
+use kithara_platform::{
+    CancelScope,
+    time::{Duration, Instant, WallInstant},
+    tokio::task::yield_now,
+};
 use kithara_play::{
     DeckControl, DeckMixSettingsChange, DeckMixerConfig, DeckPass, DeckSource, HostedDeck, Outbox,
     PlayError, PlayWorker, PlayWorkerConfig, Position, ResourcePrep, SourceGeneration,
     SourceLayout, StreamShape, TrackReceipt,
 };
 use kithara_queue::{Queue, QueueConfig, QueueControl, QueueError};
+use kithara_render::{Dispatched, DispatcherProtocol};
 use kithara_signal::{AudioSpec, FaderValue, FrameCount, SessionFrame};
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -26,7 +31,7 @@ use kithara_test_utils::{
 };
 use kithara_warp::RenderContext;
 
-use crate::{Host, HostConfig, InstrumentDeck, PrepareInstrument};
+use crate::{Host, HostConfig, HostOwner, InstrumentDeck, PrepareInstrument};
 
 const LEVEL: f32 = 0.25;
 
@@ -381,59 +386,233 @@ async fn full_lane_and_rejected_swap_preserve_old_control() {
     host.close().await;
 }
 
+struct HeldLoad {
+    state: crate::mock::TestState,
+    directory: kithara_test_utils::TestTempDir,
+    id: kithara_warp::BeatGridId,
+    old: QueueControl<TestPools>,
+    candidate: Option<Queue<TestPools>>,
+    queued: Option<Ticket<QueueError>>,
+    activation: Option<kithara_play::SourceCompletion>,
+    held: Option<Receipt<DispatcherProtocol<ResourceLoad>>>,
+}
+
+fn loaded_lane(receipt: &Receipt<DispatcherProtocol<ResourceLoad>>) -> kithara_render::LaneId {
+    match receipt.outcome() {
+        Outcome::Applied {
+            data: Dispatched::Loaded(value),
+            ..
+        } => value.lane,
+        other => panic!("a successful dispatcher load is required: {other:?}"),
+    }
+}
+
 #[kithara::test(native, tokio, cfg(feature = "offline"))]
 #[kithara::hang_watchdog]
 async fn retired_dispatcher_completion_cannot_load_the_new_source() {
-    let rig = OffThread::spawn("retired-dispatcher", || {
-        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
-        let mut host = Host::new(HostConfig::offline(worker.pools().clone()).build())?;
-        let deck = host.insert(player(ResourcePrep::builder().worker(worker).build()))?;
-        let old = deck.control().clone();
-        deck.control()
-            .append("file:///unopened.wav")
-            .expect("the dispatcher load starts");
-        let (swap, ticket) = host.post_replace_source(
-            deck.id(),
-            SourceGeneration::INITIAL,
-            When::Next,
-            instrument(SourceLayout::default(), Arc::new(AtomicUsize::new(0)))?,
-        )?;
-        crate::session::protocol::settle(ticket).expect("the swap is admitted");
-        Ok::<_, PlayError>((host, old, swap))
+    let rig = OffThread::spawn("held-dispatcher-load", || {
+        let mut state = crate::mock::test_state(crate::session::offline::mock::start);
+        let id = kithara_warp::BeatGridId::allocate().map_err(kithara_play::SessionError::from)?;
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let store = kithara_assets::AssetStore::builder(pools())
+            .backend(kithara_assets::StorageBackend::Memory)
+            .build();
+        let mut queue = Queue::new(QueueConfig::builder().prep(prep).store(store).build());
+        let old = queue.control();
+        state.owner.register(id, Box::new(queue))?;
+        let directory = crate::mock::constant_fixture();
+        let item = kithara_events::TrackId::allocate();
+        let config = kithara_play::ResourceConfig::for_src(kithara_play::ResourceSrc::Path(
+            directory.path().join("constant.wav"),
+        ))
+        .store(
+            kithara_assets::AssetStore::builder(pools())
+                .backend(kithara_assets::StorageBackend::Memory)
+                .build(),
+        )
+        .build();
+        state.owner.begin_pass();
+        state.owner.pass();
+        state.owner.begin_pass();
+        state.owner.with_deck(id, &mut |deck, out, pass| {
+            deck.tick(pass, out);
+            for command in [
+                kithara_queue::QueueCommand::Append {
+                    position: Position::ZERO,
+                    id: item,
+                    source: kithara_queue::TrackSource::Config(Box::new(config)),
+                },
+                kithara_queue::QueueCommand::Select {
+                    id: item,
+                    transition: kithara_queue::Transition::None,
+                },
+                kithara_queue::QueueCommand::Play { at: When::Next },
+            ] {
+                kithara_play::Player::apply(deck, command, out).expect("fixture queue command");
+            }
+        })?;
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut candidate = Queue::new(QueueConfig::builder().prep(prep).build());
+        let next = candidate.control();
+        Ok::<_, HeldLoad>(HeldLoad {
+            state,
+            directory,
+            id,
+            old,
+            candidate: Some(candidate),
+            queued: None,
+            activation: None,
+            held: None,
+        })
     })
     .await
-    .expect("a worker-backed queue stages a pending swap");
-    rig.call(|(host, old, swap)| {
+    .expect("a worker-backed queue starts a dispatcher load");
+
+    let deadline = WallInstant::now() + Duration::from_secs(2);
+    loop {
+        kithara_test_utils::hang_tick!();
+        let held = rig
+            .call(|held| {
+                if held.held.is_none() {
+                    held.held = held.state.owner.dispatcher.receipts().next();
+                }
+                held.state.owner.pass();
+                held.held.is_some()
+            })
+            .await;
         assert!(
-            matches!(swap.try_activation(), Ok(None)),
-            "the swap stays pending without a render"
+            WallInstant::now() < deadline,
+            "the worker did not answer the load"
         );
-        let alive = old.append("file:///unopened.wav");
+        if held {
+            break;
+        }
+        yield_now().await;
+    }
+    let (load_seq, lane) = rig
+        .call(|held| {
+            let receipt = held.held.as_ref().expect("the load receipt is held");
+            let lane = loaded_lane(receipt);
+            let seq = receipt.seq();
+            assert!(held.state.owner.decks.0[0].1.dispatches.owns(seq));
+            (seq, lane)
+        })
+        .await;
+
+    let next = SourceGeneration::INITIAL
+        .checked_next()
+        .expect("the next generation");
+    rig.call(|held| {
+        let (request, activation) =
+            kithara_play::SourceRequest::new(SourceGeneration::INITIAL, When::Next);
+        held.activation = Some(activation);
+        held.queued = Some(
+            held.next
+                .post(kithara_queue::QueueCommand::Pause { at: When::Next })
+                .expect("the candidate queues a post before activation"),
+        );
+        let candidate = held.candidate.take().expect("the candidate is held");
+        held.state
+            .owner
+            .admit_source(held.id, Box::new(candidate), request)
+            .expect("the swap is admitted");
+        held.state.owner.pass();
         assert!(
-            alive.is_ok(),
-            "the incumbent keeps its lanes until the swap settles"
+            held.state.owner.decks.0[0].1.dispatches.owns(load_seq),
+            "the withheld load stays owned by the incumbent"
         );
-        let mut position = 0_u64;
-        advance(host, &mut position);
-        advance(host, &mut position);
     })
     .await;
-    rig.call(|(_, old, swap)| {
-        let next = SourceGeneration::INITIAL
-            .checked_next()
-            .expect("the next generation");
-        let applied = swap
-            .try_activation()
-            .expect("the swap activation answers after settlement");
+    let deadline = WallInstant::now() + Duration::from_secs(2);
+    loop {
+        kithara_test_utils::hang_tick!();
+        let applied = rig
+            .call(|held| {
+                held.state.owner.pass();
+                matches!(
+                    held.activation
+                        .as_mut()
+                        .expect("the activation is held")
+                        .try_activation(),
+                    Ok(Some(activation)) if activation.generation == next
+                )
+            })
+            .await;
         assert!(
-            matches!(applied, Some(activation) if activation.generation == next),
-            "the replacement applies at the next generation"
+            WallInstant::now() < deadline,
+            "the swap did not apply across the held load"
         );
-        let stale = old.append("file:///unopened.wav");
+        if applied {
+            break;
+        }
+        yield_now().await;
+    }
+    rig.call(|held| {
         assert!(
-            matches!(stale, Err(QueueError::Play(PlayError::StaleGeneration))),
-            "the retired incumbent cannot load a track after the swap settles"
+            matches!(
+                held.old
+                    .post(kithara_queue::QueueCommand::Pause { at: When::Next }),
+                Err(QueueError::Play(PlayError::StaleGeneration))
+            ),
+            "the incumbent control retired with the applied swap"
         );
+        let receipt = held.held.take().expect("the load receipt is held");
+        held.state.owner.route_dispatch(receipt);
+        held.state.owner.pass();
+        let work = &held.state.owner.decks.0[0].1.dispatches;
+        assert!(!work.owns(load_seq));
+        assert!(
+            work.pending.iter().any(|(_, sent)| *sent == Some(lane)),
+            "the displaced lane has a release"
+        );
+    })
+    .await;
+
+    let deadline = WallInstant::now() + Duration::from_secs(2);
+    loop {
+        kithara_test_utils::hang_tick!();
+        let released = rig
+            .call(|held| {
+                let Some(receipt) = held.state.owner.dispatcher.receipts().next() else {
+                    held.state.owner.pass();
+                    return false;
+                };
+                let released = matches!(
+                    receipt.outcome(),
+                    Outcome::Applied {
+                        data: Dispatched::Released,
+                        ..
+                    }
+                );
+                held.state.owner.route_dispatch(receipt);
+                held.state.owner.pass();
+                released
+            })
+            .await;
+        assert!(
+            WallInstant::now() < deadline,
+            "the dispatcher did not acknowledge the release"
+        );
+        if released {
+            break;
+        }
+        yield_now().await;
+    }
+    rig.call(|held| {
+        let record = &held.state.owner.decks.0[0].1;
+        assert_eq!(record.generation, next);
+        assert!(record.pending_source.is_none());
+        assert!(record.dispatches.finished());
+        assert!(held.state.owner.retired.finished());
+        let ticket = held.queued.take().expect("the candidate post is held");
+        assert!(matches!(
+            ticket.wait_until(Instant::now() + Duration::from_secs(2)),
+            Ok(Ok(()))
+        ));
     })
     .await;
     rig.close().await;

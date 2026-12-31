@@ -7,10 +7,6 @@ pub(crate) const SESSION_PUMP_INTERVAL: Duration = Duration::from_millis(10);
 /// The bits of a unity gain: a limiter that reduced nothing.
 pub(crate) const UNITY_GAIN_BITS: u32 = 1.0_f32.to_bits();
 
-/// Receipt passes a displaced deck owner awaits before it drops, so its
-/// detach answers release its admitted lanes.
-pub(crate) const RETIRING_PASSES: u8 = 3;
-
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     /// Web output is partitioned into the existing 128-frame graph processing quantum.

@@ -1,7 +1,7 @@
 use std::ops::Deref;
 
-use kithara_bufpool::PoolRegion;
-use kithara_command::{Batch, Outcome, Port, Receipt, Rejection, SendError, Ticket, When};
+use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_command::{Batch, Outcome, Receipt, Rejection, SendError, Ticket, When};
 use kithara_play::{
     DeckControl, DeckMixerConfig, HostedDeck, PlayError, PreparedSource, SourceActivation,
     SourceCompletion, SourceRequest, StreamShape, TrackReceipt,
@@ -15,9 +15,8 @@ use kithara_signal::{FrameCount, SessionFrame};
 use super::{core::HostCore, retirement::DeckVisit};
 use crate::{
     DeckId, Host, HostCommand, HostOwner, HostRegistration,
-    consts::RETIRING_PASSES,
     session::{
-        decks::{Deck, DeckMsg, DeckWake, PendingSource},
+        decks::{Deck, DeckMsg, DeckWake, PendingSource, SourceStage},
         graph,
     },
 };
@@ -186,11 +185,13 @@ where
         id: DeckId,
         mut deck: Box<D>,
         request: SourceRequest,
-    ) -> Result<(), PlayError> {
+    ) -> Result<(), PlayError>
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
         let index = self.decks.index(id)?;
         let generation = self.decks.0[index].1.generation;
-        let open =
-            self.decks.0[index].1.pending_source.is_none() && !self.decks.0[index].1.releasing;
+        let open = !self.decks.0[index].1.fenced();
         let refusal = if !open {
             Some(PlayError::NotReady)
         } else if request.expected != generation {
@@ -282,30 +283,56 @@ where
                 return Err(error);
             }
         };
-        self.decks.0[index].1.pending_source = Some(PendingSource {
+        let record = &mut self.decks.0[index].1;
+        record.last_sent = Some(seq);
+        record.pending_source = Some(PendingSource {
             seq,
             candidate: deck,
             next,
             layout,
-            request,
+            stage: SourceStage::Pending(request),
         });
         Ok(())
     }
 
-    /// Settles the receipt of an admitted replacement. The incumbent answers
-    /// its last batch and leaves; the candidate takes the deck. A rejected
-    /// swap keeps the incumbent and drops the candidate here.
+    /// Settles the receipt of an admitted replacement. An applied swap
+    /// returns the displaced tracks to the incumbent and retires its controls;
+    /// a rejected swap keeps the incumbent and resumes it.
     pub(super) fn settle_source(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
-        let Some(pending) = self.decks.0[index].1.pending_source.take() else {
+        let Some(mut pending) = self.decks.0[index].1.pending_source.take() else {
+            return;
+        };
+        let SourceStage::Pending(request) =
+            std::mem::replace(&mut pending.stage, SourceStage::Closing)
+        else {
+            self.decks.0[index].1.pending_source = Some(pending);
             return;
         };
         let activation = match receipt.outcome() {
-            Outcome::Applied { at, .. } => Ok(SourceActivation {
+            Outcome::Applied { at, .. } => SourceActivation {
                 generation: pending.next,
                 at: *at,
-            }),
-            Outcome::Rejected(reason) => Err(activation_error(*reason)),
+            },
+            Outcome::Rejected(reason) => {
+                let _ = request.completion.send(Err(activation_error(*reason)));
+                drop(pending);
+                self.resume_source(index);
+                return;
+            }
         };
+        self.return_source_pcm(index, receipt);
+        let record = &mut self.decks.0[index].1;
+        if let Some(binding) = record.deck.source_binding() {
+            binding.retire();
+        }
+        record.deck.release();
+        record.pending_source = Some(pending);
+        let _ = request.completion.send(Ok(activation));
+    }
+
+    /// Hands the displaced tracks of an applied swap back to the incumbent as
+    /// the PCM receipts that release its attached lanes.
+    fn return_source_pcm(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
         let seq = receipt.seq();
         let (outcome, mut batch) = receipt.into();
         batch.commands = std::mem::take(&mut batch.commands)
@@ -315,127 +342,6 @@ where
                 other => vec![other],
             })
             .collect();
-        let clock = self.session.iteration_clock;
-        let output = self.session.root_view.output.get();
-        let record = &mut self.decks.0[index].1;
-        if let Some(mut port) = self
-            .session
-            .channel
-            .as_mut()
-            .and_then(|channel| channel.scope(record.scope))
-        {
-            let mut deck = DeckVisit::open(
-                record,
-                &mut port,
-                &mut self.dispatcher,
-                clock,
-                &output,
-                &self.session.timeline,
-            );
-            deck.deck.settle(
-                TrackReceipt::Deck {
-                    seq,
-                    outcome: &outcome,
-                    batch: &mut batch,
-                },
-                deck.pass,
-                &mut deck.out,
-            );
-        }
-        drop(batch);
-        let PendingSource {
-            candidate,
-            next,
-            layout,
-            request,
-            ..
-        } = pending;
-        let activation = match activation {
-            Ok(activation) => activation,
-            Err(error) => {
-                let _ = request.completion.send(Err(error));
-                drop(candidate);
-                return;
-            }
-        };
-        let id = self.decks.0[index].0;
-        self.retire_lanes(index);
-        let record = &mut self.decks.0[index].1;
-        self.retired_dispatches.append(&mut record.dispatches);
-        if let Some(binding) = record.deck.source_binding() {
-            binding.retire();
-        }
-        record.deck.release();
-        let incumbent = std::mem::replace(&mut record.deck, candidate);
-        record.retiring = Some((incumbent, RETIRING_PASSES));
-        record.generation = next;
-        record.layout = layout;
-        record.retired_before = Some(seq);
-        record.deck.accept_tempo(self.session.timeline.trajectory());
-        record
-            .deck
-            .hold(DeckWake::waker(&self.inbox, DeckMsg::Drain(id)));
-        let _ = request.completion.send(Ok(activation));
-    }
-
-    /// Answers a later receipt through the displaced owner it belongs to, so
-    /// its detach answers release the lanes it admitted.
-    pub(super) fn settle_retiring(&mut self, index: usize, receipt: Receipt<DeckProtocol>) {
-        let Some((mut incumbent, passes)) = self.decks.0[index].1.retiring.take() else {
-            return;
-        };
-        let seq = receipt.seq();
-        let (outcome, mut batch) = receipt.into();
-        let output = self.session.root_view.output.get();
-        let record = &mut self.decks.0[index].1;
-        let mut port = self
-            .session
-            .channel
-            .as_mut()
-            .and_then(|channel| channel.scope(record.scope));
-        let Some(port) = port.as_mut() else {
-            self.decks.0[index].1.retiring = Some((incumbent, passes));
-            return;
-        };
-        let mut deck = DeckVisit::open(
-            record,
-            port,
-            &mut self.dispatcher,
-            self.session.iteration_clock,
-            &output,
-            &self.session.timeline,
-        );
-        incumbent.settle(
-            TrackReceipt::Deck {
-                seq,
-                outcome: &outcome,
-                batch: &mut batch,
-            },
-            deck.pass,
-            &mut deck.out,
-        );
-        self.decks.0[index].1.retiring = Some((incumbent, passes));
-    }
-
-    /// Counts down the receipt passes of every displaced owner. One that ran
-    /// out hands its outstanding dispatches to retirement and drops.
-    pub(super) fn tick_retiring(&mut self) {
-        for (_, record) in &mut self.decks.0 {
-            let Some((incumbent, passes)) = record.retiring.take() else {
-                continue;
-            };
-            if passes > 1 {
-                record.retiring = Some((incumbent, passes - 1));
-            } else {
-                self.retired_dispatches.append(&mut record.dispatches);
-            }
-        }
-    }
-
-    /// Closes the incumbent of a settled replacement so its admitted lanes
-    /// release off the audio thread, as a deck closure does.
-    fn retire_lanes(&mut self, index: usize) {
-        let clock = self.session.iteration_clock;
         let output = self.session.root_view.output.get();
         let record = &mut self.decks.0[index].1;
         let Some(mut port) = self
@@ -446,7 +352,99 @@ where
         else {
             return;
         };
-        let mut deck = DeckVisit::open(
+        let mut visit = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            self.session.iteration_clock,
+            &output,
+            &self.session.timeline,
+        );
+        visit.deck.settle(
+            TrackReceipt::Deck {
+                seq,
+                outcome: &outcome,
+                batch: &mut batch,
+            },
+            visit.pass,
+            &mut visit.out,
+        );
+    }
+
+    /// Closes an incumbent whose swap applied. A full deck defers the close to
+    /// the next pass; a closed or gone session ends the close.
+    pub(super) fn close_source(&mut self, index: usize) {
+        let record = &mut self.decks.0[index].1;
+        let Some(mut port) = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope))
+        else {
+            return;
+        };
+        let output = self.session.root_view.output.get();
+        let mut visit = DeckVisit::open(
+            record,
+            &mut port,
+            &mut self.dispatcher,
+            self.session.iteration_clock,
+            &output,
+            &self.session.timeline,
+        );
+        match visit.deck.close(&mut visit.out) {
+            Ok(()) | Err(PlayError::Closed | PlayError::SessionGone { .. }) => {}
+            Err(PlayError::Full(_)) => return,
+            Err(error) => {
+                tracing::error!(%error, "a displaced source could not close");
+                return;
+            }
+        }
+        if let Some(pending) = &mut self.decks.0[index].1.pending_source {
+            pending.stage = SourceStage::Draining;
+        }
+    }
+
+    /// Installs the candidate once the incumbent's dispatcher work ended. The
+    /// candidate settles no receipt at or below the incumbent's last sequence.
+    pub(super) fn finish_source(&mut self, index: usize) {
+        let (id, record) = &mut self.decks.0[index];
+        let Some(pending) = record.pending_source.take() else {
+            return;
+        };
+        record.retired_through = record.last_sent;
+        record.deck = pending.candidate;
+        record.generation = pending.next;
+        record.layout = pending.layout;
+        record.session_bus = record
+            .deck
+            .resource_prep()
+            .map_or_else(Default::default, |prep| prep.bus.clone());
+        record.deck.accept_tempo(self.session.timeline.trajectory());
+        record
+            .deck
+            .hold(DeckWake::waker(&self.inbox, DeckMsg::Drain(*id)));
+        self.resume_source(index);
+    }
+
+    /// Drains and ticks the deck that owns the record now, including the
+    /// posts a candidate queued while it waited.
+    fn resume_source(&mut self, index: usize) {
+        let record = &mut self.decks.0[index].1;
+        if record.releasing {
+            return;
+        }
+        let Some(mut port) = self
+            .session
+            .channel
+            .as_mut()
+            .and_then(|channel| channel.scope(record.scope))
+        else {
+            return;
+        };
+        let output = self.session.root_view.output.get();
+        let clock = self.session.iteration_clock;
+        let mut visit = DeckVisit::open(
             record,
             &mut port,
             &mut self.dispatcher,
@@ -454,8 +452,9 @@ where
             &output,
             &self.session.timeline,
         );
-        if let Err(error) = deck.deck.close(&mut deck.out) {
-            tracing::error!(%error, "a replaced source could not close its lanes");
+        visit.deck.drain(visit.pass, &mut visit.out);
+        if clock.is_some() {
+            visit.deck.tick(visit.pass, &mut visit.out);
         }
     }
 
