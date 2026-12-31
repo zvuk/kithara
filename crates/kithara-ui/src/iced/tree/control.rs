@@ -145,9 +145,6 @@ impl HostedControl {
         scope: &str,
         cx: Resolving<'_>,
     ) -> Option<Self> {
-        if cx.ctx.ui.curve(path).is_some() {
-            return Some(Self::mounted(HostedControlPlan::native(path)));
-        }
         HostedControlPlan::resolved(path, spec, value, read, scope, cx).map(Self::mounted)
     }
 

@@ -215,16 +215,15 @@ impl HostedControlPlan<MasonryHostedState> {
                 plan.append_targets(bounds, point, engine, targets);
             }
             Self::Fader {
-                path,
                 style,
                 labelled,
                 curve: None,
                 metrics,
                 ..
-            } => targets.push(Target::new(
-                path,
-                Hit::new(point, fader_bounds(bounds, *style, *labelled, *metrics)),
-            )),
+            } => targets.push(self.target(Hit::new(
+                point,
+                fader_bounds(bounds, *style, *labelled, *metrics),
+            ))),
             _ => targets.push(self.target(Hit::new(point, bounds))),
         }
     }

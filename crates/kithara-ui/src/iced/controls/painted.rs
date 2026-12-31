@@ -56,6 +56,7 @@ pub(crate) struct Paint<'skin, Painter>
 where
     Painter: PainterLength,
 {
+    pub(in crate::iced) binding: Option<&'skin Arc<crate::module::HitRegion>>,
     text_resources: &'skin TextResources,
     data: Painter::Data,
     pools: Option<DrawBuffers>,
@@ -381,6 +382,7 @@ where
         pools: &DrawBuffers,
     ) -> Self {
         Self {
+            binding: None,
             data,
             painter,
             pools: Some(pools.clone()),
@@ -570,6 +572,7 @@ pub(crate) struct GestureState<Painter>
 where
     Painter: PainterLength,
 {
+    binding: Option<Arc<crate::module::HitRegion>>,
     path: String,
     crossing: Crossing,
     index: IndexPress,
@@ -738,7 +741,13 @@ where
     Painter::Data: 'static,
 {
     fn diff(&self, tree: &mut Tree) {
-        if tree.state.downcast_ref::<GestureState<Painter>>().path != self.path {
+        let state = tree.state.downcast_ref::<GestureState<Painter>>();
+        let same = match (&state.binding, self.paint.binding) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same || state.path != self.path {
             tree.state = self.state();
         }
     }
@@ -805,6 +814,7 @@ where
 
     fn state(&self) -> State {
         State::new(GestureState::<Painter> {
+            binding: self.paint.binding.cloned(),
             path: self.path.clone(),
             ..Default::default()
         })

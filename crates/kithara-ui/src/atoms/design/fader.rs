@@ -1,3 +1,4 @@
+use kithara_platform::sync::Arc;
 use lucide_icons::Icon;
 use num_traits::cast::AsPrimitive;
 
@@ -15,7 +16,7 @@ use crate::{
 #[fieldwork(opt_in, with)]
 pub(crate) struct Fader {
     #[field(with, vis = "pub(crate)")]
-    pub(crate) curve: Option<(CurvedScalar, HitRegion)>,
+    pub(crate) curve: Option<(CurvedScalar, Arc<HitRegion>)>,
     metrics: FaderSkin,
     style: FaderStyle,
     accent: Rgba,

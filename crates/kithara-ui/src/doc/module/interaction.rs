@@ -58,7 +58,7 @@ pub(crate) type BoundPress = Arc<PressPolicy>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Behavior {
-    Curved(CurvedScalar, HitRegion),
+    Curved(CurvedScalar, Arc<HitRegion>),
     Press(BoundPress),
 }
 
@@ -116,7 +116,7 @@ impl Interaction {
                     path: path.to_owned(),
                     source,
                 })?;
-                Ok(Behavior::Curved(spec, region.clone()))
+                Ok(Behavior::Curved(spec, Arc::new(region.clone())))
             }
             (
                 Self::Press {
@@ -172,7 +172,7 @@ pub(crate) fn merge_interactions(
 
 #[cfg(any(feature = "iced", feature = "masonry"))]
 impl CompiledUi {
-    pub(crate) fn curve(&self, path: &str) -> Option<(CurvedScalar, &HitRegion)> {
+    pub(crate) fn curve(&self, path: &str) -> Option<(CurvedScalar, &Arc<HitRegion>)> {
         match self.interactions.get(path)? {
             Behavior::Curved(spec, region) => Some((*spec, region)),
             Behavior::Press(_) => None,

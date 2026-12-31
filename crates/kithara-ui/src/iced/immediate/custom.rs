@@ -29,8 +29,8 @@ use crate::{
         tree::press_engine,
     },
     interact::{
-        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase, PressState,
-        iced as iced_interact,
+        Hit, Input, Outcome, PointerId, PointerInput, PointerOwnership, PointerPhase, PressEvent,
+        PressState, iced as iced_interact,
     },
     module::BoundPress,
     render::{
@@ -507,6 +507,7 @@ pub(crate) fn reconcile_captures(
     tree: &mut Tree,
     child: &Element<'_, Published>,
     now: Duration,
+    due: &mut Vec<(String, PressEvent, BoundPress)>,
 ) -> Retired {
     type Slots = Vec<(String, u64)>;
     let slots = |windows: &[&Window], path: &str| -> Slots {
@@ -519,12 +520,17 @@ pub(crate) fn reconcile_captures(
     let mut presses: Vec<(Slots, String, BoundPress, PressState)> = Vec::new();
     visit(tree, &mut Vec::new(), &mut |node, windows| {
         if let Some(engine) = press_engine(node) {
+            engine.set_press_time(now);
             for c in &mut engine.components {
                 if c.timed()
                     .is_some_and(|t| t.state.is_pressed() || t.state.next_deadline().is_some())
                 {
                     let path = c.path().to_owned();
                     if let Some(t) = c.timed_mut() {
+                        let policy = &t.policy;
+                        t.state.drain_before(policy, now, |e| {
+                            due.push((path.clone(), e, Arc::clone(policy)));
+                        });
                         presses.push((
                             slots(windows, &path),
                             path,
@@ -550,6 +556,7 @@ pub(crate) fn reconcile_captures(
     if !active.is_empty() || !presses.is_empty() {
         visit(tree, &mut Vec::new(), &mut |node, windows| {
             if let Some(engine) = press_engine(node) {
+                engine.set_press_time(now);
                 for c in &mut engine.components {
                     if let Some(index) = presses.iter().position(|(keys, path, policy, ..)| {
                         path == c.path()

@@ -205,6 +205,14 @@ impl Zone {
 }
 
 impl Host<'_> {
+    fn admits(&self, layout: Layout<'_>, cursor: Cursor) -> bool {
+        let HostedLayout::Mask(pose, region) = &self.layout else {
+            return true;
+        };
+        let hit = iced_interact::hit(layout.bounds(), cursor).unapply(*pose);
+        region.as_ref().is_some_and(|mask| mask.admit(hit).over())
+    }
+
     fn child_first(
         &self,
         input: Option<Input<'_>>,
@@ -478,6 +486,9 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        if !self.admits(layout, cursor) {
+            return mouse::Interaction::None;
+        }
         let interaction = interaction(
             &tree.state.downcast_ref::<State>().engine,
             &self.layout,
@@ -568,12 +579,20 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             .flatten();
         let event = pasted.as_ref().unwrap_or(event);
         let input = iced_interact::input_at(event, cursor);
+        if (pointer_down(input) || matches!(input, Some(Input::Wheel(_))))
+            && !self.admits(layout, cursor)
+        {
+            if pointer_down(input) {
+                blur_skipped(&mut tree.children[0], shell);
+            }
+            return;
+        }
         let focus_before = state.engine.focused_path().map(ToOwned::to_owned);
         let outlined_before = state.engine.outlined_path().map(ToOwned::to_owned);
         let item_was_pressed = state.engine.has_pressed_item();
         let picker_before = self.layout.picker_snapshots(&state.engine);
         let text_before = state.engine.text_input_snapshots();
-        let targets = input.map_or_else(Vec::new, |_| {
+        let mut targets = input.map_or_else(Vec::new, |_| {
             self.layout
                 .targets_with_engine(layout, cursor, Some(&state.engine))
         });
@@ -597,6 +616,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
                 viewport,
             );
             merge_child(shell, child, pointer_down(input));
+            targets.retain(|t| !t.delegated);
         }
         let state = tree.state.downcast_mut::<State>();
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
@@ -612,7 +632,7 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             );
         }
         if captured.event && pointer_down(input) {
-            blur_tree(&mut tree.children[0]);
+            blur_skipped(&mut tree.children[0], shell);
             shell.request_redraw();
         }
         if captured.event

@@ -94,9 +94,11 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] angular: bool) 
             ..Panel::default()
         };
         panel.level.set(f64::NAN);
+        panel.missing.set(scale == 1);
         let mut ui = fixture.mount_panel(scale, panel);
         let mut camera = checked(Offscreen::new(side, side));
         let blank = capture(&mut ui, &mut camera, scale);
+        ui.app().missing.set(false);
         for (value, x, y) in [
             (0., 100., 60.),
             (0.5, 60., 100.),
@@ -118,16 +120,25 @@ fn both_hosts_paint_the_handle_at_the_effective_fraction(#[case] angular: bool) 
             }
         }
         let edge = Some(Pt { x: 100., ..AT });
-        for value in [f64::INFINITY, 0.5] {
+        for (missing, value) in [
+            (true, 0.5),
+            (false, f64::NAN),
+            (false, f64::INFINITY),
+            (false, 0.5),
+        ] {
+            ui.app().missing.set(missing);
             ui.app().level.set(value);
             ui.frame(Duration::ZERO);
             assert_eq!(
                 capture(&mut ui, &mut camera, scale) != blank,
-                value.is_finite()
+                !missing && value.is_finite()
             );
             ui.input(Input::Pointer(mouse(P::Down, edge)));
             ui.input(Input::Pointer(mouse(P::Up, edge)));
-            assert_eq!(ui.app().events.len(), usize::from(value.is_finite()));
+            assert_eq!(
+                ui.app().events.len(),
+                usize::from(!missing && value.is_finite())
+            );
         }
     }
 }
@@ -182,8 +193,7 @@ fn active_and_disabled_refresh_preserve_exclusive_actions(#[case] art: bool) {
     let mut camera = checked(Offscreen::new(120, 120));
     let at = Pt { x: 40., y: 40. };
     let idle = capture(&mut ui, &mut camera, 1);
-    let now = Instant::now() + Duration::from_secs(60);
-    iced.window_at(at, RedrawRequested(now));
+    begin(&mut iced, at);
     iced.press_at(at);
     ui.input(Input::Pointer(mouse(P::Down, Some(at))));
     let down = capture(&mut ui, &mut camera, 1);
@@ -242,12 +252,11 @@ fn column_arbitrates_before_recognition(#[case] art: &str) {
             };
             let mut iced = Immediate::mount(panel(), &doc, builtin::skin(), (120, 120));
             let mut ui = fixture.mount_panel(1, panel());
-            let start = Instant::now() + MS(60000);
             let finger = |phase, y| {
                 let at = Some(Pt { y, ..AT });
                 Input::Pointer(PointerInput::new(PointerId::finger(3), None, phase, at, 1))
             };
-            iced.window_at(AT, RedrawRequested(start));
+            let start = begin(&mut iced, AT);
             iced.finger_at(3, P::Down, AT);
             ui.input(finger(P::Down, AT.y));
             ui.frame_with_input(MS(10), [finger(P::LongPress, AT.y)]);
@@ -288,6 +297,12 @@ fn column_arbitrates_before_recognition(#[case] art: &str) {
 
 const MS: fn(u64) -> Duration = Duration::from_millis;
 const AT: Pt = Pt { x: 60., y: 60. };
+
+fn begin(iced: &mut Immediate<'_, Panel>, at: Pt) -> Instant {
+    let start = Instant::now() + MS(60000);
+    iced.window_at(at, RedrawRequested(start));
+    start
+}
 
 fn redraw(iced: &Immediate<'_, Panel>) -> window::RedrawRequest {
     let State::Updated { redraw_request, .. } = iced.state else {
@@ -396,10 +411,15 @@ fn deferred_press_retires_in_both_hosts(
 }
 
 #[kithara::test(timeout(Long))]
-#[case::recycle(false, false)]
-#[case::disable(true, false)]
-#[case::remove(false, true)]
-fn active_retirement_clears_contact_and_face(#[case] disable: bool, #[case] remove: bool) {
+#[case::recycle(false, false, 500)]
+#[case::disable(true, false, 500)]
+#[case::overdue(true, false, 501)]
+#[case::remove(false, true, 500)]
+fn active_retirement_clears_contact_and_face(
+    #[case] disable: bool,
+    #[case] remove: bool,
+    #[case] ms: u64,
+) {
     let attrs =
         r#"label:"Pad",disabled:Model(id:"off"),art:(normal:Icon(Play),pressed:Icon(Plus)),"#;
     let f = Fixture::new(&strip(attrs), HOLD);
@@ -410,8 +430,7 @@ fn active_retirement_clears_contact_and_face(#[case] disable: bool, #[case] remo
     let mut iced = Immediate::mount(make(), &doc, builtin::skin(), (120, 120));
     let mut camera = checked(Offscreen::new(120, 120));
     let idle = capture(&mut ui, &mut camera, 1);
-    let start = Instant::now() + MS(60000);
-    iced.window_at(AT, RedrawRequested(start));
+    let start = begin(&mut iced, AT);
     iced.press_at(AT);
     ui.input(Input::Pointer(mouse(P::Down, Some(AT))));
     assert_ne!(idle, capture(&mut ui, &mut camera, 1));
@@ -423,14 +442,18 @@ fn active_retirement_clears_contact_and_face(#[case] disable: bool, #[case] remo
     if remove {
         checked(iced.show(&other));
     }
-    ui.frame(MS(500));
-    iced.window_at(AT, RedrawRequested(start + MS(500)));
+    ui.frame(MS(ms));
+    iced.clock = Clock::new(1, MS(ms));
+    iced.window_at(AT, RedrawRequested(start + MS(ms)));
     if !disable && !remove {
         assert_eq!(idle, capture(&mut ui, &mut camera, 1));
     }
     for panel in [ui.app(), iced.app()] {
-        assert_eq!(kinds(panel), [Down, Cancel]);
-        assert_eq!(panel.events.len(), 2);
+        let mut expected = vec![(Down, 0)];
+        expected.extend((ms > 500).then_some((LongPress, 500)));
+        expected.push((Cancel, u128::from(ms)));
+        assert_eq!(trace(panel), expected);
+        assert_eq!(panel.events.len(), expected.len());
     }
     assert_eq!(ui.next_press_deadline(), None);
 }
@@ -443,8 +466,7 @@ fn double_release_only_writes_twice(#[case] ms: u64) {
     let doc = checked(fixture.compile());
     let mut iced = immediate(&doc);
     let mut ui = fixture.mount(1);
-    let start = Instant::now() + MS(60000);
-    iced.window_at(AT, RedrawRequested(start));
+    let start = begin(&mut iced, AT);
     for (t, phase) in [(0, P::Down), (0, P::Up), (100, P::Down), (ms, P::Up)] {
         iced.clock = Clock::new(1, MS(t));
         if phase == P::Down {
@@ -470,7 +492,7 @@ fn double_release_only_writes_twice(#[case] ms: u64) {
 fn timed_button_keeps_focus_across_rebuilds() {
     let doc = checked(Fixture::new(r#"Pressable(id:"pad",button:(name:"Pad"),press:Command(id:"fire"),child:Spacer(id:"face",size:Some((w:Fill,h:Fill))))"#, HOLD).compile());
     let mut iced = immediate(&doc);
-    iced.window_at(AT, RedrawRequested(Instant::now() + MS(60000)));
+    begin(&mut iced, AT);
     iced.click_at(AT);
     for (key, code) in [(Named::Enter, Code::Enter), (Named::Space, Code::Space)] {
         assert!(iced.key_at(AT, Key::Named(key), code));
@@ -516,8 +538,7 @@ fn playback_changes_do_not_advance_press_deadlines() {
     let doc = checked(fixture.compile());
     let mut iced = immediate(&doc);
     let mut ui = fixture.mount(1);
-    let now = Instant::now() + Duration::from_secs(60);
-    iced.window_at(AT, RedrawRequested(now));
+    let now = begin(&mut iced, AT);
     iced.press_at(AT);
     ui.input(Input::Pointer(mouse(P::Down, Some(AT))));
     for ms in [20_000., 95_000., 10_000., 60_000., 0.] {
@@ -611,6 +632,84 @@ const HELD: &str = r#"Pressable(id:"pad",label:"Pad",art:(normal:Icon(Play),pres
 const HOLD: &str = r#""pad":Press(hold_ms:500,tolerance:8.)"#;
 
 #[kithara::test]
+fn repeat_owner_keeps_its_lift_after_another_down() -> Result<(), UiDocError> {
+    let doc = Fixture::new(
+        &strip(""),
+        r#""pad":Press(stages:[(start_ms:100,interval_ms:100)],tolerance:8.)"#,
+    )
+    .compile()?;
+    let mut iced = Immediate::mount(scroll_panel(None), &doc, builtin::skin(), (120, 120));
+    let start = begin(&mut iced, AT);
+    iced.finger_at(1, P::Down, AT);
+    iced.window_at(AT, RedrawRequested(start + MS(100)));
+    iced.finger_at(1, P::Move, Pt { y: 40., ..AT });
+    iced.finger_at(2, P::Down, Pt { y: 150., ..AT });
+    iced.finger_at(1, P::Up, AT);
+    iced.window_at(AT, RedrawRequested(start + MS(300)));
+    assert_eq!(kinds(iced.app()), [Down, Repeat, Up]);
+    Ok(())
+}
+
+const BACK: &str = r#"Pressable(id:"back",press:Command(id:"twice"),child:Spacer(id:"under",size:Some((w:Fill,h:Fill))))"#;
+
+#[kithara::test]
+fn overlapping_layers_respect_masks_and_press_order() -> Result<(), UiDocError> {
+    let stage =
+        |top: &str| format!(r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[{BACK},{top}])"#);
+    let doc = Fixture::new(&stage(HELD), HOLD).compile()?;
+    let mut iced = immediate(&doc);
+    iced.click_at(AT);
+    assert_eq!(kinds(iced.app()), [Down, Up, Activate]);
+    let edge = Pt { x: 100., ..AT };
+    let shifted = r#"Object(id:"cover",transform:(position:(30.,0.)),child:Fader(id:"level",size:Some((w:Fixed(90.),h:Fill)),read:Model(id:"level"),write:Parameter(id:"level")))"#;
+    let doc = Fixture::posed(true, 40., &stage(shifted)).compile()?;
+    let mut iced = immediate(&doc);
+    iced.click_at(Pt { x: 110., ..AT });
+    assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="level"));
+    let hidden = r#"Object(id:"cover",decorative:true,child:{fader})"#;
+    let disk = r#"Object(id:"cover",hit_region:Disk(center:(60.,60.),radius:20.),child:{fader})"#;
+    for (top, point) in [("{fader}", AT), (hidden, edge), (disk, edge)] {
+        let doc = Fixture::posed(true, 40., &stage(top)).compile()?;
+        let mut iced = immediate(&doc);
+        iced.click_at(point);
+        assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="twice"));
+    }
+    Ok(())
+}
+
+#[kithara::test]
+fn changing_focus_preserves_a_deferred_tap() -> Result<(), UiDocError> {
+    let root = format!(
+        r#"Stage(id:"layer",size:(w:Fill,h:Fill),children:[Column(pad:0.,gap:0.,children:[Pressable(id:"pad",press:Command(id:"fire"),double:Command(id:"twice"),child:Spacer(id:"face",size:Some((w:Fill,h:Fixed(60.))))),{BACK}])])"#
+    );
+    let doc = Fixture::new(&root, r#""pad":Press(double_ms:250,tolerance:8.)"#).compile()?;
+    let mut iced = immediate(&doc);
+    let start = begin(&mut iced, AT);
+    iced.click_at(Pt { y: 30., ..AT });
+    iced.clock = Clock::new(1, MS(100));
+    iced.click_at(Pt { y: 90., ..AT });
+    iced.window_at(AT, RedrawRequested(start + MS(250)));
+    assert_eq!(trace(iced.app()), [(Down, 0), (Up, 0), (Activate, 250)]);
+    assert!(
+        matches!(&iced.app().events[2..], [UiEvent::Write{key:a,..}, UiEvent::Press{..}, UiEvent::Write{key:b,..}] if a=="twice" && b=="fire")
+    );
+    Ok(())
+}
+
+#[kithara::test]
+fn replaced_fader_drops_the_old_drag() -> Result<(), UiDocError> {
+    let doc = Fixture::curve(true, 40.).compile()?;
+    let next = Fixture::posed(true,40.,r#"Fader(id:"level",size:Some((w:Fill,h:Fill)),read:Model(id:"level"),write:Parameter(id:"gain"))"#).compile()?;
+    let mut iced = immediate(&doc);
+    iced.press_at(Pt { x: 100., ..AT });
+    checked(iced.show(&next));
+    iced.hover_at(Pt { y: 100., ..AT });
+    iced.release_at(AT);
+    assert!(matches!(iced.app().events.as_slice(), [UiEvent::Write{key,..}] if key=="level"));
+    Ok(())
+}
+
+#[kithara::test]
 fn modal_delivers_down_before_redraw_and_schedules_hold() {
     let root = format!(
         r#"Modal(id:"modal",open:Model(id:"active"),close:Command(id:"twice"),content:{HELD})"#
@@ -641,11 +740,12 @@ fn adaptive_resize_cancels_the_hidden_press() {
     let mut iced = immediate(&doc);
     iced.finger_at(1, P::Down, AT);
     assert_eq!(kinds(iced.app()), [Down]);
+    iced.clock = Clock::new(1, MS(100));
     iced.resize((240, 120));
     let now = Instant::now();
     iced.window_at(AT, RedrawRequested(now));
     let expected = [Down, Cancel];
-    assert_eq!(kinds(iced.app()), expected);
+    assert_eq!(trace(iced.app()), [(Down, 0), (Cancel, 100)]);
     assert!(matches!(redraw(&iced), window::RedrawRequest::Wait));
     iced.resize((120, 120));
     iced.finger_at(2, P::Down, AT);
@@ -665,9 +765,8 @@ fn modal_orders_overdue_activations_by_deadline() -> Result<(), UiDocError> {
     let panel = Panel::default();
     panel.active.set(true);
     let mut iced = Immediate::mount(panel, &doc, builtin::skin(), (120, 120));
-    let start = Instant::now() + Duration::from_secs(60);
+    let start = begin(&mut iced, AT);
     let frame = |ms| RedrawRequested(start + MS(ms));
-    iced.window_at(AT, frame(0));
     iced.click_at(Pt { x: 60., y: 90. });
     iced.window_at(AT, frame(100));
     iced.click_at(Pt { x: 60., y: 30. });

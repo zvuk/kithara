@@ -1,14 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
-use num_traits::cast::AsPrimitive;
-
-use super::plan::{HostedControlPlan, HostedState, Resolving};
-use crate::{
-    expand::Binding,
-    interact::{CurvedScalar, recognizers::WheelStep},
-    module::FaderStyle,
-    render::ReadValue,
-};
+use super::plan::{HostedControlPlan, HostedState};
+use crate::expand::Binding;
 
 #[derive(Clone)]
 pub(crate) struct PressArt {
@@ -18,54 +11,7 @@ pub(crate) struct PressArt {
     pub(super) transform: crate::draw::Transform,
 }
 
-#[derive(Clone)]
-pub(crate) struct CurvePlan {
-    pub(super) spec: CurvedScalar,
-    pub(super) mask: crate::module::HitRegion,
-    pub(super) read: Option<Binding>,
-    pub(super) current: Cell<Option<f32>>,
-}
-
 impl<S: HostedState> HostedControlPlan<S> {
-    pub(super) fn fader(
-        path: &str,
-        style: FaderStyle,
-        labelled: bool,
-        value: f64,
-        read: Option<&Binding>,
-        cx: Resolving<'_>,
-    ) -> Self {
-        let Resolving { skin, ctx } = cx;
-        let (drag_step, wheel) = match style {
-            FaderStyle::Default => (Some(skin.fader.step), None),
-            FaderStyle::Volume => (
-                None,
-                Some(WheelStep {
-                    value: value.clamp(0.0, 1.0).as_(),
-                    step: skin.fader.step.as_(),
-                }),
-            ),
-        };
-        Self::Fader {
-            curve: ctx.ui.curve(path).map(|(spec, mask)| {
-                Box::new(CurvePlan {
-                    spec,
-                    mask: mask.clone(),
-                    read: read.cloned(),
-                    current: Cell::new(crate::mount::scalar::fader::host::sample(Some(
-                        &ReadValue::Scalar(value),
-                    ))),
-                })
-            }),
-            drag_step,
-            wheel,
-            path: path.to_owned(),
-            style,
-            labelled,
-            metrics: skin.fader,
-        }
-    }
-
     pub(crate) fn illustrated(
         path: &str,
         policy: crate::module::BoundPress,

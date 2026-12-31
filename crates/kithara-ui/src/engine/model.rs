@@ -381,6 +381,8 @@ pub(crate) struct Target<'a> {
     pub(crate) hit: Hit,
     pub(crate) index: Option<usize>,
     pub(crate) native: bool,
+    /// Ask the posed leaf to pick the point before routing to lower layers.
+    pub(crate) delegated: bool,
     pub(crate) blocks: bool,
     pub(crate) parent: Option<&'a str>,
 }
@@ -391,6 +393,7 @@ impl<'a> Target<'a> {
             path,
             hit,
             native: false,
+            delegated: false,
             blocks: false,
             parent: None,
             index: None,

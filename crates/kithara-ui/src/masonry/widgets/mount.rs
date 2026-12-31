@@ -87,7 +87,13 @@ impl NodeControl for Fader {
         host: &MasonryHost<'_, A>,
         cx: &Cx<'_>,
     ) -> MasonryNode<A> {
-        painted(&self.bound(host.ctx.ui, cx.path), host, cx)
+        drawn(&self.bound(host.ctx.ui, cx.path), host, cx, |_| {
+            let read = cx.read?.clone();
+            Some(Box::new(move |data, ctx| {
+                let value = mount::scalar::fader::host::sample(ctx.read(&read).as_ref());
+                std::mem::replace(&mut data.value, value) != value
+            }))
+        })
     }
 }
 

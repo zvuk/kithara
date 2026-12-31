@@ -51,18 +51,10 @@ fn late_frame_delivers_each_stage_and_terminal_beats_equality(
         ui.frame(ms(660));
         ui.frame(Duration::ZERO);
         ui.frame_with_input(ms(40), [point(P::Move), point(phase)]);
-        assert_eq!(
-            trace(ui.app()),
-            [
-                (Down, 0),
-                (Repeat, 300),
-                (Repeat, 400),
-                (Repeat, 500),
-                (Repeat, 600),
-                (Repeat, 650),
-                (kind, 700)
-            ]
-        );
+        let mut expected = vec![(Down, 0)];
+        expected.extend([300, 400, 500, 600, 650].map(|ms| (Repeat, ms)));
+        expected.push((kind, 700));
+        assert_eq!(trace(ui.app()), expected);
         assert_eq!(ui.next_press_deadline(), None);
         ui.render().unwrap_or_else(|e| panic!("final frame: {e:?}"));
         ui.complete_frame();
@@ -126,21 +118,18 @@ fn column_preserves_child_until_takeover(#[case] art: &str) {
             }
             assert_eq!(trace(ui.app()), expected);
             assert_eq!(ui.next_press_deadline(), None);
-            for event in &ui.app().events {
-                match event {
-                    UiEvent::Scroll { .. } => assert!(taken),
-                    UiEvent::Write { .. } => assert!(!taken),
-                    _ => {}
-                }
-            }
+            let events = &ui.app().events;
             if taken {
+                assert!(!events.iter().any(|e| matches!(e, UiEvent::Write { .. })));
                 assert!(matches!(
-                    ui.app().events[2],
+                    events[2],
                     UiEvent::Scroll {
                         phase: ScrollPhase::Motion,
                         ..
                     }
                 ));
+            } else {
+                assert!(!events.iter().any(|e| matches!(e, UiEvent::Scroll { .. })));
             }
         });
     }

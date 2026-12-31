@@ -6,7 +6,7 @@ use std::{
 
 use num_traits::cast::AsPrimitive;
 
-use super::interaction::{CurvePlan, PressArt};
+use super::interaction::PressArt;
 use crate::{
     atoms::{
         bar::context::Context,
@@ -28,7 +28,7 @@ use crate::{
     module::{FaderStyle, TableColumn, WaveStyle},
     mount::{
         panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
-        scalar::knob::host::sample,
+        scalar::{fader::host::sample as fader_sample, knob::host::sample},
     },
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
@@ -104,9 +104,9 @@ pub(crate) enum HostedControlPlan<S: HostedState> {
         path: String,
         style: FaderStyle,
         labelled: bool,
-        drag_step: Option<f64>,
-        wheel: Option<WheelStep>,
-        curve: Option<Box<CurvePlan>>,
+        read: Option<Binding>,
+        current: Cell<Option<f32>>,
+        curve: Option<Box<crate::interact::CurvedScalar>>,
         metrics: crate::skin::FaderSkin,
     },
     Crossfader {
@@ -348,36 +348,32 @@ impl<S: HostedState> HostedControlPlan<S> {
             Self::Table(plan) => plan.append_descriptors(descriptors),
             Self::Fader {
                 path,
-                curve: Some(plan),
+                style,
+                metrics,
+                current,
+                curve,
                 ..
             } => {
-                if let Some(current) = plan.current.get() {
-                    descriptors.push(Descriptor::Fader {
-                        path: path.clone(),
+                let Some(value) = current.get() else { return };
+                let path = path.clone();
+                let grab = Hover::new(CursorShape::Grab);
+                let step = metrics.step;
+                descriptors.push(match (curve, style) {
+                    (Some(spec), _) => Descriptor::Fader {
+                        path,
                         drag_step: None,
-                        scalar: crate::interact::recognizers::Scalar::curved(
-                            Hover::new(CursorShape::Grab),
-                            plan.spec,
-                            current,
-                        ),
-                    });
-                }
+                        scalar: crate::interact::recognizers::Scalar::curved(grab, **spec, value),
+                    },
+                    (_, FaderStyle::Default) => Descriptor::fader(path, grab, Some(step), None),
+                    (_, FaderStyle::Volume) => {
+                        let wheel = WheelStep {
+                            value,
+                            step: step.as_(),
+                        };
+                        Descriptor::fader(path, Hover::new(CursorShape::ResizeH), None, Some(wheel))
+                    }
+                });
             }
-            Self::Fader {
-                path,
-                style,
-                drag_step,
-                wheel,
-                ..
-            } => descriptors.push(Descriptor::fader(
-                path.clone(),
-                Hover::new(match style {
-                    FaderStyle::Default => CursorShape::Grab,
-                    FaderStyle::Volume => CursorShape::ResizeH,
-                }),
-                *drag_step,
-                *wheel,
-            )),
             Self::Crossfader { path } => {
                 descriptors.push(Descriptor::crossfader(path.clone()));
             }
@@ -450,16 +446,10 @@ impl<S: HostedState> HostedControlPlan<S> {
                 }
                 art.inert.replace(disabled) != disabled
             }
-            Self::Fader {
-                curve: Some(plan), ..
-            } => {
-                let value = crate::mount::scalar::fader::host::sample(
-                    plan.read
-                        .as_ref()
-                        .and_then(|binding| ctx.read(binding))
-                        .as_ref(),
-                );
-                plan.current.replace(value) != value
+            Self::Fader { read, current, .. } => {
+                let value = read.as_ref().and_then(|b| ctx.read(b));
+                let next = fader_sample(value.as_ref());
+                current.replace(next) != next
             }
             Self::Knob(plan) => plan.reread(ctx),
             _ => false,
@@ -563,16 +553,15 @@ impl<S: HostedState> HostedControlPlan<S> {
                     path, &table, read, rows, cx,
                 ))))
             }
-            (ControlSpec::Fader { style, label }, Some(ReadValue::Scalar(value))) => {
-                Some(Self::fader(
-                    path,
-                    *style,
-                    label.is_some(),
-                    value,
-                    read,
-                    Resolving { skin, ctx },
-                ))
-            }
+            (ControlSpec::Fader { style, label }, value) => Some(Self::Fader {
+                current: Cell::new(fader_sample(value.as_ref())),
+                read: read.cloned(),
+                curve: ctx.ui.curve(path).map(|(spec, _)| Box::new(spec)),
+                path: path.to_owned(),
+                style: *style,
+                labelled: label.is_some(),
+                metrics: skin.fader,
+            }),
             (ControlSpec::Crossfader { .. }, Some(ReadValue::Scalar(_))) => {
                 Some(Self::Crossfader {
                     path: path.to_owned(),
@@ -625,16 +614,9 @@ impl<S: HostedState> HostedControlPlan<S> {
                     hit.unapply(art.transform)
                 },
             ),
-            Self::Fader {
-                curve: Some(plan), ..
-            } => Target::new(
-                self.path(),
-                if plan.current.get().is_some() {
-                    plan.mask.admit(hit)
-                } else {
-                    hit.exclude()
-                },
-            ),
+            Self::Fader { current, .. } if current.get().is_none() => {
+                Target::new(self.path(), hit.exclude())
+            }
             Self::Native { .. } => Target::native(self.path(), hit),
             Self::Knob(knob) if knob.inert.get() => Target::native(self.path(), hit),
             _ => Target::new(self.path(), hit),

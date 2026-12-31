@@ -2,6 +2,7 @@
 
 //! Embedded host contracts that do not require iced, a window or a GPU.
 
+#[path = "../support/column.rs"]
 mod column;
 mod curved_press;
 mod custom_frames;
@@ -18,6 +19,7 @@ use std::sync::LazyLock;
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{
+    self as ui,
     app::{App, Config, Handled, RenderRootSignal, Ui},
     builtin,
     draw::Pt,

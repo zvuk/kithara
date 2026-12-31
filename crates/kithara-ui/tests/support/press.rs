@@ -36,6 +36,7 @@ impl Fixture {
             (Telemetry, "deck.playback.position_normalized", Scalar),
             (Telemetry, "deck.playback.position_ms", Scalar),
             (Parameter, "level", Scalar),
+            (Parameter, "gain", Scalar),
         ] {
             endpoints.insert(category, id, EndpointDesc::new(kind));
         }
@@ -115,6 +116,7 @@ pub(crate) struct Panel {
     pub(crate) playback_ms: Cell<f64>,
     pub(crate) position_read: Cell<Option<f64>>,
     pub(crate) time_read: Cell<Option<f64>>,
+    pub(crate) missing: Cell<bool>,
     pub(crate) level: Cell<f64>,
     pub(crate) events: Vec<UiEvent>,
 }
@@ -129,7 +131,7 @@ impl Reads for Panel {
         match key {
             "deck.playback.position_normalized" => read(&self.position_read, ms / 100_000.),
             "deck.playback.position_ms" => read(&self.time_read, ms),
-            "level" => Some(ReadValue::Scalar(self.level.get())),
+            "level" if !self.missing.get() => Some(ReadValue::Scalar(self.level.get())),
             "active" => Some(ReadValue::Bool(self.active.get())),
             "off" => Some(ReadValue::Bool(self.off.get())),
             _ => None,

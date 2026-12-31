@@ -49,6 +49,12 @@ pub struct PressEvent {
     pub at: Duration,
 }
 
+impl PressEvent {
+    fn with(self, kind: PressKind, at: Duration) -> Self {
+        Self { kind, at, ..self }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepeatPolicy(Vec<RepeatStage>);
 
@@ -170,11 +176,7 @@ impl PressState {
 
     pub fn cancel<F: FnMut(PressEvent)>(&mut self, now: Duration, mut emit: F) {
         if let Some(active) = self.active.take() {
-            emit(PressEvent {
-                kind: PressKind::Cancel,
-                at: now,
-                ..active.down
-            });
+            emit(active.down.with(PressKind::Cancel, now));
         }
     }
 
@@ -207,11 +209,7 @@ impl PressState {
         };
         if self.pending.first().is_some_and(|p| p.expiry == at) {
             let pending = self.pending.remove(0);
-            emit(PressEvent {
-                kind: PressKind::Activate,
-                at,
-                ..pending.up
-            });
+            emit(pending.up.with(PressKind::Activate, at));
         } else if let Some(active) = &mut self.active {
             active.recognition = Recognition::Recognized;
             let kind = if active.hold.take() == Some(at) {
@@ -224,11 +222,7 @@ impl PressState {
                     .and_then(|r| r.after(active.down.at, at));
                 PressKind::Repeat
             };
-            emit(PressEvent {
-                kind,
-                at,
-                ..active.down
-            });
+            emit(active.down.with(kind, at));
         }
     }
 
@@ -285,11 +279,7 @@ impl PressState {
             PointerPhase::Up | PointerPhase::DoubleClick => {
                 active.sample(hit, policy.tolerance);
                 if let Some(press) = self.active.take() {
-                    let up = PressEvent {
-                        kind: PressKind::Up,
-                        at: now,
-                        ..press.down
-                    };
+                    let up = press.down.with(PressKind::Up, now);
                     emit(up);
                     if press.recognition == Recognition::Armed {
                         self.tap(policy, up, press.last, emit);
@@ -339,10 +329,7 @@ impl PressState {
         mut emit: F,
     ) {
         let Some(window) = policy.double_window else {
-            emit(PressEvent {
-                kind: PressKind::Activate,
-                ..up
-            });
+            emit(up.with(PressKind::Activate, up.at));
             return;
         };
         if let Some(index) = self.pending.iter().rposition(|p| {
@@ -352,10 +339,7 @@ impl PressState {
                 && p.point.distance(point) <= policy.tolerance
         }) {
             self.pending.remove(index);
-            emit(PressEvent {
-                kind: PressKind::DoubleActivate,
-                ..up
-            });
+            emit(up.with(PressKind::DoubleActivate, up.at));
         } else if let Some(expiry) = up.at.checked_add(window) {
             let index = self.pending.partition_point(|p| p.expiry <= expiry);
             self.pending.insert(index, Pending { up, point, expiry });

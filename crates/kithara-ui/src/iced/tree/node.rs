@@ -141,6 +141,21 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         apply_size(Rendered::leading(surface), group.size())
     }
 
+    fn hit_region(
+        &mut self,
+        child: Self::Output,
+        _: InternId,
+        pose: Transform,
+        region: Option<&crate::module::HitRegion>,
+        decorative: bool,
+    ) -> Self::Output {
+        if !decorative && region.is_none() {
+            return child;
+        }
+        let mask = region.filter(|_| !decorative).cloned().map(Box::new);
+        host::hosted(child, HostedLayout::Mask(pose, mask), self.skin)
+    }
+
     fn hosted(&mut self, node: &ExpandedNode, child: Self::Output) -> Self::Output {
         host::host(child, node, self.ctx, self.skin)
     }

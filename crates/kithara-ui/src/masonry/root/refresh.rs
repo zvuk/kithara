@@ -250,8 +250,8 @@ impl<Action: std::fmt::Debug + Send + 'static> MasonryRoot<Action> {
     /// # Errors
     /// Returns the invalid transform field before applying any changes.
     pub fn try_refresh(&mut self, ctx: Ctx<'_, '_>) -> Result<(), GeometryError> {
-        self.press_time(ctx.clock.elapsed);
         let poses = placements(ctx)?;
+        self.press_time(ctx.clock.elapsed);
         if self
             .contact_owner()
             .is_some_and(|owner| self.replaces_contact(ctx, owner))

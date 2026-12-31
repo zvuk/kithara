@@ -196,6 +196,7 @@ where
             }
         }
         let result = self.dispatch_pointer(event);
+        self.flush_presses();
         if pressed {
             if self.contact.is_none() {
                 self.contact = self.capture(info);

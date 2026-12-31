@@ -635,7 +635,9 @@ where
                 | ControlSpec::Tree { .. }
         ) {
             output.watch_snapshot();
-        } else if let Some(read) = read {
+        } else if let Some(read) = read
+            && !matches!(spec, ControlSpec::Fader { .. })
+        {
             output.watch(read);
         }
         if owns_pointer == InputOwner::Leaf {

@@ -6,6 +6,7 @@ pub(crate) struct Fader;
 #[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) mod host {
     use bon::Builder;
+    use kithara_platform::sync::Arc;
     use num_traits::cast::AsPrimitive;
 
     use crate::{
@@ -20,7 +21,7 @@ pub(crate) mod host {
     #[derive(Clone, Builder)]
     pub(crate) struct Fader {
         pub(crate) style: FaderStyle,
-        pub(crate) curve: Option<(CurvedScalar, HitRegion)>,
+        pub(crate) curve: Option<(CurvedScalar, Arc<HitRegion>)>,
         pub(crate) label: Option<InternId>,
     }
 
@@ -34,7 +35,7 @@ pub(crate) mod host {
     impl Fader {
         pub(crate) fn bound(&self, ui: &crate::compile::CompiledUi, path: &str) -> Self {
             Self {
-                curve: ui.curve(path).map(|(spec, mask)| (spec, mask.clone())),
+                curve: ui.curve(path).map(|(spec, mask)| (spec, Arc::clone(mask))),
                 ..self.clone()
             }
         }

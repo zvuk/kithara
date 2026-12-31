@@ -170,6 +170,11 @@ pub(super) fn apply_box<'a>(
 }
 
 pub(super) enum HostedLayout {
+    Leaf(String),
+    Mask(
+        crate::draw::Transform,
+        Option<Box<crate::module::HitRegion>>,
+    ),
     Chrome {
         drop: Option<HostedControlPlan<()>>,
         header: Option<String>,
@@ -282,6 +287,11 @@ impl HostedLayout {
                     .map(|child| Self::new(child, ctx, skin))
                     .collect(),
             },
+            ExpandedNode::Control { path, .. } | ExpandedNode::Pressable { path, .. }
+                if ctx.ui.interactions.contains_key(ctx.ui.route(*path)) =>
+            {
+                Self::Leaf(ctx.ui.route(*path).to_owned())
+            }
             ExpandedNode::Modal { .. }
             | ExpandedNode::Control { art: Some(_), .. }
             | ExpandedNode::Pressable { art: Some(_), .. } => Self::Control(None),
@@ -316,19 +326,15 @@ impl HostedLayout {
                 ..
             } => Self::Pressable {
                 sized: effective_size(node, skin, snapshot).is_some(),
-                plan: if ctx.ui.press_policy(ctx.ui.route(*path)).is_some() {
-                    HostedControlPlan::native(ctx.ui.route(*path))
-                } else {
-                    HostedControlPlan::Activation {
-                        path: ctx.ui.route(*path).to_owned(),
-                        art: None,
-                        policy: None,
-                        presses: Presses {
-                            secondary: secondary.is_some(),
-                            double: double.is_some(),
-                            keys: button.is_some(),
-                        },
-                    }
+                plan: HostedControlPlan::Activation {
+                    path: ctx.ui.route(*path).to_owned(),
+                    art: None,
+                    policy: None,
+                    presses: Presses {
+                        secondary: secondary.is_some(),
+                        double: double.is_some(),
+                        keys: button.is_some(),
+                    },
                 },
                 child: Some(Box::new(Self::new(child, ctx, skin))),
             },
@@ -361,7 +367,9 @@ impl HostedLayout {
                 append_control_descriptors(control, descriptors);
             }
             Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
-            Self::Group { .. }
+            Self::Leaf(_)
+            | Self::Mask(..)
+            | Self::Group { .. }
             | Self::Measured { .. }
             | Self::Slot { .. }
             | Self::Stage { .. }
@@ -456,6 +464,8 @@ impl HostedLayout {
                 child: Some(child), ..
             } => child.for_each_layout(visit),
             Self::Chrome { .. }
+            | Self::Leaf(_)
+            | Self::Mask(..)
             | Self::Pressable { child: None, .. }
             | Self::Control(_)
             | Self::SelfMeasuredControl(_) => {}
@@ -543,7 +553,7 @@ impl HostedLayout {
     ) -> Vec<Target<'a>> {
         let mut targets = Vec::new();
         append_targets(self, layout, cursor, engine, &mut targets, &mut |_| {});
-        targets.retain(|t| !t.native || t.hit.over());
+        targets.retain(|t| t.delegated || !t.native || t.hit.over());
         if let Some(engine) = engine {
             self.append_open_picker_targets(engine, cursor, &mut targets);
         }
@@ -685,7 +695,14 @@ fn append_targets<'a>(
                 }
             }
         }
-        HostedLayout::Control(None) | HostedLayout::SelfMeasuredControl(None) => {}
+        HostedLayout::Leaf(path) => {
+            let mut target = Target::native(path, iced_interact::hit(layout.bounds(), cursor));
+            target.delegated = cursor.position().is_some();
+            targets.push(target);
+        }
+        HostedLayout::Mask(..)
+        | HostedLayout::Control(None)
+        | HostedLayout::SelfMeasuredControl(None) => {}
     }
 }
 

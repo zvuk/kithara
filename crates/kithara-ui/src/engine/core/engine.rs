@@ -27,7 +27,7 @@ impl Engine {
             .iter()
             .rev()
             .copied()
-            .find(|t| t.hit.over() && (t.native || active(t.path)))
+            .find(|t| t.delegated || (t.hit.over() && (t.native || active(t.path))))
     }
 
     #[cfg(feature = "iced")]

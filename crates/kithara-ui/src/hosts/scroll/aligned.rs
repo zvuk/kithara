@@ -621,6 +621,7 @@ impl Window {
         snap.event(self.offset, ScrollPhase::Rest { changed: true })
     }
 
+    #[cfg(feature = "masonry")]
     pub(crate) fn stop_watching(&mut self) {
         if self.watched().is_some()
             && let Some(snap) = &mut self.snap

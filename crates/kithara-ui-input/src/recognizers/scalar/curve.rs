@@ -202,9 +202,12 @@ impl CurvedScalar {
     #[must_use]
     pub fn handle(&self, fraction: f64) -> Pt {
         let c = self.curve;
-        let [turn, residual] = two_sum(c.start, c.sign * c.sweep * fraction.clamp(0., 1.));
+        let f = c.sign * fraction.clamp(0., 1.);
+        let step = c.sweep * f;
+        let [turn, residual] = two_sum(c.start, step);
         let quadrant = (turn * 4.).round();
-        let (s, t) = ((turn - quadrant * 0.25 + residual) * TAU).sin_cos();
+        let offset = turn - quadrant * 0.25 + residual + c.sweep.mul_add(f, -step);
+        let (s, t) = (offset * TAU).sin_cos();
         let (sin, cos) = match AsPrimitive::<i32>::as_(quadrant).rem_euclid(4) {
             0 => (s, t),
             1 => (t, -s),

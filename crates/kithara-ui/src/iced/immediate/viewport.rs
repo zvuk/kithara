@@ -406,10 +406,11 @@ impl Held {
         let watching = self.window.watched().is_some();
         if watching
             && let Some(Input::Pointer(p)) = input
+            && matches!(p.phase, PointerPhase::Move | PointerPhase::MoveLongPress)
             && self.window.has_contact(p.id)
             && pending_child(tree).and_then(|e| e.pending_press()) != self.window.watched()
         {
-            self.window.stop_watching();
+            return Some(cursor);
         }
         let cursor = match (event, input) {
             (Event::Touch(_), Some(Input::Pointer(pointer))) if self.window.snapping() => {

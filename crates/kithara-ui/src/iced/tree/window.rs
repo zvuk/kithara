@@ -6,10 +6,7 @@ use iced::{
     widget,
 };
 
-use super::{
-    drag::{drag_root, timed_root},
-    node::IcedHost,
-};
+use super::{drag::timed_root, node::IcedHost};
 use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Rect, Unsupported},
@@ -54,11 +51,7 @@ pub fn try_render<'a>(
 ) -> Result<Element<'a, Published>, Unsupported> {
     admit(ctx.ui)?;
     let child = document::render(node, ctx, IcedHost::new(ctx, skin));
-    Ok(if ctx.ui.interactions.is_empty() {
-        drag_root(child, skin)
-    } else {
-        timed_root(child, skin, ctx.clock.elapsed)
-    })
+    Ok(timed_root(child, skin, ctx.clock.elapsed, Some(ctx.ui)))
 }
 
 pub(super) fn titlebar<'a>(

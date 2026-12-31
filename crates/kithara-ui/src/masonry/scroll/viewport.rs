@@ -51,13 +51,21 @@ where
                 {
                     continue;
                 }
-                cancel |= owner.is_some_and(|id| {
-                    self.captured_in(item.target.node) && item.state.widget_ids(path).contains(&id)
-                });
-                for engine in &self.engines {
-                    engine.item.retire_press_path(path);
+                for id in item.state.widget_ids(path) {
+                    if !self
+                        .root
+                        .get_widget(item.target.node)
+                        .is_some_and(|node| node.find_widget_by_id(id).is_some())
+                    {
+                        continue;
+                    }
+                    cancel |= owner == Some(id);
+                    let owners = self.engines.iter().filter(|e| e.item.timed_slot(path, id));
+                    for engine in owners {
+                        engine.item.retire_press_path(path);
+                        retired_press = true;
+                    }
                 }
-                retired_press = true;
             }
         }
         if retired_press {
