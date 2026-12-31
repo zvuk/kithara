@@ -459,14 +459,14 @@ impl DragRoot<'_> {
         let root = tree.state.downcast_mut::<Root>();
         if self.automatic {
             let frame = self.presentation.as_ref();
-            let failed = frame.is_none_or(|p| p.try_complete_frame().is_err());
-            if failed {
-                self.ticket = None;
+            if let Some(Err(error)) = frame.map(Presentation::try_complete_frame) {
+                tracing::error!(%error, "Iced refused the frame");
+                self.ticket.take_if(|ready| !ready.get());
             }
-            if (failed && !root.refused) || (pending && !self.pending()) {
-                shell.publish(Published::Presented(!failed));
+            if pending && (!self.pending() || (self.ticket.is_none() && !root.refused)) {
+                shell.publish(Published::Presented(self.ticket.is_some()));
             }
-            root.refused = failed || (root.refused && self.pending());
+            root.refused = self.pending() && (root.refused || self.ticket.is_none());
         }
         if self.pending() {
             if self.ticket.is_some() {
