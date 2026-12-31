@@ -779,7 +779,8 @@ fn stage_keeps_range_handles_draggable(#[case] layer: &str) {
         let acts = [across(30.0), Press, across(-10.0), Release];
         for (host, events) in published(&resolver, Desk::at(0.5), "demo/span", &acts) {
             assert!(!events.contains(&trigger("fixture.show0")), "{host}");
-            assert!(range(events.last(), low, high), "{host}: {events:?}");
+            let wrote = range(events.last(), "fixture.range", low, high);
+            assert!(wrote, "{host}: {events:?}");
         }
     }
 }
