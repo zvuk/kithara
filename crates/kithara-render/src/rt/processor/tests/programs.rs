@@ -847,12 +847,15 @@ fn entering_program_preserves_the_other_output_glide(
 }
 
 #[kithara::test]
-#[case::trim(DeckParameter::Trim, 1.0 / 128.0)]
-#[case::volume(DeckParameter::Volume, 1.0 / 16.0)]
-#[case::crossfader(DeckParameter::Crossfader, 1.0 / 128.0)]
+#[case::trim(DeckParameter::Trim, 1.0 / 128.0, 32)]
+#[case::volume(DeckParameter::Volume, 1.0 / 16.0, 32)]
+#[case::crossfader(DeckParameter::Crossfader, 1.0 / 128.0, 32)]
+#[case::held_volume(DeckParameter::Volume, 1.0 / 16.0, 2)]
+#[case::held_crossfader(DeckParameter::Crossfader, 1.0 / 128.0, 2)]
 fn takeover_settles_on_the_same_sample_in_every_partition(
     #[case] parameter: DeckParameter,
     #[case] initial: f64,
+    #[case] duration: usize,
 ) {
     for block in [1, 2, 8] {
         let (mut mixer, mut ends) =
@@ -860,14 +863,24 @@ fn takeover_settles_on_the_same_sample_in_every_partition(
         start_dc(&mut mixer, &mut ends, &[A]);
         let command = part(
             &mut ends,
-            program(parameter, BLOCK, BLOCK + 32, initial, initial),
+            program(parameter, BLOCK, BLOCK + duration, initial, initial),
         );
         send(&mut ends, at(BLOCK), vec![command]);
-        send(&mut ends, at(BLOCK + 8), vec![channel_mix(parameter, 0.0)]);
+        let owner = send(&mut ends, at(BLOCK + 8), vec![channel_mix(parameter, 0.0)]);
         render_frames(&mut mixer, BLOCK, 8);
         let mut pcm = Vec::new();
         for offset in (0..8).step_by(block) {
             pcm.extend(render_frames(&mut mixer, BLOCK + 8 + offset, block));
+            let sample = *pcm.last().expect("rendered sample");
+            let applied = if parameter == DeckParameter::Volume {
+                sample.sqrt()
+            } else {
+                sample
+            };
+            let snapshot = ends.deck.snapshot.read();
+            let field = snapshot.parameter(parameter).expect("channel");
+            assert_eq!(field.value(), Some(f64::from(applied)));
+            assert_eq!((field.program(), field.authority()), (None, Some(owner)));
         }
         let gain = channel_gain(parameter, initial.to_f32().expect("native gain"));
         let mut reference = kithara_dsp::param::SmoothedParam::new(

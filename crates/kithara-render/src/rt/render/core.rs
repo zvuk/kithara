@@ -336,12 +336,13 @@ impl RenderPass {
             DeckMixSettingsChange::Crossfader(_) => Some(DeckParameter::CROSSFADER),
             _ => None,
         };
-        if let Some(index) = index {
-            match self.output_factors[index] {
-                OutputFactor::Program(_) => self.release_output(index),
-                OutputFactor::Fixed => self.start_output_glide(index),
-                OutputFactor::Combined { .. } | OutputFactor::Takeover { .. } => {}
-            }
+        if let Some(index) = index
+            && matches!(
+                self.output_factors[index],
+                OutputFactor::Program(_) | OutputFactor::Fixed
+            )
+        {
+            self.start_output_glide(index);
         }
         self.mix.apply_change(change);
         if let Some(index) = index

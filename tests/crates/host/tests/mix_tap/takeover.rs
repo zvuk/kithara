@@ -57,13 +57,15 @@ enum Channel {
     Crossfader,
 }
 
+type EqRequest = (
+    When<SessionFrame>,
+    DeckEqChange,
+    oneshot::Sender<Result<(), PlayError>>,
+);
+
 struct TakeoverInbox {
     queue: Queue<TestPools>,
-    commands: UnboundedReceiver<(
-        When<SessionFrame>,
-        DeckEqChange,
-        oneshot::Sender<Result<(), PlayError>>,
-    )>,
+    commands: UnboundedReceiver<EqRequest>,
     returned: UnboundedSender<(DeckParameter, ProgramVerdict)>,
 }
 
@@ -240,18 +242,16 @@ fn gain_of(channel: Channel, native: f32) -> f32 {
 }
 
 fn options(callback: usize, layout: Option<Vec<EqBandConfig>>) -> OfflinePlayerOptions {
-    let mut builder = OfflinePlayerOptions::builder()
+    OfflinePlayerOptions::builder()
         .block_on_underrun(true)
         .output_block_frames(NonZeroU32::new(u32::try_from(callback).expect("cb")).expect("nz"))
         .warp(
             WarpConfig::builder()
                 .render_quantum_frames(NonZeroUsize::new(callback).expect("q"))
                 .build(),
-        );
-    if let Some(layout) = layout {
-        builder = builder.eq_layout(layout);
-    }
-    builder.build()
+        )
+        .maybe_eq_layout(layout)
+        .build()
 }
 
 async fn render_take(
@@ -429,22 +429,15 @@ async fn channel_take(channel: Channel, callback: usize) -> Vec<f32> {
     take
 }
 
-type EqTx = UnboundedSender<(
-    When<SessionFrame>,
-    DeckEqChange,
-    oneshot::Sender<Result<(), PlayError>>,
-)>;
-
-async fn hosted(
-    harness: &OfflinePlayer,
-    bands: usize,
-) -> (
+type HostedFixture = (
     HostOwned<ObservedDeck<TakeoverInbox>>,
     Arc<Mutex<DeckSnapshot>>,
-    EqTx,
+    UnboundedSender<EqRequest>,
     UnboundedReceiver<(DeckParameter, ProgramVerdict)>,
     QueueControl<TestPools>,
-) {
+);
+
+async fn hosted(harness: &OfflinePlayer, bands: usize) -> HostedFixture {
     let (commands, inbox) = unbounded_channel();
     let (returned, receipts) = unbounded_channel();
     let queue = Queue::new(
@@ -482,7 +475,7 @@ async fn hosted(
 async fn eq_command(
     harness: &OfflinePlayer,
     control: &QueueControl<TestPools>,
-    commands: &EqTx,
+    commands: &UnboundedSender<EqRequest>,
     at: When<SessionFrame>,
     change: DeckEqChange,
 ) -> Result<(), PlayError> {
@@ -869,18 +862,12 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
     let into = usize::try_from(FIRST + 8).expect("prefix");
     let mut take = render_take(&harness, into, callback, None).await;
     let snap = harness.deck_snapshot();
-    assert!(
-        snap.parameter(route_param(0, FxTarget::Param(0)))
-            .expect("p")
-            .program()
-            .is_some()
-    );
-    assert!(
-        snap.parameter(route_param(0, FxTarget::Route))
-            .expect("r")
-            .program()
-            .is_some()
-    );
+    let parameter = route_param(0, FxTarget::Param(0));
+    let route = route_param(0, FxTarget::Route);
+    let active = snap.parameter(parameter).expect("parameter");
+    let prior = snap.parameter(route).expect("route");
+    assert!(active.program().is_some());
+    assert!(prior.program().is_some() && prior.authority().is_some());
     let frontier = snap.at;
     let change = DeckFxChange::Param {
         unit: 0,
@@ -899,24 +886,31 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
         Err(QueueError::Play(PlayError::Late))
     ));
     let snap = harness.deck_snapshot();
-    assert!(
-        snap.parameter(route_param(0, FxTarget::Param(0)))
-            .expect("p")
-            .program()
-            .is_some()
-    );
-    assert!(
-        snap.parameter(route_param(0, FxTarget::Route))
-            .expect("r")
-            .program()
-            .is_some()
-    );
+    assert_eq!(snap.parameter(parameter), Some(active));
+    assert_eq!(snap.parameter(route), Some(prior));
     harness
         .with_queue(move |q| q.fx(When::At(frame(takeover)), vec![change]))
         .await
         .expect("param takeover");
     let rest = usize::try_from(FIRST).expect("first") + 512 + GLIDE - into;
     take.extend(render_take(&harness, rest, callback, None).await);
+    assert_fx_param_pcm(&take, start, first, takeover);
+    let snap = harness.deck_snapshot();
+    let wet = snap.parameter(parameter).expect("parameter");
+    assert_eq!((wet.program(), wet.value()), (None, Some(1.5)));
+    assert!(wet.authority().is_some());
+    let current = snap.parameter(route).expect("route");
+    assert_eq!(
+        (current.program(), current.authority()),
+        (prior.program(), prior.authority())
+    );
+    assert_eq!(current.value().map(f64::to_bits), Some(0.5_f64.to_bits()));
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+    take
+}
+
+fn assert_fx_param_pcm(take: &[f32], start: u64, first: u64, takeover: u64) {
     let origin = cubic(takeover, first, 256, 1.0, 0.25);
     assert_eq!(origin.to_bits(), 0.7626953125_f64.to_bits());
     let mut glide = new_effect();
@@ -969,18 +963,6 @@ async fn fx_param_take(callback: usize) -> Vec<f32> {
             "fx param sample {offset}: {actual} vs {want}"
         );
     }
-    let snap = harness.deck_snapshot();
-    let wet = snap
-        .parameter(route_param(0, FxTarget::Param(0)))
-        .expect("p");
-    assert_eq!((wet.program(), wet.authority().is_some()), (None, true));
-    let route = snap.parameter(route_param(0, FxTarget::Route)).expect("r");
-    assert!(route.program().is_some());
-    assert_eq!(route.authority(), None);
-    assert_eq!(route.value().map(f64::to_bits), Some(0.5_f64.to_bits()));
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
-    take
 }
 
 async fn fx_route_take(callback: usize) -> Vec<f32> {
