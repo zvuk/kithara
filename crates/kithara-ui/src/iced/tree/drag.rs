@@ -482,9 +482,14 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             root.retire(release.0);
         }
         root.flush(shell);
-        let (independent, preserve_focus) = match admit(
-            root, child, children, layout, renderer, event, cursor, shell, viewport,
-        ) {
+        let mut walk = Walk {
+            child: &mut *child,
+            children: &mut children[..],
+            layout,
+            renderer,
+            viewport,
+        };
+        let (independent, preserve_focus) = match admit(root, &mut walk, event, cursor, shell) {
             Routed::Consumed => return,
             Routed::Open {
                 independent,
@@ -569,17 +574,22 @@ impl Routed {
     }
 }
 
+/// The traversal one pre-pass walks.
+struct Walk<'a> {
+    child: &'a mut dyn IcedWidget<Published, Theme, Renderer>,
+    children: &'a mut [Tree],
+    layout: Layout<'a>,
+    renderer: &'a Renderer,
+    viewport: &'a Rectangle,
+}
+
 /// Offers the pointer to every window before the document routes it.
 fn admit(
     root: &mut Root,
-    child: &mut dyn IcedWidget<Published, Theme, Renderer>,
-    children: &mut [Tree],
-    layout: Layout<'_>,
-    renderer: &Renderer,
+    walk: &mut Walk<'_>,
     event: &Event,
     cursor: Cursor,
     shell: &mut Shell<'_, Published>,
-    viewport: &Rectangle,
 ) -> Routed {
     let Some(Input::Pointer(pointer)) = iced_interact::input_at(event, cursor) else {
         return Routed::open();
@@ -602,55 +612,53 @@ fn admit(
         started: false,
         holder: None,
     };
-    child.operate(&mut children[0], layout, renderer, &mut admission);
+    walk.child.operate(
+        &mut walk.children[0],
+        walk.layout,
+        walk.renderer,
+        &mut admission,
+    );
     if admission.contact {
         if matches!(pointer.phase, PointerPhase::Up | PointerPhase::Cancel) {
             root.lead.routes(pointer);
         }
         return Routed::Consumed;
     }
-    pick_and_start(
-        child,
-        children,
-        layout,
-        renderer,
-        pointer,
-        viewport,
-        &mut admission,
-    )
+    if pointer.presses_primary() && admission.holder == Some(pointer.id) {
+        return Routed::Consumed;
+    }
+    pick_and_start(walk, pointer, &mut admission)
 }
 
-/// Picks the destination of a primary press and starts its contact. A pointer
-/// that already drives a capture keeps its own.
+/// Picks the destination of a primary press and starts its contact.
 fn pick_and_start(
-    child: &mut dyn IcedWidget<Published, Theme, Renderer>,
-    children: &mut [Tree],
-    layout: Layout<'_>,
-    renderer: &Renderer,
+    walk: &mut Walk<'_>,
     pointer: PointerInput,
-    viewport: &Rectangle,
     admission: &mut Admission<'_, '_>,
 ) -> Routed {
     if pointer.presses_primary()
         && !admission.claimed
-        && admission.holder != Some(pointer.id)
-        && pointer.at.is_some_and(|at| viewport.contains(at.into()))
+        && pointer
+            .at
+            .is_some_and(|at| walk.viewport.contains(at.into()))
     {
         let mut pick = Pick::new(Probe {
             pointer,
-            clip: *viewport,
+            clip: *walk.viewport,
         });
-        child.operate(&mut children[0], layout, renderer, &mut pick);
+        walk.child
+            .operate(&mut walk.children[0], walk.layout, walk.renderer, &mut pick);
         if let Some(target) = pick.target
             && target.viewport.is_some()
             && !target.vetoes()
         {
             admission.target = Some(target);
-            child.operate(&mut children[0], layout, renderer, admission);
+            walk.child
+                .operate(&mut walk.children[0], walk.layout, walk.renderer, admission);
         }
     }
     if admission.started {
-        return settle_started(child, children, layout, renderer, pointer, admission);
+        return settle_started(walk, pointer, admission);
     }
     if admission.shell.is_event_captured() {
         return Routed::Consumed;
@@ -663,10 +671,7 @@ fn pick_and_start(
 
 /// Gives a started contact the focus it owns and ends the event.
 fn settle_started(
-    child: &mut dyn IcedWidget<Published, Theme, Renderer>,
-    children: &mut [Tree],
-    layout: Layout<'_>,
-    renderer: &Renderer,
+    walk: &mut Walk<'_>,
     pointer: PointerInput,
     admission: &mut Admission<'_, '_>,
 ) -> Routed {
@@ -674,22 +679,27 @@ fn settle_started(
         .at
         .map_or(Cursor::Unavailable, |point| Cursor::Available(point.into()));
     if admission.preserve_focus.is_none() {
-        child.operate(
-            &mut children[0],
-            layout,
-            renderer,
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
             &mut focusable::unfocus(),
         );
     }
-    blur_skipped(&mut children[0], admission.shell);
+    blur_skipped(&mut walk.children[0], admission.shell);
     if let Some(mut pressed) = Pressed::of(Some(Input::Pointer(pointer)), at) {
-        child.operate(&mut children[0], layout, renderer, &mut pressed);
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
+            &mut pressed,
+        );
     }
     if let Some(id) = admission.preserve_focus.take() {
-        child.operate(
-            &mut children[0],
-            layout,
-            renderer,
+        walk.child.operate(
+            &mut walk.children[0],
+            walk.layout,
+            walk.renderer,
             &mut focusable::focus::<()>(id),
         );
     }

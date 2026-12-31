@@ -734,10 +734,17 @@ fn a_mouse_pan_and_a_finger_turn_in_separate_columns() {
 fn assert_capture_kept(
     module: &str,
     name: &str,
-    before: usize,
+    boundary: usize,
     during: &[UiEvent],
-    after: &[UiEvent],
+    same: &[UiEvent],
+    fresh: &[UiEvent],
 ) {
+    let writes = |events: &[UiEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, UiEvent::Write { key, .. } if key == "fixture.dial"))
+            .count()
+    };
     assert!(
         !during
             .iter()
@@ -745,16 +752,24 @@ fn assert_capture_kept(
         "{module} {name} moved the window under a captured pointer: {during:?}"
     );
     assert!(
-        during[before..]
-            .iter()
-            .any(|event| matches!(event, UiEvent::Write { key, .. } if key == "fixture.dial")),
+        writes(&during[..boundary]) >= 1,
+        "{module} {name} lost the drag before the repeated press: {during:?}"
+    );
+    assert!(
+        writes(&during[boundary..]) >= 1,
         "{module} {name} lost the drag after the repeated press: {during:?}"
     );
     assert!(
-        after[during.len()..]
+        same[during.len()..]
             .iter()
             .any(|event| matches!(event, UiEvent::Scroll { .. })),
-        "{module} {name} kept the capture after the release: {after:?}"
+        "{module} {name} kept the capture after the release: {same:?}"
+    );
+    assert!(
+        fresh[same.len()..]
+            .iter()
+            .any(|event| matches!(event, UiEvent::Scroll { .. })),
+        "{module} {name} refused a fresh finger: {fresh:?}"
     );
 }
 
@@ -764,17 +779,19 @@ fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
         for (source, window) in [(LIST, "demo/list"), (COLUMNS, "demo/b")] {
             let resolver = page(module, source, false);
             let aligned = || routing_page(None);
-            let (dial, free, first, second, before, during, after) =
+            let (dial, free, first, second, boundary, during, same, fresh) =
                 with_retained(&resolver, aligned(), |ui| {
                     let dial = centre(laid(ui, DIAL));
                     let area = laid(ui, window);
                     let free = pt(area.x + area.w * 0.5, area.y + area.h - 8.0);
                     let first = pt(dial.x, dial.y + 35.0);
                     let second = pt(dial.x, dial.y + 20.0);
+                    let lifted = pt(free.x, free.y - 40.0);
                     let primary = Some(PointerButton::Primary);
                     for (button, phase, at) in [
                         (primary, PointerPhase::Down, dial),
                         (None, PointerPhase::Move, first),
+                        (primary, PointerPhase::Down, free),
                     ] {
                         ui.input(Input::Pointer(PointerInput::new(
                             MOUSE,
@@ -784,9 +801,8 @@ fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
                             1,
                         )));
                     }
-                    let before = ui.app().published.len();
+                    let boundary = ui.app().published.len();
                     for (button, phase, at) in [
-                        (primary, PointerPhase::Down, free),
                         (None, PointerPhase::Move, second),
                         (primary, PointerPhase::Up, second),
                     ] {
@@ -799,11 +815,22 @@ fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
                         )));
                     }
                     let during = ui.app().published.clone();
-                    let finger = PointerId::finger(1);
-                    for (phase, at) in [
-                        (PointerPhase::Down, free),
-                        (PointerPhase::Move, pt(free.x, free.y - 40.0)),
+                    for (button, phase, at) in [
+                        (primary, PointerPhase::Down, free),
+                        (None, PointerPhase::Move, lifted),
+                        (primary, PointerPhase::Up, lifted),
                     ] {
+                        ui.input(Input::Pointer(PointerInput::new(
+                            MOUSE,
+                            button,
+                            phase,
+                            Some(at),
+                            1,
+                        )));
+                    }
+                    let same = ui.app().published.clone();
+                    let finger = PointerId::finger(1);
+                    for (phase, at) in [(PointerPhase::Down, free), (PointerPhase::Move, lifted)] {
                         ui.input(Input::Pointer(PointerInput::new(
                             finger,
                             None,
@@ -817,26 +844,32 @@ fn a_pointer_that_drags_a_dial_cannot_start_a_scroll_over_free_content() {
                         free,
                         first,
                         second,
-                        before,
+                        boundary,
                         during,
+                        same,
                         ui.app().published.clone(),
                     )
                 });
-            assert_capture_kept(module, "retained", before, &during, &after);
+            assert_capture_kept(module, "retained", boundary, &during, &same, &fresh);
 
             let document = compiled(&resolver);
             let mut host = Immediate::mount(aligned(), &document, builtin::skin(), WINDOW);
+            let lifted = pt(free.x, free.y - 40.0);
             host.press_at(dial);
             host.hover_at(first);
-            let before = host.app().published.len();
             host.press_at(free);
+            let boundary = host.app().published.len();
             host.hover_at(second);
             host.release_at(second);
             let during = host.app().published.clone();
+            host.press_at(free);
+            host.hover_at(lifted);
+            host.release_at(lifted);
+            let same = host.app().published.clone();
             host.finger_at(1, PointerPhase::Down, free);
-            host.finger_at(1, PointerPhase::Move, pt(free.x, free.y - 40.0));
-            let after = host.app().published.clone();
-            assert_capture_kept(module, "immediate", before, &during, &after);
+            host.finger_at(1, PointerPhase::Move, lifted);
+            let fresh = host.app().published.clone();
+            assert_capture_kept(module, "immediate", boundary, &during, &same, &fresh);
         }
     }
 }

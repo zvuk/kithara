@@ -967,21 +967,20 @@ text_roles!(define_text_skin);
 fn check_arc(start: f32, sweep: f32, origin: &SourceUri) -> Result<(), UiDocError> {
     const TOP: f32 = std::f32::consts::FRAC_PI_2 * 3.0;
     const TOLERANCE: f32 = 1.0e-4;
+    let refuse = |field: &'static str, value: f32, reason: &'static str| {
+        Err(bad_metric(field, value, reason, origin))
+    };
     if sweep >= std::f32::consts::TAU {
-        return Err(bad_metric(
-            "knob.sweep_angle",
-            sweep,
-            "must not reach a full turn",
-            origin,
-        ));
+        return refuse("knob.sweep_angle", sweep, "must not reach a full turn");
+    }
+    if start <= std::f32::consts::FRAC_PI_2 {
+        return refuse("knob.start_angle", start, "must start above the bottom");
+    }
+    if start + sweep >= std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU {
+        return refuse("knob.sweep_angle", sweep, "must end above the bottom");
     }
     if (start + sweep / 2.0 - TOP).abs() > TOLERANCE {
-        return Err(bad_metric(
-            "knob.start_angle",
-            start,
-            "the arc must be centred on the top tick",
-            origin,
-        ));
+        return refuse("knob.start_angle", start, "must be centred on the top tick");
     }
     Ok(())
 }
