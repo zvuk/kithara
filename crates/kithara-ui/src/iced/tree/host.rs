@@ -18,7 +18,7 @@ use iced::{
 use kithara_platform::time::Instant;
 
 use super::{
-    event::{document_input, host_input},
+    event::{captures_event, control_pointer_answered, document_input, host_input, pointer_down},
     geometry::{Capture, HostedLayout, Pick, Picked, PressKind},
 };
 use crate::{
@@ -907,41 +907,6 @@ fn note_holder(state: &mut State, input: Option<Input<'_>>) {
     if let Some(Input::Pointer(pointer)) = input {
         state.holder = Some(pointer.id);
     }
-}
-
-fn captures_event(
-    input: Option<Input<'_>>,
-    answered: bool,
-    scroll_answered: bool,
-    control_pointer_answered: bool,
-    pointer_captured: bool,
-) -> bool {
-    let routed_answered = answered
-        && matches!(
-            input,
-            Some(
-                Input::InputMethod(_)
-                    | Input::KeyPressed { .. }
-                    | Input::KeyReleased { .. }
-                    | Input::Wheel(_)
-            )
-        );
-    let pointer_retained = pointer_captured && matches!(input, Some(Input::Pointer(_)));
-    scroll_answered || routed_answered || control_pointer_answered || pointer_retained
-}
-
-fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answered: bool) -> bool {
-    answered
-        && matches!(
-            input,
-            Input::Pointer(pointer)
-                if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
-        )
-        && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
-}
-
-fn pointer_down(input: Option<Input<'_>>) -> bool {
-    matches!(input, Some(Input::Pointer(pointer)) if pointer.phase == PointerPhase::Down)
 }
 
 fn merge_child<M>(shell: &mut Shell<'_, M>, mut child: Shell<'_, M>, down: bool) {
