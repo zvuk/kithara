@@ -197,6 +197,7 @@ fn bar_geometry_that_cannot_be_drawn_is_refused(#[case] line: &str, #[case] fiel
 #[case::step_inside_the_detent("step: 0.04", "bipolar_knob.step")]
 #[case::endless_step("step: inf", "bipolar_knob.step")]
 #[case::no_travel("drag_range: 0.0", "bipolar_knob.drag_range")]
+#[case::hidden_amount("coded_side: 100.0", "bipolar_knob.coded_side")]
 #[case::negative_tick("tick_length: -1.0", "bipolar_knob.tick_length")]
 #[case::no_tick_length("tick_length: 0.0", "bipolar_knob.tick_length")]
 #[case::no_tick_width("tick_width: 0.0", "bipolar_knob.tick_width")]
@@ -223,6 +224,8 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::body_past_the_arc("body_ratio: 2.0", "knob.body_ratio")]
 #[case::arc_past_a_turn("sweep_angle: 7.0", "knob.sweep_angle")]
 #[case::arc_of_a_full_turn("sweep_angle: 6.2831855", "knob.sweep_angle")]
+#[case::narrow_gap("start_angle: 1.712389, sweep_angle: 6.0", "knob.sweep_angle")]
+#[case::active_arc_in_gap("start_angle: 2.35614, sweep_angle: 4.7125435", "knob.sweep_angle")]
 #[case::arc_over_the_bottom("start_angle: 0.0", "knob.start_angle")]
 #[case::arc_off_the_top_tick("start_angle: 3.1415927", "knob.start_angle")]
 #[case::arc_from_the_bottom("start_angle: 1.5707964, sweep_angle: 6.2831", "knob.start_angle")]
@@ -232,6 +235,11 @@ fn a_signed_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: 
 #[case::opaque_past_one("disabled_alpha: 1.5", "knob.disabled_alpha")]
 fn a_shared_dial_that_cannot_work_is_refused(#[case] line: &str, #[case] field: &str) {
     refuse("knob", line, field);
+}
+
+#[kithara::test]
+fn shared_text_metrics_must_fit_the_dial() {
+    refuse("text_roles", "size: NaN", "knob.label_text");
 }
 
 #[kithara::test]

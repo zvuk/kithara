@@ -33,7 +33,9 @@ use crate::{
         layer::draw_host_layer,
         table::carried,
     },
-    interact::{Input, LeadPointer, PointerInput, PointerPhase, iced as iced_interact},
+    interact::{
+        Input, LeadPointer, MOUSE, PointerButton, PointerInput, PointerPhase, iced as iced_interact,
+    },
     render::{Published, Skin, UiEvent},
     shaping::TextContext,
 };
@@ -61,6 +63,24 @@ pub(super) struct Root {
     text: RefCell<Option<TextContext>>,
 }
 
+fn document_pointer(event: &Event) -> Option<PointerInput> {
+    if let Some(Input::Pointer(pointer)) = iced_interact::input(event) {
+        return Some(pointer);
+    }
+    let (button, phase) = match event {
+        Event::Mouse(mouse::Event::ButtonPressed(button)) => (button, PointerPhase::Down),
+        Event::Mouse(mouse::Event::ButtonReleased(button)) => (button, PointerPhase::Up),
+        _ => return None,
+    };
+    let button = match button {
+        mouse::Button::Middle => PointerButton::Auxiliary,
+        mouse::Button::Back => PointerButton::Back,
+        mouse::Button::Forward => PointerButton::Forward,
+        _ => return None,
+    };
+    Some(PointerInput::new(MOUSE, Some(button), phase, None, 1))
+}
+
 impl Root {
     fn dispatch(
         &mut self,
@@ -78,7 +98,7 @@ impl Root {
             }
             _ => {}
         }
-        let Some(Input::Pointer(pointer)) = iced_interact::input(event) else {
+        let Some(pointer) = document_pointer(event) else {
             return Some((cursor, None));
         };
         let at = if matches!(event, Event::Touch(_)) {

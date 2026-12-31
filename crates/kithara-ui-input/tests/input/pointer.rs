@@ -56,7 +56,6 @@ fn a_lead_at_the_last_finger_numbers_ignores_a_foreign_up(
     assert!(lead.admits(event(PointerId::finger(foreign), PointerPhase::Down)));
 }
 
-/// A repeated press of one button needs one release.
 #[kithara::test]
 fn a_lead_lasts_until_its_last_button_lifts() {
     let mut lead = LeadPointer::default();

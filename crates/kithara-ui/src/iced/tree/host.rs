@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::{any::Any, ops::Range};
 
 use iced::{
     Border, Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
@@ -25,7 +25,7 @@ use crate::{
     expand::ExpandedNode,
     iced::{
         controls::{blur_artwork, snapped, sync_tree_scroll},
-        immediate::{Pressed, blur_custom, blur_window, clipped},
+        immediate::{Pressed, blur_custom, blur_window, clipped, project_capture},
         picker::{hosted_picker_overlay, sync_picker},
         skin::IcedSkin,
         table::sync_table_scroll,
@@ -70,7 +70,8 @@ pub(in crate::iced) fn blur_skipped(tree: &mut Tree, shell: &mut Shell<'_, Publi
 
 fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     if tree.tag == Tag::of::<State>() {
-        let engine = &mut tree.state.downcast_mut::<State>().engine;
+        let state = tree.state.downcast_mut::<State>();
+        let engine = &mut state.engine;
         if let Some(shell) = skipped.as_deref_mut() {
             if engine.focused_path().is_some() {
                 engine.router.clear_focus(&mut engine.components);
@@ -79,6 +80,9 @@ fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
             }
         } else {
             engine.retain_visible_input(&[]);
+            if state.holder.take().is_some() {
+                mark_windows(&mut tree.children[0], &[]);
+            }
         }
     } else if tree.tag == Tag::of::<measure::State>()
         && let Some((_, surface)) = &mut tree.state.downcast_mut::<measure::State>().surface
@@ -94,6 +98,20 @@ fn blur(tree: &mut Tree, mut skipped: Option<&mut Shell<'_, Published>>) {
     }
     for child in &mut tree.children {
         blur(child, skipped.as_deref_mut());
+    }
+}
+
+pub(in crate::iced) fn engine_captured(tree: &Tree) -> bool {
+    (tree.tag == Tag::of::<State>() && tree.state.downcast_ref::<State>().engine.captures_pointer())
+        || tree.children.iter().any(engine_captured)
+}
+
+fn mark_windows(tree: &mut Tree, paths: &[&str]) {
+    if tree.tag != Tag::of::<State>() {
+        project_capture(tree, paths);
+        for child in &mut tree.children {
+            mark_windows(child, paths);
+        }
     }
 }
 
@@ -194,6 +212,30 @@ impl Zone {
 }
 
 impl Host<'_> {
+    fn sync_capture(&self, tree: &mut Tree, layout: Layout<'_>, state: &State) {
+        let mut paths: Vec<&str> = Vec::new();
+        if state.holder.is_some() {
+            let mut targets: Vec<Target<'_>> = Vec::new();
+            let mut windows: Vec<(&str, Range<usize>)> = Vec::new();
+            super::geometry::append_targets(
+                &self.layout,
+                layout,
+                Cursor::Unavailable,
+                Some(&state.engine),
+                &mut targets,
+                &mut |_| {},
+                &mut |path, range| windows.push((path, range)),
+            );
+            paths.extend(windows.into_iter().filter_map(|(path, range)| {
+                targets[range]
+                    .iter()
+                    .any(|target| state.engine.captures(target.path))
+                    .then_some(path)
+            }));
+        }
+        mark_windows(tree, &paths);
+    }
+
     fn child_first(
         &self,
         input: Option<Input<'_>>,
@@ -424,6 +466,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         let child_layout = Layout::new(&node);
         let state = tree.state.downcast_mut::<State>();
         let targets = self.layout.reconcile(child_layout, &mut state.engine);
+        if state.holder.is_some() {
+            note_holder(state, None);
+            self.sync_capture(&mut tree.children[0], child_layout, state);
+        }
         for target in &targets {
             state
                 .engine
@@ -614,8 +660,12 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
             merge_child(shell, child, pointer_down(input));
         }
         let state = tree.state.downcast_mut::<State>();
+        let holder = state.holder;
         let captured = self.route_input(&mut state.engine, input, &targets, shell, child_first);
         note_holder(state, input);
+        if holder != state.holder {
+            self.sync_capture(&mut tree.children[0], layout, state);
+        }
         if state.engine.focused_path().is_some()
             && focus_before.as_deref() != state.engine.focused_path()
         {

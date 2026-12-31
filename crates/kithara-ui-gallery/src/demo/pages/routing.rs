@@ -89,7 +89,6 @@ mod tests {
 
     use super::*;
 
-    /// A write keeps the sign, and it moves its own specimen and no other.
     #[kithara::test]
     #[case::position("live", WriteValue::Scalar(-0.4), -0.4)]
     #[case::past_the_end("off", WriteValue::Scalar(-3.0), -1.0)]

@@ -44,7 +44,7 @@ where
         }
     }
 
-    pub(super) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
+    pub(crate) fn cancel_contact(&mut self) -> Result<(), MasonryRootError> {
         self.scroll_pointer(PointerInput::cancel_every())?;
         self.cancel_owner()
     }
@@ -60,11 +60,18 @@ where
         if let Some(Contact { info, .. }) = self.contact.take() {
             self.cancelled = Some(info);
             self.reset_pointers = true;
-            let event = PointerEvent::Cancel(info);
             if self.root.pointer_capture_target().is_some() {
-                self.route_root_pointer(event)?;
+                self.route_root_pointer(PointerEvent::Cancel(info))?;
             } else {
-                self.route_pointer(event, None)?;
+                self.cancel_drag();
+                self.double_click = false;
+                let captured = self
+                    .engines
+                    .iter()
+                    .filter(|engine| engine.item.captures_pointer());
+                for engine in captured {
+                    engine.item.retain_visible_input(&[]);
+                }
             }
         }
         Ok(())
@@ -292,7 +299,7 @@ where
             && self.has_contact()
     }
 
-    fn finish_release(&mut self, releasing: bool) {
+    pub(in crate::masonry) fn finish_release(&mut self, releasing: bool) {
         if releasing && !self.has_contact() {
             self.contact = None;
         }

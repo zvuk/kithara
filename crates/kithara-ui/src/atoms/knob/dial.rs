@@ -165,7 +165,7 @@ impl Dial {
         )
     }
 
-    /// A colour of a dial that is inert or not.
+    /// Applies the skin opacity to disabled dials.
     pub(super) fn shown(&self, color: Rgba, disabled: bool) -> Rgba {
         Rgba {
             a: if disabled {

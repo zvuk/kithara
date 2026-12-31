@@ -961,26 +961,21 @@ macro_rules! define_text_skin {
 
 text_roles!(define_text_skin);
 
-/// Refuses an arc that closes the gap at the bottom, or whose middle leaves
-/// the top tick a signed dial draws at twelve o'clock. An arc centred there
-/// and shorter than a full turn keeps both ends clear of the bottom.
+/// The dial must leave a 90-degree gap centred at the bottom.
 fn check_arc(start: f32, sweep: f32, origin: &SourceUri) -> Result<(), UiDocError> {
-    const TOP: f32 = std::f32::consts::FRAC_PI_2 * 3.0;
-    const TOLERANCE: f32 = 1.0e-4;
+    const START: f32 = std::f32::consts::FRAC_PI_4 * 3.0;
+    const TOLERANCE: f32 = 1.0e-5;
     let refuse = |field: &'static str, value: f32, reason: &'static str| {
         Err(bad_metric(field, value, reason, origin))
     };
-    if sweep >= std::f32::consts::TAU {
-        return refuse("knob.sweep_angle", sweep, "must not reach a full turn");
-    }
     if start <= std::f32::consts::FRAC_PI_2 {
         return refuse("knob.start_angle", start, "must start above the bottom");
     }
-    if start + sweep >= std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU {
-        return refuse("knob.sweep_angle", sweep, "must end above the bottom");
+    if (sweep - 2.0 * START).abs() > TOLERANCE {
+        return refuse("knob.sweep_angle", sweep, "must span 270 degrees");
     }
-    if (start + sweep / 2.0 - TOP).abs() > TOLERANCE {
-        return refuse("knob.start_angle", start, "must be centred on the top tick");
+    if (start - START).abs() > TOLERANCE {
+        return refuse("knob.start_angle", start, "must start at 135 degrees");
     }
     Ok(())
 }

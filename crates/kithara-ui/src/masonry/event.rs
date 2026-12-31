@@ -71,7 +71,13 @@ where
         let kept = !matches!(event, TextEvent::WindowFocusChange(_))
             && !changes_modifiers(&event)
             && self.surface_shuts_out(self.root.focused_widget(), true);
+        let engine_held = matches!(event, TextEvent::Keyboard(_))
+            && self
+                .engines
+                .iter()
+                .any(|entry| entry.item.captures_pointer());
         let handled = self.dispatch_text(event, kept)?;
+        self.finish_release(engine_held);
         self.sync_popovers();
         self.sync()?;
         if handled == Handled::No && dismiss && self.dismiss_top_surface()? {

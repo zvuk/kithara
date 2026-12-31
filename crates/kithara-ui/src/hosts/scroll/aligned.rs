@@ -385,6 +385,11 @@ impl Window {
         Some((snap.path.clone(), key))
     }
 
+    #[cfg(feature = "iced")]
+    pub(crate) fn snap_path(&self) -> Option<&str> {
+        self.snap.as_ref().map(|snap| snap.path.as_str())
+    }
+
     pub(crate) fn coasting(&self) -> bool {
         self.snap
             .as_ref()

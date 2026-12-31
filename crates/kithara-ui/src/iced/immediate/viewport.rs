@@ -44,7 +44,23 @@ struct Held {
     retired: Option<Published>,
     last_frame: Option<Instant>,
     focused: bool,
+    engine_held: bool,
     window: Window,
+}
+
+pub(crate) fn project_capture(tree: &mut Tree, paths: &[&str]) {
+    if tree.tag == Tag::of::<Held>() {
+        let held = tree.state.downcast_mut::<Held>();
+        let captured = held
+            .window
+            .snap_path()
+            .is_some_and(|path| paths.contains(&path));
+        if captured && !held.engine_held {
+            held.window.arrest_coast();
+            held.last_frame = None;
+        }
+        held.engine_held = captured;
+    }
 }
 
 pub(crate) fn blur_window(tree: &mut Tree) {
@@ -296,7 +312,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             match destination.0.as_deref() {
                 Some(path) => {
                     if self.snap.as_ref().is_some_and(|(own, _)| *own == path) {
-                        if held.window.dragging() || super::custom::captured(&tree.children[0]) {
+                        if held.window.dragging() || held.captured(&tree.children[0]) {
                             operation.custom(None, bounds, &mut Occupied);
                         } else {
                             operation.custom(None, bounds, held);
@@ -347,6 +363,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
             scroll: self.skin.scroll,
             retired: None,
             focused: false,
+            engine_held: false,
             last_frame: None,
             window: Window::new(),
         };
@@ -374,8 +391,8 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
     ) {
         let bounds = layout.bounds();
         let bar = Bar::new(self.skin);
-        let captured = super::custom::captured(&tree.children[0]);
         let held = tree.state.downcast_mut::<Held>();
+        let captured = held.captured(&tree.children[0]);
         held.observe(event, bar, captured, shell);
         let input = iced_interact::input_at(event, cursor);
         let Some(cursor) = held.admit(event, input, cursor, bounds, shell) else {
@@ -430,7 +447,7 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
         let Some(input) = input else {
             return;
         };
-        if super::custom::captured(&tree.children[0]) {
+        if held.captured(&tree.children[0]) {
             if matches!(input, Input::Pointer(pointer) if pointer.presses_primary()) {
                 held.window.arrest_coast();
                 held.last_frame = None;
@@ -442,6 +459,12 @@ impl IcedWidget<Published, Theme, Renderer> for Viewport<'_> {
 }
 
 impl Held {
+    fn captured(&self, child: &Tree) -> bool {
+        self.engine_held
+            || super::custom::captured(child)
+            || crate::iced::tree::engine_captured(child)
+    }
+
     fn admit(
         &mut self,
         event: &Event,
@@ -1163,7 +1186,7 @@ mod tests {
         let rack = outer
             .children()
             .next()
-            .unwrap_or_else(|| panic!("BUG: the outer window holds the rack"));
+            .expect("the outer window holds the rack");
         (-child_y(outer), rack.bounds().y - child_y(rack))
     }
 

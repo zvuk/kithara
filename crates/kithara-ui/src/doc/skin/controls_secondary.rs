@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     palette::ColorRole,
     primitives::{FrameSkin, TextRoleSkin, ToneColors},
-    tones::{check_box, check_non_negative, check_positive, check_share, check_text},
+    tones::{bad_metric, check_box, check_non_negative, check_positive, check_share, check_text},
 };
 use crate::{error::UiDocError, ids::SourceUri, size::SizeSpec};
 
@@ -446,6 +446,8 @@ impl BipolarKnobSkin {
     /// # Errors
     /// Returns [`UiDocError::BadSkinMetric`] for a metric that no dial can have.
     pub(crate) fn validate(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+        const CODED_SIDE: f32 = 38.0;
+
         for (field, value) in [
             ("bipolar_knob.amount_lift", self.amount_lift),
             ("bipolar_knob.coded_side", self.coded_side),
@@ -453,6 +455,14 @@ impl BipolarKnobSkin {
             ("bipolar_knob.dot_size", self.dot_size),
         ] {
             check_non_negative(field, value, origin)?;
+        }
+        if (self.coded_side - CODED_SIDE).abs() > f32::EPSILON {
+            return Err(bad_metric(
+                "bipolar_knob.coded_side",
+                self.coded_side,
+                "must be 38 pixels",
+                origin,
+            ));
         }
         for (field, value) in [
             ("bipolar_knob.tick_length", self.tick_length),

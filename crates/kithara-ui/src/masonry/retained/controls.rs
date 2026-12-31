@@ -199,11 +199,12 @@ mod table_projection {
 mod flags {
     use kithara_test_utils::kithara;
 
-    use super::{MasonryControl, Painted};
+    use super::{AccessNode, MasonryControl, Painted, Retained, Role};
     use crate::{
         atoms::{
             button::{Button, ButtonConfig, ButtonLabel},
             chip::Chip,
+            knob::{BipolarKnob, BipolarKnobData},
             nav_item::NavItem,
             painter::{ButtonData, Labelled, NavData},
             tab::TabLarge,
@@ -214,6 +215,30 @@ mod flags {
         module::{ButtonStyle, ChipStyle, TabSide},
         render::{ReadValue, Skin},
     };
+
+    #[kithara::test]
+    fn a_dial_without_codes_reports_the_amount_and_disabled_state() {
+        let knob = BipolarKnob::new(builtin::skin());
+        for (position, amount) in [
+            (0.0, "0%"),
+            (-0.1, "0%"),
+            (0.07, "0%"),
+            (0.1, "0%"),
+            (1.0, "100%"),
+        ] {
+            let data = BipolarKnobData {
+                position: Some(position),
+                disabled: true,
+                codes: None,
+                dot: false,
+                label: None,
+            };
+            let mut node = AccessNode::new(Role::Slider);
+            knob.describe(&data, &mut node);
+            assert_eq!(node.value(), Some(amount));
+            assert!(node.is_disabled());
+        }
+    }
 
     #[kithara::test]
     fn a_flag_bound_control_redraws_when_its_endpoint_flips() {

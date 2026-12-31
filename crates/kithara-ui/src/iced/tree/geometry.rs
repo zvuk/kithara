@@ -791,7 +791,7 @@ fn native(path: Option<&str>, bounds: Rectangle, cursor: Cursor) -> Option<Targe
     Some(Target::native(path, iced_interact::hit(bounds, cursor)))
 }
 
-fn append_targets<'a>(
+pub(super) fn append_targets<'a>(
     node: &'a HostedLayout,
     layout: Layout<'_>,
     cursor: Cursor,
