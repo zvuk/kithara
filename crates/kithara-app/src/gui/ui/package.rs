@@ -46,7 +46,20 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    /// The front slot of each overview band, and the overview it holds.
+    const BANDS: [(&'static str, &'static str); 2] = [
+        (
+            "app-overview-band/front",
+            "modules/app-overview.kmodule.ron",
+        ),
+        (
+            "app-overview-band-single/front",
+            "modules/app-overview-single.kmodule.ron",
+        ),
+    ];
     const MANIFEST: &'static str = "package.kpackage.ron";
+    const MASTER: &'static str = "modules/app-master.kmodule.ron";
+    const MASTER_FX: &'static str = "modules/app-master/fx.kmodule.ron";
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",
         "deck.transport.seek_normalized@deck=a",
@@ -88,6 +101,16 @@ impl Package {
                 FillDocument::Path(section.document.to_owned()),
             );
         }
+        for (band, waves) in Self::BANDS {
+            for (member, document) in [("ov", waves), ("master", Self::MASTER)] {
+                core.fill(band, member, FillDocument::Path(document.to_owned()));
+            }
+        }
+        core.fill(
+            "app-master/blocks",
+            "fx",
+            FillDocument::Path(Self::MASTER_FX.to_owned()),
+        );
         let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(
             core,
             OverlayResolver::new(fills, documents),

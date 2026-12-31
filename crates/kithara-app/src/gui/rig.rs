@@ -5,7 +5,7 @@ use iced::window::Id;
 #[cfg(feature = "broadcast")]
 use kithara::worker::{Worker, WorkerConfig};
 use kithara::{
-    host::{DeckId, HostConfig, HostOwned},
+    host::{DeckId, FxRack, HostConfig, HostOwned, production_master_fx},
     platform::{
         CancelToken,
         sync::{Arc, Mutex},
@@ -33,7 +33,7 @@ use crate::{
     config::{AppBroadcastConfig, AppConfig},
     deck::{DeckSet, EqMode, mock},
     engine::{Engine, EngineSnapshot, Envelope},
-    pools::{AppHost, AppQueue, AppQueueControl},
+    pools::{AppHost, AppPools, AppQueue, AppQueueControl},
     state::{GridPost, StateController},
 };
 
@@ -239,11 +239,20 @@ impl Rig {
     }
 
     pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
+        Self::offline_on(Vec::new(), configure)
+    }
+
+    pub(crate) fn mastering() -> Self {
+        Self::offline_on(production_master_fx(), |_| {})
+    }
+
+    fn offline_on(master_fx: FxRack<AppPools>, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let (runtime, mut config) = test_fixture::runtime_and_config();
         configure(&mut config);
         let host = crate::pools::host(
             HostConfig::offline(config.worker.pools().clone())
                 .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
+                .master_fx(master_fx)
                 .build(),
         )
         .expect("test host");

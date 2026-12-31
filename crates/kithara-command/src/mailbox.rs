@@ -30,14 +30,22 @@ enum Holder {
     Gone,
 }
 
-struct State<C, R> {
+struct State<C, R, T> {
     holder: Holder,
-    posts: Vec<Post<C, R>>,
+    posts: Vec<Post<C, R, T>>,
     next: Seq,
 }
 
 #[must_use]
 pub fn mailbox<C, R>() -> (Postbox<C, R>, Mailbox<C, R>) {
+    answering_mailbox()
+}
+
+type Halves<C, R, T> = (Postbox<C, R, T>, Mailbox<C, R, T>);
+
+/// A mailbox whose owner answers an accepted post with a `T`.
+#[must_use]
+pub fn answering_mailbox<C, R, T>() -> Halves<C, R, T> {
     let state = Arc::new(Mutex::new(State {
         holder: Holder::Nobody,
         posts: Vec::new(),
@@ -53,11 +61,11 @@ pub fn mailbox<C, R>() -> (Postbox<C, R>, Mailbox<C, R>) {
 
 /// Posting half of a mailbox. Every clone posts into the same queue, so the
 /// owner runs posts from all of them in the order they were posted.
-pub struct Postbox<C, R> {
-    state: Arc<Mutex<State<C, R>>>,
+pub struct Postbox<C, R, T = ()> {
+    state: Arc<Mutex<State<C, R, T>>>,
 }
 
-impl<C, R> Clone for Postbox<C, R> {
+impl<C, R, T> Clone for Postbox<C, R, T> {
     fn clone(&self) -> Self {
         Self {
             state: Arc::clone(&self.state),
@@ -65,7 +73,7 @@ impl<C, R> Clone for Postbox<C, R> {
     }
 }
 
-impl<C, R> Postbox<C, R> {
+impl<C, R, T> Postbox<C, R, T> {
     #[must_use]
     pub fn is_closed(&self) -> bool {
         matches!(self.state.lock().holder, Holder::Gone)
@@ -80,7 +88,7 @@ impl<C, R> Postbox<C, R> {
     ///
     /// Returns [`PostError`] once the owner dropped its mailbox; the command
     /// is dropped.
-    pub fn post(&self, command: C) -> Result<Ticket<R>, PostError> {
+    pub fn post(&self, command: C) -> Result<Ticket<R, T>, PostError> {
         let (answer, answered) = mpsc::channel();
         let mut state = self.state.lock();
         let waker = match &state.holder {
@@ -104,12 +112,12 @@ impl<C, R> Postbox<C, R> {
 
 /// Where a post's answer comes. Dropping it gives the answer up; the owner
 /// runs the post all the same.
-pub struct Ticket<R> {
+pub struct Ticket<R, T = ()> {
     seq: Seq,
-    answered: mpsc::Receiver<Result<(), R>>,
+    answered: mpsc::Receiver<Result<T, R>>,
 }
 
-impl<R> Ticket<R> {
+impl<R, T> Ticket<R, T> {
     #[must_use]
     pub fn seq(&self) -> Seq {
         self.seq
@@ -122,7 +130,7 @@ impl<R> Ticket<R> {
     ///
     /// Returns the ticket intact when the deadline expires. An answer contains
     /// the owner's refusal, or [`Refused::Unanswered`] when the post went unanswered.
-    pub fn wait_until(self, deadline: Instant) -> Result<Result<(), Refused<R>>, Self> {
+    pub fn wait_until(self, deadline: Instant) -> Result<Result<T, Refused<R>>, Self> {
         match self.answered.recv_timeout(deadline) {
             Ok(answer) => Ok(answer.map_err(Refused::Owner)),
             Err(RecvTimeoutError::Disconnected) => Ok(Err(Refused::Unanswered)),
@@ -138,7 +146,7 @@ impl<R> Ticket<R> {
     /// Returns the ticket intact at `deadline`, the owner's refusal, or
     /// [`Refused::Unanswered`] when the reply channel closes.
     #[cfg(target_arch = "wasm32")]
-    pub async fn wait_until_async(self, deadline: Instant) -> Result<Result<(), Refused<R>>, Self> {
+    pub async fn wait_until_async(self, deadline: Instant) -> Result<Result<T, Refused<R>>, Self> {
         match timeout(
             deadline.saturating_duration_since(Instant::now()),
             self.answered.recv_async(),
@@ -152,27 +160,27 @@ impl<R> Ticket<R> {
     }
 }
 
-pub struct Post<C, R> {
+pub struct Post<C, R, T = ()> {
     pub command: C,
-    pub answer: Answer<R>,
+    pub answer: Answer<R, T>,
 }
 
 /// The answer to one post. Dropping it unanswered leaves the post
 /// [`Refused::Unanswered`].
-pub struct Answer<R>(mpsc::Sender<Result<(), R>>);
+pub struct Answer<R, T = ()>(mpsc::Sender<Result<T, R>>);
 
-impl<R> Answer<R> {
-    pub fn answer(self, outcome: Result<(), R>) {
+impl<R, T> Answer<R, T> {
+    pub fn answer(self, outcome: Result<T, R>) {
         let _ = self.0.send(outcome);
     }
 }
 
-pub struct Mailbox<C, R> {
-    state: Arc<Mutex<State<C, R>>>,
+pub struct Mailbox<C, R, T = ()> {
+    state: Arc<Mutex<State<C, R, T>>>,
 }
 
-impl<C, R> Mailbox<C, R> {
-    pub fn drain(&mut self) -> impl Iterator<Item = Post<C, R>> + use<C, R> {
+impl<C, R, T> Mailbox<C, R, T> {
+    pub fn drain(&mut self) -> impl Iterator<Item = Post<C, R, T>> + use<C, R, T> {
         mem::take(&mut self.state.lock().posts).into_iter()
     }
 
@@ -193,7 +201,7 @@ impl<C, R> Mailbox<C, R> {
     }
 }
 
-impl<C, R> Drop for Mailbox<C, R> {
+impl<C, R, T> Drop for Mailbox<C, R, T> {
     fn drop(&mut self) {
         let posts = {
             let mut state = self.state.lock();
@@ -208,7 +216,7 @@ impl<C, R> Drop for Mailbox<C, R> {
 mod tests {
     use kithara_test_utils::kithara;
 
-    use super::{PostError, Refused, mailbox};
+    use super::{PostError, Refused, answering_mailbox, mailbox};
     use crate::wakes::waker;
 
     #[kithara::test(wasm, cfg(target_arch = "wasm32"))]
@@ -375,6 +383,21 @@ mod tests {
                 .expect("answer is ready"),
             Ok(())
         );
+    }
+
+    #[kithara::test]
+    fn each_ticket_reads_the_value_the_owner_answered_its_own_post_with() {
+        let (postbox, mut mailbox) = answering_mailbox::<u32, (), Option<u32>>();
+        let tickets = [7, 0].map(|n| postbox.post(n).expect("an open mailbox takes the post"));
+
+        for post in mailbox.drain() {
+            post.answer
+                .answer(Ok((post.command != 0).then_some(post.command)));
+        }
+
+        let now = kithara_platform::time::Instant::now();
+        let answers = tickets.map(|ticket| ticket.wait_until(now).ok().expect("answer is ready"));
+        assert_eq!(answers, [Ok(Some(7)), Ok(None)]);
     }
 
     #[kithara::test]

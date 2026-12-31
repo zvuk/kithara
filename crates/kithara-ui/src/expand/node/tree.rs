@@ -121,6 +121,7 @@ pub enum ExpandedNode {
         double: Option<Binding>,
         button: Option<ButtonSpec>,
         hint: Option<HintSpec>,
+        hover_background: Option<ColorRole>,
         child: Box<Self>,
     },
     /// Puts its child at a point in the stage that holds it.

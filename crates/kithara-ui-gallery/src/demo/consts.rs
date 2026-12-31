@@ -11,12 +11,16 @@ pub const CUES: &[f32] = &[0.27, 0.31];
 pub const DURATION_SECS: f64 = 360.0;
 pub const ENGINE_LOAD: f64 = 0.21;
 pub const KEY: &str = "4m";
-pub const KNOBS: [&str; 5] = [
+pub const KNOBS: [&str; 9] = [
     "demo.knob.26",
     "demo.knob.28",
     "demo.knob.34",
     "demo.knob.38",
     "demo.knob.start",
+    "demo.fx.mono",
+    "demo.fx.low",
+    "demo.fx.mid",
+    "demo.fx.high",
 ];
 /// Where the owner of `demo.knob.start` resets it.
 pub const KNOB_RESET: f64 = 0.975;
