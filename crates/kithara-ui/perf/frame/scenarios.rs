@@ -233,6 +233,21 @@ pub(crate) mod consts {
             control: r#"Lottie(id: "control", artwork: "pulse", seconds: 1.6, read: Model(id: "deck.view.zoom"))"#,
             interaction: Interaction::DataChange,
         },
+        Scenario {
+            name: "BipolarKnob",
+            control: r#"BipolarKnob(id: "control", read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+            interaction: Interaction::Drag,
+        },
+        Scenario {
+            name: "DualRingKnob",
+            control: r#"DualRingKnob(id: "control", items: ["SND","INS"], mode: Model(id: "library.scope"), write_mode: Command(id: "library.select_scope"), read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+            interaction: Interaction::Press,
+        },
+        Scenario {
+            name: "RouteBar",
+            control: r#"RouteBar(id: "control", items: ["SND","INS"], mode: Model(id: "library.scope"), write_mode: Command(id: "library.select_scope"), read: Parameter(id: "player.output.volume"), write: Parameter(id: "player.output.volume"))"#,
+            interaction: Interaction::Drag,
+        },
     ];
     pub(crate) const WIDTH: u16 = 240;
 }

@@ -35,6 +35,7 @@ use super::{
     built::RootParts,
     leaf::DragProgram,
     node::{Node, mounted_text},
+    picker::pointing,
 };
 use crate::{
     atoms::bar::context::Context,
@@ -1980,6 +1981,27 @@ fn leaf_owned_knob_uses_scalar_drag_wheel_reset_and_cursor() {
         Handled::No,
     );
     assert!(root.take_actions().is_empty());
+}
+
+#[kithara::test]
+fn a_secondary_click_preserves_a_pending_primary_double_click() {
+    let mut double = false;
+    let secondary = PointerButtonEvent {
+        state: pointer_state(10.0, 50.0, true),
+        button: Some(MasonryPointerButton::Secondary),
+        pointer: pointer_info(),
+    };
+    for (event, expected) in [
+        (pointer_down_with_count(10.0, 50.0, 2), PointerPhase::Down),
+        (PointerEvent::Down(secondary.clone()), PointerPhase::Down),
+        (PointerEvent::Up(secondary), PointerPhase::Up),
+        (pointer_up(10.0, 50.0), PointerPhase::DoubleClick),
+    ] {
+        let Some((Input::Pointer(pointer), _)) = pointing(&event, &mut double, 1.0) else {
+            panic!("expected a pointer event");
+        };
+        assert_eq!(pointer.phase, expected);
+    }
 }
 
 #[kithara::test]
@@ -5202,8 +5224,10 @@ struct LimiterReads {
 impl Reads for LimiterReads {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         match endpoint {
+            "amount" | "limiter.on" if self.missing => None,
+            "amount" => self.get("limiter.ceiling"),
+            "mode" => Some(ReadValue::Scalar(if self.protected { 1.0 } else { 0.0 })),
             "limiter.ceiling" => Some(ReadValue::Scalar(if self.protected { 0.5 } else { 0.975 })),
-            "limiter.on" if self.missing => None,
             "limiter.on" | "limiter.inert" => Some(ReadValue::Bool(self.protected)),
             "limiter.title" if self.protected => Some(ReadValue::Text("protected")),
             "limiter.title" => Some(ReadValue::Text("not protected")),
@@ -5231,6 +5255,54 @@ fn spoken(root: &mut MasonryRoot<Published>) -> Vec<String> {
             Some(format!("{:?} {name}: {}", node.role(), state.join(" ")))
         })
         .collect()
+}
+
+#[kithara::test]
+fn routing_reads_out_the_selected_mode_and_live_amount() {
+    use EndpointCategory::{Command, Model, Parameter};
+
+    let mut registry = FixtureRegistry::default();
+    for (category, id, kind) in [
+        (Model, "amount", ValueKind::Scalar),
+        (Parameter, "amount", ValueKind::Scalar),
+        (Model, "mode", ValueKind::Scalar),
+        (Command, "select", ValueKind::Index),
+    ] {
+        registry.insert(category, id, EndpointDesc::new(kind));
+    }
+    let bindings = r#"read: Model(id: "amount"), write: Parameter(id: "amount"),
+        mode: Model(id: "mode"), write_mode: Command(id: "select"), items: ["OFF", "SND"], off_index: Some(0)"#;
+    let ui = fixture_ui(
+        "gallery-knobs",
+        &format!(
+            r#"Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            DualRingKnob(id: "dial", {bindings}), RouteBar(id: "bar", {bindings})])"#
+        ),
+        &registry,
+    );
+    let mut reads = LimiterReads::default();
+    let mut root = fixture_root(&ui, &reads, (240, 120));
+    root.handle_window_event(WindowEvent::EnableAccessTree)
+        .expect("access tree");
+    for (protected, missing, expected) in [
+        (false, false, Some("OFF 98%")),
+        (false, true, None),
+        (true, false, Some("SND 50%")),
+    ] {
+        reads.missing = missing;
+        reads.protected = protected;
+        root.refresh(ctx(&ui, &reads));
+        let tree = root.redraw().expect("frame").1.expect("access tree");
+        let values = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            expected.into_iter().cycle().take(2).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[kithara::test]

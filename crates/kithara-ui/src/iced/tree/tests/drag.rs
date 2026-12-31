@@ -661,6 +661,18 @@ fn a_child_edit_suspends_coast_until_its_terminal_action() {
 }
 
 #[kithara::test]
+fn a_pager_picks_the_pad_at_the_press_before_the_next_move() {
+    let kinds = pair_kinds();
+    let mut rig = Rig::new(pager(&kinds, &snap(vec![1, 2]), Mount::Direct), 300.0);
+    let position = Point::new(50.0, 50.0);
+    let end = Cursor::Available(Point::new(95.0, 50.0));
+    let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+    let down = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+    assert!(rig.send(&moved, end).is_empty());
+    assert_eq!(rig.send(&down, end), [write("preview")]);
+}
+
+#[kithara::test]
 fn presses_share_the_last_move_only_while_the_cursor_is_available() {
     let mut last = None;
     let mut cursor_at = |event: &Event, cursor| Root::event_cursor(&mut last, event, cursor);

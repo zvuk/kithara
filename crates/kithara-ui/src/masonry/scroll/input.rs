@@ -47,6 +47,15 @@ where
         event: &PointerEvent,
         scale: f64,
     ) -> Result<bool, MasonryRootError> {
+        if matches!(event, PointerEvent::Scroll(_))
+            && let Some(at) = picker::at(event)
+            && self
+                .engines
+                .iter()
+                .any(|e| e.within.shown() && e.item.picker_at(at))
+        {
+            return Ok(true);
+        }
         if self.aligned.is_empty() {
             return Ok(false);
         }
@@ -116,11 +125,14 @@ where
     }
 
     pub(super) fn captured_in(&self, id: WidgetId) -> bool {
-        self.root.pointer_capture_target().is_some_and(|owner| {
-            self.root
-                .get_widget(id)
-                .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
-        })
+        self.root
+            .pointer_capture_target()
+            .or_else(|| self.contact_owner())
+            .is_some_and(|owner| {
+                self.root
+                    .get_widget(id)
+                    .is_some_and(|viewport| viewport.find_widget_by_id(owner).is_some())
+            })
     }
 
     pub(crate) fn scroll_pointer(
@@ -161,9 +173,6 @@ where
     }
 
     fn scroll_target(&self, at: Pt) -> Option<WidgetId> {
-        if self.engines.iter().any(|e| e.item.has_open_picker()) {
-            return None;
-        }
         let point = Point::new(at.x.into(), at.y.into());
         if self.window_owns(point) {
             return None;
@@ -202,6 +211,7 @@ where
             (owner, None)
         } else if pointer.presses_primary()
             && !self.owns_contact(pointer.id)
+            && !self.engines.iter().any(|e| e.item.has_open_picker())
             && let Some(at) = pointer.at
             && let Some(index) = self.scroll_at(at)
         {

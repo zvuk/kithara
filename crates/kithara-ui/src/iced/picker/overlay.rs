@@ -10,7 +10,6 @@ use iced::{
         renderer,
     },
 };
-use num_traits::cast::AsPrimitive;
 
 use super::{program::targets, widget::PickerState};
 use crate::{
@@ -70,26 +69,23 @@ impl overlay::Overlay<Published, Theme, Renderer> for PickerOverlay<'_, '_> {
         renderer: &mut Renderer,
         _theme: &Theme,
         _style: &renderer::Style,
-        _layout: Layout<'_>,
+        layout: Layout<'_>,
         _cursor: mouse::Cursor,
     ) {
         let mut text = self.state.text().borrow_mut();
         let text = text.get_or_insert_with(|| self.paint.skin().text_resources.as_ref().into());
-        let layer =
-            self.paint
-                .popup_layer(text, self.anchor.into(), self.state.snapshot().highlighted);
+        let layer = self.paint.popup_layer(
+            text,
+            layout.bounds().into(),
+            self.state.snapshot().highlighted,
+        );
         draw_host_layer(renderer, &layer, self.paint.skin().text_resources.as_ref());
     }
 
-    fn layout(&mut self, _renderer: &Renderer, _bounds: Size) -> Node {
-        Node::new(Size::new(
-            self.anchor.width,
-            self.paint.item_height() * AsPrimitive::<f32>::as_(self.paint.item_count()),
-        ))
-        .move_to(Point::new(
-            self.anchor.x,
-            self.anchor.y + self.anchor.height,
-        ))
+    fn layout(&mut self, _renderer: &Renderer, bounds: Size) -> Node {
+        let room = Rectangle::with_size(bounds).into();
+        let menu = self.paint.bounds(self.anchor.into(), Some(room));
+        Node::new(Size::new(menu.w, menu.h)).move_to(Point::new(menu.x, menu.y))
     }
 
     fn mouse_interaction(

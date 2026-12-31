@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(any(feature = "iced", feature = "masonry"))]
+use crate::render::ControlAction;
 use crate::{
     error::UiDocError,
     expand::{ControlSite, scoped_key},
@@ -114,6 +116,15 @@ impl ViewWrites {
     pub fn standing<'a>(&'a self, view: &'a ViewState, state: &str) -> Option<&'a str> {
         let at = self.pages.get(state)?;
         Some(view.page(state).unwrap_or(&at.initial))
+    }
+
+    /// The endpoint a gesture of `action` on the control at `path` writes to.
+    #[cfg(any(feature = "iced", feature = "masonry"))]
+    pub(crate) fn endpoint(&self, path: &str, action: &ControlAction) -> Option<&str> {
+        match self.target(path, action.gesture())? {
+            Target::Endpoint(declared) => Some(declared.key.as_str()),
+            Target::View(..) => None,
+        }
     }
 
     pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
@@ -339,6 +350,7 @@ impl Census {
             site.status,
             site.query,
             site.scope,
+            site.mode,
             site.zoom,
         ]
         .into_iter()

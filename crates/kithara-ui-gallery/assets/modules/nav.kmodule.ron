@@ -30,6 +30,7 @@
                     Include(id: "atoms", source: "nav/item.kmodule.ron", with: { "icon": "Disc", "label": "PRIMITIVES", "page": "atoms" }),
                     Include(id: "buttons", source: "nav/item.kmodule.ron", with: { "icon": "Play", "label": "BUTTONS", "page": "buttons" }),
                     Include(id: "faders", source: "nav/item.kmodule.ron", with: { "icon": "Faders", "label": "FADERS", "page": "faders" }),
+                    Include(id: "routing", source: "nav/item.kmodule.ron", with: { "icon": "Faders", "label": "ROUTING", "page": "routing" }),
                     Include(id: "modules", source: "nav/item.kmodule.ron", with: { "icon": "Playlist", "label": "MODULES", "page": "modules" }),
                     Include(id: "typography", source: "nav/item.kmodule.ron", with: { "icon": "Playlist", "label": "TYPOGRAPHY", "page": "typography" }),
                     Include(id: "assets", source: "nav/item.kmodule.ron", with: { "icon": "Kithara", "label": "ASSETS", "page": "assets" }),

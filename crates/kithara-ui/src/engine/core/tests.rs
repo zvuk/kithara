@@ -6,16 +6,20 @@ use super::{
         component::{PickerSnapshot, TextInputSnapshot},
         model::{Descriptor, Emission, EngineEvent, Presses, Target},
     },
-    engine::*,
+    engine::Engine,
 };
 use crate::{
+    atoms::route::Disc,
+    builtin,
     draw::{Pt, Rect},
-    engine::{KnobInput, ScrollConfig},
+    engine::{KnobInput, KnobOwner, OwnedInput, RouteInput, ScrollConfig, Travel},
     interact::{
-        CursorShape, Hit, Hover, Input, InputMethod, Key, Modifiers, Outcome, PointerOwnership,
-        PointerPhase, Scroll, ScrollAxis, TextInputLayout, mouse as mouse_input,
+        CursorShape, Hit, Hover, Input, InputMethod, Key, LeadPointer, MOUSE, Modifiers, Outcome,
+        PointerButton, PointerId, PointerInput, PointerOwnership, PointerPhase, Scroll, ScrollAxis,
+        TextInputLayout, mouse as mouse_input,
         recognizers::{DragEvent, WheelStep},
     },
+    module::DualRingSelector,
 };
 
 fn knob(path: &str, current: f32) -> Descriptor {
@@ -27,12 +31,591 @@ fn turned(path: &str, current: f32, drag_range: f32, step: f32, owner_resets: bo
         path.to_owned(),
         KnobInput {
             current,
-            drag_range,
-            step,
+            travel: Travel::Up {
+                range: drag_range,
+                fine: 0.25,
+            },
+            key_step: step,
+            wheel_step: step,
             owner_resets,
-            fine_drag: 0.25,
+            owned: None,
         },
+        None,
     )
+}
+
+fn signed(owner: &str, position: f64) -> Descriptor {
+    let input = KnobInput {
+        current: KnobInput::RESET,
+        travel: Travel::Up {
+            range: 200.0,
+            fine: 0.25,
+        },
+        key_step: 0.025,
+        wheel_step: 0.025,
+        owner_resets: false,
+        owned: Some(OwnedInput {
+            detent: Some(0.04),
+            presses: true,
+            value: 0.0,
+        }),
+    };
+    Descriptor::knob(
+        "studio/route".to_owned(),
+        input.at(position).expect("a position on the dial"),
+        Some(KnobOwner {
+            amount: owner.to_owned(),
+            mode: None,
+            write: Some(format!("{owner}/write")),
+            write_mode: None,
+        }),
+    )
+}
+
+fn route(
+    engine: &mut Engine,
+    phase: PointerPhase,
+    y: f32,
+) -> Option<(Option<EngineEvent>, PointerOwnership)> {
+    let at = (phase != PointerPhase::Cancel).then_some(Pt { y, x: 50.0 });
+    engine
+        .handle(
+            pointer_input(phase, at),
+            &[target("studio/route", 50.0, y)],
+            Instant::now(),
+        )
+        .map(|emission| {
+            let ownership = emission.outcome.ownership();
+            (emission.outcome.value(), ownership)
+        })
+}
+
+#[kithara::test]
+fn a_signed_dial_publishes_its_press_before_the_hand_moves() {
+    let mut engine = Engine::default();
+    engine.reconcile([signed("fx", 0.0)]);
+
+    assert_eq!(
+        route(&mut engine, PointerPhase::Down, 50.0),
+        Some((Some(EngineEvent::Activate), PointerOwnership::Claim))
+    );
+    engine.reconcile([knob("studio/beside", 0.5), signed("fx", 0.0)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Move, 0.0),
+        Some((Some(EngineEvent::Scalar(0.5)), PointerOwnership::Unchanged)),
+        "a press and a new neighbour keep the hand"
+    );
+}
+
+#[kithara::test]
+fn a_secondary_click_keeps_the_primary_knob_drag() {
+    for descriptor in [knob("studio/route", 0.0), signed("fx", 0.0)] {
+        let mut engine = Engine::default();
+        engine.reconcile([descriptor]);
+        let _ = route(&mut engine, PointerPhase::Down, 75.0);
+        assert!(engine.captures_pointer());
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 50.0),
+            Some((Some(EngineEvent::Scalar(0.25)), PointerOwnership::Unchanged))
+        );
+        let at = Pt { x: 50.0, y: 50.0 };
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let pointer =
+                PointerInput::new(MOUSE, Some(PointerButton::Secondary), phase, Some(at), 1);
+            let event = engine.handle(
+                Input::Pointer(pointer),
+                &[target("studio/route", at.x, at.y)],
+                Instant::now(),
+            );
+            assert!(event.is_none(), "{phase:?}");
+            assert!(engine.captures_pointer(), "{phase:?}");
+        }
+        assert_eq!(
+            route(&mut engine, PointerPhase::Move, 25.0),
+            Some((Some(EngineEvent::Scalar(0.5)), PointerOwnership::Unchanged))
+        );
+        assert_eq!(
+            route(&mut engine, PointerPhase::Up, 25.0),
+            Some((None, PointerOwnership::Release))
+        );
+        assert!(!engine.captures_pointer());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hand {
+    Press,
+    PressBeside,
+    OtherPress,
+    Touch,
+    Reset,
+    Turn,
+    TurnFinger,
+    Release,
+    OtherRelease,
+    Lift,
+    Cancel,
+    Blur,
+}
+
+impl Hand {
+    const ALL: [Self; 12] = [
+        Self::Press,
+        Self::PressBeside,
+        Self::OtherPress,
+        Self::Touch,
+        Self::Reset,
+        Self::Turn,
+        Self::TurnFinger,
+        Self::Release,
+        Self::OtherRelease,
+        Self::Lift,
+        Self::Cancel,
+        Self::Blur,
+    ];
+    const DOWNS: usize = 4;
+
+    fn input(self, y: f32, other: PointerButton) -> Option<PointerInput> {
+        let primary = PointerButton::Primary;
+        let finger = PointerId::finger(0);
+        let (id, button, phase) = match self {
+            Self::Press | Self::PressBeside => (MOUSE, Some(primary), PointerPhase::Down),
+            Self::OtherPress => (MOUSE, Some(other), PointerPhase::Down),
+            Self::Touch => (finger, None, PointerPhase::Down),
+            Self::Turn => (MOUSE, None, PointerPhase::Move),
+            Self::TurnFinger => (finger, None, PointerPhase::Move),
+            Self::Release => (MOUSE, Some(primary), PointerPhase::Up),
+            Self::OtherRelease => (MOUSE, Some(other), PointerPhase::Up),
+            Self::Lift => (finger, None, PointerPhase::Up),
+            Self::Cancel => (MOUSE, None, PointerPhase::Cancel),
+            Self::Blur => return Some(PointerInput::cancel_every()),
+            Self::Reset => return None,
+        };
+        let x = if self == Self::PressBeside {
+            200.0
+        } else {
+            50.0
+        };
+        Some(PointerInput::new(id, button, phase, Some(Pt { x, y }), 1))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Turning {
+    from: (f32, f64),
+    wrote: bool,
+}
+
+struct Expected {
+    lead: Option<PointerId>,
+    held: [bool; 2],
+    turning: Option<Turning>,
+    position: f64,
+    focused: bool,
+}
+
+impl Expected {
+    fn answer(&mut self, hand: Hand, y: f32, other: PointerButton) -> (bool, Option<EngineEvent>) {
+        let Some(input) = hand.input(y, other) else {
+            let reset = self.focused.then(|| {
+                self.turning = None;
+                self.write(0.0)
+            });
+            return (true, reset);
+        };
+        if hand != Hand::Blur && self.lead.is_some_and(|lead| lead != input.id) {
+            return (false, None);
+        }
+        let button = usize::from(input.is_other_button());
+        let event = match input.phase {
+            PointerPhase::Down => {
+                self.lead = Some(input.id);
+                self.held[button] = true;
+                self.focused = hand != Hand::PressBeside;
+                (self.focused && button == 0 && self.turning.is_none()).then(|| {
+                    self.turning = Some(Turning {
+                        from: (y, self.position),
+                        wrote: false,
+                    });
+                    EngineEvent::Activate
+                })
+            }
+            PointerPhase::Up => {
+                self.held[button] = false;
+                self.lead = self.lead.filter(|_| self.held != [false; 2]);
+                self.turning = self.turning.filter(|_| button != 0);
+                None
+            }
+            PointerPhase::Cancel => {
+                self.held = [false; 2];
+                self.lead = None;
+                let ended = self.turning.take().filter(|turning| turning.wrote);
+                ended.map(|turning| self.write(turning.from.1))
+            }
+            _ => {
+                let next = self.turning.as_mut().and_then(|turning| {
+                    let (start, position) = turning.from;
+                    let value = (position + f64::from(start - y) / 100.0).min(1.0);
+                    let moved = (value - self.position).abs() > 1.0e-5;
+                    turning.wrote |= moved;
+                    moved.then_some(value)
+                });
+                next.map(|next| self.write(next))
+            }
+        };
+        (true, event)
+    }
+
+    fn write(&mut self, position: f64) -> EngineEvent {
+        self.position = position;
+        EngineEvent::Scalar(position)
+    }
+}
+
+fn agree(shown: Option<&EngineEvent>, expected: Option<&EngineEvent>) -> bool {
+    match (shown, expected) {
+        (Some(EngineEvent::Scalar(shown)), Some(EngineEvent::Scalar(expected))) => {
+            (shown - expected).abs() < 1.0e-5
+        }
+        _ => shown == expected,
+    }
+}
+
+fn departure(
+    hands: &[Hand],
+    other: PointerButton,
+    release: PointerPhase,
+    reset: Key<'static>,
+) -> Option<usize> {
+    let mut engine = Engine::default();
+    let mut lead = LeadPointer::default();
+    let mut expected = Expected {
+        lead: None,
+        held: [false; 2],
+        turning: None,
+        position: 0.3,
+        focused: false,
+    };
+    engine.reconcile([signed("fx", expected.position)]);
+    let (mut now, mut y) = (Instant::now(), 90.0);
+    hands.iter().position(|hand| {
+        if matches!(hand, Hand::Turn | Hand::TurnFinger) {
+            y -= 10.0;
+        }
+        let input = hand.input(y, other);
+        let heard = input.is_none_or(|input| lead.routes(input));
+        let shown = match input {
+            Some(mut pointer) if heard => {
+                if *hand == Hand::OtherRelease {
+                    pointer.phase = release;
+                }
+                let at = pointer.at.unwrap_or(Pt { y, x: 200.0 });
+                let mut targets = [target("studio/route", at.x, at.y)];
+                Target::layer(&mut targets);
+                engine.handle(Input::Pointer(pointer), &targets, now)
+            }
+            Some(_) => None,
+            None => {
+                let written = engine.handle(key_pressed(reset), &[], now);
+                let _ = engine.handle(key_released(reset), &[], now);
+                written
+            }
+        };
+        let shown = shown.and_then(|emission| emission.outcome.value());
+        if input.is_some_and(|input| input.phase == PointerPhase::Up) {
+            now += Duration::from_secs(1);
+        }
+        if let Some(EngineEvent::Scalar(position)) = shown {
+            engine.reconcile([signed("fx", position)]);
+        }
+        let (hears, event) = expected.answer(*hand, y, other);
+        heard != hears
+            || !agree(shown.as_ref(), event.as_ref())
+            || engine.focused_path().is_some() != expected.focused
+    })
+}
+
+#[kithara::test]
+#[case::right(PointerButton::Secondary, PointerPhase::Up, Key::Enter)]
+#[case::double_right(PointerButton::Secondary, PointerPhase::DoubleClick, Key::Space)]
+#[case::unnamed(PointerButton::Other(6), PointerPhase::Up, Key::character("0", None))]
+fn every_short_sequence_of_hands_turns_the_dial_as_one_gesture(
+    #[case] other: PointerButton,
+    #[case] release: PointerPhase,
+    #[case] reset: Key<'static>,
+) {
+    const LENGTH: usize = 5;
+
+    let count = Hand::ALL.len();
+    let total = (1..LENGTH).fold(Hand::DOWNS, |total, _| total * count);
+    let mut broken = Vec::new();
+    for sequence in 0..total {
+        let mut rest = sequence;
+        let mut hands = [Hand::Press; LENGTH];
+        for hand in hands.iter_mut().rev() {
+            *hand = Hand::ALL[rest % count];
+            rest /= count;
+        }
+        if let Some(step) = departure(&hands, other, release, reset) {
+            broken.push(hands[..=step].to_vec());
+        }
+    }
+    broken.sort_by_key(Vec::len);
+    broken.dedup();
+    assert!(
+        broken.is_empty(),
+        "{} of {total}, the shortest: {:#?}",
+        broken.len(),
+        &broken[..broken.len().min(12)]
+    );
+}
+
+#[kithara::test]
+fn a_cancelled_turn_gives_back_the_position_before_its_first_edit() {
+    let mut engine = Engine::default();
+    let shift = Input::ModifiersChanged(Modifiers::new(false, false, false, true));
+    engine.reconcile([signed("fx", 0.25)]);
+    let _ = route(&mut engine, PointerPhase::Down, 50.0);
+    engine.reconcile([signed("fx", 0.3)]);
+    let _ = route(&mut engine, PointerPhase::Move, 20.0);
+    engine.reconcile([signed("fx", 0.55)]);
+    let _ = engine.handle(shift, &[target("studio/route", 50.0, 20.0)], Instant::now());
+    let _ = route(&mut engine, PointerPhase::Move, 0.0);
+
+    assert_eq!(
+        route(&mut engine, PointerPhase::Cancel, 0.0),
+        Some((Some(EngineEvent::Scalar(0.3)), PointerOwnership::Release))
+    );
+    assert_eq!(route(&mut engine, PointerPhase::Up, 0.0), None);
+
+    let _ = route(&mut engine, PointerPhase::Down, 50.0);
+    let cancelled = route(&mut engine, PointerPhase::Cancel, 50.0);
+    assert_eq!(
+        cancelled.and_then(|(event, _)| event),
+        None,
+        "a hand that turned nothing gives nothing back"
+    );
+}
+
+#[kithara::test]
+#[case::up(49.0, 0.06)]
+#[case::into_the_detent(54.0, 0.0)]
+fn a_wheel_edit_rebases_the_drag_and_keeps_its_cancel_position(
+    #[case] y: f32,
+    #[case] expected: f64,
+) {
+    let mut engine = Engine::default();
+    engine.reconcile([signed("fx", 0.0)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Down, 50.0),
+        Some((Some(EngineEvent::Activate), PointerOwnership::Claim))
+    );
+    let wheel = engine.handle(
+        Input::Wheel(Scroll::lines(-1.0)),
+        &[target("studio/route", 50.0, 50.0)],
+        Instant::now(),
+    );
+    assert!(value(wheel).is_some_and(|v| (v - 0.05).abs() < 1.0e-5));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", 0.05)]);
+    let moved = route(&mut engine, PointerPhase::Move, y);
+    let event = moved.and_then(|(event, _)| event);
+    assert!(agree(event.as_ref(), Some(&EngineEvent::Scalar(expected))));
+    assert!(engine.captures_pointer());
+    engine.reconcile([signed("fx", expected)]);
+    assert_eq!(
+        route(&mut engine, PointerPhase::Cancel, y),
+        Some((Some(EngineEvent::Scalar(0.0)), PointerOwnership::Release))
+    );
+    assert!(!engine.captures_pointer());
+    assert_eq!(route(&mut engine, PointerPhase::Up, y), None);
+}
+
+#[kithara::test]
+fn a_dial_of_another_endpoint_does_not_inherit_the_hand() {
+    let mut engine = Engine::default();
+    engine.reconcile([signed("fx@deck=a", 0.3)]);
+    let _ = route(&mut engine, PointerPhase::Down, 50.0);
+    let _ = route(&mut engine, PointerPhase::Move, 20.0);
+
+    engine.reconcile([signed("fx@deck=b", -0.3)]);
+
+    assert!(!engine.captures_pointer());
+    for phase in [PointerPhase::Move, PointerPhase::Cancel, PointerPhase::Up] {
+        assert_eq!(route(&mut engine, phase, 0.0), None, "{phase:?}");
+    }
+}
+
+#[kithara::test]
+fn a_route_selection_owns_the_pointer_until_its_terminal_event() {
+    let path = "studio/route";
+    let dial = Descriptor::route(
+        path.to_owned(),
+        RouteInput {
+            amount: None,
+            disc: Disc::new(builtin::skin(), true),
+            mode: Some(0),
+            modes: 2,
+            selector: DualRingSelector::Step,
+        },
+        None,
+    );
+    let button = Descriptor::select(path.to_owned(), "studio".to_owned(), 1);
+    for selector in [dial, button] {
+        let mut engine = Engine::default();
+        engine.reconcile([selector]);
+        for end in [
+            PointerPhase::Cancel,
+            PointerPhase::DoubleClick,
+            PointerPhase::Up,
+        ] {
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((Some(EngineEvent::Index(1)), PointerOwnership::Claim))
+            );
+            assert_eq!(
+                route(&mut engine, PointerPhase::Down, 50.0),
+                Some((None, PointerOwnership::Unchanged))
+            );
+            assert_eq!(
+                route(&mut engine, end, 150.0),
+                Some((None, PointerOwnership::Release))
+            );
+            assert!(!engine.captures_pointer());
+        }
+    }
+}
+
+#[kithara::test]
+fn a_touch_on_off_cannot_select_a_mode_on_a_replacement_dial() {
+    let path = "studio/route";
+    let off = |amount: &str, mode: &str| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), true),
+                mode: Some(0),
+                modes: 3,
+                selector: DualRingSelector::Step,
+            },
+            Some(KnobOwner {
+                amount: amount.to_owned(),
+                mode: Some(mode.to_owned()),
+                write: Some("studio/write".to_owned()),
+                write_mode: Some("studio/select".to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    for replacement in [off("b", "mode"), off("a", "other")] {
+        let mut engine = Engine::default();
+        engine.reconcile([off("a", "mode")]);
+        let _ = touch(&mut engine, Hand::Touch);
+        assert!(engine.captures_pointer());
+        engine.reconcile([replacement]);
+        assert!(touch(&mut engine, Hand::Lift).is_none());
+        assert!(!engine.captures_pointer());
+    }
+}
+
+#[kithara::test]
+fn a_touch_on_a_dial_whose_write_replaced_cannot_select_a_mode() {
+    let path = "studio/route";
+    let dial = |write: &str, write_mode: &str| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), true),
+                mode: Some(0),
+                modes: 3,
+                selector: DualRingSelector::Step,
+            },
+            Some(KnobOwner {
+                amount: "a".to_owned(),
+                mode: Some("mode".to_owned()),
+                write: Some(write.to_owned()),
+                write_mode: Some(write_mode.to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    for replacement in [dial("b", "select"), dial("write", "b")] {
+        let mut engine = Engine::default();
+        engine.reconcile([dial("write", "select")]);
+        let _ = touch(&mut engine, Hand::Touch);
+        assert!(engine.captures_pointer());
+        engine.reconcile([replacement]);
+        assert!(touch(&mut engine, Hand::Lift).is_none());
+        assert!(!engine.captures_pointer());
+    }
+}
+
+#[kithara::test]
+fn a_step_dial_that_replaced_a_menu_selects_at_once() {
+    let path = "studio/route";
+    let dial = |selector: DualRingSelector, mode: usize| {
+        Descriptor::route(
+            path.to_owned(),
+            RouteInput {
+                amount: None,
+                disc: Disc::new(builtin::skin(), selector == DualRingSelector::Step),
+                mode: Some(mode),
+                modes: 3,
+                selector,
+            },
+            Some(KnobOwner {
+                amount: "a".to_owned(),
+                mode: Some("mode".to_owned()),
+                write: Some("write".to_owned()),
+                write_mode: Some("select".to_owned()),
+            }),
+        )
+    };
+    let touch = |engine: &mut Engine, hand: Hand| {
+        let pointer = hand.input(50.0, PointerButton::Primary).unwrap();
+        engine.handle(
+            Input::Pointer(pointer),
+            &[target(path, 50.0, 50.0)],
+            Instant::now(),
+        )
+    };
+    let mut engine = Engine::default();
+    engine.reconcile([dial(DualRingSelector::Menu, 0)]);
+    let _ = touch(&mut engine, Hand::Touch);
+    let _ = touch(&mut engine, Hand::Lift);
+    assert_eq!(
+        engine.picker_snapshot(path).map(|snapshot| snapshot.open),
+        Some(true)
+    );
+    engine.reconcile([dial(DualRingSelector::Step, 0)]);
+    let _ = touch(&mut engine, Hand::Touch);
+    assert_eq!(
+        touch(&mut engine, Hand::Lift).and_then(|emission| emission.outcome.value()),
+        Some(EngineEvent::Index(1))
+    );
+    engine.reconcile([dial(DualRingSelector::Step, 1)]);
+    assert_eq!(
+        engine
+            .handle(key_pressed(Key::Enter), &[], Instant::now())
+            .and_then(|emission| emission.outcome.value()),
+        Some(EngineEvent::Index(2))
+    );
 }
 
 fn scroll(path: &str) -> Descriptor {
@@ -2291,7 +2874,7 @@ fn window_focus_loss_releases_held_reset_keys() {
             let answered = engine.handle(key_pressed(key), &[], now);
             let value = answered.and_then(|event| event.outcome.value());
             assert_eq!(value, Some(EngineEvent::Activate));
-            let cancel = Input::Pointer(crate::interact::PointerInput::cancel_every());
+            let cancel = Input::Pointer(PointerInput::cancel_every());
             let _ = engine.handle(cancel, &at, now);
         }
     }
